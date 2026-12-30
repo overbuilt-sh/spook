@@ -101,7 +101,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
   that fit the screen (`srcset`, `<picture>`) and load when they are near
 - **Video and audio:** WebM files with VP9, VP8 or AV1 and Opus or Vorbis, MP4 files with VP9, AV1 and Opus, on macOS also with H.264 and AAC, MP3 files, Ogg files with Vorbis or Opus, with sound in time, long files in parts, and films that scripts load piece by
   piece (Media Source Extensions)
-- **Web Audio:** live and offline contexts with all nodes except worklets and those for media elements and streams
+- **Web Audio:** live and offline contexts with all nodes except those for media streams, and worklets without shared memory
 - **Editing:** form fields, and rich text in `contenteditable` with its events, `execCommand`, undo, paste and input methods
 - **Scrolling:** boxes in boxes, sticky positioning, overlay scrollbars, by wheel, trackpad, keys and scripts
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations

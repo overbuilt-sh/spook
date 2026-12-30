@@ -325,6 +325,7 @@ mod tests {
                 frame: frame as u64,
                 rate: 48_000.0,
                 frames: quantum,
+                heard: std::time::Instant::now(),
                 inputs: &inputs,
                 params: &none,
                 listener: &none,

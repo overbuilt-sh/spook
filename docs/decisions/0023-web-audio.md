@@ -17,6 +17,36 @@ code of our own and no new dependencies.
   the wall empties it.
 - **`decodeAudioData`** reads whole files with `spook-media`, so it knows the same kinds as `<audio>`.
 
+## Sound of `<audio>` and `<video>`
+
+`createMediaElementSource()` takes the sound of an element away from the mixer for good. The thread of the context then
+asks the clock of the player for samples, as the mixer did before, and says when they will be heard. The pictures follow
+that clock, so they stay with the sound however far ahead the graph renders. Volume, muting, speed and seeking are done
+before the graph, by the player.
+
+- While the context is suspended or closed, the element plays on without sound. It does not wait.
+- What another origin sent without CORS is silent in the graph. The thread that loads the file says so before the player
+  has the first byte.
+- The element keeps its node and context. While neither plays, all three can be collected.
+- The player mixes sound with more than two channels down to two before the graph has it.
+
+## Scripts that make sound
+
+`AudioWorklet` gives a context a thread with a runtime of its own, built like that of a worker, once the first module is
+added. It has no timers, `fetch` or `self`, only what the standards expose everywhere.
+
+- Whoever renders sends that thread each quantum and lets go of the graph until the answer comes. Offline contexts give
+  back their job thread in the meantime. So a processor that is slow, or never ends, holds up its own context and
+  nothing else: the page, the graph and other contexts go on.
+- There is no time limit for `process()`, as there is none for workers. Closing the context or its document stops the
+  script wherever it is.
+- Messages and quanta come in the order in which they were sent. Promises go on between two quanta.
+- A processor that throws is silent for good. Its node gets `processorerror`, and the console the error.
+- Scripts get the same arrays again until the number of channels changes or they send the memory away.
+- A node stays without references while its script is called: while something plays into it, or `process()` returns true.
+- The thread sleeps when there is no quantum or message, and stays after an offline context is done, for its ports. It
+  counts as one of the workers that a page may have.
+
 ## Nothing plays, nothing runs
 
 A second after the last sound, the thread sleeps and the mixer no longer asks this context. `currentTime` goes on by the
@@ -50,5 +80,6 @@ What would go beyond them fails with `NotSupportedError`. What only shows while 
 
 ## Missing
 
-`AudioWorklet`, the nodes for media elements and streams, `setSinkId()` and `playbackStats`. None of them is there for
-scripts, so pages can tell. Sound with more than two channels is mixed down to two for the sound card.
+The nodes for media streams, as there are no media streams yet, `setSinkId()` and `playbackStats`. None of them is there
+for scripts, so pages can tell. Worklets cannot share memory with the page: there is no `SharedArrayBuffer`, and no
+shared WebAssembly memory. Sound with more than two channels is mixed down to two for the sound card.

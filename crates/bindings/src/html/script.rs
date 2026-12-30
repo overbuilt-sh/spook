@@ -264,6 +264,12 @@ impl Scripts {
         }
     }
 
+    /// Has a module, and what it imports, loaded with these credentials.
+    pub fn set_credentials(&self, address: &str, credentials: Credentials) {
+        let options = Options { credentials: Some(credentials), ..Options::default() };
+        self.options.borrow_mut().entry(address.to_owned()).or_insert(options);
+    }
+
     /// How to load a module, and from where the request comes.
     fn options_for(&self, address: &str, request: &mut Request) -> Options {
         let importer = self.importers.borrow().get(address).cloned();
@@ -679,6 +685,7 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     request.destination = match kind.as_deref() {
         Some("json") => Destination::Json,
         Some("text") => Destination::Text,
+        _ if cx.world.is_worklet() => Destination::AudioWorklet,
         _ => Destination::Script,
     };
     let options = cx.window().scripts.options_for(&address, &mut request);
@@ -789,14 +796,22 @@ impl Fetched {
     }
 }
 
+/// How errors begin that are about loading a module.
+const NOT_LOADED: &str = "Cannot load the module";
+
+/// Whether an error is about loading a module, not about what is in it.
+pub fn is_about_loading(message: &str) -> bool {
+    message.starts_with(NOT_LOADED)
+}
+
 fn read_module(
     address: &str,
     kind: Option<&str>,
     result: Result<Response, String>,
 ) -> Result<Fetched, String> {
-    let response = result.map_err(|error| format!("Cannot load the module {address}: {error}"))?;
+    let response = result.map_err(|error| format!("{NOT_LOADED} {address}: {error}"))?;
     if !response.is_ok() {
-        return Err(format!("Cannot load the module {address}: status {}", response.status));
+        return Err(format!("{NOT_LOADED} {address}: status {}", response.status));
     }
     let found = response.mime_type();
     let fits = match kind {
@@ -809,7 +824,7 @@ fn read_module(
     } else if fits {
         Ok(Fetched::Text(spook_encoding::decode(&response.body, Encoding::Utf8)))
     } else {
-        Err(format!("The module {address} has the wrong type '{found}'"))
+        Err(format!("{NOT_LOADED} {address}: it has the wrong type '{found}'"))
     }
 }
 

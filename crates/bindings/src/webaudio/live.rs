@@ -1,7 +1,9 @@
 //! Contexts that are heard: <https://webaudio.github.io/web-audio-api/#AudioContext>
 
 use super::engine::{Engine, Goal};
+use super::nodes::{self, kinds};
 use super::offline::QUANTUM;
+use super::worklet::Stages;
 use super::{
     CLOSED, Context, Driver, RUNNING, SUSPENDED, answer_requests, check, check_window, float_option, later,
     open, set_state, size_hint, tell_ended,
@@ -60,6 +62,16 @@ impl Live {
     pub fn is_idle(&self) -> bool {
         self.engine.is_idle()
     }
+
+    /// Tells the frame of the context to any thread.
+    pub fn clock(&self) -> impl Fn() -> u64 + Send + Sync + use<> {
+        let engine = self.engine.clone();
+        move || engine.frame()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.engine.is_running()
+    }
 }
 
 impl Drop for Live {
@@ -73,6 +85,7 @@ impl Drop for Live {
 pub struct Contexts {
     all: RefCell<Vec<(u64, Weak<Context>)>>,
     last: Cell<u64>,
+    pub(super) stages: Stages,
 }
 
 impl Contexts {
@@ -90,6 +103,11 @@ impl Contexts {
                 tracer.value(context.object.get());
             }
         }
+    }
+
+    /// Forgets the nodes of worklets that are gone.
+    pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
+        self.stages.collected(is_live);
     }
 
     /// Ends those of a window, or all.
@@ -139,6 +157,12 @@ fn may_start(world: &World, context: &Context) -> bool {
 /// Starts or stops the thread, and has the sound card listen or not.
 fn move_to(context: &Context, live: &Live, goal: Goal) {
     live.engine.set_goal(goal);
+    if goal == Goal::Closed {
+        context.worklet.close();
+    }
+    // Those whose sound this takes go on without it, or have it again.
+    let elements: Vec<_> = context.elements.borrow().iter().filter_map(Weak::upgrade).collect();
+    elements.iter().for_each(|media| media.follow_route());
     join(context, live);
 }
 
@@ -383,6 +407,7 @@ pub const AUDIO_CONTEXT: Interface =
             Ok(context.live().map_or(0.0, |live| live.engine.output_latency()).into())
         }),
         Method("getOutputTimestamp", 0, output_timestamp),
+        Method("createMediaElementSource", 1, |cx| nodes::create(cx, kinds::element_source)),
         Async("resume", 0, resume),
         Async("suspend", 0, suspend),
         Async("close", 0, close),

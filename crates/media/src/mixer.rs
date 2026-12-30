@@ -16,6 +16,11 @@ pub trait Source: Send + Sync {
     /// The thread of the sound card calls this and must never wait: do not
     /// allocate, make the sound elsewhere, and hold locks only for a moment.
     fn mix_into(&self, out: &mut [Moment], heard: Instant);
+
+    /// Whether both sides are the same because there is only one channel.
+    fn is_mono(&self) -> bool {
+        false
+    }
 }
 
 /// A sound for whoever has a sound card, such as that of a player.
@@ -30,6 +35,11 @@ impl Sound {
     /// See [`Source::mix_into`].
     pub fn mix_into(&self, out: &mut [Moment], heard: Instant) {
         self.0.mix_into(out, heard);
+    }
+
+    /// See [`Source::is_mono`].
+    pub fn is_mono(&self) -> bool {
+        self.0.is_mono()
     }
 }
 

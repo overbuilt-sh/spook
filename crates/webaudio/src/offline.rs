@@ -2,6 +2,7 @@
 //! <https://webaudio.github.io/web-audio-api/#OfflineAudioContext>
 
 use crate::nodes::script::Samples;
+use crate::nodes::worklet::Pending;
 use crate::shared::Shared;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,8 @@ pub enum Pause {
     Break,
     /// The page has to answer a request of a script processor.
     Request,
+    /// The script of a worklet takes its time.
+    Script,
     /// The frame to stop at has come.
     Stop,
     /// All that was asked for is there.
@@ -19,10 +22,11 @@ pub enum Pause {
 }
 
 /// Some of the sound that a graph makes.
-#[derive(Debug)]
 pub struct Offline {
     samples: Samples,
     length: usize,
+    /// What a script still has to do for the quantum that is being made.
+    pending: Option<Pending>,
 }
 
 impl Offline {
@@ -34,7 +38,7 @@ impl Offline {
             channel.try_reserve_exact(length).ok()?;
             samples.push(channel);
         }
-        Some(Self { samples, length })
+        Some(Self { samples, length, pending: None })
     }
 
     pub fn is_finished(&self) -> bool {
@@ -48,11 +52,26 @@ impl Offline {
             if self.is_finished() {
                 return Pause::Finished;
             }
-            let mut graph = shared.lock_to_render();
-            if stop.is_some_and(|stop| graph.frame() >= stop) {
-                return Pause::Stop;
-            }
-            graph.render();
+            let mut waiting = self.pending.take();
+            let graph = loop {
+                // The page may have the graph while a script works.
+                if let Some(pending) = &waiting
+                    && !pending.wait(time.saturating_sub(start.elapsed()))
+                {
+                    self.pending = waiting;
+                    return Pause::Script;
+                }
+                let mut graph = shared.lock_to_render();
+                match waiting {
+                    Some(pending) => graph.resume(pending),
+                    None if stop.is_some_and(|stop| graph.frame() >= stop) => return Pause::Stop,
+                    None => {}
+                }
+                waiting = graph.advance();
+                if waiting.is_none() {
+                    break graph;
+                }
+            };
             let output = graph.output();
             for (channel, samples) in self.samples.iter_mut().enumerate() {
                 let count = output.frames().min(self.length - samples.len());
@@ -70,6 +89,15 @@ impl Offline {
             if start.elapsed() >= time {
                 return if self.is_finished() { Pause::Finished } else { Pause::Break };
             }
+        }
+    }
+
+    /// Does something once the script that this waits for is done, which may be
+    /// right now.
+    pub fn when_ready(&self, tell: impl FnOnce() + Send + 'static) {
+        match &self.pending {
+            Some(pending) => pending.then(tell),
+            None => tell(),
         }
     }
 

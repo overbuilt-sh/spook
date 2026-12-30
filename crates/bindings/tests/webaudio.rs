@@ -169,10 +169,10 @@ InvalidAccessError";
 #[test]
 fn only_what_works_is_there() {
     let mut page = page();
-    let missing = "['AudioWorklet', 'AudioWorkletNode', 'MediaElementAudioSourceNode', \
-        'MediaStreamAudioSourceNode', 'MediaStreamAudioDestinationNode', 'AudioSinkInfo']";
+    let missing = "['MediaStreamAudioSourceNode', 'MediaStreamAudioDestinationNode', 'AudioSinkInfo', \
+        'AudioWorkletGlobalScope', 'AudioWorkletProcessor', 'WorkletGlobalScope']";
     assert_eq!(page.eval(&format!("{missing}.filter(name => name in window)")), "");
-    assert_eq!(page.eval("'audioWorklet' in OfflineAudioContext.prototype"), "false");
+    assert_eq!(page.eval("'setSinkId' in AudioContext.prototype"), "false");
 }
 
 #[test]
@@ -435,4 +435,131 @@ fn audio_contexts_end_with_their_document() {
         })()",
     );
     assert_eq!(said, "running\nclosed true\nInvalidStateError InvalidStateError");
+}
+
+/// Four seconds of sound that is -0.5 all the time, in a WAV file that is text.
+fn beep() -> (String, String) {
+    let mut file = b"RIFF\x24\x7F\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    file.extend(b"\x40\x1F\0\0\x40\x1F\0\0\x01\0\x08\0data\0\x7F\0\0");
+    file.resize(44 + 0x7F00, 0x40);
+    ("audio/wav".to_owned(), String::from_utf8(file).unwrap())
+}
+
+/// Has scripts wait until the last samples of an analyser are about some value.
+const LISTEN: &str = "const wait = time => new Promise(resolve => setTimeout(resolve, time));
+    const listen = context => {
+        const analyser = new AnalyserNode(context, {fftSize: 32}), samples = new Float32Array(32);
+        const last = () => (analyser.getFloatTimeDomainData(samples), samples);
+        const until = async value => {
+            while (!last().every(sample => Math.abs(sample - value) < 0.01)) await wait(5);
+            log('hears', value);
+        };
+        return {analyser, last, until};
+    };";
+
+fn page_with_beep() -> Page {
+    let page = page();
+    for address in ["https://example.org/dir/beep.wav", "https://other.org/beep.wav"] {
+        page.host.resources.insert(address.to_owned(), beep());
+    }
+    page
+}
+
+#[test]
+fn elements_play_into_a_graph() {
+    let mut page = page_with_beep();
+    let source = format!(
+        "{LISTEN}
+        const audio = new Audio('beep.wav'), context = new AudioContext();
+        audio.loop = true;
+        const source = context.createMediaElementSource(audio);
+        log(source.mediaElement === audio, source.numberOfInputs, source.numberOfOutputs);
+        const make = (context, options) => fails(() => new MediaElementAudioSourceNode(context, options));
+        log(await make(context, {{mediaElement: audio}}), await make(context, {{}}));
+        log(await make(offline(1, 1), {{mediaElement: new Audio()}}));
+        const {{analyser, until}} = listen(context);
+        source.connect(analyser);
+        await audio.play();
+        await until(-0.5);
+        audio.volume = 0.5;
+        await until(-0.25);
+        audio.muted = true;
+        await until(0);
+        audio.muted = false;
+        await until(-0.25);
+        audio.currentTime = 3.9;
+        audio.playbackRate = 2;
+        while (audio.currentTime > 3) await wait(5);
+        await until(-0.25);
+        audio.pause();
+        await until(0);
+        const time = audio.currentTime;
+        await wait(20);
+        log(audio.currentTime === time);
+        // It goes on without sound while the context does not.
+        await context.suspend();
+        await audio.play();
+        while (audio.currentTime < time + 0.05) await wait(5);
+        await context.resume();
+        await until(-0.25);
+        await context.close();
+        const later = audio.currentTime;
+        while (audio.currentTime < later + 0.05 && audio.currentTime >= later) await wait(5);
+        audio.pause();
+        log('done');"
+    );
+    let expected = "true 0 1\nInvalidStateError TypeError\nTypeError\nhears -0.5\nhears -0.25\nhears 0\n\
+        hears -0.25\nhears -0.25\nhears 0\ntrue\nhears -0.25\ndone";
+    assert_eq!(run_until(&mut page, &source, "done"), expected);
+}
+
+#[test]
+fn elements_from_elsewhere_are_silent_in_a_graph() {
+    let mut page = page_with_beep();
+    let source = format!(
+        "{LISTEN}
+        const context = new AudioContext();
+        const play = async mode => {{
+            const audio = new Audio();
+            audio.crossOrigin = mode;
+            audio.src = 'https://other.org/beep.wav';
+            const {{analyser, last, until}} = listen(context);
+            context.createMediaElementSource(audio).connect(analyser);
+            await audio.play();
+            if (mode !== null) await until(-0.5);
+            while (audio.currentTime < 0.3) {{
+                await wait(2);
+                if (mode === null && last().some(sample => sample !== 0)) return log('leaks');
+            }}
+            log('plays');
+            audio.pause();
+        }};
+        await play(null);
+        await play('anonymous');
+        log('done');"
+    );
+    assert_eq!(run_until(&mut page, &source, "done"), "plays\nhears -0.5\nplays\ndone");
+}
+
+#[test]
+fn elements_keep_their_graph_while_they_play() {
+    let mut page = page_with_beep();
+    let source = "await (async () => {
+            const audio = new Audio('beep.wav'), context = new AudioContext();
+            audio.loop = true;
+            context.createMediaElementSource(audio).connect(context.destination);
+            await audio.play();
+            all = [audio, context].map(object => new WeakRef(object));
+        })();
+        log('done');";
+    run_until(&mut page, source, "done");
+    let gone = "all.map(object => object.deref() === undefined)";
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    assert_eq!(page.eval(gone), "false,false");
+    page.run("all[0].deref().pause()");
+    for _ in 0..3 {
+        page.vm.collect_garbage();
+    }
+    assert_eq!(page.eval("all[0].deref() === undefined"), "true");
 }

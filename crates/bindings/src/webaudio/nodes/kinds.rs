@@ -2,8 +2,10 @@
 
 use super::{Layout, Node, Origin, construct, context, finish, param, started};
 use crate::dom::events;
+use crate::html::media;
 use crate::webaudio::buffer::{self, Buffer, check_array, fill_array, new_array, to_bytes};
 use crate::webaudio::param::{floats, to_doubles, to_floats};
+use crate::webaudio::route::{Route, Stream, Tap};
 use crate::webaudio::{
     Context, check, count_option, count_or, double_option, float, float_option, word, word_option,
 };
@@ -174,6 +176,44 @@ pub const BUFFER_SOURCE: Interface = interface("AudioBufferSourceNode")
             NONE
         }),
     ]);
+
+// The sound of `<audio>` and `<video>`.
+
+/// <https://webaudio.github.io/web-audio-api/#dom-audiocontext-createmediaelementsource>
+pub fn element_source(cx: &mut Cx, context: &Rc<Context>, origin: Origin) -> JsResult {
+    let element = match origin {
+        Origin::New(options) => cx.member(options, "mediaElement")?.unwrap_or_default(),
+        Origin::Method => cx.arg(0),
+    };
+    let node = cx.node_of(element).filter(|_| cx.is(element, "HTMLMediaElement"));
+    let Some(node) = node else { return cx.type_error("The argument is not an HTMLMediaElement") };
+    if context.live().is_none() {
+        return cx.type_error("The context is not an AudioContext");
+    }
+    let media = media::player_of(cx, node)?;
+    if media.has_route() {
+        return cx.throw("InvalidStateError", "The sound of this element goes to another node already");
+    }
+    let tap = Arc::<Tap>::default();
+    let stream = Stream::new(tap.clone(), f64::from(context.rate));
+    let processor = Processor::Feed(Box::new(stream));
+    let object =
+        finish(cx, context, origin, "MediaElementAudioSourceNode", processor, &[], Layout::default())?;
+    if let Some(node) = cx.state_of::<Node>(object) {
+        let mut elements = context.elements.borrow_mut();
+        elements.retain(|media| media.strong_count() > 0);
+        elements.push(Rc::downgrade(&media));
+        drop(elements);
+        media::set_route(cx, &media, Route::new(context, node.handle.clone(), tap));
+        cx.set_cached_in(object, "mediaElement", element);
+    }
+    Ok(object)
+}
+
+pub const ELEMENT_SOURCE: Interface = interface("MediaElementAudioSourceNode")
+    .extends("AudioNode")
+    .constructor(2, |cx| construct(cx, element_source))
+    .members(&[Get("mediaElement", |cx| cx.cached("mediaElement", |_| Ok(Value::Null)))]);
 
 // Oscillators and their waves.
 

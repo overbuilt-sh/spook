@@ -30,7 +30,7 @@ use crate::html::timers::Timers;
 use crate::post::{self, Commons, Post, Rest};
 use crate::svg::smil::Smil;
 use crate::wasm::{self, Machine};
-use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
+use crate::webidl::{Cx, Interface, Listener, Platform, State, WORKLET, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use crate::workers::{Inside, Running};
 use crate::wrappers::Wrappers;
@@ -219,6 +219,8 @@ pub struct World {
     pub commons: Arc<Commons>,
     /// Set if this is a worker.
     inside: OnceCell<Inside>,
+    /// Set if this is a worklet.
+    worklet: OnceCell<crate::webaudio::Scope>,
     pub workers: RefCell<Vec<Running>>,
     pub ports: RefCell<HashMap<u64, Known>>,
     pub channels: RefCell<HashMap<u64, Listening>>,
@@ -379,6 +381,7 @@ impl World {
             post,
             commons,
             inside: OnceCell::new(),
+            worklet: OnceCell::new(),
             workers: RefCell::default(),
             ports: RefCell::default(),
             channels: RefCell::default(),
@@ -449,6 +452,19 @@ impl World {
 
     pub fn set_inside(&self, inside: Inside) {
         _ = self.inside.set(inside);
+    }
+
+    /// Whether this is the world of a worklet, which is like that of a worker.
+    pub fn is_worklet(&self) -> bool {
+        self.scope == WORKLET
+    }
+
+    pub fn worklet(&self) -> Option<&crate::webaudio::Scope> {
+        self.worklet.get()
+    }
+
+    pub fn set_worklet(&self, scope: crate::webaudio::Scope) {
+        _ = self.worklet.set(scope);
     }
 
     /// Whether this is a worker that wants to end.
@@ -752,6 +768,9 @@ impl World {
         if let Some(service) = self.inside.get().and_then(|inside| inside.service.as_ref()) {
             service.trace(tracer);
         }
+        if let Some(scope) = self.worklet() {
+            scope.trace(tracer);
+        }
         self.navigables.borrow().iter().for_each(|n| tracer.object(n.proxy));
         self.tabs.borrow().iter().for_each(|n| tracer.object(n.proxy));
         // Documents stay as long as a window shows them.
@@ -851,6 +870,7 @@ impl World {
         for window in self.windows.borrow().iter().flatten() {
             window.animations.collected(is_live);
         }
+        self.audio.collected(is_live);
         for window in self.windows.borrow_mut().iter_mut() {
             if window.as_ref().is_some_and(|w| w.is_closed.get() && !is_live(w.global)) {
                 *window = None;
