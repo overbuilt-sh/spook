@@ -204,6 +204,7 @@ pub struct View {
     /// What scripts have to hear about: what was scrolled, and what still is.
     /// `None` stands for the page.
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
+    snap_events: RefCell<crate::snaps::Events>,
     /// Scrollbars that show, if any ever do.
     pub shows_bars: Cell<bool>,
     /// Whether there is a caret in text that cannot be changed too.
@@ -436,6 +437,7 @@ impl View {
             highlights: RefCell::default(),
             composing: RefCell::default(),
             scrolled: RefCell::default(),
+            snap_events: RefCell::default(),
             rests_at: Cell::default(),
             gesture_targets: RefCell::default(),
             glides: RefCell::default(),
@@ -2038,23 +2040,30 @@ impl View {
         }
     }
 
+    fn snap_rank(document: &Document) -> impl Fn(NodeId) -> u8 + '_ {
+        let Interaction { focused, target, .. } = document.interaction();
+        let holds = move |node: NodeId, inner: Option<NodeId>| {
+            inner.is_some_and(|inner| document.is_inclusive_descendant(inner, node))
+        };
+        // What the user is at matters more than other things in the same place.
+        move |node: NodeId| match () {
+            () if holds(node, focused) => 2,
+            () if holds(node, target) => 1,
+            () => 0,
+        }
+    }
+
     /// Has everything that scrolls stay with what it snapped to in the layout
     /// before: <https://drafts.csswg.org/css-scroll-snap-1/#re-snap>
     fn snap_again(&self, movers: &Tree) {
         let old = self.laid.borrow();
         let document = self.document.borrow();
-        let Interaction { focused, target, .. } = document.interaction();
-        let holds = |node: NodeId, inner: Option<NodeId>| {
-            inner.is_some_and(|inner| document.is_inclusive_descendant(inner, node))
-        };
-        // What the user is at matters more than other things in the same place.
-        let rank = |node: NodeId| match () {
-            () if holds(node, focused) => 2,
-            () if holds(node, target) => 1,
-            () => 0,
-        };
-        let again = |snaps: &Snaps, before: Option<&Snaps>, at, range, node: Option<NodeId>| {
+        let rank = Self::snap_rank(&document);
+        let mut events = self.snap_events.borrow_mut();
+        events.clear_missing(movers);
+        let mut again = |snaps: &Snaps, before: Option<&Snaps>, at, range, node: Option<NodeId>| {
             let to = snaps.again(before, at, range, &rank);
+            events.update(node, snaps.targets(to, &rank), true);
             if to != at {
                 self.note_scroll(node);
             }
@@ -2073,6 +2082,9 @@ impl View {
             if to != at {
                 self.offsets.borrow_mut().insert(node, to);
             }
+        }
+        if events.has_pending() {
+            self.signal.wake();
         }
     }
 
@@ -3744,6 +3756,9 @@ impl Embedder for View {
     }
 
     fn has_scrolled(&self) -> bool {
+        if self.snap_events.borrow().has_pending() {
+            return true;
+        }
         let [scrolled, resting] = &*self.scrolled.borrow();
         !scrolled.is_empty() || resting.iter().any(|&node| self.scroll_finished(node))
     }
@@ -3757,6 +3772,36 @@ impl Embedder for View {
             self.scrolls.set(self.scrolls.get() + 1);
         }
         [std::mem::take(scrolled), ended]
+    }
+
+    fn take_snap_changes(
+        &self,
+        moved: &[Option<NodeId>],
+        ended: &[Option<NodeId>],
+    ) -> Vec<spook_bindings::SnapChange> {
+        let mut events = self.snap_events.borrow_mut();
+        let laid = self.laid.borrow();
+        let Some(laid) = laid.as_ref() else { return events.take() };
+        let document = self.document.borrow();
+        let rank = Self::snap_rank(&document);
+        for (nodes, settled) in [(moved, false), (ended, true)] {
+            for &node in nodes {
+                let snaps = match node {
+                    Some(node) => laid.movers.of_node(node).and_then(|(_, s)| s.snaps.as_ref()),
+                    None => laid.movers.snaps.as_ref(),
+                };
+                let Some(snaps) = snaps else { continue };
+                let at = self.offset(node);
+                let to = if settled {
+                    at
+                } else {
+                    // Predict the destination, not intermediate stops passed by a glide.
+                    snaps.place(Aim { from: at, to: self.destination(node), is_directed: false })
+                };
+                events.update(node, snaps.targets(to, &rank), settled);
+            }
+        }
+        events.take()
     }
 
     fn element_at(&self, x: f64, y: f64) -> Option<NodeId> {
