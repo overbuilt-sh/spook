@@ -79,6 +79,14 @@ iframe { border: 2px inset }
 video { overflow: hidden }
 nobr { white-space: nowrap }
 hr { border: 1px solid gray; margin-block: .5em; color: gray }
+fieldset {
+  margin-inline: 2px; border: groove 2px ThreeDFace; padding-block: .35em .625em; padding-inline: .75em;
+  min-inline-size: min-content
+}
+legend { padding-inline: 2px }
+legend[align="left" i] { justify-self: left }
+legend[align="center" i] { justify-self: center }
+legend[align="right" i] { justify-self: right }
 
 button, input, select, textarea {
   display: inline-block; font-size: 13.333px; font-family: system-ui; font-weight: 400;
