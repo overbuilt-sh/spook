@@ -279,6 +279,9 @@ impl Cutter {
                 // What others keep at the breaks is not a part of this.
                 let kept = self.starts[first + 1..=last].iter().map(|from| self.clones.at(*from));
                 whole.rect.height -= kept.map(|[above, below]| above + below).sum::<f32>();
+                // But what goes past the ends of columns is.
+                let over = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
+                whole.rect.height += over.map(|[_, by]| by).sum::<f32>();
                 (Some(Rc::new(whole)), 0.0)
             }
         };
@@ -306,8 +309,9 @@ impl Cutter {
             let groups = groups.in_piece(&owners, origins.get(&index).map_or(&[], Vec::as_slice), &children);
             let above = (from + y - start - kept).max(0.0);
             let past = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
-            let past = past.filter(|[end, _]| self.index(end - 3.0 * SLACK) == index);
-            let over = past.map(|[_, by]| *by).fold(0.0, f32::max);
+            let past = past.map(|[end, by]| (self.index(end - 3.0 * SLACK), *by));
+            let over = past.clone().filter(|(at, _)| *at == index).map(|(_, by)| by).fold(0.0, f32::max);
+            let over_before: f32 = past.filter(|(at, _)| *at < index).map(|(_, by)| by).sum();
             let mut piece = Fragment {
                 rect: Rect {
                     y,
@@ -315,7 +319,9 @@ impl Cutter {
                     ..fragment.rect
                 },
                 children: crate::fragment::Fragments::with_grid(children, None, reading.clone(), None),
-                cut: whole.clone().map(|whole| Box::new(Cut { whole, at: [0.0, before + above] })),
+                cut: whole
+                    .clone()
+                    .map(|whole| Box::new(Cut { whole, at: [0.0, before + above + over_before] })),
                 ..fragment.clone()
             };
             if index != first && !clones {

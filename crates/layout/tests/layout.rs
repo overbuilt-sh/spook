@@ -2460,6 +2460,21 @@ fn gaps_after_full_columns_do_not_skip_one() {
 }
 
 #[test]
+fn pieces_with_overflow_are_from_a_taller_box() {
+    fn pieces(fragment: &Fragment, out: &mut Vec<[f32; 3]>) {
+        out.extend(fragment.cut.iter().map(|c| [c.whole.rect.height, c.at[1], fragment.rect.height]));
+        fragment.children.iter().for_each(|child| pieces(child, out));
+    }
+    let css = format!(
+        "{COLUMNS} #m{{height:60px}} #t{{height:200px}} b{{display:block;contain:size;height:100px}}"
+    );
+    let (_, tree) = run(&css, "<div id=m><div id=t><b></b><b></b></div></div>");
+    let mut out = Vec::new();
+    pieces(tree.root.as_ref().unwrap(), &mut out);
+    assert_eq!(out, [[200.0, 0.0, 100.0], [200.0, 100.0, 100.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
