@@ -58,6 +58,26 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn copy_closes_the_live_transfer_file_list_after_the_event() {
+    let mut page = load("<input id=field value=draft>");
+    run(
+        &mut page,
+        "field.focus();
+         let data, files, during;
+         document.addEventListener('copy', event => {
+           event.preventDefault();
+           data = event.clipboardData;
+           data.setData('text/plain', 'receipt');
+           data.items.add(new File(['abc'], 'receipt.txt'));
+           files = data.files;
+           during = files[0].name;
+         });",
+    );
+    assert_eq!(page.copy(false).unwrap().text, "receipt");
+    assert_eq!(run(&mut page, "[during, files.length, data.files.length].join()"), "receipt.txt,0,0");
+}
+
+#[test]
 fn disabling_the_active_field_prevents_edits_but_tab_still_works() {
     for field in ["<input id=q value=draft>", "<textarea id=q>draft</textarea>"] {
         for (disable, modifiers, destination) in

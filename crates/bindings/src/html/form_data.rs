@@ -69,13 +69,17 @@ fn value_of(cx: &mut Cx, entry: &Entry) -> Value {
 pub const FORM_DATA: Interface = interface("FormData")
     .everywhere()
     .constructor(0, |cx| {
+        let submitter = cx.nullable_node(1)?;
+        if submitter.is_some() && !cx.is(cx.arg(1), "HTMLElement") {
+            return cx.type_error("The submitter must be an HTML element");
+        }
         let entries = if cx.has(0) {
             let form = cx.node(0)?;
             if super::html_name(cx, form) != "form" {
                 return cx.type_error("The argument is not a form");
             }
-            let submitter = cx.nullable_node(1)?;
-            match entry_list(cx, form, submitter) {
+            forms::check_submitter(cx, form, submitter)?;
+            match entry_list(cx, form, submitter, Encoding::Utf8) {
                 Some(entries) => entries,
                 None => return cx.throw("InvalidStateError", "The form is being read already"),
             }
@@ -134,12 +138,17 @@ pub const FORM_DATA: Interface = interface("FormData")
     ]);
 
 /// What a form sends. `None` while its list is made already.
-pub fn entry_list(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Option<Entries> {
+pub fn entry_list(
+    cx: &mut Cx,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    charset: Encoding,
+) -> Option<Entries> {
     if cx.world.input.collecting.borrow().contains(&form) {
         return None;
     }
     cx.world.input.collecting.borrow_mut().push(form);
-    let entries = read(cx, form, submitter);
+    let entries = read(cx, form, submitter, charset);
     let object = cx.create("FormData", FormData(RefCell::new(entries))).unwrap_or_default();
     cx.hold(&[object]);
     if let Ok(target) = cx.wrap(form) {
@@ -152,7 +161,7 @@ pub fn entry_list(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Optio
     Some(entries.unwrap_or_default())
 }
 
-fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
+fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding) -> Entries {
     let mut entries = Vec::new();
     let controls = forms::listed_with_images(&cx.world.document.borrow(), form);
     for node in controls {
@@ -199,12 +208,9 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
             }
             "file" if element.extra.as_ref().is_some_and(|extra| !extra.files.is_empty()) => {
                 drop(document);
-                for file in super::files::of(cx, node) {
-                    if let Ok(file) = blob::object(cx, file) {
-                        cx.hold(&[file]);
-                        entries.push((name.clone(), Entry::File(file)));
-                    }
-                }
+                let files = super::files::selected(cx, node);
+                cx.hold(&files);
+                entries.extend(files.into_iter().map(|file| (name.clone(), Entry::File(file))));
             }
             "file" => {
                 drop(document);
@@ -219,7 +225,7 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
                 }
             }
             "hidden" if name.eq_ignore_ascii_case("_charset_") => {
-                entries.push((name, Entry::Text(charset_of(cx, form).name().to_owned())));
+                entries.push((name, Entry::Text(charset.name().to_owned())));
             }
             _ => {
                 let value = forms::value(&document, node);

@@ -179,6 +179,14 @@ pub fn button_type(cx: &mut Cx) -> JsResult {
 /// `form.requestSubmit(submitter)`
 pub fn request_submit(cx: &mut Cx) -> JsResult {
     let (form, submitter) = (cx.this_node()?, cx.nullable_node(0)?);
+    check_submitter(cx, form, submitter)?;
+    try_submit(cx, form, submitter);
+    Ok(Value::Undefined)
+}
+
+/// `requestSubmit` and `new FormData(form, submitter)` run the same checks,
+/// before dispatching any event that might change the association.
+pub(super) fn check_submitter(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> JsResult<()> {
     if let Some(button) = submitter {
         let (is_button, fits) = {
             let document = cx.world.document.borrow();
@@ -191,8 +199,7 @@ pub fn request_submit(cx: &mut Cx) -> JsResult {
             return cx.throw("NotFoundError", "The button belongs to another form");
         }
     }
-    try_submit(cx, form, submitter);
-    Ok(Value::Undefined)
+    Ok(())
 }
 
 /// Submits a form unless its values or a script say no.
@@ -237,7 +244,8 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     if cx.world.window_for(form).is_some_and(is_in_sandbox) {
         return;
     }
-    let Some(entries) = form_data::entry_list(cx, form, submitter) else { return };
+    let charset = form_data::charset_of(cx, form);
+    let Some(entries) = form_data::entry_list(cx, form, submitter, charset) else { return };
     let choose = |own: &str, of_form: &str| {
         let value =
             submitter.and_then(|n| mutation::attr(cx, n, own)).or_else(|| mutation::attr(cx, form, of_form));
@@ -289,7 +297,6 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     } else {
         ReferrerPolicy::Unset
     };
-    let charset = form_data::charset_of(cx, form);
     if method != "post" || url.scheme() == "file" {
         url.set_query(Some(&form_data::to_query(cx, &entries, charset)));
         let mut request = Request::get(url, client);
@@ -369,8 +376,8 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                     }
                     cx.world.input.reset_edits(&document, node);
                     drop(document);
-                    if file && cx.world.input.files.borrow().contains_key(&node) {
-                        files::set(cx, node, Vec::new());
+                    if file {
+                        files::clear(cx, node);
                     }
                 }
                 _ if element.is_custom_control() => {
@@ -721,7 +728,7 @@ pub fn set_input_value(cx: &mut Cx) -> JsResult {
     let kind = cx.world.document.borrow().element(node).map_or("text", Element::input_type);
     match access(kind) {
         Access::Value => set_value(cx, node, &text),
-        Access::File if text.is_empty() => files::set(cx, node, Vec::new()),
+        Access::File if text.is_empty() => files::clear(cx, node),
         Access::File => return cx.throw("InvalidStateError", "Scripts cannot choose files"),
         _ => mutation::set_attr(cx, node, "value", &text),
     }

@@ -28,6 +28,7 @@ enum Access {
 
 struct Transfer {
     entries: RefCell<Vec<Entry>>,
+    file_list: Cell<Option<Value>>,
     access: Cell<Access>,
     drop_effect: RefCell<String>,
     effect_allowed: RefCell<String>,
@@ -35,6 +36,9 @@ struct Transfer {
 
 impl State for Transfer {
     fn trace(&self, tracer: &mut Tracer) {
+        if let Some(list) = self.file_list.get() {
+            tracer.value(list);
+        }
         for entry in self.entries.borrow().iter() {
             if let Entry::File(file) = entry {
                 tracer.value(*file);
@@ -47,6 +51,7 @@ impl Transfer {
     fn new(entries: Vec<Entry>, access: Access) -> Self {
         Self {
             entries: RefCell::new(entries),
+            file_list: Cell::new(None),
             access: Cell::new(access),
             drop_effect: RefCell::new("none".to_owned()),
             effect_allowed: RefCell::new("none".to_owned()),
@@ -65,11 +70,24 @@ impl Transfer {
     }
 
     fn files(&self) -> Vec<Value> {
-        let files = self.seen().into_iter().filter_map(|entry| match entry {
-            Entry::File(file) => Some(file),
-            Entry::Text(..) => None,
-        });
-        files.collect()
+        if self.access.get() == Access::None {
+            return Vec::new();
+        }
+        self.entries
+            .borrow()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::File(file) => Some(*file),
+                Entry::Text(..) => None,
+            })
+            .collect()
+    }
+
+    fn clear(&self, cx: &Cx) {
+        self.entries.borrow_mut().clear();
+        if let Some(list) = self.file_list.get() {
+            files::change(cx, list, Vec::clear);
+        }
     }
 }
 
@@ -86,6 +104,7 @@ pub fn new(cx: &mut Cx, can_change: bool, items: &[(String, String)]) -> Value {
 pub fn close(cx: &Cx, transfer: Value) {
     if let Some(transfer) = cx.state_of::<Transfer>(transfer) {
         transfer.access.set(Access::None);
+        transfer.clear(cx);
     }
 }
 
@@ -207,8 +226,13 @@ pub const DATA_TRANSFER: Interface = interface("DataTransfer")
         }),
         Get("types", types),
         Get("files", |cx| {
-            let files = cx.state::<Transfer>()?.files();
-            files::list_with(cx, files)
+            let transfer = cx.state::<Transfer>()?;
+            if let Some(list) = transfer.file_list.get() {
+                return Ok(list);
+            }
+            let list = files::list_with(cx, transfer.files())?;
+            transfer.file_list.set(Some(list));
+            Ok(list)
         }),
         Method("getData", 1, get_data),
         Method("setData", 2, set_data),
@@ -250,7 +274,10 @@ fn transfer_of(cx: &mut Cx) -> JsResult<Rc<Transfer>> {
 
 fn add(cx: &mut Cx) -> JsResult {
     let transfer = transfer_of(cx)?;
-    let entry = if !cx.has(1) && cx.state_of::<Blob>(cx.arg(0)).is_some() {
+    let entry = if cx.arg_count() == 1 {
+        if !cx.is(cx.arg(0), "File") {
+            return cx.type_error("A single argument must be a File");
+        }
         Entry::File(cx.arg(0))
     } else {
         let (text, kind) = (cx.string(0)?, cx.string(1)?.to_ascii_lowercase());
@@ -265,6 +292,11 @@ fn add(cx: &mut Cx) -> JsResult {
         return cx.throw("NotSupportedError", "There is a text of this type already");
     }
     transfer.entries.borrow_mut().push(entry.clone());
+    if let Entry::File(file) = entry
+        && let Some(list) = transfer.file_list.get()
+    {
+        files::change(cx, list, |files| files.push(file));
+    }
     let transfer = cx.state::<ItemList>()?.0;
     cx.create("DataTransferItem", Item { entry, transfer })
 }
@@ -279,15 +311,21 @@ pub const DATA_TRANSFER_ITEM_LIST: Interface =
                 return cx.throw("InvalidStateError", "This cannot be changed");
             }
             let mut entries = transfer.entries.borrow_mut();
-            if index < entries.len() {
-                entries.remove(index);
+            if index < entries.len()
+                && let Entry::File(_) = entries.remove(index)
+                && let Some(list) = transfer.file_list.get()
+            {
+                let at = entries[..index].iter().filter(|entry| matches!(entry, Entry::File(_))).count();
+                files::change(cx, list, |files| {
+                    files.remove(at);
+                });
             }
             Ok(Value::Undefined)
         }),
         Method("clear", 0, |cx| {
             let transfer = transfer_of(cx)?;
             if transfer.access.get() == Access::Change {
-                transfer.entries.borrow_mut().clear();
+                transfer.clear(cx);
             }
             Ok(Value::Undefined)
         }),

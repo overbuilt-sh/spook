@@ -14,14 +14,12 @@ use crate::dom::text::length;
 use crate::dom::{events, mutation};
 use crate::editing::typing;
 use crate::embedder::{Alignment, Behavior, Clip, TextStep, TextUnit};
-use crate::fetch::blob::Blob;
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
 use spook_dom::{Document, Element, Interaction, NodeId};
 use spook_js::{Value, Vm};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -92,8 +90,6 @@ pub struct Input {
     /// The button that the space bar is pressed on.
     held: Cell<Option<NodeId>>,
     pub clicking: RefCell<Vec<NodeId>>,
-    /// What the user chose for controls.
-    pub files: RefCell<HashMap<NodeId, Vec<Blob>>>,
     /// Whether a link that is clicked now opens in another tab, and whether that
     /// is in front.
     pub beside: Cell<Option<bool>>,

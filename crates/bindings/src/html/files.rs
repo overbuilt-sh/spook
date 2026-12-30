@@ -9,6 +9,8 @@ use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// A control wants files, which the host answers with [`give`].
@@ -65,71 +67,135 @@ pub fn give(vm: &mut Vm, world: &Rc<World>, node: NodeId, files: Vec<ChosenFile>
             name: Some(file.name),
             modified: file.modified,
         };
-        set(cx, node, files.into_iter().map(new).collect());
+        let mut values = Vec::with_capacity(files.len());
+        for file in files {
+            let Ok(value) = blob::object(cx, new(file)) else { return };
+            cx.hold(&[value]);
+            values.push(value);
+        }
+        let Ok(object) = cx.wrap(node) else { return };
+        let Ok(list) = list_with(cx, values) else { return };
+        assign(cx, node, object, list);
         fire_input(cx, node);
         events::fire_at(cx, node, "change", true, false);
     });
 }
 
-pub fn set(cx: &mut Cx, node: NodeId, files: Vec<Blob>) {
-    let names = files.iter().map(|file| file.name.clone().unwrap_or_default()).collect();
-    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
-        element.extra_mut().files = names;
-    }
-    if files.is_empty() {
-        cx.world.input.files.borrow_mut().remove(&node);
-    } else {
-        cx.world.input.files.borrow_mut().insert(node, files);
-    }
-    if let Ok(object) = cx.wrap(node)
-        && let Ok(list) = list(cx, node)
-    {
-        cx.set_cached_in(object, "files", list);
-    }
+/// The input's wrapper traces its list. A transfer can still change that list
+/// after assignment; the reverse links update labels without rooting inputs.
+#[derive(Default)]
+struct FileList {
+    files: RefCell<Vec<Value>>,
+    controls: RefCell<HashSet<NodeId>>,
 }
-
-pub fn of(cx: &Cx, node: NodeId) -> Vec<Blob> {
-    cx.world.input.files.borrow().get(&node).cloned().unwrap_or_default()
-}
-
-struct FileList(Vec<Value>);
 
 impl State for FileList {
     fn trace(&self, tracer: &mut Tracer) {
-        self.0.iter().for_each(|file| tracer.value(*file));
+        self.files.borrow().iter().for_each(|file| tracer.value(*file));
     }
 }
 
-fn list(cx: &mut Cx, node: NodeId) -> JsResult {
-    let mut files = Vec::new();
-    for file in of(cx, node) {
-        let file = blob::object(cx, file)?;
-        cx.hold(&[file]);
-        files.push(file);
+impl FileList {
+    fn update_names(&self, cx: &Cx, node: NodeId) {
+        let names =
+            self.files.borrow().iter().filter_map(|v| cx.state_of::<Blob>(*v)?.name.clone()).collect();
+        if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+            element.extra_mut().files = names;
+        }
     }
-    cx.create("FileList", FileList(files))
+}
+
+fn cached(cx: &Cx, node: NodeId) -> Option<Value> {
+    let object = cx.world.wrapper(node)?;
+    let platform = cx.world.platform(cx.vm, object.into())?;
+    platform.cache.borrow().iter().find(|(key, _)| *key == "files").map(|(_, value)| *value)
+}
+
+pub(super) fn selected(cx: &Cx, node: NodeId) -> Vec<Value> {
+    cached(cx, node)
+        .and_then(|list| cx.state_of::<FileList>(list))
+        .map_or_else(Vec::new, |list| list.files.borrow().clone())
+}
+
+fn detach(cx: &Cx, node: NodeId) {
+    let Some(object) = cx.world.wrapper(node) else { return };
+    let Some(platform) = cx.world.platform(cx.vm, object.into()) else { return };
+    platform.cache.borrow_mut().retain(|(key, value)| {
+        if *key != "files" {
+            return true;
+        }
+        if let Some(list) = cx.state_of::<FileList>(*value) {
+            list.controls.borrow_mut().remove(&node);
+        }
+        false
+    });
+}
+
+fn assign(cx: &mut Cx, node: NodeId, object: Value, value: Value) {
+    let Some(list) = cx.state_of::<FileList>(value) else { return };
+    detach(cx, node);
+    cx.set_cached_in(object, "files", value);
+    list.controls.borrow_mut().insert(node);
+    list.update_names(cx, node);
+}
+
+pub(super) fn clear(cx: &Cx, node: NodeId) {
+    detach(cx, node);
+    if let Some(extra) = cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_mut()) {
+        extra.files = Box::default();
+    }
+}
+
+/// Crossing into or out of filename mode resets the dirty value flag.
+pub(super) fn type_changed(cx: &Cx, node: NodeId) {
+    clear(cx, node);
+    let mut document = cx.world.document.borrow_mut();
+    if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_mut()) {
+        extra.value = None;
+        extra.user_edited = false;
+        extra.selection = (0, 0);
+        extra.composing = None;
+    }
+    cx.world.input.reset_edits(&document, node);
 }
 
 /// A list of `File` objects.
-pub fn list_with(cx: &mut Cx, files: Vec<Value>) -> JsResult {
-    cx.create("FileList", FileList(files))
+pub(super) fn list_with(cx: &mut Cx, files: Vec<Value>) -> JsResult {
+    cx.create("FileList", FileList { files: RefCell::new(files), ..FileList::default() })
+}
+
+pub(super) fn change(cx: &Cx, value: Value, change: impl FnOnce(&mut Vec<Value>)) {
+    let Some(list) = cx.state_of::<FileList>(value) else { return };
+    change(&mut list.files.borrow_mut());
+    list.controls.borrow_mut().retain(|node| {
+        if cached(cx, *node) != Some(value) {
+            return false;
+        }
+        list.update_names(cx, *node);
+        true
+    });
 }
 
 /// `input.files`
 pub fn files(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let is_file = cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "file");
-    if is_file { cx.cached("files", |cx| list(cx, node)) } else { Ok(Value::Null) }
+    if is_file { cx.cached("files", |cx| list_with(cx, Vec::new())) } else { Ok(Value::Null) }
 }
 
 /// `input.files = other.files`
 pub fn set_files(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
+    let value = cx.arg(0);
+    if value.is_nullish() {
+        return Ok(Value::Undefined);
+    }
+    if cx.state_of::<FileList>(value).is_none() {
+        return cx.type_error("The selection must be a FileList");
+    }
     let is_file = cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "file");
-    if let Some(list) = cx.state_of::<FileList>(cx.arg(0)).filter(|_| is_file) {
-        let files = list.0.iter().filter_map(|file| cx.state_of::<Blob>(*file));
-        let files = files.map(|file| Blob::clone(&file)).collect();
-        set(cx, node, files);
+    if is_file {
+        assign(cx, node, cx.this, value);
     }
     Ok(Value::Undefined)
 }
@@ -142,10 +208,10 @@ pub fn fake_path(cx: &Cx, node: NodeId) -> String {
 }
 
 pub const FILE_LIST: Interface = interface("FileList").class(|| Rc::new(Indexed)).members(&[
-    Get("length", |cx| Ok(cx.state::<FileList>()?.0.len().into())),
+    Get("length", |cx| Ok(cx.state::<FileList>()?.files.borrow().len().into())),
     Method("item", 1, |cx| {
         let index = cx.ulong(0)?;
-        Ok(cx.state::<FileList>()?.0.get(index as usize).copied().unwrap_or(Value::Null))
+        Ok(cx.state::<FileList>()?.files.borrow().get(index as usize).copied().unwrap_or(Value::Null))
     }),
     ArrayLike,
 ]);
@@ -160,12 +226,12 @@ fn list_of(vm: &mut Vm, object: ObjectId) -> Option<Rc<FileList>> {
 impl HostClass for Indexed {
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         let PropertyKey::Index(index) = key else { return Ok(None) };
-        let file = list_of(vm, object).and_then(|list| list.0.get(index as usize).copied());
+        let file = list_of(vm, object).and_then(|list| list.files.borrow().get(index as usize).copied());
         Ok(file.map(|file| (file, Flags(Flags::ENUMERABLE.0 | Flags::CONFIGURABLE.0))))
     }
 
     fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
-        let count = list_of(vm, object).map_or(0, |list| list.0.len());
+        let count = list_of(vm, object).map_or(0, |list| list.files.borrow().len());
         Ok((0..count as u32).map(PropertyKey::Index).collect())
     }
 }

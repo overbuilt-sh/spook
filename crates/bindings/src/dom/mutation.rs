@@ -489,6 +489,8 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         shadow = extra.shadow_root.take();
         extra.attribute_nodes.clear();
         extra.form = None;
+        // A clone has no selected files, including the names used for layout.
+        extra.files = Box::default();
         if element.name == "output" {
             extra.value = None;
         }
