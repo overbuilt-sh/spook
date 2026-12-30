@@ -3480,12 +3480,7 @@ fn deleting_list_and_paragraph_boundaries_joins_lines_in_one_history_step() {
                 "li.firstChild",
                 "abcdef<ul><li>ghi</li></ul>jkl",
             ),
-            (
-                "abc<ul><li>def</li></ul>ghi",
-                "li.firstChild",
-                "q.lastChild",
-                "abc<ul><li>defghi</li></ul>",
-            ),
+            ("abc<ul><li>def</li></ul>ghi", "li.firstChild", "q.lastChild", "abc<ul><li>defghi</li></ul>"),
             ("<p>abc</p><p>def</p>", "q.firstChild.firstChild", "q.lastChild.firstChild", "<p>abcdef</p>"),
         ] {
             let mut page = load(&format!("<div contenteditable id=q>{html}</div>"));
