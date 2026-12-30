@@ -305,7 +305,8 @@ fn feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> {
         None => size_feature(cursor),
         Some(name) if name.eq_ignore_ascii_case("style") => style_query(cursor),
         Some(name) if name.eq_ignore_ascii_case("anchored") => {
-            let query = fallback(None, cursor).map(Condition::Test)
+            let query = fallback(None, cursor)
+                .map(Condition::Test)
                 .or_else(|| Condition::parse(cursor, &fallback))?;
             Some(Feature::Anchored(query))
         }

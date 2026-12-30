@@ -1217,8 +1217,17 @@ const CUE_DEFAULTS: [Declaration; 4] = [
 impl Parts {
     /// In the order of [`PARTS`].
     fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()], cue_sized: bool) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop, scroll_marker, scroll_marker_group, cue] =
-            styles;
+        let [
+            before,
+            after,
+            marker,
+            first_letter,
+            placeholder,
+            backdrop,
+            scroll_marker,
+            scroll_marker_group,
+            cue,
+        ] = styles;
         let parts = Self {
             before,
             after,

@@ -868,7 +868,9 @@ impl View {
                 if style.containment(false).width {
                     sizes.push((node, content_size(&place, style)));
                 }
-                if style.container_type.anchored() && let Some(index) = place.fallback {
+                if style.container_type.anchored()
+                    && let Some(index) = place.fallback
+                {
                     choices.push((node, index));
                 }
             }

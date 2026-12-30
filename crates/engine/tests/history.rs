@@ -472,9 +472,10 @@ fn live_frame_traversal_preserves_parent_state_after_a_sibling_is_removed() {
     page.go_back();
     page.wait();
     assert_eq!(page.evaluate("log.join()").as_deref(), Ok("SecurityError,#one,1,true,true,hash"));
+    page.evaluate("log.length = 0").unwrap();
     page.go_forward();
     page.wait();
-    let state = "[log.slice(5).join(), w.document === doc, history.state === cached,
+    let state = "[log.join(), w.document === doc, history.state === cached,
         cached.self === cached, cached.right.n, shared.n, location.hash, history.length,
         blank.contentDocument.URL].join()";
     assert_eq!(
@@ -896,10 +897,7 @@ fn fragment_and_back_handlers_see_committed_state_and_can_take_over_scrolling() 
         onhashchange=e=>log.push('hash'+new URL(e.newURL).hash);
         location.hash='deep%20link';
         [log.join(),scrollY,document.activeElement.id].join('|')";
-    assert_eq!(
-        page.evaluate(script).unwrap(),
-        "entry#deep%20link,pop#deep%20link,true,240|1100|deep link"
-    );
+    assert_eq!(page.evaluate(script).unwrap(), "entry#deep%20link,pop#deep%20link,true,240|1100|deep link");
     page.wait();
     assert_eq!(page.evaluate("log.at(-1)").unwrap(), "hash#deep%20link");
     page.evaluate("log=[]; leftPane.scrollTop=0; rightPane.scrollTop=0; scrollTo(0,600)").unwrap();

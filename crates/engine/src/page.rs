@@ -883,9 +883,10 @@ impl Page {
             self.shown.view.wake_at(later);
         }
         let is_complete = self.shown.is_complete();
-        let automatic = self.history.get(self.current).is_some_and(|entry| {
-            entry.place.document == self.shown.id && !entry.place.manual_scroll.get()
-        });
+        let automatic = self
+            .history
+            .get(self.current)
+            .is_some_and(|entry| entry.place.document == self.shown.id && !entry.place.manual_scroll.get());
         self.shown.view.restore_boxes(automatic);
         if self.shown.wants_filling() && !self.shown.view.is_parsing.get() {
             self.shown.fill_in(is_complete, self.history.get(self.current));

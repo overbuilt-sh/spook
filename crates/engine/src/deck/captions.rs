@@ -121,13 +121,7 @@ impl Ink<'_> {
 impl Row {
     /// `start` is in the decoded cue; grapheme ends are relative to this row.
     /// Keep a cluster together using the style of its first code point.
-    fn shape(
-        fonts: &Fonts,
-        base: &FontRequest,
-        cue: &webvtt::Caption,
-        start: usize,
-        ends: &[usize],
-    ) -> Self {
+    fn shape(fonts: &Fonts, base: &FontRequest, cue: &webvtt::Caption, start: usize, ends: &[usize]) -> Self {
         let len = *ends.last().unwrap();
         let text = &cue.text[start..start + len];
         let mut runs = Vec::new();
@@ -360,13 +354,7 @@ impl Lines {
 
     /// Only complete boxes may enter placement. A rejected cue leaves the
     /// shared row allowance available for later cues.
-    fn wrap(
-        font: &FontRequest,
-        width: f32,
-        fonts: &Fonts,
-        cue: &webvtt::Caption,
-        limit: usize,
-    ) -> Vec<Row> {
+    fn wrap(font: &FontRequest, width: f32, fonts: &Fonts, cue: &webvtt::Caption, limit: usize) -> Vec<Row> {
         let mut rows = Vec::new();
         if width <= 0.0 || limit == 0 {
             return rows;

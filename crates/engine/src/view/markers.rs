@@ -53,7 +53,10 @@ impl View {
     ) -> Option<NodeId> {
         let style = map.get(&host)?;
         if !(style.overflow_x.scrolls() || style.overflow_y.scrolls())
-            || style.parts.as_ref().and_then(|p| p.scroll_marker_group.as_ref())
+            || style
+                .parts
+                .as_ref()
+                .and_then(|p| p.scroll_marker_group.as_ref())
                 .is_some_and(|p| p.display == Display::None)
         {
             return None;

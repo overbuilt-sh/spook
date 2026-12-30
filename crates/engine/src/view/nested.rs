@@ -151,8 +151,11 @@ impl View {
 
     pub(crate) fn may_restore_box(&self, node: NodeId) -> bool {
         eligible(&self.document.borrow(), self.root, node)
-            && self.nested.borrow().touched.as_ref().is_some_and(|touched| {
-                touched.len() < MAX_BOXES && !touched.contains(&node)
-            })
+            && self
+                .nested
+                .borrow()
+                .touched
+                .as_ref()
+                .is_some_and(|touched| touched.len() < MAX_BOXES && !touched.contains(&node))
     }
 }
