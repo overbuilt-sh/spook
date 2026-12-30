@@ -530,6 +530,34 @@ fn text_indent_can_be_for_other_lines() {
 }
 
 #[test]
+fn overflow_clip_margins_move_where_content_is_cut_off() {
+    let clip = |css: &str| {
+        let css = format!("#t{{width:60px;height:40px;padding:10px;border:5px solid;{css}}}");
+        let (_, tree) = run(&css, "<div id=t></div>");
+        let mut found = Vec::new();
+        clips(tree.root.as_ref().unwrap(), &mut found);
+        found
+    };
+    assert_eq!(clip("overflow:clip"), [[5.0, 5.0, 80.0, 60.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:3px"), [[2.0, 2.0, 86.0, 66.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:border-box"), [[0.0, 0.0, 90.0, 70.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:content-box 1px"), [[14.0, 14.0, 62.0, 42.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:-50px"), [[55.0, 55.0, 0.0, 0.0]]);
+    assert_eq!(clip("contain:paint;overflow-clip-margin:3px"), [[2.0, 2.0, 86.0, 66.0]]);
+    // What scrolls is cut off where it does.
+    for overflow in ["hidden", "auto", "scroll"] {
+        let css = format!("overflow:{overflow};overflow-clip-margin:3px");
+        assert_eq!(clip(&css), clip(&format!("overflow:{overflow}")), "{overflow}");
+    }
+    assert!(clip("overflow-clip-margin:3px").is_empty());
+}
+
+fn clips(fragment: &Fragment, out: &mut Vec<[f32; 4]>) {
+    out.extend(fragment.clip().map(|clip| [clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height]));
+    fragment.children.iter().for_each(|child| clips(child, out));
+}
+
+#[test]
 fn lines_end_between_words_without_spaces() {
     let lines =
         [[0.0, 0.0, 40.0, 20.0], [40.0, 0.0, 30.0, 20.0], [70.0, 0.0, 40.0, 20.0], [0.0, 20.0, 30.0, 20.0]];

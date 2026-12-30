@@ -27,7 +27,7 @@ use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::corners;
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::anchor;
-use crate::values::background::{BackgroundStyle, Shadow};
+use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
 use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
@@ -46,9 +46,9 @@ use crate::values::transform::{OffsetPosition, Transform, TransformStyle, is_onl
 use crate::values::typed::resolved;
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
-    BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WIDE_KEYWORDS,
-    WritingMode, longhands, parse_property, placed,
+    BorderStyle, ClipMargin, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle,
+    LengthPercentage, LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value,
+    WIDE_KEYWORDS, WritingMode, longhands, parse_property, placed,
 };
 use std::fmt::Write;
 use std::rc::Rc;
@@ -410,6 +410,19 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
+        "overflow-clip-margin"
+            if matches!(declarations.first(), Some(Declaration { value: Value::ClipMargin(_), .. })) =>
+        {
+            let Some(Value::ClipMargin(margin)) = declarations.first().map(|d| &d.value) else {
+                return None;
+            };
+            let words = parts::words(&text);
+            let by = words.into_iter().find(|word| !word.to_ascii_lowercase().ends_with("-box"));
+            return Some(clip_margin(
+                margin.area,
+                by.filter(|by| !matches!(*by, "0" | "0px")).map(str::to_owned),
+            ));
+        }
         "text-indent" if matches!(declarations.first().map(|d| &d.value), Some(Value::TextIndent(_))) => {
             let mut words = parts::words(&text);
             words.sort_by_key(|word| match *word {
@@ -689,6 +702,16 @@ fn function_name(name: &str) -> &str {
         return name;
     }
     AXES.into_iter().find(|known| known.eq_ignore_ascii_case(name)).unwrap_or(name)
+}
+
+/// Only what is needed of an `overflow-clip-margin`.
+fn clip_margin(area: BoxArea, by: Option<String>) -> String {
+    let area = match area {
+        BoxArea::Border => "border-box",
+        BoxArea::Content => "content-box",
+        _ => return by.unwrap_or_else(|| "0px".to_owned()),
+    };
+    by.map_or_else(|| area.to_owned(), |by| format!("{area} {by}"))
 }
 
 /// A length in a computed value.
@@ -1371,6 +1394,10 @@ impl ComputedStyle {
             "interpolate-size" => on(self.interpolate_size, "allow-keywords", "numeric-only"),
             "cursor" => word(self.cursor.name()),
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
+            "overflow-clip-margin" => {
+                let ClipMargin { area, by } = self.clip_margin;
+                clip_margin(area, Some(px(by)).filter(|_| by != 0.0))
+            }
             "overflow-x" => word(overflow(self.overflow_x)),
             "overflow-y" => word(overflow(self.overflow_y)),
             "width" => size(&self.width, "auto"),

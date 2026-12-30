@@ -360,7 +360,15 @@ fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
         size[0] = size[0].max(x + fragment.rect.width);
         size[1] = size[1].max(y + fragment.rect.height);
     }
-    if fragment.clip().is_some() {
+    if let Some(clip) = fragment.clip() {
+        // What shows in the margin around the box counts.
+        let (left, top) = (x - fragment.rect.x, y - fragment.rect.y);
+        let ends = [left + clip.rect.x + clip.rect.width, top + clip.rect.y + clip.rect.height];
+        if ends[0] > x + fragment.rect.width || ends[1] > y + fragment.rect.height {
+            let mut inside = [f32::NEG_INFINITY; 2];
+            fragment.children.iter().for_each(|child| reach(child, x, y, &mut inside));
+            *size = [0, 1].map(|axis| size[axis].max(inside[axis].min(ends[axis])));
+        }
         return;
     }
     if fragment.children.summary().is_simple {

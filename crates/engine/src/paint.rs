@@ -1104,7 +1104,7 @@ impl<'a> Painter<'a, '_> {
             // the full inset from the outer contour, as for a thicker border.
             let corners = match border {
                 Some(widths) if shadow.spread > 0.0 => radii.inset(widths.map(|w| w + shadow.spread)),
-                _ => grow_radii(edge_radii, [rect[2], rect[3]], spread),
+                _ => edge_radii.grown([spread; 4], [rect[2], rect[3]]),
             };
             let shape = ([x + shadow.offset[0], y + shadow.offset[1], width, height], corners);
             let (color, blur) = (shadow.color.unwrap_or(current), shadow.blur);
@@ -1416,7 +1416,7 @@ impl<'a> Painter<'a, '_> {
                     // Not further in than the middle.
                     let reach = reach.max(outline.width - rect.width.min(rect.height) / 2.0);
                     // The inner edge goes along the corners of the box.
-                    let inner = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
+                    let inner = radii.grown([reach - outline.width; 4], [rect.width, rect.height]);
                     let radii = inner.inset([-outline.width; 4]);
                     let item = DisplayItem::Border {
                         rect: grow(area, reach),
@@ -2058,24 +2058,4 @@ fn sides(rect: Rect) -> [f32; 4] {
 
 fn grow([x, y, width, height]: [f32; 4], by: f32) -> [f32; 4] {
     [x - by, y - by, (width + 2.0 * by).max(0.0), (height + 2.0 * by).max(0.0)]
-}
-
-/// Corners of something `by` further out. Sharp ones stay sharp, and nearly
-/// sharp ones change little: <https://drafts.csswg.org/css-backgrounds/#shadow-shape>
-fn grow_radii(radii: Radii, size: [f32; 2], by: f32) -> Radii {
-    let lengths = radii.lengths.map(|[x, y]| {
-        if x <= 0.0 || y <= 0.0 {
-            return [0.0; 2];
-        }
-        // How much of the box is part of the corners.
-        let coverage = 2.0 * (x / size[0]).min(y / size[1]);
-        [x, y].map(|radius| {
-            if by <= 0.0 || radius > by || coverage > 1.0 {
-                return (radius + by).max(0.0);
-            }
-            let sharpness = (1.0 - radius / by).powi(3) * (1.0 - coverage.powi(3));
-            radius + by * (1.0 - sharpness)
-        })
-    });
-    Radii { lengths, ..radii }
 }

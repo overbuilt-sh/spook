@@ -5,7 +5,9 @@ use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
 use spook_css::svg::SvgProperty;
-use spook_css::{Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Radii, WritingMode};
+use spook_css::{
+    ClipMargin, Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Radii, WritingMode,
+};
 use spook_dom::NodeId;
 use spook_text::ShapedText;
 use std::rc::Rc;
@@ -549,14 +551,31 @@ impl Fragment {
         if !is_box || !(all || style.clips_overflow()) {
             return None;
         }
-        let Edges { top, right, bottom, left } = self.border;
+        let mut edge = self.border;
+        if style.clip_margin != ClipMargin::default() {
+            let insets = style.clip_insets(edge, self.rect.width, self.is_replaced());
+            // The rest of the box goes on beyond where it is cut.
+            let own = self.own_sides();
+            let pick = |own, inset, border| if own { inset } else { border };
+            edge = Edges {
+                top: pick(own.top, insets.top, edge.top),
+                right: pick(own.right, insets.right, edge.right),
+                bottom: pick(own.bottom, insets.bottom, edge.bottom),
+                left: pick(own.left, insets.left, edge.left),
+            };
+        }
+        let Edges { top, right, bottom, left } = edge;
         let mut rect = Rect {
             x: self.rect.x + left,
             y: self.rect.y + top,
             width: (self.rect.width - left - right).max(0.0),
             height: (self.rect.height - top - bottom).max(0.0),
         };
-        let mut radii = self.corner_radii().inset([top, right, bottom, left]);
+        let sides = [top, right, bottom, left];
+        let mut radii = match sides.iter().all(|side| *side >= 0.0) {
+            true => self.corner_radii().inset(sides),
+            false => self.corner_radii().grown(sides.map(|side| -side), [self.rect.width, self.rect.height]),
+        };
         // `clip` can leave the other axis open.
         const FAR: f32 = 1e6;
         if style.overflow_x == Overflow::Visible && !all {

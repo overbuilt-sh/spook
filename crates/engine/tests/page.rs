@@ -72,6 +72,23 @@ fn number_arrows_paint_on_the_hit_tested_side() {
 }
 
 #[test]
+fn content_in_an_overflow_clip_margin_is_hit_and_scrolled_to() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:0}#o{width:100px}#c{width:50px;height:50px;border:2px solid;
+         overflow:clip;overflow-clip-margin:20px}#i{width:200px;height:20px}</style>
+         <div id=o><div id=c><div id=i></div></div></div>",
+        None,
+    );
+    let hits = "[60, 71, 80].map(x => document.elementFromPoint(x, 10).id).join()";
+    assert_eq!(page.evaluate(hits).unwrap(), "i,i,o");
+    // Up to 72 pixels, and only if that is more than the box has.
+    assert_eq!(page.evaluate("o.style.width = '30px'; o.scrollWidth").unwrap(), "72");
+    assert_eq!(page.evaluate("c.style.overflowClipMargin = '1px'; o.scrollWidth").unwrap(), "54");
+    assert_eq!(page.evaluate("document.elementFromPoint(60, 10).id").unwrap(), "");
+}
+
+#[test]
 fn ranges_and_carets_follow_the_space_between_scripts() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

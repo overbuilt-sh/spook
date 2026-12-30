@@ -236,6 +236,30 @@ fn text_indent_takes_keywords_in_any_order() {
 }
 
 #[test]
+fn overflow_clip_margin_grammar_and_cssom() {
+    for (given, specified, computed) in [
+        ("0", "0px", "0px"),
+        ("-10px", "-10px", "-10px"),
+        ("padding-box", "0px", "0px"),
+        ("10px Padding-Box", "10px", "10px"),
+        ("content-box", "content-box", "content-box"),
+        ("0px border-box", "border-box", "border-box"),
+        ("-10px content-box", "content-box -10px", "content-box -10px"),
+        ("border-box 1em", "border-box 1em", "border-box 16px"),
+    ] {
+        assert_eq!(value_text("overflow-clip-margin", given).as_deref(), Some(specified), "{given}");
+        let style = style_of(&format!("p {{ overflow-clip-margin: {given} }}"), "<p id=t>");
+        assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some(computed), "{given}");
+    }
+    for bad in ["", "10%", "calc(100% - 1px)", "margin-box", "1px 2px", "content-box border-box", "1px 1"] {
+        assert_eq!(value_text("overflow-clip-margin", bad), None, "{bad}");
+    }
+    // It is not inherited.
+    let style = style_of("div { overflow-clip-margin: 5px }", "<div><p id=t></div>");
+    assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some("0px"));
+}
+
+#[test]
 fn text_autospace_grammar_and_cssom() {
     for (given, written) in [
         ("normal", "normal"),

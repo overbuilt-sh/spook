@@ -226,6 +226,7 @@ const COMPUTED: &[&str] = &[
     "outline-offset",
     "outline-style",
     "outline-width",
+    "overflow-clip-margin",
     "overflow-wrap",
     "overflow-x",
     "overflow-y",

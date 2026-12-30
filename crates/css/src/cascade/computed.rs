@@ -9,7 +9,7 @@ use crate::selectors::{CueSelector, PseudoElement, speaks};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::anchor::AnchorStyle;
-use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
+use crate::values::background::{BackgroundStyle, BoxArea, Shadow, ShadowValue};
 use crate::values::border_image::{BorderImagePart, BorderImageStyle};
 use crate::values::calc::{Calc, with_signs};
 use crate::values::clamp::{Continue, LineClamp};
@@ -249,6 +249,7 @@ pub struct ComputedStyle {
     pub corner_shape: [f32; 4],
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    pub clip_margin: ClipMargin,
     /// Whether lines that do not fit end in an ellipsis.
     pub ellipsis: bool,
     /// The same, whether or not anything is cut off.
@@ -585,6 +586,7 @@ impl Default for ComputedStyle {
             corner_shape: [1.0; 4],
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            clip_margin: ClipMargin::default(),
             ellipsis: false,
             wants_ellipsis: false,
             overflow_marker: None,
@@ -1602,6 +1604,32 @@ impl ComputedStyle {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    /// How far inside of the border box content is cut off, if it is.
+    /// `replaced` boxes never scroll, whatever their `overflow` is. In others
+    /// that is for scrolling, there is no margin.
+    pub fn clip_insets(&self, border: Edges<f32>, width: f32, replaced: bool) -> Edges<f32> {
+        let ClipMargin { area, by } = self.clip_margin;
+        if self.clip_margin == ClipMargin::default()
+            || !replaced && (self.overflow_x.scrolls() || self.overflow_y.scrolls())
+        {
+            return border;
+        }
+        let Edges { top, right, bottom, left } = match area {
+            BoxArea::Border => Edges::all(0.0),
+            BoxArea::Content => {
+                let padding = self.padding.each_ref().map(|side| side.resolve(width).max(0.0));
+                Edges {
+                    top: border.top + padding.top,
+                    right: border.right + padding.right,
+                    bottom: border.bottom + padding.bottom,
+                    left: border.left + padding.left,
+                }
+            }
+            _ => border,
+        };
+        Edges { top: top - by, right: right - by, bottom: bottom - by, left: left - by }
+    }
+
     pub fn is_inert(&self) -> bool {
         self.interactivity_inert == Some(true)
     }
@@ -2019,6 +2047,10 @@ impl ComputedStyle {
                     [horizontal, vertical].map(|radius| context.length(radius, font_size));
             }
             (Longhand::CornerShape(corner), Value::Number(k)) => self.corner_shape[usize::from(corner)] = *k,
+            (Longhand::OverflowClipMargin, Value::ClipMargin(ClipMargin { area, by })) => {
+                let by = context.length(by, font_size).resolve(0.0);
+                self.clip_margin = ClipMargin { area: *area, by };
+            }
             (Longhand::OverflowX, Value::Overflow(overflow)) => self.overflow_x = *overflow,
             (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
             (Longhand::LinkParameters, Value::LinkParameters(all)) => self.link_parameters.clone_from(all),
@@ -2627,6 +2659,7 @@ impl ComputedStyle {
             Longhand::CornerShape(corner) => {
                 self.corner_shape[usize::from(corner)] = from.corner_shape[usize::from(corner)];
             }
+            Longhand::OverflowClipMargin => self.clip_margin = from.clip_margin,
             Longhand::OverflowX => self.overflow_x = from.overflow_x,
             Longhand::OverflowY => self.overflow_y = from.overflow_y,
             Longhand::LinkParameters => self.link_parameters.clone_from(&from.link_parameters),
