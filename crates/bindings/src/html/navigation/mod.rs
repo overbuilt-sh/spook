@@ -172,7 +172,7 @@ fn known(window: &Window) -> (Vec<Entry>, usize) {
 }
 
 fn visible<'a>(window: &Window, all: &'a [Entry], at: usize) -> (&'a [Entry], usize) {
-    let is_own = |entry: &Entry| entry.document == window.serial || entry.origin == window.origin;
+    let is_own = |entry: &Entry| entry.origin == window.origin;
     let first =
         all[..at.min(all.len())].iter().rposition(|entry| !is_own(entry)).map_or(0, |place| place + 1);
     let count = all[first..].iter().take_while(|entry| is_own(entry)).count();

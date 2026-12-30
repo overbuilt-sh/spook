@@ -1067,6 +1067,21 @@ impl Page {
         let mut restored = None;
         let mut remains: Rc<RefCell<Remains>> = Rc::default();
         let kind = match navigation.kind {
+            NavigationKind::Traverse(index)
+                if self.history.get(index).is_some_and(|e| e.place.origin != url.origin()) =>
+            {
+                // A redirect to another origin creates a separate document
+                // state. Sibling entries still belong to the old document.
+                let is_again = std::mem::replace(&mut self.current, index) == index;
+                let old = &self.history[index].place;
+                let target = new(None, old.step);
+                let previous = old.id.clone();
+                for entry in self.history.iter_mut().filter(|e| e.place.id == previous) {
+                    *entry = Entry { step: entry.step, ..target.clone() };
+                }
+                remains = target.remains;
+                if is_again { Kind::Reload } else { Kind::Traverse(target.place.id) }
+            }
             NavigationKind::Traverse(index) if index < self.history.len() => {
                 // Entries for other parts of this document now mean the new one.
                 let old = self.history[index].place.document;
@@ -1082,8 +1097,11 @@ impl Page {
             }
             NavigationKind::Replace(own) if !self.history.is_empty() => {
                 let new = new(own, step);
-                // It has the same place in the history, but nothing else of the old one.
-                let place = Place { key: self.history[self.current].place.key.clone(), ..new.place };
+                let old = &self.history[self.current].place;
+                let mut place = new.place;
+                if old.origin == place.origin {
+                    place.key.clone_from(&old.key);
+                }
                 self.change_place(&place);
                 for entry in self.history.iter_mut().filter(|entry| entry.place.document == id) {
                     entry.remains = remains.clone();

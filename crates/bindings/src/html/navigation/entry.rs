@@ -1,6 +1,6 @@
 //! Entries as scripts see them, and where navigations go.
 
-use super::{is_active, known, load_state};
+use super::{is_active, load_state, visible};
 use crate::embedder::{Entry, State as Stored};
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -37,7 +37,13 @@ impl HistoryEntry {
     }
 
     fn index(&self) -> i32 {
-        let place = self.now().and_then(|(window, own)| known(&window).0.iter().position(|e| e.id == own.id));
+        let Some(window) = self.window.upgrade().filter(is_active) else { return -1 };
+        let entries = &window.navigable.entries;
+        let all = entries.all.borrow();
+        let (list, _) = visible(&window, &all, entries.at.get());
+        // A replacement can reuse the key, but never the entry's identity.
+        let own = self.entry.borrow();
+        let place = list.iter().position(|e| e.id == own.id && own.origin == window.origin);
         place.and_then(|place| i32::try_from(place).ok()).unwrap_or(-1)
     }
 

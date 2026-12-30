@@ -1708,6 +1708,66 @@ fn evict_and_return(page: &mut Page, url: &Url) {
 }
 
 #[test]
+fn cross_origin_replacement_gets_a_new_key_and_a_local_index() {
+    let mut page = load("/start");
+    let other = serve(|path| html(path, ""));
+    let key = page.evaluate("navigation.currentEntry.key").unwrap();
+    page.evaluate(&format!("location.replace('{other}next'); 0")).unwrap();
+    expect(&mut page, "document.title", "/next");
+    page.wait();
+    assert_ne!(page.evaluate("navigation.currentEntry.key").unwrap(), key);
+    let state = "[navigation.currentEntry.index,navigation.currentEntry.sameDocument,
+                  navigation.activation.from===null,navigation.entries().length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "0,true,true,1");
+}
+
+#[test]
+fn evicted_document_reconnects_its_entries_on_same_origin_traversal() {
+    let url = serve(|path| html(path, ""));
+    let mut page = at(url.clone());
+    page.evaluate("history.pushState(1,'','#second'); 0").unwrap();
+    page.wait();
+    evict_and_return(&mut page, &url);
+    let state = "navigation.entries().slice(0,3).map(e=>e.index+':'+e.sameDocument).join()";
+    assert_eq!(page.evaluate(state).unwrap(), "0:true,1:true,2:false");
+    page.evaluate("const second = navigation.currentEntry; history.back(); 0").unwrap();
+    expect(&mut page, "navigation.currentEntry.index", "0");
+    let retained = "[second.index,second.sameDocument,second===navigation.entries()[1]].join()";
+    assert_eq!(page.evaluate(retained).unwrap(), "1,true,true");
+    page.evaluate("history.pushState(2,'','#branch'); 0").unwrap();
+    assert_eq!(page.evaluate(retained).unwrap(), "-1,true,false");
+}
+
+#[test]
+fn redirected_evicted_entry_does_not_adopt_its_old_document_siblings() {
+    let other = serve(|path| html(path, ""));
+    let url = serve(move |path| match path {
+        "/redirect" => format!(
+            "HTTP/1.1 302 Found\r\nLocation: {other}new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+        _ => html(path, ""),
+    });
+    let mut page = at(url.join("original").unwrap());
+    page.evaluate(
+        "history.pushState('old','','/redirect');
+         navigation.updateCurrentEntry({state:'old'}); 0",
+    )
+    .unwrap();
+    page.wait();
+    evict_and_return(&mut page, &url);
+    let state = "[document.title,navigation.entries().length,navigation.currentEntry.index,
+                  navigation.currentEntry.sameDocument,navigation.currentEntry.url===location.href,
+                  navigation.currentEntry.getState()===undefined,history.state===null].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "/new,1,0,true,true,true,true");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("document.title").unwrap(), "/original");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate(state).unwrap(), "/new,1,0,true,true,true,true");
+}
+
+#[test]
 fn nested_history_skips_manual_entries_and_replaced_nodes() {
     let mut page = with_panels();
     page.evaluate(
