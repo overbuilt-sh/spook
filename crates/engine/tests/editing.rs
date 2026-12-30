@@ -4642,6 +4642,55 @@ fn formatting_commands_reject_locked_and_independent_editor_ranges() {
 }
 
 #[test]
+fn link_commands_update_a_nested_selection_without_losing_inline_markup() {
+    let mut page = load("<div id=q contenteditable><a href='old'>a<b><i id=t>xyz</i></b>c</a></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(); s.setBaseAndExtent(t.firstChild,2,t.firstChild,1);
+         const original=q.innerHTML",
+    );
+    assert_eq!(run(&mut page, "document.execCommand('createLink',false,'new')"), "true");
+    let state = "[q.querySelectorAll('a').length,q.firstChild.getAttribute('href'),t.textContent,s].join()";
+    assert_eq!(run(&mut page, state), "1,new,xyz,y");
+    assert_eq!(run(&mut page, "document.execCommand('unlink')"), "true");
+    assert_eq!(run(&mut page, "q.innerHTML"), "a<b><i id=\"t\">xyz</i></b>c");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.firstChild.getAttribute('href')"), "new");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+}
+
+#[test]
+fn link_commands_cannot_rewrite_a_protected_ancestor_or_sibling() {
+    for selection in [
+        "s.setBaseAndExtent(t.firstChild,2,t.firstChild,1)",
+        "s.setBaseAndExtent(inner.firstChild,0,inner.firstChild,2)",
+        "s.setBaseAndExtent(q.firstChild,1,inner.firstChild,1)",
+        "s.setBaseAndExtent(q.firstChild,1,q.lastChild,1)",
+        "s.collapse(inner.firstChild,1)",
+    ] {
+        let mut page = load(
+            "<div id=q contenteditable>ab<a href='old'><b id=t>xyz</b>\
+             <span contenteditable=false>fixed<span id=inner contenteditable>inside</span></span>\
+             </a>cd</div>",
+        );
+        run(&mut page, "q.focus(); const s=getSelection()");
+        run(&mut page, selection);
+        run(
+            &mut page,
+            "const saved=s.getRangeAt(0), original=q.innerHTML; let edits=0; document.oninput=()=>edits++",
+        );
+        for command in ["createLink", "unlink"] {
+            let check = format!(
+                "[document.queryCommandEnabled('{command}'),document.execCommand('{command}',false,'new'),
+                  q.innerHTML===original,s.getRangeAt(0)===saved,edits].join()"
+            );
+            assert_eq!(run(&mut page, &check), "false,false,true,true,0", "{command}: {selection}");
+        }
+    }
+}
+
+#[test]
 fn keyboard_formatting_rechecks_the_live_host_and_interior_after_beforeinput() {
     for action in
         ["mid.contentEditable='false'", "s.selectAllChildren(other)", "q.contentEditable='plaintext-only'"]
@@ -4674,6 +4723,19 @@ fn keyboard_formatting_can_follow_a_selection_inside_the_same_editor() {
     assert_eq!(run(&mut page, "leaf.innerHTML"), "x<i>y</i>z");
     press(&mut page, "z", COMMAND);
     assert_eq!(run(&mut page, "leaf.innerHTML"), "xyz");
+}
+
+#[test]
+fn an_independent_nested_editor_can_link_its_own_inline_text() {
+    let mut page = load(
+        "<div contenteditable><span contenteditable=false>fixed\
+         <span id=q contenteditable><b id=t>xyz</b></span></span></div>",
+    );
+    run(&mut page, "q.focus(); getSelection().setBaseAndExtent(t.firstChild,1,t.firstChild,2)");
+    assert_eq!(run(&mut page, "document.execCommand('createLink',false,'new')"), "true");
+    assert_eq!(run(&mut page, "t.innerHTML"), "x<a href=\"new\">y</a>z");
+    assert_eq!(run(&mut page, "document.execCommand('unlink')"), "true");
+    assert_eq!(run(&mut page, "t.innerHTML"), "xyz");
 }
 
 #[test]
