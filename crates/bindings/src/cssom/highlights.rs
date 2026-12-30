@@ -286,9 +286,9 @@ impl HighlightRegistry {
             }
             points.clear();
             let ranges = entry.highlight.ranges.borrow();
-            points.extend(ranges.items.values().filter_map(|(_, bounds)| {
-                bounds.checked(document, root, &mut length)
-            }));
+            points.extend(
+                ranges.items.values().filter_map(|(_, bounds)| bounds.checked(document, root, &mut length)),
+            );
             if !points.is_empty() {
                 show(&String::from(name), &points);
             }

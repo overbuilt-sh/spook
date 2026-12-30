@@ -102,9 +102,7 @@ fn write(cx: &mut Cx, node: NodeId, text: &str) {
         if !focus_for_write(cx, node, "number") {
             return;
         }
-        input::replace_number(cx, node, text, "insertText", &|cx| {
-            writable_kind(cx, node) == Some("number")
-        });
+        input::replace_number(cx, node, text, "insertText", &|cx| writable_kind(cx, node) == Some("number"));
         return;
     }
     take_focus(cx, node);
