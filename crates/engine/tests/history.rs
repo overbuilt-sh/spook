@@ -2384,6 +2384,62 @@ fn navigation_finished_reactions_bracket_the_completion_listeners_microtask() {
 }
 
 #[test]
+fn window_stop_does_not_cancel_an_intercepted_history_traversal() {
+    let mut page = load("/start");
+    page.evaluate("history.pushState(1,'','#later'); 0").unwrap();
+    page.wait();
+    page.evaluate(
+        "let event, release;
+         navigation.onnavigateerror = () => log.push('error');
+         navigation.onnavigate = e => {
+             event = e;
+             e.intercept({handler:()=>new Promise(r=>release=r)});
+             window.stop();
+             log.push(e.defaultPrevented,e.signal.aborted);
+         };
+         navigation.back().finished.then(()=>log.push('finished')); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.evaluate("window.stop(); log.push(event.signal.aborted); release(); 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "false,false,false,finished");
+    assert_eq!(page.evaluate("navigation.currentEntry.index").unwrap(), "0");
+}
+
+#[test]
+fn window_stop_aborts_reentrant_interceptions_with_their_own_reasons() {
+    let mut page = load("/start");
+    page.evaluate(
+        "const events = [], errors = [], late = [], checks = [];
+         function start(hash) {
+             const result = navigation.navigate(hash);
+             const e = events.at(-1);
+             result.finished.catch(reason => checks.push(reason === e.signal.reason));
+             navigation.transition.finished.catch(reason => checks.push(reason === e.signal.reason));
+         }
+         navigation.onnavigate = e => {
+             events.push(e);
+             e.intercept({handler:()=>new Promise(r=>late.push(r))});
+             if (events.length === 1) e.signal.onabort = () => start('#from-abort');
+         };
+         navigation.onnavigateerror = e => {
+             errors.push(e.error);
+             if (errors.length === 2) start('#from-error');
+         };
+         navigation.onnavigatesuccess = () => log.push('unexpected');
+         start('#first'); window.stop();
+         late.forEach(r=>r()); 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "events.length === 3 && new Set(errors).size === 3 &&
+        events.every((e,i)=>!e.defaultPrevented && e.signal.reason === errors[i]) &&
+        checks.length === 6 && checks.every(Boolean) && !log.length && navigation.transition === null";
+    assert_eq!(page.evaluate(state).unwrap(), "true");
+}
+
+#[test]
 fn supersession_aborts_reentrant_transitions_with_distinct_reasons() {
     let mut page = load("/start");
     page.evaluate(

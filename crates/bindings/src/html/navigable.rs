@@ -514,10 +514,16 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
 /// Gives up going elsewhere, here and in what is inside:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#nav-stop>
 pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) {
-    cancel(cx, navigable);
-    if let Some(window) = navigable.window() {
+    let window = navigable.window();
+    let can_stop = window.as_ref().is_none_or(|window| navigation::can_stop(window));
+    if can_stop {
+        cancel(cx, navigable);
+    }
+    if let Some(window) = window {
         window.scripts.restore.set(None);
-        navigation::abort_all(cx, &window);
+        if can_stop {
+            navigation::abort_all(cx, &window);
+        }
     }
     for child in cx.world.children(navigable) {
         stop(cx, &child);
