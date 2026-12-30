@@ -199,18 +199,48 @@ pub fn moved(cx: &mut Cx, url: Url) {
     }
 }
 
-/// The part of a document that an address points at:
+pub enum FragmentTarget {
+    Element(NodeId),
+    Top,
+    Missing,
+}
+
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#find-a-potential-indicated-element>
-pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId> {
-    let fragment = url.fragment().filter(|fragment| !fragment.is_empty())?;
-    let is_anchor = |node: &NodeId, name: &str| {
-        document.element(*node).is_some_and(|e| e.is_html("a") && e.attr("name") == Some(name))
-    };
+pub fn fragment_target(document: &Document, root: NodeId, fragment: &str) -> FragmentTarget {
+    if fragment.is_empty() {
+        return FragmentTarget::Top;
+    }
+    // Within each spelling any ID beats even an earlier named anchor. Use
+    // the name index so a parser waiting for a target needn't scan the page.
     let find = |name: &str| {
-        let by_id = document.element_by_id(root, name);
-        by_id.or_else(|| document.descendants(root).find(|node| is_anchor(node, name)))
+        let mut anchor = None;
+        for node in document.elements_named(root, name) {
+            let Some(element) = document.element(node) else { continue };
+            if element.attr("id") == Some(name) {
+                return Some(node);
+            }
+            if anchor.is_none() && element.is_html("a") && element.attr("name") == Some(name) {
+                anchor = Some(node);
+            }
+        }
+        anchor
     };
-    find(fragment).or_else(|| find(&percent_decode(fragment)))
+    if let Some(node) = find(fragment) {
+        return FragmentTarget::Element(node);
+    }
+    let decoded = fragment.contains('%').then(|| percent_decode(fragment));
+    if let Some(node) = decoded.as_deref().and_then(find) {
+        return FragmentTarget::Element(node);
+    }
+    let name = decoded.as_deref().unwrap_or(fragment);
+    if name.eq_ignore_ascii_case("top") { FragmentTarget::Top } else { FragmentTarget::Missing }
+}
+
+pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId> {
+    match fragment_target(document, root, url.fragment()?) {
+        FragmentTarget::Element(node) => Some(node),
+        FragmentTarget::Top | FragmentTarget::Missing => None,
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#scrolling-to-a-fragment>

@@ -203,6 +203,12 @@ fn webvtt_uses_cue_names_and_only_closes_the_current_tag() {
 }
 
 #[test]
+fn caption_ink_decodes_only_cue_data() {
+    let text = "<v A &amp; B><lang fr><b>été</b>\n<00:01.250>&lt;i&gt; &#x1f30d;</lang></v><unfinished";
+    assert_eq!(spook_html::webvtt::caption_text(text), "été\n<i> 🌍");
+}
+
+#[test]
 fn webvtt_bounds_nesting_without_losing_text() {
     let mut doc = Document::new();
     let owner = doc.root();

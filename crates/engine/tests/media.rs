@@ -690,6 +690,78 @@ fn pictures_of_films_are_drawn() {
 }
 
 #[test]
+fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+        <video src=vp9.webm><track default kind=captions src=closed.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    // The first second is black. Count bright glyph pixels rather than
+    // depending on the platform's exact font metrics or antialiasing.
+    let ink = |page: &mut Page, rows: std::ops::Range<usize>| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        rows.flat_map(|y| (0..128).map(move |x| (y * 200 + x) * 4)).filter(|&i| pixels[i] > 100).count()
+    };
+    let setup = "window.v = document.querySelector('video'); window.t = v.textTracks[0];
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.c = t.cues[0];
+        return [t.mode, t.activeCues[0] === c, document.elementFromPoint(64, 83) === v]";
+    assert_eq!(run(&mut page, setup), "showing,true,true");
+    assert!(ink(&mut page, 70..96) > 0);
+    let edit = |page: &mut Page, code: &str| {
+        let script =
+            format!("{code}; await new Promise(done => setTimeout(done, 0)); return t.activeCues.length");
+        assert_eq!(run(page, &script), "1");
+    };
+    edit(&mut page, "t.mode = 'hidden'");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "t.mode = 'showing'");
+    assert!(ink(&mut page, 70..96) > 0);
+    edit(&mut page, "v.controls = true");
+    assert!(ink(&mut page, 30..55) > 0);
+    edit(&mut page, "v.controls = false");
+    edit(&mut page, "c.text = '<00:00.100><b></b>'");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "c.text = '<v A>First &amp; second\\n字幕</v>'");
+    assert!(ink(&mut page, 50..75) > 0);
+    let isolated = "const ctx = new OffscreenCanvas(128, 96).getContext('2d');
+        ctx.drawImage(v, 0, 0, 128, 96);
+        const data = ctx.getImageData(0, 0, 128, 96).data;
+        return data.some((value, i) => i % 4 === 0 && value > 100)";
+    assert_eq!(run(&mut page, isolated), "false");
+    let metadata = "const m = v.addTextTrack('metadata'); m.mode = 'showing';
+        m.addCue(new VTTCue(0, 2, 'private')); t.mode = 'disabled';
+        await new Promise(done => setTimeout(done, 0)); return m.activeCues.length";
+    assert_eq!(run(&mut page, metadata), "1");
+    assert_eq!(ink(&mut page, 0..96), 0);
+}
+
+#[test]
+fn script_subtitles_wrap_and_clear_at_seek_boundaries() {
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+        <video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.t = v.addTextTrack('subtitles'); t.mode = 'showing';
+        t.addCue(new VTTCue(1, 1.125, 'words that should wrap across several caption lines'));
+        window.seek = time => new Promise(done => { v.onseeked = () => done(t.activeCues.length);
+            v.currentTime = time });
+        return seek(1.1)";
+    assert_eq!(run(&mut page, setup), "1");
+    // Stay inside the fixture's 200 ms white flash for all three seeks.
+    let dark_rows = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        (0..96).filter(|&y| (0..128).any(|x| pixels[(y * 200 + x) * 4] < 150)).count()
+    };
+    assert!(dark_rows(&mut page) > 20);
+    assert_eq!(run(&mut page, "return seek(1.125)"), "0");
+    assert_eq!(dark_rows(&mut page), 0);
+    assert_eq!(run(&mut page, "return seek(1.0625)"), "1");
+    assert!(dark_rows(&mut page) > 20);
+}
+
+#[test]
 fn others_are_tried_if_a_film_cannot_be_played() {
     let mut page = load(serve("<video></video>"), None);
     let script = "const film = document.querySelector('video'), failed = [];

@@ -1813,17 +1813,20 @@ pub(super) fn is_candidate(document: &Document, node: NodeId) -> bool {
         return false;
     }
     let is_kind = match element.name.as_str() {
-        "input" => !matches!(element.input_type(), "hidden" | "reset" | "button"),
+        // Even input states where readonly does not affect editing are
+        // barred from constraint validation when the attribute is present.
+        "input" => {
+            element.attr("readonly").is_none()
+                && !matches!(element.input_type(), "hidden" | "reset" | "button")
+        }
         "button" => is_submit_button(document, node),
-        "select" | "textarea" => true,
+        "select" => true,
+        "textarea" => element.attr("readonly").is_none(),
         _ => element.is_custom_control() && element.attr("readonly").is_none(),
     };
     let in_list =
         || document.ancestors(node).any(|n| document.element(n).is_some_and(|e| e.is_html("datalist")));
-    is_kind
-        && !document.is_disabled(node)
-        && !(element.is_text_control() && element.attr("readonly").is_some())
-        && !in_list()
+    is_kind && !document.is_disabled(node) && !in_list()
 }
 
 /// The first option of a dropdown can be a placeholder through ordinary
@@ -1851,6 +1854,11 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
 fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
     let mut found = Vec::new();
     let Some(element) = document.element(node) else { return found };
+    // validationMessage uses the first failure. Keep the author's message
+    // visible even when the value also fails a built-in constraint.
+    if element.extra.as_ref().is_some_and(|e| e.custom_invalid) {
+        found.push(Flaw::CustomError);
+    }
     {
         let kind = if element.name == "input" { element.input_type() } else { element.name.as_str() };
         let text = if kind == "select" { String::new() } else { value(document, node) };
@@ -1933,9 +1941,6 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
                 }
             }
         }
-    }
-    if element.extra.as_ref().is_some_and(|e| e.custom_invalid) {
-        found.push(Flaw::CustomError);
     }
     found
 }
@@ -2030,7 +2035,11 @@ fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool
         }
     }
     // Canceling an event suppresses reporting, but the form is still invalid.
-    if report && cx.world.document.borrow().interaction().focused == before {
+    // Respect a listener that moved focus elsewhere. Removing the focused
+    // field clears focus, so the next unhandled field still needs reporting.
+    let after = cx.world.document.borrow().interaction().focused;
+    let lost_field = after.is_none() && before.is_some_and(|id| !cx.world.document.borrow().is_connected(id));
+    if report && (lost_field || after == before) {
         for node in unhandled {
             if form.is_some_and(|form| owner(&cx.world.document.borrow(), node) != Some(form))
                 || !is_invalid(cx, node)
@@ -2039,8 +2048,12 @@ fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool
             }
             if let Some(target) = correction(cx, node) {
                 super::focus::set(cx, Some(target), true);
-                if cx.world.document.borrow().interaction().focused == Some(target) {
+                let focused = cx.world.document.borrow().interaction().focused;
+                if focused == Some(target) {
                     cx.view_of(target).reveal(target);
+                } else if focused.is_none() && !cx.world.document.borrow().is_connected(target) {
+                    // A blur or focus handler removed the intended target.
+                    continue;
                 }
                 break;
             }
@@ -2090,7 +2103,7 @@ pub const VALIDATION: &[Member] = &[
     }),
     Method("setCustomValidity", 1, |cx| {
         let node = cx.this_node()?;
-        let message = cx.string(0)?;
+        let message = cx.string(0)?.replace("\r\n", "\n").replace('\r', "\n");
         mark_custom_error(cx, node, !message.is_empty());
         let message = cx.vm.new_string(&message);
         cx.set_cached("customValidity", message);

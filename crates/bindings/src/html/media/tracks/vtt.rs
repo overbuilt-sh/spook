@@ -79,7 +79,7 @@ pub(super) struct Cue {
     position_align: Keyword,
     size: Cell<f64>,
     align: Keyword,
-    text: RefCell<JsString>,
+    pub(super) text: RefCell<JsString>,
 }
 
 impl State for Cue {
@@ -245,7 +245,13 @@ pub const VTT_CUE: Interface =
             },
             |cx| {
                 let text = cx.vm.to_js_string(cx.arg(0))?;
-                cx.state::<Cue>()?.text.replace(text);
+                let cue = cx.state::<Cue>()?;
+                cue.text.replace(text);
+                if let Some(track) = cx.state_of::<super::Track>(cue.track.get())
+                    && track.mode.get() == "showing"
+                {
+                    super::timeline::changed(cx, &track);
+                }
                 Ok(Value::Undefined)
             },
         ),

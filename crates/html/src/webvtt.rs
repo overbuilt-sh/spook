@@ -8,6 +8,19 @@ use crate::tree_builder::MAX_DEPTH;
 pub use file::{Cue, File, FileError, MAX_FILE_BYTES, Region, Settings, parse_file};
 use spook_dom::{Attribute, Document, NodeData, NodeId};
 
+/// Plain caption ink, without allocating DOM nodes in the playing document.
+/// As in the cue tokenizer, a literal '<' starts a tag even at EOF; a '<'
+/// produced by a character reference stays text.
+pub fn caption_text(mut input: &str) -> String {
+    let mut text = String::new();
+    loop {
+        let (data, tag) = input.split_once('<').unwrap_or((input, ""));
+        text.push_str(&decode(data, false));
+        let Some((_, rest)) = tag.split_once('>') else { return text };
+        input = rest;
+    }
+}
+
 /// Makes a fresh fragment in `owner`. Only the elements and attributes in the
 /// WebVTT mapping can be made here. In particular, decoded text is never markup.
 pub fn parse_cue_text(document: &mut Document, owner: NodeId, mut input: &str) -> NodeId {
