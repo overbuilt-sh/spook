@@ -183,6 +183,67 @@ fn pages_have_a_say() {
 }
 
 #[test]
+fn selecting_a_field_between_anchor_clicks_starts_a_new_sequence() {
+    let mut page = load("<p><a id=jump>Open here</a></p><input id=q value=draft>");
+    let setup = "const seen = []; jump.onclick = e => {
+        e.preventDefault(); seen.push(e.detail + ':' + getSelection())
+    }; q.select(); jump.click()";
+    page.evaluate(setup).unwrap();
+    // Only the real click on the plain anchor places a caret.
+    page.click(15.0, 15.0);
+    assert_eq!(page.evaluate("seen.join('|')").as_deref(), Ok("0:draft|1:"));
+    page.evaluate("jump.href = '#note'; q.select()").unwrap();
+    page.click(15.0, 15.0);
+    page.click(15.0, 15.0);
+    assert_eq!(page.evaluate("seen.join('|')").as_deref(), Ok("0:draft|1:|1:draft|2:Open"));
+    assert_eq!(page.copy(false).unwrap().text, "Open");
+    // A press in the field itself can still start a double click.
+    page.click(15.0, 45.0);
+    page.click(15.0, 45.0);
+    assert_eq!(page.copy(false).unwrap().text, "draft");
+}
+
+#[test]
+fn a_link_keeps_the_field_selection_left_by_unselectable_text() {
+    let mut page = load(
+        "<p style='user-select:none'><span>Hint</span></p><p><a id=jump href=#note><span>Read</span></a></p>\
+         <p>Ordinary text</p><input id=q value='a draft'>",
+    );
+    let setup = "let seen; jump.onclick = e => {
+        seen = [document.activeElement.id, e.pointerType, e.pointerId, e.isPrimary, getSelection()].join(':')
+    }; q.focus(); q.setSelectionRange(2, 7)";
+    page.evaluate(setup).unwrap();
+    page.click(15.0, 15.0);
+    assert_eq!(page.evaluate("String(getSelection())").as_deref(), Ok("draft"));
+    page.click(15.0, 45.0);
+    page.poll();
+    assert_eq!(page.evaluate("seen + location.hash").as_deref(), Ok("jump:mouse:1:true:draft#note"));
+    // A subsequent link click must not recall an old field selection.
+    page.evaluate("q.select()").unwrap();
+    page.click(15.0, 75.0);
+    page.click(15.0, 45.0);
+    assert_eq!(page.evaluate("seen").as_deref(), Ok("jump:mouse:1:true:"));
+}
+
+#[test]
+fn a_page_drag_replaces_the_selection_kept_by_a_toolbar_button() {
+    let mut page = load(
+        "<p>page words</p><p><a href=#note>Read</a></p>\
+         <button id=b style='display:block;width:90px;height:30px'>Use</button><input id=q value=draft>",
+    );
+    let setup = "const seen = []; b.onclick = e => seen.push(e.detail + ':' + getSelection()); q.select()";
+    page.evaluate(setup).unwrap();
+    page.click(15.0, 75.0);
+    press(&mut page, "Enter", Modifiers::default());
+    assert_eq!(page.evaluate("seen.join('|')").as_deref(), Ok("1:draft|0:draft"));
+    drag(&mut page, (1.0, 15.0), (49.0, 15.0));
+    assert_eq!(page.evaluate("String(getSelection())").as_deref(), Ok("page"));
+    assert_eq!(page.copy(false).unwrap().text, "page");
+    page.click(15.0, 45.0);
+    assert_eq!(page.evaluate("getSelection().type").as_deref(), Ok("None"));
+}
+
+#[test]
 fn selected_text_has_the_colors_of_the_page() {
     let mut page = load(
         "<style>.a::selection{background:#0f0;color:#f00} .b::selection{color:#00f}</style>\
