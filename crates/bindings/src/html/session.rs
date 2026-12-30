@@ -445,6 +445,15 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
             return false;
         }
     }
+    let mut agreed = Vec::with_capacity(changes.len());
+    for (navigable, entry) in changes {
+        let stays = navigable.window().is_none_or(|window| window.serial == entry.document);
+        if stays || crate::window::may_leave(cx, &navigable) {
+            agreed.push((navigable, entry));
+        } else if navigable.is_top() {
+            return false;
+        }
+    }
     if is_page(cx, top) {
         cx.world.step.set(step);
     } else {
@@ -453,7 +462,7 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
             steps.1 = place;
         }
     }
-    for (navigable, entry) in changes {
+    for (navigable, entry) in agreed {
         let Some(window) = navigable.window().filter(|_| !navigable.is_closed.get()) else { continue };
         if !navigation::is_wanted(&window, &entry.id) {
             continue;

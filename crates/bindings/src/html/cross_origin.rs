@@ -159,7 +159,13 @@ pub fn close(cx: &mut Cx) -> JsResult {
     {
         navigable.is_closing.set(true);
         // The running script may be its own.
-        cx.world.clone().queue_for(None, Vec::new(), move |cx, _| navigable::close(cx, &navigable));
+        cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+            if crate::window::may_leave(cx, &navigable) {
+                navigable::close(cx, &navigable);
+            } else {
+                navigable.is_closing.set(false);
+            }
+        });
     }
     Ok(Value::Undefined)
 }

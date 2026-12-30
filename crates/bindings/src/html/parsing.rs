@@ -435,7 +435,7 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
 fn open(cx: &mut Cx, node: NodeId, writer: &Rc<crate::window::Window>) -> bool {
     let Some(window) = cx.world.window_for(node) else { return false };
     let active = || super::navigation::is_active(&window) && window.document.get() == node;
-    if !active() || !super::navigation::is_active(writer) || window.is_leaving.get() {
+    if !active() || !super::navigation::is_active(writer) || window.is_unloading() {
         return false;
     }
     // Abort listeners see the old document. They can remove the frame, open

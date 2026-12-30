@@ -93,6 +93,37 @@ fn windows_that_are_gone_go_nowhere() {
 }
 
 #[test]
+fn frames_hear_that_they_may_be_left() {
+    let mut page = Page::new(
+        "<iframe id=a src=a.html></iframe><iframe id=b></iframe>",
+        &[("a.html", "<title>a</title>"), ("b.html", "<title>b</title>"), ("c.html", "<title>c</title>")],
+    );
+    let log = page.run(
+        "const w = a.contentWindow, d = a.contentDocument, inner = d.body.appendChild(d.createElement('iframe'));
+         w.onbeforeunload = e => {
+             console.log('asked', e.cancelable, d.open() === d, d.title);
+             // Its own way is settled, but others can still go.
+             w.location = 'c.html';
+             b.contentWindow.location = 'c.html';
+             return 'nobody used this yet';
+         };
+         inner.contentWindow.onbeforeunload = () => console.log('inside');
+         a.onload = b.onload = e => console.log(e.target.id, e.target.contentDocument.title);
+         w.location = 'b.html';
+         console.log('goes');",
+    );
+    let mut lines: Vec<_> = log.lines().collect();
+    lines[3..].sort_unstable();
+    assert_eq!(lines, ["asked true true a", "inside", "goes", "a b", "b c"]);
+    let log = page.run(
+        "a.contentWindow.onbeforeunload = () => console.log('again');
+         a.contentWindow.location.hash = 'x';
+         a.remove()",
+    );
+    assert_eq!(log, "", "neither leaves a document that can go elsewhere");
+}
+
+#[test]
 fn adopted_controls_keep_their_original_event_constructors() {
     let mut page = Page::new("<iframe id=a></iframe><iframe id=b></iframe>", &[]);
     let log = page.run(

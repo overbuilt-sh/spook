@@ -73,6 +73,8 @@ pub struct Window {
     pub stops: Cell<u32>,
     /// Whether it was told that its document goes away.
     pub is_leaving: Cell<bool>,
+    /// Whether it is being asked if it may be left.
+    is_asked: Cell<bool>,
     /// See [`session::next_serial`].
     pub serial: u64,
     pub navigation: navigation::Api,
@@ -134,6 +136,12 @@ impl Window {
     /// Whether its scripts get no more turns.
     pub fn is_stopped(&self) -> bool {
         self.stops.get() >= MAX_STOPS
+    }
+
+    /// Whether its scripts hear that it goes away, or may do so:
+    /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-counter>
+    pub fn is_unloading(&self) -> bool {
+        self.is_leaving.get() || self.is_asked.get()
     }
 
     /// The time that its scripts have: `performance.now()`.
@@ -641,6 +649,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         pending_visibility: Cell::new(0),
         stops: Cell::new(0),
         is_leaving: Cell::new(false),
+        is_asked: Cell::new(false),
         serial: parts.serial,
         navigation: navigation::Api::default(),
         animations: Objects::default(),
@@ -717,7 +726,10 @@ pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
     let kind = if is_shown { "pageshow" } else { "pagehide" };
     let values = [("persisted", Value::TRUE)];
     let event = crate::dom::events::create(cx, "PageTransitionEvent", kind, [false; 3], &values);
+    window.is_leaving.set(!is_shown);
     crate::dom::events::dispatch_as(cx, window.this.into(), event, true);
+    // It may come back.
+    window.is_leaving.set(false);
 }
 
 /// Tells a page and its frames that it is about to be printed, or was:
@@ -747,30 +759,65 @@ fn ask(cx: &Cx, dialog: &Dialog) -> Option<String> {
 /// left, so that it may have something to say.
 pub fn may_object(vm: &mut Vm, world: &Rc<World>) -> bool {
     let cx = Cx::new(vm, world);
-    let listens = |window: &Rc<Window>| {
-        window.user.has_been_active()
-            && cx.listeners(window.this.into()).iter().any(|listener| *listener.kind == *"beforeunload")
+    world.open_windows().iter().any(|window| window.user.has_been_active() && wants_to_know(&cx, window))
+}
+
+fn wants_to_know(cx: &Cx, window: &Window) -> bool {
+    cx.listeners(window.this.into()).iter().any(|listener| *listener.kind == *"beforeunload")
+}
+
+/// Tells a window that it may be left. Returns whether that has to wait for
+/// the user, who only decides about windows that they used.
+fn object(cx: &mut Cx, window: &Rc<Window>) -> bool {
+    if window.is_closed.get() || !wants_to_know(cx, window) {
+        return false;
+    }
+    cx.in_realm(window.realm, |cx| {
+        let cancelable = [false, true, false];
+        let event = events::create(cx, "BeforeUnloadEvent", "beforeunload", cancelable, &[]);
+        let goes_on = events::dispatch_as(cx, window.this.into(), event, true);
+        let answer = cx.state_of::<events::Event>(event).map(|event| event.field("returnValue"));
+        let answer = answer.filter(|text| *text != Value::Null);
+        let has_text = answer.is_some_and(|text| cx.text(text).is_ok_and(|text| !text.is_empty()));
+        (!goes_on || has_text) && window.user.has_been_active()
+    })
+}
+
+/// Whether a frame or an opened window, with all that is in it, can go away.
+/// The user is asked if that loses something.
+pub fn may_leave(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
+    let mut inside: Vec<_> = {
+        let all = cx.world.navigables.borrow();
+        let is_inside = |other: &&Rc<Navigable>| {
+            Rc::ptr_eq(other, navigable) || other.around().any(|around| Rc::ptr_eq(&around, navigable))
+        };
+        all.iter().filter(is_inside).cloned().collect()
     };
-    world.open_windows().iter().any(listens)
+    inside.sort_by_key(|navigable| navigable.around().count());
+    let windows: Vec<_> = inside.iter().filter_map(|navigable| navigable.window()).collect();
+    windows.iter().for_each(|window| window.is_asked.set(true));
+    let mut needs_answer = false;
+    for window in &windows {
+        needs_answer |= object(cx, window) && window.sandbox.allows(Sandbox::MODALS);
+    }
+    windows.iter().for_each(|window| window.is_asked.set(false));
+    !needs_answer || cx.world.ask(&Dialog::Leave).is_some()
 }
 
 /// Asks the windows of a page whether leaving it now loses something:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#checking-if-unloading-is-canceled>
 pub fn objects(vm: &mut Vm, world: &Rc<World>) -> bool {
-    let mut any = false;
-    for window in world.open_windows() {
-        any |= world.task(vm, |cx| {
-            cx.in_realm(window.realm, |cx| {
-                let cancelable = [false, true, false];
-                let event = events::create(cx, "BeforeUnloadEvent", "beforeunload", cancelable, &[]);
-                let goes_on = events::dispatch_as(cx, window.this.into(), event, true);
-                let answer = cx.state_of::<events::Event>(event).map(|event| event.field("returnValue"));
-                let answer = answer.filter(|text| *text != Value::Null);
-                let has_text = answer.is_some_and(|text| cx.text(text).is_ok_and(|text| !text.is_empty()));
-                (!goes_on || has_text) && window.user.has_been_active()
-            })
-        });
+    let windows = world.open_windows();
+    let listens = |cx: &Cx| windows.iter().any(|window| wants_to_know(cx, window));
+    if !listens(&Cx::new(vm, world)) {
+        return false;
     }
+    windows.iter().for_each(|window| window.is_asked.set(true));
+    let mut any = false;
+    for window in &windows {
+        any |= world.task(vm, |cx| object(cx, window));
+    }
+    windows.iter().for_each(|window| window.is_asked.set(false));
     any
 }
 

@@ -949,7 +949,11 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         return;
     }
     let Some(target) = navigable.window() else { return };
-    if navigable.is_closed.get() || !may_navigate(&source, navigable, Some(&request.url)) {
+    // What is about to be left can no longer choose where to go.
+    if navigable.is_closed.get()
+        || target.is_unloading()
+        || !may_navigate(&source, navigable, Some(&request.url))
+    {
         return;
     }
     let is_own = source.origin == target.origin;
@@ -989,6 +993,10 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     };
     if navigable.is_top() && Rc::ptr_eq(navigable, &cx.world.main()) {
         target.view.navigate(Navigation::To { request, replace: kind == Kind::Replace, own: trip.own });
+        return;
+    }
+    // Those that traverse were asked before.
+    if !matches!(kind, Kind::Traverse(_)) && !window::may_leave(cx, navigable) || navigable.is_closed.get() {
         return;
     }
     cancel(cx, navigable);
