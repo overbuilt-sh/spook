@@ -5,7 +5,7 @@
 //!
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
-use crate::align::{clamp_baseline, own_ends};
+use crate::align::{Baseline, clamp_baseline, own_ends, synthesized};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
@@ -13,7 +13,7 @@ use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
 use crate::{Fragment, Rect};
 use spook_css::align::{Direction, Place};
-use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size, WritingMode};
+use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
 use std::rc::Rc;
 
 /// Sizes and spaces along one axis of an item.
@@ -69,44 +69,6 @@ struct Item<'a> {
     baseline: Option<Baseline>,
 }
 
-/// An item shares a baseline with others facing the same edge. In opposite
-/// writing modes, a first baseline can thus meet a last baseline.
-#[derive(Clone, Copy)]
-struct Baseline {
-    last: bool,
-    /// Whether the item's lines start at the bottom (right in a column).
-    reversed: bool,
-    /// From the top (left in a column) of the border box.
-    offset: f32,
-}
-
-impl Baseline {
-    fn new(container: &Container, item: &ComputedStyle, last: bool) -> Self {
-        // If the item's lines don't run along the main axis, assume a
-        // compatible writing mode for the baseline we synthesize.
-        // <https://drafts.csswg.org/css-align/#synthesize-baseline>
-        let around = container.style.writing;
-        let parallel = item.writing.is_vertical() == around.is_vertical();
-        let writing = match (container.row, parallel) {
-            (true, true) | (false, false) => item.writing,
-            (true, false) => around,
-            (false, true) if item.writing.is_vertical() => WritingMode::HorizontalTb,
-            (false, true) if item.rtl => WritingMode::VerticalRl,
-            (false, true) => WritingMode::VerticalLr,
-        };
-        let reversed = writing.side(0) == around.side(if container.row { 2 } else { 1 });
-        Self { last, reversed, offset: 0.0 }
-    }
-
-    fn group(self) -> usize {
-        usize::from(self.last != self.reversed)
-    }
-
-    fn select(self, measured: Measured) -> Option<f32> {
-        if self.last { measured.last_baseline } else { measured.baseline }
-    }
-}
-
 /// The largest distances from a shared baseline to the two margin edges.
 #[derive(Clone, Copy)]
 struct BaselineGroup {
@@ -157,17 +119,6 @@ struct Container<'a> {
     height: Option<f32>,
     row: bool,
     wraps: bool,
-}
-
-/// <https://drafts.csswg.org/css-align/#synthesize-baseline>
-fn synthesized(style: &ComputedStyle, row: bool, size: f32) -> f32 {
-    if style.writing.stacks_letters() && style.font().vertical.is_some() {
-        size / 2.0
-    } else if row && !style.writing.is_flipped() {
-        size
-    } else {
-        0.0
-    }
 }
 
 /// Space before the first of `count` things, and extra space between them.
@@ -620,7 +571,7 @@ impl Layout<'_> {
         let tight = alignment.item(across_lines, -1.0);
         let last = alignment.place == Place::LastBaseline;
         let baseline = (alignment.is_baseline() && cross.auto == [false; 2])
-            .then(|| Baseline::new(container, style, last));
+            .then(|| Baseline::new((container.style, container.row), style, last));
         Item { index, node, main, cross, base, inset, align, tight, stretch, baseline }
     }
 
@@ -642,15 +593,7 @@ impl Layout<'_> {
                 item.cross.size = item.cross.clamp(width + edges.left + edges.right);
             }
             let Some(baseline) = item.baseline else { return };
-            // A column can use the lines of an orthogonal item. Measure them
-            // in their own writing mode, then count from the left border.
-            item.node.across().filter(|_| !style.containment(false).layout).and_then(|inner| {
-                let length = (item.main.size - edges.top - edges.bottom).max(0.0);
-                let extent = (item.cross.size - edges.left - edges.right).max(0.0);
-                let measured = self.measure(inner, crate::turn::inner_space(length, Some(extent)));
-                let at = baseline.select(measured)?;
-                Some(if baseline.reversed { item.cross.size - edges.right - at } else { edges.left + at })
-            })
+            self.baseline_across(item.node, baseline, &edges, [item.cross.size, item.main.size])
         };
         if let Some(baseline) = &mut item.baseline {
             let overflow = if container.row { style.overflow_y } else { style.overflow_x };

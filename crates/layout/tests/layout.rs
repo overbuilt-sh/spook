@@ -1176,6 +1176,59 @@ fn grid_last_baselines_share_descent_at_the_end_of_each_row() {
 }
 
 #[test]
+fn grid_items_share_baselines_in_columns() {
+    let lefts = |css: &str| {
+        let css = format!("grid-template-columns:120px;justify-items:baseline}} {css}");
+        grid(&css, 2).iter().map(|item| item[0]).collect::<Vec<_>>()
+    };
+    let lr = "i{writing-mode:vertical-lr} #t0{margin-left:10px;padding-left:20px}";
+    let rl = "i{writing-mode:vertical-rl} #t0{margin-right:10px;padding-right:20px}";
+    assert_eq!(lefts(lr), [10.0, 30.0]);
+    assert_eq!(lefts(rl), [70.0, 70.0]);
+    // Each item keeps to the side where its own lines start.
+    assert_eq!(lefts(&format!("{lr} #g{{direction:rtl;width:120px}}")), [10.0, 30.0]);
+    // Items without lines along the column use their left edge.
+    let last = "#g{justify-items:last baseline} #t0{width:30px} #t1{width:50px}";
+    assert_eq!(lefts(last), [70.0, 70.0]);
+    assert_eq!(lefts(&format!("{lr} #t1{{margin-left:auto}}")), [10.0, 100.0]);
+    // A group is in the column at the edge that it keeps to.
+    let spanning = "#g{grid-template-columns:repeat(3,50px)} i{writing-mode:vertical-rl}\
+                    #t0{grid-column:3;margin-right:10px} #t1{grid-column:span 3}";
+    assert_eq!(lefts(spanning), [120.0, 120.0]);
+}
+
+#[test]
+fn shared_baselines_widen_grid_columns() {
+    let css = "#g{display:grid;width:max-content;justify-items:baseline} i{writing-mode:vertical-lr}\
+               #a{margin-left:10px;padding-left:20px} #b{padding-right:15px}";
+    let place = |id| boxes(css, "<div id=g><i id=a>a</i><i id=b>b</i></div>", id)[0];
+    assert_eq!(place("g")[2], 65.0);
+    assert_eq!([place("a")[0], place("b")[0]], [10.0, 30.0]);
+}
+
+#[test]
+fn grid_baselines_follow_the_writing_mode_of_the_grid() {
+    let css = "writing-mode:vertical-lr;grid-template-columns:120px;justify-items:baseline}\
+               i{writing-mode:horizontal-tb} #t1{font-size:40px}";
+    let tops: Vec<_> = grid(css, 2).iter().map(|item| item[1]).collect();
+    assert_eq!(tops, [15.0, 0.0]);
+}
+
+#[test]
+fn grid_row_baselines_skip_auto_margins_and_cyclic_percentages() {
+    let tops = |css: &str| {
+        let css = format!("#g{{display:grid;grid-template-columns:50px 50px;align-items:baseline}} {css}");
+        ["a", "b"].map(|id| boxes(&css, "<div id=g><i id=a></i><i id=b>b</i></div>", id)[0][1])
+    };
+    assert_eq!(tops("#a{height:30px}"), [0.0, 15.0]);
+    assert_eq!(tops("#a{height:30px;margin-bottom:auto}"), [0.0, 0.0]);
+    // The height of the row depends on where this one would be.
+    assert_eq!(tops("#a{height:200%}"), [0.0, 0.0]);
+    // In a row with a height of its own, the final height counts.
+    assert_eq!(tops("#g{grid-template-rows:100px} #a{height:50%}"), [0.0, 35.0]);
+}
+
+#[test]
 fn orthogonal_grid_items_wrap_at_the_final_row_height() {
     let body = "<div><p id=t>abc def</p></div>";
     let place = |mode, row, rules| {
@@ -2541,6 +2594,38 @@ fn positioned_children_of_a_grid_start_at_its_padding() {
     // Without a containing block of its own this is where the content starts.
     assert_eq!(place("position:static", "")[..2], [10.0, 10.0]);
     assert_eq!(place("position:static", "place-self:end")[..2], [100.0, 100.0]);
+}
+
+#[test]
+fn positioned_boxes_in_grid_lanes_use_only_the_lanes() {
+    let html = |inside: bool| {
+        let own = "<div id=t></div>";
+        if inside { format!("<div id=g><p>{own}</p></div>") } else { format!("<div id=g>{own}</div>") }
+    };
+    let place = |inside, grid: &str, item: &str| {
+        let css = format!(
+            "#g{{position:relative;display:grid-lanes;width:100px;height:100px;padding:10px;{grid}}} \
+             #t{{position:absolute;grid-area:2/2/3/3;{item}}}"
+        );
+        boxes(&css, &html(inside), "t")[0]
+    };
+    let (columns, rows) = ("grid-template-columns:30px 70px", "grid-template-rows:40px 60px");
+    for inside in [false, true] {
+        assert_eq!(place(inside, columns, "inset:0"), [40.0, 0.0, 70.0, 120.0]);
+        assert_eq!(place(inside, rows, "inset:0"), [0.0, 50.0, 120.0, 60.0]);
+        assert_eq!(place(inside, &format!("{columns};direction:rtl"), "inset:0"), [10.0, 0.0, 70.0, 120.0]);
+    }
+    let corner = |grid: &str, item: &str| {
+        let place = place(false, grid, &format!("width:10px;height:10px;{item}"));
+        [place[0], place[1]]
+    };
+    assert_eq!(corner(columns, ""), [40.0, 0.0]);
+    assert_eq!(corner(columns, "place-self:end"), [100.0, 110.0]);
+    assert_eq!(corner(rows, "place-self:center"), [55.0, 75.0]);
+    // Without a containing block of its own there are no areas.
+    let outside = format!("{columns};position:static");
+    assert_eq!(corner(&outside, ""), [10.0, 10.0]);
+    assert_eq!(corner(&outside, "place-self:end"), [100.0, 100.0]);
 }
 
 #[test]
