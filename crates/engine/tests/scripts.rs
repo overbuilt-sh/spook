@@ -2083,6 +2083,98 @@ fn parser_constructs_xhtml_elements_with_namespaces_and_customized_input_default
 }
 
 #[test]
+fn an_adopted_parser_parent_uses_the_target_registry_and_guards_both_streams() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><iframe id=source></iframe><iframe id=target></iframe><iframe id=other></iframe>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate(
+        r#"const from=source.contentDocument, win=target.contentWindow, to=target.contentDocument;
+           const unrelated=other.contentDocument, log=[];
+           window.moveParent=n=>to.body.append(n);
+           function probe(){
+             for(const doc of [from,to]) {
+               try {doc.write('<i>bad</i>')} catch(e) {log.push(e.name)}
+             }
+           }
+           win.customElements.define('x-box',class extends win.HTMLElement {
+             static get observedAttributes(){return ['title']}
+             constructor(){
+               super();
+               log.push(this.ownerDocument===to);
+               probe();
+               unrelated.open();unrelated.write('<p>ok</p>');unrelated.close();
+               log.push(to.open('','_self','')===win);
+             }
+             attributeChangedCallback(){probe()}
+           });
+           from.open();
+           from.write('<div id=holder><script>parent.moveParent(document.getElementById("holder"))<\/script><x-box title=test>child</x-box></div>');
+           from.write('<b>after</b>');from.close();
+           const box=to.querySelector('x-box');
+           [log,box.textContent,box.firstChild.ownerDocument===to,from.body.textContent,unrelated.body.textContent].join('|')"#,
+    );
+    assert_eq!(
+        result.unwrap(),
+        "true,InvalidStateError,InvalidStateError,true,InvalidStateError,InvalidStateError|child|true|after|ok"
+    );
+}
+
+#[test]
+fn parser_custom_fields_and_customized_inputs_keep_their_respective_form_owners() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         customElements.define('x-field',class extends HTMLElement {
+           static formAssociated=true;
+           constructor(){super();this.i=this.attachInternals();this.i.setFormValue('three')}
+           connectedCallback(){log.push('connected:'+(this.i.form?.id||'-'))}
+           formAssociatedCallback(f){log.push('form:'+(f?.id||'-'))}
+         });
+         customElements.define('x-count',class extends HTMLInputElement {
+           constructor(){super();log.push(this.type)}
+         },{extends:'input'});
+         </script><form id=cart><x-field name=quantity></x-field></form>\
+         <table><form id=order><tr><td><x-field name=quantity></x-field>\
+         <input name=count type=number value=2 is=x-count></td></tr></form></table>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate(
+        "[log,new FormData(cart).get('quantity'),order.elements.length,new FormData(order).get('count')].join('|')",
+    );
+    assert_eq!(result.unwrap(), "connected:cart,form:cart,connected:-,text|three|1|2");
+}
+
+#[test]
+fn parser_uses_the_outer_constructor_result_and_runs_customized_scripts_at_the_end_tag() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         let nested,outer,recur=true;
+         class Box extends HTMLElement {
+           constructor(){if(recur){recur=false;nested=new Box()}super();outer=this}
+         }
+         customElements.define('x-box',Box);
+         customElements.define('x-code',class extends HTMLScriptElement {
+           static get observedAttributes(){return ['type']}
+           constructor(){super();this.type='text/plain';log.push('made:'+this.textContent)}
+           attributeChangedCallback(n,o,v){log.push(n+':'+o+':'+v)}
+           connectedCallback(){log.push('linked:'+this.textContent)}
+         },{extends:'script'});
+         </script><x-box id=box><script type=text/javascript is=x-code>log.push('ran')</script></x-box>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate("[box===outer,nested.parentNode===null,box.children.length,log].join('|')");
+    assert_eq!(result.unwrap(), "true|true|1|made:,type:text/plain:text/javascript,linked:,ran");
+}
+
+#[test]
 fn what_the_parser_adds_is_found_wherever_it_ends_up() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html(

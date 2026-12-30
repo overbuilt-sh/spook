@@ -201,7 +201,7 @@ fn connected(cx: &mut Cx, node: NodeId) {
         "" if cx.world.document.borrow().element(node).is_some_and(loads::uses_document) => {
             loads::image_changed(cx, node)
         }
-        "script" => script::prepare(cx, node),
+        "script" => prepare_inserted_script(cx, node),
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
         "img" => loads::image_connected(cx, node),
@@ -216,6 +216,20 @@ fn connected(cx: &mut Cx, node: NodeId) {
             media::connected(cx, node);
         }
         _ => {}
+    }
+}
+
+/// Customized scripts can be inserted by their constructor or by the
+/// parser. Parser-inserted scripts are prepared at their end tag.
+fn prepare_inserted_script(cx: &mut Cx, node: NodeId) {
+    let from_parser = cx
+        .world
+        .document
+        .borrow()
+        .element(node)
+        .is_some_and(|element| element.extra.as_ref().is_some_and(|extra| extra.parser_inserted));
+    if !from_parser {
+        script::prepare(cx, node);
     }
 }
 
@@ -367,7 +381,7 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         ("script", "src" | "href") => {
             let connected = cx.world.document.borrow().is_connected(node);
             if connected && old.is_none() {
-                script::prepare(cx, node);
+                prepare_inserted_script(cx, node);
             }
         }
         // Neither loads anything anew, so there is no event, which could do this again.

@@ -456,17 +456,22 @@ impl Document {
         Arc::make_mut(map).insert(name.to_owned(), Definition { local: local.to_owned(), disable_shadow });
     }
 
-    fn definition(&self, node: NodeId) -> Option<&Definition> {
-        if self.definitions.is_empty() {
+    fn definition(&self, owner: NodeId, element: &Element) -> Option<&Definition> {
+        if self.definitions.is_empty() || element.namespace != Namespace::Html {
             return None;
         }
-        let element = self.element(node).filter(|e| e.namespace == Namespace::Html)?;
         let name = if element.name.contains('-') { &element.name } else { element.attr("is")? };
-        self.definitions.get(&self.owner(node))?.get(name).filter(|d| d.local == element.name)
+        self.definitions.get(&owner)?.get(name).filter(|d| d.local == element.name)
+    }
+
+    pub fn has_definition(&self, owner: NodeId, element: &Element) -> bool {
+        self.definition(owner, element).is_some()
     }
 
     pub fn disables_shadow(&self, node: NodeId) -> bool {
-        self.definition(node).is_some_and(|d| d.disable_shadow)
+        self.element(node)
+            .and_then(|e| self.definition(self.owner(node), e))
+            .is_some_and(|d| d.disable_shadow)
     }
 
     /// What kind of document a node belongs to.

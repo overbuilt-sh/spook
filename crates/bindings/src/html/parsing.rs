@@ -385,15 +385,26 @@ pub const PARSE_UNSAFE: Member = Static("parseHTMLUnsafe", 1, |cx| {
     cx.wrap(document)
 });
 
-/// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps>
-pub fn document_open(cx: &mut Cx) -> JsResult {
-    if cx.arg_count() > 2 {
-        return Ok(Value::Null);
-    }
-    let node = cx.this_node()?;
+fn check_stream(cx: &mut Cx, node: NodeId) -> JsResult<()> {
     if cx.world.document.borrow().kind(node).xml {
         return cx.throw("InvalidStateError", "XML documents cannot be written to");
     }
+    if cx.world.window_for(node).is_some_and(|w| w.scripts.constructing_element()) {
+        return cx.throw("InvalidStateError", "The parser is constructing a custom element");
+    }
+    Ok(())
+}
+
+/// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps>
+pub fn document_open(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    if cx.arg_count() > 2 {
+        let Some(window) = cx.world.window_for(node) else {
+            return cx.throw("InvalidAccessError", "The document has no window");
+        };
+        return cx.in_realm(window.realm, super::navigable::open);
+    }
+    check_stream(cx, node)?;
     if cx.world.window_for(node).is_some_and(|w| !w.scripts.is_parsing()) {
         open(cx, node);
     }
@@ -450,9 +461,7 @@ fn take_address(cx: &mut Cx, node: NodeId) {
 
 pub fn document_close(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    if cx.world.document.borrow().kind(node).xml {
-        return cx.throw("InvalidStateError", "XML documents cannot be written to");
-    }
+    check_stream(cx, node)?;
     if let Some(window) = cx.world.window_for(node) {
         cx.in_realm(window.realm, script::close);
     }
@@ -474,9 +483,7 @@ pub fn document_write(cx: &mut Cx, line: bool) -> JsResult {
     if line {
         text.push('\n');
     }
-    if cx.world.document.borrow().kind(node).xml {
-        return cx.throw("InvalidStateError", "XML documents cannot be written to");
-    }
+    check_stream(cx, node)?;
     let Some(window) = cx.world.window_for(node) else { return Ok(Value::Undefined) };
     cx.in_realm(window.realm, |cx| {
         if !script::write(cx, &text) && !window.scripts.is_parsing() && script::may_write(cx) {

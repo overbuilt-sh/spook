@@ -53,6 +53,8 @@ pub struct XmlParser {
     entity_text: usize,
     knows_html_entities: bool,
     has_root: bool,
+    /// A self-closing customized script has two stops at the same tag.
+    script: Option<NodeId>,
     /// Why the document is not well-formed, once that is known.
     pub error: Option<&'static str>,
     done: bool,
@@ -99,6 +101,12 @@ impl XmlParser {
         self.open.iter().any(|open| open.node == node)
     }
 
+    pub fn constructed(&mut self, token: NodeId, instance: NodeId) {
+        if let Some(top) = self.open.last_mut().filter(|top| top.node == token) {
+            top.node = instance;
+        }
+    }
+
     /// Parses into `target`, a document node or a fragment.
     pub fn new(xml: &str, target: NodeId) -> Self {
         Self {
@@ -115,6 +123,7 @@ impl XmlParser {
             entity_text: 0,
             knows_html_entities: false,
             has_root: false,
+            script: None,
             error: None,
             done: false,
         }
@@ -128,6 +137,9 @@ impl XmlParser {
     }
 
     pub fn run(&mut self, document: &mut Document) -> Step {
+        if let Some(script) = self.script.take() {
+            return Step::Script(script);
+        }
         if self.position == 0
             && let Some(NodeData::Document(kind)) = document.data_mut(self.target)
         {
@@ -135,7 +147,7 @@ impl XmlParser {
         }
         while !self.done {
             match self.item(document) {
-                Ok(Some(script)) => return Step::Script(script),
+                Ok(Some(step)) => return step,
                 Ok(None) => {}
                 Err(error) => {
                     self.error = Some(error);
@@ -195,8 +207,8 @@ impl XmlParser {
         }
     }
 
-    /// Reads one piece of markup or text. Returns a script that just ended.
-    fn item(&mut self, document: &mut Document) -> Outcome<Option<NodeId>> {
+    /// Reads one piece of markup or text, stopping when script needs to run.
+    fn item(&mut self, document: &mut Document) -> Outcome<Option<Step>> {
         let is_document = matches!(document.data(self.target), Some(NodeData::Document(_)));
         let at_start = is_document && self.position == 0;
         if at_start {
@@ -256,7 +268,7 @@ impl XmlParser {
             }
             let open = self.open.pop_if(|open| open.name == name).ok_or("An end tag has no start tag")?;
             self.bindings.truncate(open.outer_bindings);
-            return Ok(is_script(document, open.node).then_some(open.node));
+            return Ok(is_script(document, open.node).then_some(Step::Script(open.node)));
         } else if self.eat("<") {
             if at_top && is_document && self.has_root {
                 return Err("There is more than one root element");
@@ -282,7 +294,7 @@ impl XmlParser {
 
     fn add(&mut self, document: &mut Document, parent: NodeId, data: NodeData) -> NodeId {
         let node = document.create(data);
-        document.set_owner(node, document.owner(self.target));
+        document.set_owner(node, document.owner(parent));
         self.mutations.insert(document, parent, node, None);
         node
     }
@@ -468,7 +480,7 @@ impl XmlParser {
         }
     }
 
-    fn start_tag(&mut self, document: &mut Document, parent: NodeId) -> Outcome<Option<NodeId>> {
+    fn start_tag(&mut self, document: &mut Document, parent: NodeId) -> Outcome<Option<Step>> {
         let name = self.name()?;
         let mut raw: Vec<(String, String)> = Vec::new();
         let is_closed = loop {
@@ -544,24 +556,42 @@ impl XmlParser {
         };
         if element.is_html("template") {
             let content = document.create(NodeData::Fragment);
-            document.set_owner(content, document.owner(self.target));
+            document.set_owner(content, document.owner(parent));
             element.extra_mut().content = Some(content);
         }
         if matches!(local, "script" | "link" | "style") {
             element.extra_mut().parser_inserted =
                 matches!(document.data(self.target), Some(NodeData::Document(_)));
         }
-        let node = self.add(document, parent, NodeData::Element(element));
+        let owner = document.owner(parent);
+        let construct = document.has_definition(owner, &element)
+            && matches!(document.data(self.target), Some(NodeData::Document(_)))
+            && !self
+                .open
+                .iter()
+                .any(|open| document.element(open.node).is_some_and(|e| e.is_html("template")));
+        let node = document.create(NodeData::Element(element));
+        document.set_owner(node, owner);
+        if !construct {
+            self.mutations.insert(document, parent, node, None);
+        }
+        let step = construct.then_some(Step::Construct { node, parent, before: None, form: None });
         self.has_root = true;
         if is_closed {
             self.bindings.truncate(outer_bindings);
-            return Ok(is_script(document, node).then_some(node));
+            if is_script(document, node) {
+                if !construct {
+                    return Ok(Some(Step::Script(node)));
+                }
+                self.script = Some(node);
+            }
+            return Ok(step);
         }
         if self.open.len() >= MAX_DEPTH {
             return Err("Elements are nested too deeply");
         }
         self.open.push(Open { node, name, outer_bindings });
-        Ok(None)
+        Ok(step)
     }
 
     fn lookup(&self, prefix: &str) -> Outcome<Option<Arc<str>>> {

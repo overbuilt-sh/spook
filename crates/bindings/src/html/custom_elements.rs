@@ -107,6 +107,9 @@ pub struct Reactions {
     is_used: Cell<bool>,
     /// Elements whose constructor threw.
     failed: RefCell<FastSet<NodeId>>,
+    /// While upgrading, the constructor can use internals, but its own
+    /// mutations do not enqueue lifecycle callbacks for this element yet.
+    upgrading: RefCell<Vec<NodeId>>,
     fields: RefCell<association::Fields>,
     /// What each element has to hear.
     queues: RefCell<FastMap<NodeId, VecDeque<Reaction>>>,
@@ -318,7 +321,8 @@ pub fn is_defined(cx: &Cx, node: NodeId) -> bool {
 }
 
 pub fn disables(cx: &Cx, node: NodeId, feature: &str) -> bool {
-    definition_for(cx, node).is_some_and(|d| d.disabled.iter().any(|f| f == feature))
+    let known = cx.world.reactions.custom.borrow().get(&node).cloned();
+    known.or_else(|| definition_for(cx, node)).is_some_and(|d| d.disabled.iter().any(|f| f == feature))
 }
 
 /// Upgrades those of some elements that have a definition by now.
@@ -422,7 +426,7 @@ fn call(cx: &mut Cx, node: NodeId, callback: usize, arguments: Vec<Value>) {
         let custom = cx.world.reactions.custom.borrow();
         custom.get(&node).is_some_and(|definition| !definition.callbacks[callback].is_undefined())
     };
-    if is_heard {
+    if is_heard && !cx.world.reactions.upgrading.borrow().contains(&node) {
         enqueue(cx, node, Reaction::Call(callback, arguments));
     }
 }
@@ -563,9 +567,11 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
     if connected {
         call(cx, node, CONNECTED, Vec::new());
     }
+    cx.world.reactions.upgrading.borrow_mut().push(node);
     definition.building.borrow_mut().push(Some(element));
     let result = cx.vm.construct_object(definition.constructor, &[]);
     definition.building.borrow_mut().pop();
+    cx.world.reactions.upgrading.borrow_mut().pop();
     let problem = match result {
         Ok(made) if made == element => {
             if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
@@ -592,15 +598,22 @@ pub fn create(cx: &mut Cx, node: NodeId) -> JsResult {
     {
         element.attributes.push(spook_dom::Attribute::new("is", is));
     }
-    let element = cx.wrap(node)?;
-    let Some(definition) = definition_for(cx, node) else { return Ok(element) };
+    let Some(definition) = definition_for(cx, node) else { return cx.wrap(node) };
     if definition.name != definition.local {
+        let element = cx.wrap(node)?;
         try_upgrade(cx, node);
         run_reactions(cx);
         return Ok(element);
     }
-    // An autonomous element comes from its constructor.
+    Ok(autonomous(cx, node, &definition))
+}
+
+/// Unlike an upgrade, the object returned by an autonomous constructor
+/// supplies the node. The empty token is only used if construction fails.
+fn autonomous(cx: &mut Cx, node: NodeId, definition: &Definition) -> Value {
     let result = cx.vm.construct_object(definition.constructor, &[]).and_then(|made| {
+        cx.hold(&[made]);
+        cx.checkpoint_if_done();
         let problem = {
             let document = cx.world.document.borrow();
             match cx.node_of(made).map(|n| (n, document.element(n))) {
@@ -611,6 +624,8 @@ pub fn create(cx: &mut Cx, node: NodeId) -> JsResult {
                         Some("children")
                     } else if document.parent(n).is_some() {
                         Some("a parent")
+                    } else if document.owner(n) != document.owner(node) {
+                        Some("another document")
                     } else if e.name != definition.local {
                         Some("another name")
                     } else {
@@ -629,13 +644,47 @@ pub fn create(cx: &mut Cx, node: NodeId) -> JsResult {
         }
     });
     match result {
-        Ok(made) => Ok(made),
+        Ok(made) => made,
         Err(error) => {
             cx.check(Err(error));
             cx.world.reactions.failed.borrow_mut().insert(node);
-            Ok(element)
+            let world = cx.world.clone();
+            world.wrap_as(cx.vm, node, world.interface_id("HTMLUnknownElement"), None)
         }
     }
+}
+
+/// <https://html.spec.whatwg.org/multipage/parsing.html#create-an-element-for-the-token>
+pub(super) fn from_token(cx: &mut Cx, token: NodeId) -> NodeId {
+    let Some(definition) = definition_for(cx, token) else { return token };
+    let (attributes, prefix) = {
+        let mut tree = cx.world.document.borrow_mut();
+        let Some(element) = tree.element_mut(token) else { return token };
+        (std::mem::take(&mut element.attributes), element.prefix.clone())
+    };
+    enter(cx);
+    let node = if definition.name == definition.local {
+        let instance = autonomous(cx, token, &definition);
+        let node = cx.node_of(instance).unwrap_or(token);
+        if prefix.is_some()
+            && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
+        {
+            element.prefix = prefix;
+        }
+        node
+    } else {
+        let result = cx.wrap(token).and_then(|element| upgrade(cx, token, element, &definition));
+        cx.check(result);
+        cx.checkpoint_if_done();
+        token
+    };
+    // These are observable, even in a subtree the constructor moved into.
+    // Enqueue all of them before invoking the first reaction.
+    for attribute in attributes {
+        mutation::set_attribute(cx, node, attribute);
+    }
+    leave(cx);
+    node
 }
 
 /// `super()` in the constructor of an element:

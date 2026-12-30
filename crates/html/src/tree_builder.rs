@@ -40,6 +40,14 @@ pub enum Step {
     /// The end tag of this `<script>` was read. Prepare it, and run the parser
     /// again once it may go on.
     Script(NodeId),
+    /// A registered start tag. The host constructs the element, applies
+    /// the token's attributes and inserts it before parsing its children.
+    Construct {
+        node: NodeId,
+        parent: NodeId,
+        before: Option<NodeId>,
+        form: Option<NodeId>,
+    },
     /// More input has to come before it can go on.
     Starved,
     Done,
@@ -84,6 +92,14 @@ impl Parser {
         self.builder.open.contains(&node)
     }
 
+    /// An autonomous constructor can return a different instance. Only
+    /// built-ins can be void, formatting elements, the head or the form.
+    pub fn constructed(&mut self, token: NodeId, instance: NodeId) {
+        if let Some(top) = self.builder.open.last_mut().filter(|top| **top == token) {
+            *top = instance;
+        }
+    }
+
     /// Waits for more text at the end of what is there.
     pub fn keep_open(&mut self) {
         self.tokenizer.keep_open();
@@ -115,8 +131,8 @@ impl Parser {
                 self.tokenizer.set_content_model(model);
             }
             self.tokenizer.in_foreign_content = self.builder.is_in_foreign_content(document);
-            if let Some(script) = self.builder.script.take() {
-                return Step::Script(script);
+            if let Some(step) = self.builder.pause.take() {
+                return step;
             }
             if is_end {
                 self.builder.stopped = true;
@@ -245,8 +261,8 @@ struct TreeBuilder {
     stopped: bool,
     /// What the tokenizer should do next.
     content_model: Option<ContentModel>,
-    /// A script that just ended.
-    script: Option<NodeId>,
+    /// A script or constructor that needs the document back.
+    pause: Option<Step>,
 }
 
 /// A place for a new node: under a parent, before a sibling or last.
@@ -273,7 +289,7 @@ impl TreeBuilder {
             skip_newline: false,
             stopped: false,
             content_model: None,
-            script: None,
+            pause: None,
         }
     }
 
@@ -395,8 +411,7 @@ impl TreeBuilder {
         content.map_or(place, |content| (content, None))
     }
 
-    fn create(&self, document: &mut Document, mut element: Element) -> NodeId {
-        let owner = document.owner(self.target);
+    fn create(&self, document: &mut Document, owner: NodeId, mut element: Element) -> NodeId {
         if element.is_html("template") {
             let content = document.create(NodeData::Fragment);
             document.set_owner(content, owner);
@@ -413,22 +428,49 @@ impl TreeBuilder {
     }
 
     fn insert_element(&mut self, document: &mut Document, element: Element) -> NodeId {
+        self.insert_at_current(document, element, true)
+    }
+
+    fn insert_at_current(&mut self, document: &mut Document, element: Element, from_token: bool) -> NodeId {
         if self.open.len() >= MAX_DEPTH {
             self.open.pop();
         }
         let (parent, before) = self.place(document, None);
-        let node = self.create(document, element);
-        if let Some(form) = self.form
-            && document.element(node).is_some_and(|e| is_form_associated(e) && e.attr("form").is_none())
-            && !self.is_in_template(document)
-            && document.root_of(parent) == document.root_of(form)
-            && let Some(element) = document.element_mut(node)
-        {
-            element.extra_mut().form = Some(form);
+        let owner = document.owner(parent);
+        let construct = from_token
+            && self.options.scripting
+            && self.context.is_none()
+            && document.has_definition(owner, &element)
+            && !self.inert_template(document);
+        // The parser's form pointer only applies to the built-in kinds.
+        // Autonomous fields resolve their owner upon insertion.
+        let form = self.form.filter(|_| is_form_associated(&element) && !self.is_in_template(document));
+        let node = self.create(document, owner, element);
+        if construct {
+            self.pause = Some(Step::Construct { node, parent, before, form });
+        } else {
+            if let Some(form) = form
+                && document.root_of(parent) == document.root_of(form)
+                && let Some(element) = document.element_mut(node)
+                && element.attr("form").is_none()
+            {
+                element.extra_mut().form = Some(form);
+            }
+            self.mutations.insert(document, parent, node, before);
         }
-        self.mutations.insert(document, parent, node, before);
         self.open.push(node);
         node
+    }
+
+    /// Declarative roots use a template on the stack too, but their
+    /// contents belong to the host document.
+    fn inert_template(&self, document: &Document) -> bool {
+        !self.template_modes.is_empty()
+            && (self.context.as_ref().is_some_and(|e| e.is_html("template"))
+                || self.open.iter().any(|&node| {
+                    let content = document.element(node).and_then(|e| e.extra.as_ref()?.content);
+                    matches!(content.and_then(|id| document.data(id)), Some(NodeData::Fragment))
+                }))
     }
 
     fn insert(&mut self, document: &mut Document, name: &str, attributes: Vec<Attribute>) -> NodeId {
@@ -443,7 +485,7 @@ impl TreeBuilder {
         data: NodeData,
     ) {
         let node = document.create(data);
-        document.set_owner(node, document.owner(self.target));
+        document.set_owner(node, document.owner(parent));
         self.mutations.insert(document, parent, node, before);
     }
 
@@ -560,7 +602,8 @@ impl TreeBuilder {
         for index in start..self.formatting.len() {
             let Formatting::Element(_, name, attributes) = &self.formatting[index] else { continue };
             let (name, attributes) = (name.clone(), attributes.clone());
-            let node = self.insert(document, &name, attributes.clone());
+            let element = Element::new(&name, attributes.clone());
+            let node = self.insert_at_current(document, element, false);
             self.formatting[index] = Formatting::Element(node, name, attributes);
         }
     }
@@ -620,7 +663,8 @@ impl TreeBuilder {
                 };
                 let Formatting::Element(_, name, attributes) = &self.formatting[at] else { continue };
                 let (name, attributes) = (name.clone(), attributes.clone());
-                let replacement = self.create(document, Element::new(name.clone(), attributes.clone()));
+                let element = Element::new(&name, attributes.clone());
+                let replacement = self.create(document, document.owner(node), element);
                 self.formatting[at] = Formatting::Element(replacement, name, attributes);
                 self.open[index] = replacement;
                 if last == furthest {
@@ -636,7 +680,8 @@ impl TreeBuilder {
 
             let Some(at) = self.formatting_position(formatting) else { return };
             let Formatting::Element(_, name, attributes) = self.formatting[at].clone() else { return };
-            let replacement = self.create(document, Element::new(name.clone(), attributes.clone()));
+            let element = Element::new(&name, attributes.clone());
+            let replacement = self.create(document, document.owner(formatting), element);
             while let Some(child) = document.first_child(furthest) {
                 self.mutations.insert(document, replacement, child, None);
             }
@@ -927,7 +972,7 @@ impl TreeBuilder {
             .is_some_and(|e| e.can_host_shadow() && e.extra.as_ref().is_none_or(|e| e.shadow_root.is_none()));
         if !(self.options.shadow_roots && can_host && self.open.len() > 1)
             || !(is_open || mode.eq_ignore_ascii_case("closed"))
-            || document.disables_shadow(host)
+            || (document.disables_shadow(host) && !self.inert_template(document))
         {
             self.insert_element(document, element);
             return;
@@ -944,7 +989,7 @@ impl TreeBuilder {
             declarative: true,
         };
         let shadow = document.create(NodeData::ShadowRoot { host, options });
-        document.set_owner(shadow, document.owner(self.target));
+        document.set_owner(shadow, document.owner(host));
         if let Some(host) = document.element_mut(host) {
             host.extra_mut().shadow_root = Some(shadow);
         }
@@ -1375,7 +1420,7 @@ impl TreeBuilder {
             _ => {
                 let ended = self.current();
                 if self.html_name(document, ended) == "script" && self.context.is_none() {
-                    self.script = Some(ended);
+                    self.pause = Some(Step::Script(ended));
                 }
                 self.pop();
                 self.mode = self.original_mode;
@@ -1852,7 +1897,7 @@ impl TreeBuilder {
                 self.insert_element(document, foreign::element(name, attributes, namespace));
                 if self_closing {
                     if is_svg_script && self.context.is_none() {
-                        self.script = Some(self.current());
+                        self.pause = Some(Step::Script(self.current()));
                     }
                     self.pop();
                 }
@@ -1869,7 +1914,7 @@ impl TreeBuilder {
                         .is_some_and(|e| e.namespace == Namespace::Svg && e.name == "script")
                 {
                     if self.context.is_none() {
-                        self.script = Some(current);
+                        self.pause = Some(Step::Script(current));
                     }
                     return self.pop();
                 }

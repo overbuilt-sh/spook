@@ -1,6 +1,7 @@
 //! Running the scripts of a document while it is parsed:
 //! <https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model>
 
+use super::custom_elements;
 use super::feed::Feed;
 use super::filled::{Filled, fill_in};
 use super::policy;
@@ -86,6 +87,9 @@ pub struct Scripts {
     pub parsed_at: Cell<(u32, u32)>,
     /// Set after `document.open()`.
     pub opened: Cell<bool>,
+    /// An unfinished token is a GC root. Neither the parser document nor
+    /// the node document may have its stream changed during construction.
+    constructing: Cell<Option<NodeId>>,
     /// Whether this child document came from a response that can be loaded again.
     pub(super) can_restore_edits: Cell<bool>,
     /// Controls from a previous visit, only for this load of a child document.
@@ -170,7 +174,12 @@ impl Scripts {
         nodes.extend(self.deferred.borrow().iter().map(|s| s.node));
         nodes.extend(self.ordered.borrow().iter().map(|s| s.node));
         nodes.extend(self.unordered.borrow().iter().map(|s| s.node));
+        nodes.extend(self.constructing.get());
         nodes
+    }
+
+    pub fn constructing_element(&self) -> bool {
+        self.constructing.get().is_some()
     }
 
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#resolve-a-module-specifier>
@@ -922,6 +931,9 @@ fn parse(cx: &mut Cx) {
             enter(cx, false);
         }
         match step(cx) {
+            Some(Step::Construct { node, parent, before, form }) => {
+                construct(cx, node, parent, before, form);
+            }
             Some(Step::Script(node)) => {
                 let document = cx.world.info_document(node);
                 find_new(cx, document);
@@ -946,6 +958,47 @@ fn parse(cx: &mut Cx) {
             }
         }
     }
+}
+
+/// The tree builder has finished the start tag and released both borrows.
+/// An earlier script may have moved the intended parent to a different window.
+fn construct(cx: &mut Cx, token: NodeId, parent: NodeId, before: Option<NodeId>, form: Option<NodeId>) {
+    let parser = cx.window();
+    let owner = cx.world.window_for(token).unwrap_or_else(|| parser.clone());
+    let outer = parser.scripts.constructing.replace(Some(token));
+    let previous = owner.scripts.constructing.replace(Some(token));
+    find_new(cx, parser.document.get());
+    cx.checkpoint_if_done();
+    let node = cx.in_realm(owner.realm, |cx| custom_elements::from_token(cx, token));
+    owner.scripts.constructing.set(previous);
+    parser.scripts.constructing.set(outer);
+
+    if node != token {
+        match parser.scripts.parser.borrow_mut().as_mut() {
+            Some(AnyParser::Html(html)) => html.constructed(token, node),
+            Some(AnyParser::Xml(xml)) => xml.constructed(token, node),
+            None => return,
+        }
+        cx.world.document.borrow_mut().remove(token);
+    }
+    // Insertion has its own reaction queue. Connected callbacks see the
+    // attributes, and can change the tree before the next token is read.
+    custom_elements::enter(cx);
+    if mutation::ensure_valid(cx, parent, node, before, None).is_ok() {
+        // A customized built-in may already be in a different subtree.
+        if let Some(form) = form {
+            mutation::adopt(cx, node, parent);
+            let mut tree = cx.world.document.borrow_mut();
+            if tree.root_of(parent) == tree.root_of(form)
+                && let Some(element) = tree.element_mut(node)
+                && element.attr("form").is_none()
+            {
+                element.extra_mut().form = Some(form);
+            }
+        }
+        mutation::insert(cx, parent, node, before, true);
+    }
+    custom_elements::leave(cx);
 }
 
 /// The elements in a document that the parser made since this was last called.
