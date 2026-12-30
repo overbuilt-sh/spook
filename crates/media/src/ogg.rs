@@ -51,6 +51,9 @@ const BAD_HEAD: Broken = Broken("the start of Ogg is broken");
 const CHAINED: Broken = Broken("Ogg with several streams after each other is not supported");
 const EMPTY: Broken = Broken("there is no sound in it");
 
+/// A part of a packet, and whether the packet ends with it.
+type Piece<'a> = (&'a [u8], bool);
+
 /// <https://www.rfc-editor.org/rfc/rfc3533#section-6>
 struct Page<'a> {
     flags: u8,
@@ -125,7 +128,7 @@ impl<'a> Page<'a> {
 
     /// The parts of packets in it, and whether each of them is the last one of
     /// its packet.
-    fn pieces(&self) -> Vec<(&'a [u8], bool)> {
+    fn pieces(&self) -> Vec<Piece<'a>> {
         let mut rest = self.body;
         let mut pieces = Vec::new();
         for lengths in self.lengths.split_inclusive(|length| *length < 255) {
@@ -379,7 +382,7 @@ impl Reader {
 
     /// The pieces in a page that follows the last one, and whether a packet ended
     /// in it that was left out.
-    fn follow<'a>(&mut self, page: &Page<'a>) -> Result<(Vec<(&'a [u8], bool)>, bool), Broken> {
+    fn follow<'a>(&mut self, page: &Page<'a>) -> Result<(Vec<Piece<'a>>, bool), Broken> {
         if self.number.is_some_and(|last| page.number != last.wrapping_add(1)) {
             return Err(Broken("a page of Ogg is missing"));
         }
