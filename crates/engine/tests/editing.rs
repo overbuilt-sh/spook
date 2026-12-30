@@ -2835,6 +2835,74 @@ fn line_breaks_have_lines() {
 }
 
 #[test]
+fn nested_rich_history_commands_consume_only_one_step() {
+    for redo in [false, true] {
+        let mut page = load("<div id=q contenteditable>base</div>");
+        run(&mut page, "q.focus(); getSelection().collapse(q.firstChild,4)");
+        for text in ["a", "b"] {
+            page.paste(&Clip::from(text.to_owned()));
+        }
+        if redo {
+            run(&mut page, "document.execCommand('undo'); document.execCommand('undo')");
+        }
+        run(
+            &mut page,
+            "const edits=[]; q.oninput=e=>edits.push(e.inputType);
+             q.addEventListener('beforeinput',e=>{
+                 document.execCommand(e.inputType==='historyUndo'?'undo':'redo')
+             },{once:true})",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        let kind = if redo { "historyRedo" } else { "historyUndo" };
+        assert_eq!(run(&mut page, "[q.textContent,edits].join()"), format!("basea,{kind}"));
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.textContent"), if redo { "baseab" } else { "base" });
+    }
+}
+
+#[test]
+fn nested_rich_typing_supersedes_undo_even_if_the_selection_returns() {
+    for target in ["q", "other"] {
+        let mut page = load("<div id=q contenteditable>A</div><div id=other contenteditable>B</div>");
+        run(&mut page, "const s=getSelection(); q.focus(); s.collapse(q.firstChild,1)");
+        write(&mut page, "x");
+        let setup = format!(
+            "const edits=[]; document.oninput=e=>edits.push(e.target.id+':'+e.inputType);
+             q.addEventListener('beforeinput',()=>{{
+                 const dst={target};
+                 if(dst!==q) s.collapse(dst.firstChild,1);
+                 document.execCommand('insertText',false,'y');
+                 s.collapse(q.firstChild,2)
+             }},{{once:true}})"
+        );
+        run(&mut page, &setup);
+        press(&mut page, "z", COMMAND);
+        let expected = if target == "q" { "Axy,B,q:insertText" } else { "Ax,By,other:insertText" };
+        assert_eq!(run(&mut page, "[q.textContent,other.textContent,edits].join()"), expected);
+    }
+}
+
+#[test]
+fn redirected_or_locked_rich_undo_keeps_the_pending_step() {
+    for action in ["s.collapse(other.firstChild,1)", "q.contentEditable='false'", "e.preventDefault()"] {
+        let mut page = load("<div id=q contenteditable>A</div><div id=other contenteditable>B</div>");
+        run(&mut page, "const s=getSelection(); q.focus(); s.collapse(q.firstChild,1)");
+        write(&mut page, "x");
+        let setup = format!(
+            "let edits=0; document.oninput=()=>edits++;
+             q.addEventListener('beforeinput',e=>{{ {action} }},{{once:true}})"
+        );
+        run(&mut page, &setup);
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "[q.textContent,other.textContent,edits].join()"), "Ax,B,0", "{action}");
+        run(&mut page, "q.contentEditable='true'; q.focus(); s.collapse(q.firstChild,2)");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.textContent"), "A", "{action}");
+    }
+}
+
+#[test]
 fn steps_can_be_undone() {
     let mut page = load(&format!("<div id=e contenteditable><p>a</p></div>{SCRIPT}"));
     page.click(100.0, 15.0);
