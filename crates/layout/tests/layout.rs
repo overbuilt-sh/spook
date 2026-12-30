@@ -1541,6 +1541,17 @@ fn flex_base_sizes_do_not_know_the_limits_of_the_item() {
 }
 
 #[test]
+fn stretched_flex_items_move_their_children_by_percentages() {
+    let top = |css: &str| {
+        let html = "<div id=f><div><p id=a>a</div></div>";
+        boxes(&format!("#f{{display:flex;height:100px}} #a{{{css}}}"), html, "a")[0]
+    };
+    assert_eq!(top("position:relative;top:50%")[1], 50.0);
+    assert_eq!(top("position:relative;bottom:-10%")[1], 10.0);
+    assert_eq!(top("height:stretch")[3], 100.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

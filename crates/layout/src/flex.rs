@@ -6,14 +6,16 @@
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
 use crate::align::{Baseline, clamp_baseline, own_ends, synthesized};
-use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
+use crate::block::{
+    Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, asks_for_height, content_size, inset,
+};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
 use crate::{Fragment, Rect};
 use spook_css::align::{Alignment, Direction, Place};
-use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
+use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Position, Size};
 use std::rc::Rc;
 
 /// Sizes and spaces along one axis of an item.
@@ -198,9 +200,13 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 
 /// Whether being given a height changes anything inside a box.
 pub fn height_matters(node: &BoxNode) -> bool {
+    let asks = |style: &ComputedStyle| {
+        let is_moved = style.position == Position::Relative
+            && [&style.inset.top, &style.inset.bottom].iter().any(|size| size.has_percentage());
+        asks_for_height(style) || is_moved
+    };
     let is_relative = |node: &BoxNode| {
-        let style = &node.style;
-        [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
+        asks(&node.style)
             || match &node.content {
                 BoxContent::Captioned(captioned) => captioned.table.style.height.has_percentage(),
                 // Anonymous boxes let percentages through.
@@ -209,9 +215,11 @@ pub fn height_matters(node: &BoxNode) -> bool {
     };
     match &node.content {
         _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,
-        BoxContent::Inlines(items) => items.iter().any(
-            |item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(node)),
-        ),
+        BoxContent::Inlines(items) => items.iter().any(|item| match item {
+            InlineItem::Atomic(node) | InlineItem::Float(node) => is_relative(node),
+            InlineItem::Open { style, .. } => asks(style),
+            _ => false,
+        }),
         BoxContent::Blocks(blocks) => {
             blocks.iter().any(|block| !block.style.position.leaves_flow() && is_relative(block))
         }
