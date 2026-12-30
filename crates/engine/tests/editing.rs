@@ -4137,6 +4137,47 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn mixed_paste_joins_inline_edges_and_keeps_the_caret_before_the_suffix() {
+    let mut page = load("<div id=q contenteditable><p><em>abcd</em></p></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), t=q.querySelector('em').firstChild, original=q.innerHTML;
+         s.setBaseAndExtent(t,3,t,1); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+    );
+    let html = "<b onclick='bad()'>X</b><h2>Title</h2>one <i>two</i><script>bad()</script>\
+                <blockquote cite='/private'><p>quote</p></blockquote><strong>Y</strong>";
+    page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+    let expected = "<p><em>a</em><b>X</b></p><h2>Title</h2><p>one <i>two</i></p>\
+                    <blockquote><p>quote</p></blockquote><p><strong>Y</strong><em>d</em></p>";
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+    assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+    press(&mut page, "z", COMMAND);
+    let state = "[q.innerHTML===original,s.direction,String(s)].join()";
+    assert_eq!(run(&mut page, state), "true,backward,bc");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+    write(&mut page, "!");
+    assert_eq!(run(&mut page, "q.lastChild.textContent"), "Y!d");
+}
+
+#[test]
+fn mixed_paste_creates_only_missing_edge_paragraphs() {
+    for (body, caret, expected) in [
+        ("ab", "s.collapse(p.firstChild,0)", "<p>X</p><p>M</p><p>Yab</p>"),
+        ("ab", "s.collapse(p.firstChild,2)", "<p>abX</p><p>M</p><p>Y</p>"),
+        ("<br>", "s.collapse(p,0)", "<p>X</p><p>M</p><p>Y</p>"),
+    ] {
+        let mut page = load(&format!("<div id=q contenteditable><p>prev</p><p>{body}</p><p>next</p></div>"));
+        run(&mut page, "q.focus(); const s=getSelection(), p=q.children[1], original=q.innerHTML");
+        run(&mut page, caret);
+        page.paste(&Clip { text: "ignored".into(), html: Some("X<p>M</p>Y".into()) });
+        assert_eq!(run(&mut page, "q.innerHTML"), format!("<p>prev</p>{expected}<p>next</p>"));
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    }
+}
+
+#[test]
 fn heading_and_code_paste_preserves_whitespace_and_restores_the_selection() {
     let mut page = load("<div id=q contenteditable><p><em>abcd</em></p></div>");
     run(
