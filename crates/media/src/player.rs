@@ -305,6 +305,8 @@ struct State {
     is_watched: bool,
     /// Counts jumps to other places.
     jumps: u64,
+    /// Invalidate video work on a seek or hide, without resetting audio.
+    video_generation: u64,
     seeking: Option<Nanos>,
     cue: Option<Nanos>,
     /// Whether there is a picture for where it is since the last jump.
@@ -500,13 +502,17 @@ struct Shared {
     changed: Condvar,
     clock: Arc<Clock>,
     shown: Mutex<Shown>,
-    tell: Tell,
+    tell: Arc<dyn Fn(News, Option<u64>) + Send + Sync>,
 }
 
 /// What there is to see.
 #[derive(Default)]
 struct Shown {
     now: Option<Arc<Picture>>,
+    media_time: Nanos,
+    presented: u64,
+    /// A seek retains the old pixels for drawing, but not their callback sample.
+    presented_at: Option<Instant>,
     /// How large it is shown.
     size: Option<[u32; 2]>,
     later: VecDeque<(Nanos, [u32; 2], Arc<Picture>)>,
@@ -519,13 +525,24 @@ impl Shown {
     fn advance(&mut self, time: Nanos) -> bool {
         let mut due = 0;
         while self.later.front().is_some_and(|(at, ..)| *at <= time) {
-            if let Some((_, size, picture)) = self.later.pop_front() {
+            if let Some((at, size, picture)) = self.later.pop_front() {
+                self.media_time = at;
                 (self.now, self.size) = (Some(picture), Some(size));
             }
             due += 1;
         }
         self.dropped += u64::saturating_sub(due, 1);
+        if due > 0 {
+            self.record_presentation();
+        }
         due > 0
+    }
+
+    fn record_presentation(&mut self) {
+        self.presented += 1;
+        // A caller may select content for a predicted display time. Record
+        // the actual promotion under the same lock as the sequence number.
+        self.presented_at = Some(Instant::now());
     }
 }
 
@@ -549,7 +566,7 @@ impl Shared {
         let is_new = self.change(|state| !std::mem::replace(&mut state.has_failed, true));
         self.clock.run(false, Instant::now());
         if is_new {
-            (self.tell)(News::Failed(failure));
+            (self.tell)(News::Failed(failure), None);
         }
     }
 }
@@ -578,6 +595,16 @@ impl Drop for Player {
 impl Player {
     /// `is_file` tells whether all of it comes from one file, from the start.
     pub fn new(is_file: bool, tell: Tell) -> std::io::Result<Self> {
+        Self::with_seek_id(is_file, move |news, _| tell(news))
+    }
+
+    /// Like `new`, but tag clock notifications with the seek that produced
+    /// them. A consumer queuing tasks can compare the tag with `seek_id`
+    /// at dispatch. Resource and decoder notifications survive seeks.
+    pub fn with_seek_id(
+        is_file: bool,
+        tell: impl Fn(News, Option<u64>) + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let sources = is_file.then_some((0, false)).into_iter().collect();
         let state =
             State { is_file, sources, rate: 1.0, is_watched: true, is_from_start: true, ..State::default() };
@@ -586,7 +613,7 @@ impl Player {
             changed: Condvar::new(),
             clock: Arc::default(),
             shown: Mutex::default(),
-            tell,
+            tell: Arc::new(tell),
         });
         let main = Main {
             shared: shared.clone(),
@@ -772,12 +799,15 @@ impl Player {
     pub fn seek(&self, to: Nanos) {
         self.shared.change(|state| {
             state.jumps += 1;
+            state.video_generation += 1;
             state.cue = None;
             (state.seeking, state.has_picture, state.has_ended) = (Some(to), false, false);
             self.shared.clock.run(false, Instant::now());
             self.shared.clock.jump(to);
             // Nothing from elsewhere shows until there is a picture for here.
-            lock(&self.shared.shown).later.clear();
+            let mut shown = lock(&self.shared.shown);
+            shown.later.clear();
+            shown.presented_at = None;
         });
     }
 
@@ -793,9 +823,18 @@ impl Player {
     }
 
     pub fn set_rate(&self, rate: f64) {
-        let rate = rate.clamp(self.limits.rates[0], self.limits.rates[1]);
-        self.shared.change(|state| state.rate = rate);
-        self.shared.clock.set_rate(rate, Instant::now());
+        // Zero holds the presentation without changing the element's paused
+        // state. Keep the decoder and clock on a positive time scale.
+        self.shared.change(|state| {
+            let now = Instant::now();
+            if rate == 0.0 {
+                self.shared.clock.run(false, now);
+                state.rate = 0.0;
+            } else {
+                state.rate = rate.clamp(self.limits.rates[0], self.limits.rates[1]);
+                self.shared.clock.set_rate(state.rate, now);
+            }
+        });
     }
 
     /// From 0 to 1.
@@ -810,11 +849,22 @@ impl Player {
 
     /// Whether anyone can see it. Otherwise no pictures are decoded.
     pub fn set_watched(&self, is_watched: bool) {
-        self.shared.change(|state| state.is_watched = is_watched);
+        self.shared.change(|state| {
+            if state.is_watched && !is_watched {
+                state.video_generation += 1;
+                lock(&self.shared.shown).later.clear();
+            }
+            state.is_watched = is_watched;
+        });
     }
 
     pub fn position(&self) -> Nanos {
         self.shared.clock.now(Instant::now()).max(0)
+    }
+
+    /// Changes synchronously on every seek, including repeated destinations.
+    pub fn seek_id(&self) -> u64 {
+        lock(&self.shared.state).jumps
     }
 
     /// An earlier `Seeked` may still be on its way to the page.
@@ -917,6 +967,20 @@ fn both(a: &[Range], b: &[Range]) -> Vec<Range> {
 pub struct Screen(Arc<Shared>);
 
 impl Screen {
+    /// Sequence number, presentation timestamp and decoded pixel dimensions.
+    /// Queued and dropped pictures do not count as presentations.
+    pub fn presentation(&self) -> Option<(u64, i64, [usize; 2])> {
+        self.timed_presentation().map(|(number, time, size, _)| (number, time, size))
+    }
+
+    /// Read the media timestamp and the monotonic presentation instant
+    /// together. A later playback-rate change cannot reconstruct this instant.
+    pub fn timed_presentation(&self) -> Option<(u64, i64, [usize; 2], Instant)> {
+        let shown = lock(&self.0.shown);
+        let picture = shown.now.as_ref()?;
+        Some((shown.presented, shown.media_time, [picture.width, picture.height], shown.presented_at?))
+    }
+
     /// What is to be seen at some moment, which must not be long ago or far away.
     pub fn picture(&self, when: Instant) -> Option<Arc<Picture>> {
         let time = self.0.clock.now(when);
@@ -1144,14 +1208,14 @@ impl Main {
             self.aimed = None;
         }
         if has_frames || was_aimed {
-            (self.shared.tell)(News::Load(None));
+            (self.shared.tell)(News::Load(None), None);
         }
     }
 
     /// Goes on to load what is needed next, if any part of the file can be had.
     fn steer(&mut self) {
         match self.plan() {
-            Some(Ok(from)) => (self.shared.tell)(News::Load(from)),
+            Some(Ok(from)) => (self.shared.tell)(News::Load(from), None),
             Some(Err(failure)) => self.shared.fail(failure),
             None => {}
         }
@@ -1358,7 +1422,7 @@ impl Main {
         if bytes > MOST {
             self.shared.fail(Failure::Decode(Broken("it takes too much memory")));
         }
-        news.into_iter().for_each(|news| (self.shared.tell)(news));
+        news.into_iter().for_each(|news| (self.shared.tell)(news, None));
         if needs_pictures {
             let seeing = Seeing { shared: self.shared.clone(), decoder: None };
             if Builder::new().name("pictures".to_owned()).spawn(move || seeing.run()).is_err() {
@@ -1377,7 +1441,7 @@ impl Main {
         let clock = &self.shared.clock;
         if state.has_failed || !state.has_started {
             drop(state);
-            self.done.drain(..).for_each(|(done, _)| (self.shared.tell)(News::Done(done)));
+            self.done.drain(..).for_each(|(done, _)| (self.shared.tell)(News::Done(done), None));
             return IDLE;
         }
         let at = clock.now(now);
@@ -1404,7 +1468,8 @@ impl Main {
             None if state.ready >= Ready::Current && state.seeking.is_none() => Ready::Current,
             None => Ready::Metadata,
         };
-        if ready >= Ready::Current && has_picture && state.seeking.take().is_some() {
+        let seeked = ready >= Ready::Current && has_picture && state.seeking.take().is_some();
+        if seeked {
             // It is there before it goes on to play.
             if state.ready < Ready::Current {
                 state.ready = Ready::Current;
@@ -1430,7 +1495,9 @@ impl Main {
         news.extend(
             self.done.extract_if(.., |(_, since)| !is_waiting(*since)).map(|(done, _)| News::Done(done)),
         );
-        if is_over && state.is_playing && state.seeking.is_none() && !state.has_ended {
+        // A paused seek can reach the resource end too. Leave loop policy
+        // to the element, which can change it while processing the seek.
+        if is_over && (state.is_playing || seeked) && state.seeking.is_none() && !state.has_ended {
             state.has_ended = true;
             state.cue = None;
             news.push(News::Ended);
@@ -1439,7 +1506,7 @@ impl Main {
         clock.set_limit(limit);
         // With little left, it waits until there is more.
         let is_going = state.is_playing && !is_over && state.seeking.is_none();
-        let is_running = is_going && ready >= Ready::Future;
+        let is_running = is_going && state.rate != 0.0 && ready >= Ready::Future;
         clock.run(is_running, now);
         if is_going && state.cue.is_some_and(|time| time <= at) {
             state.cue = None;
@@ -1473,8 +1540,12 @@ impl Main {
             left.clamp(Duration::from_millis(1), TIME)
         };
         let cue = state.cue.and_then(|time| clock.until_cue(time, now));
+        let jumps = state.jumps;
         drop(state);
-        news.into_iter().for_each(|news| (self.shared.tell)(news));
+        for event in news {
+            let timed = matches!(event, News::Time | News::Cue | News::Seeked | News::Ended);
+            (self.shared.tell)(event, timed.then_some(jumps));
+        }
         cue.map_or(longest, |wait| longest.min(wait))
     }
 
@@ -1490,7 +1561,7 @@ impl Main {
                 clock.use_no_sound(Instant::now());
                 return Ok(());
             };
-            if !state.is_playing || state.seeking.is_some() {
+            if !state.is_playing || state.rate == 0.0 || state.seeking.is_some() {
                 return Ok(());
             }
             let is_right =
@@ -1633,20 +1704,26 @@ struct Decoded {
 
 /// Where pictures are to be shown from.
 struct Aim {
-    jumps: Option<u64>,
+    generation: Option<u64>,
     target: Nanos,
     /// Until when there were pictures before others came in place of them.
     after: Nanos,
     shown_at: Nanos,
     waiting: Vec<Decoded>,
     /// The last picture, in case nothing comes after it.
-    newest: Option<([u32; 2], Arc<Picture>)>,
+    newest: Option<(Nanos, [u32; 2], Arc<Picture>)>,
 }
 
 impl Seeing {
     fn run(mut self) {
-        let mut aim =
-            Aim { jumps: None, target: 0, after: Nanos::MIN, shown_at: 0, waiting: Vec::new(), newest: None };
+        let mut aim = Aim {
+            generation: None,
+            target: 0,
+            after: Nanos::MIN,
+            shown_at: 0,
+            waiting: Vec::new(),
+            newest: None,
+        };
         // What was decoded last: its place in the order, and its time.
         let mut last: Option<(Nanos, Nanos)> = None;
         let mut run = 0;
@@ -1676,22 +1753,25 @@ impl Seeing {
             let version = state.version;
             let Some(lane) = state.pictures.as_ref().filter(|_| state.is_watched) else {
                 // Where it goes on is not known yet.
-                aim.jumps = None;
+                aim.generation = None;
                 drop(state);
                 self.shared.wait(version, IDLE);
                 continue;
             };
-            if aim.jumps != Some(state.jumps) {
+            if aim.generation != Some(state.video_generation) {
                 (last, noticed) = (None, None);
+                let mut shown = lock(&self.shared.shown);
                 aim = Aim {
-                    jumps: Some(state.jumps),
+                    generation: Some(state.video_generation),
                     target: time,
-                    after: Nanos::MIN,
+                    // Re-decoding from a keyframe after visibility returns
+                    // must not present a paused picture a second time.
+                    after: if state.has_picture { shown.media_time } else { Nanos::MIN },
                     shown_at: time,
                     waiting: Vec::new(),
                     newest: None,
                 };
-                lock(&self.shared.shown).later.clear();
+                shown.later.clear();
             }
             let shown = lock(&self.shared.shown);
             let is_full = shown.later.len() >= PICTURES;
@@ -1726,8 +1806,8 @@ impl Seeing {
                     self.release(&mut aim, Nanos::MAX, is_file);
                     continue;
                 }
-                if let Some((size, picture)) = aim.newest.take().filter(|_| is_last) {
-                    self.show(picture, size, aim.jumps);
+                if let Some((time, size, picture)) = aim.newest.take().filter(|_| is_last) {
+                    self.show(picture, size, time, aim.generation);
                     continue;
                 }
                 self.shared.wait(version, IDLE);
@@ -1783,16 +1863,19 @@ impl Seeing {
             }
             lock(&self.shared.shown).total += 1;
             let state = lock(&self.shared.state);
-            if aim.jumps != Some(state.jumps) {
+            if aim.generation != Some(state.video_generation) {
                 break;
             }
-            if !state.has_picture {
+            // Playback may have advanced and then paused while hidden.
+            // Publish the picture covering the restored position directly:
+            // a stopped clock won't schedule another presentation.
+            if !state.has_picture || time <= aim.target && aim.target < end && aim.after != Nanos::MIN {
                 drop(state);
                 // The first one is there from the start, even if it begins later.
                 if end > aim.target || is_file && aim.target <= 0 {
-                    self.show(picture, size, aim.jumps);
+                    self.show(picture, size, time, aim.generation);
                 } else {
-                    aim.newest = Some((size, picture));
+                    aim.newest = Some((time, size, picture));
                 }
                 continue;
             }
@@ -1808,19 +1891,21 @@ impl Seeing {
     }
 
     /// Shows the picture for where it is.
-    fn show(&self, picture: Arc<Picture>, size: [u32; 2], jumps: Option<u64>) {
+    fn show(&self, picture: Arc<Picture>, size: [u32; 2], time: Nanos, generation: Option<u64>) {
         let is_right = self.shared.change(|state| {
-            let is_right = jumps == Some(state.jumps);
+            let is_right = generation == Some(state.video_generation);
             if is_right {
                 (state.has_picture, state.had_picture) = (true, true);
                 state.is_reading = true;
                 let mut shown = lock(&self.shared.shown);
+                shown.media_time = time;
+                shown.record_presentation();
                 (shown.now, shown.size) = (Some(picture), Some(size));
             }
             is_right
         });
         if is_right {
-            (self.shared.tell)(News::Picture);
+            (self.shared.tell)(News::Picture, None);
         }
     }
 
@@ -2074,6 +2159,42 @@ mod tests {
     }
 
     #[test]
+    fn paused_seek_reports_resource_end_after_seek_completion() {
+        let (player, news) = player(VP9);
+        wait_for(&news, &News::Ready(Ready::Enough));
+        let end = player.end();
+        player.seek(end);
+        let events = wait_for(&news, &News::Ended);
+        assert!(events.contains(&News::Seeked));
+        assert_eq!(player.position(), end);
+    }
+
+    #[test]
+    fn queued_completions_distinguish_seeks_to_the_same_time() {
+        let (send, news) = channel();
+        let player = Player::with_seek_id(true, move |event, id| {
+            let _ = send.send((event, id));
+        })
+        .unwrap();
+        player.append(0, VP9.to_vec(), Append::default());
+        player.finish();
+        let receive = |wanted| loop {
+            let (event, id) = news.recv_timeout(Duration::from_secs(20)).unwrap();
+            if event == wanted {
+                break id;
+            }
+        };
+        assert_eq!(receive(News::Ready(Ready::Enough)), None);
+        player.seek(SECOND / 2);
+        let first = receive(News::Seeked);
+        assert_eq!(first, Some(player.seek_id()));
+        player.seek(SECOND / 2);
+        let second = receive(News::Seeked);
+        assert_ne!(first, second);
+        assert_eq!(second, Some(player.seek_id()));
+    }
+
+    #[test]
     fn cue_deadlines_are_one_shot_and_cancelled_by_seeks() {
         let (player, news) = player(VP9);
         wait_for(&news, &News::Ready(Ready::Enough));
@@ -2123,6 +2244,83 @@ mod tests {
             }
             assert_eq!(Some(player.position()), player.buffered().last().map(|[_, end]| *end));
         }
+    }
+
+    #[test]
+    fn skipped_pictures_count_once_and_repeated_reads_keep_the_presentation_time() {
+        let mut shown = Shown::default();
+        let picture = Arc::new(Picture::default());
+        for time in [10, 20, 30, 40] {
+            shown.later.push_back((time, [64, 48], picture.clone()));
+        }
+        assert!(shown.advance(35));
+        let first = shown.presented_at.unwrap();
+        assert_eq!((shown.media_time, shown.presented, shown.dropped), (30, 1, 2));
+        assert!(!shown.advance(35));
+        assert_eq!(shown.presented_at, Some(first));
+        assert!(shown.advance(40));
+        assert_eq!((shown.media_time, shown.presented, shown.dropped), (40, 2, 2));
+        assert!(shown.presented_at.unwrap() >= first);
+    }
+
+    #[test]
+    fn seeking_keeps_pixels_but_retires_the_callback_sample_until_a_new_picture() {
+        let (player, news) = player(VP9);
+        wait_for(&news, &News::Ready(Ready::Enough));
+        let screen = player.screen();
+        player.set_watched(false);
+        let old = screen.picture(Instant::now()).unwrap();
+        let first = screen.timed_presentation().unwrap();
+        player.set_rate(0.0);
+        assert_eq!(screen.timed_presentation(), Some(first));
+        player.seek(SECOND);
+        wait_for(&news, &News::Seeked);
+        assert!(Arc::ptr_eq(&old, &screen.picture(Instant::now()).unwrap()));
+        assert_eq!(screen.timed_presentation(), None);
+        player.set_watched(true);
+        while screen.timed_presentation().is_none() {
+            wait_for(&news, &News::Picture);
+        }
+        let second = screen.timed_presentation().unwrap();
+        assert_eq!(second.0, first.0 + 1);
+        assert!(second.1 > first.1 && second.3 >= first.3);
+        player.set_rate(4.0);
+        assert_eq!(screen.timed_presentation(), Some(second));
+    }
+
+    #[test]
+    fn hiding_discards_future_pictures_without_seeking_or_silencing_audio() {
+        let (player, news) = player(VP9);
+        wait_for(&news, &News::Ready(Ready::Enough));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while lock(&player.shared.shown).later.is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let screen = player.screen();
+        let before = screen.presentation();
+        let seek = player.seek_id();
+        player.set_volume(1.0);
+        player.set_audible(true);
+        player.set_watched(false);
+        player.set_unseen(true);
+        assert!(lock(&player.shared.shown).later.is_empty());
+        player.play();
+        let mut heard = false;
+        let mut at = Instant::now();
+        while player.position() < 3 * SECOND / 2 {
+            assert!(Instant::now() < deadline);
+            let mut out = [[0.0; 2]; RATE as usize / 100];
+            player.sound().mix_into(&mut out, at);
+            heard |= out.iter().any(|sample| sample[0].abs() > 0.05);
+            at += Duration::from_millis(10);
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        }
+        player.pause();
+        assert!(heard);
+        assert_eq!(player.seek_id(), seek);
+        assert_eq!(screen.presentation(), before);
+        assert!(lock(&player.shared.shown).later.is_empty());
     }
 
     #[test]

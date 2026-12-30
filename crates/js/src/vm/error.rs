@@ -146,6 +146,14 @@ impl Vm {
         out
     }
 
+    /// The trace captured at Error construction, independent of the writable
+    /// `stack` property. Arbitrary rejection values have no such trace.
+    pub fn error_trace(&self, value: Value) -> Option<&str> {
+        let Value::Object(id) = value else { return None };
+        let Kind::Error(trace) = &self.heap[id].kind else { return None };
+        Some(trace.as_ref())
+    }
+
     /// Describes a thrown value for a log, without running any script.
     pub fn describe_exception(&mut self, value: Value) -> String {
         let Value::Object(id) = value else { return self.describe(value) };

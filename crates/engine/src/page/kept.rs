@@ -1,8 +1,9 @@
 //! Documents that are kept for going back and forward without loading them
 //! again. All tabs share one limit, and those that were left first go first.
 
-use super::Shown;
-use spook_bindings::{Filled, Spot, fill_in, filled};
+use super::{Shown, Url};
+use spook_bindings::{Filled, Spot, fill_in, filled, has_custom_state, history_document, restore_custom};
+use spook_net::policies::Sandbox;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -123,6 +124,7 @@ pub struct Remains {
     pub title: String,
     /// What the user filled in, and how far boxes were scrolled.
     filled: Vec<Filled>,
+    source: Option<Url>,
     scrolled: Vec<(Spot, [f32; 2])>,
 }
 
@@ -133,16 +135,51 @@ impl Remains {
 }
 
 impl Shown {
+    /// Cross-document matching is only for the same resource. File pages
+    /// already support restoring an exact local path; reject opaque web origins.
+    fn history_address(&self) -> Option<&Url> {
+        let url = self.url.as_ref()?;
+        if self.failure.is_some()
+            || url.as_str().len() > 8192
+            || !self.view.policies().sandbox().allows(Sandbox::SAME_ORIGIN)
+        {
+            return None;
+        }
+        if url.scheme() != "file" && !url.origin().is_tuple() {
+            return None;
+        }
+        if let Some(scripts) = &self.scripts
+            && !history_document(&scripts.world.window(&scripts.vm), url)
+        {
+            return None;
+        }
+        Some(url)
+    }
+
+    pub(super) fn matches_resource(&self, address: &Url) -> bool {
+        self.history_address()
+            .is_some_and(|url| url.as_str().split('#').next() == address.as_str().split('#').next())
+    }
+
+    pub(super) fn watch_old_boxes(&self) {
+        self.view.watch_box_requests(!self.remains.borrow().scrolled.is_empty());
+    }
+
     /// Notes what the history needs to know once this is gone.
     fn leave(&self) {
         let document = self.view.document.borrow();
         let root = self.view.root;
         let offsets = self.view.scrolled_boxes();
-        let spot = |(node, offset)| Some((Spot::of(&document, root, node)?, offset));
+        let source = self.history_address().cloned();
+        let spot = |(node, offset)| {
+            source.as_ref()?;
+            Some((Spot::of(&document, root, node)?, offset))
+        };
         self.remains.replace(Remains {
             title: self.title.clone(),
-            filled: filled(&document, root),
+            filled: if source.is_some() { filled(&document, root) } else { Vec::new() },
             scrolled: offsets.into_iter().filter_map(spot).collect(),
+            source,
         });
     }
 
@@ -155,21 +192,46 @@ impl Shown {
     /// Makes a document that was loaded again look as the user left it: controls
     /// once the parser is done, and again for those that scripts made by the
     /// time all is there. Boxes can be too short before that.
-    pub(super) fn fill_in(&mut self, is_complete: bool) {
+    pub(super) fn fill_in(&mut self, is_complete: bool, entry: Option<&super::Entry>) {
         let root = self.view.root;
-        if !std::mem::replace(&mut self.is_filled, true) || is_complete {
+        let same = self.remains.borrow().source.as_ref().is_some_and(|url| self.matches_resource(url));
+        if !same {
             let mut left = self.remains.borrow_mut();
-            fill_in(&mut self.view.document.borrow_mut(), root, &mut left.filled);
+            left.filled.clear();
+            left.scrolled.clear();
+            self.view.watch_box_requests(false);
+            return;
         }
-        if is_complete {
-            self.remains.borrow_mut().filled = Vec::new();
+        if !std::mem::replace(&mut self.is_filled, true) || is_complete {
+            let mut controls = std::mem::take(&mut self.remains.borrow_mut().filled);
+            fill_in(&mut self.view.document.borrow_mut(), root, &mut controls);
+            if has_custom_state(&controls)
+                && let Some(scripts) = &mut self.scripts
+            {
+                scripts.world.task(&mut scripts.vm, |cx| restore_custom(cx, root, &mut controls));
+            }
+            if !is_complete {
+                self.remains.borrow_mut().filled = controls;
+            }
+        }
+        // Form callbacks may have switched to manual scrolling or navigated.
+        if !entry.is_some_and(|entry| {
+            entry.place.document == self.id
+                && !entry.place.manual_scroll.get()
+                && self.view.is_current_entry(&entry.place.id)
+                && self.matches_resource(&entry.place.url)
+        }) {
+            self.remains.borrow_mut().scrolled.clear();
+            self.view.watch_box_requests(false);
+        } else if is_complete {
             let scrolled = std::mem::take(&mut self.remains.borrow_mut().scrolled);
             for (spot, offset) in scrolled {
                 let node = spot.find(&self.view.document.borrow(), root);
-                if node.is_some() {
-                    self.view.scroll_target(node, offset, false);
+                if let Some(node) = node.filter(|&node| self.view.may_restore_box(node)) {
+                    self.view.scroll_target(Some(node), offset, false);
                 }
             }
+            self.view.watch_box_requests(false);
         }
     }
 

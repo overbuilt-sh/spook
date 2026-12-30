@@ -5,7 +5,7 @@ use super::ongoing::Tracker;
 use super::{current, fire_change, is_active, is_enabled, known, own};
 use crate::embedder::{Kind, State as Stored};
 use crate::html::navigable::{self, Trip};
-use crate::html::{history, location, session, structured_clone};
+use crate::html::{location, session, structured_clone};
 use crate::streams::{promise_of, resolved};
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -15,7 +15,9 @@ use std::rc::Rc;
 /// An object with two promises that are both rejected.
 fn failed(cx: &mut Cx, error: Error) -> JsResult {
     let Error::Exception(error) = error else { return Err(error) };
+    cx.hold(&[error]);
     let result = cx.vm.new_object();
+    cx.hold(&[result.into()]);
     for name in ["committed", "finished"] {
         let promise = promise_of(cx, Err(Error::Exception(error)));
         cx.put(result, name, promise);
@@ -30,6 +32,7 @@ fn refuse(cx: &mut Cx, name: &str, message: &str) -> JsResult {
 
 /// Copies the state that a script wants to keep with an entry.
 fn store(cx: &mut Cx, value: Value) -> JsResult<Stored> {
+    cx.hold(&[value]);
     structured_clone::store_for_storage(cx, value).map(Stored::new)
 }
 
@@ -43,11 +46,19 @@ pub fn update_current_entry(cx: &mut Cx) -> JsResult {
         _ => None,
     };
     let Some(state) = state else { return cx.type_error("The option state is missing") };
+    cx.hold(&[state]);
     let Some(entry) = current(cx, &window) else {
         return cx.throw("InvalidStateError", "There is no current entry");
     };
+    // A getter can remove the entry from the window's traced wrapper list.
+    cx.hold(&[entry]);
     let state = store(cx, state)?;
-    history::keep(cx, &window, state);
+    // A replaced entry can still be retained, but a getter can also detach
+    // the entire frame. Do not dispatch into a window that has gone away.
+    if !is_active(&window) {
+        return Ok(Value::Undefined);
+    }
+    super::keep(cx, &window, entry, state);
     fire_change(cx, &window, Value::Null, entry);
     Ok(Value::Undefined)
 }
@@ -64,7 +75,10 @@ fn objection(window: &Rc<Window>) -> Option<&'static str> {
 }
 
 fn info(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Value> {
-    Ok(cx.member(options, "info")?.unwrap_or_default())
+    let info = cx.member(options, "info")?.unwrap_or_default();
+    // State serialization can invoke getters before the tracker is installed.
+    cx.hold(&[info]);
+    Ok(info)
 }
 
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation-navigate>
@@ -72,12 +86,14 @@ pub fn navigate(cx: &mut Cx) -> JsResult {
     let window = own(cx)?;
     let address = cx.string(0)?;
     let options = cx.dict(1)?;
-    let history = cx.member_string(options, "history")?.unwrap_or_else(|| "auto".to_owned());
+    // Web IDL converts inherited members first, then each own member in
+    // lexical order. A bad enum stops conversion before the state getter.
     let info = info(cx, options)?;
-    let state = cx.member(options, "state")?;
+    let history = cx.member_string(options, "history")?.unwrap_or_else(|| "auto".to_owned());
     if !matches!(history.as_str(), "auto" | "push" | "replace") {
         return cx.type_error("There is no such way to change the history");
     }
+    let state = cx.member(options, "state")?;
     let document = window.document.get();
     let Some(url) = cx.world.resolve_utf8(document, &address) else {
         return refuse(cx, "SyntaxError", &format!("'{address}' is not a valid address"));
@@ -88,6 +104,9 @@ pub fn navigate(cx: &mut Cx) -> JsResult {
     if history == "push" && window.navigable.is_initial.get() {
         return refuse(cx, "NotSupportedError", "The first document can only be replaced");
     }
+    // An omitted state on a fragment navigation explicitly supplies undefined.
+    // Only non-API fragment navigations inherit the previous entry's state.
+    let state = state.or_else(|| url.fragment().map(|_| Value::Undefined));
     let state = match state.map(|state| store(cx, state)).transpose() {
         Ok(state) => state,
         Err(error) => return failed(cx, error),
@@ -125,12 +144,18 @@ pub fn reload(cx: &mut Cx) -> JsResult {
     let options = cx.dict(0)?;
     let info = info(cx, options)?;
     let state = match cx.member(options, "state")?.map(|state| store(cx, state)).transpose() {
-        Ok(state) => state.or_else(|| window.navigable.entries.current().and_then(|entry| entry.own)),
+        Ok(state) => state,
         Err(error) => return failed(cx, error),
     };
     if let Some(reason) = objection(&window) {
         return refuse(cx, "InvalidStateError", reason);
     }
+    let state = state.or_else(|| {
+        if !is_enabled(&window) {
+            return None;
+        }
+        window.navigable.entries.current().filter(|entry| entry.origin == window.origin)?.own
+    });
     let tracker = Tracker::new(cx, &window, info);
     *window.navigation.upcoming.borrow_mut() = Some(tracker.clone());
     cx.in_realm(window.realm, |cx| location::reload_with(cx, state));
@@ -147,19 +172,7 @@ pub fn traverse_to(cx: &mut Cx) -> JsResult {
     let key = cx.string(0)?;
     let options = cx.dict(1)?;
     let info = info(cx, options)?;
-    let Some(entry) = current(cx, &window) else {
-        return refuse(cx, "InvalidStateError", "There is no current entry");
-    };
-    let (entries, at) = known(&window);
-    if entries[at].key == key {
-        let result = cx.vm.new_object();
-        for name in ["committed", "finished"] {
-            let promise = resolved(cx, entry);
-            cx.put(result, name, promise);
-        }
-        return Ok(result.into());
-    }
-    if !entries.iter().any(|entry| entry.key == key) {
+    if !is_enabled(&window) || !known(&window).0.iter().any(|entry| entry.key == key) {
         return refuse(cx, "InvalidStateError", "There is no entry with this key");
     }
     traverse(cx, &window, key, info)
@@ -183,6 +196,17 @@ fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsRes
     if let Some(reason) = objection(window) {
         return refuse(cx, "InvalidStateError", reason);
     }
+    if window.navigable.entries.current().is_some_and(|entry| entry.key == key)
+        && let Some(entry) = current(cx, window)
+    {
+        let result = cx.vm.new_object();
+        cx.hold(&[result.into()]);
+        for name in ["committed", "finished"] {
+            let promise = resolved(cx, entry);
+            cx.put(result, name, promise);
+        }
+        return Ok(result.into());
+    }
     let api = &window.navigation;
     let known = api.traversing.borrow().iter().find(|(of, _)| *of == key).map(|(_, tracker)| tracker.clone());
     if let Some(tracker) = known {
@@ -191,10 +215,23 @@ fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsRes
     let tracker = Tracker::new(cx, window, info);
     api.traversing.borrow_mut().push((key.clone(), tracker.clone()));
     let own = window.clone();
+    let queued = Rc::downgrade(&tracker);
     cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
-        let is_there = is_active(&own) && session::traverse_to(cx, &own.navigable, &key);
-        if !is_there {
-            super::ongoing::not_there(cx, &own, &key, "InvalidStateError");
+        // A different traversal may already have consumed this tracker.
+        let Some(queued) = queued.upgrade() else { return };
+        if !own.navigation.traversing.borrow().iter().any(|(_, t)| Rc::ptr_eq(t, &queued)) {
+            return;
+        }
+        // Re-resolve by key, not ID: same-origin replacement preserves the
+        // key. A missing or now-current target fails before event dispatch.
+        let target = {
+            let entries = &own.navigable.entries;
+            let all = entries.all.borrow();
+            let (visible, at) = super::visible(&own, &all, entries.at.get());
+            visible.iter().position(|entry| entry.key == key).filter(|index| *index != at)
+        };
+        if !is_enabled(&own) || target.is_none() || !session::traverse_to(cx, &own.navigable, &key) {
+            super::ongoing::not_there(cx, &own, &queued);
         }
     });
     tracker.result(cx)

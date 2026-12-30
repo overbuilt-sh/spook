@@ -225,7 +225,7 @@ impl View {
                         let viewport = Viewport { width, height, ..viewport };
                         let movers = Tree::new(document, tree, viewport);
                         movers.place([0.0; 2], &mut Default::default());
-                        let decks = Decks::new();
+                        let decks = Decks::default();
                         let source = paint::Source {
                             decks: &decks,
                             tree,

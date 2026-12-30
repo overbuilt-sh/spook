@@ -28,13 +28,6 @@ pub fn is_lazy(element: &Element) -> bool {
     is_picture && element.attr("loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"))
 }
 
-/// Whether the size of an `<img>` says how large its picture has to be:
-/// <https://html.spec.whatwg.org/multipage/images.html#allows-auto-sizes>
-fn fits_itself(sizes: &str) -> bool {
-    let first = sizes.split(',').next().unwrap_or("");
-    first.trim().eq_ignore_ascii_case("auto")
-}
-
 /// The best picture for an `<img>` on some screen. `width` is how wide it is,
 /// if that is known already.
 pub fn choose(
@@ -44,13 +37,18 @@ pub fn choose(
     width: Option<f64>,
 ) -> Option<PictureChoice> {
     let own = document.element(node)?;
-    let width = width.filter(|_| is_lazy(own) && own.attr("sizes").is_some_and(fits_itself));
+    let width = width.filter(|_| spook_bindings::allows_auto_sizes(own));
     let of = |element: &Element, fallback: Option<&str>| {
-        let (set, sizes) = (element.attr("srcset")?, element.attr("sizes"));
-        match width.filter(|_| sizes.is_none_or(fits_itself)) {
-            Some(width) => choose_set(set, &format!("{width}px"), fallback, screen),
-            None => choose_set(set, sizes.unwrap_or(""), fallback, screen),
-        }
+        let sizes = element.attr("sizes").or_else(|| own.attr("sizes")).unwrap_or("");
+        let choice = spook_css::choose_source_with_width(
+            element.attr("srcset")?,
+            sizes,
+            fallback,
+            screen.viewport,
+            screen.scale.into(),
+            width,
+        )?;
+        Some(PictureChoice { address: choice.address, density: choice.density, is_from_set: true })
     };
     let around = document.parent(node).filter(|n| document.element(*n).is_some_and(|e| e.is_html("picture")));
     let before = around.into_iter().flat_map(|n| document.children(n)).take_while(|n| *n != node);
@@ -81,6 +79,7 @@ pub fn choose_set(set: &str, sizes: &str, fallback: Option<&str>, screen: Screen
 /// What was chosen for one element.
 struct Chosen {
     screen: Screen,
+    width: Option<f64>,
     now: Option<PictureChoice>,
     /// What it shows until the other one is there, if only the screen changed.
     before: Option<PictureChoice>,
@@ -92,20 +91,46 @@ struct Chosen {
 #[derive(Default)]
 pub struct Choices {
     chosen: HashMap<NodeId, Chosen>,
+    /// The screen used for the last layout, independent of script reads
+    /// of currentSrc or naturalWidth between layouts.
+    layout_screen: Option<Screen>,
+    changed: bool,
     /// How wide elements are that pictures are chosen by.
-    widths: HashMap<NodeId, f64>,
+    widths: HashMap<NodeId, (f64, Screen)>,
 }
 
 impl Choices {
     /// Forgets about an element that has something else to choose from.
     pub fn forget(&mut self, node: NodeId) {
+        self.changed |= self.chosen.remove(&node).is_some();
+    }
+
+    /// A descriptor or source size can change the intrinsic dimensions
+    /// without loading new bytes. Recheck the sizes already used by layout.
+    pub fn take_changes(&mut self, screen: Screen) -> bool {
+        let previous = self.layout_screen.replace(screen);
+        std::mem::take(&mut self.changed) || (!self.chosen.is_empty() && previous != Some(screen))
+    }
+
+    /// There are no intrinsic dimensions to invalidate until a resource
+    /// arrives. The caller handles an already cached image separately.
+    pub fn initial_width(&mut self, node: NodeId, width: f64, screen: Screen) {
+        self.widths.insert(node, (width, screen));
         self.chosen.remove(&node);
     }
 
     /// Says how wide an element is.
-    pub fn fit(&mut self, node: NodeId, width: f64) {
-        if self.widths.insert(node, width) != Some(width) {
-            self.forget(node);
+    pub fn fit(&mut self, node: NodeId, width: f64, screen: Screen) {
+        let old = self.widths.insert(node, (width, screen));
+        if old.is_none_or(|(w, _)| w != width) {
+            self.changed = true;
+            // Layout can query the old width on the new screen before the
+            // content box is measured. Preserve the resize for selection.
+            if let Some((_, previous)) = old
+                && let Some(chosen) = self.chosen.get_mut(&node)
+            {
+                chosen.screen = previous;
+            }
         }
     }
 
@@ -125,22 +150,37 @@ impl Choices {
         images: &mut Images,
         source: impl Fn(&PictureChoice) -> Option<PictureSource>,
     ) -> Option<PictureChoice> {
+        // Looking for a loaded fallback must not start a deferred request.
+        // For lazy images the visibility or eager transition owns the fetch.
+        let lazy = document.element(node).is_some_and(is_lazy);
         let status = |choice: &PictureChoice, images: &mut Images| match source(choice) {
+            Some(source) if lazy => images.known(&source).unwrap_or(Status::Loading),
             Some(source) => images.get(&source),
             None => Status::Failed,
         };
         let known = self.chosen.remove(&node);
+        let width = self.widths.get(&node).map(|&(w, _)| w);
         let mut chosen = match known {
-            Some(known) if known.screen == screen => known,
+            Some(known) if known.screen == screen && known.width == width => known,
             known => {
-                let now = choose(document, node, screen, self.widths.get(&node).copied());
+                let now = choose(document, node, screen, width);
+                // A picture without a fallback may match its first source
+                // only after a resize. Initial selection is handled by the
+                // element's ordinary load task.
+                let had_no_source = known.as_ref().is_some_and(|known| known.now.is_none());
+                // A CSS-only resize updates the natural dimensions without
+                // replaying load for bytes already presented at this URL.
+                let resized = known.as_ref().is_some_and(|old| old.screen != screen);
                 let shown = known.and_then(|known| known.before.or(known.now));
-                let is_other =
-                    |shown: &PictureChoice| now.as_ref().is_some_and(|now| now.address != shown.address);
-                let before = shown.filter(is_other);
-                let is_news = before.is_some();
+                let is_news = now.as_ref().is_some_and(|next| {
+                    had_no_source
+                        || shown.as_ref().is_some_and(|old| {
+                            old.address != next.address || resized && old.density != next.density
+                        })
+                });
+                let before = shown.filter(|old| now.as_ref().is_some_and(|next| old.address != next.address));
                 let is_there = |shown: &PictureChoice| matches!(status(shown, images), Status::Loaded(..));
-                Chosen { screen, now, before: before.filter(is_there), is_news }
+                Chosen { screen, width, now, before: before.filter(is_there), is_news }
             }
         };
         if chosen.before.is_some()
