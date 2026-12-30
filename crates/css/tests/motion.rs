@@ -437,10 +437,8 @@ fn cue_white_space_defaults_and_cascades_separately_from_the_video() {
 
 #[test]
 fn cue_visibility_competes_per_node_and_stays_local_to_the_track() {
-    let page = Page::new(
-        "video::cue { visibility: hidden } ::cue(rt) { visibility: visible }",
-        "<video></video>",
-    );
+    let page =
+        Page::new("video::cue { visibility: hidden } ::cue(rt) { visibility: visible }", "<video></video>");
     let video = page.styles.map().get(&page.node("video")).unwrap();
     let parts = video.parts.as_ref().unwrap();
     assert!(video.visible && !parts.cue.as_ref().unwrap().visible);
