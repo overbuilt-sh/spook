@@ -861,18 +861,43 @@ pub fn navigate_with(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, trip: Tri
     let Some(target) = navigable.window().filter(|_| may_navigate(&source, navigable, Some(&url))) else {
         return;
     };
-    let info = cx.world.info(target.document.get());
     if url.scheme() == "javascript" {
         return run_address(cx, navigable, url, None);
     }
-    let current = info.url.borrow().clone();
-    if url.fragment().is_some() && location::is_same_document(&url, &current) {
-        let asks = target.origin == source.origin;
-        cx.in_realm(target.realm, |cx| location::go_to_fragment(cx, url, trip, asks));
-        return;
+    if is_fragment_of(cx, &target, &url) {
+        return navigate_to_fragment(cx, &source, &target, url, trip);
     }
     let mut request = Request::get(url, cx.world.info(source.document.get()).client());
     request.referrer_policy = trip.referrer_policy;
+    send(cx, navigable, request, trip);
+}
+
+/// Whether an address is another part of what a window shows already.
+fn is_fragment_of(cx: &Cx, target: &Window, url: &Url) -> bool {
+    let info = cx.world.info(target.document.get());
+    url.fragment().is_some() && location::is_same_document(url, &info.url.borrow())
+}
+
+/// The target hears of this whatever the origin of the source, unlike of
+/// navigations that leave its document. It learns nothing from the event that
+/// `hashchange` would not tell, and the source does not hear of it at all.
+fn navigate_to_fragment(cx: &mut Cx, source: &Window, target: &Rc<Window>, url: Url, trip: Trip) {
+    let is_own = source.origin == target.origin;
+    cx.in_realm(target.realm, |cx| location::go_to_fragment(cx, url, trip, is_own));
+}
+
+/// Submits a form without a body, which stays in the document if only the
+/// fragment of its address is new.
+pub fn send_form(cx: &mut Cx, navigable: &Rc<Navigable>, request: Request, trip: Trip) {
+    let source = cx.window();
+    if let Some(target) = navigable.window()
+        && is_fragment_of(cx, &target, &request.url)
+    {
+        if !navigable.is_closed.get() && may_navigate(&source, navigable, Some(&request.url)) {
+            navigate_to_fragment(cx, &source, &target, request.url, trip);
+        }
+        return;
+    }
     send(cx, navigable, request, trip);
 }
 

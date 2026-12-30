@@ -162,18 +162,19 @@ pub fn is_same_document(a: &Url, b: &Url) -> bool {
 /// Goes to another part of this window's document:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid>
 ///
-/// `asks` says whether its scripts may hear of that before.
-pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, asks: bool) {
+/// `is_own` says whether a document of the same origin asks for that. Others must
+/// not find out from the length of the history that they guessed the address.
+pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, is_own: bool) {
     let Trip { kind, own, .. } = trip.clone();
     let window = cx.window();
     // Loading what is shown already gets no entry of its own.
-    let is_same = url == self::url(cx) || window.navigable.is_initial.get();
+    let is_same = (is_own && url == self::url(cx)) || window.navigable.is_initial.get();
     let kind = kind.unwrap_or(if is_same { Kind::Replace } else { Kind::New });
     // Links and Location carry Navigation API state, but not classic history
     // state. navigation.navigate supplies its own serialized value.
     let own = own.or_else(|| window.navigable.entries.current()?.own);
     let going = Going { own: own.clone(), ..Going::to(url.clone(), kind.clone(), true) }.by(&trip);
-    if !asks || navigation::may_go(cx, &window, going) {
+    if navigation::may_go(cx, &window, going) {
         history::update(cx, url, &kind, None, own, true);
     }
 }

@@ -318,7 +318,7 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
         request.is_form = true;
         request.referrer_policy = referrer_policy;
         navigable::plan(cx, form, target, form_data::objects(&entries), move |cx, target| {
-            navigable::send(cx, target, request, trip)
+            navigable::send_form(cx, target, request, trip)
         });
         return;
     }

@@ -744,6 +744,164 @@ fn only_a_new_navigation_plan_replaces_a_forms_pending_target() {
     assert_eq!(page.eval("seen.join()"), "one");
 }
 
+/// A page with a frame of another origin, which reports what its `navigate`
+/// listener hears and then runs `then`.
+fn page_with_foreign_frame(then: &str) -> Page {
+    let markup = "<iframe name=other src='https://other.example/child.html?'></iframe>
+        <a target=other href='https://other.example/child.html?#link'>go</a>
+        <form target=other action='https://other.example/child.html#form'></form>";
+    let mut page = Page::start(markup, &[]);
+    let child = format!(
+        "<script>navigation.onnavigate = e => {{
+             top.postMessage([e.navigationType, e.cancelable, e.canIntercept, e.userInitiated, e.hashChange,
+                 e.formData, e.sourceElement, e.destination.sameDocument, e.destination.url].join(), '*');
+             {then}
+         }};
+         onhashchange = () => top.postMessage(location.hash, '*');
+         onmessage = () => top.postMessage(navigation.entries().length, '*');</script>"
+    );
+    let address = "https://other.example/child.html?".to_owned();
+    page.host.resources.insert(address, ("text/html".to_owned(), child));
+    page.settle();
+    page.run(
+        "var seen = [], own = 0;
+         onmessage = e => seen.push(e.data);
+         navigation.onnavigate = () => own++;",
+    );
+    page
+}
+
+/// How many entries the frame has. `history.length` of the page is up to its host.
+fn foreign_entries(page: &mut Page) -> usize {
+    page.run("frames[0].postMessage('count', '*')");
+    page.eval("seen.pop()").parse().unwrap()
+}
+
+const FOREIGN_FRAGMENTS: [(&str, &str); 5] = [
+    ("document.links[0].click()", "#link"),
+    ("frames[0].location.href = 'https://other.example/child.html?#href'", "#href"),
+    ("frames[0].location.replace('https://other.example/child.html?#replace')", "#replace"),
+    ("open('https://other.example/child.html?#open', 'other')", "#open"),
+    ("document.forms[0].submit()", "#form"),
+];
+
+#[test]
+fn a_frame_of_another_origin_hears_of_navigations_to_its_fragments() {
+    let mut page = page_with_foreign_frame("");
+    for (script, hash) in FOREIGN_FRAGMENTS {
+        page.run(&format!("seen.length = 0; {script}"));
+        let kind = if hash == "#replace" { "replace" } else { "push" };
+        // Neither the element nor anything else of the source is told.
+        let event = format!("{kind},true,true,false,true,,,true,https://other.example/child.html?{hash}");
+        assert_eq!(page.eval("seen.join('|') + ' ' + own"), format!("{event}|{hash} 0"), "{script}");
+    }
+}
+
+#[test]
+fn a_frame_of_another_origin_can_cancel_or_intercept_navigations_to_its_fragments() {
+    for then in ["e.preventDefault()", "e.intercept({handler() { top.postMessage('handler', '*') }})"] {
+        let mut page = page_with_foreign_frame(then);
+        let is_canceled = then == "e.preventDefault()";
+        for (script, hash) in FOREIGN_FRAGMENTS {
+            let before = foreign_entries(&mut page);
+            page.run(&format!("seen.length = 0; {script}"));
+            let expected = if is_canceled { "1," } else { "2,handler" };
+            assert_eq!(page.eval("[seen.length, seen[1]].join()"), expected, "{then} {script}");
+            let grows = !is_canceled && hash != "#replace";
+            assert_eq!(foreign_entries(&mut page), before + usize::from(grows), "{then} {script}");
+        }
+        assert_eq!(page.eval("own"), "0");
+    }
+}
+
+#[test]
+fn navigations_that_leave_a_document_of_another_origin_stay_unheard() {
+    let mut page = page_with_foreign_frame("");
+    let next = "<script>top.postMessage('next', '*')</script>".to_owned();
+    let address = "https://other.example/next.html".to_owned();
+    page.host.resources.insert(address, ("text/html".to_owned(), next));
+    page.run("frames[0].location.href = 'https://other.example/next.html#part'");
+    assert_eq!(page.eval("seen.join('|') + ' ' + own"), "next 0");
+}
+
+#[test]
+fn the_same_address_replaces_the_entry_only_for_a_source_of_the_same_origin() {
+    let mut page = page_with_foreign_frame("");
+    page.run("document.links[0].click()");
+    let before = foreign_entries(&mut page);
+    page.run("seen.length = 0; document.links[0].click()");
+    let state = "[seen.length, seen[0].split(',')[0], seen[0].split(',')[4]].join()";
+    assert_eq!(page.eval(state), "1,push,false");
+    assert_eq!(foreign_entries(&mut page), before + 1);
+
+    let mut page = Page::new(
+        "<iframe name=own src=child.html></iframe><a target=own href='child.html#link'>go</a>",
+        &[("child.html", "<body>child")],
+    );
+    page.run("document.links[0].click()");
+    page.run(
+        "var seen = [], before = frames[0].navigation.entries().length;
+         frames[0].navigation.onnavigate = e => seen.push(e.navigationType);
+         document.links[0].click()",
+    );
+    let state = "[seen.join(), frames[0].navigation.entries().length - before].join()";
+    assert_eq!(page.eval(state), "replace,0");
+}
+
+#[test]
+fn navigation_and_its_listeners_outlive_the_empty_document_of_a_frame() {
+    let markup = "<iframe name=own src=child.html></iframe>
+        <a target=own href='child.html#link'>go</a><a target=own href=other.html>go</a>
+        <script>
+            var seen = [], nav = frames[0].navigation, empty = [nav.currentEntry, nav.activation].join();
+            nav.onnavigate = e => seen.push(e.navigationType, e.destination.sameDocument);
+            nav.addEventListener('currententrychange', () => seen.push('change'));
+        </script>";
+    let mut page = Page::new(markup, &[("child.html", "<body>child"), ("other.html", "<body>other")]);
+    // Loading the first document is not heard.
+    let state = "[empty, seen.length, nav === frames[0].navigation, nav.entries().length,
+        nav.currentEntry.url, nav.activation.entry === nav.currentEntry].join()";
+    assert_eq!(page.eval(state), ",,0,true,1,https://example.org/dir/child.html,true");
+    page.run("document.links[0].click()");
+    assert_eq!(page.eval("seen.join()"), "push,true,change");
+    // Only the empty document shares its window with the next one.
+    page.run("seen.length = 0; document.links[1].click()");
+    assert_eq!(page.eval("[seen.join(), nav === frames[0].navigation].join()"), "push,false,false");
+    page.run("seen.length = 0; frames[0].location.hash = 'more'");
+    assert_eq!(page.eval("seen.length"), "0");
+}
+
+#[test]
+fn a_form_without_a_body_stays_in_the_document_when_only_the_fragment_is_new() {
+    let markup = "<iframe name=own src='child.html?q=1'></iframe>
+        <form target=own action='child.html#part'><input name=q value=1></form>";
+    let mut page = Page::start(markup, &[]);
+    let child = ("text/html".to_owned(), "<body>child".to_owned());
+    for query in ["?q=1", "?q=2"] {
+        page.host.resources.insert(format!("https://example.org/dir/child.html{query}"), child.clone());
+    }
+    page.settle();
+    page.run(
+        "var w = frames[0], first = w.document, form = document.forms[0], seen = [];
+         w.history.replaceState({n: 1}, '');
+         w.navigation.onnavigate = e => seen.push(e.navigationType, e.destination.sameDocument, e.hashChange,
+             e.formData === null, e.sourceElement === form);
+         form.submit()",
+    );
+    let state = "[seen.join(), w.document === first, w.location.hash, w.history.state === null].join()";
+    assert_eq!(page.eval(state), "push,true,true,true,true,true,#part,true");
+    page.run("seen.length = 0; form.q.value = 2; form.submit()");
+    assert_eq!(
+        page.eval("[seen.join(), frames[0].document === first, frames[0].location.search].join()"),
+        "push,false,false,true,true,false,?q=2"
+    );
+    // A body has to be sent even if the address differs in its fragment only.
+    page.run(
+        "first = frames[0].document; form.method = 'post'; form.action = 'child.html?q=2#post'; form.submit()",
+    );
+    assert_eq!(page.eval("[frames[0].document === first, frames[0].location.hash].join()"), "false,#post");
+}
+
 #[test]
 fn links_and_forms_find_their_window() {
     let markup = format!(

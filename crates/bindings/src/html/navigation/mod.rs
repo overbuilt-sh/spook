@@ -99,7 +99,7 @@ pub(super) fn restore_activation(cx: &mut Cx, window: &Rc<Window>, from: Option<
         && let Ok(nav) = object(cx, window)
         && let Some(owner) = cx.state_of::<Owner>(nav)
     {
-        ongoing::refresh_activation(cx, window, owner.activation);
+        ongoing::refresh_activation(cx, window, owner.activation.get());
     }
 }
 
@@ -113,16 +113,16 @@ pub struct Cause {
 
 /// The window that a `navigation` is of. Functions of other windows use it too.
 struct Owner {
-    window: Weak<Window>,
-    activation: Value,
+    window: RefCell<Weak<Window>>,
+    activation: Cell<Value>,
 }
 
 impl State for Owner {
     fn trace(&self, tracer: &mut Tracer) {
         // A retained Navigation still parses URLs against its own document
         // after detachment, before checking whether the document is active.
-        tracer.value(self.activation);
-        if let Some(window) = self.window.upgrade() {
+        tracer.value(self.activation.get());
+        if let Some(window) = self.window.borrow().upgrade() {
             tracer.object(window.global);
         }
     }
@@ -142,11 +142,25 @@ fn object(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
             // a nested commit unlinks them from the live entry list.
             let activation = ongoing::activation(cx, window)?;
             cx.hold(&[activation]);
-            cx.create("Navigation", Owner { window: owner, activation })
+            cx.create("Navigation", Owner { window: owner.into(), activation: activation.into() })
         })
     });
     cx.this = outer;
     object
+}
+
+/// The first document of a frame took over the global object of the empty one.
+/// `navigation` belongs to that object, not to the document, so it stays with
+/// its listeners: <https://html.spec.whatwg.org/multipage/nav-history-apis.html#window-navigation-api>
+pub fn taken_over(cx: &mut Cx, window: &Rc<Window>) {
+    if !is_used(window) {
+        return;
+    }
+    let Ok(object) = object(cx, window) else { return };
+    let Some(owner) = cx.state_of::<Owner>(object) else { return };
+    owner.window.replace(Rc::downgrade(window));
+    let activation = cx.in_realm(window.realm, |cx| ongoing::activation(cx, window));
+    owner.activation.set(activation.unwrap_or(Value::Null));
 }
 
 /// Whether anyone has ever asked for the `navigation` of a window. Without that
@@ -185,7 +199,8 @@ fn visible<'a>(window: &Window, all: &'a [Entry], at: usize) -> (&'a [Entry], us
 }
 
 fn own(cx: &mut Cx) -> JsResult<Rc<Window>> {
-    match cx.state::<Owner>()?.window.upgrade() {
+    let window = cx.state::<Owner>()?.window.borrow().upgrade();
+    match window {
         Some(window) => Ok(window),
         None => cx.throw("InvalidStateError", "The window is gone"),
     }
@@ -264,7 +279,7 @@ pub const NAVIGATION: Interface = interface("Navigation").extends("EventTarget")
         if !is_enabled(&window) {
             return Ok(Value::Null);
         }
-        Ok(cx.state::<Owner>()?.activation)
+        Ok(cx.state::<Owner>()?.activation.get())
     }),
     Get("canGoBack", |cx| {
         let window = own(cx)?;
