@@ -137,6 +137,111 @@ impl Editor<'_, '_> {
 
     // Indenting.
 
+    // Resolve the nearest items before block extension promotes the range
+    // to an enclosing list item. Also accept ranges around whole children.
+    fn selected_items(&self) -> Option<(NodeId, Vec<NodeId>)> {
+        let (start, end) = self.ends();
+        let item = |(node, offset): Point, first| {
+            if self.is(node, LISTS) && start != end {
+                return if first { self.child(node, offset) } else { self.child_before(node, offset) };
+            }
+            self.inclusive_ancestors(node)
+                .into_iter()
+                .take_while(|n| self.is_editable(*n))
+                .find(|n| self.is(*n, &["li"]))
+        };
+        let first = item(start, true)?;
+        let last = item(end, false)?;
+        let list = self.parent(first)?;
+        if !self.is(list, LISTS) || self.parent(last) != Some(list) {
+            return None;
+        }
+        let mut items = Vec::new();
+        let mut node = first;
+        loop {
+            if self.is(node, &["li"]) {
+                items.push(node);
+            } else if !self.is_text(node) || !self.text(node).trim_ascii().is_empty() {
+                return None;
+            }
+            if node == last {
+                break;
+            }
+            node = self.next(node)?;
+        }
+        (!items.is_empty()).then_some((list, items))
+    }
+
+    fn change_item_depth(&mut self, indent: bool) -> bool {
+        let Some((list, items)) = self.selected_items() else { return false };
+        let first = items[0];
+        let last = *items.last().unwrap();
+        let name = if self.is(list, &["ol"]) { "ol" } else { "ul" };
+        let blank = |n| self.is_text(n) && self.text(n).trim_ascii().is_empty();
+        let mut previous = self.previous(first);
+        while let Some(node) = previous.filter(|n| blank(*n)) {
+            previous = self.previous(node);
+        }
+        let parent = if indent { previous } else { self.parent(list) };
+        let Some(owner) = parent.filter(|n| self.is(*n, &["li"])) else {
+            return indent;
+        };
+        if !self.in_same_host(first, owner) || !self.is_editable(owner) || self.tree().is_inert(owner) {
+            return true;
+        }
+        let ((start, _), (end, _)) = self.ends();
+        let whole = start == list && end == list;
+        if indent {
+            // HTML lists contain items. The sublist belongs to the preceding
+            // item, and can continue an existing list of the same kind.
+            let mut tail = self.last(owner);
+            while let Some(node) = tail.filter(|n| blank(*n)) {
+                tail = self.previous(node);
+            }
+            let target = if let Some(node) = tail.filter(|n| self.is(*n, &[name])) {
+                if !self.in_same_host(first, node) || self.tree().is_inert(node) {
+                    return true;
+                }
+                node
+            } else {
+                let node = self.create(name);
+                self.append(node, owner);
+                node
+            };
+            for item in items {
+                self.carry(item, target, None);
+            }
+        } else {
+            let Some(outer) = self.parent(owner).filter(|n| self.is(*n, LISTS)) else { return false };
+            if !self.in_same_host(first, outer) || !self.is_editable(list) {
+                return true;
+            }
+            // Following siblings must still read after the promoted items.
+            let suffix: Vec<_> =
+                self.children(list).into_iter().skip(self.index(last) as usize + 1).collect();
+            if suffix.iter().any(|n| !blank(*n)) {
+                let sublist = self.create(name);
+                self.append(sublist, last);
+                for node in suffix {
+                    self.carry(node, sublist, None);
+                }
+            }
+            let before = self.next(owner);
+            for item in items {
+                self.carry(item, outer, before);
+            }
+            if self.children(list).into_iter().all(|n| {
+                self.is_text(n) && self.text(n).trim_ascii().is_empty()
+            }) {
+                self.remove(list);
+            }
+        }
+        if whole {
+            self.place((first, 0), (last, self.length(last)));
+        }
+        true
+    }
+
     fn indent_nodes(&mut self, nodes: &[NodeId]) {
         let Some(first) = nodes.first().copied() else { return };
         let list = self.parent(first).and_then(|parent| LISTS.iter().find(|name| self.is(parent, &[name])));
@@ -155,8 +260,12 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-indent-command>
     pub fn indent(&mut self) {
-        let nested = self.normalize_items(None);
-        let mut nodes = self.contained_tops(self.extended(), |editor, node| {
+        if self.change_item_depth(true) {
+            return;
+        }
+        let host = super::nodes::outer_host(&self.tree(), self.ends().0.0);
+        let nested = self.normalize_items(host);
+        let mut nodes = self.contained_tops(self.list_range(), |editor, node| {
             editor.is_editable(node)
                 && (editor.is_allowed_in_name(node, "div") || editor.is_allowed_in_name(node, "ol"))
         });
@@ -255,8 +364,12 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-outdent-command>
     pub fn outdent_selection(&mut self) {
-        let nested = self.normalize_items(None);
-        let mut nodes = self.contained_tops(self.extended(), |editor, node| {
+        if self.change_item_depth(false) {
+            return;
+        }
+        let host = super::nodes::outer_host(&self.tree(), self.ends().0.0);
+        let nested = self.normalize_items(host);
+        let mut nodes = self.contained_tops(self.list_range(), |editor, node| {
             editor.is_editable(node)
                 && (!editor.has_editable_inside(node)
                     || editor.is(node, LISTS)

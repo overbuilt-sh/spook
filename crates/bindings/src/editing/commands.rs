@@ -216,14 +216,14 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
         }
         _ if command.is_general() => true,
         Command::Look(Look::Link | Look::Unlink) => can_edit_links(cx, document),
-        Command::List(_) => {
+        Command::List(_) | Command::Indent | Command::Outdent => {
             formatting_host(cx, document).is_some()
                 && Editor::new(cx, document).is_some_and(|editor| editor.can_toggle_list())
         }
         Command::Look(_) | Command::RemoveFormat | Command::Justify(_) => {
             formatting_selection(cx, document, true).is_some()
         }
-        Command::FormatBlock | Command::Indent | Command::Outdent => formatting_host(cx, document).is_some(),
+        Command::FormatBlock => formatting_host(cx, document).is_some(),
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
             command.is_plain() || !super::nodes::takes_only_text(&cx.world.document.borrow(), host)
