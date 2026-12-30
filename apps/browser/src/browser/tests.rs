@@ -2174,6 +2174,22 @@ fn reversing_a_content_gesture_over_spaces_does_not_claim_the_swipe() {
 }
 
 #[test]
+fn page_navigation_keys_leave_the_next_space_swipe_available() {
+    let mut browser = browser();
+    let first = browser.space.id;
+    let work = new_space(&mut browser, "Work");
+    browser.mouse_moved(400.0, 300.0, Modifiers::default());
+    for name in ["PageDown", "End", "PageUp", "Home"] {
+        browser.key_pressed(&key(name), None);
+        assert_eq!(browser.space.id, work, "{name}");
+    }
+    let (x, y) = find(&mut browser, "spaces");
+    browser.mouse_moved(x, y, Modifiers::default());
+    assert!(browser.swipe_space([60.0, 0.0], true, false));
+    assert_eq!(browser.space.id, first);
+}
+
+#[test]
 fn vertical_scroll_and_swipes_started_elsewhere_leave_spaces_alone() {
     let mut browser = browser();
     let work = new_space(&mut browser, "Work");
