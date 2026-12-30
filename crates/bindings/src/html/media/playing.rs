@@ -336,14 +336,14 @@ impl Media {
         }
     }
 
-    pub fn has_ended(&self) -> bool {
+    fn at_resource_end(&self) -> bool {
         self.ready.get() >= Ready::Metadata && self.position() >= self.duration.get()
     }
 
     pub(super) fn ended_playback(&self, cx: &Cx) -> bool {
         // The clock reaches the resource boundary even when looping. Cue
         // callbacks can observe that position before the loop seek starts.
-        self.has_ended() && !has_attribute(cx, self.node, "loop")
+        self.at_resource_end() && !has_attribute(cx, self.node, "loop")
     }
 
     pub fn buffered(&self) -> Vec<[f64; 2]> {
@@ -406,10 +406,6 @@ impl Media {
         self.with(|player| player.screen().counts()).unwrap_or_default()
     }
 
-    fn is_playing(&self) -> bool {
-        !self.is_paused.get() && !self.has_ended() && self.ready.get() >= Ready::Future
-    }
-
     pub fn is_muted(&self) -> bool {
         self.muted.get().unwrap_or(self.starts_muted.get())
     }
@@ -420,7 +416,7 @@ impl Media {
         let known = self.buffered().into_iter().find(|range| range[0] <= position && position <= range[1]);
         Look {
             is_film: self.is_seen.get(),
-            is_playing: !self.is_paused.get() && !self.has_ended(),
+            is_playing: !self.is_paused.get() && !self.at_resource_end(),
             has_sound: self.has_sound.get() != Some(false),
             position,
             range: self.seekable().last().copied().unwrap_or_default(),
@@ -1300,7 +1296,6 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             if media.with(Player::is_seeking) == Some(true) || !media.is_seeking.replace(false) {
                 return;
             }
-            media.note_played(media.is_playing());
             fetch_on(cx, media);
             timeline::seeked(cx, media);
             timeline::after(cx, media, |cx, media| {
@@ -1312,7 +1307,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             });
         }
         News::Ended => {
-            if media.is_seeking.get() || !media.has_ended() {
+            if media.is_seeking.get() || !media.at_resource_end() {
                 return;
             }
             let paused = timeline::update(cx, media, false);
@@ -1327,7 +1322,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
 
 fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
     let run = media.run.get();
-    let still_ended = || media.run.get() == run && !media.is_seeking.get() && media.has_ended();
+    let still_ended = || media.run.get() == run && !media.is_seeking.get() && media.at_resource_end();
     if !still_ended() {
         return;
     }
@@ -1343,6 +1338,9 @@ fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
         if !still_ended() {
             return;
         }
+        if has_attribute(cx, media.node, "loop") {
+            return seek(cx, media, 0.0);
+        }
     }
     if !media.is_paused.replace(true) {
         media.with(Player::pause);
@@ -1352,6 +1350,9 @@ fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
             return;
         }
         reject_plays(cx, media, "AbortError", "It ended");
+        if has_attribute(cx, media.node, "loop") {
+            return seek(cx, media, 0.0);
+        }
     }
     fire(cx, media, "ended");
 }
@@ -1392,8 +1393,10 @@ fn set_ready(cx: &mut Cx, media: &Rc<Media>, ready: Ready) {
         fire(cx, media, "loadeddata");
     }
     let could_play = old >= Ready::Future;
-    if could_play && ready < Ready::Future && !media.is_paused.get() && !media.has_ended() {
-        media.note_played(false);
+    if could_play && ready < Ready::Future && !media.is_paused.get() && !media.at_resource_end() {
+        // Waiting freezes the player clock. Keep the interval open: the
+        // decoder can resume before the next readiness task, including
+        // immediately after a loop seek opened a range at zero.
         fire(cx, media, "timeupdate");
         fire(cx, media, "waiting");
     }
@@ -1475,7 +1478,7 @@ pub fn play(cx: &mut Cx, media: &Rc<Media>) -> JsResult {
 
 /// Plays it, or pauses it if it plays.
 pub fn toggle(cx: &mut Cx, media: &Rc<Media>) {
-    if media.is_paused.get() || media.has_ended() {
+    if media.is_paused.get() || media.ended_playback(cx) {
         wake(cx, media);
         start(cx, media);
     } else {
@@ -1488,7 +1491,7 @@ fn start(cx: &mut Cx, media: &Rc<Media>) {
     if media.network.get() == EMPTY {
         select(cx, media);
     }
-    if media.has_ended() {
+    if media.at_resource_end() {
         seek(cx, media, 0.0);
     }
     let is_ready = media.ready.get() >= Ready::Future;
@@ -1539,8 +1542,9 @@ pub fn pause(cx: &mut Cx, media: &Rc<Media>) {
     if media.is_paused.replace(true) {
         return;
     }
-    media.note_played(false);
     media.with(Player::pause);
+    // Sample the frozen clock so played.end() agrees with currentTime.
+    media.note_played(false);
     timeline::schedule(cx, media);
     let promises = media.promises.take();
     let (window, own) = (cx.world.window_of(media.realm), media.clone());

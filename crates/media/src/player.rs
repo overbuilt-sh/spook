@@ -1440,7 +1440,8 @@ impl Main {
             None if state.ready >= Ready::Current && state.seeking.is_none() => Ready::Current,
             None => Ready::Metadata,
         };
-        if ready >= Ready::Current && has_picture && state.seeking.take().is_some() {
+        let seeked = ready >= Ready::Current && has_picture && state.seeking.take().is_some();
+        if seeked {
             // It is there before it goes on to play.
             if state.ready < Ready::Current {
                 state.ready = Ready::Current;
@@ -1466,7 +1467,9 @@ impl Main {
         news.extend(
             self.done.extract_if(.., |(_, since)| !is_waiting(*since)).map(|(done, _)| News::Done(done)),
         );
-        if is_over && state.is_playing && state.seeking.is_none() && !state.has_ended {
+        // A paused seek can reach the resource end too. Leave loop policy
+        // to the element, which can change it while processing the seek.
+        if is_over && (state.is_playing || seeked) && state.seeking.is_none() && !state.has_ended {
             state.has_ended = true;
             state.cue = None;
             news.push(News::Ended);
@@ -2113,6 +2116,17 @@ mod tests {
             player.sound().mix_into(&mut [[0.0; 2]; 480], Instant::now());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn paused_seek_reports_resource_end_after_seek_completion() {
+        let (player, news) = player(VP9);
+        wait_for(&news, &News::Ready(Ready::Enough));
+        let end = player.end();
+        player.seek(end);
+        let events = wait_for(&news, &News::Ended);
+        assert!(events.contains(&News::Seeked));
+        assert_eq!(player.position(), end);
     }
 
     #[test]
