@@ -3115,6 +3115,77 @@ fn scripts_query_and_replay_only_the_focused_fields_edits() {
 }
 
 #[test]
+fn cancelling_composition_start_preserves_selection_and_redo() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(field);
+        run(&mut page, "q.value='abc'; q.focus(); q.setSelectionRange(1,2)");
+        write(&mut page, "x");
+        press(&mut page, "z", COMMAND);
+        run(
+            &mut page,
+            "let events = [];
+             q.addEventListener('compositionstart', e => { events.push('start'); e.preventDefault() });
+             q.addEventListener('compositionupdate', () => events.push('update'));
+             q.onbeforeinput = () => events.push('before');
+             q.oninput = () => events.push('input')",
+        );
+        page.compose("仮", None, false);
+        let state = "[q.value,q.selectionStart,q.selectionEnd,events].join()";
+        assert_eq!(run(&mut page, state), "abc,1,2,start");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.value"), "axc");
+    }
+}
+
+#[test]
+fn composition_does_not_reinstall_marked_text_after_script_replacement() {
+    let mut page = load("<input id=q value=draft>");
+    run(&mut page, "q.focus(); q.select(); q.onbeforeinput = () => q.type = 'password'");
+    page.compose("候補", None, false);
+    assert_eq!(run(&mut page, "[q.type,q.value].join()"), "password,draft");
+
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for event in ["compositionstart", "compositionupdate", "beforeinput"] {
+            let mut page = load(field);
+            run(&mut page, "q.value='draft'; q.focus(); q.select()");
+            if event != "compositionstart" {
+                page.compose("仮", None, false);
+            }
+            let listener = format!(
+                "let inputs = 0; q.oninput = () => inputs++;
+                 q.addEventListener('{event}', () => {{ q.value = 'saved' }}, {{once:true}})"
+            );
+            run(&mut page, &listener);
+            page.compose("候補", Some((0, 3)), false);
+            assert_eq!(run(&mut page, "[q.value,inputs].join()"), "saved,0", "{event}");
+            page.compose("", None, true);
+            assert_eq!(run(&mut page, "[q.value,inputs].join()"), "saved,0", "{event}");
+        }
+    }
+}
+
+#[test]
+fn composition_uses_live_initial_selection_then_replaces_only_marked_text() {
+    for (event, from, to, prefix) in [("compositionupdate", 1, 3, "A"), ("beforeinput", 2, 2, "A😀")] {
+        let mut page = load("<textarea id=q>A😀Z</textarea>");
+        let setup = format!(
+            "q.focus(); q.select();
+             q.addEventListener('{event}', () => q.setSelectionRange({from},{to}), {{once:true}})"
+        );
+        run(&mut page, &setup);
+        page.compose("e\u{301}", Some((0, 3)), false);
+        assert_eq!(run(&mut page, "q.value"), format!("{prefix}e\u{301}Z"));
+        run(&mut page, "q.addEventListener('compositionupdate', () => q.select(), {once:true})");
+        page.compose("é", None, true);
+        assert_eq!(run(&mut page, "q.value"), format!("{prefix}éZ"));
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.value"), "A😀Z");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.value"), format!("{prefix}éZ"));
+    }
+}
+
+#[test]
 fn field_history_treats_one_composition_as_a_single_edit() {
     let mut page = load("<textarea id=q>hello</textarea>");
     run(&mut page, "q.focus(); q.setSelectionRange(0,5)");

@@ -1736,6 +1736,29 @@ pub fn copy(vm: &mut Vm, world: &Rc<World>, cut: bool) {
     });
 }
 
+// A listener may redirect the initial selection. Once marked text exists,
+// only that exact span may be replaced, even if the caret moves within it.
+#[derive(PartialEq)]
+struct CompositionTarget {
+    owner: NodeId,
+    multiple: bool,
+    kind: &'static str,
+    value: String,
+    marked: Option<(u32, u32)>,
+}
+
+fn composition_target(cx: &Cx, node: NodeId) -> Option<CompositionTarget> {
+    let document = cx.world.document.borrow();
+    let element = document.element(node)?;
+    Some(CompositionTarget {
+        owner: document.owner(node),
+        multiple: element.is_email_input() && element.attr("multiple").is_some(),
+        kind: element.input_type(),
+        value: forms::editing_value(&document, node),
+        marked: element.extra.as_ref().and_then(|extra| extra.composing),
+    })
+}
+
 /// Shows text that an input method is still changing, and which part of it is
 /// selected, in bytes. `is_final` ends that with this text. Nothing is left of
 /// what is empty.
@@ -1754,29 +1777,46 @@ pub fn compose(vm: &mut Vm, world: &Rc<World>, text: &str, selected: Option<(usi
             return;
         }
         let Some(node) = focused else { return };
-        let Some((mut range, is_composing)) = editable_part(cx, node) else { return };
+        let Some((range, is_composing)) = editable_part(cx, node) else { return };
         if let Some(date) = date::current(cx, node) {
             if is_final {
                 date::type_in(cx, node, date, Typed::Text(text));
             }
             return;
         }
+        if !is_composing && text.is_empty() {
+            return;
+        }
+        if !is_composing && is_final {
+            return change(cx, node, range, text, "insertText");
+        }
+        let original = composition_target(cx, node);
         if !is_composing {
-            if text.is_empty() {
+            let before = selected_text(&cx.world).unwrap_or_default();
+            if !composition_event(cx, node, "compositionstart", &before)
+                || editable_part(cx, node).is_none()
+                || composition_target(cx, node) != original
+            {
                 return;
             }
-            if is_final {
-                return change(cx, node, range, text, "insertText");
-            }
-            let before = selected_text(&cx.world).unwrap_or_default();
-            composition_event(cx, node, "compositionstart", &before);
-            // Scripts may have changed something.
-            let Some((now, _)) = editable_part(cx, node) else { return };
-            range = now;
         }
         composition_event(cx, node, "compositionupdate", text);
         if editable_part(cx, node).is_none() {
             end_composing(cx, node);
+            return;
+        }
+        if composition_target(cx, node) != original {
+            return;
+        }
+        // Composition beforeinput is non-cancelable, but its listeners can
+        // still replace the editor. Publish the IME selection only afterwards.
+        let Ok(target) = cx.wrap(node) else { return };
+        edit_event(cx, target, "beforeinput", COMPOSED, text);
+        let Some((range, _)) = editable_part(cx, node) else {
+            end_composing(cx, node);
+            return;
+        };
+        if composition_target(cx, node) != original {
             return;
         }
         let units = |at: usize| length(text.get(..at).unwrap_or(text));
@@ -1822,13 +1862,13 @@ pub(crate) fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)>
     Some((composing.or(extra.map(|extra| extra.selection)).unwrap_or_default(), composing.is_some()))
 }
 
-pub fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) {
-    let Ok(target) = cx.wrap(node) else { return };
+pub fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) -> bool {
+    let Ok(target) = cx.wrap(node) else { return false };
     let view = cx.window().this.into();
     let fields = [("data", cx.vm.new_string(text)), ("view", view)];
     let is_cancelable = name != "compositionend";
     let event = events::create(cx, "CompositionEvent", name, [true, is_cancelable, true], &fields);
-    events::dispatch(cx, target, event);
+    events::dispatch(cx, target, event)
 }
 
 fn end_composing(cx: &mut Cx, node: NodeId) {
@@ -1917,7 +1957,8 @@ fn change_with_key(
         let document = cx.world.document.borrow();
         forms::editing_value(&document, node)
     });
-    if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
+    // compose dispatches beforeinput before installing the IME selection.
+    if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {
         return;
     }
     // A handler may have replaced the field, moved focus, or locked it
