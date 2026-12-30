@@ -1,5 +1,5 @@
 use spook_dom::{Document, Element, Mode, Namespace, NodeData, NodeId};
-use spook_html::{Options, Parser, Step, parse, parse_fragment, parse_xml, parse_xml_fragment};
+use spook_html::{Options, Parser, Step, parse, parse_cue_text, parse_fragment, parse_xml, parse_xml_fragment};
 
 /// Compact text form of a tree: `div.x(p("hi"))`.
 fn dump(doc: &Document, id: NodeId) -> String {
@@ -91,6 +91,32 @@ fn attributes() {
 #[test]
 fn character_references() {
     body("&lt;&eacute;&#65;&#x1F47B;&#150;&#0;&nope;&", "\"<éA👻–\u{fffd}&nope;&\"");
+}
+
+#[test]
+fn webvtt_uses_cue_names_and_only_closes_the_current_tag() {
+    let mut doc = Document::new();
+    let owner = doc.root();
+    let mut cue = |text| {
+        let fragment = parse_cue_text(&mut doc, owner, text);
+        dump(&doc, fragment)
+    };
+    assert_eq!(cue("<c><v Jane></c>x</v>y</c>z"), r#"span(span("x") "y") "z""#);
+    assert_eq!(cue("<rt>text</rt><ruby>字<rt>じ</ruby>!"), r#""text" ruby("字" rt("じ")) "!""#);
+    assert_eq!(cue("<b><i>x</b>y</i>z"), r#"b(i("x" "y") "z")"#);
+    assert_eq!(cue("&amp;lt; &gt; &#65; &unknown;"), r#""&lt; > A &unknown;""#);
+    assert_eq!(cue("<01:02.003><123:04:05.006>"), "<?timestamp 00:01:02.003> <?timestamp 123:04:05.006>");
+    assert_eq!(cue("<60:00.000><00:60.000><1:02.000><02:03.04><02:03.004x>"), "");
+}
+
+#[test]
+fn webvtt_bounds_nesting_without_losing_text() {
+    let mut doc = Document::new();
+    let owner = doc.root();
+    let fragment = parse_cue_text(&mut doc, owner, &format!("{}end", "<c>".repeat(2_000)));
+    let deepest = doc.descendants(fragment).last().unwrap();
+    assert_eq!(doc.text(deepest), Some("end"));
+    assert!(doc.ancestors(deepest).count() <= 513);
 }
 
 #[test]
