@@ -121,10 +121,7 @@ fn cue_annotations_distinguish_tag_delimiters_from_decoded_whitespace() {
         const [text, time, inner, tail] = outer.childNodes;
         console.log(outer.lang, text.data, time.target, time.data, inner.lang, tail.data);
     "#;
-    assert_eq!(
-        Page::new("", &[]).run(script),
-        "plain true Ada & Bob\npt-BR Olá timestamp 00:00:01.025 ja !"
-    );
+    assert_eq!(Page::new("", &[]).run(script), "plain true Ada & Bob\npt-BR Olá timestamp 00:00:01.025 ja !");
 }
 
 #[test]
