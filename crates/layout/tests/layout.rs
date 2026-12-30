@@ -69,12 +69,18 @@ fn paged(css: &str, body: &str, id: &str) -> Vec<Vec<[f32; 4]>> {
 }
 
 /// Absolute [x, y, width, height] of every fragment that `pick` accepts.
+/// The children of a fragment as they are painted.
+fn shown(fragment: &Fragment) -> &[Fragment] {
+    let short = fragment.scrolling.as_ref().and_then(|scrolling| scrolling.abbreviated.as_ref());
+    short.unwrap_or(&fragment.children)
+}
+
 fn collect(fragment: &Fragment, x: f32, y: f32, pick: &dyn Fn(&Fragment) -> bool, out: &mut Vec<[f32; 4]>) {
     let rect = fragment.rect.translate(x, y);
     if pick(fragment) {
         out.push([rect.x, rect.y, rect.width, rect.height].map(|n| (n * 100.0).round() / 100.0));
     }
-    for child in &fragment.children {
+    for child in shown(fragment) {
         collect(child, rect.x, rect.y, pick, out);
     }
 }
@@ -316,6 +322,60 @@ fn long_lines_end_in_an_ellipsis() {
 }
 
 #[test]
+fn lines_in_both_directions_are_cut_off_where_they_are_seen_to_end() {
+    let css = "p{width:100px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
+               bdo{direction:rtl;unicode-bidi:bidi-override} .r{direction:rtl}";
+    // 123456 FE…
+    let html = "<p>123456 <bdo>ABCDEF</bdo>";
+    assert_eq!(words(css, html), ["123456 ", "EF", "…"]);
+    assert_eq!(texts(css, html), [[0.0, 0.0, 70.0, 20.0], [70.0, 0.0, 20.0, 20.0], [90.0, 0.0, 10.0, 20.0]]);
+    // …56 FEDCBA
+    let html = "<p class=r><bdo>ABCDEF</bdo> 123456";
+    let (seen, places) = (words(css, html), texts(css, html));
+    let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()];
+    assert_eq!(place("…"), [0.0, 0.0, 10.0, 20.0]);
+    assert_eq!(place("56"), [10.0, 0.0, 20.0, 20.0]);
+    assert_eq!(place("ABCDEF"), [40.0, 0.0, 60.0, 20.0]);
+    // The mark is not part of a box on the line that is higher than others.
+    let html = "<p>aaaa<b style=vertical-align:10px>bbbbbbbbbb</b>";
+    let places = texts(css, html);
+    assert_eq!(words(css, html), ["aaaa", "bbbbb", "…"]);
+    assert_eq!((places[2][1], places[1][1]), (places[0][1], places[0][1] - 10.0));
+    // It has a direction of its own.
+    let css = format!("{css} p{{text-overflow:'\u{5d0}\u{5d1} 12'}}");
+    let html = "<p>aaaaaaaaaaaaa";
+    let (seen, places) = (words(&css, html), texts(&css, html));
+    assert_eq!(seen[0], "aaaaa");
+    let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()][0];
+    assert_eq!((place("12"), place("\u{5d0}\u{5d1}")), (50.0, 80.0));
+}
+
+/// The text that shows, in the same order as [`texts`].
+fn words(css: &str, body: &str) -> Vec<String> {
+    fn walk(fragment: &Fragment, out: &mut Vec<String>) {
+        if let FragmentContent::Text { text, .. } = &fragment.content
+            && fragment.rect.width > 0.0
+        {
+            out.push(text.to_string());
+        }
+        shown(fragment).iter().for_each(|child| walk(child, out));
+    }
+    let (_, tree) = run(css, body);
+    let mut out = Vec::new();
+    walk(tree.root.as_ref().unwrap(), &mut out);
+    out
+}
+
+#[test]
+fn a_body_without_a_box_does_not_scroll_the_window() {
+    use spook_css::Overflow::{Auto, Scroll};
+    let window = |css: &str| run(css, "<body><p>a").1.overflow;
+    assert_eq!(window("body{overflow:scroll}"), [Scroll; 2]);
+    assert_eq!(window("body{overflow:scroll;display:contents}"), [Auto; 2]);
+    assert_eq!(window("body{overflow:scroll;display:none}"), [Auto; 2]);
+}
+
+#[test]
 fn overflow_keeps_margins_inside() {
     let html = "<div id=t><p>a</p></div>";
     assert_eq!(boxes("p{margin:10px}", html, "t")[0], [0.0, 10.0, 200.0, 20.0]);
@@ -527,6 +587,54 @@ fn text_indent_can_be_for_other_lines() {
     assert_eq!(lefts("30px hanging", html), [0.0, 0.0, 30.0]);
     assert_eq!(lefts("30px", "<div id=t><div>bb</div>cc</div>"), [30.0, 0.0]);
     assert_eq!(lefts("30px", "<div id=t>aa<b><div>bb</div></b>cc</div>"), [30.0, 30.0, 0.0]);
+}
+
+#[test]
+fn overflow_clip_margins_move_where_content_is_cut_off() {
+    let clip = |css: &str| {
+        let css = format!("#t{{width:60px;height:40px;padding:10px;border:5px solid;{css}}}");
+        let (_, tree) = run(&css, "<div id=t></div>");
+        let mut found = Vec::new();
+        clips(tree.root.as_ref().unwrap(), &mut found);
+        found
+    };
+    assert_eq!(clip("overflow:clip"), [[5.0, 5.0, 80.0, 60.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:3px"), [[2.0, 2.0, 86.0, 66.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:border-box"), [[0.0, 0.0, 90.0, 70.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:content-box 1px"), [[14.0, 14.0, 62.0, 42.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:-50px"), [[55.0, 55.0, 0.0, 0.0]]);
+    assert_eq!(clip("contain:paint;overflow-clip-margin:3px"), [[2.0, 2.0, 86.0, 66.0]]);
+    // What scrolls is cut off where it does.
+    for overflow in ["hidden", "auto", "scroll"] {
+        let css = format!("overflow:{overflow};overflow-clip-margin:3px");
+        assert_eq!(clip(&css), clip(&format!("overflow:{overflow}")), "{overflow}");
+    }
+    assert!(clip("overflow-clip-margin:3px").is_empty());
+}
+
+fn clips(fragment: &Fragment, out: &mut Vec<[f32; 4]>) {
+    out.extend(fragment.clip().map(|clip| [clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height]));
+    fragment.children.iter().for_each(|child| clips(child, out));
+}
+
+#[test]
+fn lines_end_between_words_without_spaces() {
+    let lines =
+        [[0.0, 0.0, 40.0, 20.0], [40.0, 0.0, 30.0, 20.0], [70.0, 0.0, 40.0, 20.0], [0.0, 20.0, 30.0, 20.0]];
+    let words = "<p>ภาษาไทยภาษาไทย";
+    assert_eq!(texts("p{width:115px}", words), lines);
+    assert_eq!(texts("p{width:115px;word-break:keep-all}", words), lines);
+    // Elements in a word do not cut it.
+    let cut = texts("p{width:45px}", "<p>ภาษาไทยภา<b>ษา</b>ไทย");
+    assert_eq!(cut.iter().map(|text| text[1]).collect::<Vec<_>>(), [0.0, 20.0, 40.0, 40.0, 60.0]);
+    let nowrap = texts("p{width:45px;white-space:nowrap}", words);
+    assert!(nowrap.iter().all(|text| text[1] == 0.0));
+    let width = |css: &str| boxes(&format!("#t{{width:{css}}}"), "<p id=t>ภาษาไทยภาษาไทย", "t")[0][2];
+    assert_eq!([width("min-content"), width("max-content")], [40.0, 140.0]);
+    // A soft hyphen is only shown where the line ends at it.
+    let hyphen = |css: &str| texts(css, "<p>ภาษาไทยภาษาไทย&shy;XX")[3..].to_vec();
+    assert_eq!(hyphen("p{width:155px}"), [[110.0, 0.0, 40.0, 20.0], [0.0, 20.0, 20.0, 20.0]]);
+    assert_eq!(hyphen("p{width:145px}"), [[0.0, 20.0, 30.0, 20.0], [30.0, 20.0, 20.0, 20.0]]);
 }
 
 #[test]
@@ -1989,6 +2097,98 @@ fn content_is_cut_off_after_some_lines() {
         height("#t{line-clamp:auto;max-height:35px} p{padding-bottom:8px}", "<p>a<br>b<br>c</p>"),
         28.0
     );
+    // Whichever is less counts.
+    assert_eq!(height("#t{line-clamp:2 auto;max-height:35px}", lines), 20.0);
+    assert_eq!(height("#t{line-clamp:4 auto;max-height:35px}", lines), 30.0);
+    assert_eq!(height("#t{line-clamp:4;max-height:35px}", lines), 35.0);
+    // Nothing shows if there is no room for even one line.
+    let css = "body{margin:0;font:10px/10px a} #t{line-clamp:auto;max-height:5px}";
+    assert_eq!(texts(css, &format!("<div id=t>{lines}</div>")).len(), 0);
+    assert_eq!(height("#t{line-clamp:auto;max-height:5px}", lines), 0.0);
+}
+
+#[test]
+fn floats_are_cut_off_where_clamped_content_ends() {
+    let css = |more: &str| {
+        format!(
+            "body{{margin:0;font:10px/10px a}} #t{{line-clamp:2;padding:4px}} p{{margin:0}}
+             #f{{float:left;width:20px;height:50px;{more}}}"
+        )
+    };
+    let clip = |css: &str, html: &str| {
+        let (doc, tree) = run(css, &format!("<div id=t>{html}</div>"));
+        let float = doc.element_by_id(doc.root(), "f");
+        let mut found = Vec::new();
+        clips_around(tree.root.as_ref().unwrap(), 0.0, float, &mut found);
+        (boxes(css, &format!("<div id=t>{html}</div>"), "t")[0][3], found)
+    };
+    let float = "<div id=f></div>";
+    let lines = format!("{float}a<br>b<br>c");
+    // The box is as high as its lines, and its padding is free of the float.
+    assert_eq!(clip(&css(""), &lines), (28.0, vec![24.0]));
+    assert_eq!(boxes(&css(""), &format!("<div id=t>{lines}</div>"), "f"), [[4.0, 4.0, 20.0, 50.0]]);
+    assert_eq!(clip(&css(""), &format!("<p>{lines}</p>")), (28.0, vec![24.0]));
+    // The same if all lines show.
+    assert_eq!(clip(&css(""), &format!("{float}a")), (18.0, vec![14.0]));
+    // It can move out of the box, but not further down.
+    assert_eq!(clip(&css("position:relative;top:9px"), &lines), (28.0, vec![24.0]));
+    // Floats that fit stay alone, also in a box with more room.
+    assert_eq!(clip(&css("height:15px"), &lines), (28.0, vec![]));
+    assert_eq!(clip(&(css("") + "#t{height:60px}"), &lines), (68.0, vec![]));
+    // Those of other formatting contexts belong to them.
+    assert_eq!(clip(&css(""), &format!("<p style=display:flow-root>{float}</p>a")), (68.0, vec![]));
+}
+
+#[test]
+fn positioned_boxes_in_hidden_content_go_by_their_containing_block() {
+    let css = "body{margin:0;font:10px/10px a} p{margin:0} #t{line-clamp:2;position:relative;padding:4px}
+               #a{position:absolute;left:0;top:0;width:9px;height:9px} i{position:relative}";
+    let place = |html: &str| boxes(css, &format!("<div id=t>{html}</div>"), "a");
+    let aside = "<b id=a></b>";
+    let shown = [[0.0, 0.0, 9.0, 9.0]];
+    // In a line, a block, a float and an atomic box that are hidden.
+    assert_eq!(place(&format!("a<br>b<br>{aside}c")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u>{aside}c</u>")), shown);
+    assert_eq!(place(&format!("<p>a<br>b</p><p>c<u>{aside}</u></p>")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u style=float:left>{aside}</u>c")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u style=display:inline-block>{aside}</u>c")), shown);
+    // It is hidden along with what it is placed relative to.
+    assert!(place(&format!("a<br>b<br><i>{aside}c</i>")).is_empty());
+    assert!(place(&format!("<p>a<br>b</p><p style=position:relative>c{aside}</p>")).is_empty());
+    let float = format!("a<br>b<br><i style=float:left>{aside}</i>c");
+    assert!(place(&float).is_empty());
+    // Unless it is relative to the window.
+    let fixed = format!("a<br>b<br><i>{}c</i>", aside.replace("id=a", "id=a style=position:fixed"));
+    assert_eq!(place(&fixed), shown);
+    // An inline box that shows in part still counts.
+    assert_eq!(place(&format!("a<br><i>b<br>{aside}c</i>")), [[4.0, 14.0, 9.0, 9.0]]);
+}
+
+#[test]
+fn empty_blocks_after_the_last_line_that_fits_show() {
+    let css = "body{margin:0;font:10px/10px a} p{margin:0} #t{line-clamp:auto;max-height:25px}
+               #a{position:absolute;width:9px;height:9px} i{display:block;position:relative}";
+    let count = |html: &str| texts(css, &format!("<div id=t>{html}</div>")).len();
+    // There is an ellipsis only right after a line.
+    assert_eq!(count("a<br>b<br>c"), 3);
+    assert_eq!(count("<p>a<br>b</p><p>c</p>"), 3);
+    assert_eq!(count("<p>a<br>b</p><p></p><p>c</p>"), 2);
+    let html = "<div id=t><p>a<br>b</p><i><b id=a></b></i><p>c</p></div>";
+    assert_eq!(boxes(css, html, "a"), [[0.0, 20.0, 9.0, 9.0]]);
+}
+
+/// Where the boxes around an element cut it off at the bottom.
+fn clips_around(fragment: &Fragment, y: f32, node: Option<NodeId>, found: &mut Vec<f32>) -> bool {
+    if fragment.node == node {
+        return true;
+    }
+    let y = y + fragment.rect.y;
+    let is_around = fragment.children.iter().any(|child| clips_around(child, y, node, found));
+    if is_around {
+        let end = |clip: spook_layout::Clip| y - fragment.rect.y + clip.rect.y + clip.rect.height;
+        found.extend(fragment.clip().map(end));
+    }
+    is_around
 }
 
 #[test]

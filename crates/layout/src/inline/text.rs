@@ -10,6 +10,7 @@ use spook_css::text::{
 };
 use spook_css::writing::Orientation;
 use spook_css::{Clear, ComputedStyle, Language, WhiteSpace};
+use spook_text::words;
 use std::ops::Range;
 use unicode_linebreak::{BreakClass, BreakOpportunity, break_property, linebreaks};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -753,7 +754,23 @@ fn line_break_adds(text: &str, at: usize, rules: &Rules) -> bool {
 
 /// Where lines may end, and whether they must.
 pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)> {
-    line_breaks(text, events, smallest, true)
+    let mut found = line_breaks(text, events, smallest, true);
+    // Even `keep-all` leaves these.
+    let words = words::breaks(text);
+    if !words.is_empty() {
+        found.extend(words.into_iter().map(|at| (at, false)));
+        tidy(&mut found);
+    }
+    found
+}
+
+fn tidy(found: &mut Vec<(usize, bool)>) {
+    found.sort_unstable();
+    found.dedup_by(|next, kept| {
+        let same = next.0 == kept.0;
+        kept.1 |= same && next.1;
+        same
+    });
 }
 
 fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Vec<(usize, bool)> {
@@ -934,12 +951,7 @@ fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Ve
             found.push((real, is_forced(real, kind)));
         }
     }
-    found.sort_unstable();
-    found.dedup_by(|next, kept| {
-        let same = next.0 == kept.0;
-        kept.1 |= same && next.1;
-        same
-    });
+    tidy(&mut found);
     found
 }
 

@@ -5,7 +5,9 @@ use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
 use spook_css::svg::SvgProperty;
-use spook_css::{Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Radii, WritingMode};
+use spook_css::{
+    ClipMargin, Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Radii, WritingMode,
+};
 use spook_dom::NodeId;
 use spook_text::ShapedText;
 use std::rc::Rc;
@@ -347,8 +349,9 @@ pub struct Scrolling {
     /// Column box relative to this child, and number of siblings in the piece
     /// (including this one). Recorded on the first child of each column.
     pub column: Option<(Rect, usize)>,
-    /// Alternate display for an idle text control. Its actual children
-    /// always retain the full value for scrolling and caret positioning.
+    /// What shows of lines that end in an ellipsis, unless they are scrolled or
+    /// edited. The actual children always have all of the text, for scrolling,
+    /// caret positions and the size of the boxes.
     pub abbreviated: Option<Fragments>,
     /// A point where the content ends that is in the flow, with margins and
     /// padding, from the corner of the box.
@@ -441,12 +444,12 @@ impl Fragment {
 
     /// Whether its content is where it seems, and it goes along with what is
     /// around it.
-    fn is_simple(&self) -> bool {
+    pub(crate) fn is_simple(&self) -> bool {
         let style = &self.style;
         !style.position.leaves_flow()
             && style.position != Position::Sticky
             && style.transform.is_none()
-            && !style.clips_overflow()
+            && (!style.clips_overflow() || self.is_picture())
             && !style.containment(self.is_replaced()).paint
             && !style.is_layout_contained()
             && style.scroll.snap_align == [None; 2]
@@ -486,6 +489,11 @@ impl Fragment {
 
     pub fn is_replaced(&self) -> bool {
         matches!(self.content, FragmentContent::Replaced { .. })
+    }
+
+    /// Whether this is replaced and has no boxes in it.
+    pub fn is_picture(&self) -> bool {
+        self.is_replaced() && self.children.is_empty()
     }
 
     /// Whether this is painted as a unit, with its own order of layers.
@@ -547,21 +555,43 @@ impl Fragment {
     pub fn clip(&self) -> Option<Clip> {
         let style = &self.style;
         let is_box = matches!(self.content, FragmentContent::Box | FragmentContent::Replaced { .. })
-            && style.display != Display::Inline;
+            && (style.display != Display::Inline || self.is_replaced());
         let all = style.containment(self.is_replaced()).paint;
         if !is_box || !(all || style.clips_overflow()) {
             return None;
         }
-        let Edges { top, right, bottom, left } = self.border;
+        let mut edge = self.border;
+        if style.clip_margin != ClipMargin::default() {
+            let insets = style.clip_insets(edge, self.rect.width, self.is_replaced());
+            // The rest of the box goes on beyond where it is cut.
+            let own = self.own_sides();
+            let pick = |own, inset, border| if own { inset } else { border };
+            edge = Edges {
+                top: pick(own.top, insets.top, edge.top),
+                right: pick(own.right, insets.right, edge.right),
+                bottom: pick(own.bottom, insets.bottom, edge.bottom),
+                left: pick(own.left, insets.left, edge.left),
+            };
+        }
+        let Edges { top, right, bottom, left } = edge;
         let mut rect = Rect {
             x: self.rect.x + left,
             y: self.rect.y + top,
             width: (self.rect.width - left - right).max(0.0),
             height: (self.rect.height - top - bottom).max(0.0),
         };
-        let mut radii = self.corner_radii().inset([top, right, bottom, left]);
+        let sides = [top, right, bottom, left];
+        let mut radii = match sides.iter().all(|side| *side >= 0.0) {
+            true => self.corner_radii().inset(sides),
+            false => self.corner_radii().grown(sides.map(|side| -side), [self.rect.width, self.rect.height]),
+        };
         // `clip` can leave the other axis open.
         const FAR: f32 = 1e6;
+        if self.is_piece() {
+            // This is where a clamped box ends, see `crate::clamp`. The lower edge
+            // stays exact if the upper one is not too far away.
+            (rect.y, rect.height) = (rect.y - 1e4, rect.height + 1e4);
+        }
         if style.overflow_x == Overflow::Visible && !all {
             (rect.x, rect.width, radii) = (rect.x - FAR, rect.width + 2.0 * FAR, Default::default());
         }

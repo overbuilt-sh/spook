@@ -16,7 +16,7 @@ use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::text::{TabSize, TextIndent};
 use crate::values::transform::{self, OffsetPosition, TransformStyle};
-use crate::values::{AspectRatio, Color, Display, LengthPercentage, LineHeight, Longhand, Size};
+use crate::values::{AspectRatio, ClipMargin, Color, Display, LengthPercentage, LineHeight, Longhand, Size};
 use std::rc::Rc;
 
 /// What came of mixing a property.
@@ -284,6 +284,11 @@ impl ComputedStyle {
             ),
             L::WordSpacing => {
                 put(&mut self.text.word_spacing, &a.text.word_spacing, &b.text.word_spacing, how, length)
+            }
+            L::OverflowClipMargin => {
+                put(&mut self.clip_margin, &a.clip_margin, &b.clip_margin, how, |a, b| {
+                    (a.area == b.area).then(|| ClipMargin { by: how.number(a.by, b.by), ..*b })
+                })
             }
             L::TextIndent => put(&mut self.text_indent, &a.text_indent, &b.text_indent, how, |a, b| {
                 let is_same = (a.hanging, a.each_line) == (b.hanging, b.each_line);

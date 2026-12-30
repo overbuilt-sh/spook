@@ -4,7 +4,7 @@
 use super::MouseCursor;
 use super::align::{Alignment, Kind, Place};
 use super::anchor::{self, AnchorPart, AnchorValue};
-use super::background::{self, LayerPart, LayerValues, ShadowValue};
+use super::background::{self, BoxArea, LayerPart, LayerValues, ShadowValue};
 use super::border_image::{self, BorderImagePart, BorderImageValue};
 use super::calc;
 use super::clamp::{self, Continue};
@@ -35,9 +35,9 @@ use super::text::{
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
-    AspectRatio, BorderStyle, Clear, Color, ContainerUnit, Display, FlexWrap, Float, FontFamily, FontStyle,
-    FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi,
-    UserSelect, WhiteSpace,
+    AspectRatio, BorderStyle, Clear, ClipMargin, Color, ContainerUnit, Display, FlexWrap, Float, FontFamily,
+    FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign,
+    UnicodeBidi, UserSelect, WhiteSpace,
 };
 use crate::cascade::{is_valid, waits, with_counts};
 use crate::corners;
@@ -136,6 +136,7 @@ pub enum Longhand {
     BorderImage(BorderImagePart),
     Anchor(AnchorPart),
     OverflowX,
+    OverflowClipMargin,
     OverflowY,
     TextOverflow,
     LinkParameters,
@@ -352,6 +353,7 @@ pub enum Value {
     TextTransform(TextTransform),
     TextWrapStyle(TextWrapStyle),
     OverflowWrap(OverflowWrap),
+    ClipMargin(ClipMargin<Length>),
     WordBreak(WordBreak),
     ListStyle(ListStyle),
     /// The address of a picture.
@@ -410,7 +412,7 @@ pub enum Value {
     FlowPicture(Image<Length>),
     Filters(Rc<[Filter<Length>]>),
     BlendMode(BlendMode),
-    MaxLines(Option<u32>),
+    MaxLines(Option<u32>, bool),
     BlockEllipsis(Option<Rc<str>>),
     /// What `page` says, unless that is `auto`.
     PageName(Option<Rc<str>>),
@@ -1064,6 +1066,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             }
         }
         "overflow" => vec![Longhand::OverflowX, Longhand::OverflowY],
+        "overflow-clip-margin" => vec![Longhand::OverflowClipMargin],
         "overflow-x" | "overflow-inline" => vec![Longhand::OverflowX],
         "overflow-y" | "overflow-block" => vec![Longhand::OverflowY],
         "text-overflow" => vec![Longhand::TextOverflow],
@@ -1481,6 +1484,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Value::Radius(horizontal, vertical)
         }
         Longhand::CornerShape(_) => corner_shape(&mut cursor)?,
+        Longhand::OverflowClipMargin => clip_margin(&mut cursor)?,
         Longhand::OverflowX | Longhand::OverflowY => overflow(&mut cursor)?,
         Longhand::LinkParameters => return link::link_parameters(cursor).map(Value::LinkParameters),
         Longhand::TextOverflow => {
@@ -2045,6 +2049,39 @@ fn corner_shape(cursor: &mut Cursor) -> Option<Value> {
     let limits = [("infinity", f32::INFINITY), ("-infinity", f32::NEG_INFINITY)];
     let k = keyword(&mut body, &limits).or_else(|| number(&mut body))?;
     body.is_empty().then_some(Value::Number(k))
+}
+
+/// <https://drafts.csswg.org/css-overflow/#overflow-clip-margin>
+fn clip_margin(cursor: &mut Cursor) -> Option<Value> {
+    let boxes = [
+        ("content-box", BoxArea::Content),
+        ("padding-box", BoxArea::Padding),
+        ("border-box", BoxArea::Border),
+    ];
+    let mut area = keyword(cursor, &boxes);
+    cursor.skip_whitespace();
+    let by = match cursor.is_empty() {
+        true => None,
+        false => Some(fixed_length(cursor)?),
+    };
+    cursor.skip_whitespace();
+    if area.is_none() && !cursor.is_empty() {
+        area = Some(keyword(cursor, &boxes)?);
+    }
+    if area.is_none() && by.is_none() {
+        return None;
+    }
+    let by = by.unwrap_or(Length::Px(0.0));
+    Some(Value::ClipMargin(ClipMargin { area: area.unwrap_or(BoxArea::Padding), by }))
+}
+
+/// A length that depends on no other size.
+fn fixed_length(cursor: &mut Cursor) -> Option<Length> {
+    length(cursor).filter(|length| match length {
+        Length::Percent(_) => false,
+        Length::Calc(calc) => !calc.has_percentage(),
+        _ => true,
+    })
 }
 
 fn overflow(cursor: &mut Cursor) -> Option<Value> {

@@ -84,6 +84,30 @@ impl Radii {
         self
     }
 
+    /// Corners of something further out from a box of this size, by top, right,
+    /// bottom and left. Sharp ones stay sharp, and nearly sharp ones change
+    /// little: <https://drafts.csswg.org/css-backgrounds/#shadow-shape>
+    pub fn grown(mut self, [top, right, bottom, left]: [f32; 4], [width, height]: [f32; 2]) -> Self {
+        let sides = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        for (corner, by) in self.lengths.iter_mut().zip(sides) {
+            let [x, y] = *corner;
+            if x <= 0.0 || y <= 0.0 {
+                *corner = [0.0; 2];
+                continue;
+            }
+            // How much of the box is part of the corners.
+            let coverage = 2.0 * (x / width).min(y / height);
+            for (radius, by) in corner.iter_mut().zip(by) {
+                let share = match by <= 0.0 || *radius > by || coverage > 1.0 {
+                    true => 1.0,
+                    false => 1.0 - (1.0 - *radius / by).powi(3) * (1.0 - coverage.powi(3)),
+                };
+                *radius = (*radius + by * share).max(0.0);
+            }
+        }
+        self
+    }
+
     /// Corners that are nearly sharp stay so at the margin edge:
     /// <https://drafts.csswg.org/css-shapes/#valdef-shape-box-margin-box>
     pub fn margin(mut self, [top, right, bottom, left]: [f32; 4]) -> Self {

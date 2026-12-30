@@ -55,6 +55,7 @@ pub use writing::WritingMode;
 
 use crate::syntax::Cursor;
 use align::Alignment;
+use background::BoxArea;
 use calc::Calc;
 use std::rc::Rc;
 
@@ -446,6 +447,21 @@ pub enum Float {
 pub struct Clear {
     pub left: bool,
     pub right: bool,
+}
+
+/// Where `overflow: clip` cuts content off, from an edge of the box:
+/// <https://drafts.csswg.org/css-overflow/#overflow-clip-margin>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipMargin<L = f32> {
+    pub area: BoxArea,
+    /// Further out.
+    pub by: L,
+}
+
+impl Default for ClipMargin {
+    fn default() -> Self {
+        Self { area: BoxArea::Padding, by: 0.0 }
+    }
 }
 
 /// What happens to content that sticks out of a box.

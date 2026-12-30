@@ -574,7 +574,16 @@ impl<'a> Painter<'a, '_> {
                 .movers
                 .scroller(fragment)
                 .is_none_or(|index| self.movers.movers[index as usize].shift.get()[0] == 0.0);
-            if at_start && fragment.node != self.document.interaction().focused {
+            // Other elements that have the focus look the same.
+            let is_edited = fragment.node.is_some_and(|node| {
+                self.document.interaction().focused == Some(node)
+                    && self.document.element(node).is_some_and(|element| {
+                        let editable = element.attr("contenteditable");
+                        element.is_text_control()
+                            || editable.is_some_and(|value| !value.eq_ignore_ascii_case("false"))
+                    })
+            });
+            if at_start && !is_edited {
                 children = short;
             }
         }
@@ -584,7 +593,9 @@ impl<'a> Painter<'a, '_> {
     /// Where the children of a fragment are placed from, and what applies to them.
     fn inside(&mut self, parent: Placed<'a>) -> ([f32; 2], Around) {
         let Placed { fragment, x, y, mut around } = parent;
-        if let Some(clip) = fragment.clip() {
+        if !fragment.is_picture()
+            && let Some(clip) = fragment.clip()
+        {
             let rect = controls::text_clip(self.document, fragment, clip.rect);
             around.flow =
                 Some(self.clip(fragment, Part::Content, around.flow, rect.translate(x, y), clip.radii));
@@ -1196,7 +1207,7 @@ impl<'a> Painter<'a, '_> {
             // the full inset from the outer contour, as for a thicker border.
             let corners = match border {
                 Some(widths) if shadow.spread > 0.0 => radii.inset(widths.map(|w| w + shadow.spread)),
-                _ => grow_radii(edge_radii, [rect[2], rect[3]], spread),
+                _ => edge_radii.grown([spread; 4], [rect[2], rect[3]]),
             };
             let shape = ([x + shadow.offset[0], y + shadow.offset[1], width, height], corners);
             let (color, blur) = (shadow.color.unwrap_or(current), shadow.blur);
@@ -1275,25 +1286,36 @@ impl<'a> Painter<'a, '_> {
                 let natural = image.natural_size().zoomed(fragment.style.scale);
                 backgrounds::object_area(&fragment.style, natural, content)
             };
-            let inside = object.x >= content.x
-                && object.y >= content.y
-                && object.x + object.width <= content.x + content.width
-                && object.y + object.height <= content.y + content.height;
-            let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
-                .radii(BoxArea::Content);
-            let inside = inside && radii == Radii::default();
+            // Others that can be pictures only have an `overflow` for when they are not.
+            let is_free = address.is_none()
+                && !self.document.element(node).is_some_and(|e| e.is_html("object") || e.is_html("embed"));
+            let clip = match is_free {
+                true => {
+                    fragment.clip().map(|clip| (sides(clip.rect.translate(placed.x, placed.y)), clip.radii))
+                }
+                false => {
+                    let areas = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) };
+                    Some((area, areas.radii(BoxArea::Content)))
+                }
+            };
+            let clip = clip.filter(|([x, y, width, height], radii)| {
+                let is_inside = object.x >= x - 0.01
+                    && object.y >= y - 0.01
+                    && object.x + object.width <= x + width + 0.01
+                    && object.y + object.height <= y + height + 0.01;
+                !is_inside || *radii != Radii::default()
+            });
             if matches!(image, Image::Film(..)) {
                 let picture = match fragment.style.object_fit {
                     spook_css::image::ObjectFit::Contain => sides(object),
                     _ => area,
                 };
+                let radii = clip.map_or_else(Radii::default, |(_, radii)| radii);
                 film = Some(crate::deck::Film { picture, radii, viewport: self.viewport });
             }
-            if !inside {
-                items.push(DisplayItem::PushClip { rect: area, radii });
-            }
+            items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             image.draw_zoomed(sides(object), fragment.style.scale, items);
-            items.extend((!inside).then_some(DisplayItem::Pop));
+            items.extend(clip.map(|_| DisplayItem::Pop));
         } else if self.document.element(node).is_some_and(|e| e.is_html("iframe") || e.is_html("frame")) {
             let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
                 .radii(BoxArea::Content);
@@ -1301,10 +1323,13 @@ impl<'a> Painter<'a, '_> {
             items.extend([clip, DisplayItem::Embedded(node.to_bits(), area), DisplayItem::Pop]);
         } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
             // Nothing shows around one that is a whole document.
-            let clips = usize::from(self.scene.is_whole(node) || fragment.clip().is_some());
-            if clips > 0 {
-                items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
-            }
+            let clip = match self.scene.is_whole(node) {
+                true => Some((area, Radii::default())),
+                false => {
+                    fragment.clip().map(|clip| (sides(clip.rect.translate(placed.x, placed.y)), clip.radii))
+                }
+            };
+            items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             let start = items.len();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
             // Blending reaches out of this unless it is a group by itself.
@@ -1316,7 +1341,7 @@ impl<'a> Painter<'a, '_> {
                 self.strangers(placed, start);
             }
             let items = &mut self.list.items;
-            items.extend((0..clips).map(|_| DisplayItem::Pop));
+            items.extend(clip.map(|_| DisplayItem::Pop));
         }
         if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
             let items = &mut self.list.items;
@@ -1508,7 +1533,7 @@ impl<'a> Painter<'a, '_> {
                     // Not further in than the middle.
                     let reach = reach.max(outline.width - rect.width.min(rect.height) / 2.0);
                     // The inner edge goes along the corners of the box.
-                    let inner = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
+                    let inner = radii.grown([reach - outline.width; 4], [rect.width, rect.height]);
                     let radii = inner.inset([-outline.width; 4]);
                     let item = DisplayItem::Border {
                         rect: grow(area, reach),
@@ -2150,24 +2175,4 @@ fn sides(rect: Rect) -> [f32; 4] {
 
 fn grow([x, y, width, height]: [f32; 4], by: f32) -> [f32; 4] {
     [x - by, y - by, (width + 2.0 * by).max(0.0), (height + 2.0 * by).max(0.0)]
-}
-
-/// Corners of something `by` further out. Sharp ones stay sharp, and nearly
-/// sharp ones change little: <https://drafts.csswg.org/css-backgrounds/#shadow-shape>
-fn grow_radii(radii: Radii, size: [f32; 2], by: f32) -> Radii {
-    let lengths = radii.lengths.map(|[x, y]| {
-        if x <= 0.0 || y <= 0.0 {
-            return [0.0; 2];
-        }
-        // How much of the box is part of the corners.
-        let coverage = 2.0 * (x / size[0]).min(y / size[1]);
-        [x, y].map(|radius| {
-            if by <= 0.0 || radius > by || coverage > 1.0 {
-                return (radius + by).max(0.0);
-            }
-            let sharpness = (1.0 - radius / by).powi(3) * (1.0 - coverage.powi(3));
-            radius + by * (1.0 - sharpness)
-        })
-    });
-    Radii { lengths, ..radii }
 }

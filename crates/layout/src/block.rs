@@ -4,7 +4,7 @@ use crate::align::{block_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
-use crate::clamp::Clamp;
+use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
 use crate::floats::{Flow, Seen};
 use crate::fragment::Scrolling;
@@ -17,7 +17,7 @@ use crate::{Drawing, Foreign, Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
 use spook_css::{
-    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Size, StyleMap,
+    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Overflow, Size, StyleMap,
     TextAlign, transform,
 };
 use spook_dom::Document;
@@ -227,6 +227,8 @@ pub struct Layout<'a> {
     /// Whether to leave out what is above the text of the first line in the box
     /// that is laid out next, and below that of the last one.
     pub trims: Cell<[bool; 2]>,
+    /// Whether the next lines stay whole in spite of `text-overflow`.
+    pub keeps_long_lines: Cell<bool>,
     /// While natural widths are measured: the height that percentages refer to,
     /// if it is known, and whether anything asked for it.
     pub basis: Cell<Option<f32>>,
@@ -489,20 +491,25 @@ impl Layout<'_> {
                 let limit = fixed_height.unwrap_or(max_height);
                 self.columns(node, own, (width, height_basis), limit)
             }
-            BoxContent::Inlines(items)
-                if style.ellipsis
-                    && node
-                        .node
-                        .and_then(|id| self.document.element(id))
-                        .is_some_and(|e| e.is_text_control()) =>
-            {
-                let mut full = (**style).clone();
-                full.ellipsis = false;
-                let all = self.inline(items, width, height_basis, &Rc::new(full), flow);
-                if all.fragments.iter().any(|f| f.rect.x < 0.0 || f.rect.x + f.rect.width > width) {
-                    abbreviated = Some(self.inline(items, width, height_basis, style, &mut Flow::default()));
+            BoxContent::Inlines(items) if style.ellipsis && self.keeps_all(node, items, flow) => {
+                let (trims, borrows) = (self.trims.get(), self.borrows.get());
+                let again = |flow: &mut Flow| {
+                    self.trims.set(trims);
+                    self.borrows.set(borrows);
+                    self.inline(items, width, height_basis, style, flow)
+                };
+                self.keeps_long_lines.set(true);
+                let all = self.inline(items, width, height_basis, style, flow);
+                let is_long = |f: &Fragment| f.rect.x < -0.01 || f.rect.x + f.rect.width > width + 0.01;
+                match all.fragments.iter().any(is_long) {
+                    // Positioned boxes would be in there twice.
+                    true if all.fragments.iter().any(|f| f.children.summary().is_open) => again(flow),
+                    true => {
+                        abbreviated = Some(again(&mut Flow::default()));
+                        all
+                    }
+                    false => all,
                 }
-                all
             }
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
@@ -575,6 +582,10 @@ impl Layout<'_> {
         }
         if let Some((_, [x, y])) = &mut contents.grid_lines {
             (*x, *y) = (*x + inset.left, *y + inset.top);
+        }
+        let is_upright = style.upright.is_none() && !style.writing.is_vertical();
+        if style.clamp.is_some() && isolated && !flow.is_empty() && is_upright && !self.cutting.get() {
+            clip_floats(&mut contents.fragments, inset.top + height, style);
         }
         let mut scrolling = self.scrolling(style, width + horizontal, &inset, &border, &contents);
         if let Some(mut short) = abbreviated {
@@ -727,6 +738,26 @@ impl Layout<'_> {
         Some(Scrolling { end, ..Scrolling::default() }.into())
     }
 
+    /// Whether lines that are too long only look shorter. Their size and that of
+    /// the boxes on them is still that of all the text, which can be scrolled to.
+    #[inline(never)]
+    fn keeps_all(&self, node: &BoxNode, items: &[InlineItem], flow: &Flow) -> bool {
+        let style = &node.style;
+        let element = node.node.and_then(|id| self.document.element(id));
+        if element.is_some_and(|element| element.is_text_control()) {
+            return true;
+        }
+        // Known gap: this is not so in other boxes, whose lines really are cut off.
+        let is_plain = |item: &InlineItem| !matches!(item, InlineItem::Float(_) | InlineItem::OutOfFlow(_));
+        style.overflow_x != Overflow::Visible
+            && style.upright.is_none()
+            && !style.writing.is_vertical()
+            && flow.clamp.is_none()
+            && flow.is_empty()
+            && !self.cutting.get()
+            && items.iter().all(is_plain)
+    }
+
     /// Where to cut off the content of a box, if it has to be. `limit` is the
     /// height it can have.
     #[inline(never)]
@@ -737,13 +768,11 @@ impl Layout<'_> {
         basis: (f32, Option<f32>),
         limit: f32,
     ) -> Option<Clamp> {
-        if let Some(lines) = clamp.lines {
-            return Some(Clamp::lines(lines, clamp.ellipsis.clone()));
-        }
         // Boxes in boxes would be laid out again and again.
         let depth = self.retries.get();
-        if !limit.is_finite() || depth > 2 {
-            return None;
+        let fits = clamp.fits || clamp.lines.is_none();
+        if !fits || !limit.is_finite() || depth > 2 {
+            return Clamp::new(clamp.lines, None, clamp.ellipsis.clone());
         }
         let mut flow = Flow::default();
         flow.clamp = Some(Clamp::count(limit));
@@ -756,7 +785,7 @@ impl Layout<'_> {
             _ => {}
         }
         self.retries.set(depth);
-        Some(Clamp::parts(flow.clamp?.fitting()?, clamp.ellipsis.clone()))
+        Clamp::new(clamp.lines, flow.clamp?.fitting(), clamp.ellipsis.clone())
     }
 
     /// The height of the content of a box that is sized as if it were empty:
@@ -1016,6 +1045,11 @@ impl Layout<'_> {
         for (index, block) in blocks.iter().enumerate() {
             let style = &block.style;
             if flow.is_done() && !style.position.leaves_flow() {
+                let mut escaped = Escaped::default();
+                escaped.look(block, Held::default());
+                let place = Rect { x: 0.0, y: y + pending.resolve(), width, height: 0.0 };
+                let align = [f32::from(parent.rtl), 0.0];
+                contents.fragments.extend(escaped.found.iter().map(|node| placeholder(node, place, align)));
                 continue;
             }
             let progress = flow.clamp.as_mut().map_or(0, |clamp| {
@@ -1079,6 +1113,7 @@ impl Layout<'_> {
             laid.fragment.rect.y = top;
             if margins.through {
                 pending = pending.join(margins.bottom);
+                flow.empty(if at_top { y } else { y + pending.resolve() });
             } else {
                 at_top = false;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));

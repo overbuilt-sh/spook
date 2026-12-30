@@ -17,6 +17,7 @@ mod math;
 mod runs;
 mod web;
 mod woff;
+pub mod words;
 
 pub use baselines::Baselines;
 pub use color::{Coat, ColorGlyph, CompositeMode, Extend, Layer, Shape, Step, Tint};

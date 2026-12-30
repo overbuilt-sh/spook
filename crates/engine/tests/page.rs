@@ -72,6 +72,23 @@ fn number_arrows_paint_on_the_hit_tested_side() {
 }
 
 #[test]
+fn content_in_an_overflow_clip_margin_is_hit_and_scrolled_to() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:0}#o{width:100px}#c{width:50px;height:50px;border:2px solid;
+         overflow:clip;overflow-clip-margin:20px}#i{width:200px;height:20px}</style>
+         <div id=o><div id=c><div id=i></div></div></div>",
+        None,
+    );
+    let hits = "[60, 71, 80].map(x => document.elementFromPoint(x, 10).id).join()";
+    assert_eq!(page.evaluate(hits).unwrap(), "i,i,o");
+    // Up to 72 pixels, and only if that is more than the box has.
+    assert_eq!(page.evaluate("o.style.width = '30px'; o.scrollWidth").unwrap(), "72");
+    assert_eq!(page.evaluate("c.style.overflowClipMargin = '1px'; o.scrollWidth").unwrap(), "54");
+    assert_eq!(page.evaluate("document.elementFromPoint(60, 10).id").unwrap(), "");
+}
+
+#[test]
 fn ranges_and_carets_follow_the_space_between_scripts() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
@@ -469,6 +486,39 @@ fn clips_overflow() {
     page.load_html(&format!("{CLIP}<div style='overflow-x:clip'><a href=x>"), None);
     assert_eq!(pixel(&mut page, 20, 60), [255, 0, 0, 255]);
     assert_eq!(pixel(&mut page, 60, 20), [255; 4]);
+}
+
+#[test]
+fn pictures_stick_out_if_their_overflow_lets_them() {
+    let red = [255, 0, 0, 255];
+    let look = "position:absolute;left:0;top:0;width:20px;height:20px;padding:5px;";
+    for (style, inside, padding, right, below) in [
+        ("", true, false, false, false),
+        ("display:inline", true, false, false, false),
+        ("overflow:visible", true, true, true, true),
+        ("overflow:visible;border-radius:15px", true, true, true, true),
+        ("overflow:hidden", true, false, false, false),
+        ("overflow-clip-margin:padding-box", true, true, false, false),
+        ("overflow:clip visible", true, false, false, true),
+    ] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!(
+                "<body style='margin:0'><canvas id=c width=50 height=50
+                 style='{look}object-fit:none;object-position:0 0;{style}'></canvas>
+                 <svg style='{look}left:100px;{style}'><rect width=50 height=50 fill=red /></svg>
+                 <script>g=c.getContext('2d');g.fillStyle='red';g.fillRect(0,0,50,50)</script>"
+            ),
+            None,
+        );
+        for left in [0, 100] {
+            for (at, shows) in [([15, 15], inside), ([27, 15], padding), ([40, 15], right), ([15, 40], below)]
+            {
+                let expected = if shows { red } else { [255; 4] };
+                assert_eq!(pixel(&mut page, left + at[0], at[1]), expected, "{style} {left} {at:?}");
+            }
+        }
+    }
 }
 
 #[test]

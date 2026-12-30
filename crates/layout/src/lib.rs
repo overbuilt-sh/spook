@@ -215,6 +215,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         stretch: Default::default(),
         measuring: Default::default(),
         trims: Default::default(),
+        keeps_long_lines: Default::default(),
         basis: Default::default(),
         relied: Default::default(),
         quirks,

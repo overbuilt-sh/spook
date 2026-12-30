@@ -144,6 +144,14 @@ impl Flow {
         }
     }
 
+    /// The same for a block that takes no room.
+    pub fn empty(&mut self, bottom: f32) {
+        let bottom = bottom + self.origin[1] as f32;
+        if let Some(clamp) = &mut self.clamp {
+            clamp.empty(bottom);
+        }
+    }
+
     /// Whether there are no floats at all.
     pub fn is_empty(&self) -> bool {
         self.boxes.is_empty()

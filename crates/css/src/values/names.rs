@@ -235,6 +235,7 @@ pub const LONGHANDS: &[&str] = &[
     "outline-style",
     "outline-width",
     "overflow-anchor",
+    "overflow-clip-margin",
     "overflow-wrap",
     "overflow-x",
     "overflow-y",

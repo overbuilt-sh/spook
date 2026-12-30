@@ -4468,8 +4468,10 @@ dependencies = [
  "fontdb",
  "harfrust",
  "icu_properties",
+ "icu_segmenter",
  "skrifa 0.50.0",
  "spook-css",
+ "unicode-linebreak",
  "unicode-normalization",
 ]
 

@@ -138,6 +138,7 @@ impl ComputedStyle {
                 }
             }
         }
+        style.clip_margin.by *= by;
         if style.outline.is_some() {
             let outline = style.outline_mut();
             outline.width *= by;

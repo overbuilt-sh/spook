@@ -236,6 +236,78 @@ fn text_indent_takes_keywords_in_any_order() {
 }
 
 #[test]
+fn overflow_clip_margin_grammar_and_cssom() {
+    for (given, specified, computed) in [
+        ("0", "0px", "0px"),
+        ("-10px", "-10px", "-10px"),
+        ("padding-box", "0px", "0px"),
+        ("10px Padding-Box", "10px", "10px"),
+        ("content-box", "content-box", "content-box"),
+        ("0px border-box", "border-box", "border-box"),
+        ("-10px content-box", "content-box -10px", "content-box -10px"),
+        ("border-box 1em", "border-box 1em", "border-box 16px"),
+    ] {
+        assert_eq!(value_text("overflow-clip-margin", given).as_deref(), Some(specified), "{given}");
+        let style = style_of(&format!("p {{ overflow-clip-margin: {given} }}"), "<p id=t>");
+        assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some(computed), "{given}");
+    }
+    for bad in ["", "10%", "calc(100% - 1px)", "margin-box", "1px 2px", "content-box border-box", "1px 1"] {
+        assert_eq!(value_text("overflow-clip-margin", bad), None, "{bad}");
+    }
+    let style = style_of("", "<img id=t>");
+    assert_eq!(style.value_text("overflow").as_deref(), Some("clip"));
+    assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some("content-box"));
+    // It is not inherited.
+    let style = style_of("div { overflow-clip-margin: 5px }", "<div><p id=t></div>");
+    assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some("0px"));
+}
+
+#[test]
+fn line_clamp_grammar_and_cssom() {
+    for (name, given, text) in [
+        ("line-clamp", "none", "none"),
+        ("line-clamp", "6", "6"),
+        ("line-clamp", "ellipsis", "auto"),
+        ("line-clamp", "no-ellipsis 10", "10 no-ellipsis"),
+        ("line-clamp", "ellipsis auto 3", "3 auto"),
+        ("line-clamp", "' etc. ' 12", "12 \" etc. \""),
+        ("line-clamp", "3 auto -webkit-legacy", "3 auto -webkit-legacy"),
+        ("-webkit-line-clamp", "none", "none"),
+        ("-webkit-line-clamp", "2", "2"),
+        ("max-lines", "auto 8", "8 auto"),
+        ("max-lines", "auto", "auto"),
+        ("block-ellipsis", "no-ellipsis", "no-ellipsis"),
+        ("continue", "normal", "normal"),
+        ("continue", "discard", "discard"),
+        ("overflow", "visible visible", "visible"),
+        ("scrollbar-gutter", "both-edges stable", "stable both-edges"),
+    ] {
+        assert_eq!(value_text(name, given).as_deref(), Some(text), "{name}: {given}");
+        let style = style_of(&format!("p {{ {name}: {given} }}"), "<p id=t>");
+        assert_eq!(style.value_text(name).as_deref(), Some(text), "{name}: {given}");
+    }
+    for (name, bad) in [
+        ("line-clamp", "0"),
+        ("line-clamp", "3 none"),
+        ("line-clamp", "-webkit-legacy"),
+        ("line-clamp", "-webkit-legacy 3"),
+        ("-webkit-line-clamp", "auto"),
+        ("max-lines", "none"),
+        ("max-lines", "auto auto"),
+        ("max-lines", "3 4"),
+        ("block-ellipsis", "auto"),
+        ("block-ellipsis", "none"),
+        ("continue", "auto"),
+    ] {
+        assert_eq!(value_text(name, bad), None, "{name}: {bad}");
+    }
+    // The values stay, even on a box that is not of the old kind.
+    let style = style_of("p { -webkit-line-clamp: 2 }", "<p id=t>");
+    assert!(style.clamp.is_none());
+    assert_eq!(style.value_text("max-lines").as_deref(), Some("2"));
+}
+
+#[test]
 fn text_autospace_grammar_and_cssom() {
     for (given, written) in [
         ("normal", "normal"),

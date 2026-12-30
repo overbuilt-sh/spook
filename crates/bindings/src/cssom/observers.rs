@@ -9,7 +9,7 @@ use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Platform, State, interface};
 use crate::world::World;
 use spook_css::scroll::ObserverMargin;
-use spook_css::{Display, Overflow, Position};
+use spook_css::{Display, Edges, Overflow, Position};
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use std::any::Any;
@@ -526,6 +526,16 @@ fn padding_box(cx: &Cx, node: NodeId) -> Rect {
     }
 }
 
+/// Where the content of a box is cut off if its `overflow` is not `visible`.
+fn clip_box(cx: &Cx, node: NodeId) -> Rect {
+    let view = cx.view_of(node);
+    let outer = union(&view.boxes(node));
+    let Some(style) = view.layout_style(node) else { return padding_box(cx, node) };
+    let [top, right, bottom, left] = view.borders(node).map(|side| side as f32);
+    let edge = style.clip_insets(Edges { top, right, bottom, left }, outer.width as f32, false);
+    expanded(outer, [edge.top, edge.right, edge.bottom, edge.left].map(|side| -f64::from(side)))
+}
+
 fn expanded(rect: Rect, [top, right, bottom, left]: [f64; 4]) -> Rect {
     Rect {
         x: rect.x - left,
@@ -560,7 +570,7 @@ pub fn is_near(cx: &Cx, node: NodeId, margin: f64) -> bool {
         if crate::window::scrolls_page(cx, around) || matches!(overflow.as_str(), "visible" | "") {
             continue;
         }
-        let area = padding_box(cx, around);
+        let area = clip_box(cx, around);
         // What is cut off for good cannot come closer.
         let scrolls = matches!(overflow.as_str(), "auto" | "scroll" | "hidden");
         seen = shared(rect, if scrolls { wider(area) } else { area });
@@ -630,7 +640,7 @@ fn clip_to_ancestors(
         {
             continue;
         }
-        let mut clip = padding_box(cx, around);
+        let mut clip = clip_box(cx, around);
         if let Some(margin) = margin
             && (style.overflow_x.scrolls() || style.overflow_y.scrolls())
         {

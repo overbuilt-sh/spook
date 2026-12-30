@@ -2308,5 +2308,10 @@ mod tests {
         assert_eq!(step(text, 0, false, false), 0);
         assert_eq!(word_around(text, 1), (0, 2));
         assert_eq!(word_around("", 0), (0, 0));
+        // These words have no spaces between them.
+        let text = "a ภาษาไทยภาษาไทย";
+        assert_eq!([2, 6, 9, 11].map(|at| step(text, at, true, true)), [6, 9, 13, 13]);
+        assert_eq!([13, 9, 8, 6].map(|at| step(text, at, false, true)), [9, 6, 6, 2]);
+        assert_eq!([2, 6, 8, 13].map(|at| word_around(text, at)), [(2, 6), (6, 9), (6, 9), (13, 16)]);
     }
 }

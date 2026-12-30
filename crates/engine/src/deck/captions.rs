@@ -10,7 +10,7 @@ use spook_css::{Color, ComputedStyle, CueClasses, CueStyle, FontFamily, FontRequ
 use spook_css::{LineHeight, WhiteSpace};
 use spook_graphics::{DisplayItem, Radii};
 use spook_html::webvtt::{self, CaptionStyle, MAX_CAPTION_ROWS, Settings};
-use spook_text::{FontMetrics, Fonts, ShapedText, TextShaper};
+use spook_text::{FontMetrics, Fonts, ShapedText, TextShaper, words};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use unicode_linebreak::linebreaks;
@@ -1045,6 +1045,11 @@ impl Lines {
                         breaks.extend(linebreaks(line).map(|(at, _)| {
                             if collapse { line[..at].trim_end_matches(' ').len() } else { at }
                         }));
+                        let words = words::breaks(line);
+                        if !words.is_empty() {
+                            breaks.extend(words);
+                            breaks.sort_unstable();
+                        }
                     }
                     let consumed = line.len() - rest.len();
                     choices[..fits]
