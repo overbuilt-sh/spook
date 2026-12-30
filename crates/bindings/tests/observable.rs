@@ -300,6 +300,156 @@ fn consumers_abort_independently_even_inside_a_predicate() {
 }
 
 #[test]
+fn from_requires_an_object_before_probing_iterator_methods() {
+    let log = run(
+        "const seen = [];
+         Object.defineProperty(String.prototype, Symbol.asyncIterator, {
+             get() { seen.push('probe') }
+         });
+         for (const v of ['abc', 1, true, null, undefined, Symbol()]) {
+             try { Observable.from(v) } catch (e) { seen.push(e.name) }
+         }
+         Observable.from(new String('ab')).subscribe(v => seen.push(v));
+         Observable.from([1]).flatMap(() => 'abc').subscribe({error: e => seen.push(e.name)});
+         console.log(seen.join())",
+    );
+    assert_eq!(log, "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,probe,a,b,TypeError");
+}
+
+#[test]
+fn async_iterator_factory_errors_are_synchronous_but_next_errors_are_jobs() {
+    let log = run(
+        "const seen = [], observer = {error: e => seen.push(e)};
+         Observable.from({[Symbol.asyncIterator]() { throw 'factory' }}).subscribe(observer);
+         Observable.from({[Symbol.asyncIterator]() {
+             return {get next() { throw 'getter' }};
+         }}).subscribe(observer);
+         Observable.from({[Symbol.asyncIterator]() {
+             return {next() { throw 'call' }};
+         }}).subscribe(observer);
+         Observable.from({[Symbol.iterator]() {
+             return {get next() { throw 'sync' }};
+         }}).subscribe(observer);
+         seen.push('subscribed');
+         queueMicrotask(() => console.log(seen.join()))",
+    );
+    assert_eq!(log, "factory,sync,subscribed,getter,call");
+}
+
+#[test]
+fn a_missing_async_method_falls_back_to_awaiting_sync_iterator_values() {
+    let log = run(
+        "const seen = []; let probes = 0;
+         const input = {
+             get [Symbol.asyncIterator]() {
+                 seen.push('probe');
+                 return probes++ ? null : () => { throw 'stale' };
+             },
+             [Symbol.iterator]() {
+                 seen.push(this === input);
+                 return [Promise.resolve('a'), {then(resolve) { resolve('b') }}][Symbol.iterator]();
+             }
+         };
+         Observable.from(input).subscribe({
+             next(v) { seen.push(v); queueMicrotask(() => seen.push('tick')) },
+             complete() { console.log(seen.join()) }
+         });
+         seen.push('subscribed')",
+    );
+    assert_eq!(log, "probe,probe,true,subscribed,a,tick,b,tick");
+}
+
+#[test]
+fn abort_during_acquisition_finishes_validation_without_pulling_or_closing() {
+    let log = run(
+        "const seen = [];
+         addEventListener('error', e => { seen.push(e.error.name); e.preventDefault() });
+         for (const key of [Symbol.iterator, Symbol.asyncIterator]) {
+             for (const valid of [true, false]) {
+                 const ctrl = new AbortController(); let first = true;
+                 const source = Observable.from({
+                     get [key]() {
+                         if (first) { first = false; return () => {} }
+                         ctrl.abort();
+                         if (!valid) return null;
+                         return () => {
+                             seen.push('factory');
+                             return {
+                                 next() { seen.push('pull'); return {done:true} },
+                                 return() { seen.push('close'); return {} }
+                             };
+                         };
+                     }
+                 });
+                 source.subscribe({error: () => seen.push('observer')}, ctrl);
+             }
+         }
+         console.log(seen.join())",
+    );
+    assert_eq!(log, "factory,TypeError,factory,TypeError");
+}
+
+#[test]
+fn sync_iterator_close_reports_errors_during_abort() {
+    let log = run(
+        "const seen = [], failure = new Error('failure');
+         addEventListener('error', e => {
+             seen.push(e.error === failure ? 'original' : e.error.name);
+             e.preventDefault();
+         });
+         for (const mode of ['missing', 'invalid', 'throw']) {
+             const ctrl = new AbortController();
+             const iterator = {
+                 [Symbol.iterator]() { return this },
+                 next() { return {value: 1, done: ctrl.signal.aborted} }
+             };
+             if (mode !== 'missing') iterator.return = function() {
+                 seen.push(arguments.length);
+                 if (mode === 'throw') throw failure;
+                 return 0;
+             };
+             ctrl.signal.onabort = () => seen.push('abort');
+             Observable.from(iterator).subscribe(() => ctrl.abort(), ctrl);
+         }
+         console.log(seen.join())",
+    );
+    assert_eq!(log, "abort,0,TypeError,abort,0,original,abort");
+}
+
+#[test]
+fn async_iterator_close_errors_are_promise_rejections() {
+    STRESS.set(7);
+    let mut page = Page::new("", &[]);
+    let setup = "const seen = [], rejections = [];
+         addEventListener('error', e => { e.preventDefault(); seen.push('synchronous error') });
+         addEventListener('unhandledrejection', e => {
+             e.preventDefault();
+             rejections.push(e.reason instanceof TypeError ? 'invalid' : e.reason);
+         });
+         for (const mode of ['get', 'call', 'reject', 'nonobject', 'ok']) {
+             const ctrl = new AbortController();
+             const iterator = {
+                 [Symbol.asyncIterator]() { return this },
+                 next() { return new Promise(() => {}) },
+                 get return() {
+                     if (mode === 'get') throw 'getter';
+                     return function(reason) {
+                         seen.push(reason);
+                         if (mode === 'call') throw 'method';
+                         if (mode === 'reject') return Promise.reject('rejected');
+                         return Promise.resolve(mode === 'ok' ? {} : undefined);
+                     };
+                 }
+             };
+             Observable.from(iterator).subscribe({}, ctrl);
+             ctrl.abort(mode);
+         }";
+    assert_eq!(page.run(setup), "");
+    assert_eq!(page.eval("seen.join()"), "call,reject,nonobject,ok");
+    assert_eq!(page.eval("rejections.sort().join()"), "getter,invalid,method,rejected");
+}
+
+#[test]
 fn promises_and_async_iterators_deliver_through_jobs_and_stop_pulling() {
     STRESS.set(7);
     let log = run(
@@ -325,16 +475,36 @@ fn promises_and_async_iterators_deliver_through_jobs_and_stop_pulling() {
 #[test]
 fn abort_while_waiting_for_next_closes_the_iterator_only_once() {
     let mut page = Page::new("", &[]);
-    let setup = "const seen = [], ctrl = new AbortController(); let release;
-         Observable.from({
+    let setup = "const seen = [], pending = [];
+         addEventListener('error', e => { seen.push('reported ' + e.error); e.preventDefault() });
+         const source = Observable.from({
              [Symbol.asyncIterator]() { return this },
-             next() { seen.push('pull'); return new Promise(resolve => release = resolve) },
+             next() { seen.push('pull'); return new Promise((resolve, reject) => {
+                 pending.push({resolve, reject});
+             }) },
              return() { seen.push('close'); return Promise.resolve({done:true}) }
-         }).subscribe({next: v => seen.push(v), complete: () => seen.push('end')}, ctrl)";
+         });
+         function start() {
+             const ctrl = new AbortController();
+             source.subscribe({next: v => seen.push(v), complete: () => seen.push('end')}, ctrl);
+             return ctrl;
+         }
+         const ctrl = start()";
     assert_eq!(page.run(setup), "");
     page.vm.collect_garbage();
-    assert_eq!(page.run("ctrl.abort(); release({value: 'late', done:false})"), "");
-    assert_eq!(page.eval("seen.join()"), "pull,close");
+    assert_eq!(page.run("ctrl.abort(); start().abort(); start().abort()"), "");
+    page.vm.collect_garbage();
+    let finish = "pending[0].resolve({
+             get done() { seen.push('done'); return true },
+             get value() { throw 'already done' }
+         });
+         pending[1].resolve({
+             get done() { seen.push('more'); return false },
+             get value() { seen.push('value'); return 'late' }
+         });
+         pending[2].reject('failed')";
+    assert_eq!(page.run(finish), "");
+    assert_eq!(page.eval("seen.join()"), "pull,close,pull,close,pull,close,done,more,value,reported failed");
 }
 
 #[test]
