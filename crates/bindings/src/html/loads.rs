@@ -384,12 +384,26 @@ fn request_image(cx: &mut Cx, node: NodeId) {
     let window = loads_of(cx, node);
     window.loads.auto.borrow_mut().remove(&node);
     window.loads.forget(node);
-    window.loads.started.borrow_mut().insert(node, Rc::new(()));
+    let current = Rc::new(());
+    let previous = window.loads.started.borrow_mut().insert(node, current.clone());
     // What is there already shows at once.
     if !has_choice(cx, node)
         && let Some(source) = image_source(cx, node)
         && cx.view_of(node).has_picture(&source)
     {
+        // Reassigning an available image queues a fresh load event, but
+        // does not break a decode of that same request. Never revive an
+        // older decode after a trip through a different source.
+        if let Some(previous) = previous {
+            for waiting in window.loads.decoding.borrow_mut().iter_mut() {
+                if waiting.node == node
+                    && waiting.source == source
+                    && waiting.selection.as_ref().is_some_and(|old| Rc::ptr_eq(old, &previous))
+                {
+                    waiting.selection = Some(current.clone());
+                }
+            }
+        }
         let cause = super::policy::cause(cx, None);
         return ask(cx, node, source, cause, !is_lazy(cx, node));
     }
@@ -671,7 +685,12 @@ pub fn decode(cx: &mut Cx) -> JsResult {
             window.loads.decoding.borrow_mut().push(Decoding { node, selection, source, promise });
             cx.world.embedder.wake_after(std::time::Duration::ZERO);
         }
-        None => settle(cx, promise, false),
+        // Even an initial failure is checked in the decode microtask.
+        None => queue_microtask(cx, vec![promise.into()], |cx, values| {
+            if let Value::Object(promise) = values[0] {
+                settle(cx, promise, false);
+            }
+        }),
     }
     Ok(promise.into())
 }
@@ -699,17 +718,18 @@ fn decoded(cx: &mut Cx) {
             settle(cx, waiting.promise, false);
             continue;
         }
-        let source = image_source(cx, waiting.node);
-        let state = match &source {
-            // A resize can change a deferred source without changing any
-            // attributes. Only the still-selected request should keep waiting.
-            Some(source) if *source == waiting.source && window.loads.is_planned(waiting.node) => {
-                Picture::Loading
-            }
-            Some(source) if *source == waiting.source => cx.view().picture(source),
-            // The element shows another one by now.
-            _ => Picture::Failed,
-        };
+        // A resize can change a deferred source without changing any attributes.
+        if image_source(cx, waiting.node).as_ref() != Some(&waiting.source) {
+            settle(cx, waiting.promise, false);
+            continue;
+        }
+        // A handler can queue another cached load for the next batch.
+        // A resize can also check decodes before progress delivers it.
+        let pending = window.loads.is_planned(waiting.node)
+            || window.loads.waiting.borrow().iter().any(|(id, what)| {
+                *id == waiting.node && matches!(what, What::Picture(request, _) if *request == waiting.source)
+            });
+        let state = if pending { Picture::Loading } else { cx.view().picture(&waiting.source) };
         match state {
             Picture::Loading => window.loads.decoding.borrow_mut().push(waiting),
             _ => settle(cx, waiting.promise, state != Picture::Failed),
@@ -721,7 +741,6 @@ fn decoded(cx: &mut Cx) {
 pub fn progress(cx: &mut Cx) {
     let planned = cx.window().loads.nodes();
     planned.into_iter().for_each(|node| start_picture(cx, node));
-    decoded(cx);
     let waiting = cx.window().loads.waiting.take();
     let mut done = Vec::new();
     for (node, what) in waiting {
@@ -770,4 +789,8 @@ pub fn progress(cx: &mut Cx) {
         }
         events::fire_at(cx, node, if ok { "load" } else { "error" }, false, false);
     }
+    // Event listeners run microtask checkpoints. A listener on the first
+    // cached image must not flush successful decodes for the rest of the
+    // batch before it can replace their requests.
+    decoded(cx);
 }
