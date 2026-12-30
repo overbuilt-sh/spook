@@ -459,6 +459,29 @@ fn borrowed_navigation_methods_use_the_child_event_and_document() {
 }
 
 #[test]
+fn child_navigation_resolves_encoded_fragments_with_valid_and_forbidden_bases() {
+    for href in ["./child.html#old", "data:text/plain,ignored", "JaVaScRiPt:void(0)"] {
+        let child = format!("<base href='{href}'><base href='/wrong/'><body>child");
+        let mut page = Page::new(
+            "<base href='/parent/'><iframe src='/dir/child.html'></iframe>",
+            &[("child.html", &child)],
+        );
+        page.settle();
+        page.run(
+            "const w = frames[0], doc = w.document, parentEntry = navigation.currentEntry;
+             const seen = [];
+             w.navigation.onnavigate = e => seen.push(e.destination.url, e.destination.sameDocument,
+                 e.hashChange, e instanceof w.NavigateEvent);
+             Navigation.prototype.navigate.call(w.navigation, '#caf\u{e9} %2F%23%2520');",
+        );
+        let url = "https://example.org/dir/child.html#caf%C3%A9%20%2F%23%2520";
+        assert_eq!(page.eval("seen.join()"), format!("{url},true,true,true"));
+        assert_eq!(page.eval("w.navigation.currentEntry.url"), url);
+        assert_eq!(page.eval("w.document===doc && navigation.currentEntry===parentEntry"), "true");
+    }
+}
+
+#[test]
 fn cross_window_navigation_activates_the_child_entry_from_the_child_base() {
     let mut page = Page::new(
         "<base href='/parent/'><iframe src='/dir/child.html'></iframe>",

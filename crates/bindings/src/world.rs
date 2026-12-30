@@ -615,8 +615,12 @@ impl World {
             let owner = document.owner(node);
             (owner, document.base(owner).map(str::to_owned))
         };
-        let base = base.and_then(|href| address.join(&href).ok());
-        let is_allowed = |base: &Url| self.info(owner).policies().would_allow_base(base);
+        // Parse the first href against the fallback, never against itself.
+        // https://html.spec.whatwg.org/multipage/semantics.html#set-the-frozen-base-url
+        let base = base.and_then(|href| self.resolve_against(owner, &address, &href));
+        let is_allowed = |base: &Url| {
+            !matches!(base.scheme(), "data" | "javascript") && self.info(owner).policies().would_allow_base(base)
+        };
         base.filter(is_allowed).unwrap_or(address)
     }
 
@@ -624,6 +628,10 @@ impl World {
     /// document's encoding:
     /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#encoding-parsing-a-url>
     pub fn resolve(&self, node: NodeId, address: &str) -> Option<Url> {
+        self.resolve_against(node, &self.base_url(node), address)
+    }
+
+    fn resolve_against(&self, node: NodeId, base: &Url, address: &str) -> Option<Url> {
         let encoding = self.info(node).encoding.get().for_output();
         if encoding != Encoding::Utf8 {
             let encode: &dyn Fn(&str) -> Cow<'_, [u8]> = &|query| {
@@ -632,10 +640,9 @@ impl World {
                 };
                 Cow::Owned(spook_encoding::encode(encoding, query, replace))
             };
-            let base = self.base_url(node);
-            return Url::options().base_url(Some(&base)).encoding_override(Some(encode)).parse(address).ok();
+            return Url::options().base_url(Some(base)).encoding_override(Some(encode)).parse(address).ok();
         }
-        self.resolve_utf8(node, address)
+        base.join(address).ok()
     }
 
     /// An address for an interface that does not care about the document's
