@@ -1867,6 +1867,87 @@ fn documents_know_the_entries_of_others() {
 }
 
 #[test]
+fn replacement_disposes_the_original_wrapper_after_change_even_when_reentered() {
+    let mut page = load("/one");
+    let script = "const original = navigation.currentEntry;
+        navigation.updateCurrentEntry({state:{n:7}});
+        original.ondispose = function(e) {
+            log.push('dispose',this === original,e.target === original,e.currentTarget === original,
+                     this.index,this.getState().n,e.bubbles,e.cancelable);
+        };
+        navigation.oncurrententrychange = e => {
+            const next = navigation.currentEntry;
+            log.push(e.navigationType,e.from === original,e.from.index,
+                     next.key === e.from.key,next.id !== e.from.id);
+            if (e.from === original) {
+                next.ondispose = e => log.push('nested',e.target === next);
+                history.replaceState(2,'','#two');
+            }
+        };
+        history.replaceState(1,'','#one');
+        log.push('returned',history.state);
+        log.join()";
+    let expected = "replace,true,-1,true,true,replace,false,-1,true,true,nested,true,\
+                    dispose,true,true,true,-1,7,false,false,returned,2";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), expected);
+}
+
+#[test]
+fn branching_disposes_forward_entries_in_history_order_not_wrapper_creation_order() {
+    let mut page = load("/one");
+    page.evaluate(
+        "history.pushState(2,'','/two');
+         history.pushState(3,'','/three');
+         const third = navigation.currentEntry;
+         const [first,second] = navigation.entries();
+         for (const item of [third,second,first]) {
+             item.ondispose = e => log.push(new URL(item.url).pathname,e.target === item,item.index);
+         }
+         history.go(-2); 0",
+    )
+    .unwrap();
+    expect(&mut page, "location.pathname", "/one");
+    page.wait();
+    let script = "navigation.oncurrententrychange = e => {
+            log.push(e.from === first,second.index,third.index,navigation.entries().length);
+        };
+        history.pushState(4,'','/branch');
+        log.join()";
+    let expected = "true,-1,-1,2,/two,true,-1,/three,true,-1";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), expected);
+}
+
+#[test]
+fn pruning_a_child_entry_dispatches_in_the_child_after_the_parent_commit() {
+    let mut page = load("/parent");
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "const w = frame.contentWindow;
+         w.history.pushState(1,'','#forward');
+         const item = w.navigation.currentEntry;
+         item.ondispose = e => log.push('dispose',e.target === item,item.index,location.pathname); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    let branch = "history.pushState(2,'','/branch'); log.push('done',item.index); log.join()";
+    assert_eq!(page.evaluate(branch).unwrap(), "done,-1");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "done,-1,dispose,true,-1,/branch");
+}
+
+#[test]
 fn a_history_has_at_most_fifty_steps() {
     let mut page = load("/top");
     let script = "gone = 0; first = navigation.currentEntry; first.ondispose = () => gone++;

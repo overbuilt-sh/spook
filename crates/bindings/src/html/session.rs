@@ -261,6 +261,15 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
         Kind::New if is_new => {
             // What was ahead is gone, in all windows.
             let inside = all_in(cx, &top);
+            let observed: Vec<_> = inside
+                .iter()
+                .filter(|other| !Rc::ptr_eq(other, navigable))
+                .filter_map(|other| {
+                    let window = other.window()?;
+                    let before = navigation::observed(&window);
+                    (!before.is_empty()).then_some((window, before))
+                })
+                .collect();
             for other in &inside {
                 let kept = if Rc::ptr_eq(other, navigable) { entries.at.get() + 1 } else { usize::MAX };
                 let mut all = other.entries.all.borrow_mut();
@@ -290,10 +299,8 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
             for other in &inside {
                 other.entries.forget_before(oldest);
             }
-            for other in inside.iter().filter(|other| !Rc::ptr_eq(other, navigable)) {
-                if let Some(window) = other.window() {
-                    navigation::forget(cx, &window);
-                }
+            for (window, before) in observed {
+                navigation::forget(cx, &window, &before);
             }
             entries.at.get() + 1
         }
@@ -474,20 +481,33 @@ pub fn may_traverse(cx: &mut Cx, entry: &Entry) -> bool {
 }
 
 /// The host went to another entry of the page itself, or of something in it.
-pub fn traversed(cx: &mut Cx, past: Past) {
+pub fn traversed(cx: &mut Cx, past: Past, reactivated: bool) {
     let main = cx.world.main();
     let from = main.entries.current();
     let Past { entries, at, step, .. } = past;
+    let window = cx.window();
+    let before = navigation::observed(&window);
     main.entries.all.replace(entries);
     main.entries.at.set(at);
     // A listener can push a new branch synchronously. It must branch from
     // the destination step, not from the entry we just left.
     cx.world.step.set(step);
     let current = main.entries.current();
-    let window = cx.window();
-    navigation::forget(cx, &window);
+    navigation::forget(cx, &window, &before);
+    if reactivated {
+        crate::window::page_transition(cx, true);
+        // A pageshow listener can replace the destination or start a branch.
+        if !navigation::is_active(&window)
+            || main.entries.current().as_ref().map(|e| &e.id) != current.as_ref().map(|e| &e.id)
+        {
+            return;
+        }
+    }
     if let Some(entry) = current.filter(|entry| from.as_ref().is_none_or(|from| from.id != entry.id)) {
-        history::traversed(cx, &entry, from.as_ref());
+        // Reactivation already updated Navigation's list. A second same-document
+        // change would create a new wrapper for a pending disposal target.
+        let previous = if reactivated { None } else { from.as_ref() };
+        history::traversed(cx, &entry, previous);
     }
     if cx.world.step.get() == step {
         go_to(cx, &main, step);

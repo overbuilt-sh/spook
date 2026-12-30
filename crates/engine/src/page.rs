@@ -35,7 +35,7 @@ use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
     Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, State, World, may_traverse, next_serial,
-    open, shown, speculation, traversed,
+    open, reactivated, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -600,9 +600,10 @@ impl Page {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if is_kept {
                 world.post.set_asleep(false);
-                measure(Stage::Script, || shown(vm, world, true));
+                measure(Stage::Script, || reactivated(vm, world, past));
+            } else {
+                measure(Stage::Script, || traversed(vm, world, past));
             }
-            measure(Stage::Script, || traversed(vm, world, past));
         }
         if !is_same {
             self.shown.goal = None;

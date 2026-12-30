@@ -124,12 +124,17 @@ pub(crate) fn is_active(window: &Rc<Window>) -> bool {
 /// the same origin. Returns the place of the first and of the current one.
 fn known(window: &Window) -> (Vec<Entry>, usize) {
     let entries = &window.navigable.entries;
-    let (all, at) = (entries.all.borrow(), entries.at.get());
+    let all = entries.all.borrow();
+    let (list, at) = visible(window, &all, entries.at.get());
+    (list.to_vec(), at)
+}
+
+fn visible<'a>(window: &Window, all: &'a [Entry], at: usize) -> (&'a [Entry], usize) {
     let is_own = |entry: &Entry| entry.document == window.serial || entry.origin == window.origin;
     let first =
         all[..at.min(all.len())].iter().rposition(|entry| !is_own(entry)).map_or(0, |place| place + 1);
-    let known: Vec<Entry> = all[first..].iter().take_while(|entry| is_own(entry)).cloned().collect();
-    (known, at - first)
+    let count = all[first..].iter().take_while(|entry| is_own(entry)).count();
+    (&all[first..first + count], at - first)
 }
 
 fn own(cx: &mut Cx) -> JsResult<Rc<Window>> {
@@ -229,18 +234,13 @@ pub fn entry_changed(cx: &mut Cx, window: &Rc<Window>, before: &[Entry], from: O
     if !is_used(window) || !is_enabled(window) {
         return;
     }
-    let Some(from) = from else { return };
+    let Some(from) = from.filter(|entry| entry.origin == window.origin) else { return };
     let old = wrap(cx, window, from);
-    let now = known(window).0;
-    let is_gone = |entry: &&Entry| !now.iter().any(|known| known.id == entry.id);
-    let gone: Vec<String> = before.iter().filter(is_gone).map(|entry| entry.id.clone()).collect();
-    let disposed: Vec<Value> = {
-        let mut objects = window.navigation.objects.borrow_mut();
-        let disposed =
-            objects.iter().filter(|(id, _)| gone.contains(id)).map(|(_, object)| *object).collect();
-        objects.retain(|(id, _)| !gone.contains(id));
-        disposed
-    };
+    let disposed = before.iter().position(|entry| entry.id == from.id).map_or_else(Vec::new, |at| {
+        let (list, _) = visible(window, before, at);
+        let own = list.iter().filter(|entry| entry.origin == window.origin);
+        take_disposed(window, own.map(|entry| entry.id.as_str()))
+    });
     cx.hold(&disposed);
     cx.hold(&[old]);
     let tracker = window.navigation.tracker.borrow().clone();
@@ -249,9 +249,7 @@ pub fn entry_changed(cx: &mut Cx, window: &Rc<Window>, before: &[Entry], from: O
     }
     let kind = cx.vm.new_string(name_of(kind));
     fire_change(cx, window, kind, old);
-    for object in disposed {
-        cx.in_realm(window.realm, |cx| events::fire(cx, object, "dispose", false, false));
-    }
+    dispose(cx, window, &disposed);
 }
 
 fn fire_change(cx: &mut Cx, window: &Rc<Window>, kind: Value, from: Value) {
@@ -269,22 +267,61 @@ fn fire_change(cx: &mut Cx, window: &Rc<Window>, kind: Value, from: Value) {
     });
 }
 
-/// Something in the page around let go of entries of this window.
-pub fn forget(cx: &mut Cx, window: &Rc<Window>) {
-    if !is_used(window) || !is_enabled(window) {
+/// Wrappers are created lazily. Dispose in the old entry list's order, not
+/// the order in which script first read them. Unlink the whole batch before
+/// any listener can reenter. A replacement keeps the key but changes the ID.
+fn take_disposed<'a>(window: &Window, before: impl Iterator<Item = &'a str>) -> Vec<Value> {
+    let entries = &window.navigable.entries;
+    let all = entries.all.borrow();
+    let (now, _) = visible(window, &all, entries.at.get());
+    let mut objects = window.navigation.objects.borrow_mut();
+    let mut disposed = Vec::new();
+    for old in before {
+        if !now.iter().any(|current| current.id == old)
+            && let Some(index) = objects.iter().position(|(id, _)| id == old)
+        {
+            disposed.push(objects.swap_remove(index).1);
+        }
+    }
+    disposed
+}
+
+fn dispose(cx: &mut Cx, window: &Rc<Window>, objects: &[Value]) {
+    for &object in objects {
+        if !is_enabled(window) {
+            break;
+        }
+        cx.in_realm(window.realm, |cx| events::fire(cx, object, "dispose", false, false));
+    }
+}
+
+/// Only existing wrappers can have disposal listeners.
+pub(super) fn observed(window: &Rc<Window>) -> Vec<String> {
+    let objects = window.navigation.objects.borrow();
+    if objects.is_empty() || !is_enabled(window) {
+        return Vec::new();
+    }
+    let entries = &window.navigable.entries;
+    let all = entries.all.borrow();
+    let (list, _) = visible(window, &all, entries.at.get());
+    list.iter()
+        .filter(|entry| entry.origin == window.origin && objects.iter().any(|(id, _)| *id == entry.id))
+        .map(|entry| entry.id.clone())
+        .collect()
+}
+
+/// Entries lost while inactive or through another frame's commit. Publish
+/// the list now; the task roots its targets until after pageshow or commit.
+pub fn forget(cx: &Cx, window: &Rc<Window>, before: &[String]) {
+    if before.is_empty() || !is_enabled(window) {
         return;
     }
-    let known: Vec<String> =
-        window.navigable.entries.all.borrow().iter().map(|entry| entry.id.clone()).collect();
-    let disposed: Vec<Value> = {
-        let mut objects = window.navigation.objects.borrow_mut();
-        let gone = objects.iter().filter(|(id, _)| !known.contains(id)).map(|(_, object)| *object).collect();
-        objects.retain(|(id, _)| known.contains(id));
-        gone
-    };
-    cx.hold(&disposed);
-    for object in disposed {
-        cx.in_realm(window.realm, |cx| events::fire(cx, object, "dispose", false, false));
+    let disposed = take_disposed(window, before.iter().map(String::as_str));
+    if !disposed.is_empty() {
+        cx.world.queue_for(Some(window), disposed, |cx, objects| {
+            let window = cx.window();
+            dispose(cx, &window, objects);
+        });
     }
 }
 
