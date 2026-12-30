@@ -349,12 +349,14 @@ pub fn construct(cx: &mut Cx) -> JsResult {
         }
         // Retain the actual StaticRanges in traced event storage. Script
         // ranges do not track subsequent edits to the document.
-        for range in cx.vm.values_of(sequence)? {
-            if !cx.is(range, "StaticRange") {
-                return cx.type_error("Expected a StaticRange");
+        let world = cx.world.clone();
+        let interface = world.interface_id("StaticRange");
+        values.extend(cx.vm.convert_sequence(sequence, |vm, range| {
+            if !world.is_a(vm, range, interface) {
+                return vm.throw_type("Expected a StaticRange");
             }
-            values.push(("scriptTargetRange", range));
-        }
+            Ok(("scriptTargetRange", range))
+        })?);
     }
     event.fields = RefCell::new(values);
     let object = cx.construct(event)?;

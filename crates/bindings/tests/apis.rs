@@ -33,7 +33,8 @@ fn input_event_keeps_script_ranges_across_dispatch_and_mutation() {
          }
          inspect(); text.data='a';
          document.body.oninput=inspect; document.body.dispatchEvent(event); inspect();
-         for(const targetRanges of [null,{},[first,document.createRange()],[{}]]) {
+         function* invalid() { yield first; yield {}; throw Error('read past invalid range') }
+         for(const targetRanges of [null,{},[first,document.createRange()],invalid()]) {
              try { new InputEvent('input',{targetRanges});log.push('accepted') }
              catch(e){ log.push(e.name) }
          }
