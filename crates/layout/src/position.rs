@@ -337,6 +337,24 @@ impl Layout<'_> {
                 false => around.absolute,
             };
             if !containing.is_known {
+                let style = &node.style;
+                let insets = [&style.inset.top, &style.inset.bottom];
+                let is_relative = [&style.height, &style.min_height, &style.max_height]
+                    .iter()
+                    .any(|size| size.has_percentage() || **size == Size::Stretch);
+                let is_last = self.settling.get() == Settling::Late;
+                if is_last && align[1] != 0.0 && insets == [&Size::Auto; 2] && !is_relative {
+                    // It is in the column where it starts, which depends on how
+                    // high it is.
+                    let place = fragment.rect.translate(x, y);
+                    let block = Containing { area: place, ..containing };
+                    let laid = self.absolute(node, (&block, around.writing), place, *align, &Hold::default());
+                    let margin = style.margin.top.resolve(place.width).unwrap_or(0.0);
+                    (fragment.rect.y, fragment.rect.height) = (laid.rect.y - margin - y, 0.0);
+                    if let FragmentContent::OutOfFlow(out) = &mut fragment.content {
+                        out.align[1] = 0.0;
+                    }
+                }
                 return;
             }
             // Rows of grids move at breaks, and what is aligned to the end of a

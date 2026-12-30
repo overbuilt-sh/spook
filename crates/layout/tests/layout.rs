@@ -2751,6 +2751,18 @@ fn positioned_boxes_at_the_end_follow_the_growth_of_their_container() {
 }
 
 #[test]
+fn positioned_boxes_at_the_end_are_in_the_column_where_they_start() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px;position:relative}} #t{{position:absolute;width:25px;height:100px}}\
+         #f{{display:flex;flex-direction:column;justify-content:flex-end;height:400px}}"
+    );
+    let body = "<div id=m><div id=f><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[300.0, 0.0, 25.0, 100.0]]);
+    let css = format!("{css} #f{{justify-content:center}}");
+    assert_eq!(boxes(&css, body, "t")[0][..2], [100.0, 50.0]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
