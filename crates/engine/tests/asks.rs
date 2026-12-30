@@ -329,6 +329,49 @@ fn option(page: &mut Page, wanted: &str) -> NodeId {
 }
 
 #[test]
+fn dropdown_picker_and_search_share_visible_option_labels() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<select id=s><option>London<optgroup id=g label=Europe></optgroup></select>", None);
+    page.wait();
+    page.evaluate(
+        "const q=new Option(), img=document.createElement('img'), wrap=document.createElement('div');
+         img.append('internal'); q.append(img,'Rome'); q.label=''; wrap.append(q); g.append(wrap);s.focus()",
+    )
+    .unwrap();
+    page.key_pressed(&Key { key: "r".into(), ..Key::default() });
+    assert_eq!(page.evaluate("s.value").unwrap(), "Rome");
+    page.evaluate("s.showPicker()").unwrap();
+    assert_eq!(labels(&mut page), ["London", "[Europe]", "Rome*"]);
+}
+
+#[test]
+fn dropdown_picker_checks_the_owner_against_the_top_origin() {
+    const CHILD: &str = "<select id=s><option>One<option>Two</select><script>
+        onmessage=()=>{try{s.showPicker();parent.postMessage('opened','*')}
+                       catch(e){parent.postMessage(e.name,'*')}}
+        </script>";
+    let local = serve(&[("/", HTML, CHILD)]);
+    let remote = serve(&[("/", HTML, CHILD)]);
+    for (url, expected) in [(&remote, "SecurityError"), (&local, "opened")] {
+        let mut page = Page::new(400.0, 250.0);
+        page.load_html(
+            &format!("<iframe src='{url}'></iframe><script>var reply='';onmessage=e=>reply=e.data</script>"),
+            Some(local.join("parent").unwrap()),
+        );
+        page.wait();
+        page.key_pressed(&Key { key: "Shift".into(), ..Key::default() });
+        page.evaluate("frames[0].postMessage('open','*')").unwrap();
+        page.run_until(std::time::Duration::from_secs(3), &mut |p| !p.evaluate("reply").unwrap().is_empty());
+        assert_eq!(page.evaluate("reply").unwrap(), expected);
+        if expected == "opened" {
+            assert_eq!(labels(&mut page), ["One*", "Two"]);
+        } else {
+            assert!(page.choice_request().is_none());
+        }
+    }
+}
+
+#[test]
 fn dropdown_picker_checks_each_request_and_rechecks_the_chosen_option() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html(

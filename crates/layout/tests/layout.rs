@@ -1721,6 +1721,20 @@ fn clamped_boxes_in_each_other_are_not_exponential() {
 }
 
 #[test]
+fn collapsed_select_uses_the_label_or_visible_option_text() {
+    let mut doc = spook_html::parse("<select id=s><option id=q label=''>North</select>");
+    let select = doc.element_by_id(doc.root(), "s").unwrap();
+    let option = doc.element_by_id(doc.root(), "q").unwrap();
+    let image = doc.create_element("img", vec![]);
+    let ignored = doc.create_text("marker");
+    doc.append(image, ignored);
+    doc.append(option, image);
+    let after = doc.create_text(" Road");
+    doc.append(option, after);
+    assert_eq!(spook_layout::control_text(&doc, select).unwrap().text, "North Road");
+}
+
+#[test]
 fn controls_with_one_line_center_their_text() {
     let css =
         "*{margin:0;font:10px/10px a} input,select,textarea{display:block;border:0;padding:0;height:30px}";

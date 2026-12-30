@@ -313,6 +313,9 @@ fn inserted_nodes(cx: &Cx, node: NodeId) -> Vec<NodeId> {
 pub fn replace_all(cx: &mut Cx, parent: NodeId, node: Option<NodeId>) {
     let removed: Vec<NodeId> = cx.world.document.borrow().children(parent).collect();
     let added = node.map_or_else(Vec::new, |node| inserted_nodes(cx, node));
+    if removed.len() > 1 {
+        spook_dom::forms::select::clearing_children(&mut cx.world.document.borrow_mut(), parent);
+    }
     for child in &removed {
         remove(cx, *child, false);
     }
@@ -450,6 +453,15 @@ fn changed(
     old: Option<&str>,
     new: Option<&str>,
 ) {
+    if namespace.is_none() && matches!(local, "selected" | "disabled" | "multiple" | "size") {
+        spook_dom::forms::select::attribute_changed(
+            &mut cx.world.document.borrow_mut(),
+            element,
+            local,
+            old,
+            new,
+        );
+    }
     if namespace.is_none() && matches!(local, "type" | "checked" | "form" | "name" | "id") {
         spook_dom::forms::radio::attribute_changed(
             &mut cx.world.document.borrow_mut(),

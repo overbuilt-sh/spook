@@ -903,6 +903,211 @@ fn forms_have_values() {
 }
 
 #[test]
+fn option_text_and_posted_values_use_html_content_and_unqualified_attributes() {
+    let mut page = page("<form id=f><select id=s name=city><option id=q></select></form>");
+    let result = page.run(
+        "const img=document.createElement('img'), span=document.createElement('span');
+         img.alt='ignored'; img.append('private'); span.append('Pa',img,'ris ');
+         const svg=document.createElementNS('http://www.w3.org/2000/svg','script');
+         const text=document.createElementNS(null,'script');
+         svg.append('void 42'); text.append(' East ');
+         q.append(span,svg,text); q.setAttributeNS('urn:map','label','map'); q.setAttributeNS('urn:map','value','code');
+         const log=()=>console.log([q.text,q.label,q.value,s.value,new FormData(f).get('city')].join('|'));
+         log(); q.label=''; q.value=''; log(); q.label='City'; q.value='par'; log();",
+    );
+    assert_eq!(
+        result,
+        "Paris East|Paris East|Paris East|Paris East|Paris East\nParis East||||\nParis East|City|par|par|par"
+    );
+}
+
+#[test]
+fn option_setters_dirty_only_the_chosen_item_and_reset_restores_defaults() {
+    for action in ["s.value='blue'", "s.selectedIndex=1", "s.options.selectedIndex=1", "b.selected=true"] {
+        let mut page = page("<form id=f><select id=s name=color></select></form>");
+        let result = page.run(&format!(
+            "const a=new Option('red'), b=new Option('blue'), l=s.selectedOptions;
+             s.append(a,b);
+             const log=()=>console.log(s.value, l===s.selectedOptions, l.length, l[0]===b);
+             log(); b.defaultSelected=true; log();
+             {action}; b.defaultSelected=false; log();
+             const data=new FormData(f);
+             a.defaultSelected=true; log();
+             b.defaultSelected=true; log();
+             f.reset(); log(); b.defaultSelected=false; log();
+             console.log(data.get('color'), new FormData(f).get('color'))"
+        ));
+        assert_eq!(
+            result,
+            "red true 1 false\nblue true 1 true\nblue true 1 true\nred true 1 false\n\
+             red true 1 false\nblue true 1 true\nred true 1 false\nblue red",
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn option_defaults_and_dirty_selection_survive_cloning_and_mode_changes() {
+    let mut page = page("<form id=f><select id=s name=mode multiple></select></form>");
+    let result = page.run(
+        "const a=new Option('A','a',true), b=new Option('B','b',false,true);
+         s.append(a,b);
+         const values=()=>console.log([...s.selectedOptions].map(o=>o.value).join(',')||'-');
+         values(); a.defaultSelected=false; a.defaultSelected=true; values();
+         s.multiple=false; values(); s.multiple=true; values();
+         b.selected=true; b.defaultSelected=true;
+         const copy=b.cloneNode(); copy.defaultSelected=false;
+         console.log(copy.selected,copy.defaultSelected);
+         f.reset(); values(); b.defaultSelected=false; values();
+         a.selected=false; values(); s.size=3; s.multiple=false; values();
+         s.size=1; values(); s.multiple=true; values();",
+    );
+    assert_eq!(result, "b\na,b\nb\nb\ntrue false\na,b\na\n-\n-\na\na");
+}
+
+#[test]
+fn option_removal_refreshes_live_choices_and_moving_a_group_updates_both_forms() {
+    let mut page = page(
+        "<form id=f><select id=s name=item><option>A<option>B</select></form>
+         <form id=g><select id=t name=item><option selected>C</select></form>",
+    );
+    let result = page.run(
+        "const l=s.selectedOptions, r=t.selectedOptions, b=s.options[1];
+         const log=()=>console.log(l.length,s.value||'-',r.length,t.value);
+         s.selectedIndex=-1; s.append(document.createElement('div')); b.value='new'; log();
+         b.remove(); log();
+         const group=document.createElement('optgroup'), wrap=document.createElement('div');
+         const x=new Option('X','x',false,true), y=new Option('Y','y',false,true);
+         wrap.append(x,y); group.append(wrap); s.prepend(group); log();
+         const data=new FormData(f); t.moveBefore(group,t.firstChild); log();
+         console.log(y.form===g, x.selected, y.selected, data.get('item'), new FormData(g).get('item'));
+         group.remove(); log(); console.log(y.selected, y.form===null);",
+    );
+    assert_eq!(result, "0 - 1 C\n1 A 1 C\n1 y 1 C\n1 A 1 y\ntrue false true y y\n1 A 1 C\ntrue true");
+}
+
+#[test]
+fn option_bulk_removal_keeps_the_choice_on_the_detached_rows() {
+    for clear in ["host.replaceChildren()", "host.textContent=''", "host.innerHTML=''"] {
+        for tag in ["select", "optgroup", "div"] {
+            let mut page = page("<form id=f><select id=s name=place></select></form>");
+            let result = page.run(&format!(
+                "const host='{tag}'==='select'?s:document.createElement('{tag}');
+                 if (host!==s) s.append(host,new Option('Other'));
+                 const rows=['Red','Green','Blue','Gold'].map(x=>new Option(x));
+                 host.append(...rows); s.selectedIndex=1;
+                 const choices=s.selectedOptions;
+                 const log=()=>console.log(s.value||'-',choices.length,rows.map(r=>+r.selected).join(''));
+                 log(); {clear}; log(); host.append(...rows); log();
+                 console.log(new FormData(f).get('place'));"
+            ));
+            let expected = if tag == "select" {
+                "Green 1 0100\n- 0 0100\nGreen 1 0100\nGreen"
+            } else {
+                "Green 1 0100\nOther 1 0111\nGold 1 0001\nGold"
+            };
+            assert_eq!(result, expected, "{tag}: {clear}");
+        }
+    }
+}
+
+#[test]
+fn option_bulk_removal_preserves_defaults_while_individual_removals_pick_a_fallback() {
+    let mut page = page("<select id=s><option>A<option selected>B<option>C</select>");
+    let result = page.run(
+        "const rows=[...s.options];
+         s.replaceChildren(new Option('New'));
+         console.log(s.value,rows.map(r=>+r.selected).join(''));
+         s.append(...rows); console.log(s.value);
+         rows[1].remove(); console.log(s.value,rows[1].selected);
+         s.options[0].remove(); console.log(s.value,rows[0].selected);
+         rows[0].textContent='Alpha'; console.log(s.value);
+         rows[0].remove(); console.log(s.value,rows[2].selected);",
+    );
+    assert_eq!(result, "New 010\nB\nNew true\nA true\nAlpha\nC true");
+}
+
+#[test]
+fn option_collections_ignore_nested_lists_separators_and_extra_groups() {
+    let mut page = page("<form id=f><select multiple name=item id=s></select></form>");
+    let result = page.run(
+        "const group=document.createElement('optgroup'), wrap=document.createElement('div');
+         const l=s.selectedOptions, all=s.options, a=new Option('A','a',true,true);
+         group.disabled=true; s.append(group); group.append(wrap); wrap.append(a);
+         for(const tag of ['hr','datalist','option','select','optgroup']){
+             const host=document.createElement(tag); wrap.append(host);
+             const extra=new Option('Wrong','wrong',true,true); host.append(extra);
+         }
+         console.log(all.length,l.length,l[0]===a,a.matches(':disabled'),new FormData(f).has('item'));
+         s.append(wrap); console.log(l.length,new FormData(f).getAll('item').join());",
+    );
+    assert_eq!(result, "2 1 true true false\n2 a,wrong");
+}
+
+#[test]
+fn option_placeholder_can_be_wrapped_but_not_grouped() {
+    let mut page = page("<form id=f><select required id=s></select></form>");
+    let result = page.run(
+        "const wrap=document.createElement('div'), group=document.createElement('optgroup');
+         const a=new Option('Choose',''); wrap.append(a,group); s.append(wrap);
+         const log=()=>console.log(a.selected,s.checkValidity(),s.matches(':invalid'));
+         log(); group.moveBefore(a,null); log(); wrap.moveBefore(a,group); log();",
+    );
+    assert_eq!(result, "true false true\ntrue true false\ntrue false true");
+}
+
+#[test]
+fn option_history_restores_changes_without_recording_automatic_defaults() {
+    let markup = "<form id=f><select id=one name=dest><option>A<option>B</select>
+                  <select id=many multiple><option>X<option>Y</select></form>";
+    let mut old = page(markup);
+    let saved = |page: &Page| {
+        let doc = page.world.document.borrow();
+        spook_bindings::filled(&doc, doc.root())
+    };
+    assert!(saved(&old).is_empty());
+    assert_eq!(
+        old.run("one.value='B';many.options[1].selected=true;console.log(one.value+many.value)"),
+        "BY"
+    );
+    let mut values = saved(&old);
+    assert_eq!(values.len(), 2);
+    let mut restored = page(markup);
+    {
+        let mut doc = restored.world.document.borrow_mut();
+        let root = doc.root();
+        spook_bindings::fill_in(&mut doc, root, &mut values);
+    }
+    assert!(values.is_empty());
+    assert_eq!(restored.eval("one.value+many.value"), "BY");
+    assert_eq!(restored.eval("(one.selectedOptions[0].defaultSelected=true,one.value)"), "B");
+    assert_eq!(restored.eval("(one.selectedOptions[0].defaultSelected=false,one.value)"), "B");
+    assert_eq!(restored.eval("(f.reset(),one.value+many.value)"), "A");
+    assert!(saved(&restored).is_empty());
+}
+
+#[test]
+fn option_history_preserves_an_empty_dropdown_and_repeated_values() {
+    let markup = "<form id=f><select id=s name=town><option>York<option>Bath</select>
+                  <select id=t multiple name=item><option>X<option>X<option>X</select></form>";
+    let mut old = page(markup);
+    assert_eq!(old.run("s.selectedIndex=-1;t.options[0].selected=true;t.options[1].selected=true"), "");
+    let previous = old.world.document.borrow();
+    let mut saved = spook_bindings::filled(&previous, previous.root());
+    assert_eq!(saved.len(), 2);
+    let mut restored = page(markup);
+    {
+        let mut doc = restored.world.document.borrow_mut();
+        let root = doc.root();
+        spook_bindings::fill_in(&mut doc, root, &mut saved);
+    }
+    assert!(saved.is_empty());
+    let entries = "new URLSearchParams(new FormData(f))";
+    assert_eq!(restored.eval(entries), "item=X&item=X");
+    assert_eq!(restored.eval("(f.reset(),s.value+t.value)"), "York");
+}
+
+#[test]
 fn required_select_distinguishes_empty_options_from_placeholders() {
     check(
         "<form id=f><select required id=s><option value=''>Choose<option value=''>None</select></form>

@@ -71,6 +71,46 @@ fn removal_takes_what_is_attached() {
 }
 
 #[test]
+fn option_text_follows_nested_content_without_recursion() {
+    let mut doc = Document::new();
+    let option = doc.create_element("option", vec![]);
+    let mut parent = option;
+    for _ in 0..4096 {
+        let span = doc.create_element("span", vec![]);
+        let part = doc.create_text("x");
+        doc.append(parent, part);
+        doc.append(parent, span);
+        parent = span;
+    }
+    assert_eq!(doc.option_text(option), "x".repeat(4096));
+}
+
+#[test]
+fn option_selection_survives_copying_moving_and_slot_reuse() {
+    let mut doc = Document::new();
+    let [a, b] = [0, 1].map(|_| doc.create_element("select", vec![]));
+    let first = doc.create_element("option", vec![]);
+    doc.append(a, first);
+    let old = doc.create_element("option", vec![Attribute::new("selected", "")]);
+    doc.append(b, old);
+    for _ in 0..2048 {
+        let next = doc.create_element("option", vec![]);
+        doc.append(b, next);
+    }
+    let copy = doc.copy();
+    doc.insert_before(a, old, Some(first));
+    assert_eq!(doc.selected_options(a), [old]);
+    assert_eq!(copy.selected_options(a), [first]);
+    assert_eq!(copy.selected_options(b), [old]);
+    assert_eq!(doc.selected_options(b), [doc.first_child(b).unwrap()]);
+    doc.remove(old);
+    let new = doc.create_element("option", vec![]);
+    doc.insert_before(a, new, Some(first));
+    assert_eq!(doc.selected_options(a), [first]);
+    assert!(!doc.is_selected(old) && !doc.is_selected(new));
+}
+
+#[test]
 fn fieldsets_disable_controls_outside_their_legend() {
     let mut doc = Document::new();
     let fieldset = doc.create_element("fieldset", vec![Attribute::new("disabled", "")]);

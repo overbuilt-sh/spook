@@ -90,11 +90,6 @@ fn is_select(document: &Document, node: NodeId) -> bool {
     document.element(node).is_some_and(|e| e.is_html("select"))
 }
 
-fn label(document: &Document, node: NodeId) -> String {
-    let given = document.element(node).and_then(|e| e.attr("label")).filter(|label| !label.is_empty());
-    given.map_or_else(|| forms::option_text(document, node), str::to_owned)
-}
-
 /// A collapsed select has no option boxes. Inspect the styles of the
 /// option and its ancestors inside the control, including any optgroup.
 fn visible(document: &Document, view: &dyn Embedder, select: NodeId, option: NodeId) -> bool {
@@ -146,15 +141,14 @@ pub fn open(cx: &mut Cx, select: NodeId) -> bool {
             if !visible(&document, &*view, select, node) {
                 continue;
             }
-            let is_group = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("optgroup"));
-            let new = document.parent(node).filter(is_group);
+            let new = document.option_group(node);
             if let Some(new) = new.filter(|_| new != group) {
-                choices.push(Choice::Group(label(&document, new)));
+                choices.push(Choice::Group(document.option_label(new)));
             }
             group = new;
             choices.push(Choice::Option {
                 node,
-                label: label(&document, node),
+                label: document.option_label(node),
                 is_enabled: !document.is_disabled(node),
                 is_chosen: chosen == Some(node),
             });
@@ -257,7 +251,7 @@ pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
         let start = at.map_or(0, |i| i + usize::from(!continuing));
         options[start..].iter().chain(&options[..start]).copied().find(|&node| {
             enabled(node)
-                && label(&document, node).trim_start().to_lowercase().starts_with(&prefix)
+                && document.option_label(node).trim_start().to_lowercase().starts_with(&prefix)
                 && shown(node)
         })
     } else {

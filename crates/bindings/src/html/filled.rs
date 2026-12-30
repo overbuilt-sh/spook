@@ -110,11 +110,26 @@ fn put(document: &mut Document, node: NodeId, what: &What) {
         }
         What::Checked(checked) => spook_dom::forms::radio::set_checked(document, node, *checked),
         What::Selected(values) => {
-            for option in document.options(node) {
-                let is_selected = values.contains(&forms::option_value(document, option));
-                if let Some(element) = document.element_mut(option) {
-                    element.extra_mut().checked = Some(is_selected);
+            let options = document.options(node);
+            if document.element(node).is_some_and(|e| e.attr("multiple").is_some()) {
+                let mut left = std::collections::HashMap::new();
+                for value in values {
+                    *left.entry(value.as_str()).or_insert(0usize) += 1;
                 }
+                for option in options {
+                    let value = forms::option_value(document, option);
+                    let selected = left.get_mut(value.as_str()).is_some_and(|count| {
+                        let found = *count > 0;
+                        *count = count.saturating_sub(1);
+                        found
+                    });
+                    spook_dom::forms::select::set_selected(document, option, selected);
+                }
+            } else {
+                let option = values.first().and_then(|value| {
+                    options.into_iter().find(|&n| forms::option_value(document, n) == *value)
+                });
+                spook_dom::forms::select::choose(document, node, option);
             }
         }
     }
@@ -130,16 +145,12 @@ fn changed(document: &Document, node: NodeId) -> Option<What> {
         return (checked != element.attr("checked").is_some()).then_some(What::Checked(checked));
     }
     if element.is_html("select") {
-        let is_other = |option: &NodeId| {
-            let option = document.element(*option);
-            option.is_some_and(|option| {
-                let now = option.extra.as_ref().and_then(|extra| extra.checked);
-                now.is_some_and(|now| now != option.attr("selected").is_some())
-            })
-        };
-        let is_changed = document.options(node).iter().any(is_other);
-        let values = || document.selected_options(node).into_iter().map(|n| forms::option_value(document, n));
-        return is_changed.then(|| What::Selected(values().collect()));
+        let selected = document.selected_options(node);
+        if selected == spook_dom::forms::select::defaults(document, node) {
+            return None;
+        }
+        let values = selected.into_iter().map(|n| forms::option_value(document, n));
+        return Some(What::Selected(values.collect()));
     }
     let is_field = element.is_text_control()
         || element.is_html("input") && matches!(element.input_type(), "range" | "color");

@@ -1743,7 +1743,7 @@ pub const SELECT: Interface = html(
             cx.cached("selectedOptions", |cx| {
                 let select = cx.this_node()?;
                 collection::live(cx, "HTMLCollection", select, false, move |document, n| {
-                    forms::selected(document, select).contains(&n)
+                    document.is_selected(n) && document.select_of(n) == Some(select)
                 })
             })
         }),
@@ -1778,8 +1778,12 @@ pub const OPTION: Interface = html(
             "label",
             |cx| {
                 let node = cx.this_node()?;
-                let label = mutation::attr(cx, node, "label").filter(|l| !l.is_empty());
-                let label = label.unwrap_or_else(|| forms::option_text(&cx.world.document.borrow(), node));
+                let label = {
+                    let document = cx.world.document.borrow();
+                    document
+                        .option_attribute(node, "label")
+                        .map_or_else(|| document.option_text(node), str::to_owned)
+                };
                 cx.new_string(&label)
             },
             |cx| super::reflect::set(cx, "label", Str),
@@ -1816,7 +1820,7 @@ pub const OPTION: Interface = html(
             "text",
             |cx| {
                 let node = cx.this_node()?;
-                let text = forms::option_text(&cx.world.document.borrow(), node);
+                let text = cx.world.document.borrow().option_text(node);
                 cx.new_string(&text)
             },
             |cx| {
