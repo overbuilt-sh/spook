@@ -106,7 +106,7 @@ pub fn tree_changed(document: &mut Document, subtree: NodeId, inserted: bool) {
     }
     let mut choices = Vec::new();
     let mut references = Vec::new();
-    let mut visit = |id| {
+    let visit = |id| {
         let Some(element) = document.element(id) else { return };
         if name(element).is_some() && element.is_checked() {
             let joining = if inserted {

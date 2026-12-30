@@ -647,8 +647,8 @@ fn radio_history_restores_the_choice_over_a_new_default() {
     }
     assert!(saved.is_empty());
     assert_eq!(current.eval("new FormData(f).getAll('ship').join()"), "air");
-    assert_eq!(current.eval("air.defaultChecked=true; air.defaultChecked=false; air.checked"), "true");
-    assert_eq!(current.eval("f.reset(); new FormData(f).getAll('ship').join()"), "road");
+    assert_eq!(current.eval("(air.defaultChecked=true, air.defaultChecked=false, air.checked)"), "true");
+    assert_eq!(current.eval("(f.reset(), new FormData(f).getAll('ship').join())"), "road");
 }
 
 #[test]

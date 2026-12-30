@@ -12,7 +12,7 @@ use super::overlays::{self, close_watcher};
 use super::{access_keys, activation, choices, focus, forms, user_activation};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
-use crate::dom::{events, mutation};
+use crate::dom::events;
 use crate::editing::typing;
 use crate::embedder::{Alignment, Behavior, Clip, TextStep, TextUnit};
 use crate::webidl::Cx;
