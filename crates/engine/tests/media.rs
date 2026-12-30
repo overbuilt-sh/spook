@@ -423,6 +423,17 @@ fn terminal_cues_run_before_ended_and_can_restart_playback() {
 }
 
 #[test]
+fn looping_media_does_not_report_ended_at_the_boundary() {
+    let script = "film.loop = true;
+        await seek(film.duration);
+        log.push(film.currentTime === film.duration, film.ended);
+        film.loop = false;
+        log.push(film.ended);
+        return log";
+    assert_eq!(cue_script(script), "true,false,true");
+}
+
+#[test]
 fn looping_resamples_cues_from_the_beginning() {
     let script = "add(track, 0, film.duration, 'whole');
         film.loop = true; film.playbackRate = 4;

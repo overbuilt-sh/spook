@@ -389,7 +389,7 @@ fn attribute(cx: &Cx, node: NodeId, name: &str) -> Option<String> {
     all.find(|own| own.namespace.is_none() && own.name == name).map(|own| own.value.clone())
 }
 
-fn has_attribute(cx: &Cx, node: NodeId, name: &str) -> bool {
+pub(super) fn has_attribute(cx: &Cx, node: NodeId, name: &str) -> bool {
     attribute(cx, node, name).is_some()
 }
 

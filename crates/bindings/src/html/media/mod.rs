@@ -101,7 +101,13 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     }),
     Get("duration", |cx| number(cx, f64::NAN, |media| media.duration.get())),
     Get("paused", |cx| flag(cx, true, |media| media.is_paused.get())),
-    Get("ended", |cx| flag(cx, false, Media::has_ended)),
+    Get("ended", |cx| {
+        // The decoder can reach the boundary before the loop seek runs.
+        // Keep that internal signal for scheduling, but playback hasn't ended.
+        let node = cx.this_node()?;
+        let looping = playing::has_attribute(cx, node, "loop");
+        flag(cx, false, |media| !looping && media.has_ended())
+    }),
     Method("canPlayType", 1, |cx| {
         let kind = cx.string(0)?;
         cx.new_string(match spook_media::can_play(&kind) {
