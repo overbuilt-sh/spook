@@ -110,7 +110,7 @@ pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<
     let starts = planner.cuts.starts(planner.bottom.max(reach(&strip, 0.0)));
     let mut cutter = Cutter::for_pages(starts, MAX_FRAGMENTS.saturating_sub(layout.added.get()));
     let mut pieces = Vec::new();
-    cutter.cut(strip, 0.0, None, &mut pieces);
+    cutter.cut(strip, 0.0, None, None, &mut pieces);
     layout.cutting.set(false);
 
     let empty = |rect: Rect| Fragment { rect, ..Fragment::plain(style.clone(), rect) };

@@ -21,11 +21,13 @@ pub struct Cutter {
     pub pieces: usize,
     /// Whether what cannot be cut shows on every page that it reaches.
     slices: bool,
+    /// The piece that the box around starts in. Its content is not before that.
+    least: usize,
 }
 
 impl Cutter {
     pub fn new(starts: Vec<f32>, repeats: bool, room: usize) -> Self {
-        Self { starts, repeats, clones: Clones::default(), room, pieces: 0, slices: false }
+        Self { starts, repeats, clones: Clones::default(), room, pieces: 0, slices: false, least: 0 }
     }
 
     pub fn for_pages(starts: Vec<f32>, room: usize) -> Self {
@@ -100,7 +102,7 @@ impl Cutter {
     }
 
     fn index(&self, y: f32) -> usize {
-        self.starts.partition_point(|start| *start <= y + SLACK).saturating_sub(1)
+        self.starts.partition_point(|start| *start <= y + SLACK).saturating_sub(1).max(self.least)
     }
 
     /// A row gap disappears at a fragmentation break. Column rules are
@@ -159,17 +161,19 @@ impl Cutter {
 
     /// The pieces of a box whose parent starts at `top`, each with its index
     /// and relative to where that starts. `line` is where its line starts and
-    /// ends.
+    /// ends, and `floor` a place in the column where it starts, if its own is not
+    /// in that.
     pub fn cut(
         &mut self,
         mut fragment: Fragment,
         top: f32,
         line: Option<[f32; 2]>,
+        floor: Option<f32>,
         out: &mut Vec<(usize, Fragment)>,
     ) {
         let start = top + fragment.rect.y;
         let end = start + fragment.rect.height;
-        let first = self.index(line.map_or(start, |[top, _]| top));
+        let first = self.index(floor.unwrap_or(line.map_or(start, |[top, _]| top)));
         // Columns that were too deep to be filled can only stay together.
         let is_waiting = fragment.breaking.as_ref().is_some_and(|breaking| breaking.columns.is_some());
         if line.is_some() || is_waiting || is_solid(&fragment) || self.pieces >= self.room {
@@ -180,7 +184,7 @@ impl Cutter {
                 _ if self.slices => reach(&fragment, top),
                 _ => end,
             };
-            let last = self.index(end - 3.0 * SLACK);
+            let last = self.index(end - 3.0 * SLACK).max(first);
             if self.slices && last > first && self.pieces < self.room {
                 return self.slice(&fragment, start, (first, last), out);
             }
@@ -206,6 +210,8 @@ impl Cutter {
         let next = self.starts.get(first + 1).filter(|_| self.repeats);
         let room = next.map(|next| next - self.starts[first]);
         let repeated = room.and_then(|room| Repeated::new(&fragment, self.slices, room));
+        let floors = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.floors));
+        let floors: HashMap<usize, f32> = floors.unwrap_or_default().into_iter().collect();
         let mut found = Vec::new();
         let mut row_positions = Vec::new();
         if first != last
@@ -234,16 +240,20 @@ impl Cutter {
             if let Some((edges, until)) = kept {
                 self.clones.push(edges, start + until);
             }
+            let floor = floors.get(&index).copied();
+            let is_inside = !child.style.position.leaves_flow();
+            let outer = std::mem::replace(&mut self.least, if is_inside { first } else { 0 });
             let band = line.map(|line| [start + line.top, start + line.bottom]);
             let has_lines = has_borders || !row_positions.is_empty();
             if has_lines && matches!(child.content, FragmentContent::Lines(_)) {
                 self.gap_lines(&child, start, &row_positions, &mut found);
             } else if is_across(&fragment, &child) {
-                let cut = |cutter: &mut Self| cutter.cut(child, start, band, &mut found);
+                let cut = |cutter: &mut Self| cutter.cut(child, start, band, floor, &mut found);
                 Clones::without_last(self, |cutter| &mut cutter.clones, cut);
             } else {
-                self.cut(child, start, band, &mut found);
+                self.cut(child, start, band, floor, &mut found);
             }
+            self.least = outer;
             if kept.is_some() {
                 self.clones.pop();
             }

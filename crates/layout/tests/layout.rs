@@ -2774,6 +2774,45 @@ fn inline_boxes_move_after_they_are_cut() {
 }
 
 #[test]
+fn negative_margins_do_not_go_back_to_an_earlier_column() {
+    let css = format!("{COLUMNS} #a{{height:120px}} #t{{margin-top:-40px;height:30px}} #b{{height:10px}}");
+    let body = "<div id=m><div id=a></div><div id=t></div><div id=b></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, -20.0, 100.0, 30.0]]);
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 10.0, 100.0, 10.0]]);
+    // They still count after a forced break.
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:150px}}\
+         #t{{margin-top:-50px;height:80px;break-before:column}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=t></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[200.0, -50.0, 100.0, 80.0]]);
+    // Nothing starts in an earlier column than the box around it.
+    let css = format!(
+        "{COLUMNS} #m{{height:90px}} #g{{display:grid;grid-template-rows:90px 90px}} #t{{margin-top:-10px;height:100px}}"
+    );
+    let body = "<div id=m><div id=g><div></div><div><div id=t></div></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, -10.0, 100.0, 100.0]]);
+}
+
+#[test]
+fn flex_lines_without_height_go_to_columns_of_their_own() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #f{{display:flex;flex-wrap:wrap}}\
+         #f>*{{width:100%;height:100px;margin-top:-100px;break-before:column}}"
+    );
+    let body = "<div id=m><div id=f><div></div><div></div><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[200.0, -100.0, 100.0, 100.0]]);
+}
+
+#[test]
+fn boxes_without_height_stay_at_the_end_of_a_column() {
+    let css = format!("{COLUMNS} #a{{height:100px}} #t{{contain:size}} #b{{contain:size;height:50px}}");
+    let body = "<div id=m><div id=a></div><div id=t></div><div id=b></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 100.0, 100.0, 0.0]]);
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 0.0, 100.0, 50.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

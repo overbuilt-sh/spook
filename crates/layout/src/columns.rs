@@ -457,7 +457,7 @@ impl Layout<'_> {
         pieces: &mut Vec<(usize, Fragment)>,
     ) {
         let mut cutter = Cutter::new(starts, repeats, MAX_FRAGMENTS.saturating_sub(self.added.get()));
-        cutter.cut(strip, 0.0, None, pieces);
+        cutter.cut(strip, 0.0, None, None, pieces);
         self.add(cutter.pieces);
     }
 
