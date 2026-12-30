@@ -1116,7 +1116,7 @@ impl Editor<'_, '_> {
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-inserthtml-command>
-    pub fn insert_fragment(&mut self, fragment: NodeId) {
+    pub fn insert_fragment(&mut self, fragment: NodeId, links: bool) {
         self.delete_selection(PLAIN);
         let children = self.children(fragment);
         let Some(last) = children.last().copied().filter(|_| self.can_insert()) else { return };
@@ -1132,7 +1132,12 @@ impl Editor<'_, '_> {
         }
         self.leave_text();
         let (mut place, _) = self.ends();
-        if let Some(outer) = self.outermost_look(place.0).and_then(|look| self.parent(look)) {
+        // Deletion can move the insertion point across a link boundary.
+        // Split through the remaining anchor, retaining inline wrappers on
+        // each side and leaving styles outside the anchor in place.
+        let link = links.then(|| self.link_around(place.0)).flatten();
+        let split = link.or_else(|| self.outermost_look(place.0));
+        if let Some(outer) = split.and_then(|node| self.parent(node)) {
             if self.is_text(place.0) {
                 self.split_text(place.0, place.1);
                 if let Some([_, after]) = self.around(place.0) {
