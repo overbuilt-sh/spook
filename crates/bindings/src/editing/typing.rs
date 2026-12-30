@@ -206,6 +206,14 @@ fn edit_range(
     Some((at, at))
 }
 
+// A common ancestor can enclose both a locked island and an independent
+// editor inside it. Ordinary nested editable spans share an outer host.
+fn deletion_host(cx: &Cx, (start, end): (Point, Point)) -> Option<NodeId> {
+    let tree = cx.world.document.borrow();
+    let host = super::nodes::outer_host(&tree, start.0)?;
+    (start.0 == end.0 || super::nodes::outer_host(&tree, end.0) == Some(host)).then_some(host)
+}
+
 /// Asks the page, changes the document, and tells the page.
 fn edit(
     cx: &mut Cx,
@@ -217,6 +225,13 @@ fn edit(
     let document = cx.world.document.borrow().owner(host);
     let insert = matches!(kind, "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste");
     let Some(ends) = input.range.or_else(|| selected(cx, document)) else { return false };
+    let keyboard_delete = input.range.is_some() && kind.starts_with("delete");
+    let boundary = if keyboard_delete {
+        let Some(boundary) = deletion_host(cx, ends) else { return false };
+        Some(boundary)
+    } else {
+        None
+    };
     let Some(target) = edit_range(cx, host, ends, insert, true) else { return false };
     let redirected = target != ends;
     let target = if input.range.is_none() { input::visible_selection(cx, target) } else { target };
@@ -232,6 +247,12 @@ fn edit(
     let Some(host) = current else { return false };
     if (paste || kind == "deleteByCut") && host != original {
         return false;
+    }
+    if let Some(boundary) = boundary {
+        let Some(live) = selected(cx, document) else { return false };
+        if deletion_host(cx, live) != Some(boundary) {
+            return false;
+        }
     }
     if input.is_composing && (host != original || !can_compose(cx, host, ends)) {
         return false;
@@ -317,6 +338,10 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     edit(cx, host, kind, Input { range: Some(range), ..Input::default() }, |editor| {
         let is_same = editor.ends() == (start, end);
         if is_caret && !is_letter && is_same {
+            // A listener may have locked the far end of a word or line.
+            if deletion_host(editor.cx, range).is_none() {
+                return;
+            }
             editor.place(range.0, range.1);
         }
         if forward { editor.delete_forward() } else { editor.delete_backward() }
