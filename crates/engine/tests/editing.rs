@@ -1532,6 +1532,288 @@ fn hidden_frame_fields_notify_their_own_document() {
 }
 
 #[test]
+fn character_steps_in_fields_use_utf16_without_splitting_visible_characters() {
+    let mut page = load("<input id=q><textarea id=t></textarea>");
+    for kind in ["text", "search", "url", "tel", "password", "textarea"] {
+        let field = if kind == "textarea" { "t" } else { "q" };
+        run(&mut page, &format!("q.type='{kind}';window.field={field};field.focus()"));
+        for letter in ["👩🏽‍💻", "🇱🇧", "1\u{fe0f}\u{20e3}", "شَّ", "e\u{301}", "가"] {
+            let after = 1 + letter.encode_utf16().count();
+            let setup = format!("field.value='a{letter}b';field.setSelectionRange(1,1)");
+            run(&mut page, &setup);
+            keys(&mut page, "ArrowRight");
+            assert_eq!(run(&mut page, "field.selectionStart"), after.to_string(), "{kind} {letter}");
+            press(&mut page, "ArrowLeft", SHIFT);
+            let selection = run(&mut page, "[field.selectionStart,field.selectionEnd].join()");
+            assert_eq!(selection, format!("1,{after}"));
+            if kind == "password" {
+                assert_eq!(run(&mut page, "String(getSelection())"), "");
+            } else {
+                assert_eq!(run(&mut page, "String(getSelection())"), letter);
+            }
+            press(&mut page, "ArrowRight", SHIFT);
+            keys(&mut page, "Backspace");
+            assert_eq!(run(&mut page, "field.value"), "ab", "{kind} {letter}");
+            run(&mut page, &setup);
+            keys(&mut page, "Delete");
+            assert_eq!(run(&mut page, "field.value"), "ab", "{kind} {letter}");
+        }
+    }
+}
+
+#[test]
+fn character_steps_keep_the_edited_selection_through_cancellation_and_undo() {
+    let mut page = load(&format!("<input id=q>{SCRIPT}"));
+    run(&mut page, "q.focus();q.value='a🇱🇧b';q.setSelectionRange(5,5);q.onbeforeinput=e=>e.preventDefault()");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "q.value+' '+take()"), "a🇱🇧b beforeinput deleteContentBackward");
+    run(&mut page, "q.onbeforeinput=null");
+    press(&mut page, "ArrowLeft", SHIFT);
+    write(&mut page, "c");
+    assert_eq!(run(&mut page, "q.value"), "acb");
+    page.replay_edit(false);
+    assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join()"), "a🇱🇧b,1,5");
+    page.replay_edit(true);
+    assert_eq!(run(&mut page, "q.value"), "acb");
+    run(&mut page, "q.value='a🇱🇧b';q.setSelectionRange(5,5);q.readOnly=true");
+    keys(&mut page, "ArrowLeft Delete");
+    assert_eq!(run(&mut page, "q.value+q.selectionStart"), "a🇱🇧b1");
+    run(&mut page, "q.readOnly=false;q.disabled=true");
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "q.value"), "a🇱🇧b");
+}
+
+#[test]
+fn character_steps_keep_a_script_offset_until_the_user_edits() {
+    let mut page = load("<input id=q>");
+    for (key, expected) in
+        [("ArrowRight", "4:a🙂bc"), ("ArrowLeft", "1:a🙂bc"), ("Backspace", "1:abc"), ("Delete", "3:a🙂c")]
+    {
+        let script = "q.focus();q.value='a🙂bc';q.setSelectionRange(2,2);q.selectionStart";
+        assert_eq!(run(&mut page, script), "2");
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "q.selectionStart+':'+q.value"), expected, "{key}");
+    }
+    run(&mut page, "q.value='e\\u0301a';q.setSelectionRange(1,2)");
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "q.value"), "ea");
+}
+
+#[test]
+fn character_steps_use_the_visible_caret_for_typing_pasting_and_extending() {
+    let mut page = load("<input id=q><textarea id=m></textarea>");
+    for field in ["q", "m"] {
+        for letter in ["🙂", "e\u{301}", "👩🏽‍💻"] {
+            let after = 1 + letter.encode_utf16().count();
+            let setup = format!("window.f={field};f.focus();f.value='a{letter}b';f.setSelectionRange(2,2)");
+            run(&mut page, &setup);
+            press(&mut page, "ArrowLeft", SHIFT);
+            assert_eq!(run(&mut page, "[f.selectionStart,f.selectionEnd].join()"), format!("1,{after}"));
+            run(&mut page, &setup);
+            press(&mut page, "ArrowRight", SHIFT);
+            let selected = run(&mut page, "[f.selectionStart,f.selectionEnd].join()");
+            assert_eq!(selected, format!("{after},{}", after + 1));
+            run(&mut page, &setup);
+            write(&mut page, "K");
+            assert_eq!(run(&mut page, "f.value"), format!("a{letter}Kb"));
+            run(&mut page, &setup);
+            page.paste(&Clip::from("new".to_owned()));
+            assert_eq!(run(&mut page, "f.value"), format!("a{letter}newb"));
+        }
+    }
+    run(&mut page, "m.value='a🙂b\\nnext';m.setSelectionRange(2,2)");
+    keys(&mut page, "End");
+    assert_eq!(run(&mut page, "m.selectionStart"), "4");
+}
+
+#[test]
+fn character_steps_respect_utf16_limits_without_inserting_replacement_characters() {
+    let mut page = load("<input id=q><input type=password id=p><textarea id=t></textarea>");
+    run(&mut page, "let edits=0;document.oninput=()=>edits++");
+    for field in ["q", "p", "t"] {
+        run(&mut page, &format!("window.f={field};f.focus();f.maxLength=1;edits=0"));
+        write(&mut page, "🙂");
+        assert_eq!(run(&mut page, "[f.value,f.selectionStart,edits].join()"), ",0,0");
+        run(&mut page, "f.value='a';f.select()");
+        page.paste(&Clip::from("🙂".to_owned()));
+        assert_eq!(run(&mut page, "[f.value,f.selectionStart,f.selectionEnd,edits].join()"), ",0,0,1");
+        run(&mut page, "f.maxLength=3");
+        page.paste(&Clip::from("🙂🙂".to_owned()));
+        assert_eq!(run(&mut page, "[f.value,f.selectionStart,edits].join()"), "🙂,2,2");
+        page.paste(&Clip::from("🙂".to_owned()));
+        assert_eq!(run(&mut page, "[f.value,f.selectionStart,edits].join()"), "🙂,2,3");
+        page.paste(&Clip::from("e\u{301}".to_owned()));
+        assert_eq!(run(&mut page, "f.value"), "🙂e");
+    }
+}
+
+#[test]
+fn character_steps_through_lines_and_words_keep_combining_marks_with_their_letters() {
+    let mut page = load("<textarea id=t></textarea>");
+    run(&mut page, "t.focus();t.value='ab\\na👩🏽‍💻c\\ne\\u0301ab';t.setSelectionRange(2,2)");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "t.selectionStart"), "11");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "t.selectionStart"), "16");
+    keys(&mut page, "ArrowUp ArrowUp");
+    assert_eq!(run(&mut page, "t.selectionStart"), "2");
+    keys(&mut page, "ArrowRight Backspace");
+    assert_eq!(run(&mut page, "t.value"), "aba👩🏽‍💻c\ne\u{301}ab");
+    run(&mut page, "t.value='one cafe\\u0301ine two';t.setSelectionRange(4,4)");
+    let word = Modifiers {
+        alt: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    press(&mut page, "ArrowRight", word);
+    assert_eq!(run(&mut page, "t.selectionStart"), "12");
+    press(&mut page, "Backspace", word);
+    assert_eq!(run(&mut page, "t.value"), "one  two");
+    run(&mut page, "t.value='cafe\\u0301ine tea';t.setSelectionRange(0,0)");
+    press(&mut page, "Delete", word);
+    assert_eq!(run(&mut page, "t.value"), " tea");
+}
+
+#[test]
+fn character_steps_leave_international_email_edits_visible() {
+    let mut page = load("<input type=email id=q>");
+    run(&mut page, "q.focus()");
+    page.paste(&Clip::from("user@cafe\u{301}.org".to_owned()));
+    keys(&mut page, "ArrowLeft ArrowLeft ArrowLeft ArrowLeft");
+    press(&mut page, "ArrowLeft", SHIFT);
+    assert_eq!(page.copy(false).unwrap().text, "e\u{301}");
+    write(&mut page, "e");
+    assert_eq!(run(&mut page, "q.value"), "user@cafe.org");
+}
+
+#[test]
+fn character_steps_follow_the_clicked_and_dragged_letters() {
+    let mut page = load("<input id=q style='width:360px;height:30px;font:inherit;border:0'>");
+    run(&mut page, "q.value='cafe\\u0301ine tea'");
+    page.click(16.0, 15.0);
+    page.click(16.0, 15.0);
+    assert_eq!(run(&mut page, "String(getSelection())"), "cafe\u{301}ine");
+    keys(&mut page, "Home");
+    run(&mut page, "q.value='a👩🏽‍💻b'");
+    page.mouse_pressed(0.5, 15.0, 0, Modifiers::default());
+    for x in 1..80 {
+        page.mouse_moved(x as f32, 15.0, Modifiers::default());
+        let end = run(&mut page, "q.selectionEnd");
+        assert!(matches!(end.as_str(), "0" | "1" | "8" | "9"), "at {x}: {end}");
+    }
+    page.mouse_released(80.0, 15.0, 0, Modifiers::default());
+    assert_eq!(run(&mut page, "q.selectionEnd"), "9");
+}
+
+#[test]
+fn character_steps_in_rich_text_report_the_range_that_is_actually_deleted() {
+    let mut page = load(
+        "<div id=e contenteditable></div><script>
+         let seen;e.onbeforeinput=ev=>{let r=ev.getTargetRanges()[0];seen=r.startOffset+':'+r.endOffset};
+         function start(s,n){e.textContent=s;e.focus();getSelection().collapse(e.firstChild,n)}
+         </script>",
+    );
+    for (letter, left) in [("👩🏽‍💻", ""), ("🇱🇧", ""), ("1\u{fe0f}\u{20e3}", ""), ("ที่", "ที"), ("각", "가")]
+    {
+        let at = 1 + letter.encode_utf16().count();
+        run(&mut page, &format!("start('a{letter}b',{at})"));
+        keys(&mut page, "Backspace");
+        assert_eq!(run(&mut page, "seen"), format!("{}:{at}", 1 + left.encode_utf16().count()));
+        assert_eq!(run(&mut page, "e.textContent"), format!("a{left}b"));
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "e.textContent"), format!("a{letter}b"));
+        run(&mut page, "getSelection().collapse(e.firstChild,1)");
+        keys(&mut page, "Delete");
+        assert_eq!(run(&mut page, "seen"), format!("1:{at}"));
+        assert_eq!(run(&mut page, "e.textContent"), "ab");
+    }
+    run(&mut page, "start('a🇱🇧b',5);e.onbeforeinput=ev=>ev.preventDefault()");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "e.textContent"), "a🇱🇧b");
+}
+
+#[test]
+fn character_steps_in_rich_text_keep_script_offsets_until_the_action_succeeds() {
+    let mut page = load(
+        "<div id=e contenteditable></div><script>
+         let seen; e.onbeforeinput=ev=>{
+            const r=ev.getTargetRanges()[0];seen=[r.startOffset,r.endOffset].join(':');
+            if(window.cancelEdit)ev.preventDefault();
+            if(window.redirectEdit)getSelection().collapse(e.firstChild,0);
+         };
+         function start(s,n){e.textContent=s;e.focus();getSelection().collapse(e.firstChild,n)}
+         </script>",
+    );
+    for host in ["true", "plaintext-only"] {
+        run(&mut page, &format!("e.contentEditable='{host}'"));
+        for (letter, inside) in [("🙂", 2), ("👩🏽‍💻", 3), ("🇱🇧", 3), ("e\u{301}", 2)] {
+            let after = 1 + letter.encode_utf16().count();
+            let setup = format!("start('a{letter}bc',{inside})");
+            run(&mut page, &setup);
+            assert_eq!(run(&mut page, "getSelection().focusOffset"), inside.to_string());
+            keys(&mut page, "ArrowRight");
+            assert_eq!(run(&mut page, "getSelection().focusOffset"), (after + 1).to_string());
+            run(&mut page, &setup);
+            keys(&mut page, "ArrowLeft");
+            assert_eq!(run(&mut page, "getSelection().focusOffset"), "1");
+            run(&mut page, &setup);
+            press(&mut page, "ArrowLeft", SHIFT);
+            assert_eq!(run(&mut page, "String(getSelection())"), letter);
+            run(&mut page, &setup);
+            write(&mut page, "K");
+            assert_eq!(run(&mut page, "seen"), format!("{after}:{after}"));
+            assert_eq!(run(&mut page, "e.textContent"), format!("a{letter}Kbc"));
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "e.textContent"), format!("a{letter}bc"));
+            run(&mut page, &setup);
+            keys(&mut page, "Delete");
+            assert_eq!(run(&mut page, "seen"), format!("{after}:{}", after + 1));
+            assert_eq!(run(&mut page, "e.textContent"), format!("a{letter}c"));
+            run(&mut page, &setup);
+            keys(&mut page, "Backspace");
+            let left = if letter.starts_with('e') { "e" } else { "" };
+            assert_eq!(run(&mut page, "seen"), format!("{}:{after}", 1 + left.len()));
+            assert_eq!(run(&mut page, "e.textContent"), format!("a{left}bc"));
+        }
+    }
+    run(&mut page, "start('a🙂b',2);window.cancelEdit=true");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "[e.textContent,getSelection().focusOffset,seen].join()"), "a🙂b,2,1:3");
+    run(&mut page, "window.cancelEdit=false;window.redirectEdit=true");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "e.textContent"), "Ka🙂b");
+    run(&mut page, "window.redirectEdit=false;start('a🙂b',2)");
+    page.paste(&Clip::from("XY".to_owned()));
+    assert_eq!(run(&mut page, "e.textContent"), "a🙂XYb");
+    run(&mut page, "start('a🙂b',2)");
+    page.compose("あ", None, false);
+    page.compose("愛", None, true);
+    assert_eq!(run(&mut page, "e.textContent"), "a🙂愛b");
+}
+
+#[test]
+fn character_steps_drag_in_masked_and_tightly_spaced_fields() {
+    let mut page = load("<input id=q style='width:360px;height:30px;font:inherit;border:0'>");
+    for kind in ["password", "text"] {
+        let setup = format!("q.type='{kind}';q.style.letterSpacing='-1px';q.value='a👩🏽‍💻b'");
+        run(&mut page, &setup);
+        page.mouse_pressed(1.0, 15.0, 0, Modifiers::default());
+        for x in 2..95 {
+            page.mouse_moved(x as f32, 15.0, Modifiers::default());
+            let end = run(&mut page, "q.selectionEnd");
+            assert!(matches!(end.as_str(), "0" | "1" | "8" | "9"), "{kind} at {x}: {end}");
+        }
+        page.mouse_released(95.0, 15.0, 0, Modifiers::default());
+        assert_eq!(run(&mut page, "[q.selectionStart,q.selectionEnd].join()"), "0,9");
+        if kind == "password" {
+            assert_eq!(run(&mut page, "String(getSelection())"), "");
+        }
+        write(&mut page, "x");
+        assert_eq!(run(&mut page, "q.value"), "x");
+    }
+}
+
+#[test]
 fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
     let mut page = load(&format!("<input id=q><textarea id=t></textarea>{SCRIPT}"));
     run(&mut page, "q.focus()");

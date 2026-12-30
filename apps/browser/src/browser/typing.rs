@@ -9,6 +9,7 @@ use crate::ui::suggestions::{Kind, Suggestion};
 use crate::ui::{FIELD_PADDING, Typed, find, header};
 use spook_engine::{Key, Modifiers, Url};
 use std::borrow::Cow;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Most that are offered at once.
 const MOST: usize = 8;
@@ -109,6 +110,17 @@ impl Typing {
     /// The text up to a place, as it is shown.
     fn shown(&self, at: usize) -> Cow<'_, str> {
         self.part(0..at)
+    }
+
+    /// Measure the displayed text, but take caret positions from the original,
+    /// even when several password bullets stand for one grapheme.
+    fn offset_at(&self, x: f32, measure: impl Fn(&str) -> f32) -> usize {
+        let text = self.edit.text();
+        let places: Vec<_> = text.grapheme_indices(true).map(|(at, _)| at).chain([text.len()]).collect();
+        let width = |at| measure(&self.shown(at));
+        let after = places.partition_point(|at| width(*at) < x).min(places.len() - 1);
+        let before = after.saturating_sub(1);
+        if x - width(places[before]) < width(places[after]) - x { places[before] } else { places[after] }
     }
 }
 
@@ -261,10 +273,9 @@ impl Browser {
             && typing.edit.caret() == text.len()
             && !typing.edit.has_selection()
             && let Some((name, url)) = history.complete(&text)
+            && let Some(rest) = name.get(text.len()..)
+            && typing.edit.complete(rest)
         {
-            if let Some(rest) = name.get(text.len()..) {
-                typing.edit.complete(rest);
-            }
             list.push(Suggestion {
                 kind: Kind::Address,
                 title: String::new(),
@@ -373,14 +384,7 @@ impl Browser {
         let Some(field) = self.typing.as_ref().map(|typing| typing.field) else { return 0 };
         let start = self.text_area(field).map_or(0.0, |(start, _)| start);
         let Some(typing) = &self.typing else { return 0 };
-        let x = x - start + typing.scroll;
-        let text = typing.edit.text();
-        let places: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
-        // Widths grow along with the text.
-        let width = |at: usize| self.shared.text_width(&typing.shown(at));
-        let after = places.partition_point(|at| width(*at) < x).min(places.len() - 1);
-        let before = after.saturating_sub(1);
-        if x - width(places[before]) < width(places[after]) - x { places[before] } else { places[after] }
+        typing.offset_at(x - start + typing.scroll, |text| self.shared.text_width(text))
     }
 
     /// Starts typing in another field of a form.
@@ -494,5 +498,32 @@ impl Browser {
         }
         debug_assert_eq!(before, edit.text().len(), "the text only changes above");
         self.keep_caret_in_view();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graphemes_are_the_only_mouse_stops_in_every_field() {
+        let emoji = "👩🏽\u{200d}💻";
+        let text = format!("a{emoji}b");
+        for field in Field::ALL {
+            let mut typing = Typing::new(field, Edit::from(text.as_str()));
+            // Give every scalar a width, including the joiner, to expose interior stops.
+            let width = |shown: &str| {
+                if field == Field::Password {
+                    assert!(shown.chars().all(|c| c == '•'));
+                }
+                shown.chars().count() as f32
+            };
+            let left = typing.offset_at(2.0, width);
+            let right = typing.offset_at(4.0, width);
+            assert_eq!((left, right), (1, 1 + emoji.len()), "{field:?}");
+            typing.edit.put_caret(left, false);
+            typing.edit.put_caret(right, true);
+            assert_eq!(typing.edit.selected_text(), emoji);
+        }
     }
 }

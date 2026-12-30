@@ -12,6 +12,7 @@ use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Radii, Stroke, StrokeShape};
 use spook_layout::{Fragment, FragmentContent, Rect, control_text, shown_offset, value_offset};
 use spook_text::{FontUnit, Fonts, OutlineCommand, TextShaper};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// `[x, y, width, height]` from the corner of the control's border box.
 type Area = [f32; 4];
@@ -248,11 +249,46 @@ pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]
     let line = control.runs.iter().map(|run| run.y).filter(|top| *top <= y).fold(first.y, f32::max);
     let on_line = || control.runs.iter().filter(|run| run.y == line);
     let run = on_line().rfind(|run| run.x <= x).or(on_line().next())?;
-    let text = &control.text[run.start..run.end];
-    let distance = |at: usize| (control.place(run, run.start + at) - x).abs();
-    let places = text.char_indices().map(|(at, _)| at).chain([text.len()]);
-    let nearest = places.min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
-    let at = value_offset(document, node, &value, run.start + nearest);
+    // A password can show several bullets for one character. Only the
+    // boundaries in the original value are possible insertion points.
+    let masked = document.element(node)?.input_type() == "password";
+    let original = |at| value_offset(document, node, &value, at);
+    let (text, from) = if masked {
+        let from = original(run.start);
+        (&value[from..original(run.end)], from)
+    } else {
+        (&control.text[run.start..run.end], run.start)
+    };
+    // Measure the same prefixes as the painted caret. Shaping every prefix
+    // on every mouse move makes dragging across a long field quadratic.
+    let place = |at: usize| {
+        let at = if masked { shown_offset(document, node, &value, from + at) } else { from + at };
+        control.place(run, at)
+    };
+    let distance = |at| (place(at) - x).abs();
+    let font = run.style.font();
+    let boundaries = || text.grapheme_indices(true).map(|(at, _)| at).chain([text.len()]);
+    let nearest = if font.letter_spacing < 0.0 || font.word_spacing < 0.0 {
+        // Negative spacing can put a later caret before an earlier one.
+        boundaries().min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?
+    } else {
+        let earlier = |at| if run.reversed.is_some() { place(at) > x } else { place(at) < x };
+        let places = (!text.is_ascii()).then(|| boundaries().collect::<Vec<_>>());
+        let at = |index| places.as_ref().map_or(index, |v| v[index]);
+        let (mut low, mut high) = (0usize, places.as_ref().map_or(text.len(), |v| v.len() - 1));
+        while low < high {
+            let mid = low.midpoint(high);
+            if earlier(at(mid)) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let before = at(low.saturating_sub(1));
+        let after = at(low);
+        if distance(after) < distance(before) { after } else { before }
+    };
+    let at = if masked { from + nearest } else { original(from + nearest) };
     Some(value.get(..at)?.encode_utf16().count() as u32)
 }
 

@@ -6,6 +6,7 @@
 
 pub(super) mod date;
 mod slider;
+mod steps;
 pub(crate) mod undo;
 
 use super::capture::{self, Capture};
@@ -24,6 +25,7 @@ use spook_js::{Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
+use steps::word_around;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -689,6 +691,7 @@ fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
     }
     let Some((step, forward)) = step_of(key) else { return false };
     let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
+    let (anchor, focus) = visible_selection(cx, (anchor, focus));
     // Known gap: left is the way back also where text runs the other way.
     let to = window.view.text_step(focus, step, forward).filter(|to| {
         // Text that can be changed is not left.
@@ -1180,6 +1183,7 @@ fn edit_host(cx: &mut Cx, host: NodeId, key: &Key) -> bool {
 fn move_caret(cx: &mut Cx, document: NodeId, host: NodeId, key: &Key) -> bool {
     let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
     let Some((step, forward)) = step_of(key) else { return false };
+    let (anchor, focus) = visible_selection(cx, (anchor, focus));
     if anchor != focus && step == TextStep::Letter {
         let is_reversed = range::compare(&cx.world.document.borrow(), anchor, focus).is_gt();
         let to = if forward == is_reversed { anchor } else { focus };
@@ -1308,37 +1312,22 @@ fn submit_implicitly(cx: &mut Cx, node: NodeId) {
 
 // Editing text.
 
-fn word_around(text: &str, at: u32) -> (u32, u32) {
-    let units: Vec<char> = text.chars().flat_map(|c| std::iter::repeat_n(c, c.len_utf16())).collect();
-    let at = (at as usize).min(units.len().saturating_sub(1));
-    let Some(here) = units.get(at) else { return (0, 0) };
-    let kind = |c: &char| (c.is_alphanumeric() || *c == '_', c.is_whitespace());
-    let same = |c: &&char| kind(c) == kind(here);
-    let start = at - units[..at].iter().rev().take_while(same).count();
-    let end = at + units[at..].iter().take_while(same).count();
-    (start as u32, end as u32)
-}
-
-/// Marks that belong to the character before them.
-fn is_mark(c: char) -> bool {
-    matches!(u32::from(c), 0x300..=0x36F | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0x200D)
+/// A script may collapse the selection inside a visible character. Use the
+/// following caret for user actions without moving the DOM selection before
+/// the page has a chance to cancel the action.
+pub(crate) fn visible_selection(cx: &Cx, (start, end): (Point, Point)) -> (Point, Point) {
+    if start == end
+        && let Some(text) = cx.world.document.borrow().text(start.0)
+    {
+        let at = (start.0, steps::caret(text, start.1));
+        return (at, at);
+    }
+    (start, end)
 }
 
 /// The next place a caret can be, or the end of the next word.
 pub fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
-    let (before, after) = text.split_at(crate::dom::text::byte(text, at));
-    let chars: Vec<char> = if forward { after.chars().collect() } else { before.chars().rev().collect() };
-    let is_word = |c: &&char| c.is_alphanumeric() || **c == '_';
-    let count = if word {
-        let gap = chars.iter().take_while(|c| !is_word(c)).count();
-        gap + chars[gap..].iter().take_while(is_word).count()
-    } else if forward {
-        1 + chars.iter().skip(1).take_while(|c| is_mark(**c)).count()
-    } else {
-        1 + chars.iter().take_while(|c| is_mark(**c)).count()
-    };
-    let length: u32 = chars.iter().take(count).map(|c| c.len_utf16() as u32).sum();
-    if forward { at + length } else { at - length }
+    steps::travel(text, at, forward, word).1
 }
 
 /// What a key does in a text control.
@@ -1384,7 +1373,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     };
     let line_end = |at: u32| {
         let offset = crate::dom::text::byte(&text, at);
-        text[offset..].find('\n').map_or(length(&text), |n| at + length(&text[offset..offset + n]))
+        text[offset..].find('\n').map_or_else(|| length(&text), |n| length(&text[..offset + n]))
     };
     let collapse = start != end && !modifiers.shift && !is_command;
     let target = match key.key.as_str() {
@@ -1398,18 +1387,17 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         "End" => Some(line_end(caret)),
         "ArrowUp" if !is_area || modifiers.meta => Some(0),
         "ArrowDown" if !is_area || modifiers.meta => Some(length(&text)),
-        "ArrowUp" => {
-            let from = line_start(caret);
-            Some(if from == 0 { 0 } else { (line_start(from - 1) + caret - from).min(from - 1) })
-        }
-        "ArrowDown" => {
-            let (from, to) = (line_start(caret), line_end(caret));
-            Some(if to == length(&text) { to } else { (to + 1 + caret - from).min(line_end(to + 1)) })
-        }
+        "ArrowUp" | "ArrowDown" => Some(steps::another_line(&text, caret, key.key == "ArrowDown")),
         _ => None,
     };
     if let Some(at) = target {
-        let anchor = if modifiers.shift { anchor } else { at };
+        let anchor = if !modifiers.shift {
+            at
+        } else if start == end {
+            steps::caret(&text, anchor)
+        } else {
+            anchor
+        };
         cx.world.input.anchor.set(Some(anchor));
         forms::select(cx, node, anchor.min(at), anchor.max(at));
         return true;
@@ -1447,10 +1435,10 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
             let (from, to) = if start != end {
                 (start, end)
             } else if modifiers.meta && !forward {
-                (line_start(start), start)
+                (line_start(start), steps::caret(&text, start))
             } else {
-                let other = step(&text, start, forward, by_word);
-                (start.min(other), start.max(other))
+                let (at, other) = steps::travel(&text, start, forward, by_word);
+                (at.min(other), at.max(other))
             };
             let kind = match (forward, by_word) {
                 (true, true) => "deleteWordForward",
@@ -1704,6 +1692,15 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         {
             return;
         }
+        // The script can put the caret inside a character. Keep explicit
+        // selections and the exact range of an ongoing composition intact.
+        let continuing = is_composing && element.extra.as_ref().is_some_and(|e| e.composing.is_some());
+        let (start, end) = if start == end && !continuing {
+            let at = steps::caret(&old, start);
+            (at, at)
+        } else {
+            (start, end)
+        };
         // Letters that become one in the end may take more room until then.
         let is_limited = !number && (!is_composing || cx.world.input.is_final.get());
         let limit = element.attr("maxlength").filter(|_| is_limited).and_then(super::reflect::parse_integer);
@@ -1711,7 +1708,14 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
             if element.name == "input" { new.replace(['\n', '\r'], "") } else { new.replace("\r\n", "\n") };
         if let Some(limit) = limit.and_then(|l| u32::try_from(l).ok()) {
             let room = limit.saturating_sub(length(&old) - (end - start).min(length(&old)));
-            new = crate::dom::text::slice(&new, 0, room);
+            // A length in UTF-16 units must not split a surrogate pair.
+            let bytes = crate::dom::text::byte(&new, room);
+            // A replacement still removes the selection, even if none of
+            // the inserted characters fit. A rejected keystroke does not edit.
+            if bytes == 0 && !new.is_empty() && start == end && kind == "insertText" {
+                return;
+            }
+            new.truncate(bytes);
         }
         let caret = start + length(&new);
         let text = crate::dom::text::replace(&old, start, end - start, &new);
@@ -1724,7 +1728,6 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let extra = element.extra_mut();
         let before = extra.selection;
         let anchor = cx.world.input.anchor.get().filter(|a| *a == before.1).unwrap_or(before.0);
-        let continuing = is_composing && extra.composing.is_some();
         extra.value = Some(text);
         extra.user_edited = true;
         extra.selection = (caret, caret);

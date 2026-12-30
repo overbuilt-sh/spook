@@ -26,6 +26,7 @@ spook-compositor.workspace = true
 spook-engine.workspace = true
 spook-pdf.workspace = true
 sys-locale = "0.3"
+unicode-segmentation.workspace = true
 winit.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
