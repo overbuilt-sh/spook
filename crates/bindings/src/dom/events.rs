@@ -104,6 +104,8 @@ pub struct Event {
     stopped_now: Cell<bool>,
     in_passive: Cell<bool>,
     pub dispatching: Cell<bool>,
+    /// Unlike target, this stays set after dispatch from a shadow tree.
+    pub was_dispatched: Cell<bool>,
     initialized: Cell<bool>,
     /// Whether a listener threw an exception.
     pub has_thrown: Cell<bool>,
@@ -141,6 +143,7 @@ impl Event {
             stopped_now: Cell::new(false),
             in_passive: Cell::new(false),
             dispatching: Cell::new(false),
+            was_dispatched: Cell::new(false),
             initialized: Cell::new(true),
             has_thrown: Cell::new(false),
             trusted: Cell::new(false),
@@ -567,6 +570,7 @@ fn dispatch_inner(
     let Some(event) = cx.state_of::<Event>(object) else { return true };
     cx.hold(&[target, object]);
     event.dispatching.set(true);
+    event.was_dispatched.set(true);
     let target_node = cx.node_of(target);
     let shown_target = match target_node {
         _ if target_is_document => {

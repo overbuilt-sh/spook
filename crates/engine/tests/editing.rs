@@ -38,6 +38,25 @@ fn press(page: &mut Page, key: &str, modifiers: Modifiers) {
 }
 
 #[test]
+fn beforeinput_keeps_the_original_range_after_deletion() {
+    let mut page = load("<div contenteditable id=q>abc</div>");
+    run(
+        &mut page,
+        "q.focus();getSelection().collapse(q.firstChild,2);
+        let saved,original;q.onbeforeinput=e=>{saved=e;original=e.getTargetRanges()[0]}",
+    );
+    keys(&mut page, "Backspace");
+    assert_eq!(
+        run(
+            &mut page,
+            "const [r]=saved.getTargetRanges();
+        [q.textContent,r===original,r.startContainer===q.firstChild,r.startOffset,r.endOffset].join()"
+        ),
+        "ac,true,true,1,2"
+    );
+}
+
+#[test]
 fn word_deletion_reports_content_when_a_range_is_selected() {
     let word = Modifiers {
         alt: cfg!(target_os = "macos"),
