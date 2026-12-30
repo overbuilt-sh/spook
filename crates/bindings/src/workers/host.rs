@@ -1,17 +1,21 @@
 //! A world without a page around it.
 
+use super::fonts::WorkerFonts;
 use crate::embedder::{
-    Embedder, Loader, Navigation, Picture, PictureSource, Policies, Rect, Request, Response, Scrolling,
+    Embedder, FontState, Loader, Navigation, Picture, PictureSource, Policies, Rect, Request, Response,
+    Scrolling,
 };
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::post::Post;
 use crate::region::Region;
 use crate::service_workers::ServiceWorkers;
+use spook_css::font::FontFace;
 use spook_dom::NodeId;
 use spook_encoding::Encoding;
 use spook_net::{Cookies, Place, ScriptCookies};
 use spook_storage::Stores;
-use std::cell::OnceCell;
+use spook_text::FontData;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +37,7 @@ pub struct Host {
     /// The number of the service worker that this is for, if it is for one.
     service: Option<u64>,
     fonts: OnceCell<Rc<spook_text::Fonts>>,
+    own_fonts: RefCell<WorkerFonts>,
     /// Whether the parent knows that something was drawn, and did not look yet.
     has_drawn: Arc<AtomicBool>,
 }
@@ -58,6 +63,7 @@ impl Host {
             services,
             service,
             fonts: OnceCell::new(),
+            own_fonts: RefCell::default(),
             has_drawn: Arc::default(),
         }
     }
@@ -188,6 +194,37 @@ impl Embedder for Host {
 
     fn fonts(&self) -> Rc<spook_text::Fonts> {
         self.fonts.get_or_init(|| Rc::new(spook_text::Fonts::new())).clone()
+    }
+
+    fn add_fonts(&self, faces: Vec<Rc<FontFace>>) {
+        self.own_fonts.borrow_mut().select(&self.fonts(), &faces);
+    }
+
+    fn change_font(&self, old: &Rc<FontFace>, new: &Rc<FontFace>) {
+        self.own_fonts.borrow_mut().change(&self.fonts(), old, new);
+    }
+
+    /// Scripts ask the loader for what is not in `data`.
+    fn load_font(&self, face: &Rc<FontFace>, data: Option<Vec<u8>>) {
+        match data {
+            Some(data) => {
+                let unpack = std::panic::AssertUnwindSafe(|| FontData::unpack(data));
+                self.finish_font(face, std::panic::catch_unwind(unpack).unwrap_or(None));
+            }
+            None => self.own_fonts.borrow_mut().start(&self.fonts(), face),
+        }
+    }
+
+    fn finish_font(&self, face: &Rc<FontFace>, data: Option<FontData>) {
+        self.own_fonts.borrow_mut().finish(&self.fonts(), face, data);
+    }
+
+    fn font_state(&self, face: &Rc<FontFace>) -> FontState {
+        self.own_fonts.borrow_mut().state(&self.fonts(), face)
+    }
+
+    fn is_loading_fonts(&self) -> bool {
+        self.own_fonts.borrow().is_loading()
     }
 
     fn surface_changed(&self) {

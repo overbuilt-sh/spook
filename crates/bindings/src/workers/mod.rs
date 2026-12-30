@@ -3,6 +3,7 @@
 //! Every worker has a runtime and a world that nothing else can touch. What goes
 //! in and out are copies, by way of its post box.
 
+mod fonts;
 mod host;
 mod scope;
 

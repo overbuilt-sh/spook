@@ -333,6 +333,7 @@ pub const WORKER_SCOPE: Interface = interface("WorkerGlobalScope")
         Get("self", this_scope),
         Get("location", |cx| cx.cached("location", |cx| cx.create("WorkerLocation", ()))),
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("WorkerNavigator", ()))),
+        Get("fonts", crate::cssom::fonts::of_document),
         Method("importScripts", 0, import_scripts),
         Handler("onerror"),
         Handler("onlanguagechange"),

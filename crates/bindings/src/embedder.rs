@@ -682,6 +682,9 @@ pub trait Embedder {
     /// Loads a font, or takes it from `data`.
     fn load_font(&self, _face: &std::rc::Rc<FontFace>, _data: Option<Vec<u8>>) {}
 
+    /// Lets a font of a worker be what was found for it, or nothing.
+    fn finish_font(&self, _face: &std::rc::Rc<FontFace>, _data: Option<spook_text::FontData>) {}
+
     fn font_state(&self, _face: &std::rc::Rc<FontFace>) -> FontState {
         FontState::Unloaded
     }
