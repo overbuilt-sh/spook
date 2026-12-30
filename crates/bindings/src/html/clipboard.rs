@@ -119,6 +119,20 @@ fn copied_href(base: &Url, raw: &str) -> Option<String> {
 /// install a base element in the receiving document.
 pub fn prepare_copy(document: &mut Document, fragment: NodeId, base: &Url) {
     clean(document, fragment);
+    // HTML parsing consumes one LF immediately after <pre>. Compensate
+    // only in the detached HTML copy, after cleaning may have removed the
+    // first child. A newline inside <code> is already preserved.
+    let leading: Vec<_> = document
+        .descendants(fragment)
+        .filter(|n| document.element(*n).is_some_and(|e| e.is_html("pre")))
+        .filter_map(|n| document.first_child(n))
+        .filter(|n| document.text(*n).is_some_and(|text| text.starts_with('\n')))
+        .collect();
+    for node in leading {
+        if let Some(NodeData::Text(text)) = document.data_mut(node) {
+            text.insert(0, '\n');
+        }
+    }
     let links: Vec<_> = document
         .descendants(fragment)
         .filter(|n| document.element(*n).is_some_and(|e| e.is_html("a")))
