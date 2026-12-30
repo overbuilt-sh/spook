@@ -160,6 +160,165 @@ fn failed_history_writes_preserve_the_entry_and_first_exception() {
     assert_eq!(page.evaluate(script).as_deref(), Ok("1"));
 }
 
+/// Rows with the renderer's yellow highlight, in a 200 by 100 viewport.
+fn article_rows(page: &mut Page) -> [bool; 5] {
+    let mut pixels = vec![0; 200 * 100 * 4];
+    assert!(page.render(&mut pixels, 200, 100, 1.0));
+    let mut rows = [false; 5];
+    for (row, band) in pixels.chunks_exact(200 * 20 * 4).enumerate() {
+        rows[row] = band.chunks_exact(4).any(|pixel| pixel[..3] == [255, 224, 102]);
+    }
+    rows
+}
+
+#[test]
+fn article_paints_only_the_matched_range_without_selecting_or_finding_it() {
+    let url = serve(|path| {
+        html(path, "<style>body{margin:0;font:12px/14px monospace}div{height:17px;padding-top:3px}</style>\
+            <div>Before</div><div>Start</div><div>in <b>between</b></div><div>End</div><div>After</div>")
+    });
+    let mut page = at(url.join("#:~:text=before-,start,end,-after").unwrap());
+    let expected = [false, true, true, true, false];
+    assert_eq!(article_rows(&mut page), expected);
+    expect(&mut page, "getSelection().rangeCount + ':' + getSelection().toString()", "0:");
+    assert!(!page.is_searched());
+    assert_eq!(page.found().count, 0);
+    page.drop_boxes();
+    assert_eq!(article_rows(&mut page), expected);
+    page.evaluate("location.hash = 'other'; 0").unwrap();
+    page.wait();
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn oversized_article_range_scrolls_without_a_partial_highlight() {
+    let url = serve(|path| {
+        let middle = "<span>word </span>".repeat(2050);
+        html(path, &format!("<div style='height:900px'></div>Start {middle}end"))
+    });
+    let mut page = at(url.join("#:~:text=start,end").unwrap());
+    expect(&mut page, "scrollY > 700", "true");
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn back_restores_the_saved_offset_without_replaying_private_article_text() {
+    let url = serve(|path| {
+        html(path, "<div id='intro' style='height:900px'></div>Destination<div style='height:600px'></div>")
+    });
+    let mut page = at(url.join("#intro:~:text=Destination").unwrap());
+    assert!(article_rows(&mut page).contains(&true));
+    page.evaluate("scrollTo(0,230); history.pushState(null,'','#next'); scrollTo(0,500)").unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    expect(&mut page, "location.hash + ':' + scrollY", "#intro:230");
+    expect(&mut page, "new URL(navigation.currentEntry.url).hash", "#intro");
+    page.scroll_to(900.0);
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn explicit_scroll_to_the_current_offset_cancels_a_pending_article_match() {
+    let url = serve(|path| {
+        html(path, "<div style='height:900px'></div>Destination<script>scrollTo(0,0)</script>")
+    });
+    let mut page = at(url.join("#:~:text=Destination").unwrap());
+    expect(&mut page, "scrollY", "0");
+    page.scroll_to(900.0);
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn same_origin_redirect_keeps_only_its_anchor_and_never_matches_text() {
+    let url = serve(|path| {
+        if path == "/from" {
+            return "HTTP/1.1 302 Found\r\nLocation: /to#intro:~:text=Destination\r\n\
+                Content-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
+        }
+        html(path, "<style>body{margin:0}</style><script>log.push(location.hash)</script>\
+            <div style='height:150px'></div><div id=intro style='height:900px'></div>Destination")
+    });
+    let mut page = at(url.join("from#:~:text=Destination").unwrap());
+    expect(&mut page, "[log[0],location.hash,scrollY].join()", "#intro,#intro,150");
+    page.scroll_to(1050.0);
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn article_highlight_does_not_return_from_history() {
+    let url = serve(|path| html(path, "First   <b>match</b>"));
+    let mut page = at(url.join("#:~:text=first%20match").unwrap());
+    assert!(article_rows(&mut page).contains(&true));
+    page.navigate(url.join("/next").unwrap());
+    page.wait();
+    assert_eq!(article_rows(&mut page), [false; 5]);
+    page.go_back();
+    page.wait();
+    expect(&mut page, "location.pathname", "/");
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn article_text_is_private_and_takes_precedence_over_the_anchor() {
+    let url = serve(|path| {
+        html(path, "<script>log.push(location.hash)</script><div id='intro'>cat naps</div>\
+            <div hidden>cat nap</div><div style='height:900px'></div>Cat <b>nap</b>")
+    });
+    let mut page = at(url.join("#intro:~:text=cat%20nap").unwrap());
+    expect(&mut page, "log[0] + ':' + location.hash", "#intro:#intro");
+    expect(&mut page, "scrollY > 700", "true");
+}
+
+#[test]
+fn article_context_selects_the_right_occurrence_and_scrolls_to_the_range_start() {
+    let url = serve(|path| {
+        html(path, "<div id='intro'>old chapter</div><div style='height:900px'></div>\
+            <p>New <b>chapter</b></p><div style='height:900px'></div><p>Conclusion, here</p>")
+    });
+    let mut page = at(url.join("#intro:~:text=new-,chapter,conclusion%2C,-here").unwrap());
+    expect(&mut page, "location.hash", "#intro");
+    expect(&mut page, "scrollY > 700 && scrollY < 1200", "true");
+}
+
+#[test]
+fn article_range_needs_a_visible_end_and_matching_suffix() {
+    let url = serve(|path| {
+        html(path, "<div id='intro'>Start</div><div style='height:900px'></div>\
+            <p>Chapter</p><p hidden>End here</p><p>End elsewhere</p>")
+    });
+    let mut page = at(url.join("#intro:~:text=chapter,end,-here").unwrap());
+    expect(&mut page, "scrollY", "0");
+}
+
+#[test]
+fn article_text_falls_back_to_the_anchor_and_requires_user_navigation() {
+    let url = serve(|path| {
+        html(path, "<div style='height:900px'></div><div id='end'>The Destination ends here</div>")
+    });
+    let mut page = at(url.join("#end:~:text=missing").unwrap());
+    expect(&mut page, "scrollY > 700", "true");
+    page.evaluate("location.href = '/other#:~:text=the-,Destination,ends,-here'; 0").unwrap();
+    page.wait();
+    expect(&mut page, "location.pathname + location.hash + ':' + scrollY", "/other:0");
+    page.scroll_to(900.0);
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn article_text_does_not_follow_a_cross_origin_redirect() {
+    let other = serve(|path| html(path, "<div style='height:900px'></div>The Destination ends here"));
+    let target = other.clone();
+    let url = serve(move |_| {
+        format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    });
+    let mut page = at(url.join("#:~:text=the-,Destination,ends,-here").unwrap());
+    expect(&mut page, "location.href", other.as_str());
+    expect(&mut page, "scrollY", "0");
+    page.scroll_to(900.0);
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
 fn with_form(markup: &'static str) -> Url {
     serve(move |path| html(path, if path == "/form" { markup } else { "" }))
 }
@@ -980,6 +1139,29 @@ fn discarded_panels_do_not_restore_across_a_redirect() {
     evict_and_return(&mut page, &url);
     let state = "[document.title,pane.scrollTop,scrollY,q.value,log.length].join()";
     assert_eq!(page.evaluate(state).unwrap(), "/new,0,0,,0");
+}
+
+#[test]
+fn back_to_a_redirected_article_carries_neither_scroll_nor_highlight_across_origins() {
+    let content = "<div style='height:900px'></div>Destination";
+    let other = serve(move |path| html(path, content));
+    let mut first = true;
+    let url = serve(move |path| {
+        if path != "/article" {
+            return html(path, "");
+        }
+        if std::mem::take(&mut first) {
+            return response("200 OK\r\nCache-Control: no-store", path, content);
+        }
+        format!("HTTP/1.1 302 Found\r\nLocation: {other}new#:~:text=Destination\r\n\
+            Content-Length: 0\r\nConnection: close\r\n\r\n")
+    });
+    let mut page = at(url.join("article#:~:text=Destination").unwrap());
+    assert!(article_rows(&mut page).contains(&true));
+    evict_and_return(&mut page, &url);
+    expect(&mut page, "[document.title,location.hash,scrollY].join()", "/new,,0");
+    page.scroll_to(900.0);
+    assert_eq!(article_rows(&mut page), [false; 5]);
 }
 
 fn evict_and_return(page: &mut Page, url: &Url) {
