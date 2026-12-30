@@ -436,6 +436,29 @@ fn cue_white_space_defaults_and_cascades_separately_from_the_video() {
 }
 
 #[test]
+fn cue_visibility_competes_per_node_and_stays_local_to_the_track() {
+    let page = Page::new(
+        "video::cue { visibility: hidden } ::cue(rt) { visibility: visible }",
+        "<video></video>",
+    );
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    assert!(video.visible && !parts.cue.as_ref().unwrap().visible);
+    let document = &parts.cue_classes;
+    let sheet = "::cue { visibility: visible !important }
+        ::cue(rt) { visibility: collapse }";
+    let local = document.with_track(&spook_css::CueClasses::from_webvtt(&[sheet.into()]));
+    for (rules, visible) in [(&local, true), (document, false)] {
+        let root = rules.root_style();
+        assert_eq!(root.visible, Some(visible));
+        let ruby = rules.apply_tag(root, "ruby", "", &[], None, None);
+        assert_eq!(ruby.visible, Some(visible));
+        let rt = rules.apply_tag(ruby, "rt", "", &[], None, None);
+        assert_eq!(rt.visible, Some(!visible));
+    }
+}
+
+#[test]
 fn ruby_ink_cascades_independently_of_root_white_space_and_opacity() {
     use spook_css::text::Spaces;
     let page = Page::new(

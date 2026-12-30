@@ -286,8 +286,15 @@ impl Row {
     fn draw(&self, area: Area, baseline: f32, ink: &Ink, items: &mut Vec<DisplayItem>) {
         let [x, y, _, step] = area;
         let underlined = ink.decoration.is_some_and(|d| d.lines.under);
+        let gaps = self.runs.iter().any(|r| !r.annotation && r.scoped.visible == Some(false));
         for run in &self.runs {
+            if run.scoped.visible == Some(false) {
+                continue;
+            }
             let left = x + run.x;
+            if gaps && !run.annotation {
+                ink.decorate([left, y, run.shaped.width, step], baseline, items);
+            }
             let (top, height, baseline, size) = if run.annotation {
                 let height = step * 0.5;
                 let top = y - height;
@@ -318,7 +325,9 @@ impl Row {
                 items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
             }
         }
-        ink.decorate(area, baseline, items);
+        if !gaps {
+            ink.decorate(area, baseline, items);
+        }
     }
 }
 
@@ -668,7 +677,8 @@ impl Lines {
         let space = whitespace(root);
         let collapse = space.collapses_spaces();
         let inherited = CueStyle {
-            underline: root.underline.filter(|&under| under),
+            visible: root.visible,
+            underline: root.underline.filter(|&under| under && root.visible != Some(false)),
             ..CueStyle::default()
         };
         let base = classes.apply(inherited, &cue.language, &[]);
@@ -691,6 +701,10 @@ impl Lines {
                 }
                 let past = if index + 1 == span.scopes.len() { span.past } else { None };
                 let voice = scope.voice.as_deref();
+                // A visible child cannot resurrect a hidden ancestor's background.
+                if style.visible == Some(false) {
+                    style.background = None;
+                }
                 style = classes.apply_tag(style, scope.tag, language, &scope.classes, voice, past);
             }
             style
@@ -1011,13 +1025,17 @@ impl Caption {
             let Some([left, visible_top, w, h]) = layout.visible() else { continue };
             let opacity =
                 layout.root.opacity.map_or_else(|| cue.map_or(1.0, |c| c.opacity), |a| f32::from(a) / 255.0);
-            if opacity <= 0.0 {
+            let visible = layout.root.visible != Some(false);
+            if opacity <= 0.0
+                || !visible
+                    && !layout.rows.iter().flat_map(|row| &row.runs).any(|r| r.scoped.visible == Some(true))
+            {
                 continue;
             }
             let background = layout.root.background.unwrap_or(background);
             let ink = Ink {
                 color: layout.root.color.unwrap_or(ink.color),
-                decoration: ink.decoration.filter(|_| layout.root.underline.is_none()),
+                decoration: ink.decoration.filter(|_| visible && layout.root.underline.is_none()),
                 ..ink
             };
             if !clipped {
@@ -1041,7 +1059,7 @@ impl Caption {
                 // annotation and full-size base together within those slots.
                 let height = if row.ruby { step * 2.0 } else { step };
                 let rect = [left - size * 0.25, top, row.width + size * 0.5, height];
-                if background.a != 0 {
+                if visible && background.a != 0 {
                     items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
                 }
                 let base = if row.ruby { top + step * 0.75 } else { top };
@@ -1389,6 +1407,67 @@ mod tests {
         let rows = wrap("<ruby>e<rt>&#x301;</ruby>");
         assert!(!rows[0].ruby);
         assert_eq!(&*rows[0].runs[0].shaped.text, "e\u{301}");
+    }
+
+    #[test]
+    fn hidden_cue_keeps_ruby_slots_and_can_reveal_only_the_reading() {
+        let fonts = Fonts::new();
+        let style = ComputedStyle::default();
+        let cue = webvtt::Caption::parse("X<ruby>A<rt>note</ruby>Y", Settings::default());
+        let sheet = "::cue { visibility: hidden; opacity: .5; background: red }
+            ::cue(ruby) { background: lime }
+            @media (max-height: 400px) { ::cue(rt) { visibility: visible } }
+            @media (max-height: 200px) { ::cue { visibility: visible } }";
+        let rules = CueClasses::from_webvtt(&[sheet.into()]);
+        assert!(Lines::wrap(&style.font(), 320.0, &fonts, &cue, 1, &rules).is_empty());
+        let caption = Caption::new(vec![(cue, rules)]);
+        let mut placement = None;
+        for height in [500.0, 300.0, 100.0, 500.0] {
+            let mut items = Vec::new();
+            let film = (Radii::default(), Viewport::screen(800.0, height));
+            caption.draw([0.0, 0.0, 320.0, 160.0], film, 0.0, &style, &fonts, &mut items);
+            let cache = caption.layout.borrow();
+            let layout = &cache.as_ref().unwrap().boxes[0];
+            assert_eq!(Row::cost(&layout.rows), 2);
+            let rect = layout.placed.unwrap();
+            assert_eq!(*placement.get_or_insert(rect), rect);
+            if height > 400.0 {
+                assert!(items.is_empty());
+            } else if height > 200.0 {
+                assert!(matches!(items.as_slice(), [
+                    DisplayItem::PushClip { .. },
+                    DisplayItem::PushClip { .. },
+                    DisplayItem::PushOpacity(_),
+                    DisplayItem::Text { shaped, .. },
+                    DisplayItem::Pop,
+                    DisplayItem::Pop,
+                    DisplayItem::Pop,
+                ] if &*shaped.text == "note"));
+            } else {
+                assert!(items.iter().any(|item| matches!(item, DisplayItem::Rect { .. })));
+                assert!(items.iter().any(|item| matches!(
+                    item, DisplayItem::Text { shaped, .. } if &*shaped.text == "A"
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_scope_keeps_advance_but_paints_no_background_or_underline() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let cue = webvtt::Caption::parse("A<u>hidden</u>B", Settings::default());
+        let sheet = "::cue(u) { visibility: collapse; background: red }";
+        let rules = CueClasses::from_webvtt(&[sheet.into()]);
+        let rows = Lines::wrap(&font, 400.0, &fonts, &cue, 1, &rules);
+        let row = &rows[0];
+        let mut items = Vec::new();
+        let metrics = fonts.metrics(&font);
+        let ink = Ink { size: font.size, color: Color::WHITE, metrics, decoration: None };
+        row.draw([0.0, 0.0, row.width, 25.0], 20.0, &ink, &mut items);
+        assert_eq!(items.len(), 2);
+        assert!(matches!(&items[1], DisplayItem::Text { shaped, origin, .. }
+            if &*shaped.text == "B" && origin[0] == row.runs[2].x && origin[0] > row.runs[0].advance));
     }
 
     #[test]

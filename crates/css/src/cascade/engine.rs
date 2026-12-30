@@ -1041,6 +1041,7 @@ impl StyleEngine {
                                 | Longhand::FontFamily
                                 | Longhand::LineHeight
                                 | Longhand::Opacity
+                                | Longhand::Visibility
                                 | Longhand::FontWeight
                                 | Longhand::FontStyle
                                 | Longhand::Color
@@ -1099,10 +1100,11 @@ impl StyleEngine {
                     compute(matched, Some(&style), parent, root, effects, Some(*part));
                 std::iter::once(&mut computed).chain(&mut own).for_each(|style| settle(style, Some(*part)));
                 if *part == PseudoElement::Cue {
-                    // Layout reads these from the merged rule set so that
-                    // whitespace changes also invalidate the shaped rows.
+                    // Keep the document winners in the merged rule set for
+                    // responsive layout and inherited cue visibility.
                     for (_, _, property, value, _) in &mut rules {
                         match property {
+                            Longhand::Visibility => value.visible = Some(computed.visible),
                             Longhand::WhiteSpaceCollapse => value.spaces = Some(computed.white_space.spaces),
                             Longhand::TextWrapMode => value.wraps = Some(computed.white_space.wraps),
                             _ => {}
@@ -1130,6 +1132,7 @@ impl StyleEngine {
                     matches!(
                         d.property,
                         Longhand::Color
+                            | Longhand::Visibility
                             | Longhand::BackgroundColor
                             | Longhand::FontWeight
                             | Longhand::FontStyle
@@ -1149,6 +1152,7 @@ impl StyleEngine {
                     };
                     let mut value = CueStyle::default();
                     match property {
+                        Longhand::Visibility => value.visible = Some(computed.visible),
                         Longhand::Color => value.color = Some(computed.color),
                         Longhand::BackgroundColor => value.background = Some(computed.background_color),
                         Longhand::FontWeight => value.weight = Some(computed.font_weight),
