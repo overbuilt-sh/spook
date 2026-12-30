@@ -1174,7 +1174,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         return false;
     }
     if let Some(node) = focused.filter(|node| is_text(cx, *node)) {
-        return edit(cx, node, key);
+        return reachable(cx, node) && edit(cx, node, key);
     }
     if let Some(host) = typing::host_in_use(cx)
         && edit_host(cx, host, key)
@@ -1566,6 +1566,9 @@ pub enum Typed<'a> {
 
 /// Changes a text control where its caret is. Returns whether that is allowed.
 pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
+    if !reachable(cx, node) {
+        return false;
+    }
     let selection = {
         let document = cx.world.document.borrow();
         let element = document.element(node).filter(|e| e.is_text_control() && e.attr("readonly").is_none());
@@ -1675,11 +1678,17 @@ pub fn finish_composing(vm: &mut Vm, world: &Rc<World>) {
     });
 }
 
+/// A handler can hide the field before the next rendering step moves
+/// focus. Do not send it an edit while it is inaccessible.
+fn reachable(cx: &Cx, node: NodeId) -> bool {
+    !cx.world.document.borrow().is_inert(node) && cx.view_of(node).hidden_ancestor(node).is_none()
+}
+
 /// The part of a control's text that an input method changes, or what is
 /// selected if none does that yet. Nothing if the user cannot change the text.
 fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)> {
     let document = cx.world.document.borrow();
-    if document.interaction().focused != Some(node) {
+    if document.interaction().focused != Some(node) || !reachable(cx, node) {
         return None;
     }
     let element = document.element(node)?;

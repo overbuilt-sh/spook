@@ -3481,6 +3481,28 @@ impl Embedder for View {
         self.style_of(node)
     }
 
+    fn hidden_ancestor(&self, node: NodeId) -> Option<NodeId> {
+        // Style is enough here. Looking up each ancestor's computed values
+        // separately would repeat style and layout work on every key.
+        self.update_styles();
+        let document = self.document.borrow();
+        let styles = self.styles.borrow();
+        let mut hidden = None;
+        let mut visible = false;
+        let mut root = node;
+        for outer in document.flat_ancestors(node) {
+            root = outer;
+            let Some(style) = styles.map().get(&outer) else { continue };
+            visible |= style.visible;
+            if !visible || style.display == Display::None || style.skips_content() {
+                hidden = Some(outer);
+            }
+        }
+        // An unassigned child or superseded slot fallback has a DOM
+        // parent, but its flat ancestors never reach the document.
+        if document.parent(root).is_some() { Some(root) } else { hidden }
+    }
+
     fn holds_absolute(&self, node: NodeId) -> bool {
         self.style_of(node).is_some_and(|style| style.contains_absolute())
     }
