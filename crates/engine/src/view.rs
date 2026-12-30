@@ -4238,6 +4238,11 @@ impl Embedder for View {
         {
             return Some(text);
         }
+        if property == "line-height"
+            && let Some(text) = style.typed_line_height()
+        {
+            return Some(text);
+        }
         if property == "transform-origin" {
             let document = self.document.borrow();
             let shape =

@@ -1,6 +1,6 @@
 //! How text is written and wrapped: <https://drafts.csswg.org/css-text/>
 
-use super::decoration::UnderlinePosition;
+use super::decoration::{UnderlinePosition, UnderlineSide};
 use super::emphasis;
 use super::inline::TextEdge;
 use super::writing::{Combine, Orientation};
@@ -22,19 +22,21 @@ pub struct TextStyle {
     pub word_break: WordBreak,
     pub line_break: LineBreak,
     pub autospace: TextAutospace,
-    /// Whether soft hyphens allow breaks.
-    pub hyphens: bool,
+    /// Whether words may be cut with a hyphen.
+    pub hyphens: Hyphens,
     /// What shows where a word is broken, if not a hyphen.
     pub hyphen: Option<Rc<str>>,
     /// `None` is `auto`.
     pub align_last: Option<TextAlign>,
-    /// Whether `text-align: justify` may stretch lines.
-    pub justifies: bool,
+    /// Where `text-align: justify` stretches lines, if it may.
+    pub justifies: Justify,
     /// How lines are chosen: `auto`, `balance` and the rest.
     pub wrap_style: TextWrapStyle,
     /// How far underlines are below the baseline. `None` is `auto`.
     pub underline_offset: Option<LengthPercentage>,
     pub underline_position: UnderlinePosition,
+    /// The side of vertical text that underlines are asked for.
+    pub underline_side: Option<UnderlineSide>,
     /// Whether underlines stop around letters that they would cross.
     pub skips_ink: bool,
     pub emphasis_style: emphasis::Style,
@@ -60,13 +62,14 @@ impl Default for TextStyle {
             word_break: WordBreak::Normal,
             line_break: LineBreak::Auto,
             autospace: TextAutospace::NONE,
-            hyphens: true,
+            hyphens: Hyphens::Manual,
             hyphen: None,
             align_last: None,
-            justifies: true,
+            justifies: Justify::Auto,
             wrap_style: TextWrapStyle::Auto,
             underline_offset: None,
             underline_position: UnderlinePosition::Auto,
+            underline_side: None,
             skips_ink: true,
             emphasis_style: emphasis::Style::None,
             emphasis_color: None,
@@ -75,6 +78,50 @@ impl Default for TextStyle {
             combines: Combine::None,
             box_edges: None,
         }
+    }
+}
+
+/// <https://drafts.csswg.org/css-text/#hyphens-property>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hyphens {
+    /// Soft hyphens do not count either.
+    None,
+    /// Only soft hyphens allow breaks.
+    Manual,
+    /// The same, as nothing here knows where else words can be cut.
+    Auto,
+}
+
+impl Hyphens {
+    pub(crate) const NAMES: [(&'static str, Self); 3] =
+        [("none", Self::None), ("manual", Self::Manual), ("auto", Self::Auto)];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::NAMES[self as usize].0
+    }
+}
+
+/// <https://drafts.csswg.org/css-text/#text-justify-property>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Justify {
+    Auto,
+    None,
+    InterWord,
+    InterCharacter,
+}
+
+impl Justify {
+    pub(crate) const NAMES: [(&'static str, Self); 5] = [
+        ("auto", Self::Auto),
+        ("none", Self::None),
+        ("inter-word", Self::InterWord),
+        ("inter-character", Self::InterCharacter),
+        // An old name of the one before.
+        ("distribute", Self::InterCharacter),
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::NAMES[self as usize].0
     }
 }
 

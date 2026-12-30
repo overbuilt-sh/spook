@@ -4,7 +4,7 @@
 //! Most elements set none of them, so an element only stores those that differ
 //! from what they are at first.
 
-use super::property::{Value, color, keyword, length, non_negative_length, number};
+use super::property::{Value, color, keyword, length, non_negative_length, non_negative_number, number};
 use super::{Color, Length, LengthPercentage, calc, path};
 use crate::syntax::{Cursor, Token, tokenize};
 use std::rc::Rc;
@@ -338,7 +338,7 @@ pub(super) fn value(mut cursor: Cursor, property: SvgProperty) -> Option<SvgValu
     let value = match property.grammar() {
         Grammar::Words(words) => word(&mut cursor, words)?,
         Grammar::Opacity => SvgValue::Number(calc::share(&mut cursor)?),
-        Grammar::Number => SvgValue::Number(number(&mut cursor).filter(|n| *n >= 0.0)?),
+        Grammar::Number => SvgValue::Number(non_negative_number(&mut cursor)?),
         Grammar::Color => SvgValue::Color(plain_color(&mut cursor)?),
         Grammar::Paint => match super::content::url(&mut cursor) {
             Some(address) => {

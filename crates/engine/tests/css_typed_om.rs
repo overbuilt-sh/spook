@@ -195,3 +195,20 @@ fn nonnegative_properties_clamp_calculations_but_reject_negative_literals() {
         [el.style.width, computed.get('width'), el.getBoundingClientRect().width].join()";
     assert_eq!(page.evaluate(script).unwrap(), "calc(-20%),0%,0");
 }
+
+#[test]
+fn computed_maps_keep_numbers_and_values_with_several_parts() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<!doctype html><div style='font-size: 10px; line-height: 1.5; border-top-left-radius: 4px;
+            border-image-slice: 3'></div>",
+        None,
+    );
+    page.wait();
+    let script = "const el = document.querySelector('div'), map = el.computedStyleMap();
+        const plain = name => Object.getPrototypeOf(map.get(name)) === CSSStyleValue.prototype;
+        const own = [map.get('line-height').value, map.get('line-height').unit, getComputedStyle(el).lineHeight];
+        el.style.lineHeight = '200%';
+        [...own, map.get('line-height'), plain('border-top-left-radius'), plain('border-image-slice')].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "1.5,number,15px,20px,true,true");
+}

@@ -1394,3 +1394,64 @@ fn containment_is_written_out() {
         assert_eq!(computed.as_deref(), expected.or(Some("none")));
     }
 }
+
+#[test]
+fn computed_text_says_what_was_declared() {
+    let html = "<div id=t></div>";
+    for (name, declared, computed) in [
+        ("mix-blend-mode", "color-dodge", "color-dodge"),
+        ("will-change", "Scroll-Position, transform, --Own", "Scroll-Position, transform, --Own"),
+        ("will-change", "AUTO", "auto"),
+        ("hyphens", "auto", "auto"),
+        ("hyphens", "none", "none"),
+        ("hyphenate-character", "'/'", "\"/\""),
+        ("text-justify", "inter-word", "inter-word"),
+        ("text-justify", "distribute", "inter-character"),
+        ("text-decoration-skip-ink", "none", "none"),
+        ("text-underline-position", "left under", "under left"),
+        ("text-underline-position", "right", "right"),
+        ("outline-style", "auto", "auto"),
+        ("outline-style", "dashed", "dashed"),
+        ("font-kerning", "none", "none"),
+        ("font-feature-settings", "'tnum', 'dlig' 3, 'tnum' off", "\"dlig\" 3, \"tnum\" 0"),
+        ("font-synthesis", "small-caps weight", "weight small-caps"),
+        ("font-synthesis-style", "none", "none"),
+    ] {
+        let style = style_of(&format!("#t {{ {name}: {declared} }}"), html);
+        assert_eq!(style.value_text(name).as_deref(), Some(computed), "{name}: {declared}");
+    }
+    let initial = style_of("", html);
+    for (name, value) in [
+        ("mix-blend-mode", "normal"),
+        ("will-change", "auto"),
+        ("hyphens", "manual"),
+        ("hyphenate-character", "auto"),
+        ("text-justify", "auto"),
+        ("text-decoration-skip-ink", "auto"),
+        ("text-underline-position", "auto"),
+        ("outline-style", "none"),
+        ("font-kerning", "auto"),
+        ("font-feature-settings", "normal"),
+        ("font-synthesis", "weight style small-caps"),
+        ("font-synthesis-weight", "auto"),
+    ] {
+        assert_eq!(initial.value_text(name).as_deref(), Some(value), "{name}");
+    }
+    assert_eq!(value_text("text-underline-position", "auto left"), None);
+}
+
+#[test]
+fn calculations_below_zero_are_clamped_where_literals_are_invalid() {
+    for (name, literal, computed) in [
+        ("flex-grow", "-2", "0"),
+        ("line-height", "-1.5", "0px"),
+        ("tab-size", "-3", "0"),
+        ("stroke-miterlimit", "-3", "0"),
+        ("animation-iteration-count", "-1", "0"),
+        ("transition-duration", "-2s", "0s"),
+    ] {
+        assert_eq!(value_text(name, literal), None, "{name}");
+        let style = style_of(&format!("#t {{ {name}: calc({literal}) }}"), "<div id=t></div>");
+        assert_eq!(style.value_text(name).as_deref(), Some(computed), "{name}");
+    }
+}

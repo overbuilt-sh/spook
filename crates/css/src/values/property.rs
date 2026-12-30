@@ -13,7 +13,7 @@ use super::contain::{self, Containment, ContentVisibility};
 use super::container::{self, ContainerNames, ContainerType};
 use super::content::{self, Content, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
-use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
+use super::decoration::{self, LineStyle, Lines, UnderlinePosition, UnderlineSide};
 use super::emphasis;
 use super::filter::{self, BlendMode, Filter};
 use super::font::{self, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
@@ -30,8 +30,8 @@ use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{
-    Case, LineBreak, OverflowWrap, Spaces, TextAutospace, TextIndent, TextTransform, TextWrapStyle,
-    WhiteSpaceTrim, WordBreak,
+    Case, Hyphens, Justify, LineBreak, OverflowWrap, Spaces, TextAutospace, TextIndent, TextTransform,
+    TextWrapStyle, WhiteSpaceTrim, WordBreak,
 };
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
@@ -42,6 +42,7 @@ use super::{
 };
 use crate::cascade::{is_valid, waits, with_counts};
 use crate::corners;
+use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token};
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -340,7 +341,9 @@ pub enum Value {
     UnicodeBidi(UnicodeBidi),
     DecorationLines(Lines),
     DecorationStyle(LineStyle),
-    UnderlinePosition(UnderlinePosition),
+    UnderlinePosition(UnderlinePosition, Option<UnderlineSide>),
+    Hyphens(Hyphens),
+    Justify(Justify),
     EmphasisStyle(emphasis::Style),
     EmphasisPosition(emphasis::Position),
     FromFont,
@@ -447,6 +450,8 @@ pub enum Value {
         contains: bool,
         z_index: bool,
         isolates: bool,
+        /// All that was announced, which only scripts ask for.
+        text: Rc<str>,
     },
 }
 
@@ -1571,8 +1576,8 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         },
         Longhand::AspectRatio => return aspect_ratio(cursor),
         Longhand::TextTransform => return text_transform(cursor),
-        Longhand::TabSize => match number(&mut cursor) {
-            Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
+        Longhand::TabSize => match non_negative_number(&mut cursor) {
+            Some(number) => Value::Number(number),
             None => Value::Length(non_negative_from(&mut cursor, Length::without_percentages)?),
         },
         Longhand::OverflowWrap => {
@@ -1614,22 +1619,10 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Token::Ident(word) if word.eq_ignore_ascii_case("auto") => Value::Auto,
             _ => return None,
         },
-        Longhand::TextJustify => keyword(
-            &mut cursor,
-            &[
-                ("auto", Value::Flag(true)),
-                ("inter-word", Value::Flag(true)),
-                ("inter-character", Value::Flag(true)),
-                ("distribute", Value::Flag(true)),
-                ("none", Value::Flag(false)),
-            ],
-        )?,
+        Longhand::TextJustify => keyword(&mut cursor, &Justify::NAMES).map(Value::Justify)?,
         // Words are only broken where the page has soft hyphens, which is what
         // `auto` comes to without a dictionary.
-        Longhand::Hyphens => keyword(
-            &mut cursor,
-            &[("manual", Value::Flag(true)), ("auto", Value::Flag(true)), ("none", Value::Flag(false))],
-        )?,
+        Longhand::Hyphens => keyword(&mut cursor, &Hyphens::NAMES).map(Value::Hyphens)?,
         Longhand::Direction => {
             keyword(&mut cursor, &[("ltr", Value::Flag(false)), ("rtl", Value::Flag(true))])?
         }
@@ -1730,9 +1723,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         )?,
         Longhand::FlexDirection => flex_direction(&mut cursor)?,
         Longhand::FlexWrap => flex_wrap(&mut cursor)?,
-        Longhand::FlexGrow | Longhand::FlexShrink => {
-            number(&mut cursor).filter(|n| *n >= 0.0).map(Value::Number)?
-        }
+        Longhand::FlexGrow | Longhand::FlexShrink => non_negative_number(&mut cursor).map(Value::Number)?,
         Longhand::Order | Longhand::ReadingOrder => integer(&mut cursor)?,
         Longhand::ReadingFlow => Value::ReadingFlow(keyword(&mut cursor, super::ReadingFlow::NAMES)?),
         Longhand::ScrollMarkerGroup => {
@@ -2148,6 +2139,19 @@ pub(crate) fn number(cursor: &mut Cursor) -> Option<f32> {
         return Some(*n);
     }
     calc::parse_number(cursor)
+}
+
+/// A number that cannot be negative: literals must not be, and the results of
+/// math functions are clamped.
+pub(super) fn non_negative_number(cursor: &mut Cursor) -> Option<f32> {
+    let mut ahead = *cursor;
+    let is_plain = matches!(ahead.peek(), Some(Token::Number(_)));
+    let n = number(&mut ahead)?;
+    if is_plain && n < 0.0 {
+        return None;
+    }
+    *cursor = ahead;
+    Some(n.max(0.0))
 }
 
 /// <https://drafts.csswg.org/css-viewport/#zoom-property>
@@ -2698,19 +2702,21 @@ fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn outline_style(cursor: &mut Cursor) -> Option<Value> {
-    keyword(cursor, &[("auto", Value::BorderStyle(BorderStyle::Solid))])
+    keyword(cursor, &[("auto", Value::Auto)])
         .or_else(|| border_style(cursor).filter(|style| *style != Value::BorderStyle(BorderStyle::Hidden)))
 }
 
 /// <https://drafts.csswg.org/css-will-change/>
 fn will_change(cursor: Cursor) -> Option<Value> {
     let (mut stacks, mut contains, mut z_index, mut isolates) = (false, false, false, false);
+    let mut names = Vec::new();
     for mut part in cursor.split_commas() {
         part.trim();
         let Some(Token::Ident(word)) = part.next() else { return None };
         if !part.is_empty() {
             return None;
         }
+        names.push(write_tokens(&[Token::Ident(word.clone())]));
         let word = word.to_ascii_lowercase();
         isolates |= matches!(
             &*word,
@@ -2730,7 +2736,11 @@ fn will_change(cursor: Cursor) -> Option<Value> {
             _ => {}
         }
     }
-    Some(Value::WillChange { stacks, contains, z_index, isolates })
+    let text: Rc<str> = match &names[..] {
+        [auto] if auto.eq_ignore_ascii_case("auto") => "auto".into(),
+        names => names.join(", ").into(),
+    };
+    Some(Value::WillChange { stacks, contains, z_index, isolates, text })
 }
 
 /// `border` and its per-side forms: a width, style and color in any order.
@@ -2919,12 +2929,7 @@ fn font_style(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn line_height(cursor: &mut Cursor) -> Option<Value> {
-    let mut ahead = *cursor;
-    if let Some(n) = number(&mut ahead) {
-        if n < 0.0 {
-            return None;
-        }
-        *cursor = ahead;
+    if let Some(n) = non_negative_number(cursor) {
         return Some(Value::LineHeight(LineHeight::Number(n)));
     }
     non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::LineHeight(LineHeight::Normal))]))

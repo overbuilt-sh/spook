@@ -46,6 +46,29 @@ pub enum UnderlinePosition {
     Under,
 }
 
+/// The side of vertical text that has the underline. It is kept for scripts;
+/// lines do not follow it yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnderlineSide {
+    Left,
+    Right,
+}
+
+/// The computed text of `text-underline-position`.
+pub(crate) fn underline_position_text(position: UnderlinePosition, side: Option<UnderlineSide>) -> String {
+    let position = match position {
+        UnderlinePosition::Auto => None,
+        UnderlinePosition::FromFont => Some("from-font"),
+        UnderlinePosition::Under => Some("under"),
+    };
+    let side = side.map(|side| match side {
+        UnderlineSide::Left => "left",
+        UnderlineSide::Right => "right",
+    });
+    let words: Vec<&str> = position.into_iter().chain(side).collect();
+    if words.is_empty() { "auto".to_owned() } else { words.join(" ") }
+}
+
 /// The lines that an element asks for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextDecoration {
@@ -115,7 +138,7 @@ pub fn thickness(cursor: &mut Cursor) -> Option<Value> {
 
 pub fn underline_position(cursor: &mut Cursor) -> Option<Value> {
     let mut position = None;
-    let mut side = false;
+    let mut side = None;
     while !cursor.is_empty() {
         let words = [
             ("auto", UnderlinePosition::Auto),
@@ -126,15 +149,18 @@ pub fn underline_position(cursor: &mut Cursor) -> Option<Value> {
             if position.replace(found).is_some() {
                 return None;
             }
-        } else if side || keyword(cursor, &[("left", ()), ("right", ())]).is_none() {
-            // The sides are for vertical text.
-            return None;
         } else {
-            side = true;
+            let sides = [("left", UnderlineSide::Left), ("right", UnderlineSide::Right)];
+            if side.replace(keyword(cursor, &sides)?).is_some() {
+                return None;
+            }
         }
         cursor.skip_whitespace();
     }
-    Some(Value::UnderlinePosition(position.unwrap_or_default()))
+    if side.is_some() && position == Some(UnderlinePosition::Auto) {
+        return None;
+    }
+    Some(Value::UnderlinePosition(position.unwrap_or_default(), side))
 }
 
 /// The `text-decoration` shorthand.

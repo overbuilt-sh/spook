@@ -6,7 +6,8 @@ use crate::boxes::InlineItem;
 use icu_properties::CodePointMapData;
 use icu_properties::props::{EastAsianWidth, Script};
 use spook_css::text::{
-    LineBreak, OverflowWrap, Spaces, TextAutospace, TextStyle, TextTransform, WhiteSpaceTrim, WordBreak,
+    Hyphens, LineBreak, OverflowWrap, Spaces, TextAutospace, TextStyle, TextTransform, WhiteSpaceTrim,
+    WordBreak,
 };
 use spook_css::writing::Orientation;
 use spook_css::{Clear, ComputedStyle, Language, WhiteSpace};
@@ -313,7 +314,7 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                             }
                             (after_space, in_word) = (true, false);
                         }
-                        SOFT_HYPHEN if !style.text.hyphens => {}
+                        SOFT_HYPHEN if style.text.hyphens == Hyphens::None => {}
                         // Reserved for the boxes added below.
                         OBJECT_REPLACEMENT => text.push('\u{fffd}'),
                         '\r' => text.push(' '),

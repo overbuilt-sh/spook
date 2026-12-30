@@ -249,6 +249,8 @@ pub struct ComputedStyle {
     /// Whether it is too far away for its `content-visibility: auto`.
     pub(super) is_far: bool,
     pub will_change: WillChange,
+    /// All that `will-change` says. `None` is `auto`.
+    pub(crate) will_change_text: Option<Rc<str>>,
     pub margin: Edges<Size>,
     pub padding: Edges<LengthPercentage>,
     /// Zero wherever the border style is `none`.
@@ -437,6 +439,8 @@ pub struct Parts {
 pub struct Outline {
     pub width: f32,
     pub style: BorderStyle,
+    /// Whether the style is up to us, which is a solid line.
+    pub is_auto: bool,
     /// `None` is the color of the text.
     pub color: Option<Color>,
     pub offset: f32,
@@ -444,7 +448,7 @@ pub struct Outline {
 
 impl Default for Outline {
     fn default() -> Self {
-        Self { width: MEDIUM_BORDER, style: BorderStyle::None, color: None, offset: 0.0 }
+        Self { width: MEDIUM_BORDER, style: BorderStyle::None, is_auto: false, color: None, offset: 0.0 }
     }
 }
 
@@ -595,6 +599,7 @@ impl Default for ComputedStyle {
             is_far: false,
             is_in_space: false,
             will_change: WillChange::default(),
+            will_change_text: None,
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
             border_width: Edges::all(0.0),
@@ -2002,12 +2007,12 @@ impl ComputedStyle {
             (Longhand::WordBreak, Value::WordBreak(word)) => self.text.word_break = *word,
             (Longhand::LineBreak, Value::LineBreak(line_break)) => self.text.line_break = *line_break,
             (Longhand::TextAutospace, Value::TextAutospace(space)) => self.text.autospace = *space,
-            (Longhand::Hyphens, Value::Flag(on)) => self.text.hyphens = *on,
+            (Longhand::Hyphens, Value::Hyphens(hyphens)) => self.text.hyphens = *hyphens,
             (Longhand::HyphenateCharacter, Value::ListStyle(ListStyle::Text(text))) => {
                 self.text.hyphen = Some(text.clone());
             }
             (Longhand::HyphenateCharacter, _) => self.text.hyphen = None,
-            (Longhand::TextJustify, Value::Flag(on)) => self.text.justifies = *on,
+            (Longhand::TextJustify, Value::Justify(justify)) => self.text.justifies = *justify,
             (Longhand::TextAlignLast, Value::TextAlign(align)) => self.text.align_last = Some(*align),
             (Longhand::TextAlignLast, _) => self.text.align_last = None,
             (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = style.clone(),
@@ -2058,8 +2063,9 @@ impl ComputedStyle {
             (Longhand::UnderlineOffset, value) => {
                 self.text.underline_offset = matches!(value, Value::Length(_)).then(length);
             }
-            (Longhand::UnderlinePosition, Value::UnderlinePosition(position)) => {
+            (Longhand::UnderlinePosition, Value::UnderlinePosition(position, side)) => {
                 self.text.underline_position = *position;
+                self.text.underline_side = *side;
             }
             (Longhand::SkipInk, Value::Flag(skips)) => self.text.skips_ink = *skips,
             (Longhand::EmphasisStyle, Value::EmphasisStyle(mark)) => {
@@ -2287,7 +2293,14 @@ impl ComputedStyle {
             (Longhand::Orphans, Value::Number(n)) => self.together.orphans = *n as u32,
             (Longhand::Widows, Value::Number(n)) => self.together.widows = *n as u32,
             (Longhand::OutlineWidth, _) => self.outline_mut().width = length().resolve(0.0).max(0.0),
-            (Longhand::OutlineStyle, Value::BorderStyle(style)) => self.outline_mut().style = *style,
+            (Longhand::OutlineStyle, Value::BorderStyle(style)) => {
+                let outline = self.outline_mut();
+                (outline.style, outline.is_auto) = (*style, false);
+            }
+            (Longhand::OutlineStyle, Value::Auto) => {
+                let outline = self.outline_mut();
+                (outline.style, outline.is_auto) = (BorderStyle::Solid, true);
+            }
             (Longhand::OutlineColor, _) => {
                 self.outline_mut().color = (*value != Value::CurrentColor).then(color);
             }
@@ -2361,13 +2374,14 @@ impl ComputedStyle {
                 self.contain_intrinsic[axis] =
                     size.as_ref().map(|size| context.length(size, font_size).resolve(0.0).max(0.0));
             }
-            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index, isolates }) => {
+            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index, isolates, text }) => {
                 self.will_change = WillChange {
                     stacks: *stacks,
                     contains: *contains,
                     z_index: *z_index,
                     isolates: *isolates,
                 };
+                self.will_change_text = Some(text.clone()).filter(|text| **text != *"auto");
             }
             // This was the first thing to do.
             (Longhand::ForcedColorAdjust, Value::RuleKeyword(mode)) => self.forced_color_adjust = mode,
@@ -2734,7 +2748,10 @@ impl ComputedStyle {
                 }
             }
             Longhand::UnderlineOffset => self.text.underline_offset = from.text.underline_offset.clone(),
-            Longhand::UnderlinePosition => self.text.underline_position = from.text.underline_position,
+            Longhand::UnderlinePosition => {
+                self.text.underline_position = from.text.underline_position;
+                self.text.underline_side = from.text.underline_side;
+            }
             Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
             Longhand::EmphasisStyle => self.text.emphasis_style = from.text.emphasis_style.clone(),
             Longhand::EmphasisColor => self.text.emphasis_color = from.text.emphasis_color,
@@ -2916,7 +2933,10 @@ impl ComputedStyle {
             Longhand::Orphans => self.together.orphans = from.together.orphans,
             Longhand::Widows => self.together.widows = from.together.widows,
             Longhand::OutlineWidth => self.outline_mut().width = from.outline().width,
-            Longhand::OutlineStyle => self.outline_mut().style = from.outline().style,
+            Longhand::OutlineStyle => {
+                let (outline, from) = (self.outline_mut(), from.outline());
+                (outline.style, outline.is_auto) = (from.style, from.is_auto);
+            }
             Longhand::OutlineColor => self.outline_mut().color = from.outline().color,
             Longhand::OutlineOffset => self.outline_mut().offset = from.outline().offset,
             Longhand::Transform
@@ -2958,7 +2978,10 @@ impl ComputedStyle {
                 self.contain_intrinsic[axis] = from.contain_intrinsic[axis];
                 self.remembers[axis] = from.remembers[axis];
             }
-            Longhand::WillChange => self.will_change = from.will_change,
+            Longhand::WillChange => {
+                self.will_change = from.will_change;
+                self.will_change_text.clone_from(&from.will_change_text);
+            }
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
             Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,
             Longhand::UserSelect => self.user_select = from.user_select,
