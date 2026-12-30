@@ -41,6 +41,8 @@ pub struct Breaking {
     pub limit: Option<f32>,
     /// Whether this is never cut.
     pub solid: bool,
+    /// Whether this is the legend over the border of a fieldset.
+    pub is_title: bool,
     /// Whether every piece has borders and padding of its own.
     pub clones: bool,
     /// The border and padding above and below the content.
@@ -454,6 +456,7 @@ struct Before {
 fn is_aside(fragment: &Fragment) -> bool {
     matches!(fragment.content, FragmentContent::OutOfFlow(_) | FragmentContent::Lines(_))
         || fragment.style.position.leaves_flow()
+        || fragment.breaking.as_ref().is_some_and(|breaking| breaking.is_title)
         // The marker of a list item.
         || (fragment.breaking.is_none()
             && fragment.node.is_none()
@@ -1592,9 +1595,10 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
 /// Whether a box has a place of its own, which does not depend on the flow.
 fn is_placed(fragment: &Fragment) -> bool {
     let inset = &fragment.style.inset;
-    fragment.style.position.leaves_flow()
-        && !matches!(fragment.content, FragmentContent::OutOfFlow(_))
-        && (inset.top != Size::Auto || inset.bottom != Size::Auto)
+    fragment.breaking.as_ref().is_some_and(|breaking| breaking.is_title)
+        || fragment.style.position.leaves_flow()
+            && !matches!(fragment.content, FragmentContent::OutOfFlow(_))
+            && (inset.top != Size::Auto || inset.bottom != Size::Auto)
 }
 
 fn together(style: &ComputedStyle) -> [usize; 2] {
@@ -1611,7 +1615,7 @@ pub fn is_across(fragment: &Fragment, child: &Fragment) -> bool {
 /// Moves everything to where the plan says.
 pub fn apply(fragment: &mut Fragment, plan: Plan) {
     let growth = plan.growth;
-    fragment.rect.height = (fragment.rect.height + growth).max(0.0);
+    fragment.set_height((fragment.rect.height + growth).max(0.0));
     if let Some(breaking) = &mut fragment.breaking {
         breaking.over = plan.over;
         for line in &mut breaking.lines {

@@ -2989,11 +2989,11 @@ impl View {
             "height" if style.border_box => place.size[1],
             "width" => {
                 let around = resolve(&padding.left) + resolve(&padding.right);
-                place.size[0] - place.border.left - place.border.right - around
+                place.size[0] - place.border.left - place.border.right + place.title[0] - around
             }
             "height" => {
                 let around = resolve(&padding.top) + resolve(&padding.bottom);
-                place.size[1] - place.border.top - place.border.bottom - around
+                place.size[1] - place.border.top - place.border.bottom + place.title[1] - around
             }
             "padding-top" => resolve(&padding.top),
             "padding-right" => resolve(&padding.right),

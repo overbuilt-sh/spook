@@ -70,7 +70,7 @@ fn lift(fragment: &mut Fragment, [left, top]: [f32; 2], out: &mut Vec<(f32, f32,
     if !is_fixed {
         return 0.0;
     }
-    fragment.rect.height += more;
+    fragment.set_height(height + more);
     more
 }
 
@@ -180,7 +180,7 @@ fn piece_baseline(piece: &Fragment, last: bool) -> Option<f32> {
         return None;
     }
     let original = breaking.baselines[usize::from(last)];
-    let at = if !breaking.stacks || breaking.has_rows || (piece.cut.is_none() && original.is_some()) {
+    let at = if !breaking.stacks || breaking.has_rows || (!piece.is_split() && original.is_some()) {
         original
     } else if !breaking.lines.is_empty() {
         let mut lines = breaking.lines.iter().filter_map(|line| Some(line.top + line.ascent?));

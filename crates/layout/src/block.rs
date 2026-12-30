@@ -1,13 +1,13 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
-use crate::align::{block_space, clamp_baseline, static_part};
+use crate::align::{block_space, clamp_baseline, legend_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
 use crate::floats::{Flow, Seen};
-use crate::fragment::Scrolling;
+use crate::fragment::{Cut, OverBorder, Scrolling};
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
 use crate::position::{placeholder, relative_offset};
@@ -195,6 +195,17 @@ pub struct LaidOut {
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
     pub formula: Metrics,
+}
+
+/// The legend of a fieldset, and what that does to the border behind it.
+struct Titled {
+    fragment: Fragment,
+    /// How far down the border starts.
+    above: f32,
+    /// How much more room the two take than the border alone.
+    spill: f32,
+    /// Where the border does not show.
+    gap: Rect,
 }
 
 pub struct Layout<'a> {
@@ -447,6 +458,16 @@ impl Layout<'_> {
         let shrinks = is_limited(&style.max_height);
         let emptied = self.emptied_height(node, width, (min_height, max_height));
         let fixed_height = fixed_height.or(emptied);
+        // What the legend of a fieldset takes besides the border is no longer there
+        // for the content, and like a wider border for all that follows.
+        let title = node.legend.as_deref();
+        let title = title.map(|legend| self.title(node, legend, (width, fixed_height), &inset));
+        let spill = title.as_ref().map_or(0.0, |title| title.spill);
+        let less = |height: f32| (height - spill).max(0.0);
+        let inset = Edges { top: inset.top + spill, ..inset };
+        let vertical = vertical + spill;
+        let (fixed_height, natural_height) = (fixed_height.map(less), natural_height.map(less));
+        let (min_height, max_height) = (less(min_height), less(max_height));
         // The same for contents that only take a definite height or limits.
         let (item_height, limits) = match fixed_height {
             Some(height) if grows => (None, (height, max_height)),
@@ -549,7 +570,7 @@ impl Layout<'_> {
         if let Size::Interpolated(mix) = &style.height
             && space.exact_height.is_none()
             && !space.ignore_height
-            && let Some(fixed) = specified(&mix.1)
+            && let Some(fixed) = specified(&mix.1).map(less)
         {
             let natural = natural_height.unwrap_or(contents.height);
             height = (natural + (fixed - natural) * mix.2).min(max_height).max(min_height);
@@ -613,6 +634,7 @@ impl Layout<'_> {
                 _ => None,
             },
             clones: style.breaks.clones
+                && node.legend.is_none()
                 && matches!(
                     node.content,
                     BoxContent::Blocks(_)
@@ -628,14 +650,16 @@ impl Layout<'_> {
             }),
             ..Breaking::default()
         });
+        let size = [width + horizontal, height + vertical];
+        let cut = title.map(|title| self.put_title(*title, style, size, &mut contents));
         LaidOut {
             fragment: Fragment {
                 node: node.node,
                 style: style.clone(),
-                rect: Rect { x: 0.0, y: 0.0, width: width + horizontal, height: height + vertical },
-                border,
+                rect: Rect { x: 0.0, y: 0.0, width: size[0], height: size[1] },
+                border: Edges { top: border.top + spill, ..border },
                 ends: [!node.is_piece; 2],
-                cut: None,
+                cut,
                 breaking: breaking.map(Box::new),
                 scrolling,
                 content: match node.replaced {
@@ -659,6 +683,63 @@ impl Layout<'_> {
             last_baseline,
             formula: contents.formula,
         }
+    }
+
+    /// Lays out the legend that a fieldset shows over its border. `width` and
+    /// `height` are those of the content if there was no legend.
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements>
+    #[inline(never)]
+    fn title(
+        &self,
+        node: &BoxNode,
+        legend: &BoxNode,
+        (width, height): (f32, Option<f32>),
+        inset: &Edges<f32>,
+    ) -> Box<Titled> {
+        let style = &node.style;
+        let space = legend_space(legend, style, (width, height));
+        let LaidOut { mut fragment, margin, .. } = self.block(legend, space);
+        let (tall, border) = (fragment.rect.height, style.border_width.top);
+        // The middle of one is on the middle of the other. The one that reaches
+        // further up is at the top.
+        let lower = (tall - border) / 2.0;
+        let takes_room = !style.containment(false).height;
+        let above = if takes_room { (margin.top + lower).max(0.0) } else { 0.0 };
+        let y = above - lower;
+        let end = (y + tall + margin.bottom).max(above + border);
+        let start = (y - margin.top).min(above);
+        (fragment.rect.x, fragment.rect.y) = (inset.left + margin.left, y);
+        // The gap stays where it is if the legend moves away.
+        let gap = Rect { y: start, height: end - start, ..fragment.rect };
+        fragment.relate(relative_offset(&legend.style, width, height, style.rtl));
+        let spill = if takes_room { (end - border).max(0.0) } else { 0.0 };
+        Box::new(Titled { fragment, above, spill, gap })
+    }
+
+    /// Adds the legend to the content of a fieldset of this size. Returns the box
+    /// that the border and the background are for.
+    #[inline(never)]
+    fn put_title(
+        &self,
+        title: Titled,
+        style: &Rc<ComputedStyle>,
+        [width, height]: [f32; 2],
+        contents: &mut Contents,
+    ) -> Box<Cut> {
+        let Titled { mut fragment, above, gap, .. } = title;
+        let rect = Rect { x: 0.0, y: 0.0, width, height: (height - above).max(0.0) };
+        let mut whole = Fragment::plain(style.clone(), rect);
+        whole.border = style.border_width;
+        let legend = OverBorder { node: fragment.node, gap: gap.translate(0.0, -above) };
+        match &mut fragment.breaking {
+            // Lines and rows know the others by their number.
+            Some(breaking) => {
+                breaking.is_title = true;
+                contents.fragments.push(fragment);
+            }
+            None => contents.fragments.insert(0, fragment),
+        }
+        Box::new(Cut { whole: whole.into(), at: [0.0, -above], legend: Some(legend) })
     }
 
     /// Lays out what is in the `<foreignObject>` elements of an `<svg>`.
@@ -1307,6 +1388,10 @@ impl Layout<'_> {
             Some(own) => self.columns_intrinsic(own, &node.style, width, intrinsic),
             None => width,
         };
+        let width = match node.legend.as_deref().filter(|_| !emptied) {
+            Some(legend) => width.max(self.outer_intrinsic(legend, intrinsic)),
+            None => width,
+        };
         cached.set(Some(Known { width, height: self.relied.get().then_some(height) }));
         self.relied.set(relied || self.relied.get());
         width
@@ -1517,7 +1602,8 @@ fn is_in_flow(block: &BoxNode) -> bool {
 
 /// Whether a block takes part in deciding where clamped content ends.
 fn shows(block: &BoxNode) -> bool {
-    let nothing = matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty());
+    let nothing =
+        matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty()) && block.legend.is_none();
     is_in_flow(block)
         && (!nothing || block.is_slider || block.replaced.is_some() || block.style.height != Size::Auto)
 }

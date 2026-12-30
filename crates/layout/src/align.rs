@@ -132,6 +132,23 @@ pub fn block_space(
     space
 }
 
+/// The room that a fieldset gives to the legend over its border. Only the legend
+/// itself says where in there it goes.
+pub fn legend_space(
+    legend: &BoxNode,
+    fieldset: &ComputedStyle,
+    (width, height): (f32, Option<f32>),
+) -> Space {
+    let mut space = Space::new(width, height, Sizing::ShrinkToFit, true);
+    space.rtl = fieldset.rtl;
+    let start = f32::from(fieldset.rtl);
+    let how = legend.style.flex.justify_self;
+    let item = own_ends(&legend.style, fieldset.writing)[0];
+    let part = part(how, Ends { around: fieldset.rtl, item, left: false }).unwrap_or(start);
+    space.align = Some([part, if how.safe == Some(true) { start } else { part }]);
+    space
+}
+
 /// Where an absolutely positioned block goes that has no place of its own: next
 /// to a line across the block around it. `start` is where that begins.
 pub fn static_part(node: &BoxNode, parent: &ComputedStyle, start: bool) -> [f32; 2] {

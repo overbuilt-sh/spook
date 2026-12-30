@@ -389,6 +389,18 @@ pub struct Cut {
     pub whole: Rc<Fragment>,
     /// Where this piece starts in it.
     pub at: [f32; 2],
+    /// Set for a fieldset with a legend over its border. That has more room than
+    /// the box with the border, and starts further up.
+    pub legend: Option<OverBorder>,
+}
+
+/// The legend over the border of a fieldset.
+#[derive(Clone, Copy, Debug)]
+pub struct OverBorder {
+    pub node: Option<NodeId>,
+    /// Where the border does not show behind it, from the corner of the whole
+    /// box.
+    pub gap: Rect,
 }
 
 impl Fragment {
@@ -419,6 +431,34 @@ impl Fragment {
         let mut shell = Self { content: self.content.clone(), ..Self::plain(self.style.clone(), self.rect) };
         (shell.node, shell.border, shell.ends) = (self.node, self.border, self.ends);
         shell
+    }
+
+    /// The legend that this shows over its border, if this is a fieldset with one.
+    pub fn legend(&self) -> Option<&OverBorder> {
+        self.cut.as_deref()?.legend.as_ref()
+    }
+
+    /// Whether a child is that legend. It is outside of what this clips and
+    /// scrolls.
+    pub fn is_legend(&self, child: &Self) -> bool {
+        child.node.is_some() && self.legend().is_some_and(|legend| legend.node == child.node)
+    }
+
+    /// Whether other pieces of the box are somewhere else, as layout sees it.
+    pub(crate) fn is_split(&self) -> bool {
+        self.cut.as_deref().is_some_and(|Cut { whole, at: [_, y], legend }| {
+            legend.is_none() || *y > 0.0 || y + self.rect.height < whole.rect.height - 0.01
+        })
+    }
+
+    /// Changes how high this is, along with the box that has the border of a
+    /// fieldset.
+    pub(crate) fn set_height(&mut self, height: f32) {
+        let more = height - self.rect.height;
+        self.rect.height = height;
+        if let Some(cut) = self.cut.as_deref_mut().filter(|cut| cut.legend.is_some() && more != 0.0) {
+            Rc::make_mut(&mut cut.whole).rect.height += more;
+        }
     }
 
     pub(crate) fn shift(&mut self, [x, y]: [f32; 2]) {
@@ -526,7 +566,7 @@ impl Fragment {
         if self.style.writing.is_vertical() {
             sides = turn(sides, self.style.writing, WritingMode::HorizontalTb);
         }
-        if let Some(Cut { whole, at: [x, y] }) = self.cut.as_deref() {
+        if let Some(Cut { whole, at: [x, y], .. }) = self.cut.as_deref() {
             sides.left &= *x <= 0.0;
             sides.top &= *y <= 0.0;
             sides.right &= x + self.rect.width >= whole.rect.width - 0.01;
