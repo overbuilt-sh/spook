@@ -177,6 +177,7 @@ pub enum PseudoElement {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CueSelector {
+    Tag { name: Rc<str>, class: Option<Rc<str>> },
     Past,
     Future,
     Class(Rc<str>),
@@ -312,14 +313,20 @@ impl Compound {
     }
 
     fn specificity(&self) -> Specificity {
+        let (cue_class, cue_type) = match &self.cue_selector {
+            Some(CueSelector::Tag { class, .. }) => (u32::from(class.is_some()), 1),
+            Some(CueSelector::Voice { .. }) => (1, 1),
+            Some(_) => (1, 0),
+            None => (0, 0),
+        };
         let simple = Specificity(
             self.ids.len() as u32,
             (self.classes.len() + self.attributes.len()) as u32
                 + u32::from(self.current_marker)
-                + u32::from(self.cue_selector.is_some()),
+                + cue_class,
             u32::from(self.tag.is_some())
                 + u32::from(self.pseudo_element.is_some())
-                + u32::from(matches!(self.cue_selector, Some(CueSelector::Voice { .. })))
+                + cue_type
                 + u32::from(self.pseudo_element == Some(PseudoElement::ColumnMarker)),
         );
         let (inside, state) = match self.reach.as_deref() {

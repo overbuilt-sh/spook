@@ -513,10 +513,12 @@ impl Lines {
             for scope in ancestors {
                 language = scope.language.as_deref().unwrap_or(language);
                 // Children inherit the resolved ink, not the voice attribute.
-                style = classes.apply_node(style, language, &scope.classes, scope.voice.as_deref());
+                let voice = scope.voice.as_deref();
+                style = classes.apply_tag(style, scope.tag, language, &scope.classes, voice, None);
             }
-            classes.apply_timed(
+            classes.apply_tag(
                 style,
+                inner.tag,
                 inner.language.as_deref().unwrap_or(language),
                 &inner.classes,
                 inner.voice.as_deref(),
@@ -1002,6 +1004,31 @@ mod tests {
         let DisplayItem::Rect { rect, color, .. } = &items[2] else { panic!("missing underline") };
         assert_eq!((rect[0], rect[2], *color), (start, middle, ink));
         assert!(rect[1] >= 20.0 && rect[1] + rect[3] <= 25.0);
+    }
+
+    #[test]
+    fn tag_rules_follow_nested_cue_nodes_and_restore_parent_ink() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let cue = webvtt::Caption::parse(
+            "<lang fr>A<b>B<i>C</i>D</b><u>E</u><ruby>字<rt>じ</ruby>F</lang>G",
+            Settings::default(),
+        );
+        let rules = CueClasses::from_webvtt(&[
+            "::cue(lang) { color: green } ::cue(b) { color: red }
+             ::cue(i) { color: blue } ::cue(u) { text-decoration: none }
+             ::cue(ruby) { color: blue } ::cue(rt) { color: red }".into(),
+        ]);
+        let rows = Lines::wrap(&font, 1000.0, &fonts, &cue, 1, &rules);
+        let runs = &rows[0].runs;
+        let green = Some(Color::rgb(0, 128, 0));
+        let red = Some(Color::rgb(255, 0, 0));
+        let blue = Some(Color::rgb(0, 0, 255));
+        let colors: Vec<_> = runs.iter().map(|run| run.scoped.color).collect();
+        assert_eq!(colors, [green, red, blue, red, green, blue, red, green, None]);
+        assert!(runs[2].style.bold && runs[2].style.italic);
+        assert!(runs[4].style.underline && runs[4].underline.is_none());
+        assert_eq!(&*runs[6].shaped.text, "じ");
     }
 
     #[test]

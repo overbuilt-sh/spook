@@ -446,8 +446,8 @@ fn parse_pseudo_element(
                         } else {
                             PseudoElement::Other
                         }
-                    } else if let Some(voice) = cue_voice(body) {
-                        *cue_selector = Some(voice);
+                    } else if let Some(selector) = cue_tag(body).or_else(|| cue_voice(body)) {
+                        *cue_selector = Some(selector);
                         PseudoElement::Cue
                     } else if body.eat(&Token::Colon)
                         && matches!(body.peek(), Some(Token::Function(n)) if n.eq_ignore_ascii_case("lang"))
@@ -469,6 +469,24 @@ fn parse_pseudo_element(
     };
     *cursor = ahead;
     Some(Some(element))
+}
+
+// WebVTT §8.1 names the cue objects, not the HTML fragment returned by
+// getCueAsHTML(). Accept a type and at most one adjacent class.
+fn cue_tag(body: Cursor) -> Option<CueSelector> {
+    let (name, class) = match body.tokens() {
+        [Token::Ident(name)] => (name, None),
+        [Token::Ident(name), Token::Delim('.'), Token::Ident(class)] if class.len() <= 255 => {
+            (name, Some(class.as_str().into()))
+        }
+        _ => return None,
+    };
+    match name.as_str() {
+        "b" | "i" | "u" | "ruby" | "rt" | "lang" | "c" | "v" => {
+            Some(CueSelector::Tag { name: name.as_str().into(), class })
+        }
+        _ => None,
+    }
 }
 
 fn cue_voice(mut body: Cursor) -> Option<CueSelector> {

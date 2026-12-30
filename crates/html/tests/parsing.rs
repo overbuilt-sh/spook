@@ -297,6 +297,23 @@ fn caption_styles_follow_cue_nesting_and_decoded_byte_ranges() {
 }
 
 #[test]
+fn caption_tag_scopes_keep_ruby_boundaries_and_only_the_innermost_eight_nodes() {
+    use spook_html::webvtt::Caption;
+    let source = "<rt>X</rt><ruby>字<rt>じ</ruby><lang en>A</lang><c>B</c>";
+    let cue = Caption::parse(source, Default::default());
+    assert_eq!(cue.text, "X字じAB");
+    let tags = |i: usize| cue.spans[i].scopes.iter().map(|scope| scope.tag).collect::<Vec<_>>();
+    assert_eq!(tags(0), ["ruby"]);
+    assert_eq!(tags(1), ["ruby", "rt"]);
+    assert_eq!(tags(2), ["lang"]);
+    assert_eq!(tags(3), ["c"]);
+    let deep = format!("{}<i><u>X", "<b>".repeat(20));
+    let cue = Caption::parse(&deep, Default::default());
+    let tags: Vec<_> = cue.spans[0].scopes.iter().map(|scope| scope.tag).collect();
+    assert_eq!(tags, ["b", "b", "b", "b", "b", "b", "i", "u"]);
+}
+
+#[test]
 fn caption_classes_follow_nested_tags_and_remain_bounded() {
     use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
     let source = "<c.Hero.hot>A<i.soft>é&amp;</i>B</c><v Jane.Doe>C</v>";
@@ -348,8 +365,11 @@ fn voice_limits_keep_inner_scopes_and_never_truncate_a_name_into_a_match() {
     let source = format!("<v {}>A</v><v {}>B</v>", "a".repeat(255), "a".repeat(256));
     let cue = Caption::parse(&source, Default::default());
     assert_eq!(cue.text, "AB");
-    assert_eq!(cue.spans.len(), 1);
+    // An oversized annotation discards the voice value, not the v node.
+    assert_eq!(cue.spans.len(), 2);
     assert_eq!(cue.spans[0].range, 0..1);
+    assert_eq!(cue.spans[1].scopes[0].tag, "v");
+    assert_eq!(cue.spans[1].scopes[0].voice, None);
     let many = "<v A>X</v>Y".repeat(MAX_CAPTION_SPANS + 1);
     let cue = Caption::parse(&many, Default::default());
     assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
