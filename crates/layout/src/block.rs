@@ -1418,10 +1418,15 @@ impl Layout<'_> {
             None => self.inner_height(node, (0.0, around), fills),
         };
         let depends = depends || asks_for_height(&node.style);
-        self.within(inner, depends, || self.contribution_in(node, intrinsic, around))
+        self.within(inner, depends, || self.contribution_in(node, intrinsic, (around, fills)))
     }
 
-    fn contribution_in(&self, node: &BoxNode, intrinsic: Intrinsic, around: Option<f32>) -> f32 {
+    fn contribution_in(
+        &self,
+        node: &BoxNode,
+        intrinsic: Intrinsic,
+        (around, fills): (Option<f32>, bool),
+    ) -> f32 {
         let style = &node.style;
         // Pictures do not keep a box from getting narrow if they follow its width:
         // https://drafts.csswg.org/css-sizing/#min-content-zero
@@ -1458,14 +1463,23 @@ impl Layout<'_> {
                     }
                     _ => self.intrinsic(node, intrinsic),
                 };
-                if style.aspect_ratio.ratio.is_none() || node.replaced.is_some() {
+                let inset = inset(style, 0.0);
+                let is_picture = node.replaced.is_some();
+                let is_filled = fills && style.height == Size::Auto && around.is_some();
+                let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
+                if proportion.is_none() || is_picture && !is_filled {
                     return own;
                 }
-                let inset = inset(style, 0.0);
-                let transferred =
-                    transferred(style, Proportion::new(style, None, &inset), (None, around), &inset);
-                self.relied.set(self.relied.get() || asks_for_height(style));
-                let grows = style.min_width == Size::Auto && !style.overflow_x.scrolls();
+                // <https://drafts.csswg.org/css-flexbox/#definite-sizes>
+                let transferred = if is_filled {
+                    let mut filled = ComputedStyle::clone(style);
+                    filled.height = Size::Stretch;
+                    transferred(&filled, proportion, (None, around), &inset)
+                } else {
+                    transferred(style, proportion, (None, around), &inset)
+                };
+                self.relied.set(self.relied.get() || is_filled || asks_for_height(style));
+                let grows = !is_picture && style.min_width == Size::Auto && !style.overflow_x.scrolls();
                 let least = if grows { self.intrinsic(node, Intrinsic::Min) } else { 0.0 };
                 transferred
                     .width

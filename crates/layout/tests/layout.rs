@@ -1592,6 +1592,19 @@ fn the_last_flex_item_and_line_end_where_the_container_does() {
 }
 
 #[test]
+fn stretched_heights_give_flex_items_their_natural_width() {
+    let widths = |css: &str, html: &str| {
+        let html = format!("<div id=f>{html}</div>");
+        let css = format!("#f{{display:inline-flex;height:50px}} {css}");
+        ["f", "a"].map(|id| boxes(&css, &html, id)[0][2])
+    };
+    assert_eq!(widths("#a{aspect-ratio:1}", "<div id=a></div>"), [50.0, 50.0]);
+    assert_eq!(widths("#a{aspect-ratio:2;margin:5px 0}", "<div id=a></div>"), [80.0, 80.0]);
+    assert_eq!(widths("", "<img id=a>"), [100.0, 100.0]);
+    assert_eq!(widths("#a{align-self:start}", "<img id=a>"), [40.0, 40.0]);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
