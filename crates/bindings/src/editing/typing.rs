@@ -9,6 +9,7 @@ use crate::dom::{events, text};
 use crate::embedder::TextStep;
 use crate::html::{clipboard, data_transfer, input};
 use crate::webidl::Cx;
+use spook_css::{Display, WhiteSpace};
 use spook_dom::{Element, NodeId};
 use spook_js::Value;
 use std::rc::Rc;
@@ -57,41 +58,75 @@ pub fn send(cx: &mut Cx, host: NodeId, name: &str, input: &Input) -> bool {
 /// Puts the caret at the start of an element that is edited from now on, unless
 /// something is selected in there.
 pub fn enter(cx: &mut Cx, host: NodeId) {
-    let place = {
+    let document = {
         let tree = cx.world.document.borrow();
         if super::nodes::host_of(&tree, host) != Some(host) {
             return;
         }
-        let is_open = |node: NodeId| {
-            tree.element(node).is_some_and(|element| {
-                !super::VOID.iter().any(|name| element.is_html(name))
-                    && !element
-                        .attr("contenteditable")
-                        .is_some_and(|value| value.eq_ignore_ascii_case("false"))
-            })
-        };
-        let is_blank = |node: &NodeId| tree.text(*node).is_some_and(|text| text.trim_ascii().is_empty());
-        let mut place = (host, 0);
-        while let Some((index, child)) = tree.children(place.0).enumerate().find(|(_, node)| !is_blank(node))
-        {
-            if let Some(text) = tree.text(child) {
-                let blank = text.len() - text.trim_ascii_start().len();
-                place = (child, blank as u32);
-                break;
-            }
-            if !is_open(child) || tree.first_child(child).is_none() {
-                place = (place.0, index as u32);
-                break;
-            }
-            place = (child, 0);
-        }
-        place
+        tree.owner(host)
     };
-    let document = cx.world.document.borrow().owner(host);
-    let is_there = selected(cx, document).is_some_and(|ends| is_within(cx, host, ends));
-    if !is_there {
-        range::with_selection(cx, document, |cx| _ = range::select(cx, place, place));
+    if selected(cx, document).is_some_and(|ends| is_within(cx, host, ends)) {
+        return;
     }
+    let place = initial_caret(cx, host).unwrap_or((host, 0));
+    range::with_selection(cx, document, |cx| _ = range::select(cx, place, place));
+}
+
+/// The first editable line may follow empty markup or hidden templates.
+/// Only skip indentation that collapses in the text's own white-space mode.
+fn initial_caret(cx: &Cx, host: NodeId) -> Option<Point> {
+    let view = cx.view_of(host);
+    let tree = cx.world.document.borrow();
+    let end = tree.next_outside(host);
+    let mut next = tree.first_child(host);
+    while let Some(node) = next.filter(|node| Some(*node) != end) {
+        let parent = tree.parent(node)?;
+        if tree.has_shadow_trees() && tree.flat_parent(node).is_none() {
+            next = tree.next_outside(node);
+            continue;
+        }
+        if let Some(text) = tree.text(node) {
+            let style = view.layout_style(tree.flat_parent(node)?);
+            if style.as_ref().is_none_or(|s| s.visible) && !tree.is_inert(node) {
+                let space = style.map_or(WhiteSpace::NORMAL, |s| s.white_space);
+                let collapsed = |c| {
+                    space.collapses_spaces()
+                        && (matches!(c, ' ' | '\t')
+                            || !space.preserves_newlines() && matches!(c, '\n' | '\r'))
+                };
+                let shown = text.trim_start_matches(collapsed);
+                if !shown.is_empty() {
+                    return Some((node, (text.len() - shown.len()) as u32));
+                }
+            }
+        } else if let Some(element) = tree.element(node) {
+            let style = view.layout_style(node);
+            let hidden = style.as_ref().map_or_else(
+                || element.attr("hidden").is_some(),
+                |s| s.display == Display::None || s.skips_content(),
+            );
+            if hidden {
+                next = tree.next_outside(node);
+                continue;
+            }
+            let fixed = element.attr("contenteditable").is_some_and(|v| v.eq_ignore_ascii_case("false"));
+            if fixed || element.attr("inert").is_some() {
+                return Some((parent, 0));
+            }
+            // A button can have an editable label. A textarea's child text
+            // is its default value and is never part of the surrounding line.
+            let object = super::nodes::OBJECTS.contains(&element.name.as_str()) && !element.is_html("button");
+            if object || super::VOID.iter().any(|name| element.is_html(name)) {
+                if style.is_none_or(|s| s.visible) {
+                    return Some((parent, tree.index_of(node)));
+                }
+                next = tree.next_outside(node);
+                continue;
+            }
+        }
+        next = tree.next_in_tree(node);
+    }
+    None
 }
 
 /// The element that the user edits now, if any.

@@ -2913,6 +2913,99 @@ fn a_read_only_word_next_to_collapsed_spaces_is_one_step() {
 }
 
 #[test]
+fn focusing_an_editor_finds_its_first_line_and_preserves_a_returning_selection() {
+    for tag in ["div", "span"] {
+        let mut page = load(&format!(
+            "<button id=tool>Format</button><{tag} id=q contenteditable>\
+             <span></span><!--note--><i>  </i><b id=a>abc</b><i id=b>end</i></{tag}>"
+        ));
+        let start = "const s=getSelection();q.focus();[s.focusNode===a.firstChild,s.focusOffset].join()";
+        assert_eq!(run(&mut page, start), "true,0");
+        write(&mut page, "K");
+        assert_eq!(run(&mut page, "a.textContent"), "Kabc");
+        run(&mut page, "s.setBaseAndExtent(b.firstChild,3,b.firstChild,1);tool.focus();q.focus()");
+        assert_eq!(run(&mut page, "[s.anchorOffset,s.focusOffset,String(s)].join()"), "3,1,nd");
+        write(&mut page, "X");
+        assert_eq!(run(&mut page, "b.textContent"), "eX");
+    }
+    let mut page = load("<div id=q contenteditable><p><!--note--></p><p id=a><i></i><br></p></div>");
+    let start = "const s=getSelection();q.focus();[s.focusNode===a,s.focusOffset].join()";
+    assert_eq!(run(&mut page, start), "true,1");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "a.textContent"), "K");
+}
+
+#[test]
+fn focus_respects_preserved_indentation_and_newlines() {
+    for mode in ["true", "plaintext-only"] {
+        for (space, offset) in
+            [("normal", 4), ("pre-line", 2), ("pre", 0), ("pre-wrap", 0), ("break-spaces", 0)]
+        {
+            let mut page = load(&format!(
+                "<div id=q contenteditable={mode}><span id=a style='white-space:{space}'> \t\n abc</span></div>"
+            ));
+            let state = "const s=getSelection();q.focus();[s.focusNode===a.firstChild,s.focusOffset].join()";
+            assert_eq!(run(&mut page, state), format!("true,{offset}"), "{mode} {space}");
+            write(&mut page, "K");
+            if offset == 0 {
+                assert_eq!(run(&mut page, "a.textContent"), "K \t\n abc");
+            } else {
+                assert_eq!(run(&mut page, "a.textContent.trimStart().startsWith('K')"), "true");
+            }
+        }
+    }
+    let mut page = load("<div id=q contenteditable><pre> </pre><p>abc</p></div>");
+    run(&mut page, "q.focus()");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "q.firstChild.textContent"), "K ");
+}
+
+#[test]
+fn focus_and_typing_skip_hidden_content_but_can_enter_visible_descendants() {
+    for attr in
+        ["hidden", "style='display:none'", "style='visibility:hidden'", "style='content-visibility:hidden'"]
+    {
+        let mut page = load(&format!("<div id=q contenteditable><div id=h {attr}>secret</div>abc</div>"));
+        assert_eq!(run(&mut page, "q.focus();getSelection().focusNode===q.lastChild"), "true", "{attr}");
+        write(&mut page, "K");
+        assert_eq!(run(&mut page, "h.textContent+'|'+q.lastChild.data"), "secret|Kabc");
+    }
+    let mut page = load(
+        "<div id=q contenteditable><span style='visibility:hidden'>secret\
+         <b id=a style='visibility:visible'>abc</b></span>after</div>",
+    );
+    run(&mut page, "q.focus()");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "a.textContent"), "Kabc");
+}
+
+#[test]
+fn the_first_key_stays_outside_nested_controls_and_read_only_content() {
+    for html in
+        ["<textarea>value</textarea>", "<select><option>choice</option></select>", "<img alt=a>", "<input>"]
+    {
+        let mut page = load(&format!("<div id=q contenteditable><i></i>{html}abc</div>"));
+        let start = "const s=getSelection(), c=q.children[1], before=c.outerHTML;\
+                     q.focus();[s.focusNode===q,s.focusOffset].join()";
+        assert_eq!(run(&mut page, start), "true,1", "{html}");
+        write(&mut page, "K");
+        assert_eq!(run(&mut page, "c.previousSibling.data+'|'+(c.outerHTML===before)"), "K|true", "{html}");
+    }
+    for html in ["<span inert>secret</span>", "<button contenteditable=false>fixed</button>", "<b></b>"] {
+        let mut page = load(&format!("<div id=q contenteditable><i></i>{html}</div>"));
+        let start =
+            "const s=getSelection(), before=q.innerHTML;q.focus();[s.focusNode===q,s.focusOffset].join()";
+        assert_eq!(run(&mut page, start), "true,0", "{html}");
+        write(&mut page, "K");
+        assert_eq!(run(&mut page, "q.innerHTML==='K'+before"), "true", "{html}");
+    }
+    let mut page = load("<div id=q contenteditable><button id=a>click</button>abc</div>");
+    run(&mut page, "q.focus()");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "a.textContent"), "Kclick");
+}
+
+#[test]
 fn script_carets_focus_the_editor_before_the_next_key() {
     let mut page = load(
         "<button id=tool>Format</button><div contenteditable id=a>one</div>\

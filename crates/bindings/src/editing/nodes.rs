@@ -66,7 +66,7 @@ const INLINE_CONTENTS: &[&str] = &[
 ];
 
 /// Elements that show something of their own, as an `<img>` does.
-const OBJECTS: &[&str] = &[
+pub(super) const OBJECTS: &[&str] = &[
     "img", "input", "button", "select", "textarea", "video", "audio", "canvas", "iframe", "object", "embed",
     "svg", "math", "meter", "progress",
 ];
