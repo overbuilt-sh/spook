@@ -100,7 +100,7 @@ impl History {
                         // Block joins, paste and list conversions move entire subtrees.
                         // A nested inline can become locked after the edit.
                         if (list
-                            || matches!(step.kind, "insertFromPaste" | "insertParagraph")
+                            || matches!(step.kind, "insertFromPaste" | "insertParagraph" | "insertLineBreak")
                             || step.kind.starts_with("delete"))
                             && tree.is_connected(*node)
                             && (protected(*node)

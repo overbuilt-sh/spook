@@ -1857,45 +1857,115 @@ fn navigation_finished_reactions_bracket_the_completion_listeners_microtask() {
 }
 
 #[test]
-fn an_abort_listener_can_start_a_transition_without_losing_its_promises() {
+fn supersession_aborts_reentrant_transitions_with_distinct_reasons() {
     let mut page = load("/start");
     page.evaluate(
-        "let release, late, winner, signal;
+        "let release, winner;
+         const signals = [], errors = [], late = [], checks = [];
+         navigation.onnavigateerror = e => errors.push(e.error);
+         function watch(result) {
+             const signal = signals.at(-1), entry = navigation.currentEntry;
+             result.committed.then(v => checks.push(v === entry));
+             result.finished.catch(e => checks.push(e === signal.reason));
+             navigation.transition.finished.catch(e => checks.push(e === signal.reason));
+         }
          navigation.onnavigate = e => {
              const hash = new URL(e.destination.url).hash;
-             if (hash === '#one') {
-                 signal = e.signal;
-                 signal.onabort = () => {
-                     const next = navigation.navigate('#winner');
-                     winner = navigation.transition;
-                     next.finished.then(v => log.push('won',v === navigation.currentEntry));
-                     winner.finished.then(() => log.push('complete'));
-                 };
-             }
+             signals.push(e.signal);
+             e.signal.onabort = () => {
+                 log.push(hash,e.signal.reason.name);
+                 if (hash === '#one') watch(navigation.navigate('#nested'));
+             };
              e.intercept({handler:() => new Promise(resolve => {
-                 if (hash === '#one') late = resolve;
-                 if (hash === '#winner') release = resolve;
+                 if (hash === '#winner') release = resolve; else late.push(resolve);
              })});
          };
-         const first = navigation.navigate('#one');
-         const previous = navigation.transition;
-         const committed = navigation.currentEntry;
-         first.committed.then(v => log.push(v === committed));
-         first.finished.catch(e => log.push(e === signal.reason));
-         previous.finished.catch(e => log.push(e === signal.reason));
-         const interrupted = navigation.navigate('#middle');
-         interrupted.committed.catch(e => log.push(e.name));
-         interrupted.finished.catch(e => log.push(e.name));
-         late(); 0",
+         watch(navigation.navigate('#one'));
+         const next = navigation.navigate('#winner');
+         winner = navigation.transition;
+         next.finished.then(v => log.push('won',v === navigation.currentEntry));
+         winner.finished.then(() => log.push('complete'));
+         late.forEach(resolve => resolve()); 0",
     )
     .unwrap();
     page.wait();
-    let state = "[location.hash,navigation.transition === winner,signal.aborted,log.join()].join()";
-    assert_eq!(page.evaluate(state).unwrap(), "#winner,true,true,true,true,true,AbortError,AbortError");
+    let state = "[location.hash,navigation.transition === winner,signals[2].aborted,log.join()].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "#winner,true,false,#one,AbortError,#nested,AbortError");
+    let reasons = "errors.length === 2 && errors[0] !== errors[1] &&
+        errors.every((e,i) => e === signals[i].reason) && checks.length === 6 && checks.every(Boolean)";
+    assert_eq!(page.evaluate(reasons).unwrap(), "true");
     page.evaluate("release(); 0").unwrap();
     page.wait();
     assert_eq!(page.evaluate("log.slice(-3).join()").unwrap(), "won,true,complete");
     assert_eq!(page.evaluate("navigation.transition === null").unwrap(), "true");
+}
+
+#[test]
+fn a_canceled_request_follows_supersession_even_when_navigateerror_starts_a_precommit() {
+    let mut page = load("/start");
+    page.evaluate(
+        "const signals = [], reasons = [], checks = [];
+         navigation.onnavigate = e => {
+             signals.push(e.signal);
+             const hash = new URL(e.destination.url).hash;
+             if (hash === '#cancel') e.preventDefault();
+             else e.intercept({precommitHandler:() => new Promise(() => {})});
+         };
+         function start(hash) {
+             const result = navigation.navigate(hash);
+             const signal = signals.at(-1);
+             for (const p of [result.committed,result.finished])
+                 p.catch(error => checks.push(error === signal.reason));
+         }
+         navigation.onnavigateerror = e => {
+             reasons.push(e.error);
+             if (reasons.length === 1) start('#nested');
+         };
+         start('#pending');
+         start('#cancel'); 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "signals.length === 3 && new Set(reasons).size === 3 &&
+        signals.every((s,i) => s.reason === reasons[i] && s.reason.name === 'AbortError') &&
+        checks.length === 6 && checks.every(Boolean) && navigation.transition === null &&
+        location.hash === ''";
+    assert_eq!(page.evaluate(state).unwrap(), "true");
+}
+
+#[test]
+fn canceling_a_navigate_event_aborts_only_that_event_and_preserves_its_reason() {
+    let mut page = load("/start");
+    page.evaluate(
+        "let canceled, replacement, release, reason;
+         navigation.onnavigate = e => {
+             if (!canceled) {
+                 canceled = e.signal;
+                 canceled.onabort = () => {
+                     reason = canceled.reason;
+                     log.push('abort',reason instanceof DOMException,reason.name);
+                     navigation.navigate('#replacement').finished.then(() => log.push('finished'));
+                 };
+                 e.preventDefault();
+                 log.push(canceled.aborted);
+             } else {
+                 replacement = e.signal;
+                 e.intercept({handler:() => new Promise(r => release = r)});
+             }
+         };
+         navigation.onnavigateerror = e => log.push('error',e.error === reason);
+         const result = navigation.navigate('#cancel');
+         result.committed.catch(e => log.push(e === reason));
+         result.finished.catch(e => log.push(e === reason));
+         try { canceled.throwIfAborted() } catch (e) { log.push(e === reason) } 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "false,abort,true,AbortError,error,true,true,true,true");
+    page.evaluate("release(); 0").unwrap();
+    page.wait();
+    let state = "[location.hash,replacement.aborted,replacement.reason === undefined,log.at(-1)].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "#replacement,false,true,finished");
 }
 
 #[test]
@@ -1918,6 +1988,37 @@ fn success_listener_starting_a_plain_fragment_does_not_inherit_a_transition() {
     .unwrap();
     page.wait();
     assert_eq!(page.evaluate("log.join()").unwrap(), "true,true,done,true");
+}
+
+#[test]
+fn canceling_a_foreign_destination_uses_the_initiating_frames_abort_reason() {
+    let mut page = load("/parent");
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "const child = frame.contentWindow;
+         let signal;
+         navigation.onnavigateerror = () => log.push('parent');
+         child.navigation.onnavigate = e => {
+             e.preventDefault();
+             signal = e.signal;
+             log.push(e.canIntercept);
+         };
+         child.navigation.onnavigateerror = e => log.push(e.error === signal.reason);
+         const canceled = child.navigation.navigate('https://other.example/away');
+         log.push(signal.reason instanceof child.DOMException, signal.reason.name);
+         canceled.committed.catch(e => log.push(e === signal.reason));
+         canceled.finished.catch(e => log.push(e === signal.reason)); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "false,true,true,AbortError,true,true");
+    assert_eq!(page.evaluate("child.location.pathname").unwrap(), "/child");
 }
 
 #[test]

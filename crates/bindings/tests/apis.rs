@@ -115,6 +115,36 @@ fn a_foreign_history_boundary_disposes_only_previously_visible_wrappers() {
 }
 
 #[test]
+fn navigation_rejection_preserves_the_signal_reason_without_running_conversions() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let signal, dependent, weak, conversions = 0;
+         const checks = [];
+         navigation.onnavigate = e => {
+             signal = e.signal;
+             dependent = AbortSignal.any([signal]);
+             signal.onabort = () => checks.push(dependent.reason === signal.reason);
+             e.intercept({handler() {
+                 const reason = {detail:42, toString() { conversions++; return 'unexpected' }};
+                 weak = new WeakRef(reason);
+                 throw reason;
+             }});
+         };
+         navigation.onnavigateerror = e => checks.push(e.error === signal.reason);
+         navigation.navigate('#failed').finished.catch(e => checks.push(e === signal.reason));
+         navigation.transition.finished.catch(e => checks.push(e === signal.reason))",
+    );
+    page.vm.collect_garbage();
+    let state = "[conversions,checks.join(),weak.deref() === signal.reason,dependent.reason.detail].join()";
+    assert_eq!(page.eval(state), "0,true,true,true,true,true,42");
+    page.run("signal = null; navigation.onnavigate = null; history.pushState(1,'','#next')");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("dependent.reason === weak.deref() && dependent.reason.detail === 42"), "true");
+}
+
+#[test]
 fn interrupted_precommit_keeps_its_own_promises_and_cannot_finish_the_next_transition() {
     common::STRESS.set(7);
     let mut page = Page::new("<!doctype html><body>", &[]);
