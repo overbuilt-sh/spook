@@ -140,7 +140,7 @@ pub fn fill_in(document: &mut Document, root: NodeId, all: &mut Vec<Filled>) {
 /// Only response markup from the original resource can receive persisted
 /// state. A script can rewrite the current address without loading it.
 pub fn history_document(window: &Window, address: &url::Url) -> bool {
-    !window.scripts.rewritten.get()
+    window.scripts.rewrites.get() == 0
         && !window.scripts.aborted.get()
         && window.sandbox.allows(spook_net::policies::Sandbox::SAME_ORIGIN)
         && window.address[..url::Position::AfterQuery] == address[..url::Position::AfterQuery]

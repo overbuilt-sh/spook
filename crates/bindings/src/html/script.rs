@@ -91,8 +91,9 @@ pub struct Scripts {
     pub parsed_at: Cell<(u32, u32)>,
     /// Set after `document.open()`.
     pub opened: Cell<bool>,
-    /// Unlike `opened`, survives document.close() on replacement markup.
-    pub(super) rewritten: Cell<bool>,
+    /// Each document.open() replaces the stream without replacing the Window
+    /// or Document. Unlike `opened`, this survives document.close().
+    pub(super) rewrites: Cell<u64>,
     /// An unfinished token is a GC root. Neither the parser document nor
     /// the node document may have its stream changed during construction.
     constructing: Cell<Option<NodeId>>,

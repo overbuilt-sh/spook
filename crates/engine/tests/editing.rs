@@ -6511,6 +6511,7 @@ fn placeholders_are_no_text_for_the_mouse() {
     let mut page = Page::new(400.0, 300.0);
     let types = ["text", "password", "email", "url", "tel", "search", "number"];
     let mut fields: Vec<String> = types.iter().map(|kind| format!("<input type={kind}")).collect();
+    fields.push("<input type=number class=native".to_owned());
     fields.push("<textarea".to_owned());
     let styles = [
         ("", 10),
@@ -6523,8 +6524,34 @@ fn placeholders_are_no_text_for_the_mouse() {
         ("direction:rtl;text-align:end", 10),
     ];
     for (field, (style, left)) in fields.iter().flat_map(|field| styles.map(|style| (field, style))) {
+        // Keep the full-width number editor and also exercise both edges
+        // of the narrower text area beside the native stepper.
+        let native = field.ends_with("class=native");
+        let rtl = style.contains("direction:rtl");
+        let (first, last, left) = match (native, rtl) {
+            (false, _) => (15.0, 385.0, left),
+            (true, false) => (
+                15.0,
+                369.0,
+                match left {
+                    389 => 373,
+                    200 => 192,
+                    _ => left,
+                },
+            ),
+            (true, true) => (
+                31.0,
+                385.0,
+                match left {
+                    10 => 26,
+                    200 => 208,
+                    _ => left,
+                },
+            ),
+        };
         let html = format!(
             "<!doctype html><style>*{{margin:0;border:0;outline:0;box-sizing:border-box}}\
+             input[type=number]:not(.native){{appearance:none}}\
              input,textarea{{display:block;width:400px;height:60px;padding:0 10px;\
              font:20px/30px monospace}}</style>{field} id=i style='{style}' placeholder='Your new password' autofocus>"
         );
@@ -6535,7 +6562,7 @@ fn placeholders_are_no_text_for_the_mouse() {
         assert_eq!(caret(&page).map(|(x, _)| x), Some(left), "{case} by itself");
         run(&mut page, "i.blur(); i.focus()");
         assert_eq!(caret(&page).map(|(x, _)| x), Some(left), "{case} by script");
-        for x in [15.0, 200.0, 385.0] {
+        for x in [first, 200.0, last] {
             run(&mut page, "document.activeElement.blur()");
             page.click(x, 25.0);
             assert_eq!(caret(&page).map(|(x, _)| x), Some(left), "{case} at {x}");
