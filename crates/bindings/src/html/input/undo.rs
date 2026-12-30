@@ -157,7 +157,9 @@ pub(crate) fn replay(cx: &mut Cx, node: NodeId, forward: bool, user: bool) -> bo
         // A change to another control's history may only shift its index.
         let revision = |cx: &Cx| cx.world.input.history.borrow().next(node, owner, forward).map(|s| s.1);
         let pending = revision(cx);
+        let focus = cx.world.input.focus_revision.get();
         if !edit_event(cx, target, "beforeinput", kind, "")
+            || cx.world.input.focus_revision.get() != focus
             || available(cx, node, forward) != Some(owner)
             || revision(cx) != pending
         {

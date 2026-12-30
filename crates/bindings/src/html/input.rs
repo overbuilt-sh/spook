@@ -1986,7 +1986,7 @@ pub(super) fn replace_field(
 ) {
     let Some((_, composing)) = editable_part(cx, node) else { return };
     if composing {
-        if !cx.world.document.borrow().element(node).is_some_and(|e| e.is_html("textarea")) {
+        if !cx.world.document.borrow().element(node).is_some_and(undo::allowed) {
             return;
         }
         let Some(mut original) = composition_target(cx, node) else { return };
@@ -2181,7 +2181,9 @@ fn change_with_key(
                 after: extra.selection,
                 direction,
                 after_direction: extra.selection_direction,
-                kind,
+                // Whole-field accessibility writes are individual undo steps,
+                // even when their public input event is insertText.
+                kind: if allowed.is_some() { "insertReplacementText" } else { kind },
             };
             cx.world.input.history.borrow_mut().record(step, extra, continuing);
         }
