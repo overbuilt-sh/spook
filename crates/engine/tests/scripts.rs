@@ -2434,3 +2434,14 @@ fn scripts_register_custom_properties() {
         assert_eq!(page.evaluate(script).as_deref(), Ok(expected), "{script}");
     }
 }
+
+#[test]
+fn computed_grid_lines_round_what_is_worked_out() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let mut read = |value: &str| {
+        let script = format!("g.style.gridRowStart='{value}';getComputedStyle(g).gridRowStart");
+        page.evaluate(&script).unwrap()
+    };
+    assert_eq!(read("calc(1.1) -a-"), "1 -a-");
+    assert_eq!(read("span calc(-1)"), "span 1");
+}

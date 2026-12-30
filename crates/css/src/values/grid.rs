@@ -1,6 +1,6 @@
 //! Values of grid properties: <https://drafts.csswg.org/css-grid/>
 
-use super::property::non_negative_length;
+use super::property::{self, Value, non_negative_length};
 use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -242,6 +242,16 @@ fn word(cursor: &mut Cursor, expected: &str) -> bool {
     found
 }
 
+/// A whole number, and whether it was worked out. Those out of range are moved
+/// into it instead of being invalid.
+fn integer(cursor: &mut Cursor) -> Option<(f32, bool)> {
+    let mut ahead = *cursor;
+    let is_math = matches!(ahead.peek(), Some(Token::Function(_)));
+    let Value::Number(number) = property::integer(&mut ahead)? else { return None };
+    *cursor = ahead;
+    Some((number, is_math))
+}
+
 /// A name the author made up.
 fn custom_name(cursor: &mut Cursor) -> Option<Rc<str>> {
     let Some(Token::Ident(name)) = cursor.peek() else { return None };
@@ -365,10 +375,12 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
             Err(false)
         } else if word(&mut inner, "auto-fit") {
             Err(true)
-        } else if let Some(Token::Number(n)) = inner.next() {
-            Ok(Some(*n).filter(|n| *n >= 1.0 && n.fract() == 0.0)? as usize)
         } else {
-            return None;
+            let (count, is_math) = integer(&mut inner)?;
+            if count < 1.0 && !is_math {
+                return None;
+            }
+            Ok(count.max(1.0) as usize)
         };
         inner.skip_whitespace();
         if !inner.eat(&Token::Comma) {
@@ -582,10 +594,9 @@ pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
             span = true;
             ends = !empty;
         } else if number.is_none()
-            && let Some(Token::Number(n)) = cursor.peek()
+            && let Some(found) = integer(cursor)
         {
-            cursor.next();
-            number = Some(Some(*n).filter(|n| n.fract() == 0.0 && *n != 0.0)?);
+            number = Some(found);
         } else if name.is_none()
             && let Some(found) = custom_name(cursor)
         {
@@ -598,10 +609,14 @@ pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
     let limit = MAX_TRACKS as f32;
     match (span, number, name) {
         (true, None, None) | (false, None, None) => None,
-        (true, Some(n), _) if n < 0.0 => None,
-        (true, n, name) => Some(GridLine::Span(n.unwrap_or(1.0).min(limit) as u16, name)),
+        (true, Some((n, false)), _) if n < 1.0 => None,
+        (true, n, name) => {
+            let n = n.map_or(1.0, |(n, _)| n.clamp(1.0, limit));
+            Some(GridLine::Span(n as u16, name))
+        }
         (false, None, Some(name)) => Some(GridLine::Name(name)),
-        (false, Some(n), name) => Some(GridLine::Line(n.clamp(-limit, limit) as i32, name)),
+        (false, Some((0.0, _)), _) => None,
+        (false, Some((n, _)), name) => Some(GridLine::Line(n.clamp(-limit, limit) as i32, name)),
     }
 }
 

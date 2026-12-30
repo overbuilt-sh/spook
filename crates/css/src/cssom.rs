@@ -305,7 +305,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if declarations.is_empty() {
         return None;
     }
-    if let Some(text) = shorthand_text(name, &declarations) {
+    // What is worked out for a line stays as it was written.
+    let is_math = name.starts_with("grid-") && value.tokens().iter().any(|t| matches!(t, Token::Function(_)));
+    if !is_math && let Some(text) = shorthand_text(name, &declarations) {
         return Some(text);
     }
     if name.starts_with("--") {
@@ -1777,5 +1779,17 @@ mod tests {
             assert!(value_text("grid-template", value).is_some(), "{value}");
         }
         assert_eq!(value_text("grid-row-end", "2 i span").as_deref(), Some("span 2 i"));
+    }
+
+    #[test]
+    fn grid_lines_can_be_worked_out() {
+        let text = |value| value_text("grid-row-start", value);
+        assert_eq!(text("span calc(-2)").as_deref(), Some("span calc(-2)"));
+        assert_eq!(text("span -2"), None);
+        assert_eq!(text("span 0"), None);
+        assert_eq!(text("1.5 a"), None);
+        assert_eq!(text("a 2").as_deref(), Some("2 a"));
+        assert_eq!(value_text("grid-template-rows", "repeat(0, 1px)"), None);
+        assert!(value_text("grid-template-rows", "repeat(calc(1 + 1), 1px)").is_some());
     }
 }
