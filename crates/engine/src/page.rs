@@ -1857,7 +1857,7 @@ impl Page {
         }
         let list = if view.has_embedded() { view.drawing() } else { frame.painting.list.clone() };
         let mut scene = Scene::new(list, frame.painting.background, view.page_scroll());
-        view.draw_transition(&mut scene.over);
+        view.draw_transition(&mut scene);
         if self.shows_bars {
             let now = Instant::now();
             self.drawn_bars = bars::looks(view, now);

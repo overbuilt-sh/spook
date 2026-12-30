@@ -52,6 +52,45 @@ fn view_transition_computed_styles() {
 }
 
 #[test]
+fn view_transition_slides_live_and_captured_viewports() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html(
+        "<style>
+            html { background:red }
+            ::view-transition-old(root) { animation:none; transform:translateX(-50%) }
+            ::view-transition-new(root) { animation:none; transform:translateX(50%) }
+        </style>",
+        None,
+    );
+    page.evaluate(
+        "window.ready = false;
+         const t = document.startViewTransition(() => {
+             document.documentElement.style.background = 'black';
+             document.body.style.cssText = 'position:fixed;inset:0 auto 0 0;width:12px;margin:0;background:blue';
+         });
+         t.waitUntil(new Promise(() => {}));
+         t.ready.then(() => window.ready = true)",
+    )
+    .unwrap();
+    page.run_until(Duration::from_secs(2), &mut |page| page.evaluate("window.ready").unwrap() == "true");
+    assert_eq!(
+        page.evaluate("getComputedStyle(document.documentElement, '::view-transition-old(root)').transform")
+            .unwrap(),
+        "matrix(1, 0, 0, 1, -12, 0)"
+    );
+    let mut pixels = [0; 24 * 24 * 4];
+    for (color, expected) in [("blue", [0, 0, 255, 255]), ("lime", [0, 255, 0, 255])] {
+        page.evaluate(&format!("document.body.style.background = '{color}'")).unwrap();
+        assert!(page.render(&mut pixels, 24, 24, 1.0));
+        assert_eq!(&pixels[4 * 6..4 * 7], &[255, 0, 0, 255]);
+        assert_eq!(&pixels[4 * 18..4 * 19], &expected);
+    }
+    page.evaluate("t.skipTransition()").unwrap();
+    assert!(page.render(&mut pixels, 24, 24, 1.0));
+    assert_eq!(&pixels[4 * 6..4 * 7], &[0, 255, 0, 255]);
+}
+
+#[test]
 fn pending_view_transition_releases_the_viewport() {
     let mut page = Page::new(24.0, 24.0);
     page.load_html("<style>html { background:red }</style>", None);

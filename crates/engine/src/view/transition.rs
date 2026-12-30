@@ -2,8 +2,9 @@
 
 use super::*;
 use spook_animation::PlayState;
+use spook_css::filter::BlendMode;
 use spook_css::{PseudoElement, ViewGroup};
-use spook_graphics::{Rasterizer, Snapshot};
+use spook_graphics::{Rasterizer, Scene, Snapshot};
 
 pub(super) struct Transition {
     root: NodeId,
@@ -115,15 +116,14 @@ impl View {
         self.surface_changed();
     }
 
-    fn transition_part(&self, transition: &Transition, part: PseudoElement) -> Option<Rc<ComputedStyle>> {
+    fn transition_parts(&self, transition: &Transition) -> Option<Vec<(PseudoElement, Rc<ComputedStyle>)>> {
         let styles = self.styles.borrow();
         let generated = &styles.map().get(&transition.root)?.generated;
         let name = generated.view_name.as_deref()?;
         let classes = generated.view_classes.as_deref().unwrap_or_default();
         let units = |font: &_, unit| self.fonts.unit(font, unit);
         let target = ViewGroup::new(0, name, classes);
-        let group = styles.view_group(&self.document.borrow(), &target, &units, true)?;
-        group.into_iter().find(|(p, _)| *p == part).map(|(_, style)| style)
+        styles.view_group(&self.document.borrow(), &target, &units, true)
     }
 
     pub(super) fn transition_style(&self, node: NodeId, pseudo: &str) -> Option<Rc<ComputedStyle>> {
@@ -137,21 +137,77 @@ impl View {
         };
         let transition = self.transition.take()?;
         let style = (node == transition.root && !transition.parts.is_empty())
-            .then(|| self.transition_part(&transition, part))
-            .flatten();
+            .then(|| self.transition_parts(&transition))
+            .flatten()
+            .and_then(|parts| parts.into_iter().find(|(p, _)| *p == part).map(|(_, style)| style));
         self.transition.set(Some(transition));
         style
     }
 
-    pub fn draw_transition(&self, over: &mut DisplayList) {
+    pub fn draw_transition(&self, scene: &mut Scene) {
         let Some(transition) = self.transition.take() else { return };
-        let opacity = if transition.parts.is_empty() {
-            1.0
-        } else {
-            self.transition_part(&transition, PseudoElement::ViewOld(0)).map_or(0.0, |style| style.opacity)
-        };
-        transition.old.draw(over, opacity);
-        over.finish();
+        if transition.parts.is_empty() {
+            transition.old.draw(&mut scene.over, 1.0);
+        } else if let Some(parts) = self.transition_parts(&transition) {
+            self.draw_pair(scene, &transition, &parts);
+        }
+        scene.over.finish();
         self.transition.set(Some(transition));
+    }
+
+    fn draw_pair(
+        &self,
+        scene: &mut Scene,
+        transition: &Transition,
+        parts: &[(PseudoElement, Rc<ComputedStyle>)],
+    ) {
+        let [ancestors @ .., (PseudoElement::ViewOld(0), old), (PseudoElement::ViewNew(0), new)] = parts
+        else {
+            return;
+        };
+        // Complementary fades need only the old image over the live scene.
+        if parts.iter().all(|(_, style)| !style.is_transformed()) {
+            transition.old.draw(&mut scene.over, old.opacity);
+            return;
+        }
+        // Capture before adding any overlay, so the incoming image stays live
+        // and never includes the outgoing image or browser scrollbars.
+        let Viewport { width, height, .. } = transition.viewport;
+        let mut rasterizer = Rasterizer::new(self.fonts.glyphs());
+        let Some(current) = Snapshot::capture(scene, &mut rasterizer, [width, height], self.scale.get())
+        else {
+            transition.old.draw(&mut scene.over, old.opacity);
+            return;
+        };
+        // The new pixels are now in the pair. Keep the canvas background
+        // behind it without painting another, stationary copy of the page.
+        let mut empty = DisplayList::default();
+        empty.finish();
+        scene.list = empty.into();
+        let over = &mut scene.over;
+        let push = |over: &mut DisplayList, style: &ComputedStyle| {
+            if let Some(transform) = &style.transform {
+                over.items.push(DisplayItem::PushTransform(transform.matrix(width, height)));
+            }
+        };
+        over.items.push(DisplayItem::PushBlend(BlendMode::Normal));
+        for (_, style) in ancestors {
+            push(over, style);
+        }
+        for (image, style) in [(&transition.old, old), (&current, new)] {
+            over.items.push(DisplayItem::PushBlend(style.blend_mode));
+            push(over, style);
+            image.draw(over, style.opacity);
+            if style.transform.is_some() {
+                over.items.push(DisplayItem::Pop);
+            }
+            over.items.push(DisplayItem::Pop);
+        }
+        for (_, style) in ancestors {
+            if style.transform.is_some() {
+                over.items.push(DisplayItem::Pop);
+            }
+        }
+        over.items.push(DisplayItem::Pop);
     }
 }

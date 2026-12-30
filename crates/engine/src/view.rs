@@ -3560,7 +3560,16 @@ impl Embedder for View {
                 "marker" => parts.and_then(|p| p.marker.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
-                name if name.starts_with("view-transition") => self.transition_style(node, name),
+                name if name.starts_with("view-transition") => {
+                    let part = self.transition_style(node, name);
+                    if property == "transform"
+                        && let Some(style) = &part
+                    {
+                        let viewport = self.current_viewport();
+                        return Some(style.without_zoom().transform_text([viewport.width, viewport.height]));
+                    }
+                    part
+                }
                 _ => None,
             };
             let boxless = match pseudo.trim_start_matches(':') {
