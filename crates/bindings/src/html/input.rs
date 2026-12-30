@@ -1734,7 +1734,11 @@ pub fn selected_text(world: &World) -> Option<String> {
     let document = world.document.borrow();
     let node = document.interaction().focused?;
     let element = document.element(node)?;
-    if !element.is_text_control() || range::field_selection(world, document.owner(node)) != Some(node) {
+    if !element.is_text_control()
+        || range::field_selection(world, document.owner(node)) != Some(node)
+        || document.is_inert(node)
+        || world.window_for(node)?.view.hidden_ancestor(node).is_some()
+    {
         return None;
     }
     if let Some(date) = spook_dom::forms::date::DateEdit::get(element) {

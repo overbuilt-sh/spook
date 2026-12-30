@@ -775,6 +775,7 @@ impl View {
         let laid = self.lay_out(true);
         let texts = laid.texts();
         let document = &*self.document.borrow();
+        let editor = (host != document.owner(hidden)).then_some(host);
         let styles = self.styles.borrow();
         let inline = |node| styles.map().get(&node).is_some_and(|style| is_in_line(style));
         let side = |forward: bool| {
@@ -807,7 +808,7 @@ impl View {
                 }
                 if !document.is_inclusive_descendant(text, node)
                     || document.is_inert(text)
-                    || spook_bindings::editing_host(document, text) != Some(host)
+                    || spook_bindings::editing_host(document, text) != editor
                 {
                     break;
                 }

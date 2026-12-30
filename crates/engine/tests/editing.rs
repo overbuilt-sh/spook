@@ -2931,6 +2931,56 @@ fn copy_and_cut_follow_the_current_selection_even_if_focus_stays_in_a_field() {
 }
 
 #[test]
+fn a_hidden_or_inert_field_keeps_its_offsets_but_stops_supplying_selected_text() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for hide in ["box.hidden=true", "q.style.visibility='hidden'", "box.inert=true"] {
+            let mut page = load(&format!("<div id=box>{field}</div>"));
+            run(
+                &mut page,
+                &format!(
+                    "q.value='draft';q.select();const seen=[];
+                     document.oncopy=document.oncut=e=>seen.push(e.target.nodeName);{hide}"
+                ),
+            );
+            assert_eq!(page.selected_text(), None, "{field}: {hide}");
+            assert_eq!(run(&mut page, "String(getSelection())"), "");
+            page.poll();
+            assert!(page.copy(false).is_none());
+            assert!(page.copy(true).is_none());
+            let check = "[q.value,q.selectionStart,q.selectionEnd,...seen].join()";
+            assert_eq!(run(&mut page, check), "draft,0,5,BODY,BODY", "{field}: {hide}");
+            run(&mut page, "box.hidden=box.inert=false;q.style.visibility='';q.focus()");
+            assert_eq!(page.copy(false).unwrap().text, "draft");
+        }
+    }
+}
+
+#[test]
+fn clipboard_events_on_a_hidden_selection_use_the_adjacent_visible_edge() {
+    for (before, after, expected) in [
+        ("<b id=a>left</b>", "<i id=b>right</i>", "a"),
+        ("<b id=a>left</b><br>", "<i id=b>right</i>", "b"),
+        ("<p id=a>left</p>", "<p id=b>right</p>", "b"),
+        ("", "<i id=b>right</i>", "b"),
+    ] {
+        for mode in ["false", "true"] {
+            let mut page = load(&format!(
+                "<div contenteditable={mode} id=q>{before}<span id=x hidden>secret</span>{after}</div>"
+            ));
+            run(
+                &mut page,
+                "q.focus();getSelection().selectAllChildren(x);const seen=[];
+                 document.oncopy=document.oncut=e=>seen.push(e.target.id)",
+            );
+            assert!(page.copy(false).is_none());
+            assert!(page.copy(true).is_none());
+            assert_eq!(run(&mut page, "seen.join()"), format!("{expected},{expected}"), "{mode}: {before}");
+            assert_eq!(run(&mut page, "String(getSelection().getRangeAt(0))"), "secret");
+        }
+    }
+}
+
+#[test]
 fn clipboard_handlers_can_replace_or_cancel_the_selection() {
     let mut page = load("<p id=p>visible</p><input id=q value=draft>");
     run(&mut page, "const s=getSelection();q.select();q.oncopy=q.oncut=()=>s.selectAllChildren(p)");

@@ -370,12 +370,16 @@ pub fn select_all(cx: &mut Cx, document: NodeId) {
 fn clipboard_event(cx: &mut Cx, document: NodeId, name: &str, transfer: Value) -> bool {
     let control = focused_control(cx, document);
     let selection = selected(cx, document);
-    let target = control.filter(|_| name == "paste" || selection.is_none_or(|(a, b)| a == b));
-    let target = target.or_else(|| {
-        let (start, _) = selection?;
-        let tree = cx.world.document.borrow();
-        if tree.element(start.0).is_some() { Some(start.0) } else { tree.parent_element(start.0) }
-    });
+    let target = if name != "paste"
+        && range::field_selection(&cx.world, document).is_some_and(|node| !input::reachable(cx, node))
+    {
+        // The collapsed range before a hidden field does not select its parent.
+        None
+    } else if control.is_some() && (name == "paste" || selection.is_none_or(|(a, b)| a == b)) {
+        control
+    } else {
+        selection.and_then(|(start, end)| clipboard_target(cx, document, start, end))
+    };
     let target = target.or_else(|| crate::dom::document::body(&cx.world.document.borrow(), document));
     let Some(window) = cx.world.window_for(document) else { return true };
     cx.in_realm(window.realm, |cx| {
@@ -384,6 +388,28 @@ fn clipboard_event(cx: &mut Cx, document: NodeId, name: &str, transfer: Value) -
         let event = events::create(cx, "ClipboardEvent", name, [true, true, true], &fields);
         events::dispatch(cx, target, event)
     })
+}
+
+/// A script can select a hidden subtree. Dispatch at the visible edge of
+/// the selection, without moving its DOM range or copying adjacent text.
+fn clipboard_target(cx: &Cx, document: NodeId, start: Point, end: Point) -> Option<NodeId> {
+    let view = cx.view_of(document);
+    let node = if let Some(hidden) = view.hidden_ancestor(start.0) {
+        let tree = cx.world.document.borrow();
+        let host = super::nodes::host_of(&tree, start.0).unwrap_or(document);
+        let range = LiveRange::new(start, end);
+        let visible = range::contained(&tree, &range)
+            .chain(std::iter::once(end.0))
+            .find(|node| tree.text(*node).is_some() && view.hidden_ancestor(*node).is_none());
+        drop(tree);
+        visible
+            .or_else(|| view.caret_beside(host, hidden).map(|point| point.0))
+            .or_else(|| cx.world.document.borrow().parent_element(hidden))?
+    } else {
+        start.0
+    };
+    let tree = cx.world.document.borrow();
+    if tree.element(node).is_some() { Some(node) } else { tree.parent_element(node) }
 }
 
 /// A selection can straddle two inline elements with no visible content in

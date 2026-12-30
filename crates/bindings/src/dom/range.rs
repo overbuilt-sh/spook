@@ -958,7 +958,10 @@ fn selected_control(cx: &Cx, range: &LiveRange) -> Option<NodeId> {
     {
         return None;
     }
-    if tree.root_of(node) != selection.document || !at_control(&tree, range, node) {
+    if tree.root_of(node) != selection.document
+        || !at_control(&tree, range, node)
+        || !crate::html::input::reachable(cx, node)
+    {
         return None;
     }
     let element = tree.element(node)?;
