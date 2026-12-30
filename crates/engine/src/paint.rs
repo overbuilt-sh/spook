@@ -61,7 +61,7 @@ pub struct Painting {
 }
 
 // Keep the containing frame's viewport for caption-only redraws.
-type DeckDrawing = (Rc<ComputedStyle>, Option<(Radii, Viewport)>);
+type DeckDrawing = (Rc<ComputedStyle>, Option<crate::deck::Film>);
 
 /// Where the drawing of an outermost `<svg>` is in the list, or the controls of a
 /// film or sound.
@@ -1189,7 +1189,11 @@ impl<'a> Painter<'a, '_> {
                 .radii(BoxArea::Content);
             let inside = inside && radii == Radii::default();
             if matches!(image, Image::Film(..)) {
-                film = Some(radii);
+                let picture = match fragment.style.object_fit {
+                    spook_css::image::ObjectFit::Contain => sides(object),
+                    _ => area,
+                };
+                film = Some(crate::deck::Film { picture, radii, viewport: self.viewport });
             }
             if !inside {
                 items.push(DisplayItem::PushClip { rect: area, radii });
@@ -1223,7 +1227,6 @@ impl<'a> Painter<'a, '_> {
         if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
             let items = &mut self.list.items;
             let start = items.len();
-            let film = film.map(|radii| (radii, self.viewport));
             self.decks.draw(node, area, &fragment.style, film, self.fonts, items);
             // Even without any, as they can come later.
             let deck = Some((fragment.style.clone(), film));

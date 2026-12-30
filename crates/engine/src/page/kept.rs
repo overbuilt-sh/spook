@@ -80,8 +80,20 @@ impl Place {
     }
 
     /// Returns when something has to be let go again.
-    pub fn put(&self, shown: Shown) -> Option<Instant> {
+    pub fn put(&self, mut shown: Shown) -> Option<Instant> {
         shown.view.drop_boxes();
+        // The host supplies a fresh Past before pageshow. Keep the entry
+        // identities for reconciliation, but don't pin old serialized state
+        // from every visit in every cached page. Child histories belong to
+        // the cached page itself, and reachable JS wrappers own snapshots.
+        if let Some(scripts) = &shown.scripts {
+            for entry in scripts.world.main().entries.all.borrow_mut().iter_mut() {
+                entry.state = None;
+                entry.own = None;
+            }
+        } else {
+            shown.coming.past = None;
+        }
         let (bytes, since) = (shown.bytes(), Instant::now());
         self.shelf.all.borrow_mut().push(Kept { tab: self.tab, shown, bytes, since });
         self.shelf.tidy(since)
@@ -116,6 +128,32 @@ impl Drop for Place {
     fn drop(&mut self) {
         self.retain(|_| false);
     }
+}
+
+#[test]
+fn cached_main_history_releases_payloads_but_keeps_ids_until_eviction() {
+    let mut page = crate::Page::new(200.0, 100.0);
+    page.load_html("<body>page", Some(Url::parse("https://example.org/").unwrap()));
+    page.evaluate(
+        "history.pushState({classic:1},'','#one');
+         navigation.updateCurrentEntry({state:{own:2}});
+         history.pushState(null,'','#two'); 0",
+    )
+    .unwrap();
+    let main = page.shown.scripts().world.main();
+    let entry = main.entries.all.borrow()[1].clone();
+    assert!(entry.state.is_some() && entry.own.is_some());
+    let weak = Rc::downgrade(&main);
+    let id = page.shown.id;
+    page.kept.put(page.shown);
+    let cached = main.entries.all.borrow()[1].clone();
+    assert_eq!(cached.id, entry.id);
+    assert!(cached.state.is_none() && cached.own.is_none());
+    drop(main);
+    assert!(page.kept.has(id));
+    page.kept.shelf().tidy(Instant::now() + MAX_TIME);
+    assert!(!page.kept.has(id));
+    assert!(weak.upgrade().is_none());
 }
 
 /// What the history knows of a document that is not there anymore.

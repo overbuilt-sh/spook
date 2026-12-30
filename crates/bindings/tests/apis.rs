@@ -915,6 +915,44 @@ fn interrupted_precommit_keeps_its_own_promises_and_cannot_finish_the_next_trans
 }
 
 #[test]
+fn repeated_history_branches_release_disposed_wrappers_and_classic_state() {
+    use spook_bindings::{Past, traversed};
+    use std::rc::Rc;
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run("const initial = navigation.currentEntry, weak = [], kept = []; let disposed = 0;");
+    let mut classic = Vec::new();
+    for n in 0..12 {
+        page.run(&format!(
+            "history.pushState({{index:{n}}},'','#push');
+             navigation.updateCurrentEntry({{state:{{index:{n}}}}});
+             kept.push(navigation.currentEntry);"
+        ));
+        let entry = page.world.main().entries.current().unwrap();
+        classic.push(Rc::downgrade(entry.state.as_ref().unwrap()));
+        drop(entry);
+        page.run(
+            "history.replaceState(null,'','#replace');
+             navigation.currentEntry.ondispose = () => disposed++;
+             weak.push(new WeakRef(navigation.currentEntry));",
+        );
+        let entries = page.world.main().entries.all.borrow().clone();
+        let past = Past { step: entries[0].step, entries, at: 0, from: None };
+        traversed(&mut page.vm, &page.world, past);
+        page.settle();
+        // The test host records every notification until explicitly drained.
+        page.host.navigations.borrow_mut().clear();
+    }
+    page.run("history.pushState(null,'','#branch')");
+    page.vm.collect_garbage();
+    assert!(classic.iter().all(|state| state.upgrade().is_none()));
+    let state = "[disposed,weak.every(ref=>ref.deref()===undefined),
+                  kept.every((entry,i)=>entry.index===-1 && entry.getState().index===i),
+                  navigation.entries()[0]===initial,navigation.entries().length].join()";
+    assert_eq!(page.eval(state), "12,true,true,true,2");
+}
+
+#[test]
 fn navigation_state_survives_disposal_and_collection_as_a_fresh_clone() {
     common::STRESS.set(7);
     let mut page = Page::new("<!doctype html><body>", &[]);

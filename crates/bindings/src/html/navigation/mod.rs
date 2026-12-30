@@ -72,8 +72,8 @@ impl Api {
 
 /// Only replacement can expose an outgoing entry outside the visible list.
 /// Decide this at activation time, even if script first reads Navigation later.
-pub(super) fn began(window: &Window, kind: &Kind, from: Option<Entry>, entry: Entry) {
-    let from = from.filter(|old| {
+pub(super) fn began(window: &Window, kind: &Kind, from: Option<Entry>, mut entry: Entry) {
+    let mut from = from.filter(|old| {
         if old.origin != window.origin {
             return false;
         }
@@ -82,6 +82,11 @@ pub(super) fn began(window: &Window, kind: &Kind, from: Option<Entry>, entry: En
         let (list, _) = visible(window, &all, entries.at.get());
         *kind == Kind::Replace || list.iter().any(|e| e.id == old.id && e.origin == window.origin)
     });
+    // The lazy activation snapshots never restore classic history state.
+    entry.state = None;
+    if let Some(old) = &mut from {
+        old.state = None;
+    }
     *window.navigation.activation.borrow_mut() = Some((name_of(kind), from, entry));
 }
 
@@ -347,7 +352,9 @@ fn take_disposed<'a>(cx: &Cx, window: &Window, before: impl Iterator<Item = &'a 
         if let Some(current) = now.iter().find(|current| current.id == old) {
             // A restored list may contain newer state for a surviving entry.
             if let Some(wrapper) = wrapper {
-                wrapper.entry.borrow_mut().clone_from(current);
+                let mut snapshot = wrapper.entry.borrow_mut();
+                snapshot.clone_from(current);
+                snapshot.state = None;
             }
         } else {
             if let Some(wrapper) = wrapper {

@@ -607,6 +607,10 @@ impl Page {
             } else {
                 measure(Stage::Script, || traversed(vm, world, past));
             }
+        } else if is_kept {
+            // A static page can first acquire a script realm after restoration.
+            let kind = Kind::Traverse(place.id.clone());
+            self.shown.coming = Coming { kind, own: None, past: Some(past) };
         }
         if !is_same {
             self.shown.goal = None;
