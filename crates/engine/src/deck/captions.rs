@@ -1316,8 +1316,14 @@ impl Caption {
                         items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
                     }
                     let base = if row.ruby { row_top + step * 0.75 } else { row_top };
-                    let baseline = base + (step + metrics.ascent - metrics.descent) * 0.5;
-                    row.draw_pass([left, base, row.width, step], baseline.round(), &ink, pass, items);
+                    // Vertical runs share a central baseline. Rounding it in
+                    // local coordinates shifts the column sideways after rotation.
+                    let baseline = if vertical {
+                        base + step * 0.5
+                    } else {
+                        (base + (step + metrics.ascent - metrics.descent) * 0.5).round()
+                    };
+                    row.draw_pass([left, base, row.width, step], baseline, &ink, pass, items);
                 }
             }
             if vertical {
@@ -2487,6 +2493,53 @@ mod tests {
         }
         assert_eq!(depth, 0);
         assert_eq!(text, [(3, true), (2, false)]);
+    }
+
+    #[test]
+    fn mixed_vertical_runs_keep_column_centers_and_safe_clips_on_resize() {
+        let fonts = Fonts::new();
+        let mut root = ComputedStyle::default();
+        root.font_size = 12.0;
+        root.line_height = LineHeight::Px(17.5);
+        let parts = spook_css::Parts {
+            cue: Some(root.into()),
+            cue_sized: true,
+            cue_line_height: true,
+            ..Default::default()
+        };
+        let mut style = ComputedStyle::default();
+        style.parts = Some(parts.into());
+        for vertical in ["rl", "lr"] {
+            let settings = Settings { vertical, line: Some(0.0), ..Default::default() };
+            let cue = webvtt::Caption::parse("A字、B\nC。D", settings);
+            let caption = Caption::new(vec![unstyled(cue)]);
+            for (width, height, bar) in [(240.0, 200.0, 0.0), (160.0, 144.0, 40.0), (240.0, 200.0, 0.0)] {
+                let area = [7.0, 9.0, width, height];
+                let mut items = Vec::new();
+                caption.draw(area, film(), bar, &style, &fonts, &mut items);
+                let left = if vertical == "rl" { 7.0 + width - 35.0 } else { 7.0 };
+                let mut clips = Vec::new();
+                let mut centers = Vec::new();
+                let mut turns = Vec::new();
+                for item in &items {
+                    match item {
+                        DisplayItem::PushClip { rect, .. } => clips.push(*rect),
+                        DisplayItem::PushTransform(turn) => turns.push(*turn),
+                        DisplayItem::Text { origin, shaped, .. } => {
+                            centers.push(origin[1]);
+                            let mut upright: Vec<_> = shaped.runs.iter().map(|r| r.upright).collect();
+                            upright.dedup();
+                            assert_eq!(upright, [false, true, false]);
+                            assert!(origin[0] >= 0.0 && origin[0] + shaped.width <= height - bar);
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(clips, [area, [left, 9.0, 35.0, height - bar]]);
+                assert_eq!(turns, [[0.0, 1.0, -1.0, 0.0, left + 35.0, 9.0]]);
+                assert_eq!(centers, if vertical == "rl" { [8.75, 26.25] } else { [26.25, 8.75] });
+            }
+        }
     }
 
     #[test]
