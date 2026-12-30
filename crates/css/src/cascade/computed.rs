@@ -31,7 +31,7 @@ use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::SvgStyle;
 use crate::values::text::TabSize;
-use crate::values::transform::{Transform, TransformStyle};
+use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
@@ -191,6 +191,7 @@ pub struct ComputedStyle {
     pub object_fit: ObjectFit,
     /// `None` is the center.
     pub object_position: Option<Rc<[LengthPercentage; 2]>>,
+    pub(super) origins: Option<Rc<Origins>>,
     pub border_image: Option<Rc<BorderImageStyle>>,
     pub anchor: Option<Rc<AnchorStyle>>,
     /// From the topmost to the lowest.
@@ -425,6 +426,7 @@ impl Default for ComputedStyle {
             object_fit: ObjectFit::Fill,
             together: TogetherLines::default(),
             object_position: None,
+            origins: None,
             border_image: None,
             anchor: None,
             shadows: None,
@@ -761,6 +763,7 @@ impl ComputedStyle {
         like.color = other.color;
         like.background_color = other.background_color;
         like.background.clone_from(&other.background);
+        like.origins.clone_from(&other.origins);
         like.border_color = other.border_color;
         like.background_follows = other.background_follows;
         like.borders_follow = other.borders_follow;
@@ -1832,9 +1835,23 @@ impl ComputedStyle {
                 Rc::make_mut(self.border_image.get_or_insert_default())
                     .set(value, color, &|l| context.length(l, font_size));
             }
-            (Longhand::ObjectPosition, Value::ObjectPosition(at)) => {
-                self.object_position = Some(at.each_ref().map(|l| context.length(l, font_size)).into());
+            (property, Value::Point(at)) => {
+                let at = at.each_ref().map(|l| context.length(l, font_size));
+                match property {
+                    Longhand::ObjectPosition => self.object_position = Some(at.into()),
+                    Longhand::OffsetAnchor => self.origins_mut().anchor = OffsetPosition::At(at),
+                    Longhand::OffsetPosition => self.origins_mut().offset = OffsetPosition::At(at),
+                    Longhand::PerspectiveOrigin => self.origins_mut().perspective = at,
+                    _ => debug_assert!(false, "{property:?} cannot be a position"),
+                }
             }
+            (Longhand::OffsetAnchor, Value::Auto) => {
+                if let Some(origins) = &mut self.origins {
+                    Rc::make_mut(origins).anchor = OffsetPosition::Auto;
+                }
+            }
+            (Longhand::OffsetPosition, Value::Auto) => self.origins_mut().offset = OffsetPosition::Auto,
+            (Longhand::OffsetDistance, _) => self.origins_mut().distance = length(),
             (Longhand::ColumnCount, Value::Number(n)) => self.columns_mut().count = Some(*n as u32),
             (Longhand::ColumnCount, _) => self.columns_mut().count = None,
             (Longhand::ColumnWidth, value) => {
@@ -2158,6 +2175,21 @@ impl ComputedStyle {
         Rc::make_mut(self.transform.get_or_insert_default())
     }
 
+    pub(crate) fn origins(&self) -> Cow<'_, Origins> {
+        self.origins.as_deref().map_or_else(|| Cow::Owned(Origins::default()), Cow::Borrowed)
+    }
+
+    pub(super) fn origins_mut(&mut self) -> &mut Origins {
+        Rc::make_mut(self.origins.get_or_insert_default())
+    }
+
+    /// The perspective origin in the element's reference box, in layout pixels.
+    pub fn perspective_origin(&self, [width, height]: [f32; 2]) -> [f32; 2] {
+        let origins = self.origins();
+        let [x, y] = &origins.perspective;
+        [x.resolve(width), y.resolve(height)]
+    }
+
     fn generated_mut(&mut self) -> &mut GeneratedStyle {
         Rc::make_mut(&mut self.generated)
     }
@@ -2353,6 +2385,24 @@ impl ComputedStyle {
                 }
             },
             Longhand::ObjectPosition => self.object_position = from.object_position.clone(),
+            Longhand::OffsetAnchor
+            | Longhand::OffsetPosition
+            | Longhand::OffsetDistance
+            | Longhand::PerspectiveOrigin => {
+                if self.origins.is_some() || from.origins.is_some() {
+                    let from = from.origins();
+                    let to = self.origins_mut();
+                    match property {
+                        Longhand::OffsetAnchor => to.anchor.clone_from(&from.anchor),
+                        Longhand::OffsetPosition => to.offset.clone_from(&from.offset),
+                        Longhand::OffsetDistance => to.distance.clone_from(&from.distance),
+                        _ => to.perspective.clone_from(&from.perspective),
+                    }
+                    if *to == Origins::default() {
+                        self.origins = None;
+                    }
+                }
+            }
             Longhand::BoxShadow => self.shadows = from.shadows.clone(),
             Longhand::TextShadow => self.text_shadows = from.text_shadows.clone(),
             Longhand::ColumnCount => self.columns_mut().count = from.columns().count,

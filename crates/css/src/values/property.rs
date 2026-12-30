@@ -54,6 +54,10 @@ pub enum Longhand {
     Motion(MotionPart),
     ObjectFit,
     ObjectPosition,
+    OffsetAnchor,
+    OffsetDistance,
+    OffsetPosition,
+    PerspectiveOrigin,
     FontSize,
     FontWeight,
     FontStyle,
@@ -371,7 +375,8 @@ pub enum Value {
     MathDepth(MathDepth),
     /// Horizontal and vertical.
     Spacing([Length; 2]),
-    ObjectPosition(Rc<[Length; 2]>),
+    /// A CSS `<position>`, measured from the top left.
+    Point(Rc<[Length; 2]>),
     BorderImage(Rc<BorderImageValue>),
     Anchor(Rc<AnchorValue>),
     /// `None` for `none`.
@@ -856,6 +861,10 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "background-clip" | "-webkit-background-clip" => vec![Longhand::Background(LayerPart::Clip)],
         "object-fit" => vec![Longhand::ObjectFit],
         "object-position" => vec![Longhand::ObjectPosition],
+        "offset-anchor" => vec![Longhand::OffsetAnchor],
+        "offset-distance" => vec![Longhand::OffsetDistance],
+        "offset-position" => vec![Longhand::OffsetPosition],
+        "perspective-origin" => vec![Longhand::PerspectiveOrigin],
         "background" => {
             let layers = LayerPart::BACKGROUND.map(Longhand::Background);
             std::iter::once(Longhand::BackgroundColor).chain(layers).collect()
@@ -1256,7 +1265,17 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::Anchor(part) => anchor::longhand(&mut cursor, part)?,
         Longhand::BorderImage(part) => border_image::longhand(&mut cursor, part)?,
-        Longhand::ObjectPosition => Value::ObjectPosition(image::position(&mut cursor)?.into()),
+        Longhand::ObjectPosition | Longhand::PerspectiveOrigin => {
+            Value::Point(image::position(&mut cursor)?.into())
+        }
+        Longhand::OffsetAnchor | Longhand::OffsetPosition => {
+            // Only offset-position admits `normal`, its initial value.
+            let words = [("auto", Value::Auto), ("normal", Value::Initial)];
+            let count = if property == Longhand::OffsetAnchor { 1 } else { 2 };
+            keyword(&mut cursor, &words[..count])
+                .or_else(|| image::position(&mut cursor).map(|at| Value::Point(at.into())))?
+        }
+        Longhand::OffsetDistance => Value::Length(length(&mut cursor)?),
         Longhand::BoxShadow => return background::shadows(cursor, false).map(Value::Shadows),
         Longhand::TextShadow => return background::shadows(cursor, true).map(Value::Shadows),
         Longhand::OutlineColor => {

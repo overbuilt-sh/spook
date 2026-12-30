@@ -4,6 +4,7 @@
 //! Numbers, units and their types, and how a CSS math expression is read
 //! into a tree.
 
+pub use crate::cssom::is_position_property;
 use crate::syntax::{Cursor, Token, tokenize_bounded};
 use crate::values::transform::Transform;
 use crate::{ComputedStyle, LengthPercentage};
@@ -1288,6 +1289,44 @@ pub fn number_text(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positions_keep_their_axes_and_property_grammar() {
+        for name in ["object-position", "offset-anchor", "offset-position", "perspective-origin"] {
+            for (value, text) in [
+                ("TOP", "center top"),
+                ("bottom left", "left bottom"),
+                ("0 25%", "0px 25%"),
+                ("bottom 0 right 2em", "right 2em bottom 0px"),
+                ("initial", "initial"),
+                ("var(--Point)", "var(--Point)"),
+            ] {
+                assert_eq!(specified_value(name, value).as_deref(), Some(text), "{name}: {value}");
+            }
+            for value in ["none", "left right", "top 1px", "right 2px top", "30deg", "10%, 20%"] {
+                assert_eq!(specified_value(name, value), None, "{name}: {value}");
+            }
+        }
+        assert_eq!(specified_value("perspective-origin", "auto"), None);
+        assert_eq!(specified_value("offset-anchor", "normal"), None);
+        assert_eq!(specified_value("offset-position", "normal").as_deref(), Some("normal"));
+        assert_eq!(specified_value("offset-anchor", "auto").as_deref(), Some("auto"));
+        assert_eq!(specified_value("offset-distance", "-21%").as_deref(), Some("-21%"));
+        assert_eq!(specified_value("offset-distance", "1px 2px"), None);
+    }
+
+    #[test]
+    fn position_lists_keep_component_boundaries_and_limits() {
+        let name = "background-position";
+        let text = specified_value(name, "top right 0, min(1em,20%)50%, 10%20%").unwrap();
+        assert_eq!(text, "right 0px top, min(1em, 20%) 50%, 10% 20%");
+        assert_eq!(specified_value(name, &text).as_ref(), Some(&text));
+        assert_eq!(split_value_list(&text, false).unwrap().len(), 3);
+        let many = "top,".repeat(MAX_COMPONENTS / 2) + "left";
+        assert!(specified_value(name, &many).is_none());
+        let deep = format!("{}1%{} 0", "calc(".repeat(100), ")".repeat(100));
+        assert!(specified_value(name, &deep).is_none());
+    }
 
     #[test]
     fn units_have_types() {

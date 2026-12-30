@@ -1,7 +1,7 @@
 //! Backgrounds, masks and positions as text.
 
 use super::{image, length, list, two, value_text, write_tokens};
-use crate::syntax::{Token, tokenize};
+use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::LengthPercentage;
 use crate::values::background::{BackgroundSize, BackgroundStyle, BoxArea, Composite, MaskMode, Repeat};
 
@@ -65,6 +65,42 @@ pub fn each(value: &str, write: impl Fn(&[&str]) -> Option<String>) -> Option<St
     items.map(|items| items.join(", "))
 }
 
+/// Serialize validated positions directly from the normalized tokens.
+/// A function is one component even when it contains commas or is followed
+/// immediately by the next coordinate.
+pub fn positions(tokens: &[Token]) -> Option<String> {
+    if let [Token::Ident(word)] = tokens
+        && (crate::values::WIDE_KEYWORDS.contains(&word.as_str()) || matches!(&**word, "auto" | "normal"))
+    {
+        return Some(word.clone());
+    }
+    let mut cursor = Cursor::new(tokens);
+    let mut out = String::new();
+    let mut parts = [const { String::new() }; 4];
+    while !cursor.is_empty() {
+        let mut count = 0;
+        while !cursor.is_empty() && !cursor.eat(&Token::Comma) {
+            let before = cursor.tokens();
+            let part = match cursor.next()? {
+                Token::Whitespace => continue,
+                Token::Number(0.0) => "0px".to_owned(),
+                Token::Function(_) => {
+                    cursor.block(&Token::CloseParen);
+                    write_tokens(&before[..before.len() - cursor.tokens().len()])
+                }
+                token => write_tokens(std::slice::from_ref(token)),
+            };
+            *parts.get_mut(count)? = part;
+            count += 1;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&position(&parts.each_ref().map(String::as_str)[..count])?);
+    }
+    Some(out)
+}
+
 /// A position with the horizontal part first, and with both parts:
 /// <https://drafts.csswg.org/css-values-4/#position-serialization>
 pub fn position(words: &[&str]) -> Option<String> {
@@ -120,7 +156,6 @@ pub fn longhand(name: &str, text: &str) -> Option<String> {
         return None;
     }
     match name {
-        "mask-position" | "background-position" | "object-position" => each(text, position),
         "mask-repeat" | "background-repeat" => each(text, repeat),
         "mask-size" | "background-size" => each(text, size),
         "mask" => Some(join(&layers(text)?)),
@@ -318,9 +353,9 @@ mod tests {
     #[test]
     fn positions_have_two_parts() {
         let is =
-            |from: &str, to: &str| assert_eq!(longhand("background-position", from).as_deref(), Some(to));
+            |from: &str, to: &str| assert_eq!(value_text("background-position", from).as_deref(), Some(to));
         is("top", "center top");
-        assert_eq!(longhand("mask-position", "initial"), None);
+        assert_eq!(value_text("mask-position", "initial").as_deref(), Some("initial"));
         is("10%, center left", "10% center, left center");
         is("bottom 10% right 20%", "right 20% bottom 10%");
         is("bottom right 19%", "right 19% bottom");

@@ -4,7 +4,7 @@
 use super::{numeric, transform};
 use crate::webidl::Member::{ArrayLike, Attr, Get, InWindows, IterableList, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
-use spook_css::typed::{MAX_COMPONENTS, specified_value};
+use spook_css::typed::{MAX_COMPONENTS, is_position_property, specified_value};
 use spook_css::{UnparsedPart, parse_unparsed, split_value_list};
 use spook_js::{Flags, HostClass, JsResult, PropertyKey, Tracer, Value, Vm};
 use std::cell::{Cell, RefCell};
@@ -238,7 +238,9 @@ fn reify_one(cx: &mut Cx, property: &str, text: &str) -> JsResult {
     {
         return Ok(value);
     }
-    if is_shorthand(property) {
+    // Level 1 has no position interface. Keep both coordinates together
+    // and associated with the property, including each layer in a list.
+    if is_position_property(property) && text.contains(' ') || is_shorthand(property) {
         return new_opaque(cx, text, Some(property));
     }
     if let Some(ident) = spook_css::single_ident(text) {

@@ -56,6 +56,55 @@ fn computed_transforms_keep_functions_and_percentage_origins() {
 }
 
 #[test]
+fn computed_positions_follow_variables_inheritance_and_zoom() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>
+            body { --Point: bottom 25% right 1em; offset-anchor: 7px 25% }
+            div { font-size: 10px; zoom: 2 }
+         </style><div></div>",
+        None,
+    );
+    page.wait();
+    let script = "const el = document.querySelector('div'), map = el.attributeStyleMap;
+        const computed = el.computedStyleMap();
+        const names = ['offset-anchor', 'offset-position', 'offset-distance', 'perspective-origin'];
+        const read = () => names.map(name => computed.get(name)).join('|');
+        const keys = Array.from(computed.keys());
+        [names.every(name => keys.includes(name)), read()].join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "true|auto|normal|0px|50% 50%");
+    let script = "map.set('offset-anchor', 'inherit');
+        map.set('offset-position', 'var(--Point)');
+        map.set('offset-distance', CSS.em(-2));
+        map.set('perspective-origin', 'bottom right');
+        const snapshot = computed.get('offset-position');
+        read()";
+    assert_eq!(page.evaluate(script).unwrap(), "7px 25%|calc(100% - 10px) 75%|-20px|100% 100%");
+    let script = "document.body.style.setProperty('--Point', 'left 25%');
+        map.set('offset-anchor', 'unset');
+        map.set('offset-distance', CSS.percent(30));
+        [read(), snapshot, computed.get('offset-distance').unit].join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "auto|0% 25%|30%|100% 100%|calc(100% - 10px) 75%|percent");
+}
+
+#[test]
+fn perspective_origin_resolves_only_when_read_as_a_used_value() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html("<!doctype html><div style='width: 100px; height: 80px'></div>", None);
+    page.wait();
+    let script = "const el = document.querySelector('div'), map = el.attributeStyleMap;
+        const computed = el.computedStyleMap(), used = getComputedStyle(el);
+        const read = () => [computed.get('perspective-origin'), used.perspectiveOrigin].join('|');
+        read()";
+    assert_eq!(page.evaluate(script).unwrap(), "50% 50%|50px 40px");
+    let script = "map.set('perspective-origin', 'bottom 25% right 10px'); read()";
+    assert_eq!(page.evaluate(script).unwrap(), "calc(100% - 10px) 75%|90px 60px");
+    let script = "map.set('perspective-origin', computed.get('perspective-origin'));
+        el.style.width = '180px'; el.style.height = '40px'; read()";
+    assert_eq!(page.evaluate(script).unwrap(), "calc(100% - 10px) 75%|170px 30px");
+}
+
+#[test]
 fn nonnegative_properties_clamp_calculations_but_reject_negative_literals() {
     let mut page = Page::new(400.0, 200.0);
     page.load_html("<!doctype html><div style='width: 20px; height: 10px'></div>", None);

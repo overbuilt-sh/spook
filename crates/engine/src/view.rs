@@ -2426,6 +2426,11 @@ impl View {
             let list = Rc::new(style.clone()).without_zoom();
             return Some(list.transform_text(size.map(|side| side / style.scale)));
         }
+        if property == "perspective-origin" {
+            let size = self.reference_size(node, style)?;
+            let origin = style.perspective_origin(size);
+            return Some(origin.map(|side| used_pixels(side / style.scale)).join(" "));
+        }
         let is_layout = matches!(property, "width" | "height" | "top" | "right" | "bottom" | "left")
             || property.starts_with("padding-")
             || property.starts_with("margin-");

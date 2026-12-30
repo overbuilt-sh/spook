@@ -144,6 +144,72 @@ fn invalid_values_and_borrowed_mutators_do_not_change_style() {
 }
 
 #[test]
+fn positions_round_trip_as_property_bound_pairs() {
+    let mut page = Page::new("<!doctype html><body><img>", &[]);
+    let answer = page.eval(
+        "(() => {
+            const source = document.body, target = document.querySelector('img');
+            const map = target.attributeStyleMap;
+            source.style.objectPosition = 'bottom 0 right 2em';
+            const point = source.attributeStyleMap.get('object-position');
+            map.set('OBJECT-POSITION', point);
+            const result = [Object.getPrototypeOf(point) === CSSStyleValue.prototype,
+                            target.style.objectPosition, map.getAll('object-position').length];
+            map.set('offset-anchor', CSSStyleValue.parse('offset-anchor', 'top'));
+            for (const bad of [point, CSS.number(0), CSS.deg(0), 'left right', 'left 1px top']) {
+                try { map.set('offset-anchor', bad) } catch (e) { result.push(e.name); }
+            }
+            result.push(map.get('offset-anchor'));
+            map.set('offset-anchor', CSS.px(-4));
+            map.set('perspective-origin', '0 75%');
+            try { map.set('perspective-origin', 'none') } catch (e) { result.push(e.name); }
+            return [...result, target.style.offsetAnchor, target.style.perspectiveOrigin].join('|');
+        })()",
+    );
+    assert_eq!(
+        answer,
+        "true|right 2em bottom 0px|1|TypeError|TypeError|TypeError|TypeError|TypeError|center top|\
+         TypeError|-4px center|0px 75%"
+    );
+}
+
+#[test]
+fn offset_keywords_variables_and_distances_follow_live_declarations() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let answer = page.eval(
+        "(() => {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync('a { offset-position: normal; offset-distance: -12% }');
+            const rule = sheet.cssRules[0], declared = rule.styleMap;
+            const map = document.body.attributeStyleMap;
+            const result = [declared.get('offset-position').value];
+            declared.set('offset-position', new CSSKeywordValue('auto'));
+            map.set('offset-anchor', declared.get('offset-position'));
+            result.push(rule.style.offsetPosition, map.get('offset-anchor').value);
+            for (const name of ['offset-anchor', 'offset-position', 'perspective-origin']) {
+                declared.set(name, new CSSKeywordValue('inherit'));
+                result.push(declared.get(name).value);
+                declared.set(name, 'var(--Point, left top)');
+                const ref = declared.get(name);
+                map.set(name, ref);
+                result.push(map.get(name)[0].variable);
+            }
+            const distance = declared.get('offset-distance');
+            map.set('offset-distance', distance);
+            result.push(distance.unit, map.get('offset-distance').value);
+            rule.style.offsetDistance = '3em';
+            result.push(declared.get('offset-distance'));
+            map.delete('offset-anchor');
+            return [...result, map.has('offset-anchor')].join();
+        })()",
+    );
+    assert_eq!(
+        answer,
+        "normal,auto,auto,inherit,--Point,inherit,--Point,inherit,--Point,percent,-12,3em,false"
+    );
+}
+
+#[test]
 fn typed_lengths_outside_a_literal_range_keep_their_dimension() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     let answer = page.eval(

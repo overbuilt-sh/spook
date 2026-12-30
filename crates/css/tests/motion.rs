@@ -156,6 +156,16 @@ fn values_have_others_between_them() {
 }
 
 #[test]
+fn motion_positions_and_perspective_origins_interpolate_by_axis() {
+    between("offset-anchor", "left top", "right bottom", 0.25, "25% 25%");
+    between("offset-position", "2em 10%", "4em 50%", 0.5, "30px 30%");
+    between("offset-position", "normal", "auto", 0.4, "normal");
+    between("offset-anchor", "auto", "bottom", 0.6, "50% 100%");
+    between("offset-distance", "-2em", "2em", 0.75, "10px");
+    between("perspective-origin", "0 80%", "40px 20%", 0.5, "20px 50%");
+}
+
+#[test]
 fn transforms_have_others_between_them() {
     between("transform", "none", "translateX(10px)", 0.5, "matrix(1, 0, 0, 1, 5, 0)");
     between(
