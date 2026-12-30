@@ -754,15 +754,29 @@ impl Lines {
             let cue = formatted.as_ref();
             let vertical = !cue.settings.vertical.is_empty();
             let region_clip = cue.region.map(|region| geometry.region(region));
-            let span = match region_clip {
-                Some(region) => Span::in_region(&cue.settings, cue.rtl[0], region),
-                None if vertical => {
+            // Hiding controls exposes more inline space. Keep the previous
+            // wrap width only for a surviving, successfully placed column box.
+            let columns = previous.and_then(|(earlier, old)| {
+                if !vertical || region_clip.is_some() || old.classes != *classes || old.viewport != viewport {
+                    return None;
+                }
+                let index = earlier.iter().position(|(known, rules)| known == raw && rules == track)?;
+                let prior = old.boxes.get(index)?;
+                if Row::cost(&prior.rows) > remaining {
+                    return None;
+                }
+                prior.placed.map(|rect| (prior.span, rect))
+            });
+            let span = match (region_clip, columns) {
+                (Some(region), _) => Span::in_region(&cue.settings, cue.rtl[0], region),
+                (_, Some((span, _))) => span,
+                _ if vertical => {
                     let mut span = Span::anchored(&cue.settings, cue.rtl[0], height);
                     span.width = span.width.min(available.max(0.0));
                     span.left = span.left.min((available - span.width).max(0.0));
                     span
                 }
-                None => Span::anchored(&cue.settings, cue.rtl[0], width),
+                _ => Span::anchored(&cue.settings, cue.rtl[0], width),
             };
             let limit = if let Some(area) = region_clip {
                 let [_, _, w, h] = geometry.clip_region(area);
@@ -785,30 +799,33 @@ impl Lines {
             let rows = Self::wrap(face, span.width, fonts, cue, limit, &rules);
             let cost = Row::cost(&rows);
             remaining -= cost;
-            let placed =
-                previous.filter(|_| region_clip.is_none() && !vertical).and_then(|(earlier, old)| {
-                    // A timestamp can change ink without moving a surviving cue.
-                    // Recheck the row height below in case the font also changed.
-                    let index = earlier.iter().position(|(known, _)| {
-                        known == raw
-                            || cue.identity.is_some()
-                                && known.region.is_none()
-                                && known.identity == cue.identity
-                                && known.settings == cue.settings
-                                && known.rtl[0] == raw.rtl[0]
-                                && known.text == raw.text
-                    })?;
-                    let prior = old.boxes.get(index)?;
-                    if whitespace(prior.root) != whitespace(root)
-                        || prior.span != span
-                        || (cue.settings.snap_to_lines
-                            && prior.rows.first().map(|r| r.ruby) != rows.first().map(|r| r.ruby))
-                    {
-                        return None;
-                    }
-                    let rect = prior.placed?;
-                    (rect[3] == cost as f32 * step).then_some(rect)
-                });
+            let placed = previous.filter(|_| region_clip.is_none()).and_then(|(earlier, old)| {
+                if vertical {
+                    let (_, rect) = columns?;
+                    return (rect[2] == cost as f32 * step).then_some(rect);
+                }
+                // A timestamp can change ink without moving a surviving cue.
+                // Recheck the row height below in case the font also changed.
+                let index = earlier.iter().position(|(known, _)| {
+                    known == raw
+                        || cue.identity.is_some()
+                            && known.region.is_none()
+                            && known.identity == cue.identity
+                            && known.settings == cue.settings
+                            && known.rtl[0] == raw.rtl[0]
+                            && known.text == raw.text
+                })?;
+                let prior = old.boxes.get(index)?;
+                if whitespace(prior.root) != whitespace(root)
+                    || prior.span != span
+                    || (cue.settings.snap_to_lines
+                        && prior.rows.first().map(|r| r.ruby) != rows.first().map(|r| r.ruby))
+                {
+                    return None;
+                }
+                let rect = prior.placed?;
+                (rect[3] == cost as f32 * step).then_some(rect)
+            });
             let shadows = rules.track_shadows(face.size);
             boxes.push(CueBox { root, shadows, span, rows, placed, region_clip });
         }
@@ -2543,6 +2560,57 @@ mod tests {
     }
 
     #[test]
+    fn long_vertical_cues_retain_wrap_until_direction_or_geometry_changes() {
+        let fonts = Fonts::new();
+        let mut font = ComputedStyle::default().font();
+        font.families = [FontFamily::Monospace].into();
+        font.size = 16.0;
+        let mut mixed = font.clone();
+        mixed.vertical = Some(Orientation::Mixed);
+        let advance = fonts.shape(&mixed, "M").width;
+        assert!(advance > 0.0);
+        let text = "M".repeat(320);
+        let make = |vertical| {
+            let settings = Settings { vertical, line: Some(0.0), ..Default::default() };
+            vec![unstyled(webvtt::Caption::parse(&text, settings))]
+        };
+        let height = 32.5 * advance;
+        let g = Geometry { width: 400.0, height, step: 20.0, bar: 12.0 * advance };
+        let classes = CueClasses::default();
+        let rl = make("rl");
+        let lr = make("lr");
+        let shown = Lines::new(font.clone(), g, &fonts, &rl, &classes, VIEW, None);
+        let check = |lines: &Lines, count, rect| {
+            let layout = &lines.boxes[0];
+            assert_eq!(layout.visible(), Some(rect));
+            assert_eq!(layout.rows.len(), count);
+            assert!(layout.rows.iter().all(|row| row.width <= rect[3]));
+            let bytes: usize = layout.rows.iter().flat_map(|row| &row.runs).map(|run| run.bytes).sum();
+            assert_eq!(bytes, text.len());
+        };
+        let right = [80.0, 0.0, 320.0, height - g.bar];
+        check(&shown, MAX_CAPTION_ROWS, right);
+        let flipped = Lines::new(font.clone(), g, &fonts, &lr, &classes, VIEW, Some((&rl, &shown)));
+        check(&flipped, MAX_CAPTION_ROWS, [0.0, 0.0, 320.0, height - g.bar]);
+        let full = Geometry { bar: 0.0, ..g };
+        let hidden = Lines::new(font.clone(), full, &fonts, &rl, &classes, VIEW, Some((&rl, &shown)));
+        check(&hidden, MAX_CAPTION_ROWS, right);
+        let changed = Lines::new(font.clone(), full, &fonts, &lr, &classes, VIEW, Some((&rl, &hidden)));
+        check(&changed, 10, [0.0, 0.0, 200.0, height]);
+        let back = Lines::new(font.clone(), g, &fonts, &lr, &classes, VIEW, Some((&lr, &changed)));
+        check(&back, MAX_CAPTION_ROWS, [0.0, 0.0, 320.0, height - g.bar]);
+        // One fewer column fits. Reject the entire cue without spending the
+        // allowance needed by the following cue.
+        let narrow = Geometry { width: 300.0, ..g };
+        let mut cues = make("lr");
+        cues.push(unstyled(webvtt::Caption::parse("B", Settings::default())));
+        let overflow = Lines::new(font, narrow, &fonts, &cues, &classes, VIEW, Some((&lr, &back)));
+        assert!(overflow.boxes[0].rows.is_empty());
+        assert_eq!(overflow.boxes[0].visible(), None);
+        assert!(overflow.boxes[1].visible().is_some());
+    }
+
+    #[test]
     fn vertical_and_horizontal_cues_share_the_row_limit() {
         let fonts = Fonts::new();
         let geometry = Geometry { width: 500.0, height: 400.0, step: 20.0, bar: 40.0 };
@@ -2594,9 +2662,11 @@ mod tests {
     #[test]
     fn fractional_percentage_collisions_prefer_highest_then_leftmost() {
         let geometry = Geometry { width: 100.0, height: 100.0, step: 10.0, bar: 0.0 };
-        for (anchor, line_align, position_align) in
-            [(30.1, "start", "line-left"), (35.1, "center", "center"), (40.1, "end", "line-right")]
-        {
+        for (anchor, line_align, position_align) in [
+            (30.1, "start", "line-left"),
+            (35.1, "center", "center"),
+            (40.1, "end", "line-right"),
+        ] {
             let s = Settings {
                 snap_to_lines: false,
                 line: Some(anchor),
