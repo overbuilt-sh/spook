@@ -91,7 +91,12 @@ fn change_mode(cx: &Cx, track: &Track, mode: &'static str) {
 }
 
 pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
+    let old = track.mode.get();
     change_mode(cx, track, mode);
+    // Switching between two enabled modes changes paint, not active flags.
+    if old != mode && old != "disabled" && mode != "disabled" {
+        timeline::changed(cx, track);
+    }
     let From::Element(element) = track.from else { return };
     track.resource.explicit.set(true);
     if mode == "disabled" {

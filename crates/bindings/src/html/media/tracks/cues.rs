@@ -7,6 +7,7 @@ use crate::webidl::Member::{ArrayLike, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_html::webvtt;
 use spook_js::{JsResult, Tracer, Value};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 pub(super) type Key = (f64, f64, u64);
@@ -44,6 +45,9 @@ pub(super) struct Collection {
     ordered: Vec<Entry>,
     next: u64,
     active: Option<Active>,
+    /// Timeline membership in cue order, independent of script reads at
+    /// other times. Any index-changing edit forces a full sample.
+    sampled: Option<BTreeSet<usize>>,
     /// Indices in end time order, rebuilt once after a group of edits.
     ends: Option<Vec<usize>>,
     last: Option<f64>,
@@ -66,16 +70,40 @@ impl Collection {
         let active = self.active.as_ref().map_or(0, |set| set.entries.capacity());
         tracer.add_bytes((self.ordered.capacity() + active) * size_of::<Entry>());
         tracer.add_bytes(self.ends.as_ref().map_or(0, |ends| ends.capacity() * size_of::<usize>()));
+        tracer.add_bytes(self.sampled.as_ref().map_or(0, |set| set.len() * size_of::<usize>()));
     }
 
     pub(super) fn reset(&mut self) {
         self.last = None;
+        self.sampled = None;
         self.generation += 1;
     }
 
     fn changed(&mut self) {
         self.active = None;
+        self.sampled = None;
         self.ends = None;
+    }
+
+    pub(super) fn append_captions(&self, out: &mut String, remaining: &mut usize) {
+        let Some(sampled) = &self.sampled else { return };
+        for &index in sampled {
+            if *remaining == 0 {
+                break;
+            }
+            let text = self.ordered[index].cue.text.borrow();
+            let length = text.len().min(*remaining);
+            // Charge empty cues too, so large overlapping lists stay bounded.
+            *remaining -= length.max(1);
+            let data = String::from_utf16_lossy(&text.units().take(length).collect::<Vec<_>>());
+            let caption = webvtt::caption_text(&data);
+            if !caption.is_empty() {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&caption);
+            }
+        }
     }
 
     pub(super) fn clear_file(&mut self) {
@@ -115,21 +143,38 @@ impl Collection {
         cx: &mut Cx,
         time: f64,
         jump: bool,
+        showing: bool,
         mut event: impl FnMut(Key, Boundary),
-    ) -> JsResult<(f64, bool)> {
+    ) -> JsResult<(f64, bool, bool)> {
+        // Hidden tracks (including high-frequency metadata) only need events.
+        // On first display, sample already-active cues even at a paused time.
+        let rebuild = showing && self.sampled.is_none();
+        if !showing {
+            self.sampled = None;
+        } else if rebuild {
+            self.sampled = Some(BTreeSet::new());
+        }
+        let mut repaint = rebuild;
         let last = self.last;
         let from = last.filter(|&at| !jump && time > at);
         let include = self.include_start;
         let crossed = |start| from.is_some_and(|at| start > at || include && start == at);
         let mut pause = false;
         let mut steps = 0usize;
-        let mut visit = |entry: &mut Entry| -> JsResult<()> {
+        let mut visit = |index: usize, entry: &mut Entry| -> JsResult<()> {
             if steps.is_multiple_of(128) {
                 cx.vm.check_budget()?;
             }
             steps += 1;
             let (start, end) = (entry.cue.start.get(), entry.cue.end.get());
             let active = start <= time && time < end;
+            if let Some(sampled) = &mut self.sampled {
+                if active {
+                    repaint |= sampled.insert(index);
+                } else if entry.active {
+                    repaint |= sampled.remove(&index);
+                }
+            }
             let was = last.is_some() && entry.active;
             let normal = from.is_some() && !entry.edited;
             let missed = normal && !was && !active && start <= time && crossed(start);
@@ -145,10 +190,13 @@ impl Collection {
             Ok(())
         };
         let entries = &mut self.ordered;
-        if let (Some(at), Some(ends)) = (from, &self.ends) {
+        if let (Some(at), Some(ends)) = (from.filter(|_| !rebuild), &self.ends) {
             let first = entries.partition_point(|entry| !crossed(entry.cue.start.get()));
-            for entry in entries[first..].iter_mut().take_while(|entry| entry.cue.start.get() <= time) {
-                visit(entry)?;
+            for (i, entry) in entries.iter_mut().enumerate().skip(first) {
+                if entry.cue.start.get() > time {
+                    break;
+                }
+                visit(i, entry)?;
             }
             let first = ends.partition_point(|&i| entries[i].cue.end.get() <= at);
             for &i in &ends[first..] {
@@ -157,12 +205,12 @@ impl Collection {
                     break;
                 }
                 if !crossed(entry.cue.start.get()) {
-                    visit(entry)?;
+                    visit(i, entry)?;
                 }
             }
-        } else if self.ends.is_none() || last != Some(time) {
-            for entry in &mut *entries {
-                visit(entry)?;
+        } else if rebuild || self.ends.is_none() || last != Some(time) {
+            for (i, entry) in entries.iter_mut().enumerate() {
+                visit(i, entry)?;
             }
         }
         let ends = self.ends.get_or_insert_with(|| {
@@ -182,7 +230,7 @@ impl Collection {
         let end = ends.partition_point(|&i| entries[i].cue.end.get() <= time);
         let next_start = entries.get(start).map_or(f64::INFINITY, |entry| entry.cue.start.get());
         let next_end = ends.get(end).map_or(f64::INFINITY, |&i| entries[i].cue.end.get());
-        Ok((next_start.min(next_end), pause))
+        Ok((next_start.min(next_end), pause, repaint))
     }
 
     fn active(&mut self, time: f64) -> &[Entry] {

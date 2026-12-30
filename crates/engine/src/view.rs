@@ -193,7 +193,7 @@ pub struct View {
     web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
     films: RefCell<HashMap<NodeId, (spook_media::Screen, [u32; 2])>>,
-    /// The controls of films and sounds, and how often they changed.
+    /// Media controls and caption overlays, and how often they changed.
     decks: RefCell<Decks>,
     decks_version: Cell<u64>,
     /// Counts changes to surfaces.
@@ -1769,11 +1769,11 @@ impl View {
     /// The controls at a point, and the point in the element that has them. Other
     /// ones with the mouse on them have none there.
     pub fn deck_at(&self, x: f32, y: f32) -> Option<(NodeId, Option<deck::Part>, [f32; 2])> {
-        if self.decks.borrow().is_empty() {
+        if self.decks.borrow().controls.is_empty() {
             return None;
         }
         let (node, [left, top]) = self.hit_in(x, y)?;
-        let deck = self.decks.borrow().get(&node).copied()?;
+        let deck = self.decks.borrow().controls.get(&node).copied()?;
         let (size, zoom, [x, y]) = self.deck_size(node)?;
         let point = [left - x, top - y];
         Some((node, deck.part_at(size, zoom, point), point))
@@ -1781,7 +1781,7 @@ impl View {
 
     /// What using a part of controls does at a point.
     pub fn deck_act(&self, node: NodeId, part: deck::Part, point: [f32; 2]) -> Option<Act> {
-        let deck = self.decks.borrow().get(&node).copied()?;
+        let deck = self.decks.borrow().controls.get(&node).copied()?;
         let (size, zoom, _) = self.deck_size(node)?;
         Some(deck.act(part, size, zoom, point))
     }
@@ -1796,7 +1796,7 @@ impl View {
 
     /// Notes that the mouse is over an element with controls, so that they show.
     pub fn use_deck(&self, node: NodeId) {
-        if let Some(deck) = self.decks.borrow_mut().get_mut(&node) {
+        if let Some(deck) = self.decks.borrow_mut().controls.get_mut(&node) {
             deck.used = Some(Instant::now());
         }
     }
@@ -3856,8 +3856,15 @@ impl Embedder for View {
         self.surface_resized();
     }
 
+    fn show_captions(&self, node: NodeId, text: String) {
+        if self.decks.borrow_mut().set_captions(node, text) {
+            self.decks_version.set(self.decks_version.get() + 1);
+            self.surface_changed();
+        }
+    }
+
     fn show_controls(&self, node: NodeId, look: Option<Look>) {
-        let mut decks = self.decks.borrow_mut();
+        let decks = &mut self.decks.borrow_mut().controls;
         let old = decks.get(&node).copied();
         let new = look.map(|look| {
             let used = old.and_then(|deck| deck.used);

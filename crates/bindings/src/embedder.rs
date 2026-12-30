@@ -1054,6 +1054,9 @@ pub trait Embedder {
     /// Says what a `<video>` shows from now on, and how large that is.
     fn show_film(&self, _node: NodeId, _film: Option<(spook_media::Screen, [u32; 2])>) {}
 
+    /// Plain lines for the video overlay. Empty text clears the last sample.
+    fn show_captions(&self, _node: NodeId, _text: String) {}
+
     /// Says what the controls of a `<video>` or `<audio>` show, if it has any.
     fn show_controls(&self, _node: NodeId, _look: Option<crate::media_controls::Look>) {}
 
