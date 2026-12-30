@@ -435,6 +435,7 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
                 "poster" if element == "video" => loads::poster_changed(cx, node),
                 "loading" if element == "video" => loads::hurry(cx, node),
                 "crossorigin" => media::tracks::cors_changed(cx, node, old, new),
+                "controls" if old.is_some() != new.is_some() => media::controls::changed(&cx.world, node),
                 _ => {}
             }
             media::attribute_changed(cx, node, name, new);

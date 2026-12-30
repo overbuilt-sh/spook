@@ -1797,6 +1797,15 @@ fn paused_captions_follow_the_contained_picture_through_fullscreen_and_resize() 
     check(&mut page, 400, 0, 320, 320);
     page.resize(320.0, 280.0);
     check(&mut page, 280, 0, 320, 240);
+    // No event-loop turn between the attribute change and paint. With
+    // pillarboxes the full 40px bar overlaps the picture.
+    page.evaluate("v.removeAttribute('controls')").unwrap();
+    page.resize(320.0, 180.0);
+    check(&mut page, 180, 40, 280, 180);
+    page.evaluate("v.setAttribute('controls', '')").unwrap();
+    check(&mut page, 180, 40, 280, 140);
+    page.resize(320.0, 280.0);
+    check(&mut page, 280, 0, 320, 240);
     page.exit_fullscreen();
     assert!(page.fullscreen_element().is_none());
     check(&mut page, 280, 40, 280, 140);
