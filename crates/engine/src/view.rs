@@ -1235,7 +1235,8 @@ impl View {
         let viewport = self.styled_viewport();
         let images = self.images.borrow().generation;
         let mut pending = self.pending.borrow_mut();
-        pending.pictures = self.seen_images.get() != images;
+        let screen = Screen { viewport, scale: self.scale.get() };
+        pending.pictures = self.choices.borrow_mut().take_changes(screen) || self.seen_images.get() != images;
         if let Some(laid) = &*self.laid.borrow()
             && laid.movers.has_placed()
             && self.looked.replace(self.scroll_state()) != self.scroll_state()

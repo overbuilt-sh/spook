@@ -56,6 +56,70 @@ fn the_screen_decides_which_picture_is_shown() {
 }
 
 #[test]
+fn editing_a_picture_descriptor_resizes_the_cached_image_and_following_content() {
+    let mut page = Page::new(200.0, 160.0);
+    let image = square("lime", 120);
+    page.load_html(
+        &format!(
+            "<!doctype html><style>body {{margin:0}} img {{display:block}}</style>
+             <picture><source id=offer srcset=\"{image} 1x\"><img id=photo></picture><div id=after></div>"
+        ),
+        None,
+    );
+    page.wait();
+    let setup = "const url = photo.currentSrc;
+        const sizes = () => [photo.currentSrc === url, photo.naturalWidth, photo.naturalHeight,
+            photo.offsetWidth, photo.offsetHeight, after.getBoundingClientRect().top].join();
+        sizes()";
+    assert_eq!(page.evaluate(setup).unwrap(), "true,120,120,120,120,120");
+    for (descriptor, side) in [("2x", 60), ("1.5x", 80), ("1x", 120)] {
+        let edit = format!("offer.srcset = url + ' {descriptor}'; 0");
+        page.evaluate(&edit).unwrap();
+        page.wait();
+        let expected = format!("true,{side},{side},{side},{side},{side}");
+        assert_eq!(page.evaluate("sizes()").unwrap(), expected, "{descriptor}");
+    }
+}
+
+#[test]
+fn width_density_tracks_the_viewport_even_when_the_url_is_unchanged() {
+    let mut page = Page::new(200.0, 200.0);
+    let image = "data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20width='400'%20height='200'/>";
+    page.load_html(
+        &format!("<img id=photo sizes='50vw' srcset=\"{image} 400w\" style='display:block'>"),
+        None,
+    );
+    page.wait();
+    let setup = "const url = photo.currentSrc, loads = [];
+        photo.onload = () => loads.push(photo.naturalWidth);
+        const state = () => [photo.currentSrc === url, photo.naturalWidth, photo.naturalHeight,
+            photo.offsetWidth, photo.offsetHeight].join(); state()";
+    assert_eq!(page.evaluate(setup).unwrap(), "true,100,50,100,50");
+    page.resize(320.0, 200.0);
+    assert_eq!(page.evaluate("state()").unwrap(), "true,160,80,160,80");
+    wait_for(&mut page, "loads.join()", "160");
+    // Changing only the height leaves 50vw and the selected density alone.
+    page.resize(320.0, 240.0);
+    page.wait();
+    assert_eq!(page.evaluate("loads.join()").unwrap(), "160");
+    page.evaluate("photo.sizes = '25vw'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("state()").unwrap(), "true,80,40,80,40");
+}
+
+#[test]
+fn device_scale_can_select_a_new_density_of_the_same_resource() {
+    let mut page = Page::new(200.0, 100.0);
+    let image = square("red", 80);
+    page.load_html(&format!("<img srcset=\"{image} 1x, {image} 2x\">"), None);
+    wait_for(&mut page, SHOWN, "true red 80 80");
+    page.set_scale(2.0);
+    wait_for(&mut page, SHOWN, "true red 40 40");
+    page.set_scale(1.0);
+    wait_for(&mut page, SHOWN, "true red 80 80");
+}
+
+#[test]
 fn picture_type_hints_recognize_supported_png_and_icon_mime_types() {
     // Selection uses the hint before fetching. Use the same decodable
     // resource for both hints to isolate selection from format decoding.
