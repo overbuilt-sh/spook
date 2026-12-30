@@ -60,6 +60,7 @@ fn custom_state_updates_restyle_the_host_its_siblings_and_ancestors() {
          </script>",
         None,
     );
+    page.wait();
     assert_eq!(page.evaluate("sizes()").unwrap(), "10,10,10,200/10");
     assert_eq!(page.evaluate("b.s.add('on');c.s.add('on');sizes()").unwrap(), "10,10,20,100/10");
     assert_eq!(page.evaluate("a.s.add('on');sizes()").unwrap(), "10,20,10,100/15");
@@ -87,6 +88,7 @@ fn custom_state_on_a_shadow_host_and_its_part_restyle_independently() {
          </script>",
         None,
     );
+    page.wait();
     assert_eq!(page.evaluate("read()").unwrap(), "10,1");
     assert_eq!(page.evaluate("inner.s.add('Active');read()").unwrap(), "10,0.5");
     assert_eq!(page.evaluate("box.s.add('tall');read()").unwrap(), "30,0.5");

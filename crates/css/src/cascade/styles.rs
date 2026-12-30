@@ -1435,6 +1435,10 @@ impl Styles {
         if old.extra != new.extra {
             let fields = |element: &Element| element.extra.as_deref().cloned().unwrap_or_default();
             let (mut before, after) = (fields(old), fields(new));
+            if before.custom_states != after.custom_states {
+                features.push(Feature::CustomState);
+                before.custom_states.clone_from(&after.custom_states);
+            }
             if before.view_types != after.view_types {
                 features.push(Feature::ViewTransition);
                 before.view_types.clone_from(&after.view_types);

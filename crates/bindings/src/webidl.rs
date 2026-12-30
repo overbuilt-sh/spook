@@ -751,6 +751,9 @@ impl Entries {
 fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Entries, is_set: bool) {
     let parts = [("entries", Part::Entries), ("keys", Part::Keys), ("values", Part::Values)];
     for (name, part) in parts {
+        if is_set && part == Part::Keys {
+            continue;
+        }
         define(vm, target, name, 0, move |vm, call| {
             let cx = method_context(vm, call, id)?;
             let this = cx.this;
@@ -759,6 +762,11 @@ fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Entries, is_s
     }
     let main = vm.key(if is_set { "values" } else { "entries" });
     if let Ok(function) = vm.get(target, main) {
+        // https://webidl.spec.whatwg.org/#es-setlike-keys
+        if is_set {
+            let key = vm.key("keys");
+            vm.define_value(target, key, function, Flags::ALL);
+        }
         let key = vm.symbol_iterator();
         vm.define_value(target, key, function, Flags::HIDDEN);
     }

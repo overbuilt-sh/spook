@@ -54,9 +54,9 @@ fn iteration_follows_insertions_and_deletions_without_restarting() {
            if (name === 'b') map.clear(), map.set('c', h);
          });
          console.log(keys.join(), [...reg][0][0], reg[Symbol.iterator] === reg.entries,
-                     h[Symbol.iterator] === h.values);",
+                     h[Symbol.iterator] === h.values, h.keys === h.values, reg.keys !== reg.values);",
     );
-    assert_eq!(log, "true\ntrue true true\ntrue\ntrue,true,true 0\na,b,c c true true");
+    assert_eq!(log, "true\ntrue true true\ntrue\ntrue,true,true 0\na,b,c c true true true true");
 }
 
 #[test]

@@ -90,6 +90,8 @@ pub enum PseudoClass {
     /// Whether text runs from right to left.
     Dir(bool),
     State(State),
+    /// A case-sensitive identifier in the component's DOMString state set.
+    CustomState(Box<[u16]>),
     /// The element that the shadow tree of the style sheet belongs to, if it
     /// matches this: <https://drafts.csswg.org/css-scoping/#host-selector>
     Host(Option<SelectorList>),

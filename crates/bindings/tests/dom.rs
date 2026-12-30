@@ -781,8 +781,8 @@ fn custom_states_match_exact_identifiers_and_stay_with_the_original_on_moves_and
           console.log(n.matches(':state(Ready)'),n.states===s);
           document.body.append(n);
           console.log(n.states===s,document.querySelectorAll(':state(Ready)').length);
-          const style=document.createElement('style');style.textContent=':STATE( \\(escaped\\ state  ) {}';
-          document.head.append(style);console.log(style.sheet.cssRules[0].selectorText);",
+          const sheet=new CSSStyleSheet();sheet.replaceSync(':STATE( \\(escaped\\ state  ) {}');
+          console.log(sheet.cssRules[0].selectorText);",
     );
     assert_eq!(
         log,
@@ -801,7 +801,10 @@ fn custom_state_iterator_keeps_a_detached_component_alive_only_while_needed() {
     for _ in 0..4 {
         page.vm.collect_garbage();
     }
-    assert_eq!(page.eval("held.add('two');globalThis.it=held.values();held=null;it.next().value"), "one");
+    assert_eq!(
+        page.run("held.add('two');globalThis.it=held.values();held=null;console.log(it.next().value)"),
+        "one"
+    );
     for _ in 0..4 {
         page.vm.collect_garbage();
     }
@@ -812,6 +815,23 @@ fn custom_state_iterator_keeps_a_detached_component_alive_only_while_needed() {
         page.vm.collect_garbage();
     }
     assert_eq!(page.world.document.borrow().loose_roots().count(), 1);
+}
+
+#[test]
+fn custom_state_no_op_writes_leave_the_tree_unchanged() {
+    let mut page = page("<x-card id=card></x-card>");
+    page.run(
+        "customElements.define('x-card',class extends HTMLElement{});
+         const states=card.attachInternals().states;",
+    );
+    let version = page.world.document.borrow().version();
+    assert_eq!(page.run("states.clear();console.log(states.delete('missing'))"), "false");
+    assert_eq!(page.world.document.borrow().version(), version);
+    page.run("states.add('visible')");
+    let changed = page.world.document.borrow().version();
+    assert!(changed > version);
+    assert_eq!(page.run("states.add('visible');console.log(states.size)"), "1");
+    assert_eq!(page.world.document.borrow().version(), changed);
 }
 
 #[test]

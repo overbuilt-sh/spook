@@ -318,6 +318,7 @@ const MAIN: &[&Interface] = &[
     &html::form_data::FORM_DATA,
     &html::custom_elements::REGISTRY,
     &html::custom_elements::INTERNALS,
+    &html::custom_elements::CUSTOM_STATE_SET,
     &html::location::LOCATION,
     &html::history::HISTORY,
     &html::navigation::NAVIGATION,

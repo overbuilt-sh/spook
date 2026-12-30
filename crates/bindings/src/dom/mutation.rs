@@ -567,6 +567,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
             extra.value = None;
         }
         extra.defined = false;
+        extra.custom_states = None;
         extra.form_associated = false;
         extra.custom_invalid = false;
         // The copied value still has the original length constraints. Only

@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 icu_properties.workspace = true
 idna.workspace = true
+indexmap.workspace = true

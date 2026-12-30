@@ -301,7 +301,7 @@ fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
 fn is_about_itself(pseudo: &PseudoClass) -> bool {
     match pseudo {
         PseudoClass::Lang(_) | PseudoClass::Dir(_) | PseudoClass::State(_) | PseudoClass::Never => true,
-        PseudoClass::Link | PseudoClass::Heading(_) => true,
+        PseudoClass::Link | PseudoClass::Heading(_) | PseudoClass::CustomState(_) => true,
         PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
             list.0.iter().all(|selector| {
                 let own = &selector.subject;
@@ -512,6 +512,12 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
             Some(match name.to_ascii_lowercase().as_str() {
                 "host" => PseudoClass::Host(Some(parse_one_compound(body, inside)?)),
                 "host-context" => PseudoClass::HostContext(parse_one_compound(body, inside)?),
+                "state" => {
+                    let mut body = body;
+                    body.trim();
+                    let [Token::Ident(name)] = body.tokens() else { return None };
+                    PseudoClass::CustomState(name.encode_utf16().collect())
+                }
                 "active-view-transition-type" => {
                     let mut args = body;
                     args.trim();

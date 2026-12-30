@@ -13,6 +13,7 @@ use std::rc::Rc;
 pub enum Feature {
     Name(Name),
     State(State),
+    CustomState,
     Link,
     ViewTransition,
     Has(*const Relative),
@@ -185,6 +186,7 @@ impl Dependencies {
     fn pseudo(&mut self, names: &Names, pseudo: &PseudoClass, goal: Goal) {
         match pseudo {
             PseudoClass::State(state) => self.note(Feature::State(*state), goal),
+            PseudoClass::CustomState(_) => self.note(Feature::CustomState, goal),
             PseudoClass::Link => self.note(Feature::Link, goal),
             PseudoClass::ViewTypes(_) => self.note(Feature::ViewTransition, goal),
             PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {

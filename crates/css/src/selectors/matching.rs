@@ -467,6 +467,11 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
     match pseudo {
         PseudoClass::Never | PseudoClass::Host(_) | PseudoClass::HostContext(_) => false,
         PseudoClass::State(state) => matches_state(*state, document, id, element),
+        PseudoClass::CustomState(name) => element
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.custom_states.as_ref())
+            .is_some_and(|states| states.contains_key(name)),
         PseudoClass::ViewTypes(wanted) => {
             let types = element.extra.as_ref().and_then(|extra| extra.view_types.as_ref());
             types.is_some_and(|types| match wanted {

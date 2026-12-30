@@ -12,7 +12,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 mod association;
+mod states;
 pub use association::{parser_added, tree_changed};
+pub use states::CUSTOM_STATE_SET;
 
 // The order in which the registry reads properties is observable.
 const CALLBACKS: [&str; 9] = [
@@ -832,6 +834,7 @@ pub(super) fn append_form_value(cx: &Cx, node: NodeId, name: String, entries: &m
 
 pub const INTERNALS: Interface = interface("ElementInternals")
     .members(&[
+        Get("states", states::get),
         Get("shadowRoot", |cx| {
             let node = internals_target(cx)?;
             let root = cx.world.document.borrow().shadow_root(node);
@@ -878,7 +881,8 @@ pub const INTERNALS: Interface = interface("ElementInternals")
 /// `element.attachInternals()`
 pub fn attach_internals(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    if !is_defined(cx, node) || disables(cx, node, "internals") {
+    let has_is = cx.world.document.borrow().element(node).and_then(Element::is_value).is_some();
+    if has_is || !is_defined(cx, node) || disables(cx, node, "internals") {
         return cx.throw("NotSupportedError", "This element cannot have internals");
     }
     let platform = cx.platform();

@@ -154,6 +154,10 @@ pub enum SelectionDirection {
     Backward,
 }
 
+/// DOMString keys preserve lone surrogates. The insertion number lets live
+/// iterators find the next name after arbitrary deletions, including clear().
+pub type CustomStates = indexmap::IndexMap<Box<[u16]>, usize>;
+
 /// State of an element that its attributes do not show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
@@ -193,6 +197,9 @@ pub struct Extra {
     pub is_value: Option<Box<str>>,
     /// Whether this custom element has its class.
     pub defined: bool,
+    /// Only allocated when the component actually sets a state. Copies made
+    /// for incremental style updates share the old membership until a write.
+    pub custom_states: Option<Arc<CustomStates>>,
     /// Whether the element has a form-associated custom element definition.
     pub form_associated: bool,
     /// A built-in custom error or any validity flag set by ElementInternals.
