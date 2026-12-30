@@ -216,7 +216,10 @@ fn a_selection_can_consist_of_just_the_break_between_two_lines() {
         let edge = if lines.is_empty() { "" } else { "\n" };
         for range in ["x,2,b,0", "x,2,y,0", "y,0,x,2", "a,1,b,0"] {
             assert_eq!(page.evaluate(&format!("pick({range})")).unwrap(), edge, "{tag}: {range}");
-            assert_eq!(page.copy(false).unwrap().text, edge);
+            // A block boundary copies a newline. An empty inline gap
+            // leaves whatever was already on the clipboard intact.
+            let copied = page.copy(false).map(|clip| clip.text);
+            assert_eq!(copied.as_deref(), (!lines.is_empty()).then_some("\n"), "{tag}: {range}");
             assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok(""));
         }
         assert_eq!(page.evaluate("pick(x,2,y,1)").unwrap(), format!("{edge}c"));
