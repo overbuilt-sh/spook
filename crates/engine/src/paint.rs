@@ -1625,12 +1625,13 @@ impl<'a> Painter<'a, '_> {
                 }
                 self.use_link(around.flow);
                 let (radii, color) = (Radii::default(), style.background_paint());
+                let areas = whole_box(placed, &[], false);
                 for cell in cells.iter() {
                     let cell = sides(cell.translate(rect.x, rect.y));
                     self.list.items.push(DisplayItem::Rect { rect: cell, radii, color });
                     if visible {
                         self.list.items.push(DisplayItem::PushClip { rect: cell, radii });
-                        self.layers_of(placed, &Areas { fragment, border_box: rect }, None);
+                        self.layers_of(placed, &areas, None);
                         self.list.items.push(DisplayItem::Pop);
                     }
                 }
