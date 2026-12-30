@@ -94,7 +94,8 @@ fn automatic_selection_notifies_once_and_switches_default_files() {
 fn embedded_styles_never_load_resources_or_enter_document_css() {
     let source = "WEBVTT\n\nSTYLE\n@import 'other.css';\n\
         @font-face { font-family: remote; src: url(other.woff) }\n\
-        body { color: red }\n::cue { background: url(other.png); color: green }\n\n\
+        @media screen { @import 'nested.css'; body { color: red }\n\
+        ::cue { background: url(other.png); color: green } }\n\n\
         00:00.000 --> 00:01.000\nHello";
     let mut page = Page::new(VIDEO, &[("one.vtt", source)]);
     let script = "const node = document.querySelector('track');

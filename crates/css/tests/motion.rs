@@ -398,13 +398,47 @@ fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
 }
 
 #[test]
+fn track_media_groups_preserve_order_scope_and_limits() {
+    let sheet = "::cue { color: red }
+        @media only screen and (max-height: 1000px) {
+            ::cue { color: green }
+            @media (min-width: 600px) { ::cue(.hot) { color: blue } }
+        }
+        @media (max-height: 400px) { ::cue { background: green } }
+        }
+        @media (max-height: 100px) { ::cue { background: red } }
+        @media print { ::cue { color: blue } }
+        @media (height: bogus) { ::cue { color: blue } }
+        ::cue { font-weight: bold }";
+    let track = spook_css::CueClasses::from_webvtt(&[sheet.into()]);
+    let at = |w, h| track.for_viewport(Viewport::screen(w, h));
+    let green = Some(Color::rgb(0, 128, 0));
+    let red = Some(Color::rgb(255, 0, 0));
+    assert_eq!(at(800.0, 500.0).root_style().color, green);
+    assert_eq!(at(800.0, 500.0).root_style().background, None);
+    assert_eq!(at(800.0, 400.0).root_style().background, green);
+    assert_eq!(at(800.0, 100.0).root_style().background, red);
+    assert_eq!(at(800.0, 1001.0).root_style().color, red);
+    assert_eq!(at(800.0, 1001.0).root_style().weight, Some(700));
+    let hot = |w, h| at(w, h).resolve(&[vec!["hot".into()]]).color;
+    assert_eq!(hot(600.0, 500.0), Some(Color::rgb(0, 0, 255)));
+    assert_eq!(hot(599.0, 500.0), None);
+    assert_eq!(hot(600.0, 1001.0), None);
+    for prefix in ["@media all {}".repeat(32), "@media all {".repeat(8)] {
+        let css = format!("{prefix}@media screen {{ ::cue {{ color:red }} }}");
+        let rules = spook_css::CueClasses::from_webvtt(&[css]);
+        assert_eq!(rules.for_viewport(VIEWPORT).root_style().color, None);
+    }
+}
+
+#[test]
 fn embedded_cue_parser_rejects_resources_and_bounds_selectors() {
     let sheet = "@import 'foreign.css'; @font-face { font-family: test; src: url(font) }
         body { color: red } video::cue { color: red }
-        @media all { ::cue { color: red } }
+        @media all { @import 'more.css'; ::cue { background: url(remote) } }
         ::cue { background: url('image') blue; color: var(--page); font-weight: bold }
         ::cue(.a), ::cue(.b) { color: lime }";
-    let rules = spook_css::CueClasses::from_webvtt(&[sheet.into()]);
+    let rules = spook_css::CueClasses::from_webvtt(&[sheet.into()]).for_viewport(VIEWPORT);
     let root = rules.root_style();
     assert_eq!((root.color, root.background, root.weight), (None, None, Some(700)));
     for class in ["a", "b"] {

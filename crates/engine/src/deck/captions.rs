@@ -3,7 +3,7 @@
 
 use super::Area;
 use spook_css::decoration::{LineStyle, TextDecoration, Thickness};
-use spook_css::{Color, ComputedStyle, CueClasses, CueStyle, FontFamily, FontRequest, FontStyle};
+use spook_css::{Color, ComputedStyle, CueClasses, CueStyle, FontFamily, FontRequest, FontStyle, Viewport};
 use spook_graphics::{DisplayItem, Radii};
 use spook_html::webvtt::{self, CaptionStyle, MAX_CAPTION_ROWS, Settings};
 use spook_text::{FontMetrics, Fonts, ShapedText, TextShaper};
@@ -39,6 +39,7 @@ struct Geometry {
 }
 
 struct Lines {
+    viewport: Viewport,
     font: FontRequest,
     classes: CueClasses,
     geometry: Geometry,
@@ -382,6 +383,7 @@ impl Lines {
         fonts: &Fonts,
         cues: &[TrackCue],
         classes: &CueClasses,
+        viewport: Viewport,
         previous: Option<(&[TrackCue], &Lines)>,
     ) -> Self {
         let Geometry { width, height, step, bar } = geometry;
@@ -416,7 +418,7 @@ impl Lines {
                 }
             }
             let limit = if region_clip.is_some() { remaining } else { remaining.min(capacity) };
-            let rules = classes.with_track(track);
+            let rules = classes.with_track(&track.for_viewport(viewport));
             let root = rules.root_style();
             let local_font;
             let face = if root.weight.is_some() || root.slant.is_some() {
@@ -479,7 +481,7 @@ impl Lines {
                 used.extend(layout.placed);
             }
         }
-        Self { font, geometry, classes: classes.clone(), boxes }
+        Self { viewport, font, geometry, classes: classes.clone(), boxes }
     }
 
     /// Only complete boxes may enter placement. A rejected cue leaves the
@@ -668,7 +670,7 @@ impl Caption {
     pub(super) fn draw(
         &self,
         area: Area,
-        radii: Radii,
+        (radii, viewport): (Radii, Viewport),
         bar: f32,
         style: &ComputedStyle,
         fonts: &Fonts,
@@ -717,7 +719,9 @@ impl Caption {
         let geometry = Geometry { width, height, step, bar };
         let mut cache = self.layout.borrow_mut();
         let hidden = self.pending_controls.take();
-        if cache.as_ref().is_none_or(|l| l.geometry != geometry || l.font != font || l.classes != classes) {
+        if cache.as_ref().is_none_or(|l| {
+            l.viewport != viewport || l.geometry != geometry || l.font != font || l.classes != classes
+        }) {
             let previous = self.previous.take();
             let prior = previous.as_ref().map_or(self.cues.as_slice(), |old| old.cues.as_slice());
             let saved = previous.as_ref().and_then(|old| old.layout.as_ref()).or(cache.as_ref());
@@ -726,13 +730,13 @@ impl Caption {
                 let controls = hidden || previous.as_ref().is_some_and(|old| old.controls);
                 let bar = if controls { super::HEIGHT * style.scale } else { 0.0 };
                 let old_area = Geometry { bar, ..geometry };
-                reconstructed = Lines::new(font.clone(), old_area, fonts, prior, &classes, None);
+                reconstructed = Lines::new(font.clone(), old_area, fonts, prior, &classes, viewport, None);
                 Some(&reconstructed)
             } else {
                 saved
             };
             let saved = old.map(|lines| (prior, lines));
-            let lines = Lines::new(font, geometry, fonts, &self.cues, &classes, saved);
+            let lines = Lines::new(font, geometry, fonts, &self.cues, &classes, viewport, saved);
             *cache = Some(lines);
         }
         let mut clipped = false;
@@ -779,8 +783,36 @@ impl Caption {
 mod tests {
     use super::*;
 
+    const VIEW: Viewport = Viewport::screen(800.0, 600.0);
+
+    fn film() -> (Radii, Viewport) {
+        (Radii::default(), VIEW)
+    }
+
     fn unstyled(cue: webvtt::Caption) -> TrackCue {
         (cue, CueClasses::default())
+    }
+
+    #[test]
+    fn viewport_changes_refresh_only_the_matching_tracks_styles() {
+        let fonts = Fonts::new();
+        let style = ComputedStyle::default();
+        let cue = || webvtt::Caption::parse("<c.word>Hello</c>", Settings::default());
+        let track = CueClasses::from_webvtt(&[
+            "@media (max-height: 400px) { ::cue(.word) { font-weight: bold } }".into(),
+        ]);
+        let caption = Caption::new(vec![(cue(), track), unstyled(cue())]);
+        let weights = |height| {
+            let area = [0.0, 0.0, 320.0, 240.0];
+            let film = (Radii::default(), Viewport::screen(800.0, height));
+            caption.draw(area, film, 0.0, &style, &fonts, &mut Vec::new());
+            let cache = caption.layout.borrow();
+            let boxes = &cache.as_ref().unwrap().boxes;
+            [0, 1].map(|i| boxes[i].rows[0].runs[0].scoped.weight)
+        };
+        assert_eq!(weights(500.0), [None, None]);
+        assert_eq!(weights(300.0), [Some(700), None]);
+        assert_eq!(weights(500.0), [None, None]);
     }
 
     #[test]
@@ -791,7 +823,7 @@ mod tests {
         let mut caption = Caption::new(vec![unstyled(cue())]);
         let draw = |caption: &Caption| {
             let area = [0.0, 0.0, 240.0, 120.0];
-            caption.draw(area, Radii::default(), 0.0, &style, &fonts, &mut Vec::new());
+            caption.draw(area, film(), 0.0, &style, &fonts, &mut Vec::new());
             let cache = caption.layout.borrow();
             let layout = &cache.as_ref().unwrap().boxes[0];
             (layout.root.background, layout.rows[0].runs[0].scoped.weight)
@@ -825,7 +857,7 @@ mod tests {
         };
         let cues = [make("A", 1), make("B\nC", 1), make("D", 2), make("E", 1)];
         let font = ComputedStyle::default().font();
-        let lines = Lines::new(font, geometry, &Fonts::new(), &cues, &CueClasses::default(), None);
+        let lines = Lines::new(font, geometry, &Fonts::new(), &cues, &CueClasses::default(), VIEW, None);
         let boxes = &lines.boxes;
         assert_eq!(boxes[0].visible(), None);
         assert_eq!(boxes[1].placed, Some([200.0, 40.0, 200.0, 40.0]));
@@ -853,9 +885,9 @@ mod tests {
             [plain, anchored].map(unstyled)
         };
         let cues = sample(50.0);
-        let old = Lines::new(font.clone(), geometry, &fonts, &cues, &classes, None);
+        let old = Lines::new(font.clone(), geometry, &fonts, &cues, &classes, VIEW, None);
         assert_eq!(old.boxes[0].visible().unwrap()[1], 100.0);
-        let new = Lines::new(font, geometry, &fonts, &sample(100.0), &classes, Some((&cues, &old)));
+        let new = Lines::new(font, geometry, &fonts, &sample(100.0), &classes, VIEW, Some((&cues, &old)));
         assert_eq!(new.boxes[0].visible().unwrap()[1], 80.0);
         assert_eq!(new.boxes[1].visible().unwrap()[1], 100.0);
     }
@@ -881,7 +913,7 @@ mod tests {
         ];
         cues.extend((0..32).map(|_| make(region)));
         let font = ComputedStyle::default().font();
-        let lines = Lines::new(font, geometry, &Fonts::new(), &cues, &CueClasses::default(), None);
+        let lines = Lines::new(font, geometry, &Fonts::new(), &cues, &CueClasses::default(), VIEW, None);
         assert_eq!(lines.boxes[0].visible(), None);
         assert_eq!(lines.boxes[1].visible(), None);
         assert_eq!(lines.boxes.iter().map(|b| b.rows.len()).sum::<usize>(), MAX_CAPTION_ROWS);
@@ -901,7 +933,7 @@ mod tests {
             let mut style = ComputedStyle::default();
             style.parts = Some(parts.into());
             let area = [0.0, 0.0, 240.0, 120.0];
-            caption.draw(area, Radii::default(), 0.0, &style, &fonts, &mut Vec::new());
+            caption.draw(area, film(), 0.0, &style, &fonts, &mut Vec::new());
             let cache = caption.layout.borrow();
             let lines = cache.as_ref().unwrap();
             let runs = &lines.boxes[0].rows[0].runs;
@@ -1017,7 +1049,7 @@ mod tests {
         let half = Settings { size: 50.0, ..Settings::default() };
         let cues = [half, Settings::default()].map(|s| unstyled(webvtt::Caption::parse(text, s)));
         let geometry = Geometry { width, height: 20.0, step: 20.0, bar: 0.0 };
-        let layout = Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), None);
+        let layout = Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), VIEW, None);
         assert!(layout.boxes[0].rows.is_empty());
         assert_eq!(layout.boxes[1].rows.len(), 1);
     }
@@ -1030,7 +1062,7 @@ mod tests {
         let caption = Caption::new(vec![unstyled(cue)]);
         let draws = |bar| {
             let mut items = Vec::new();
-            caption.draw([0.0, 0.0, 180.0, 90.0], Radii::default(), bar, &style, &fonts, &mut items);
+            caption.draw([0.0, 0.0, 180.0, 90.0], film(), bar, &style, &fonts, &mut items);
             items.iter().filter(|item| matches!(item, DisplayItem::Text { .. })).count()
         };
         assert_eq!(draws(0.0), 3);
@@ -1085,7 +1117,7 @@ mod tests {
         let caption = Caption::new(vec![unstyled(webvtt::Caption::parse("test", Settings::default()))]);
         let draw = |caption: &Caption, bar| {
             let area = [0.0, 0.0, 500.0, 300.0];
-            caption.draw(area, Radii::default(), bar, &style, &fonts, &mut Vec::new());
+            caption.draw(area, film(), bar, &style, &fonts, &mut Vec::new());
             let cache = caption.layout.borrow();
             let lines = cache.as_ref().unwrap();
             (lines.boxes[0].placed.unwrap()[1], lines.geometry.step)
@@ -1110,7 +1142,7 @@ mod tests {
         };
         let draw = |caption: &Caption, width| {
             let area = [0.0, 0.0, width, 200.0];
-            caption.draw(area, Radii::default(), 0.0, &style, &fonts, &mut Vec::new());
+            caption.draw(area, film(), 0.0, &style, &fonts, &mut Vec::new());
             let cache = caption.layout.borrow();
             let lines = cache.as_ref().unwrap();
             lines.boxes.last().unwrap().placed.unwrap()[1]
@@ -1221,7 +1253,7 @@ mod tests {
         let caption = Caption::new(vec![make("A"), make("B")]);
         let draw = |bar| {
             let mut items = Vec::new();
-            caption.draw([5.0, 7.0, 200.0, 100.0], Radii::default(), bar, &style, &fonts, &mut items);
+            caption.draw([5.0, 7.0, 200.0, 100.0], film(), bar, &style, &fonts, &mut items);
             items
                 .iter()
                 .filter_map(|item| match item {

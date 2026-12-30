@@ -245,7 +245,21 @@ pub fn parse_file(bytes: &[u8]) -> Result<File, FileError> {
     }
     let body = |line: &&str| !line.is_empty() && !line.contains("-->");
     // A timing line can also end an unterminated header or block.
-    while lines.next_if(body).is_some() {}
+    // Recover a STYLE marker in a header missing its blank separator only
+    // when the header runs straight into the first timing line. Otherwise
+    // header comments remain inert.
+    let mut marker = None;
+    while let Some(line) = lines.peek().filter(|line| body(line)) {
+        if line.trim_ascii_end() == "STYLE" && marker.is_none() {
+            marker = Some(lines.clone());
+        }
+        lines.next();
+    }
+    if lines.peek().is_some_and(|line| line.contains("-->"))
+        && let Some(start) = marker
+    {
+        lines = start;
+    }
     let mut file = File::default();
     let mut regions = HashMap::new();
     let mut style_bytes = MAX_STYLE_BYTES;

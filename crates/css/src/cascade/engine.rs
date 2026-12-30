@@ -1052,7 +1052,7 @@ impl StyleEngine {
                     for property in super::cue::PROPERTIES {
                         let keys = matched.iter().filter(|(_, d)| d.property == property).map(|m| m.0);
                         if let Some(key) = keys.max() {
-                            rules.push((key, None, property, CueStyle::default()));
+                            rules.push((key, None, property, CueStyle::default(), None));
                         }
                     }
                     if !matched.is_empty() {
@@ -1132,7 +1132,7 @@ impl StyleEngine {
                         Longhand::FontStyle => value.slant = Some(computed.font_style),
                         _ => value.underline = Some(computed.own_decoration().is_some_and(|d| d.lines.under)),
                     }
-                    rules.push((*key, Some(name.clone()), property, value));
+                    rules.push((*key, Some(name.clone()), property, value, None));
                 }
             }
             rules.sort_by_key(|rule| rule.0);
