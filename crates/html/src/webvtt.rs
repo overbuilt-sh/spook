@@ -31,6 +31,15 @@ pub struct Caption {
     pub settings: Settings,
     /// Sorted, non-overlapping byte ranges in the decoded text. Gaps are plain.
     pub spans: Vec<CaptionSpan>,
+    /// Disjoint pairs in the same decoded byte coordinates as the spans.
+    pub ruby: Vec<CaptionRuby>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptionRuby {
+    pub start: usize,
+    pub annotation: usize,
+    pub end: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,6 +85,7 @@ const MAX_CLASSES_PER_SPAN: usize = 8;
 const MAX_SCOPES_PER_SPAN: usize = 8;
 
 struct OpenCaption<'a> {
+    start: usize,
     style: CaptionStyle,
     classes: &'a str,
     language: Option<String>,
@@ -138,6 +148,24 @@ fn timestamps(input: &str, interval: std::ops::Range<f64>) -> Vec<(usize, f64)> 
 }
 
 impl Caption {
+    fn finish_rt(&mut self, open: &mut [(&str, OpenCaption<'_>)]) {
+        let [.., ("ruby", base), ("rt", rt)] = open else { return };
+        let start = base.start;
+        let annotation = rt.start;
+        let end = self.text.len();
+        // Another rt in the same ruby annotates only the intervening base.
+        base.start = end;
+        if start < annotation
+            && annotation < end
+            && self.ruby.len() < MAX_CAPTION_SPANS / 2
+            && self.ruby.last().is_none_or(|previous| previous.end <= start)
+            && self.spans.last().is_some_and(|span| span.range.end == end)
+            && !self.text[start..end].contains('\n')
+        {
+            self.ruby.push(CaptionRuby { start, annotation, end });
+        }
+    }
+
     /// Keep the cue parser's nesting rules without allocating nodes in the
     /// playing document. Decode only data, so escaped tags stay literal.
     pub fn parse(input: &str, settings: Settings) -> Self {
@@ -163,6 +191,7 @@ impl Caption {
             text: String::new(),
             settings,
             spans: Vec::new(),
+            ruby: Vec::new(),
         };
         let mut open: Vec<(&'static str, OpenCaption<'_>)> = Vec::new();
         let mut after_cr = false;
@@ -239,7 +268,10 @@ impl Caption {
                     cue.spans.push(CaptionSpan { range: start..cue.text.len(), past, style, scopes });
                 }
             }
-            let Some((tag, rest)) = tag.split_once('>') else { return (cue, next) };
+            let Some((tag, rest)) = tag.split_once('>') else {
+                cue.finish_rt(&mut open);
+                return (cue, next);
+            };
             input = rest;
             if markers.get(phrase).is_some_and(|m| m.0 == rest.len()) {
                 phrase += 1;
@@ -247,6 +279,9 @@ impl Caption {
                 continue;
             }
             if let Some(end) = tag.strip_prefix('/') {
+                if matches!(end, "rt" | "ruby") {
+                    cue.finish_rt(&mut open);
+                }
                 close(&mut open, end);
             } else if open.len() < MAX_DEPTH {
                 let (head, annotation) = tag_parts(tag);
@@ -263,7 +298,8 @@ impl Caption {
                     // Reject oversized annotations whole: truncation could
                     // accidentally select a different speaker.
                     let voice = (name == "v").then(|| annotation_text(annotation)).filter(|s| s.len() <= 255);
-                    open.push((name, OpenCaption { style: nested, classes, language, voice }));
+                    let start = cue.text.len();
+                    open.push((name, OpenCaption { start, style: nested, classes, language, voice }));
                 }
             }
         }

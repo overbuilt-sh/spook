@@ -973,6 +973,47 @@ fn embedded_style_multiple_tracks_matches_document_voice_reference() {
 }
 
 #[test]
+fn horizontal_ruby_paints_above_the_base_without_intercepting_hits() {
+    const PAGE: &str = "<style>
+        body { margin: 0 } video { display:block; width:320px; height:240px }
+        ::cue { color: transparent; background: transparent; font-size: 20px; line-height: 28px }
+        ::cue(ruby) { background: red }
+        ::cue(rt) { background: lime }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    page.resize(400.0, 300.0);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        const track = v.addTextTrack('captions');
+        const cue = new VTTCue(0, 5, '<ruby>A<rt>reading</rt></ruby>');
+        cue.line = 0; cue.size = 50; track.addCue(cue); track.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0)); return track.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let mut pixels = vec![0; 400 * 300 * 4];
+    page.render(&mut pixels, 400, 300, 1.0);
+    let mut rows = [Vec::new(), Vec::new()];
+    for (y, row) in pixels.chunks_exact(400 * 4).take(240).enumerate() {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().take(320).enumerate() {
+            if pixel[0] > 200 || pixel[1] > 200 {
+                assert!((80..240).contains(&x) && y < 56);
+            }
+            if x == 160 {
+                for (channel, painted) in rows.iter_mut().enumerate() {
+                    if pixel[channel] > 200 {
+                        painted.push(y);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(rows[0].len(), 28);
+    assert_eq!(rows[1].len(), 14);
+    assert!(rows[1][13] < rows[0][0]);
+    let hits = "return [14, 35].every(y => document.elementFromPoint(160, y) === v)";
+    assert_eq!(run(&mut page, hits), "true");
+}
+
+#[test]
 fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
     const PAGE: &str = "<style>
         body { margin: 0 }
