@@ -2548,6 +2548,156 @@ fn safe_absolute_alignment_uses_the_original_containing_block() {
 }
 
 #[test]
+fn stretched_pictures_in_grids_keep_their_ratio() {
+    // The picture is 40 by 20.
+    let size = |rows: &str, item: &str| {
+        let css = format!("#g{{display:grid;grid:{rows}}} #t{{{item}}}");
+        boxes(&css, "<div id=g><img id=t></div>", "t")[0][2..].to_vec()
+    };
+    assert_eq!(size("60px / 100px", ""), [40.0, 20.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch"), [120.0, 60.0]);
+    assert_eq!(size("10px / 100px", "align-self:stretch"), [20.0, 10.0]);
+    assert_eq!(size("60px / 100px", "justify-self:stretch"), [100.0, 50.0]);
+    assert_eq!(size("60px / 100px", "place-self:stretch"), [100.0, 60.0]);
+    // An automatic margin leaves the width to the ratio.
+    assert_eq!(size("60px / 200px", "place-self:stretch;margin-right:auto"), [120.0, 60.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;margin-top:auto"), [40.0, 20.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;margin:5px 0"), [100.0, 50.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;max-height:30px"), [60.0, 30.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;max-width:50px"), [50.0, 60.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;width:50px"), [50.0, 60.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;height:30px"), [60.0, 30.0]);
+}
+
+#[test]
+fn known_rows_decide_how_wide_columns_have_to_be() {
+    let width = |item: &str, html: &str| {
+        let css =
+            format!("#g{{display:inline-grid;grid-template-rows:50px}} img{{{item}}} #b{{height:100%}}");
+        boxes(&css, &format!("<div id=g>{html}</div>"), "g")[0][2]
+    };
+    assert_eq!(width("", "<img>"), 40.0);
+    assert_eq!(width("align-self:stretch", "<img>"), 100.0);
+    assert_eq!(width("height:100%", "<img>"), 100.0);
+    assert_eq!(width("max-height:20%", "<img>"), 20.0);
+    assert_eq!(width("display:block;height:100%", "<div id=b><img></div>"), 100.0);
+    // Items fill their row, so what is in them can refer to that.
+    assert_eq!(width("display:block;height:100%", "<div><img></div>"), 100.0);
+    assert_eq!(width("display:block;height:100%", "<div style=align-self:start><img></div>"), 40.0);
+}
+
+#[test]
+fn percentages_of_a_row_decide_about_the_width_of_items() {
+    let size = |rows: &str, item: &str| {
+        let css = format!("#g{{display:grid;grid:{rows}}} #t{{{item}}}");
+        boxes(&css, "<div id=g><img id=t></div>", "t")[0][2..].to_vec()
+    };
+    assert_eq!(size("50px / 100px", "height:100%"), [100.0, 50.0]);
+    assert_eq!(size("20px / 100px", "max-height:50%"), [20.0, 10.0]);
+    // The row is as high as the picture would be without a limit.
+    assert_eq!(size("min-content / 100px", "max-height:50%"), [20.0, 10.0]);
+    assert_eq!(size("50px / 100px", "height:50%;justify-self:stretch"), [100.0, 25.0]);
+}
+
+#[test]
+fn pictures_only_hold_tracks_open_as_far_as_those_ask() {
+    let areas = |grid: &str, item: &str| {
+        let css = format!("#g{{display:inline-grid;{grid}}} img{{{item}}}");
+        boxes(&css, "<div id=g><img></div>", "g")[0][2..].to_vec()
+    };
+    assert_eq!(areas("grid:auto / auto", ""), [40.0, 20.0]);
+    // A track that ends at a fixed size is no larger than that.
+    assert_eq!(areas("grid:minmax(auto,0) / minmax(auto,0)", ""), [0.0, 0.0]);
+    assert_eq!(areas("grid:minmax(auto,5px) / minmax(auto,30px)", ""), [30.0, 5.0]);
+    assert_eq!(areas("grid:auto / minmax(auto,30px)", "width:35px"), [35.0, 17.5]);
+    // Pictures that follow the width of their track do not make it wider.
+    let size = |item: &str| {
+        let css = format!("#g{{display:grid;width:30px}} #t{{{item}}}");
+        boxes(&css, "<div id=g><img id=t></div>", "t")[0][2..].to_vec()
+    };
+    assert_eq!(size("width:200%"), [60.0, 30.0]);
+    assert_eq!(size("width:200%;height:100%"), [60.0, 30.0]);
+    assert_eq!(size("max-width:100%"), [30.0, 15.0]);
+    assert_eq!(size("width:80px;max-width:100%"), [30.0, 15.0]);
+}
+
+#[test]
+fn flexible_rows_settle_once_the_height_is_known() {
+    let rows = |css: &str, heights: &[f32]| {
+        let html: String =
+            heights.iter().map(|height| format!("<p class=t style=height:{height}px></p>")).collect();
+        let css = format!("#g{{display:grid;{css}}} #e{{grid-row:-2;grid-column:2}}");
+        let html = format!("<div id=g>{html}<p id=e></p></div>");
+        [boxes(&css, &html, "g")[0][3], boxes(&css, &html, "e")[0][1], boxes(&css, &html, "e")[0][3]]
+    };
+    // Rows of 40 make a grid of 80, and that makes rows of 32.
+    assert_eq!(rows("grid-template-rows:repeat(2,minmax(0,.4fr))", &[100.0]), [80.0, 32.0, 32.0]);
+    let gap = "grid-template-rows:repeat(2,minmax(0,.4fr));row-gap:10px";
+    assert_eq!(rows(gap, &[100.0]), [90.0, 42.0, 32.0]);
+    assert_eq!(rows("grid-template-rows:1fr 1fr", &[30.0]), [60.0, 30.0, 30.0]);
+    // A greatest height takes from flexible rows, but not from others.
+    let most = "grid-template-rows:minmax(10px,1fr) minmax(10px,4fr);row-gap:33px;max-height:70px";
+    assert_eq!(rows(most, &[0.0]), [70.0, 43.0, 27.0]);
+    assert_eq!(rows("grid-template-rows:60px 40px;max-height:70px", &[0.0]), [70.0, 60.0, 40.0]);
+    assert_eq!(rows("grid-template-rows:20px 50%;max-height:40px", &[0.0])[2], 20.0);
+}
+
+#[test]
+fn relative_least_sizes_of_grid_items_go_before_their_content() {
+    let area = |css: &str| {
+        let css = format!(
+            "#g{{display:grid;width:50px;height:50px;grid:auto / auto}} #i{{{css}}} p{{width:100px;height:100px}}\
+             #e{{grid-area:1/1}} #i{{grid-area:1/1}}"
+        );
+        boxes(&css, "<div id=g><div id=i><p></p></div><div id=e></div></div>", "e")[0][2..].to_vec()
+    };
+    assert_eq!(area(""), [100.0, 100.0]);
+    let min = "min-width:calc(100% + 60px);min-height:calc(100% + 60px)";
+    assert_eq!(area(min), [60.0, 60.0]);
+    let size = "width:calc(100% + 10px);height:calc(100% + 10px)";
+    assert_eq!(area(size), [100.0, 100.0]);
+    assert_eq!(area(&format!("{min};{size}")), [60.0, 60.0]);
+    assert_eq!(area("min-width:10%;min-height:10%"), [50.0, 50.0]);
+}
+
+#[test]
+fn automatic_repeats_go_by_the_limits_that_win() {
+    // Where the last cell is, and how large the grid.
+    let grid = |css: &str| {
+        let css = format!(
+            "#a{{width:120px;height:80px}} #g{{display:grid;grid:repeat(auto-fill,10px) / repeat(auto-fill,20px);{css}}}\
+             #t{{grid-area:-2/-2}}"
+        );
+        let html = "<div id=a><div id=g><i id=t></i></div></div>";
+        let ([x, y, ..], [_, _, width, height]) = (boxes(&css, html, "t")[0], boxes(&css, html, "g")[0]);
+        [x, y, width, height]
+    };
+    assert_eq!(
+        grid("float:left;max-width:20px;min-width:50px;max-height:10px;min-height:25px"),
+        [20.0, 10.0, 50.0, 25.0]
+    );
+    assert_eq!(grid("width:min-content;max-width:50%;max-height:50%"), [40.0, 30.0, 60.0, 40.0]);
+    assert_eq!(grid("width:max-content;max-width:50%;max-height:50%"), [40.0, 30.0, 60.0, 40.0]);
+    assert_eq!(grid("float:left;max-width:50%;max-height:50%"), [40.0, 30.0, 60.0, 40.0]);
+    // The limit has room for the padding too.
+    let padded = "float:left;box-sizing:border-box;max-width:60px;padding:0 10px;max-height:10px";
+    assert_eq!(grid(padded), [30.0, 0.0, 60.0, 10.0]);
+    // A height of 30 makes it at least as wide, and that takes two columns.
+    assert_eq!(grid("float:left;aspect-ratio:1;min-height:30px")[2..], [40.0, 40.0]);
+}
+
+#[test]
+fn stretched_boxes_in_grids_follow_their_ratio() {
+    let size = |item: &str| {
+        let css = format!("#g{{display:grid;grid:60px / 100px}} #t{{aspect-ratio:1/2;{item}}}");
+        boxes(&css, "<div id=g><p id=t></p></div>", "t")[0][2..].to_vec()
+    };
+    assert_eq!(size("align-self:stretch;justify-self:start"), [30.0, 60.0]);
+    assert_eq!(size("place-self:stretch"), [100.0, 60.0]);
+    assert_eq!(size("height:50%;justify-self:start"), [15.0, 30.0]);
+}
+
+#[test]
 fn absolute_boxes_are_aligned() {
     let place = |container: &str, item: &str| {
         let css = format!(

@@ -1,12 +1,14 @@
 //! Values of grid properties: <https://drafts.csswg.org/css-grid/>
 
-use super::property::non_negative_length;
+use super::property::{self, Value, non_negative_length};
 use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
+use std::ops::Range;
 use std::rc::Rc;
 
-/// Tracks and lines per axis. The spec lets us limit them.
-pub const MAX_TRACKS: usize = 1000;
+/// Tracks and lines per axis. The spec lets us limit them, but not to less:
+/// <https://drafts.csswg.org/css-grid/#overlarge-grids>
+pub const MAX_TRACKS: usize = 10_000;
 
 /// How wide or high a track may get. `L` is a length, as written or computed.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +80,9 @@ impl<L: Clone> Section<L> {
 
     /// Adds tracks at the end. Where the two meet is one line.
     pub fn append(&mut self, other: &Self) {
+        if self.tracks.len() >= MAX_TRACKS {
+            return;
+        }
         self.name(&other.names[0]);
         for (track, names) in other.tracks.iter().zip(&other.names[1..]) {
             self.push(track.clone());
@@ -86,11 +91,85 @@ impl<L: Clone> Section<L> {
     }
 }
 
+impl<L: Clone> Section<L> {
+    /// This without any `repeat()`.
+    pub fn written(&self) -> Vec<Written<L>> {
+        let mut parts = Vec::new();
+        for (index, names) in self.names.iter().enumerate() {
+            if index > 0 {
+                parts.push(Written::Track(self.tracks[index - 1].clone()));
+            }
+            if !names.is_empty() {
+                parts.push(Written::Names(names.clone()));
+            }
+        }
+        parts
+    }
+}
+
+/// How often `repeat()` repeats something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Times {
+    Count(usize),
+    Fill,
+    Fit,
+}
+
+/// A part of a template, which computed values keep as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Written<L> {
+    Names(Names),
+    Track(Track<L>),
+    Repeat(Times, Vec<Written<L>>),
+}
+
+impl<L> Written<L> {
+    fn map<T>(&self, f: &impl Fn(&L) -> T) -> Written<T> {
+        match self {
+            Self::Names(names) => Written::Names(names.clone()),
+            Self::Track(track) => Written::Track(track.map(f)),
+            Self::Repeat(times, parts) => {
+                // Repetitions are not inside each other.
+                let inner = parts.iter().filter_map(|part| match part {
+                    Self::Names(names) => Some(Written::Names(names.clone())),
+                    Self::Track(track) => Some(Written::Track(track.map(f))),
+                    Self::Repeat(..) => None,
+                });
+                Written::Repeat(*times, inner.collect())
+            }
+        }
+    }
+}
+
+/// Names of the lines that a subgrid shares with the grid around it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Subgrid {
+    names: Vec<Names>,
+    /// Those that repeat as often as there are lines for them.
+    fill: Range<usize>,
+}
+
+impl Subgrid {
+    /// The names of each of `count` lines.
+    pub fn lines(&self, count: usize) -> Vec<Names> {
+        let repeated = &self.names[self.fill.clone()];
+        let fixed = self.names.len() - repeated.len();
+        let times = count.saturating_sub(fixed).checked_div(repeated.len()).unwrap_or(0);
+        let mut lines = self.names[..self.fill.start].to_vec();
+        (0..times).for_each(|_| lines.extend_from_slice(repeated));
+        lines.extend_from_slice(&self.names[self.fill.end..]);
+        lines.resize_with(count, Vec::new);
+        lines
+    }
+}
+
 /// A value of `grid-template-columns` or `grid-template-rows`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template<L> {
+    /// What scripts see. The rest has all that `repeat()` stands for.
+    pub written: Vec<Written<L>>,
     /// Additional line names on tracks inherited from the parent grid.
-    pub subgrid: Option<Vec<Names>>,
+    pub subgrid: Option<Subgrid>,
     pub before: Section<L>,
     pub repeated: Option<Repeated<L>>,
     pub after: Section<L>,
@@ -106,7 +185,13 @@ pub struct Repeated<L> {
 
 impl<L> Default for Template<L> {
     fn default() -> Self {
-        Self { subgrid: None, before: Section::default(), repeated: None, after: Section::default() }
+        Self {
+            written: Vec::new(),
+            subgrid: None,
+            before: Section::default(),
+            repeated: None,
+            after: Section::default(),
+        }
     }
 }
 
@@ -121,6 +206,7 @@ impl<L> Template<L> {
             names: section.names.clone(),
         };
         Template {
+            written: self.written.iter().map(|part| part.map(f)).collect(),
             subgrid: self.subgrid.clone(),
             before: section(&self.before),
             repeated: self
@@ -242,6 +328,16 @@ fn word(cursor: &mut Cursor, expected: &str) -> bool {
     found
 }
 
+/// A whole number, and whether it was worked out. Those out of range are moved
+/// into it instead of being invalid.
+fn integer(cursor: &mut Cursor) -> Option<(f32, bool)> {
+    let mut ahead = *cursor;
+    let is_math = matches!(ahead.peek(), Some(Token::Function(_)));
+    let Value::Number(number) = property::integer(&mut ahead)? else { return None };
+    *cursor = ahead;
+    Some((number, is_math))
+}
+
 /// A name the author made up.
 fn custom_name(cursor: &mut Cursor) -> Option<Rc<str>> {
     let Some(Token::Ident(name)) = cursor.peek() else { return None };
@@ -257,7 +353,7 @@ fn custom_name(cursor: &mut Cursor) -> Option<Rc<str>> {
 fn line_names(cursor: &mut Cursor) -> Option<Names> {
     cursor.skip_whitespace();
     let mut names = Names::new();
-    while cursor.eat(&Token::OpenSquare) {
+    if cursor.eat(&Token::OpenSquare) {
         let mut inner = cursor.block(&Token::CloseSquare);
         inner.skip_whitespace();
         while !inner.is_empty() {
@@ -267,6 +363,74 @@ fn line_names(cursor: &mut Cursor) -> Option<Names> {
         cursor.skip_whitespace();
     }
     Some(names)
+}
+
+/// How often to repeat, and what, once `repeat(` was read.
+fn repetition<'a>(cursor: &mut Cursor<'a>) -> Option<(Times, Cursor<'a>)> {
+    let mut inner = cursor.block(&Token::CloseParen);
+    inner.trim();
+    let times = if word(&mut inner, "auto-fill") {
+        Times::Fill
+    } else if word(&mut inner, "auto-fit") {
+        Times::Fit
+    } else {
+        let (count, is_math) = integer(&mut inner)?;
+        if count < 1.0 && !is_math {
+            return None;
+        }
+        Times::Count(count.max(1.0) as usize)
+    };
+    inner.skip_whitespace();
+    inner.eat(&Token::Comma).then_some((times, inner))
+}
+
+/// Consecutive `[a b]`, each for one line.
+fn lines(cursor: &mut Cursor) -> Option<Vec<Names>> {
+    let mut lines = Vec::new();
+    cursor.skip_whitespace();
+    while cursor.peek() == Some(&Token::OpenSquare) {
+        lines.push(line_names(cursor)?);
+    }
+    Some(lines)
+}
+
+/// What follows `subgrid`.
+fn subgrid(cursor: &mut Cursor) -> Option<Template<Length>> {
+    let mut own = Subgrid::default();
+    let mut written = Vec::new();
+    let mut fills = false;
+    let texts = |lines: &[Names]| lines.iter().cloned().map(Written::Names).collect::<Vec<_>>();
+    loop {
+        let found = lines(cursor)?;
+        written.extend(texts(&found));
+        own.names.extend(found);
+        let mut ahead = *cursor;
+        let Some(Token::Function(name)) = ahead.next() else { break };
+        if !name.eq_ignore_ascii_case("repeat") {
+            break;
+        }
+        let (times, mut inner) = repetition(&mut ahead)?;
+        *cursor = ahead;
+        let repeated = lines(&mut inner).filter(|lines| !lines.is_empty() && inner.is_empty())?;
+        written.push(Written::Repeat(times, texts(&repeated)));
+        match times {
+            Times::Count(count) => {
+                for _ in 0..count.min(MAX_TRACKS) {
+                    if own.names.len() <= MAX_TRACKS {
+                        own.names.extend_from_slice(&repeated);
+                    }
+                }
+            }
+            Times::Fill if !fills => {
+                fills = true;
+                let start = own.names.len();
+                own.fill = start..start + repeated.len();
+                own.names.extend(repeated);
+            }
+            Times::Fill | Times::Fit => return None,
+        }
+    }
+    Some(Template { written, subgrid: Some(own), ..Template::default() })
 }
 
 fn breadth(cursor: &mut Cursor) -> Option<Breadth<Length>> {
@@ -322,21 +486,7 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
     cursor.skip_whitespace();
     let mut template = Template::default();
     if word(cursor, "subgrid") {
-        let mut lines = Vec::new();
-        cursor.skip_whitespace();
-        while cursor.eat(&Token::OpenSquare) {
-            let mut inner = cursor.block(&Token::CloseSquare);
-            let mut names = Names::new();
-            inner.skip_whitespace();
-            while !inner.is_empty() {
-                names.push(custom_name(&mut inner)?);
-                inner.skip_whitespace();
-            }
-            lines.push(names);
-            cursor.skip_whitespace();
-        }
-        template.subgrid = Some(lines);
-        return Some(template);
+        return subgrid(cursor);
     }
     if word(cursor, "none") {
         cursor.skip_whitespace();
@@ -347,11 +497,15 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
         let names = line_names(cursor)?;
         let section = if template.repeated.is_some() { &mut template.after } else { &mut template.before };
         section.name(&names);
+        if !names.is_empty() {
+            template.written.push(Written::Names(names));
+        }
         if cursor.is_empty() || matches!(cursor.peek(), Some(Token::Delim('/'))) {
             break;
         }
         count += 1;
         if let Some(track) = track(cursor) {
+            template.written.push(Written::Track(track.clone()));
             section.push(track);
             continue;
         }
@@ -359,26 +513,15 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
             Some(Token::Function(name)) if name.eq_ignore_ascii_case("repeat") => {}
             _ => return None,
         }
-        let mut inner = cursor.block(&Token::CloseParen);
-        inner.trim();
-        let times = if word(&mut inner, "auto-fill") {
-            Err(false)
-        } else if word(&mut inner, "auto-fit") {
-            Err(true)
-        } else if let Some(Token::Number(n)) = inner.next() {
-            Ok(Some(*n).filter(|n| *n >= 1.0 && n.fract() == 0.0)? as usize)
-        } else {
-            return None;
-        };
-        inner.skip_whitespace();
-        if !inner.eat(&Token::Comma) {
-            return None;
-        }
+        let (times, mut inner) = repetition(cursor)?;
         let repeated = simple_tracks(&mut inner)?;
+        template.written.push(Written::Repeat(times, repeated.written()));
         match times {
-            Ok(times) => (0..times.min(MAX_TRACKS)).for_each(|_| section.append(&repeated)),
-            Err(_) if template.repeated.is_some() => return None,
-            Err(collapses) => template.repeated = Some(Repeated { section: repeated, collapses }),
+            Times::Count(count) => (0..count.min(MAX_TRACKS)).for_each(|_| section.append(&repeated)),
+            Times::Fill | Times::Fit if template.repeated.is_some() => return None,
+            Times::Fill | Times::Fit => {
+                template.repeated = Some(Repeated { section: repeated, collapses: times == Times::Fit });
+            }
         }
     }
     if let Some(repeated) = &template.repeated {
@@ -498,9 +641,13 @@ pub fn whole(mut cursor: Cursor) -> Option<Whole> {
         });
     }
     let slash = cursor.next().is_some();
+    // Next to areas there can only be tracks, and none that repeat.
+    let is_repeat = |t: &Token| matches!(t, Token::Function(name) if name.eq_ignore_ascii_case("repeat"));
+    let mut repeats = false;
     let mut columns = Template::default();
     if slash {
         cursor.trim();
+        repeats = cursor.tokens().iter().any(is_repeat);
         columns = template(&mut cursor)?;
         if !cursor.is_empty() {
             return None;
@@ -510,21 +657,21 @@ pub fn whole(mut cursor: Cursor) -> Option<Whole> {
         let rows = template(&mut parts)?;
         return (slash && parts.is_empty()).then_some(Whole { rows, columns, areas: Areas::default() });
     }
-    if columns.repeated.is_some() {
+    if slash && (repeats || columns.before.tracks.is_empty()) {
         return None;
     }
     let mut reader = AreaReader { areas: Areas::default() };
     let mut rows = Template::default();
-    loop {
+    while !parts.is_empty() {
         rows.before.name(&line_names(&mut parts)?);
-        if parts.is_empty() {
-            break;
-        }
         let Some(Token::String(row)) = parts.next() else { return None };
         reader.row(row)?;
         parts.skip_whitespace();
         rows.before.push(track(&mut parts).unwrap_or(Track::AUTO));
+        // Two rows can both name the line between them.
+        rows.before.name(&line_names(&mut parts)?);
     }
+    rows.written = rows.before.written();
     Some(Whole { rows, columns, areas: reader.areas })
 }
 
@@ -564,20 +711,24 @@ pub fn auto_flow(cursor: &mut Cursor) -> Option<bool> {
 
 /// <https://drafts.csswg.org/css-grid/#typedef-grid-row-start-grid-line>
 pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
-    let (mut span, mut number, mut name) = (false, None, None);
+    let (mut span, mut number, mut name, mut ends) = (false, None, None, false);
     let mut empty = true;
     loop {
         cursor.skip_whitespace();
+        // `span` is before or after the others, not between them.
+        if ends {
+            break;
+        }
         if empty && word(cursor, "auto") {
             return Some(GridLine::Auto);
         }
         if !span && word(cursor, "span") {
             span = true;
+            ends = !empty;
         } else if number.is_none()
-            && let Some(Token::Number(n)) = cursor.peek()
+            && let Some(found) = integer(cursor)
         {
-            cursor.next();
-            number = Some(Some(*n).filter(|n| n.fract() == 0.0 && *n != 0.0)?);
+            number = Some(found);
         } else if name.is_none()
             && let Some(found) = custom_name(cursor)
         {
@@ -590,10 +741,14 @@ pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
     let limit = MAX_TRACKS as f32;
     match (span, number, name) {
         (true, None, None) | (false, None, None) => None,
-        (true, Some(n), _) if n < 0.0 => None,
-        (true, n, name) => Some(GridLine::Span(n.unwrap_or(1.0).min(limit) as u16, name)),
+        (true, Some((n, false)), _) if n < 1.0 => None,
+        (true, n, name) => {
+            let n = n.map_or(1.0, |(n, _)| n.clamp(1.0, limit));
+            Some(GridLine::Span(n as u16, name))
+        }
         (false, None, Some(name)) => Some(GridLine::Name(name)),
-        (false, Some(n), name) => Some(GridLine::Line(n.clamp(-limit, limit) as i32, name)),
+        (false, Some((0.0, _)), _) => None,
+        (false, Some((n, _)), name) => Some(GridLine::Line(n.clamp(-limit, limit) as i32, name)),
     }
 }
 

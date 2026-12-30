@@ -859,6 +859,24 @@ impl Layout<'_> {
             }
             (least, most) = (least.max(transferred.min), most.min(transferred.max));
         }
+        // How often `auto-fill` repeats is up to limits that may only be known now.
+        let filled = match &node.content {
+            BoxContent::Grid(items) if style.grid.columns.repeated.is_some() => {
+                let across = [&style.min_width, &style.max_width].iter().any(|size| size.has_percentage());
+                let down = [&style.min_height, &style.max_height].iter().any(|size| size.has_percentage());
+                (across || down && proportion.is_some()).then_some(items)
+            }
+            _ => None,
+        };
+        if let (Some(items), Some(_)) = (filled, own) {
+            let measure = |kind| self.grid_width_within(items, style, kind, (least, most));
+            match &style.width {
+                Size::MinContent => own = Some(measure(Intrinsic::Min)),
+                Size::MaxContent => own = Some(measure(Intrinsic::Max)),
+                Size::FitContent => own = Some(self.grid_fit_width(items, style, available, least, most)),
+                _ => {}
+            }
+        }
         // Tables only stretch as items, and text controls also between insets.
         let control = || {
             node.is_slider
@@ -870,12 +888,7 @@ impl Layout<'_> {
         let width = own.or(by_height).unwrap_or_else(|| match sizing {
             Sizing::Fill => available,
             Sizing::Stretch if style.is_item || is_wide() => available,
-            _ if style.min_width.has_percentage()
-                && style.grid.columns.repeated.is_some()
-                && let BoxContent::Grid(items) = &node.content =>
-            {
-                self.grid_fit_width(items, style, available, least, most)
-            }
+            _ if let Some(items) = filled => self.grid_fit_width(items, style, available, least, most),
             _ => self.fit_content(node, available),
         });
         let width = match &style.width {
@@ -1488,7 +1501,7 @@ pub fn is_by_content(size: &Size) -> bool {
 }
 
 /// Whether the height of a box is about the one around it.
-fn asks_for_height(style: &ComputedStyle) -> bool {
+pub fn asks_for_height(style: &ComputedStyle) -> bool {
     [&style.height, &style.min_height, &style.max_height]
         .iter()
         .any(|size| **size == Size::Stretch || size.has_percentage())

@@ -12,12 +12,13 @@ mod tracks;
 
 use crate::Rect;
 use crate::align::{Baseline, clamp_baseline, own_ends};
-use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, content_size, inset};
+use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, asks_for_height, content_size, inset};
 use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
 use crate::fragment::UsedTracks;
 use crate::position::relative_offset;
+use crate::replaced::{Proportion, transferred};
 pub use areas::{GridLines, keep_basis};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
@@ -111,6 +112,12 @@ impl Lanes {
     }
 }
 
+/// The size that `repeat(auto-fill)` goes by if there are only limits. The
+/// least one wins, as it does for the box.
+fn clamped(most: Option<f32>, least: Option<f32>) -> Option<f32> {
+    most.map(|most| most.max(least.unwrap_or(0.0))).or(least)
+}
+
 /// How often `repeat(auto-fill)` fits. `least` is whether to fill the space
 /// rather than stay inside it.
 fn repetitions(
@@ -195,6 +202,41 @@ impl Item<'_> {
             && margin.left != Size::Auto
             && margin.right != Size::Auto
     }
+
+    /// Whether its height is that of its area. Pictures keep their own
+    /// unless they were told to stretch, as `normal` is `start` for them.
+    fn stretches_down(&self) -> bool {
+        let style = &self.node.style;
+        matches!(self.align, Align::Stretch | Align::Normal)
+            && (style.height == Size::Auto || style.height == Size::Stretch && self.node.replaced.is_none())
+            && style.margin.top != Size::Auto
+            && style.margin.bottom != Size::Auto
+    }
+
+    /// The width of the content that a height of the content asks for, if
+    /// nothing but the ratio of the box decides about it.
+    fn width_by_ratio(&self, height: f32, basis: f32) -> Option<f32> {
+        let style = &self.node.style;
+        if style.width != Size::Auto || self.stretches_across() || self.node.across().is_some() {
+            return None;
+        }
+        let proportion = Proportion::new(style, self.node.replaced.as_ref(), &inset(style, basis))?;
+        Some(proportion.across(height))
+    }
+}
+
+/// The height of the content of an item that fills an area of this size.
+fn height_in(style: &ComputedStyle, width: f32, height: f32) -> f32 {
+    let inset = inset(style, width);
+    let vertical = inset.top + inset.bottom;
+    let margins = [&style.margin.top, &style.margin.bottom];
+    let taken: f32 = margins.iter().filter_map(|m| m.resolve(width)).sum();
+    let room = height - taken - vertical;
+    let limit = |size: &Size| match size {
+        Size::Stretch => Some(room),
+        size => content_size(size, Some(height), vertical, style),
+    };
+    room.min(limit(&style.max_height).unwrap_or(f32::INFINITY)).max(limit(&style.min_height).unwrap_or(0.0))
 }
 
 /// Everything about a grid that does not depend on its size.
@@ -242,9 +284,17 @@ impl<'a> Grid<'a> {
 
     /// Definite row sizes are available before measuring inline contributions.
     fn fixed_rows(&self, style: &ComputedStyle) -> Option<Lanes> {
-        if !self.items.iter().any(|item| {
-            item.node.style.grid.rows.subgrid.is_some() || item.node.style.aspect_ratio.ratio.is_some()
-        }) {
+        let asks = |item: &Item| {
+            let style = &item.node.style;
+            style.grid.rows.subgrid.is_some()
+                || style.aspect_ratio.ratio.is_some()
+                || asks_for_height(style)
+                || match item.node.replaced {
+                    Some(_) => item.stretches_down(),
+                    None => height_matters(item.node),
+                }
+        };
+        if !self.items.iter().any(asks) {
             return None;
         }
         let count = self.placement.count[0];
@@ -396,7 +446,7 @@ impl Layout<'_> {
         let most = Some(limits.1).filter(|most| most.is_finite());
         let least = Some(limits.0).filter(|least| *least > 0.0);
         let fills = height.is_none() && most.is_none();
-        let row_room = height.or(most).or(least);
+        let row_room = height.or(clamped(most, least));
         let row_repeats = repetitions(&style.grid.rows, row_room, row_gap, fills, |room| {
             self.repeat_size(nodes, style, 0, room, row_gap)
         });
@@ -488,15 +538,16 @@ impl Layout<'_> {
                 }
                 let style = &node.style;
                 let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
-                if !auto(&style.height) || node.replaced.is_some() {
+                if !auto(&style.height) {
                     return content;
                 }
                 let inset = inset(style, columns.length(&grid.items[index].place[1]));
                 let vertical = inset.top + inset.bottom;
-                if let Some(min) = content_size(&style.min_height, None, vertical, style) {
+                if let Some(min) = content_size(&style.min_height, Some(0.0), vertical, style) {
                     return min + vertical + around;
                 }
-                if style.overflow_y.scrolls() || !needs_content(&tracks, &spans[index]) {
+                let scrolls = style.overflow_y.scrolls() && node.replaced.is_none();
+                if scrolls || !needs_content(&tracks, &spans[index]) {
                     return vertical + around;
                 }
                 content.min(fixed_limit(&tracks, &spans[index], known).max(vertical + around))
@@ -531,8 +582,16 @@ impl Layout<'_> {
             let relative = |track: &Track<LengthPercentage>| {
                 [&track.min, &track.max].iter().any(|b| matches!(b, Breadth::Fixed(l) if l.has_percentage()))
             };
-            if used > natural || tracks.iter().any(relative) || flex.row_gap.has_percentage() {
-                rows = rows_in(Room::Exactly(used.max(natural)));
+            // Shares that do not add up to one leave some of the height, which
+            // so far only came from the content, and limits take some away.
+            let shares = tracks.iter().filter_map(|track| match track.max {
+                Breadth::Fraction(share) => Some(share),
+                _ => None,
+            });
+            let flexible = shares.clone().next().is_some() && (used < natural || shares.sum::<f32>() < 1.0);
+            let relative = tracks.iter().any(relative) || flex.row_gap.has_percentage();
+            if used > natural || relative || flexible {
+                rows = rows_in(Room::Exactly(used));
             }
             used
         });
@@ -673,9 +732,31 @@ impl Layout<'_> {
 
     /// The natural width of a grid.
     pub fn grid_width(&self, nodes: &[Rc<BoxNode>], style: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
-        let fixed = |size: &Size| content_size(size, None, 0.0, style);
-        let (most, least) = (fixed(&style.max_width), fixed(&style.min_width));
+        let edges = inset(style, 0.0);
+        let fixed = |size: &Size| content_size(size, None, edges.left + edges.right, style);
+        let (mut most, mut least) = (fixed(&style.max_width), fixed(&style.min_width));
+        if style.grid.columns.repeated.is_some() {
+            // Limits of the height are some of the width too if there is a ratio.
+            let limits = transferred(style, Proportion::new(style, None, &edges), (None, None), &edges);
+            if limits.max.is_finite() {
+                most = Some(most.map_or(limits.max, |most| most.min(limits.max)));
+            }
+            if limits.min > 0.0 {
+                least = Some(least.map_or(limits.min, |least| least.max(limits.min)));
+            }
+        }
         self.grid_intrinsic(nodes, style, intrinsic, most, least)
+    }
+
+    /// The same if the limits are only known now.
+    pub(super) fn grid_width_within(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        intrinsic: Intrinsic,
+        (least, most): (f32, f32),
+    ) -> f32 {
+        self.grid_intrinsic(nodes, style, intrinsic, most.is_finite().then_some(most), Some(least))
     }
 
     /// Percentage constraints become definite once the containing block is sized.
@@ -687,8 +768,7 @@ impl Layout<'_> {
         least: f32,
         most: f32,
     ) -> f32 {
-        let most = most.is_finite().then_some(most);
-        let measure = |kind| self.grid_intrinsic(nodes, style, kind, most, Some(least));
+        let measure = |kind| self.grid_width_within(nodes, style, kind, (least, most));
         let widest = measure(Intrinsic::Max);
         if widest <= available { widest } else { measure(Intrinsic::Min).max(available) }
     }
@@ -702,7 +782,7 @@ impl Layout<'_> {
         least: Option<f32>,
     ) -> f32 {
         let gap = style.flex.column_gap.resolve(0.0);
-        let repeats = repetitions(&style.grid.columns, most.or(least), gap, most.is_none(), |room| {
+        let repeats = repetitions(&style.grid.columns, clamped(most, least), gap, most.is_none(), |room| {
             self.repeat_size(nodes, style, 1, room, gap)
         });
         let mut grid = Grid::new(nodes, style, [1, repeats]);
@@ -744,36 +824,46 @@ impl Layout<'_> {
             contributions.iter().map(|item| item.span.clone()).collect()
         };
         let known = if let Room::Exactly(size) = room { Some(size) } else { None };
+        let rows = contributions.is_empty().then(|| grid.fixed_rows(style)).flatten();
         let demand = |index: usize, demand: Demand| {
             let node = match contributions.get(index) {
                 Some(item) => item.node,
                 None => grid.items[index].node.as_ref(),
             };
+            // An item that fills a row of a known height has that height too.
+            let fills = rows.is_some() && node.replaced.is_none() && grid.items[index].stretches_down();
             match demand {
-                Demand::Min => self.outer_intrinsic(node, Intrinsic::Min),
-                Demand::Max => self.outer_intrinsic(node, Intrinsic::Max),
+                Demand::Min => self.contribution(node, Intrinsic::Min, fills),
+                Demand::Max => self.contribution(node, Intrinsic::Max, fills),
                 Demand::Least => {
                     let style = &node.style;
                     let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
-                    if !auto(&style.width) || !auto(&style.min_width) || node.replaced.is_some() {
-                        let set = !auto(&style.width) || node.replaced.is_some();
+                    let is_picture = node.replaced.is_some();
+                    // These follow the width of the area, however narrow:
+                    // https://drafts.csswg.org/css-sizing-3/#compressible-replaced-elements
+                    if is_picture && (style.width.has_percentage() || style.max_width.has_percentage()) {
+                        return self.outer_intrinsic(node, Intrinsic::Min);
+                    }
+                    if !auto(&style.width) || style.min_width != Size::Auto {
+                        let set = !auto(&style.width);
                         return self.outer_width(node, Intrinsic::Min, |inset| match set {
                             true => content_size(&style.width, None, inset, style)
                                 .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
-                            false => 0.0,
+                            // Percentages are of nothing until tracks have a size.
+                            false => content_size(&style.min_width, Some(0.0), inset, style).unwrap_or(0.0),
                         });
                     }
                     let nothing = self.outer_width(node, Intrinsic::Min, |_| 0.0);
-                    if style.overflow_x.scrolls() || !needs_content(&tracks, &spans[index]) {
+                    let scrolls = style.overflow_x.scrolls() && !is_picture;
+                    if scrolls || !needs_content(&tracks, &spans[index]) {
                         return nothing;
                     }
-                    let content = self.outer_intrinsic(node, Intrinsic::Min);
+                    let content = self.contribution(node, Intrinsic::Min, fills);
                     content.min(fixed_limit(&tracks, &spans[index], known).max(nothing))
                 }
             }
         };
         let stretch = style.flex.justify_content.stretches();
-        let rows = contributions.is_empty().then(|| grid.fixed_rows(style)).flatten();
         let inherited = rows.as_ref().map(|rows| {
             let axes = [Some((rows, &grid.rows, before[0])), None];
             grid.items.iter().map(|item| subgrid::inherit(item, 0.0, axes)).collect::<Vec<_>>()
@@ -801,7 +891,7 @@ impl Layout<'_> {
                     // use the definite block space for its max-content width.
                     if kind == Demand::Max && style.width == Size::Auto && style.height == Size::Auto {
                         let edges = inset(style, 0.0);
-                        if let Some(ratio) = crate::replaced::Proportion::new(style, None, &edges) {
+                        if let Some(ratio) = Proportion::new(style, None, &edges) {
                             let margins = [&style.margin.top, &style.margin.bottom];
                             let taken: f32 = margins.iter().filter_map(|m| m.resolve(0.0)).sum();
                             let vertical = edges.top + edges.bottom;
@@ -813,6 +903,25 @@ impl Layout<'_> {
                     }
                     return size;
                 }
+                let height = rows.length(&item.place[0]);
+                if item.node.replaced.is_some() && item.stretches_down() {
+                    let style = &item.node.style;
+                    let auto = style.width == Size::Auto && !style.max_width.has_percentage();
+                    let ratio = Proportion::new(style, item.node.replaced.as_ref(), &inset(style, 0.0));
+                    if let Some(ratio) = ratio.filter(|_| auto) {
+                        let width = ratio.across(height_in(style, 0.0, height));
+                        let content = self.outer_width(item.node, Intrinsic::Max, |_| width);
+                        if kind != Demand::Least {
+                            return content;
+                        }
+                        let nothing = self.outer_width(item.node, Intrinsic::Min, |_| 0.0);
+                        return match needs_content(&tracks, &spans[i]) {
+                            true => content.min(fixed_limit(&tracks, &spans[i], known).max(nothing)),
+                            false => nothing,
+                        };
+                    }
+                }
+                return self.within(Some(height), false, || demand(i, kind));
             }
             demand(i, kind) + contributions.get(i).map_or(0.0, |item| item.extra)
         };
@@ -841,6 +950,13 @@ impl Layout<'_> {
     /// The width of an item in an area of this width, while its height is up
     /// to its content.
     fn item_space(&self, item: &Item, width: f32) -> Space {
+        let mut space = Space::new(width, None, Sizing::ShrinkToFit, true);
+        space.exact_width = Some(self.item_width(item, width, None));
+        space
+    }
+
+    /// The width of its border box if percentages of its height are of `height`.
+    fn item_width(&self, item: &Item, width: f32, height: Option<f32>) -> f32 {
         let style = &item.node.style;
         let inset = inset(style, width);
         let margins = [&style.margin.left, &style.margin.right];
@@ -854,11 +970,9 @@ impl Layout<'_> {
             true => available
                 .min(content_size(&style.max_width, Some(width), horizontal, style).unwrap_or(f32::INFINITY))
                 .max(content_size(&style.min_width, Some(width), horizontal, style).unwrap_or(0.0)),
-            false => self.content_width(item.node, (width, None), available, sizing),
+            false => self.content_width(item.node, (width, height), available, sizing),
         };
-        let mut space = Space::new(width, None, Sizing::ShrinkToFit, true);
-        space.exact_width = Some(content + horizontal);
-        space
+        content + horizontal
     }
 
     /// Lays out an item for good and puts it in its area.
@@ -869,25 +983,31 @@ impl Layout<'_> {
         let margin = &style.margin;
         let sides = [&margin.left, &margin.right, &margin.top, &margin.bottom];
         let [left, right, top, bottom] = sides.map(|m| m.resolve(area.width));
-        let mut stretched = None;
-        if matches!(item.align, Align::Stretch | Align::Normal)
-            && matches!(style.height, Size::Auto | Size::Stretch)
-            && top.is_some()
-            && bottom.is_some()
-            && item.node.replaced.is_none()
+        let height = item.stretches_down().then(|| height_in(style, area.width, area.height));
+        let stretched = height.map(|height| height + vertical);
+        // The height that an item is stretched to is as good as one it sets,
+        // so the ratio goes from there to the width.
+        if let Some(width) = height.and_then(|height| item.width_by_ratio(height, area.width)) {
+            let horizontal = inset.left + inset.right;
+            let limit = |size: &Size| content_size(size, Some(area.width), horizontal, style);
+            let grows =
+                item.node.replaced.is_none() && style.min_width == Size::Auto && !style.overflow_x.scrolls();
+            let least = if grows { self.intrinsic(item.node, Intrinsic::Min) } else { 0.0 };
+            let width = width
+                .max(least)
+                .min(limit(&style.max_width).unwrap_or(f32::INFINITY))
+                .max(limit(&style.min_width).unwrap_or(0.0));
+            space.exact_width = Some(width + horizontal);
+        } else if asks_for_height(style)
+            && item.node.across().is_none()
+            && Proportion::new(style, item.node.replaced.as_ref(), &inset).is_some()
         {
-            let room = area.height - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - vertical;
-            let limit = |size: &Size| match size {
-                Size::Stretch => Some(room),
-                size => content_size(size, Some(area.height), vertical, style),
-            };
-            let height = room
-                .min(limit(&style.max_height).unwrap_or(f32::INFINITY))
-                .max(limit(&style.min_height).unwrap_or(0.0));
-            stretched = Some(height + vertical);
+            // Only now is it known what a percentage of the height comes to.
+            space.exact_width = Some(self.item_width(item, area.width, Some(area.height)));
         }
         let relative = [&style.height, &style.min_height, &style.max_height];
         if height_matters(item.node)
+            || stretched.is_some() && item.node.replaced.is_some()
             || relative.iter().any(|size| size.has_percentage() || **size == Size::Stretch)
         {
             space.height = Some(area.height);

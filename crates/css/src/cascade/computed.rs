@@ -25,6 +25,7 @@ use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::Shift;
 use crate::values::link::{self, LinkParameter};
 use crate::values::math::{self, MathStyle};
+use crate::values::mix::positive;
 use crate::values::motion::MotionStyle;
 use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
@@ -2323,21 +2324,21 @@ impl ComputedStyle {
             }
             (Longhand::JustifySelf, Value::Align(align)) => self.flex.justify_self = *align,
             (Longhand::GridTemplateColumns, Value::GridTemplate(template)) => {
-                self.grid_mut().columns = template.map(&|l| context.length(l, font_size));
+                self.grid_mut().columns = template.map(&|l| positive(context.length(l, font_size)));
             }
             (Longhand::GridTemplateRows, Value::GridTemplate(template)) => {
-                self.grid_mut().rows = template.map(&|l| context.length(l, font_size));
+                self.grid_mut().rows = template.map(&|l| positive(context.length(l, font_size)));
             }
             (Longhand::GridTemplateAreas, Value::GridAreas(areas)) => {
                 self.grid_mut().areas = (**areas).clone();
             }
             (Longhand::GridAutoColumns, Value::GridTracks(tracks)) => {
                 self.grid_mut().auto_columns =
-                    tracks.iter().map(|t| t.map(&|l| context.length(l, font_size))).collect();
+                    tracks.iter().map(|t| t.map(&|l| positive(context.length(l, font_size)))).collect();
             }
             (Longhand::GridAutoRows, Value::GridTracks(tracks)) => {
                 self.grid_mut().auto_rows =
-                    tracks.iter().map(|t| t.map(&|l| context.length(l, font_size))).collect();
+                    tracks.iter().map(|t| t.map(&|l| positive(context.length(l, font_size)))).collect();
             }
             (Longhand::GridAutoFlow, Value::GridFlow { by_column, dense }) => {
                 let grid = self.grid_mut();

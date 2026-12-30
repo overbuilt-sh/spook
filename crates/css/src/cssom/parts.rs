@@ -1,7 +1,7 @@
 //! Shorthands for sides and the properties they stand for, as text:
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
-use super::{DeclarationText, SIDES, border_image, four, layers, motion, two, value_text};
+use super::{DeclarationText, SIDES, border_image, four, grids, layers, motion, two, value_text};
 use crate::corners;
 use crate::values::columns::gaps;
 use crate::values::inline::write as inline;
@@ -72,6 +72,8 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "rule-color" => &["column-rule-color", "row-rule-color"],
         "rule-break" => &["column-rule-break", "row-rule-break"],
         "rule-visibility-items" => &["column-rule-visibility-items", "row-rule-visibility-items"],
+        "grid" => &grids::PARTS,
+        "grid-template" => &grids::TEMPLATE_PARTS,
         "grid-area" => &["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"],
         "grid-row" => &["grid-row-start", "grid-row-end"],
         "grid-column" => &["grid-column-start", "grid-column-end"],
@@ -386,7 +388,7 @@ impl DeclarationText {
     }
 
     /// Whether the value can be taken apart as text.
-    fn is_plain(&self) -> bool {
+    pub(super) fn is_plain(&self) -> bool {
         !self.value.contains("var(") && !WIDE_KEYWORDS.contains(&self.value.as_str())
     }
 
@@ -495,6 +497,21 @@ impl DeclarationText {
             }
             return Some(self.with(&motion::part(&self.name, &self.value, name)?));
         }
+        if matches!(self.name.as_str(), "grid" | "grid-template") {
+            let is_inner = self.name == "grid" && name == "grid-template";
+            let at = part_names(&self.name)?.iter().position(|part| part == name);
+            if !is_inner && at.is_none() {
+                return None;
+            }
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            let parts = grids::split(&crate::syntax::tokenize(&self.value))?;
+            return Some(match at {
+                Some(at) => self.with(&parts[at]),
+                None => self.with(&grids::whole(&parts[0], &parts[1], &parts[2]).unwrap_or_default()),
+            });
+        }
         if matches!(
             self.name.as_str(),
             "text-box"
@@ -581,6 +598,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
             names.contains(&d.name)
                 || (name.contains("rule") || name.starts_with("corner-"))
                     && part_names(&d.name).is_some_and(|v| v.iter().any(|n| names.contains(n)))
+                || name == "grid" && d.name == "grid-template"
                 || name == "grid-area" && matches!(d.name.as_str(), "grid-row" | "grid-column")
         })
     };
@@ -606,6 +624,17 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         _ if name.contains("rule") => join_rules(&values.collect::<Vec<_>>()).unwrap_or_default(),
         "grid-row" | "grid-column" | "grid-area" => {
             value_text(name, &values.collect::<Vec<_>>().join(" / "))?
+        }
+        "grid" | "grid-template" => {
+            let values: Vec<_> = values.collect();
+            let whole = match <&[String; 6]>::try_from(&values[..]) {
+                Ok(all) => grids::all(all),
+                Err(_) => grids::whole(&values[0], &values[1], &values[2]),
+            };
+            match whole {
+                Some(whole) => whole,
+                None => return nothing,
+            }
         }
         "text-box" | "text-emphasis" | "position-try" => {
             value_text(name, &values.collect::<Vec<_>>().join(" "))?

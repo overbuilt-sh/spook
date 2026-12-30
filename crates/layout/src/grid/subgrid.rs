@@ -41,8 +41,7 @@ impl Layout<'_> {
         let mut inner = (**style).clone();
         let rows = &mut Rc::make_mut(&mut inner.grid).rows;
         rows.before.tracks = vec![Track::AUTO; span.len()];
-        rows.before.names = rows.subgrid.take().unwrap_or_default();
-        rows.before.names.resize_with(span.len() + 1, Vec::new);
+        rows.before.names = rows.subgrid.take().unwrap_or_default().lines(span.len() + 1);
         let grid = Grid::new(children, &inner, [1, 1]);
         let edges = inset(style, space.width);
         let width = (space.exact_width.unwrap_or(space.width) - edges.left - edges.right).max(0.0);
@@ -112,8 +111,7 @@ pub(super) fn contribute<'a>(
         let template = &mut Rc::make_mut(&mut inner.grid).columns;
         template.subgrid = None;
         template.before.tracks = vec![Track::AUTO; span.len()];
-        template.before.names.clone_from(names);
-        template.before.names.resize_with(span.len() + 1, Vec::new);
+        template.before.names = names.lines(span.len() + 1);
         let grid = Grid::new(children, &inner, [1, 1]);
         let inset = inset(style, 0.0);
         let left = edges[0] + inset.left + style.margin.left.resolve(0.0).unwrap_or(0.0);
@@ -161,7 +159,7 @@ pub(super) fn inherit(
         let Some((lanes, explicit, before_lines)) = lanes else { continue };
         let grid = Rc::make_mut(&mut style.grid);
         let template = if axis == 0 { &mut grid.rows } else { &mut grid.columns };
-        let Some(mut names) = template.subgrid.take() else { continue };
+        let Some(names) = template.subgrid.take() else { continue };
         grid.inherited_tracks[axis] = true;
         let tracks = &lanes.tracks[item.place[axis].clone()];
         let count = tracks.len();
@@ -192,7 +190,7 @@ pub(super) fn inherit(
         if reverse {
             template.before.tracks.reverse();
         }
-        names.resize_with(count + 1, Vec::new);
+        let mut names = names.lines(count + 1);
         // Areas crossing a subgrid boundary still define both of their
         // implicit lines within the part of the area the subgrid covers.
         let span = &item.place[axis];

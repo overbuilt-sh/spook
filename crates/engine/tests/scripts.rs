@@ -2434,3 +2434,92 @@ fn scripts_register_custom_properties() {
         assert_eq!(page.evaluate(script).as_deref(), Ok(expected), "{script}");
     }
 }
+
+#[test]
+fn computed_grid_lines_round_what_is_worked_out() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let mut read = |value: &str| {
+        let script = format!("g.style.gridRowStart='{value}';getComputedStyle(g).gridRowStart");
+        page.evaluate(&script).unwrap()
+    };
+    assert_eq!(read("calc(1.1) -a-"), "1 -a-");
+    assert_eq!(read("span calc(-1)"), "span 1");
+}
+
+#[test]
+fn calculated_grid_tracks_are_not_negative() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g style='font-size:40px'></div>")]));
+    let read = "g.style.gridAutoRows='calc(10px - 0.5em) minmax(calc(10px - 0.5em), max-content)';\
+                g.style.gridTemplateColumns='fit-content(calc(10px - 0.5em))';\
+                [getComputedStyle(g).gridAutoRows,getComputedStyle(g).gridTemplateColumns].join('|')";
+    assert_eq!(page.evaluate(read).unwrap(), "0px minmax(0px, max-content)|fit-content(0px)");
+}
+
+#[test]
+fn grids_have_room_for_ten_thousand_lines() {
+    const GRID: &str = "<div id=g style='display:grid;position:absolute;grid:repeat(9999,1px)/repeat(9999,1px)'>\
+        <div id=a></div><div id=b></div></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    let size = "[getComputedStyle(g).width,getComputedStyle(g).height].join()";
+    assert_eq!(page.evaluate(size).unwrap(), "9999px,9999px");
+    page.evaluate(
+        "g.style.grid='none';g.style.gridAutoRows=g.style.gridAutoColumns='1px';\
+                   a.style.gridRowEnd=a.style.gridColumnEnd='10000';\
+                   b.style.gridRowStart=b.style.gridColumnStart='-10000'",
+    )
+    .unwrap();
+    assert_eq!(page.evaluate(size).unwrap(), "19998px,19998px");
+}
+
+#[test]
+fn computed_grid_templates_keep_names_and_repetitions() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g style='font-size:10px'></div>")]));
+    let mut read = |value: &str| {
+        let script = format!("g.style.gridTemplateRows='{value}';getComputedStyle(g).gridTemplateRows");
+        page.evaluate(&script).unwrap()
+    };
+    let same = [
+        "1px [a] repeat(2, 2px 3px) [b] 4px",
+        "100% [a] repeat(auto-fill, [b] 200% [c]) [d] 300%",
+        "repeat(1, 2px [a] 3px) [b] repeat(auto-fit, [c] 200% [d]) [e] 300%",
+        "subgrid [a] [] repeat(2, [b c])",
+        "none",
+    ];
+    for value in same {
+        assert_eq!(read(value), value);
+    }
+    assert_eq!(read("[a] 1em repeat(1, 2em [b] 3em)"), "[a] 10px repeat(1, 20px [b] 30px)");
+}
+
+#[test]
+fn names_of_subgrids_fill_their_lines() {
+    const GRID: &str = "<div style='display:grid;grid-template-columns:repeat(4,10px)'>\
+        <div id=s style='display:grid;grid-column:span 4;\
+        grid-template-columns:subgrid [a] repeat(auto-fill,[b] [c]) [d]'></div></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    let read = "getComputedStyle(s).gridTemplateColumns";
+    assert_eq!(page.evaluate(read).unwrap(), "subgrid [a] [b] [c] [d] []");
+    page.evaluate("s.style.gridTemplateColumns='subgrid repeat(2,[x]) [y]'").unwrap();
+    assert_eq!(page.evaluate(read).unwrap(), "subgrid [x] [x] [y] [] []");
+}
+
+#[test]
+fn computed_grid_areas_and_flows_are_readable() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let read = "g.style.gridTemplateAreas='\"a a .\" \"a a b\"';g.style.gridAutoFlow='row dense';\
+                [getComputedStyle(g).gridTemplateAreas,getComputedStyle(g).gridAutoFlow].join('|')";
+    assert_eq!(page.evaluate(read).unwrap(), "\"a a .\" \"a a b\"|dense");
+}
+
+#[test]
+fn grid_shorthands_are_readable() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let read = "g.style.grid='\"a\" max-content / max-content';\
+                [getComputedStyle(g).gridTemplate,g.style.gridTemplateRows,g.style.gridTemplateAreas].join('|')";
+    assert_eq!(page.evaluate(read).unwrap(), "\"a\" max-content / max-content|max-content|\"a\"");
+    page.evaluate("g.style.gridTemplateRows=''").unwrap();
+    assert_eq!(
+        page.evaluate("[g.style.grid,g.style.gridTemplateColumns].join('|')").unwrap(),
+        "|max-content"
+    );
+}

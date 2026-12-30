@@ -5,6 +5,7 @@ mod border_image;
 mod filters;
 mod generated;
 mod gradients;
+mod grids;
 mod layers;
 mod motion;
 mod parts;
@@ -34,7 +35,7 @@ use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
 use crate::values::font::FeatureGroup;
 use crate::values::font::Smoothing;
-use crate::values::grid::{Breadth, GridLine, Template, Track};
+use crate::values::grid::GridLine;
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
@@ -108,6 +109,7 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
             found.push(new);
         }
     }
+    grids::merge(&mut found);
     found
 }
 
@@ -256,6 +258,16 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
                 .collect::<Option<Vec<_>>>()?;
             Some(placement(&lines))
         }
+        "grid-template-areas" => match declarations {
+            [Declaration { value: Value::GridAreas(areas), .. }] => Some(grids::areas(areas)),
+            _ => None,
+        },
+        "grid-auto-flow" => match declarations {
+            [Declaration { value: Value::GridFlow { by_column, dense }, .. }] => {
+                Some(grids::flow(*by_column, *dense))
+            }
+            _ => None,
+        },
         "white-space" => {
             let (mut spaces, mut wraps, mut trim) = (Spaces::Collapse, true, WhiteSpaceTrim::NONE);
             for declaration in declarations {
@@ -309,7 +321,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if declarations.is_empty() {
         return None;
     }
-    if let Some(text) = shorthand_text(name, &declarations) {
+    // What is worked out for a line stays as it was written.
+    let is_math = name.starts_with("grid-") && value.tokens().iter().any(|t| matches!(t, Token::Function(_)));
+    if !is_math && let Some(text) = shorthand_text(name, &declarations) {
         return Some(text);
     }
     if name.starts_with("--") {
@@ -400,6 +414,13 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         return parts::rules(&text, None).or(Some(text));
     }
     match own {
+        "grid-template-rows" | "grid-template-columns" | "grid-auto-rows" | "grid-auto-columns" => {
+            return Some(grids::tracks(&tokens));
+        }
+        "grid-template" | "grid" if !WIDE_KEYWORDS.iter().any(|word| text.eq_ignore_ascii_case(word)) => {
+            let parts = grids::split(&tokens);
+            return Some(parts.and_then(|parts| grids::all(&parts)).unwrap_or(text));
+        }
         "text-emphasis" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
             let [mark, color] = emphasis_parts(Cursor::new(&tokens))?;
             return Some(match (mark.as_str(), color.as_str()) {
@@ -889,43 +910,6 @@ fn shadows(shadows: Option<&[Shadow]>, own: Color, is_text: bool) -> String {
     })
 }
 
-fn track(track: &Track<LengthPercentage>) -> String {
-    let breadth = |breadth: &Breadth<LengthPercentage>| match breadth {
-        Breadth::Fixed(fixed) => length(fixed),
-        Breadth::Fraction(n) => format!("{}fr", number(*n)),
-        Breadth::MinContent => "min-content".to_owned(),
-        Breadth::MaxContent => "max-content".to_owned(),
-        Breadth::Auto => "auto".to_owned(),
-    };
-    if let Some(limit) = &track.limit {
-        return format!("fit-content({})", length(limit));
-    }
-    if track.min == track.max || (track.min == Breadth::Auto && matches!(track.max, Breadth::Fraction(_))) {
-        return breadth(&track.max);
-    }
-    format!("minmax({}, {})", breadth(&track.min), breadth(&track.max))
-}
-
-fn template(template: &Template<LengthPercentage>) -> String {
-    if let Some(lines) = &template.subgrid {
-        let mut text = String::from("subgrid");
-        for line in lines {
-            text.push_str(" [");
-            text.push_str(&line.iter().map(|name| name.as_ref()).collect::<Vec<_>>().join(" "));
-            text.push(']');
-        }
-        return text;
-    }
-    let mut parts: Vec<String> = template.before.tracks.iter().map(track).collect();
-    if let Some(repeated) = &template.repeated {
-        let how = if repeated.collapses { "auto-fit" } else { "auto-fill" };
-        let inner: Vec<String> = repeated.section.tracks.iter().map(track).collect();
-        parts.push(format!("repeat({how}, {})", inner.join(" ")));
-    }
-    parts.extend(template.after.tracks.iter().map(track));
-    if parts.is_empty() { "none".to_owned() } else { parts.join(" ") }
-}
-
 fn grid_line(line: &GridLine) -> String {
     let ident = |name: &str| {
         let mut text = String::new();
@@ -1004,15 +988,13 @@ impl ComputedStyle {
                 return "none".into();
             }
             let mut text = String::from("subgrid");
-            for i in 0..=sizes.len() {
+            for line in lines.lines(sizes.len() + 1) {
                 text.push_str(" [");
-                if let Some(line) = lines.get(i) {
-                    for (j, name) in line.iter().enumerate() {
-                        if j > 0 {
-                            text.push(' ');
-                        }
-                        write_ident(name, &mut text);
+                for (j, name) in line.iter().enumerate() {
+                    if j > 0 {
+                        text.push(' ');
                     }
+                    write_ident(name, &mut text);
                 }
                 text.push(']');
             }
@@ -1640,8 +1622,18 @@ impl ComputedStyle {
             "row-gap" => length(&flex.row_gap),
             "column-gap" => length(&flex.column_gap),
             "gap" => two(self.value_text("row-gap")?, self.value_text("column-gap")?),
-            "grid-template-columns" => template(&grid.columns),
-            "grid-template-rows" => template(&grid.rows),
+            "grid-template-columns" => grids::template(&grid.columns),
+            "grid-template-rows" => grids::template(&grid.rows),
+            "grid-template-areas" => grids::areas(&grid.areas),
+            "grid-template" | "grid" => {
+                let parts = grids::PARTS.map(|name| self.value_text(name).unwrap_or_default());
+                let whole = if name == "grid" {
+                    grids::all(&parts)
+                } else {
+                    grids::whole(&parts[0], &parts[1], &parts[2])
+                };
+                whole.unwrap_or_default()
+            }
             "grid-lanes-direction" => grid.lane_direction.text(),
             "grid-lanes-pack" => word(if grid.lane_dense { "dense" } else { "normal" }),
             "fit-tolerance" => match &grid.fit_tolerance {
@@ -1651,12 +1643,9 @@ impl ComputedStyle {
             },
             "grid-auto-columns" if grid.auto_columns.is_empty() => word("auto"),
             "grid-auto-rows" if grid.auto_rows.is_empty() => word("auto"),
-            "grid-auto-columns" => grid.auto_columns.iter().map(track).collect::<Vec<_>>().join(" "),
-            "grid-auto-rows" => grid.auto_rows.iter().map(track).collect::<Vec<_>>().join(" "),
-            "grid-auto-flow" => {
-                let direction = if grid.by_column { "column" } else { "row" };
-                if grid.dense { format!("{direction} dense") } else { word(direction) }
-            }
+            "grid-auto-columns" => grid.auto_columns.iter().map(grids::track).collect::<Vec<_>>().join(" "),
+            "grid-auto-rows" => grid.auto_rows.iter().map(grids::track).collect::<Vec<_>>().join(" "),
+            "grid-auto-flow" => grids::flow(grid.by_column, grid.dense),
             "grid-area" => placement(&[&grid.row[0], &grid.column[0], &grid.row[1], &grid.column[1]]),
             "grid-row" => placement(&[&grid.row[0], &grid.row[1]]),
             "grid-column" => placement(&[&grid.column[0], &grid.column[1]]),
@@ -1754,7 +1743,7 @@ impl ComputedStyle {
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "perspective" | "resize" | "contain" | "grid-template-areas" | "float-reference" => "none",
+                "perspective" | "resize" | "contain" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
                 "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
                 | "column-count" | "column-width" => "auto",
@@ -1796,5 +1785,111 @@ mod tests {
     #[test]
     fn media_queries_are_normal() {
         assert_eq!(media_text("(MIN-WIDTH:10px)  and (color)"), "(min-width: 10px) and (color)");
+    }
+
+    #[test]
+    fn grid_values_have_a_strict_order() {
+        let invalid = [
+            ("grid-template-columns", "[a] 10px [b] [c]"),
+            ("grid-template", "'a' [a] [b]"),
+            ("grid-template", "[] [] 'a'"),
+            ("grid-template", "'a' / none"),
+            ("grid-template", "'a' / repeat(2, 10px)"),
+            ("grid-template", "'a' / subgrid"),
+            ("grid", "'a' 10px [a] [a]"),
+            ("grid-row", "5 span 4 / 3"),
+            ("grid-row-start", "first span 7"),
+        ];
+        for (name, value) in invalid {
+            assert_eq!(value_text(name, value), None, "{name}: {value}");
+        }
+        for value in ["'a' [a] [b] 'b'", "[a] 'a' 10px [b] / [c] 10px"] {
+            assert!(value_text("grid-template", value).is_some(), "{value}");
+        }
+        assert_eq!(value_text("grid-row-end", "2 i span").as_deref(), Some("span 2 i"));
+    }
+
+    #[test]
+    fn grid_lines_can_be_worked_out() {
+        let text = |value| value_text("grid-row-start", value);
+        assert_eq!(text("span calc(-2)").as_deref(), Some("span calc(-2)"));
+        assert_eq!(text("span -2"), None);
+        assert_eq!(text("span 0"), None);
+        assert_eq!(text("1.5 a"), None);
+        assert_eq!(text("a 2").as_deref(), Some("2 a"));
+        assert_eq!(value_text("grid-template-rows", "repeat(0, 1px)"), None);
+        assert!(value_text("grid-template-rows", "repeat(calc(1 + 1), 1px)").is_some());
+    }
+
+    #[test]
+    fn subgrids_can_repeat_names() {
+        let text = |value| value_text("grid-template-rows", value);
+        for value in ["subgrid repeat(2, [a] [b c])", "subgrid [a] repeat(auto-fill, [b]) [c]"] {
+            assert_eq!(text(value).as_deref(), Some(value));
+        }
+        let invalid = [
+            "subgrid repeat(auto-fit, [a])",
+            "subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b])",
+            "subgrid repeat(2, 10px)",
+            "subgrid repeat(2)",
+        ];
+        for value in invalid {
+            assert_eq!(text(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn grid_areas_and_flows_are_written_in_one_way() {
+        let areas = |value| value_text("grid-template-areas", value);
+        assert_eq!(areas("'  a  \t b ' 'c ...'").as_deref(), Some("\"a b\" \"c .\""));
+        assert_eq!(areas("NONE").as_deref(), Some("none"));
+        assert_eq!(areas("inherit").as_deref(), Some("inherit"));
+        for (value, text) in [("row dense", "dense"), ("dense column", "column dense"), ("row", "row")] {
+            assert_eq!(value_text("grid-auto-flow", value).as_deref(), Some(text));
+        }
+    }
+
+    #[test]
+    fn grid_shorthands_have_the_shortest_text() {
+        let texts = [
+            ("none / none", "none"),
+            ("[] 10px [] / [] AUTO []", "10px / auto"),
+            ("'a' auto", "\"a\""),
+            ("'a' [a] [b] 'b' / 0", "\"a\" [a b] \"b\" / 0px"),
+            ("[Top] 'a' 10px [] [b] 'b' 20px / 30px", "[Top] \"a\" 10px [b] \"b\" 20px / 30px"),
+            ("repeat(2, [a] 0) / fit-content(0)", "repeat(2, [a] 0px) / fit-content(0px)"),
+        ];
+        for (value, text) in texts {
+            assert_eq!(value_text("grid", value).as_deref(), Some(text));
+            assert_eq!(value_text("grid-template", value).as_deref(), Some(text));
+        }
+        let flows = [
+            ("100px / dense auto-flow 100px", "100px / auto-flow dense 100px"),
+            ("dense auto-flow / 100px", "auto-flow dense / 100px"),
+            ("auto-flow auto / 100px 100px", "none / 100px 100px"),
+            ("auto-flow 1fr / none", "auto-flow 1fr / none"),
+        ];
+        for (value, text) in flows {
+            assert_eq!(value_text("grid", value).as_deref(), Some(text));
+        }
+        let read = |css: &str, name: &str| find_sided(&declaration_texts(css), name).map(|d| d.value);
+        let css = "grid: auto-flow 1px / 2px; grid-auto-columns: 3px";
+        assert_eq!(read(css, "grid").as_deref().unwrap_or(""), "");
+        assert_eq!(read(css, "grid-auto-rows").as_deref(), Some("1px"));
+        assert_eq!(read(css, "grid-template").as_deref(), Some("none / 2px"));
+        let css = "grid-template-rows: auto auto; grid-template-columns: 1px; grid-template-areas: 'a' 'b'";
+        assert_eq!(read(css, "grid-template").as_deref(), Some("\"a\" \"b\" / 1px"));
+        assert_eq!(read("grid-template: none", "grid"), None);
+        let joined = |css: &str| {
+            let list = declaration_texts(css);
+            list.iter().map(|d| format!("{}: {};", d.name, d.value)).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(joined("grid: 10px / auto; grid-template-columns: 20px"), "grid: 10px / 20px;");
+        assert_eq!(
+            joined("grid: 30px 40px / 50px 60px; grid-auto-flow: column"),
+            "grid-template: 30px 40px / 50px 60px; grid-auto-rows: auto; grid-auto-columns: auto; \
+             grid-auto-flow: column;"
+        );
+        assert_eq!(joined("grid: var(--a); grid-auto-flow: row"), "grid: var(--a); grid-auto-flow: row;");
     }
 }
