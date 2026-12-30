@@ -58,6 +58,86 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn clicking_after_typing_an_email_keeps_the_local_part() {
+    let mut page = load(
+        "<form id=f><fieldset id=g style='border:none'><input id=mail type=email
+          style='width:240px;height:36px'></fieldset></form>",
+    );
+    run(&mut page, "const clicks = []; mail.onclick = e => clicks.push(e.detail)");
+    page.click(140.0, 18.0);
+    write(&mut page, "user");
+    assert_eq!(run(&mut page, "mail.blur(); mail.matches(':user-invalid')"), "true");
+    page.click(140.0, 18.0);
+    write(&mut page, "@example.com");
+    let state = "mail.blur(); [mail.value, clicks.join(), f.matches(':valid'), g.matches(':valid'),
+        mail.matches(':user-valid')].join('|')";
+    assert_eq!(run(&mut page, state), "user@example.com|1,1|true|true|true");
+}
+
+#[test]
+fn edits_interrupt_clicks_but_an_ordinary_double_click_selects_a_word() {
+    for control in ["<input id=q>", "<textarea id=q></textarea>", "<div id=q contenteditable></div>"] {
+        let mut page = load(&format!("<style>#q{{width:260px;height:44px;font:inherit}}</style>{control}"));
+        run(&mut page, "const clicks = []; q.onclick = e => clicks.push(e.detail)");
+        page.click(146.0, 16.0);
+        write(&mut page, "word");
+        page.click(146.0, 16.0);
+        write(&mut page, "s");
+        assert_eq!(run(&mut page, "[clicks.join(), q.value ?? q.textContent].join('|')"), "1,1|words");
+        page.click(20.0, 16.0);
+        page.click(20.0, 16.0);
+        assert_eq!(run(&mut page, "clicks.join()"), "1,1,1,2");
+        assert_eq!(page.copy(false).unwrap().text, "words");
+    }
+}
+
+#[test]
+fn composition_clipboard_and_menu_edits_end_the_previous_click_sequence() {
+    let mut page = load("<input id=q style='width:240px;height:36px'>");
+    run(&mut page, "const clicks = []; q.onclick = e => clicks.push(e.detail)");
+    let click = |page: &mut Page| page.click(140.0, 18.0);
+    click(&mut page);
+    page.compose("漢", None, true);
+    click(&mut page);
+    page.paste(&Clip::from("字".to_owned()));
+    click(&mut page);
+    assert_eq!(run(&mut page, "q.value"), "漢字");
+    page.select_all();
+    click(&mut page);
+    run(&mut page, "q.select()");
+    assert_eq!(page.copy(true).unwrap().text, "漢字");
+    click(&mut page);
+    page.replay_edit(false);
+    click(&mut page);
+    page.replay_edit(true);
+    click(&mut page);
+    assert_eq!(run(&mut page, "clicks.join()"), "1,1,1,1,1,1,1");
+}
+
+#[test]
+fn click_counts_belong_to_the_pressed_target_and_button() {
+    let mut page = load("<div id=a>First</div><div id=b>Second</div>");
+    run(
+        &mut page,
+        "const seen = [];
+         for (const kind of ['click','auxclick','dblclick'])
+             addEventListener(kind, e => seen.push(e.target.id + ':' + kind + ':' + e.detail));",
+    );
+    page.click(15.0, 16.0);
+    run(&mut page, "a.remove()");
+    page.click(15.0, 16.0);
+    page.mouse_pressed(15.0, 16.0, 0, Modifiers::default());
+    page.mouse_pressed(15.0, 16.0, 1, Modifiers::default());
+    page.mouse_released(15.0, 16.0, 1, Modifiers::default());
+    page.mouse_released(15.0, 16.0, 0, Modifiers::default());
+    page.click(15.0, 16.0);
+    assert_eq!(
+        run(&mut page, "seen.join()"),
+        "a:click:1,b:click:1,b:auxclick:1,b:click:2,b:dblclick:2,b:click:1"
+    );
+}
+
+#[test]
 fn image_submit_coordinates_are_relative_to_its_content_and_available_in_submit() {
     let mut page = load(
         "<form id=f><input id=send type=image name=point
