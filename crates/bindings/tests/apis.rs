@@ -64,6 +64,57 @@ fn restored_history_state_is_traced_by_the_history_and_then_the_retained_event()
 }
 
 #[test]
+fn reactivation_refreshes_entries_before_pageshow_and_roots_pending_disposal() {
+    use spook_bindings::{Past, reactivated};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "const log = [], first = navigation.currentEntry;
+         history.pushState(1,'','#away');
+         navigation.updateCurrentEntry({state:{n:8}});
+         const weak = new WeakRef(navigation.currentEntry);
+         navigation.currentEntry.ondispose = e => {
+             log.push('dispose',e.target === weak.deref(),e.target.index,e.target.getState().n);
+         }",
+    );
+    let entries = page.world.main().entries.all.borrow().clone();
+    let step = entries[0].step;
+    page.run(
+        "navigation.oncurrententrychange = () => log.push('unexpected');
+         onpageshow = e => log.push('show',e.persisted,navigation.currentEntry === first,
+             navigation.entries().length,weak.deref().index)",
+    );
+    let past = Past { entries: vec![entries[0].clone()], at: 0, step, from: None };
+    reactivated(&mut page.vm, &page.world, past);
+    page.vm.collect_garbage();
+    // eval reads the log before the fixture drains queued tasks.
+    assert_eq!(page.eval("log.join()"), "show,true,true,1,-1");
+    assert_eq!(page.eval("log.join()"), "show,true,true,1,-1,dispose,true,-1,8");
+}
+
+#[test]
+fn a_foreign_history_boundary_disposes_only_previously_visible_wrappers() {
+    use spook_bindings::{Entry, Past, next_serial, reactivated};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "const first = navigation.currentEntry, log = [];
+         first.ondispose = e => log.push(e.target === first,first.index);
+         history.pushState(1,'','#current');
+         const current = navigation.currentEntry;
+         current.ondispose = () => log.push('wrong')",
+    );
+    let mut entries = page.world.main().entries.all.borrow().clone();
+    let foreign = Entry::new("https://other.example/".parse().unwrap(), next_serial());
+    entries.insert(1, foreign);
+    let past = Past { step: entries[2].step, entries, at: 2, from: None };
+    reactivated(&mut page.vm, &page.world, past);
+    page.settle();
+    let state = "[log.join(),navigation.entries().length,navigation.currentEntry === current].join()";
+    assert_eq!(page.eval(state), "true,-1,1,true");
+}
+
+#[test]
 fn navigation_state_survives_disposal_and_collection_as_a_fresh_clone() {
     common::STRESS.set(7);
     let mut page = Page::new("<!doctype html><body>", &[]);
