@@ -2205,9 +2205,12 @@ fn nested_replacement_does_not_retarget_an_event_already_in_dispatch() {
 #[test]
 fn link_at_and_anchor_click_agree_when_csp_blocks_the_first_base() {
     let site = serve(|path| {
-        html(path, "<base href='https://other.invalid/'><base href='/allowed/'>
-                    <a style='display:block;width:100px;height:60px' href='next'>go</a>")
-            .replace("Content-Type:", "Content-Security-Policy: base-uri 'self'\r\nContent-Type:")
+        html(
+            path,
+            "<base href='https://other.invalid/'><base href='/allowed/'>
+                    <a style='display:block;width:100px;height:60px' href='next'>go</a>",
+        )
+        .replace("Content-Type:", "Content-Security-Policy: base-uri 'self'\r\nContent-Type:")
     });
     let mut page = at(site.join("/dir/start").unwrap());
     let fallback = site.join("/dir/next").unwrap();
