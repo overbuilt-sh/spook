@@ -13,7 +13,7 @@ pub mod webvtt;
 mod xml;
 
 pub use encoding::{decode_xml, encoding};
-pub use serialize::{serialize, serialize_children, serialize_xml};
+pub use serialize::{serialize, serialize_children, serialize_xml, serialize_xml_fragment};
 pub use tokenizer::{ContentModel, Token, Tokenizer};
 pub use tree_builder::{Options, Parser, Step, parse, parse_fragment, parse_into};
 pub use webvtt::parse_cue_text;

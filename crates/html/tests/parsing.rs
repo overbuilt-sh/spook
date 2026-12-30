@@ -1,6 +1,6 @@
-use spook_dom::{Document, Element, Mode, Namespace, NodeData, NodeId};
+use spook_dom::{Attribute, Document, Element, Mode, Namespace, NodeData, NodeId};
 use spook_html::{
-    Options, Parser, Step, parse, parse_cue_text, parse_fragment, parse_xml, parse_xml_fragment,
+    Options, Parser, Step, parse, parse_cue_text, parse_fragment, parse_xml, parse_xml_fragment, serialize_xml,
 };
 
 /// Compact text form of a tree: `div.x(p("hi"))`.
@@ -44,6 +44,96 @@ fn xml_documents() {
     assert_eq!(xml("<x:a/>"), "");
     let entities = "<!DOCTYPE a [<!ENTITY b '1&#38;lt;<c/>'><!ENTITY d '&b;&b;'>]><a>&b;</a>";
     assert_eq!(xml(entities), r#"!a a("1<" c)"#);
+}
+
+#[test]
+fn xml_fragments_require_valid_namespaces_and_characters() {
+    let mut doc = Document::new();
+    for bad in [
+        "<xmlns:part/>",
+        "<r xmlns:xmlns='urn:x'/>",
+        "<r xmlns:xml='urn:x'/>",
+        "<r xmlns:p='http://www.w3.org/XML/1998/namespace'/>",
+        "<r xmlns='http://www.w3.org/XML/1998/namespace'/>",
+        "<r xmlns:p='http://www.w3.org/2000/xmlns/'/>",
+        "<r xmlns='http://www.w3.org/2000/xmlns/'/>",
+        "<r xmlns:p=''/>",
+        "<r xmlns:p='urn:x' xmlns:q='urn:x' p:id='1' q:id='2'/>",
+        "<?xml version='1.0'?><r/>",
+        "<?p:target data?>",
+        "<r>\0</r>",
+        "<r a='\u{b}'/>",
+        "<!--\u{fffe}-->",
+        "<![CDATA[\u{ffff}]]>",
+        "&#xFFFF;",
+        "&#65534;",
+        "&#+65;",
+        "&#x+41;",
+    ] {
+        assert!(parse_xml_fragment(&mut doc, &[], bad).is_err(), "{bad:?}");
+    }
+    let valid = "<r xmlns:xml='http://www.w3.org/XML/1998/namespace' xml:lang='en'/>";
+    let fragment = parse_xml_fragment(&mut doc, &[], valid).unwrap();
+    assert_eq!(serialize_xml(&doc, fragment), r#"<r xml:lang="en"/>"#);
+}
+
+#[test]
+fn xml_text_and_attribute_whitespace_survive_reparsing() {
+    let markup = "<r a=\"&#9;&#10;&#13;&quot;&amp;&lt;&gt;\">&#13;\n👻</r>";
+    let mut doc = parse_xml(&format!("\u{feff}<?xml version='1.0'?>{markup}"));
+    let serialized = serialize_xml(&doc, doc.root());
+    assert_eq!(serialized, markup);
+    let fragment = parse_xml_fragment(&mut doc, &[], &format!("\u{feff}{serialized}")).unwrap();
+    assert_eq!(doc.text_content(fragment), "\u{feff}\r\n👻");
+    let root = doc.element(doc.last_child(fragment).unwrap()).unwrap();
+    assert_eq!(root.attr("a"), Some("\t\n\r\"&<>"));
+}
+
+#[test]
+fn xml_serialization_tracks_the_default_and_nearest_prefix() {
+    let doc = parse_xml(
+        "<r xmlns='urn:a' xmlns:p='urn:b'><p:row xmlns:p='urn:b'><cell xmlns='urn:b'><x/></cell></p:row>\
+         <q:same xmlns:q='urn:a'/><plain xmlns=''><item xmlns=''/></plain><last xmlns='urn:a'/></r>",
+    );
+    let result = serialize_xml(&doc, doc.root());
+    assert_eq!(
+        result,
+        concat!(
+            r#"<r xmlns="urn:a" xmlns:p="urn:b"><p:row><p:cell xmlns="urn:b"><x/></p:cell></p:row>"#,
+            r#"<same xmlns:q="urn:a"/><plain xmlns=""><item/></plain><last/></r>"#
+        )
+    );
+    let parsed = parse_xml(&result);
+    assert_eq!(serialize_xml(&parsed, parsed.root()), result);
+}
+
+#[test]
+fn xml_attribute_prefixes_follow_shadowing_and_recover_at_siblings() {
+    let mut doc = parse_xml("<r xmlns:p='urn:a' xmlns:q='urn:a'><one xmlns:q='urn:b'/><two/></r>");
+    let root = doc.first_child(doc.root()).unwrap();
+    let children: Vec<_> = doc.children(root).collect();
+    for node in children {
+        let attr = Attribute { name: "id".into(), value: "x".into(), namespace: Some("urn:a".into()) };
+        doc.element_mut(node).unwrap().attributes.push(attr);
+    }
+    assert_eq!(
+        serialize_xml(&doc, root),
+        r#"<r xmlns:p="urn:a" xmlns:q="urn:a"><one xmlns:q="urn:b" p:id="x"/><two q:id="x"/></r>"#
+    );
+}
+
+#[test]
+fn xml_xhtml_template_keeps_mixed_content_in_order() {
+    let markup = concat!(
+        r#"<template xmlns="http://www.w3.org/1999/xhtml">"#,
+        "one<!--two--><?part three?><b>four</b><![CDATA[<five>]]><template>six</template>seven</template>"
+    );
+    let doc = parse_xml(markup);
+    let template = doc.first_child(doc.root()).unwrap();
+    assert!(doc.first_child(template).is_none());
+    let content = doc.attached(template).next().unwrap();
+    assert_eq!(doc.children(content).count(), 7);
+    assert_eq!(serialize_xml(&doc, template), markup);
 }
 
 #[test]

@@ -266,6 +266,121 @@ fn trees_change() {
     );
 }
 
+#[test]
+fn xml_dom_parser_keeps_document_identity_and_reports_namespace_errors() {
+    let log = page("").run(
+        r#"const parser = new DOMParser(), results = [];
+           for (const type of ['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml']) {
+               for (const source of ['<Item/>', '<Item xmlns:xml="urn:other"/>']) {
+                   const doc = parser.parseFromString(source, type), root = doc.documentElement;
+                   results.push(doc instanceof Document && !(doc instanceof XMLDocument) &&
+                       doc.contentType === type && doc.URL === document.URL && doc.defaultView === null &&
+                       root.ownerDocument === doc && root.localName ===
+                           (source === '<Item/>' ? 'Item' : 'parsererror'));
+               }
+           }
+           const xml = '<script xmlns="http://www.w3.org/1999/xhtml">globalThis.ran = true</script>';
+           const inert = parser.parseFromString(xml, 'application/xhtml+xml');
+           document.body.append(inert.documentElement);
+           const created = document.implementation.createDocument(null, 'r', null);
+           results.push(!globalThis.ran, created instanceof XMLDocument);
+           console.log(results.join());"#,
+    );
+    assert_eq!(log, "true,true,true,true,true,true,true,true,true,true");
+}
+
+#[test]
+fn xml_fragment_context_follows_namespace_lookup_and_failed_pastes_are_atomic() {
+    let log = page("").run(
+        r#"const xmlns = 'http://www.w3.org/2000/xmlns/';
+           const doc = new DOMParser().parseFromString('<r xmlns="urn:a" xmlns:p="urn:b"/>', 'text/xml');
+           const root = doc.documentElement;
+           const box = root.appendChild(doc.createElementNS(null, 'box'));
+           box.setAttribute('xmlns', 'urn:ignored');
+           box.innerHTML = '<one/><p:two/>';
+           const results = [box.firstChild.namespaceURI, box.lastChild.namespaceURI];
+           const item = doc.createElementNS('urn:own', 'p:item');
+           item.setAttributeNS(xmlns, 'xmlns:p', 'urn:conflict');
+           item.setAttributeNS(xmlns, 'xmlns:xml', 'urn:conflict');
+           item.innerHTML = '<p:x xml:lang="en"/>';
+           results.push(item.firstChild.namespaceURI, item.firstChild.getAttributeNS(
+               'http://www.w3.org/XML/1998/namespace', 'lang'));
+           root.innerHTML = '<plain xmlns=""/>';
+           results.push(root.innerHTML);
+           root.firstChild.outerHTML = root.firstChild.outerHTML;
+           const old = root.firstChild;
+           results.push(old.namespaceURI === null);
+           const invalid = ['<ok/><bad xmlns:xmlns=""/>', '<?xml version="1.0"?><item/>', '<bad>&#xFFFF;</bad>'];
+           for (const bad of invalid) {
+               try { root.innerHTML = bad } catch (e) { results.push(e.name, root.firstChild === old) }
+           }
+           console.log(results.join());"#,
+    );
+    assert_eq!(
+        log,
+        r#"urn:a,urn:b,urn:own,en,<plain xmlns=""/>,true,SyntaxError,true,SyntaxError,true,SyntaxError,true"#
+    );
+}
+
+#[test]
+fn xml_serializer_repairs_prefix_conflicts_and_preserves_expanded_names() {
+    let log = page("").run(
+        r#"const xmlns = 'http://www.w3.org/2000/xmlns/', xml = 'http://www.w3.org/XML/1998/namespace';
+           const doc = new Document(), root = doc.createElementNS('urn:root', 'p:root');
+           root.setAttributeNS(xmlns, 'xmlns:p', 'urn:other');
+           root.setAttributeNS(xmlns, 'xmlns:ns1', 'urn:taken');
+           const a = root.appendChild(doc.createElement('a')), b = root.appendChild(doc.createElement('b'));
+           a.setAttributeNS('urn:new', 'p:id', '1');
+           a.setAttributeNS('urn:new', 'label', 'two');
+           a.setAttributeNS(xml, 'lang', 'en');
+           const special = 'urn:a"&<\t\n\r';
+           b.setAttributeNS(special, 'data', '3');
+           const serialized = new XMLSerializer().serializeToString(root);
+           const copy = new DOMParser().parseFromString(serialized, 'application/xml').documentElement;
+           console.log([copy.namespaceURI, copy.prefix, copy.lookupNamespaceURI('p'),
+               copy.lookupNamespaceURI('ns1'), copy.firstChild.getAttributeNS('urn:new', 'id'),
+               copy.firstChild.getAttributeNS('urn:new', 'label'),
+               copy.firstChild.getAttributeNS(xml, 'lang'), copy.firstChild.lookupNamespaceURI('ns3'),
+               copy.lastChild.lookupNamespaceURI('ns4') === special,
+               copy.lastChild.getAttributeNS(special, 'data')].join());"#,
+    );
+    assert_eq!(log, "urn:root,ns2,urn:other,urn:taken,1,two,en,urn:new,true,3");
+}
+
+#[test]
+fn xml_markup_getters_reject_unserializable_nodes_without_changing_xml_serializer() {
+    let log = page("").run(
+        r#"const doc = new Document(), root = doc.createElement('root'), results = [];
+           const attr = doc.createElement('item');
+           attr.setAttribute('xmlns', 'urn:x');
+           for (const node of [doc.createElement('bad:name'), doc.createTextNode('\f'), attr,
+                               doc.createProcessingInstruction('XmL', 'data'), doc.createComment('a--b')]) {
+               root.replaceChildren(node);
+               for (const key of ['innerHTML', 'outerHTML']) {
+                   try { results.push(root[key]) } catch (e) { results.push(e.name) }
+               }
+           }
+           const html = document.createElement('div');
+           html.append(document.createComment('a--b'));
+           console.log([results.length, results.every(v => v === 'InvalidStateError'),
+               new XMLSerializer().serializeToString(root.firstChild), html.innerHTML].join());"#,
+    );
+    assert_eq!(log, "10,true,<!--a--b-->,<!--a--b-->");
+}
+
+#[test]
+fn xml_template_markup_getter_uses_its_content_fragment() {
+    let log = page("").run(
+        r#"const markup = '<template xmlns="http://www.w3.org/1999/xhtml">A<b>B</b><!--C-->D</template>';
+           const template = new DOMParser().parseFromString(markup, 'application/xhtml+xml').documentElement;
+           const saved = template.innerHTML;
+           template.innerHTML = saved;
+           console.log([template.childNodes.length, template.content.childNodes.length,
+               template.content.textContent, template.outerHTML === markup].join());"#,
+    );
+    assert_eq!(log, "0,4,ABD,true");
+}
+
 /// Ids, tags and classes are looked up in other ways than the rest, which has
 /// to find the same.
 #[test]
