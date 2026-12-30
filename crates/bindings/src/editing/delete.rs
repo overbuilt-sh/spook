@@ -17,9 +17,12 @@ pub struct Deletion {
     /// Whether elements in a line that lost all their contents go too.
     pub strips: bool,
     pub backward: bool,
+    /// Whether only the first line of an item joins another one, and lists that
+    /// are beside each other stay apart.
+    pub by_line: bool,
 }
 
-pub const PLAIN: Deletion = Deletion { merges: true, strips: true, backward: false };
+pub const PLAIN: Deletion = Deletion { merges: true, strips: true, backward: false, by_line: false };
 /// For what is put there right after.
 pub const KEEPING: Deletion = Deletion { strips: false, ..PLAIN };
 
@@ -332,7 +335,7 @@ impl Editor<'_, '_> {
             && first != last
             && self.in_same_host(first, last)
         {
-            self.merge(first, last);
+            self.merge(first, last, how.by_line);
         } else {
             self.collapse(how.backward);
             self.keep_last_line();
@@ -341,7 +344,7 @@ impl Editor<'_, '_> {
     }
 
     /// Makes the last line of one block and the first of another one be one.
-    fn merge(&mut self, first: NodeId, last: NodeId) {
+    fn merge(&mut self, first: NodeId, last: NodeId, by_line: bool) {
         if let [only] = self.children(first).as_slice()
             && self.is_collapsed_prop(*only)
         {
@@ -435,9 +438,15 @@ impl Editor<'_, '_> {
             {
                 self.remove(line_break);
             }
+            // A list in an item stays as deep as it is.
+            let is_whole = self.is(last, &["li", "dt", "dd"])
+                && !(by_line
+                    && (self.has_second_line(last)
+                        || self.parent(first) != self.parent(last)
+                            && self.children(last).into_iter().any(|child| self.is_block(child))));
             let children = match self.first(last).filter(|child| self.is_inline(*child)) {
                 // Other browsers only move its first line, but items as a whole.
-                Some(child) if !self.is(last, &["li", "dt", "dd"]) => self.take_line(child, last),
+                Some(child) if !is_whole => self.take_line(child, last),
                 _ => self.children(last),
             };
             looks = self.record_spaces(&children);
@@ -455,7 +464,9 @@ impl Editor<'_, '_> {
             }
             values
         };
-        self.merge_lists(first);
+        if !by_line {
+            self.merge_lists(first);
+        }
         self.restore_values(&values);
         if !is_default {
             self.restore_spaces(&looks);
@@ -512,7 +523,7 @@ impl Editor<'_, '_> {
 
     /// The first `<br>` in a node, or the first line break in its text that
     /// shows as one.
-    fn line_end_in(&self, node: NodeId) -> Option<Point> {
+    pub(super) fn line_end_in(&self, node: NodeId) -> Option<Point> {
         let all: Vec<NodeId> = {
             let tree = self.tree();
             std::iter::once(node).chain(tree.descendants(node)).collect()

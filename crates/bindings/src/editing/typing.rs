@@ -24,6 +24,8 @@ pub struct Input<'a> {
     pub is_composing: bool,
     /// What it changes, if that is not what is selected.
     pub range: Option<(Point, Point)>,
+    /// Whether events tell of that range as it is, and not of the texts in it.
+    pub is_exact: bool,
 }
 
 /// Sends `beforeinput` or `input`. Returns whether nothing canceled it.
@@ -359,8 +361,8 @@ fn edit(
     let Some(target) = edit_range(cx, host, ends, insert, true) else { return false };
     let redirected = target != ends;
     let target = if input.range.is_none() { input::visible_selection(cx, target) } else { target };
-    let mut reported = into_texts(cx, target);
-    if matches!(kind, "deleteContentForward" | "deleteContentBackward") {
+    let mut reported = if input.is_exact { target } else { into_texts(cx, target) };
+    if !input.is_exact && matches!(kind, "deleteContentForward" | "deleteContentBackward") {
         reported.1 = deletion_end(cx, reported);
     }
     let reported =
@@ -481,7 +483,24 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
         range = if forward { (start, to) } else { (to, start) };
     }
     let is_letter = matches!(step, TextStep::Letter) || range.0 == range.1;
-    edit(cx, host, kind, Input { range: Some(range), ..Input::default() }, |editor| {
+    let uses_lists = !is_caret || matches!(step, TextStep::Letter);
+    let planned = if uses_lists && !is_plain(cx, host) {
+        Editor::new(cx, document).and_then(|mut editor| {
+            editor.place(start, end);
+            editor.plan_in_lists(forward)?.reported
+        })
+    } else {
+        None
+    };
+    let input = Input { range: planned.or(Some(range)), is_exact: planned.is_some(), ..Input::default() };
+    edit(cx, host, kind, input, |editor| {
+        // A listener may have changed the list or the selection.
+        if uses_lists
+            && !editor.is_plain_text(editor.ends().0.0)
+            && let Some(plan) = editor.plan_in_lists(forward)
+        {
+            return editor.delete_in_lists(plan, forward);
+        }
         let is_same = editor.ends() == (start, end);
         if is_caret && !is_letter && is_same {
             // A listener may have locked the far end of a word or line.

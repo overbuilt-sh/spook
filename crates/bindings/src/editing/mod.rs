@@ -6,6 +6,7 @@ mod commands;
 mod delete;
 mod inline;
 mod insert;
+mod lists;
 mod moves;
 mod nodes;
 pub mod typing;

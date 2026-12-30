@@ -4338,6 +4338,186 @@ fn deleting_list_and_paragraph_boundaries_joins_lines_in_one_history_step() {
     }
 }
 
+/// Puts `html` in an editor, with the selection between `[` or `{` and `]` or
+/// `}`. Square ones are in the text, the others beside it. `reports` has the
+/// target ranges as paths of child indexes from the editor.
+fn list_editor(html: &str) -> Page {
+    let mut page = load("<div contenteditable id=q></div>");
+    run(
+        &mut page,
+        &format!(
+            "q.innerHTML=`{html}`; const ends=[];
+             for (const mark of ['[','{{',']','}}']) {{
+                 const walk=document.createTreeWalker(q,4);
+                 for (let t; t=walk.nextNode();) {{
+                     const at=t.data.indexOf(mark), parent=t.parentNode;
+                     if (at<0) continue;
+                     const index=[...parent.childNodes].indexOf(t);
+                     t.deleteData(at,1);
+                     if ('[]'.includes(mark)) ends.push([t,at]);
+                     else {{
+                         ends.push([parent,index+(at ? 1 : 0)]);
+                         if (!t.length) t.remove();
+                     }}
+                     break;
+                 }}
+             }}
+             q.focus(); getSelection().setBaseAndExtent(...ends[0],...ends[1]);
+             const original=q.innerHTML, reports=[]; let edits=0;
+             const path=n=>n===q ? [] : [...path(n.parentNode),[...n.parentNode.childNodes].indexOf(n)];
+             const place=(n,at)=>path(n).join('.')+':'+at;
+             q.addEventListener('beforeinput',e=>{{
+                 for (const r of e.getTargetRanges())
+                     reports.push(place(r.startContainer,r.startOffset)+' '+place(r.endContainer,r.endOffset));
+             }});
+             q.addEventListener('input',()=>edits++)"
+        ),
+    );
+    page
+}
+
+/// Checks what is reported and what is left, and that history has both.
+fn check_list_deletion(key: &str, html: &str, reported: &str, expected: &str) {
+    let mut page = list_editor(html);
+    keys(&mut page, key);
+    assert_eq!(run(&mut page, "reports.join()"), reported, "{key}: {html}");
+    assert_eq!(run(&mut page, "q.innerHTML"), expected, "{key}: {html}");
+    assert_eq!(run(&mut page, "edits"), "1", "{key}: {html}");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}: {html}");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), expected, "{key}: {html}");
+}
+
+#[test]
+fn backspace_in_lists_reports_and_joins_the_facing_ends_of_items() {
+    for (html, reported, expected) in [
+        ("<ul><li>a</li><li>[]b</li></ul>", "0.0.0:1 0.1.0:0", "<ul><li>ab</li></ul>"),
+        ("<ul><li>a<br></li><li>[]b</li></ul>", "0.0:1 0.1.0:0", "<ul><li>ab</li></ul>"),
+        ("<ul><li>a</li><li>[]b<br>c</li></ul>", "0.0.0:1 0.1.0:0", "<ul><li>ab</li><li>c</li></ul>"),
+        ("<ul><li>a</li><li>{}<br></li></ul>", "0.0.0:1 0.1:1", "<ul><li>a</li></ul>"),
+        ("<ul><li>a  </li><li> []b</li></ul>", "0.0.0:1 0.1.0:1", "<ul><li>ab</li></ul>"),
+        ("<ul><li><p>a</p></li><li>[]b</li></ul>", "0.0.0.0:1 0.1.0:0", "<ul><li><p>ab</p></li></ul>"),
+        ("<ul><li>a<ul><li>[]b</li></ul></li></ul>", "0.0.0:1 0.0.1.0.0:0", "<ul><li>ab</li></ul>"),
+        (
+            "<ul><li>a</li></ul><ol><li>[]b</li><li>c</li></ol>",
+            "0.0.0:1 1.0.0:0",
+            "<ul><li>ab</li></ul><ol><li>c</li></ol>",
+        ),
+        ("abc<ul><li>[]def</li></ul>ghi", "0:3 1.0.0:0", "abcdefghi"),
+        ("<dl><dt>a</dt><dd>[]b</dd></dl>", "0.0.0:1 0.1.0:0", "<dl><dt>ab</dt></dl>"),
+        ("<dl><dt><br></dt><dd>[]b</dd></dl>", "0.0:0 0.1.0:0", "<dl><dd>b</dd></dl>"),
+    ] {
+        check_list_deletion("Backspace", html, reported, expected);
+    }
+}
+
+#[test]
+fn delete_in_lists_reports_and_joins_the_facing_ends_of_items() {
+    for (html, reported, expected) in [
+        ("<ul><li>a[]</li><li>b</li></ul>", "0.0.0:1 0.1.0:0", "<ul><li>ab</li></ul>"),
+        ("<ul><li>a[]<br></li><li>b</li></ul>", "0.0.0:1 0.1.0:0", "<ul><li>ab</li></ul>"),
+        ("<ul><li>a[]</li><li>b<br>c</li></ul>", "0.0.0:1 0.1.0:0", "<ul><li>ab</li><li>c</li></ul>"),
+        ("<ul><li>a[]</li><li><br></li></ul>", "0.0.0:1 0.1:1", "<ul><li>a</li></ul>"),
+        ("<ul><li>{}<br></li><li>b</li></ul>", "0.0:0 0.1.0:0", "<ul><li>b</li></ul>"),
+        ("<ul><li>a[]</li><li><p>b</p></li></ul>", "0.0.0:1 0.1.0.0:0", "<ul><li>ab</li></ul>"),
+        (
+            "<ol><li>a[]</li></ol><ul><li>b</li><li>c</li></ul>",
+            "0.0.0:1 1.0.0:0",
+            "<ol><li>ab</li></ol><ul><li>c</li></ul>",
+        ),
+        ("<dl><dt>a[]</dt><dd>b</dd></dl>", "0.0.0:1 0.1.0:0", "<dl><dt>ab</dt></dl>"),
+    ] {
+        check_list_deletion("Delete", html, reported, expected);
+    }
+}
+
+#[test]
+fn deleting_selected_items_keeps_the_others_and_never_an_empty_list() {
+    for key in ["Backspace", "Delete"] {
+        for (html, reported, expected) in [
+            ("<ul><li>a[b</li><li>c]d</li></ul>", "0.0.0:1 0.1.0:1", "<ul><li>ad</li></ul>"),
+            // The spaces of the items that stay are as they were.
+            (
+                "<ul><li>a </li>{<li>b</li>}<li> c  d</li></ul>",
+                "0:1 0:2",
+                "<ul><li>a </li><li> c  d</li></ul>",
+            ),
+            ("<ul><li>a</li>{<li>b</li>}</ul>", "0.1.0:0 0.1.0:1", "<ul><li>a</li><li><br></li></ul>"),
+            ("{<ul><li>a</li><li>b</li></ul>}", "0.0.0:0 0.1.0:1", "<ul><li><br></li></ul>"),
+            (
+                "{<ul><li>a</li><li contenteditable=\"false\">b</li></ul>}",
+                "0.0.0:0 0:2",
+                "<ul><li><br></li></ul>",
+            ),
+            (
+                "<ul><li>[a</li><li><ul><li>}b</li></ul></li></ul>",
+                "0.0.0:0 0.1.0.0:0",
+                "<ul><li><ul><li>b</li></ul></li></ul>",
+            ),
+        ] {
+            check_list_deletion(key, html, reported, expected);
+        }
+    }
+}
+
+#[test]
+fn deleting_in_the_only_empty_item_reports_and_removes_the_list() {
+    for key in ["Backspace", "Delete"] {
+        for tag in ["ul", "ol"] {
+            let mut page = list_editor(&format!("<{tag}><li>{{}}<br></li></{tag}>"));
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "[reports,edits].join('|')"), ":0 :1|1", "{key}: {tag}");
+            assert_eq!(run(&mut page, "q.querySelector('ul,ol,li')===null"), "true", "{key}: {tag}");
+            write(&mut page, "x");
+            assert_eq!(run(&mut page, "q.textContent"), "x", "{key}: {tag}");
+        }
+        let html = "<ul><li>a</li><li><ol><li>{}<br></li></ol></li></ul>";
+        check_list_deletion(key, html, "0.1:0 0.1:1", "<ul><li>a</li><li><br></li></ul>");
+    }
+}
+
+#[test]
+fn an_empty_item_stays_with_the_list_that_is_in_it() {
+    let mut page = list_editor("<ul><li><br><ul><li>[]b</li></ul></li></ul>");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "q.textContent"), "b");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+}
+
+#[test]
+fn locked_items_do_not_join_and_nothing_is_reported_as_deleted() {
+    for (key, html, reported) in [
+        ("Backspace", "<ul><li contenteditable=\"false\">a</li><li>[]b</li></ul>", "0.1.0:0 0.1.0:0"),
+        ("Delete", "<ul><li>a[]</li><li contenteditable=\"false\">b</li></ul>", "0.0.0:1 0.0.0:1"),
+    ] {
+        let mut page = list_editor(html);
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "reports.join()"), reported, "{key}");
+        assert_eq!(run(&mut page, "[q.innerHTML===original,edits].join()"), "true,0", "{key}");
+    }
+}
+
+#[test]
+fn list_deletion_follows_the_selection_that_a_listener_leaves() {
+    let mut page = list_editor("<ul><li>a</li><li>[]b</li><li>c</li></ul>");
+    run(
+        &mut page,
+        "q.addEventListener('beforeinput',()=>getSelection().collapse(q.querySelectorAll('li')[2].firstChild,0),
+             {once:true})",
+    );
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<ul><li>a</li><li>bc</li></ul>");
+}
+
+#[test]
+fn scripted_deletion_keeps_the_lines_of_joined_items() {
+    let mut page = list_editor("<ul><li>a</li><li>[]b</li></ul>");
+    run(&mut page, "document.execCommand('delete')");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<ul><li>a<br>b</li></ul>");
+}
+
 #[test]
 fn deleting_a_block_boundary_cannot_move_a_locked_inline_suffix() {
     for key in ["Backspace", "Delete"] {
