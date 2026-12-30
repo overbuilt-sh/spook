@@ -606,6 +606,8 @@ impl Page {
         }
         if !is_same {
             self.shown.goal = None;
+            // The view sees even a same-URL replacement during popstate
+            // before follow() receives the new entry and its restoration mode.
             if !place.manual_scroll.get()
                 && self.shown.view.is_current_entry(&place.id)
                 && self.shown.view.viewport_requests.get() == request

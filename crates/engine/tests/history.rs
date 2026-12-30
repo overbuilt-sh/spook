@@ -293,6 +293,52 @@ fn back_restores_the_saved_offset_without_replaying_private_article_text() {
 }
 
 #[test]
+fn article_traversal_restores_only_the_active_entry_viewport_and_panel() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<div id=intro style='height:900px'>
+               <section id=pane style='overflow:auto;width:120px;height:80px'>
+                 <div style='height:1200px'></div>
+               </section>
+             </div>Destination<div style='height:600px'></div>",
+        )
+    });
+    for (replace, expected) in [(false, "#intro,auto,230,110"), (true, "#intro,manual,500,340")] {
+        let mut page = at(url.join("#intro:~:text=Destination").unwrap());
+        assert!(article_rows(&mut page).contains(&true));
+        page.evaluate(
+            "scrollTo(0,230); pane.scrollTop=110;
+             history.pushState(1,'','#next');
+             scrollTo(0,500); pane.scrollTop=340",
+        )
+        .unwrap();
+        page.wait();
+        if replace {
+            // No scroll request: only the entry change can cancel both offsets.
+            page.evaluate(
+                "onpopstate=()=>{
+                     history.replaceState(2,'');
+                     history.scrollRestoration='manual';
+                 }; 0",
+            )
+            .unwrap();
+        }
+        page.go_back();
+        page.wait();
+        let state = "[location.hash,history.scrollRestoration,scrollY,pane.scrollTop].join()";
+        assert_eq!(page.evaluate(state).unwrap(), expected);
+        expect(&mut page, "new URL(navigation.currentEntry.url).hash", "#intro");
+        page.evaluate("pane.scrollTop=45").unwrap();
+        page.scroll_to(900.0);
+        assert_eq!(article_rows(&mut page), [false; 5]);
+        page.go_forward();
+        page.wait();
+        assert_eq!(page.evaluate(state).unwrap(), "#next,auto,500,340");
+    }
+}
+
+#[test]
 fn explicit_scroll_to_the_current_offset_cancels_a_pending_article_match() {
     let url =
         serve(|path| html(path, "<div style='height:900px'></div>Destination<script>scrollTo(0,0)</script>"));
@@ -1119,6 +1165,57 @@ fn reloaded_page_can_take_over_scrolling_before_the_first_layout() {
     page.reload();
     page.wait();
     assert_eq!(page.evaluate("history.scrollRestoration + ':' + scrollY").as_deref(), Ok("manual:0"));
+}
+
+#[test]
+fn scroll_restoration_is_copied_on_push_replace_and_fragment_navigation() {
+    let mut page = load("/start");
+    let modes = page
+        .evaluate(
+            "history.scrollRestoration = 'manual';
+             history.pushState(1, '', '/pushed');
+             log.push(history.scrollRestoration);
+             history.replaceState(2, '', '/edited');
+             log.push(history.scrollRestoration);
+             location.hash = 'next';
+             log.push(history.scrollRestoration);
+             history.scrollRestoration = 'auto';
+             log.join()",
+        )
+        .unwrap();
+    assert_eq!(modes, "manual,manual,manual");
+    page.wait();
+    let state = "location.pathname + location.hash + ':' + history.scrollRestoration";
+    page.go_back();
+    expect(&mut page, state, "/edited:manual");
+    page.evaluate("history.scrollRestoration = 'auto'").unwrap();
+    page.go_back();
+    expect(&mut page, state, "/start:manual");
+    page.go_forward();
+    expect(&mut page, state, "/edited:auto");
+    page.go_forward();
+    expect(&mut page, state, "/edited#next:auto");
+}
+
+#[test]
+fn popstate_replacement_can_take_over_scroll_restoration_at_the_same_url() {
+    let mut page = load("/start");
+    page.evaluate("document.body.style.height = '3000px'; scrollTo(0, 120)").unwrap();
+    page.evaluate("history.pushState(1, '', '/next')").unwrap();
+    page.wait();
+    page.evaluate(
+        "scrollTo(0, 400);
+         onpopstate = () => {
+             history.replaceState(2, '');
+             history.scrollRestoration = 'manual';
+             scrollTo(0, 250);
+         }; 0",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    let state = "[location.pathname, history.state, history.scrollRestoration, scrollY].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "/start,2,manual,250");
 }
 
 #[test]
