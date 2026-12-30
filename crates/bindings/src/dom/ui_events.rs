@@ -203,10 +203,24 @@ pub const INPUT_EVENT: Interface = event(
         Field("isComposing", Bool),
         Method("getTargetRanges", 0, |cx| {
             let event = cx.state::<Event>()?;
-            // They are only known while the event is on its way.
-            let known = event.dispatching.get().then(|| event.field("targetRange"));
-            let ranges = known.filter(|range| range.as_object().is_some());
-            Ok(cx.vm.new_array(ranges.into_iter().collect()).into())
+            let listener = cx.node_of(event.current_target.get());
+            let mut ranges = Vec::new();
+            for &(name, value) in event.fields.borrow().iter() {
+                if !matches!(name, "scriptTargetRange" | "targetRange") {
+                    continue;
+                }
+                let Some((start, end)) = super::range::static_points(cx, value) else { continue };
+                // A range cannot be retargeted to a host: its offsets refer
+                // to the original nodes. Both endpoints must be visible.
+                if !event.was_dispatched.get()
+                    || [start.0, end.0]
+                        .into_iter()
+                        .all(|node| super::events::retarget(cx, node, listener) == node)
+                {
+                    ranges.push(value);
+                }
+            }
+            Ok(cx.vm.new_array(ranges).into())
         }),
     ],
 )
@@ -329,6 +343,9 @@ pub const BEFORE_UNLOAD_EVENT: Interface = Interface {
 pub const SUBMIT_EVENT: Interface = event("SubmitEvent", &[Field("submitter", Object)]);
 
 pub const FORM_DATA_EVENT: Interface = event("FormDataEvent", &[Field("formData", Required)]);
+
+pub const SNAP_EVENT: Interface =
+    event("SnapEvent", &[Field("snapTargetBlock", Object), Field("snapTargetInline", Object)]);
 
 pub const TOGGLE_EVENT: Interface =
     event("ToggleEvent", &[Field("oldState", Str("")), Field("newState", Str("")), Field("source", Object)]);

@@ -8,7 +8,7 @@ use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
-use super::computed::Parts;
+use super::computed::{CueClasses, CueStyle, Parts};
 use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
@@ -19,7 +19,7 @@ use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
-    Compound, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
+    Compound, CueSelector, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
     matches_states,
 };
 use crate::syntax::{
@@ -42,6 +42,8 @@ pub struct Needs {
     pub less_motion: bool,
     /// Colors that are easier to tell apart.
     pub more_contrast: bool,
+    /// The user agent enforces a limited system palette.
+    pub forced_colors: bool,
 }
 
 /// The size of the initial containing block, in CSS pixels, and what else
@@ -182,6 +184,7 @@ pub struct StyleEngine {
     page: Scope,
     /// The style sheets of the document's own tree.
     blocks: Vec<Block>,
+    cue_layers: Rc<super::cue::PageLayers>,
     shadows: Vec<Shadow>,
     forms: Forms,
     /// Which of `shadows` each shadow root has.
@@ -269,7 +272,15 @@ impl Buckets {
 /// place.
 pub(super) type Key = (u8, u32, bool, u32, Specificity, u32, usize);
 
-const UNLAYERED: u32 = u32::MAX / 2;
+pub(super) const UNLAYERED: u32 = u32::MAX / 2;
+
+pub(super) fn track_key(important: bool, specificity: Specificity, layer: u32) -> Key {
+    // Normal STYLE blocks follow the document at equal priority. Important
+    // declarations belong to the inner track context, ahead of document
+    // layers but still subject to reversed layer order within the track.
+    let depth = if important { u32::MAX } else { 0 };
+    key(Origin::Author, important, depth, false, layer, specificity, usize::MAX)
+}
 
 fn key(
     origin: Origin,
@@ -324,7 +335,7 @@ impl Viewport {
             height,
             dark: false,
             paper: None,
-            needs: Needs { less_motion: false, more_contrast: false },
+            needs: Needs { less_motion: false, more_contrast: false, forced_colors: false },
         }
     }
 }
@@ -348,6 +359,7 @@ impl StyleEngine {
             quirks: Scope::default(),
             page: Scope::default(),
             blocks: Vec::new(),
+            cue_layers: Rc::default(),
             shadows: Vec::new(),
             forms: Forms::default(),
             trees: FastMap::default(),
@@ -604,6 +616,9 @@ impl StyleEngine {
         let mut found = Matches::default();
         let mut add = |index: u32, depth: u32, proximity: u32| {
             let rule = &self.rules[index as usize];
+            if rule.selector.subject.pseudo_element == Some(PseudoElement::Cue) && !element.is_html("video") {
+                return;
+            }
             let is_part = rule.selector.subject.pseudo_element.is_some();
             if !is_part && !rule.containers.is_empty() && !lookup.matches(&rule.containers) {
                 return;
@@ -785,6 +800,9 @@ impl StyleEngine {
             parent.in_editor
         };
         let is_shared = animated.is_empty()
+            && (self.cue_layers.is_empty() || !element.is_html("video"))
+            && !styles.is_current_marker(id)
+            && !styles.marker_columns.contains_key(&id)
             && in_editor == parent.in_editor
             && language.is_none()
             && effects.is_none()
@@ -821,6 +839,9 @@ impl StyleEngine {
                 style.is_part = true;
                 if part == PseudoElement::Backdrop {
                     style.lift();
+                }
+                if part == PseudoElement::ScrollMarkerGroup {
+                    style.contain_marker_group();
                 }
                 return;
             }
@@ -963,24 +984,100 @@ impl StyleEngine {
         let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects, None);
         std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
 
+        let cue_defaults = std::cell::OnceCell::new();
+        let mut rules: Vec<super::cue::Rule> = Vec::new();
+        type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
+        let mut classes: Vec<CueRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
                 &self.rules[rule.0 as usize];
+            let column = subject.pseudo_element == Some(PseudoElement::ColumnMarker);
+            if !column && subject.current_marker && !styles.is_current_marker(id) {
+                continue;
+            }
             if !containers.is_empty() {
                 asks.set(true);
                 if !(Lookup { context, styles, node: id, own: Some(&style) }).matches(containers) {
                     continue;
                 }
             }
-            if let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part)) {
+            if let Some(name) = &subject.cue_selector {
+                // Bound the number of additional cascades per video, including
+                // selectors that do not occur in the current timeline sample.
+                let index = classes.iter().position(|(known, _)| *known == name);
+                let index = match index {
+                    Some(i) => i,
+                    None if classes.len() < 32 => {
+                        classes.push((name, Vec::new()));
+                        classes.len() - 1
+                    }
+                    None => continue,
+                };
+                self.declarations(*rule, &mut classes[index].1);
+                continue;
+            }
+            // Cascade the selected variant with all ordinary declarations too.
+            if column && let Some(index) = PARTS.iter().position(|p| *p == PseudoElement::CurrentColumnMarker)
+            {
+                self.declarations(*rule, &mut parts[index]);
+            }
+            if (!column || !subject.current_marker)
+                && let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part))
+            {
                 self.declarations(*rule, &mut parts[part]);
             }
         }
         if parts.iter().any(|part| !part.is_empty()) {
             let root = Some(root.unwrap_or(&style));
             let mut bases: [Option<Rc<ComputedStyle>>; PARTS.len()] = Default::default();
+            let mut cue_sized = false;
+            let mut cue_family = false;
+            let mut cue_line_height = false;
             let styles = PARTS.iter().zip(&mut parts).zip(&mut bases).map(|((part, matched), base)| {
+                if *part == PseudoElement::Cue {
+                    matched.retain(|(_, d)| {
+                        matches!(
+                            d.property,
+                            Longhand::FontSize
+                                | Longhand::WhiteSpaceCollapse
+                                | Longhand::TextWrapMode
+                                | Longhand::FontFamily
+                                | Longhand::LineHeight
+                                | Longhand::Opacity
+                                | Longhand::Visibility
+                                | Longhand::TextShadow
+                                | Longhand::FontWeight
+                                | Longhand::FontStyle
+                                | Longhand::Color
+                                | Longhand::BackgroundColor
+                                | Longhand::DecorationLine
+                                | Longhand::DecorationStyle
+                                | Longhand::DecorationColor
+                                | Longhand::DecorationThickness
+                                | Longhand::Custom
+                        )
+                    });
+                    cue_sized = matched.iter().any(|(_, d)| d.property == Longhand::FontSize);
+                    cue_family = matched.iter().any(|(_, d)| d.property == Longhand::FontFamily);
+                    cue_line_height = matched.iter().any(|(_, d)| d.property == Longhand::LineHeight);
+                    // Preserve the document winners' priority for later
+                    // comparison with each track. Their values are already
+                    // on the computed cue, so they need no paint override.
+                    for property in super::cue::PROPERTIES {
+                        let keys = matched.iter().filter(|(_, d)| d.property == property).map(|m| m.0);
+                        if let Some(key) = keys.max() {
+                            rules.push((key, None, property, CueStyle::default(), None, None));
+                        }
+                    }
+                    if !matched.is_empty() {
+                        // Cascade the defaults so transparent and currentColor
+                        // remain distinct from an absent declaration.
+                        let ua = key(Origin::UserAgent, false, 0, false, 0, Specificity::default(), 0);
+                        let defaults = cue_defaults.get_or_init(|| CUE_DEFAULTS);
+                        matched.extend(defaults.iter().map(|d| (ua, d)));
+                    }
+                }
                 // Without content there is no box, whatever else is set.
                 let boxless = context.instead.is_none()
                     && matches!(part, PseudoElement::Before | PseudoElement::After)
@@ -989,20 +1086,112 @@ impl StyleEngine {
                     return None;
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
+                let mut marker_parent;
+                let parent = if matches!(
+                    part,
+                    PseudoElement::ScrollMarker
+                        | PseudoElement::ColumnMarker
+                        | PseudoElement::CurrentColumnMarker
+                ) {
+                    // The group may change independently of the originating
+                    // element. Resolve inherited interactivity when collected.
+                    marker_parent = style.clone();
+                    marker_parent.interactivity_inert = None;
+                    &marker_parent
+                } else {
+                    &style
+                };
                 let (mut computed, mut own) =
-                    compute(matched, Some(&style), &style, root, effects, Some(*part));
-                std::iter::once(&mut computed).chain(&mut own).for_each(|style| settle(style, Some(*part)));
+                    compute(matched, Some(&style), parent, root, effects, Some(*part));
+                for result in std::iter::once(&mut computed).chain(&mut own) {
+                    settle(result, Some(*part));
+                    // The video's own text shadow is outside the cue tree.
+                    if *part == PseudoElement::Cue && !rules.iter().any(|r| r.2 == Longhand::TextShadow) {
+                        result.text_shadows = None;
+                    }
+                }
+                if *part == PseudoElement::Cue {
+                    // Keep the document winners in the merged rule set for
+                    // responsive layout and inherited cue visibility.
+                    for (_, _, property, value, _, _) in &mut rules {
+                        match property {
+                            Longhand::Visibility => value.visible = Some(computed.visible),
+                            Longhand::WhiteSpaceCollapse => value.spaces = Some(computed.white_space.spaces),
+                            Longhand::TextWrapMode => value.wraps = Some(computed.white_space.wraps),
+                            _ => {}
+                        }
+                    }
+                }
                 let computed = Rc::new(computed);
                 *base = Some(own.map_or_else(|| computed.clone(), Rc::new));
                 Some(computed)
             });
             let styles: Vec<_> = styles.collect();
             if effects.is_some() {
-                base.get_or_insert_with(|| style.clone()).parts = Parts::of(bases);
+                base.get_or_insert_with(|| style.clone()).parts =
+                    Parts::of(bases, cue_sized, cue_family, cue_line_height);
             }
-            style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(Parts::of);
+            style.parts = <[_; PARTS.len()]>::try_from(styles)
+                .ok()
+                .and_then(|s| Parts::of(s, cue_sized, cue_family, cue_line_height));
+        }
+        let has_layers = !self.cue_layers.is_empty() && element.is_html("video");
+        if !classes.is_empty() || !rules.is_empty() || has_layers {
+            let parent = style.parts.as_ref().and_then(|p| p.cue.as_deref()).unwrap_or(&style);
+            for (name, mut matched) in classes {
+                matched.retain(|(_, d)| {
+                    matches!(
+                        d.property,
+                        Longhand::Color
+                            | Longhand::Visibility
+                            | Longhand::BackgroundColor
+                            | Longhand::FontWeight
+                            | Longhand::FontStyle
+                            | Longhand::DecorationLine
+                            | Longhand::Custom
+                    )
+                });
+                if matched.is_empty() {
+                    continue;
+                }
+                let part = Some(PseudoElement::Cue);
+                let (computed, _) = compute(&mut matched, Some(&style), parent, root, &[], part);
+                // Class, voice and language rules compete in the same cascade.
+                for property in super::cue::PROPERTIES {
+                    let Some((key, _)) = matched.iter().rev().find(|(_, d)| d.property == property) else {
+                        continue;
+                    };
+                    let mut value = CueStyle::default();
+                    match property {
+                        Longhand::Visibility => value.visible = Some(computed.visible),
+                        Longhand::Color => value.color = Some(computed.color),
+                        Longhand::BackgroundColor => value.background = Some(computed.background_color),
+                        Longhand::FontWeight => value.weight = Some(computed.font_weight),
+                        Longhand::FontStyle => value.slant = Some(computed.font_style),
+                        _ => value.underline = Some(computed.own_decoration().is_some_and(|d| d.lines.under)),
+                    }
+                    rules.push((*key, Some(name.clone()), property, value, None, None));
+                }
+            }
+            rules.sort_by_key(|rule| rule.0);
+            if !rules.is_empty() || has_layers {
+                let layers = if has_layers {
+                    super::cue::Layers::Page(self.cue_layers.clone())
+                } else {
+                    Default::default()
+                };
+                let classes = CueClasses((!rules.is_empty()).then(|| rules.into()), layers);
+                for target in std::iter::once(&mut style).chain(&mut base) {
+                    Rc::make_mut(target.parts.get_or_insert_default()).cue_classes = classes.clone();
+                }
+            }
         }
         for style in std::iter::once(&mut style).chain(&mut base) {
+            if let Some(parts) = &mut style.parts
+                && let Some(columns) = styles.marker_columns.get(&id)
+            {
+                Rc::make_mut(parts).marker_columns = *columns;
+            }
             style.asks_attributes = asks_attributes.get();
             style.counts_siblings = counts_siblings.get();
         }
@@ -1022,7 +1211,8 @@ impl StyleEngine {
         style: &ComputedStyle,
         root: Option<&ComputedStyle>,
         name: Option<&str>,
-    ) -> [Option<Color>; 2] {
+        svg: bool,
+    ) -> ([Option<Color>; 2], Option<crate::decoration::TextDecoration>) {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
         let part = if name.is_some() { PseudoElement::Highlight } else { PseudoElement::Selection };
@@ -1043,9 +1233,19 @@ impl StyleEngine {
                     && (name.is_none() || !matches!(d.value, Value::Inherit | Value::Unset))
             })
         };
-        let (has_ink, has_background) = (is_set(Longhand::Color), is_set(Longhand::BackgroundColor));
-        if !has_ink && !has_background {
-            return [None; 2];
+        let fill = crate::svg::SvgProperty::Fill;
+        let has_fill = svg && is_set(Longhand::Svg(fill));
+        let has_ink = is_set(Longhand::Color)
+            && !(svg
+                && declarations
+                    .iter()
+                    .rev()
+                    .find(|d| d.property == Longhand::Color)
+                    .is_some_and(|d| matches!(d.value, Value::CurrentColor)));
+        let has_background = is_set(Longhand::BackgroundColor);
+        let has_line = !svg && name.is_some() && is_set(Longhand::DecorationLine);
+        if !has_ink && !has_background && !has_fill && !has_line {
+            return ([None; 2], None);
         }
         let root = Some(root.unwrap_or(style));
         let cascaded = Cascaded {
@@ -1055,7 +1255,20 @@ impl StyleEngine {
             facts: OwnFacts::default(),
         };
         let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
-        [has_background.then_some(own.background_color), has_ink.then_some(own.color)]
+        let ink = if has_fill {
+            use crate::svg::{SvgColor, SvgValue};
+            match own.svg.get(fill) {
+                Some(SvgValue::Color(SvgColor::None)) => Some(Color::TRANSPARENT),
+                Some(SvgValue::Color(SvgColor::Current)) if !has_ink => None,
+                Some(SvgValue::Color(color)) => own.svg_paint(color),
+                None => Some(Color::BLACK),
+                _ => None,
+            }
+        } else {
+            has_ink.then_some(own.color)
+        };
+        let line = has_line.then(|| own.own_decoration().cloned().unwrap_or_default());
+        ([has_background.then_some(own.background_color), ink], line)
     }
 
     fn declarations<'a>(&'a self, (index, depth, near): Match, out: &mut Vec<(Key, &'a Declaration)>) {
@@ -1138,20 +1351,101 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 6] = [
+pub const PARTS: [PseudoElement; 11] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
     PseudoElement::FirstLetter,
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
+    PseudoElement::ScrollMarker,
+    PseudoElement::ScrollMarkerGroup,
+    PseudoElement::ColumnMarker,
+    PseudoElement::CurrentColumnMarker,
+    PseudoElement::Cue,
+];
+
+const CUE_DEFAULTS: [Declaration; 6] = [
+    Declaration {
+        property: Longhand::WhiteSpaceCollapse,
+        value: Value::WhiteSpace(crate::WhiteSpace {
+            spaces: crate::text::Spaces::PreserveBreaks,
+            wraps: true,
+        }),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::TextWrapMode,
+        value: Value::Flag(true),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::FontWeight,
+        value: Value::FontWeight(400),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::FontStyle,
+        value: Value::FontStyle(crate::FontStyle::Normal),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::Color,
+        value: Value::Color(Color::WHITE),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::BackgroundColor,
+        value: Value::Color(Color { r: 0, g: 0, b: 0, a: 204 }),
+        important: false,
+        logical: false,
+    },
 ];
 
 impl Parts {
     /// In the order of [`PARTS`].
-    fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()]) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop] = styles;
-        let parts = Self { before, after, marker, first_letter, placeholder, backdrop };
+    fn of(
+        styles: [Option<Rc<ComputedStyle>>; PARTS.len()],
+        cue_sized: bool,
+        cue_family: bool,
+        cue_line_height: bool,
+    ) -> Option<Rc<Self>> {
+        let [
+            before,
+            after,
+            marker,
+            first_letter,
+            placeholder,
+            backdrop,
+            scroll_marker,
+            scroll_marker_group,
+            column_marker,
+            current_column_marker,
+            cue,
+        ] = styles;
+        let parts = Self {
+            before,
+            after,
+            marker,
+            first_letter,
+            placeholder,
+            backdrop,
+            scroll_marker,
+            scroll_marker_group,
+            column_marker,
+            current_column_marker,
+            marker_columns: (0, None),
+            cue,
+            cue_sized,
+            cue_family,
+            cue_line_height,
+            cue_classes: CueClasses::default(),
+        };
         (parts != Self::default()).then(|| parts.into())
     }
 
@@ -1164,6 +1458,11 @@ impl Parts {
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
+            PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
+            PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
+            PseudoElement::ColumnMarker => self.column_marker.as_ref(),
+            PseudoElement::CurrentColumnMarker => self.current_column_marker.as_ref(),
+            PseudoElement::Cue => self.cue.as_ref(),
             _ => None,
         }
     }
@@ -1178,7 +1477,7 @@ fn cascade<'a>(matched: &mut [(Key, &'a Declaration)]) -> Vec<&'a Declaration> {
 
 /// Orders layers: by when they were first named, with inner ones before what
 /// is directly in the layer around them.
-fn rank(layers: &[LayerName]) -> Vec<u32> {
+pub(super) fn rank(layers: &[LayerName]) -> Vec<u32> {
     let place = |path: &[String], sheet: usize| {
         let mut place: Vec<usize> = (1..=path.len())
             .map(|end| {

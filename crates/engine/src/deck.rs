@@ -2,6 +2,8 @@
 //! picture. Where they are painted is where the element is, so that whatever
 //! covers it covers them too.
 
+mod captions;
+
 use spook_bindings::media_controls::{Act, Look};
 use spook_css::{Color, ComputedStyle, FontFamily, FontRequest, FontStyle};
 use spook_dom::NodeId;
@@ -23,7 +25,74 @@ const LETTER: f32 = 6.6;
 /// `[x, y, width, height]`
 type Area = [f32; 4];
 
-pub type Decks = HashMap<NodeId, Deck>;
+#[derive(Clone, Copy)]
+pub struct Film {
+    pub picture: Area,
+    pub radii: Radii,
+    pub viewport: spook_css::Viewport,
+}
+
+#[derive(Default)]
+pub struct Decks {
+    pub controls: HashMap<NodeId, Deck>,
+    captions: HashMap<NodeId, captions::Caption>,
+}
+
+impl Decks {
+    pub fn set_captions(&mut self, node: NodeId, cues: Vec<captions::TrackCue>) -> bool {
+        if cues.is_empty() {
+            return self.captions.remove(&node).is_some();
+        }
+        if let Some(caption) = self.captions.get_mut(&node) {
+            let controls = self.controls.get(&node).is_some_and(|deck| deck.shows);
+            return caption.update(cues, controls);
+        }
+        self.captions.insert(node, captions::Caption::new(cues));
+        true
+    }
+
+    pub fn controls_hidden(&self, node: NodeId) {
+        if let Some(caption) = self.captions.get(&node) {
+            caption.controls_hidden();
+        }
+    }
+
+    pub fn draw(
+        &self,
+        node: NodeId,
+        area: Area,
+        style: &ComputedStyle,
+        film: Option<Film>,
+        fonts: &Fonts,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        let deck = self.controls.get(&node);
+        if let Some(film) = film
+            && let Some(caption) = self.captions.get(&node)
+        {
+            // Native controls span the element. Letterboxing can put some or
+            // all of their height below the actual video viewport.
+            let [_, y, _, height] = film.picture;
+            let bottom = area[1] + area[3];
+            let bar_top = bottom - (HEIGHT * style.scale).min(area[3]);
+            let overlap = (y + height - bar_top).max(0.0).min(height);
+            let bar = if deck.is_some_and(|deck| deck.shows) { overlap } else { 0.0 };
+            // Rounded corners belong to the element, not the inset picture.
+            let inset = film.picture != area;
+            if inset {
+                items.push(DisplayItem::PushClip { rect: area, radii: film.radii });
+            }
+            let radii = if inset { Radii::default() } else { film.radii };
+            caption.draw_fitted(film.picture, (radii, film.viewport), (bar, overlap), style, fonts, items);
+            if inset {
+                items.push(DisplayItem::Pop);
+            }
+        }
+        if let Some(deck) = deck {
+            deck.draw(area, style, fonts, items);
+        }
+    }
+}
 
 /// The controls of one element.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

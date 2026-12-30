@@ -739,7 +739,7 @@ fn language_uses_the_xml_namespace() {
 
 /// Whether a language is in a range:
 /// <https://drafts.csswg.org/selectors/#lang-pseudo>
-fn speaks(language: &str, range: &str) -> bool {
+pub(crate) fn speaks(language: &str, range: &str) -> bool {
     if language.is_empty() || range.is_empty() {
         return language.is_empty() && range.is_empty();
     }

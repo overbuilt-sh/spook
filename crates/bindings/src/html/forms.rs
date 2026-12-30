@@ -66,6 +66,10 @@ fn is_member(document: &Document, form: NodeId, node: NodeId) -> bool {
         && !document.element(node).is_some_and(|e| e.is_html("input") && e.input_type() == "image")
 }
 
+fn is_form_image(document: &Document, form: NodeId, node: NodeId) -> bool {
+    document.element(node).is_some_and(|e| e.is_html("img")) && implicit_owner(document, node) == Some(form)
+}
+
 /// What `form.elements` has.
 pub fn listed(document: &Document, form: NodeId) -> Vec<NodeId> {
     document.descendants(document.root_of(form)).filter(|n| is_member(document, form, *n)).collect()
@@ -192,8 +196,6 @@ pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     cx.world.input.submitting.borrow_mut().retain(|n| *n != form);
     if goes_on {
-        // This replaces what listeners submitted.
-        navigable::forget_plans(cx, form);
         submit(cx, form, submitter);
     }
 }
@@ -209,12 +211,14 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     let charset = form_data::charset_of(cx, form);
     let Some(entries) = form_data::entry_list(cx, form, submitter, charset) else { return };
+    // Both submit and formdata listeners can change the button's type.
+    // Keep the original event source and entries, but read overrides only
+    // from an element that is still a submit button at navigation time.
+    let button = submitter.filter(|node| is_submit_button(&cx.world.document.borrow(), *node));
     let choose = |own: &str, of_form: &str| {
-        let value =
-            submitter.and_then(|n| mutation::attr(cx, n, own)).or_else(|| mutation::attr(cx, form, of_form));
-        value.unwrap_or_default()
+        button.and_then(|n| mutation::attr(cx, n, own)).or_else(|| mutation::attr(cx, form, of_form))
     };
-    let method = choose("formmethod", "method").to_ascii_lowercase();
+    let method = choose("formmethod", "method").unwrap_or_default().to_ascii_lowercase();
     if method == "dialog" {
         let dialog = {
             let document = cx.world.document.borrow();
@@ -226,19 +230,22 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         }
         return;
     }
-    let action = choose("formaction", "action");
+    let action = choose("formaction", "action").unwrap_or_default();
     let url = if action.is_empty() {
         Some(cx.world.info(form).url.borrow().clone())
     } else {
         cx.world.resolve(form, &action)
     };
     let Some(mut url) = url else { return };
-    let own = submitter.and_then(|n| mutation::attr(cx, n, "formtarget"));
-    let target = super::activation::target_of(cx, form, own);
+    let target = super::activation::target_of(cx, form, choose("formtarget", "target"));
+    let rel = mutation::attr(cx, form, "rel").unwrap_or_default();
+    let has = |name: &str| rel.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case(name));
+    let is_apart = has("noopener") || has("noreferrer");
+    let has_opener = !is_apart && (has("opener") || !target.eq_ignore_ascii_case("_blank"));
     let window = cx.world.window_for(form).unwrap_or_else(|| cx.window());
     let element = submitter.or(Some(form));
     let reason = Cause { is_by_user: cx.world.input.is_by_user.get(), element };
-    let chosen = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, true, Some(&url)));
+    let chosen = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, has_opener, Some(&url)));
     let Some((target, _)) = chosen else { return };
     let is_own = Rc::ptr_eq(&target, &window.navigable);
     let kind = Some(navigable::kind_for(cx, &target)).filter(|kind| is_own && *kind == Kind::Replace);
@@ -254,12 +261,7 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         return;
     }
     let client = cx.world.info(form).client();
-    let rel = mutation::attr(cx, form, "rel").unwrap_or_default().to_ascii_lowercase();
-    let referrer_policy = if rel.split_ascii_whitespace().any(|word| word == "noreferrer") {
-        ReferrerPolicy::NoReferrer
-    } else {
-        ReferrerPolicy::Unset
-    };
+    let referrer_policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
     if method != "post" || url.scheme() == "file" {
         url.set_query(Some(&form_data::to_query(cx, &entries, charset)));
         let mut request = Request::get(url, client);
@@ -270,7 +272,7 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         });
         return;
     }
-    let (body, kind) = match form_data::encoding_of(cx, form, submitter).as_str() {
+    let (body, kind) = match form_data::encoding_of(cx, form, button).as_str() {
         "multipart/form-data" => {
             let (body, boundary) = form_data::to_multipart(cx, &entries, charset);
             (body, format!("multipart/form-data; boundary={boundary}"))
@@ -298,12 +300,22 @@ pub(super) enum Reset {
     Activation,
 }
 
-/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>
-pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
+/// <https://html.spec.whatwg.org/multipage/forms.html#dom-form-reset>
+/// Only the method takes the reset lock. A reset button's activation runs
+/// the reset algorithm directly, even inside a method's reset listener.
+pub(super) fn reset_method(cx: &mut Cx) -> JsResult {
+    let form = cx.this_node()?;
     if cx.world.input.resetting.borrow().contains(&form) {
-        return;
+        return Ok(Value::Undefined);
     }
     cx.world.input.resetting.borrow_mut().push(form);
+    reset(cx, form, Reset::Method);
+    cx.world.input.resetting.borrow_mut().retain(|n| *n != form);
+    Ok(Value::Undefined)
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>
+pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
     if events::fire_at(cx, form, "reset", true, true) {
         let nodes = listed_with_images(&cx.world.document.borrow(), form);
         for node in nodes {
@@ -371,7 +383,6 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
             }
         }
     }
-    cx.world.input.resetting.borrow_mut().retain(|n| *n != form);
 }
 
 /// The default follows the descendants until the first assignment to value.
@@ -518,6 +529,61 @@ fn selectable(kind: &str) -> bool {
     matches!(kind, "text" | "search" | "tel" | "url" | "password")
 }
 
+// A range's current value is sanitized when its scale changes. Reading
+// the old attribute again when a constraint is relaxed would undo that
+// sanitization. A clean value must still follow subsequent default changes.
+pub(super) fn range_constraint_changed(element: &mut Element, name: &str, old: Option<&str>) {
+    let extra = element.extra.as_deref();
+    let stored = extra.and_then(|e| e.value.as_deref());
+    let dirty = stored.is_some() && !extra.is_some_and(|e| e.value_from_type);
+    if name == "value" && !dirty {
+        // The new default replaces a clean value, including a cached one.
+        return;
+    }
+    let attribute = element.attr("value").unwrap_or("");
+    let scale = Slider::new(element);
+    let next = if let Some(value) = stored {
+        scale.sanitize(value)
+    } else {
+        // The initial value may have been clamped or snapped even before
+        // the first read. Reconstruct only the previous scale's attributes.
+        let attrs = ["min", "max", "step", "value"]
+            .into_iter()
+            .filter_map(|key| {
+                let value = if key == name { old } else { element.attr(key) };
+                value.map(|s| spook_dom::Attribute::new(key, s))
+            })
+            .collect();
+        let previous = Slider::new(&Element::new("input", attrs));
+        scale.snap(previous.sanitize(attribute))
+    };
+    let keep = dirty || next != scale.sanitize(attribute);
+    if keep || stored.is_some() {
+        let extra = element.extra_mut();
+        extra.value = keep.then(|| next.to_string());
+        extra.value_from_type = keep && !dirty;
+    }
+}
+
+fn outgoing_value(element: &Element, old: &str, new: &str) -> String {
+    let attribute = element.attr("value").unwrap_or("");
+    let extra = element.extra.as_deref();
+    let current = extra.and_then(|e| e.value.as_deref());
+    if access(old) != Access::Value {
+        return attribute.to_owned();
+    }
+    // An empty color input displays black without storing a live value.
+    // Don't turn that fallback into text. An explicit assignment (even
+    // black) has a stored value, and reflected modes take the old IDL value.
+    if old == "color" && access(new) == Access::Value && current.is_none() && attribute.is_empty() {
+        return String::new();
+    }
+    if old == "number" && extra.is_some_and(|e| e.user_edited) {
+        return spook_dom::forms::number::submitted(current.unwrap_or(""));
+    }
+    sanitize_as(element, old, current.unwrap_or(attribute))
+}
+
 /// <https://html.spec.whatwg.org/multipage/input.html#the-input-element>
 /// Carry the current value across a change of state. The element already
 /// has its new type, so read the outgoing value using the previous rules.
@@ -539,13 +605,7 @@ pub(super) fn type_changed(cx: &mut Cx, node: NodeId, old: Option<&str>, new: Op
     let current = extra.and_then(|e| e.value.as_deref());
     let was_value = access(old) == Access::Value;
     let dirty = was_value && current.is_some() && !extra.is_some_and(|e| e.value_from_type);
-    let outgoing = if !was_value {
-        attribute.to_owned()
-    } else if old == "number" && extra.is_some_and(|e| e.user_edited) {
-        spook_dom::forms::number::submitted(current.unwrap_or(""))
-    } else {
-        sanitize_as(element, old, current.unwrap_or(attribute))
-    };
+    let outgoing = outgoing_value(element, old, new);
     if access(new) != Access::Value {
         if let Some(extra) = tree.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
             extra.value = None;
@@ -756,6 +816,21 @@ fn step_of(element: &Element) -> Option<f64> {
         _ => (1.0, 1.0),
     };
     spook_dom::forms::number::step(element, default).map(|step| step * scale)
+}
+
+fn step_mismatch(element: &Element, number: f64) -> bool {
+    step_of(element).is_some_and(|step| {
+        let steps = (number - step_base(element)) / step;
+        (steps - steps.round()).abs() > 1e-7
+    })
+}
+
+pub(super) fn allowed_date(element: &Element, text: &str) -> bool {
+    text.is_empty()
+        || as_number(element, text).is_some_and(|n| {
+            !range_errors(element, Some(n)).is_some_and(|(below, above)| below || above)
+                && !step_mismatch(element, n)
+        })
 }
 
 fn step_base(element: &Element) -> f64 {
@@ -1462,6 +1537,48 @@ fn context(vm: &mut Vm, object: ObjectId) -> Option<(Cx<'_>, NodeId)> {
     Some((cx, node))
 }
 
+// Forget aliases at the owner change, even if the control returns before
+// the next lookup. Renaming a control alone leaves its aliases intact.
+pub(crate) fn prune_past_names(cx: &Cx) {
+    let mut maps = cx.world.form_past_names.borrow_mut();
+    if maps.is_empty() {
+        return;
+    }
+    let document = cx.world.document.borrow();
+    maps.retain(|form, names| {
+        names.retain(|_, node| {
+            let current = if document.element(*node).is_some_and(|e| e.is_html("img")) {
+                implicit_owner(&document, *node)
+            } else {
+                owner(&document, *node)
+            };
+            current == Some(*form)
+        });
+        !names.is_empty()
+    });
+}
+
+// Assignment and deletion need only visibility. Calling the named getter
+// here would remember aliases for fields the script has never read.
+fn visible_form_name(vm: &mut Vm, object: ObjectId, key: PropertyKey) -> bool {
+    if vm.is_symbol(key) || vm.has_ordinary_own_property(object, key) {
+        return false;
+    }
+    let name = vm.key_name(key).to_string();
+    let Some((cx, form)) = context(vm, object) else { return false };
+    if name.is_empty() {
+        return false;
+    }
+    if cx.world.form_past_names.borrow().get(&form).is_some_and(|names| names.contains_key(&name)) {
+        return true;
+    }
+    let document = cx.world.document.borrow();
+    document
+        .named_in_any_order(document.root_of(form), &name)
+        .into_iter()
+        .any(|node| is_member(&document, form, node) || is_form_image(&document, form, node))
+}
+
 /// `form[0]` and `form.name`
 pub struct FormObject;
 
@@ -1477,35 +1594,54 @@ impl HostClass for FormObject {
             let node = listed(&cx.world.document.borrow(), form).get(index as usize).copied();
             return node.map(|n| Ok((cx.wrap(n)?, SHOWN))).transpose();
         }
-        if name.is_empty() {
+        if name.is_empty() || cx.vm.has_ordinary_own_property(object, key) {
             return Ok(None);
         }
-        let named: Vec<NodeId> = {
+        let (named, images) = {
             let document = cx.world.document.borrow();
             // Even reading form.matches or form.submit comes through here.
-            // Only a collection of multiple matches needs tree order, and
-            // namedItem below supplies it from the live collection.
+            // Only multiple matches need tree order, supplied by the live list.
             let candidates = document.named_in_any_order(document.root_of(form), &name);
             let mut found: Vec<_> =
                 candidates.iter().copied().filter(|n| is_member(&document, form, *n)).collect();
-            if found.is_empty() {
-                found = candidates
-                    .into_iter()
-                    .filter(|n| document.element(*n).is_some_and(|e| e.is_html("img")))
-                    .filter(|n| implicit_owner(&document, *n) == Some(form))
-                    .collect();
+            let images = found.is_empty();
+            if images {
+                found = candidates.into_iter().filter(|n| is_form_image(&document, form, *n)).collect();
             }
-            found
+            (found, images)
         };
         let value = match named[..] {
-            [] => return Ok(None),
-            [one] => cx.wrap(one)?,
+            [] => {
+                let maps = cx.world.form_past_names.borrow();
+                let Some(&node) = maps.get(&form).and_then(|names| names.get(&name)) else {
+                    return Ok(None);
+                };
+                drop(maps);
+                cx.wrap(node)?
+            }
+            [one] => {
+                cx.world.form_past_names.borrow_mut().entry(form).or_default().insert(name, one);
+                cx.wrap(one)?
+            }
             _ => {
-                let elements = elements(&mut cx)?;
-                let method = cx.vm.key("namedItem");
-                let method = cx.vm.get_value(elements, method)?;
-                let name = cx.vm.new_string(&name);
-                cx.vm.call(method, elements, &[name])?
+                // A retained list keeps its original category even when a
+                // subsequent lookup would now prefer controls over images.
+                let cache_key = (form, images, name.clone());
+                if let Some(&list) = cx.world.form_lists.borrow().get(&cache_key) {
+                    return Ok(Some((Value::Object(list), Flags::CONFIGURABLE)));
+                }
+                let belongs = if images { is_form_image } else { is_member };
+                let list =
+                    collection::live_in_tree(&mut cx, "RadioNodeList", form, move |document, node| {
+                        document.element(node).is_some_and(|e| {
+                            (e.attr("id") == Some(name.as_str()) || e.attr("name") == Some(name.as_str()))
+                                && belongs(document, form, node)
+                        })
+                    })?;
+                if let Value::Object(id) = list {
+                    cx.world.form_lists.borrow_mut().insert(cache_key, id);
+                }
+                list
             }
         };
         Ok(Some((value, Flags::CONFIGURABLE)))
@@ -1515,13 +1651,55 @@ impl HostClass for FormObject {
         if matches!(key, PropertyKey::Index(_)) {
             return Ok(Some(false));
         }
-        Ok(self.get(vm, object, key)?.map(|_| false))
+        Ok(visible_form_name(vm, object, key).then_some(false))
+    }
+
+    fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        if let PropertyKey::Index(index) = key {
+            let Some((cx, form)) = context(vm, object) else { return Ok(None) };
+            let count = listed(&cx.world.document.borrow(), form).len();
+            return Ok(Some(index as usize >= count));
+        }
+        Ok(visible_form_name(vm, object, key).then_some(false))
     }
 
     fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
         let Some((cx, form)) = context(vm, object) else { return Ok(Vec::new()) };
-        let count = listed(&cx.world.document.borrow(), form).len();
-        Ok((0..count as u32).map(PropertyKey::Index).collect())
+        let document = cx.world.document.borrow();
+        let maps = cx.world.form_past_names.borrow();
+        // Group aliases by target, preserving insertion order within each group.
+        let mut past = spook_js::FastMap::<NodeId, Vec<&str>>::default();
+        if let Some(entries) = maps.get(&form) {
+            for (name, node) in entries {
+                past.entry(*node).or_default().push(name);
+            }
+        }
+        let mut keys = Vec::new();
+        let mut names = indexmap::IndexSet::<&str>::new();
+        for node in document.descendants(document.root_of(form)) {
+            let Some(element) = document.element(node) else { continue };
+            let listed = is_member(&document, form, node);
+            if listed {
+                keys.push(PropertyKey::Index(keys.len() as u32));
+            }
+            if listed || is_form_image(&document, form, node) {
+                names.extend([element.attr("id"), element.attr("name")].into_iter().flatten());
+            }
+            if let Some(aliases) = past.remove(&node) {
+                names.extend(aliases);
+            }
+        }
+        // Numeric keys use only the indexed getter. Ordinary own properties
+        // are appended separately by the VM and hide matching named properties.
+        for name in names {
+            if !name.is_empty()
+                && let key @ PropertyKey::Atom(_) = cx.vm.key(name)
+                && !cx.vm.has_ordinary_own_property(object, key)
+            {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
     }
 }
 
@@ -1707,17 +1885,20 @@ pub(super) fn is_candidate(document: &Document, node: NodeId) -> bool {
         return false;
     }
     let is_kind = match element.name.as_str() {
-        "input" => !matches!(element.input_type(), "hidden" | "reset" | "button"),
+        // Even input states where readonly does not affect editing are
+        // barred from constraint validation when the attribute is present.
+        "input" => {
+            element.attr("readonly").is_none()
+                && !matches!(element.input_type(), "hidden" | "reset" | "button")
+        }
         "button" => is_submit_button(document, node),
-        "select" | "textarea" => true,
+        "select" => true,
+        "textarea" => element.attr("readonly").is_none(),
         _ => element.is_custom_control() && element.attr("readonly").is_none(),
     };
     let in_list =
         || document.ancestors(node).any(|n| document.element(n).is_some_and(|e| e.is_html("datalist")));
-    is_kind
-        && !document.is_disabled(node)
-        && !(element.is_text_control() && element.attr("readonly").is_some())
-        && !in_list()
+    is_kind && !document.is_disabled(node) && !in_list()
 }
 
 /// The first option of a dropdown can be a placeholder through ordinary
@@ -1745,6 +1926,11 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
 fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
     let mut found = Vec::new();
     let Some(element) = document.element(node) else { return found };
+    // validationMessage uses the first failure. Keep the author's message
+    // visible even when the value also fails a built-in constraint.
+    if element.extra.as_ref().is_some_and(|e| e.custom_invalid) {
+        found.push(Flaw::CustomError);
+    }
     {
         let kind = if element.name == "input" { element.input_type() } else { element.name.as_str() };
         let text = if kind == "select" { String::new() } else { value(document, node) };
@@ -1820,16 +2006,10 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
                     found.push(Flaw::RangeOverflow);
                 }
             }
-            if let Some(step) = step_of(element) {
-                let steps = (number - step_base(element)) / step;
-                if (steps - steps.round()).abs() > 1e-7 {
-                    found.push(Flaw::StepMismatch);
-                }
+            if step_mismatch(element, number) {
+                found.push(Flaw::StepMismatch);
             }
         }
-    }
-    if element.extra.as_ref().is_some_and(|e| e.custom_invalid) {
-        found.push(Flaw::CustomError);
     }
     found
 }
@@ -1917,6 +2097,7 @@ fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool
     let targets: Vec<_> = invalid.iter().filter_map(|node| cx.wrap(*node).ok()).collect();
     cx.hold(&targets);
     let before = cx.world.document.borrow().interaction().focused;
+    let revision = cx.world.input.focus_revision.get();
     let mut unhandled = Vec::new();
     for node in invalid {
         if events::fire_at(cx, node, "invalid", false, true) && report {
@@ -1924,16 +2105,41 @@ fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool
         }
     }
     // Canceling an event suppresses reporting, but the form is still invalid.
-    if report && cx.world.document.borrow().interaction().focused == before {
+    // Respect a listener that moved focus elsewhere. Removing the focused
+    // field clears focus, so the next unhandled field still needs reporting.
+    let after = cx.world.document.borrow().interaction().focused;
+    let lost_field = after.is_none()
+        && before.is_some_and(|id| {
+            let document = cx.world.document.borrow();
+            !document.is_connected(id) || document.is_disabled(id)
+        });
+    let unchanged = after == before && cx.world.input.focus_revision.get() == revision;
+    if report && (lost_field || unchanged) {
         for node in unhandled {
-            if form.is_some_and(|form| owner(&cx.world.document.borrow(), node) != Some(form))
-                || !is_invalid(cx, node)
-            {
-                continue;
-            }
-            if let Some(target) = correction(cx, node) {
-                super::focus::set(cx, Some(target), true);
-                if cx.world.document.borrow().interaction().focused == Some(target) {
+            let candidate = |cx: &Cx| {
+                let document = cx.world.document.borrow();
+                if !document.is_connected(node)
+                    || owner(&document, node) != form
+                    || valid_control(&document, node) != Some(false)
+                {
+                    return None;
+                }
+                drop(document);
+                correction(cx, node)
+            };
+            if let Some(target) = candidate(cx) {
+                let stale = |cx: &Cx| candidate(cx) != Some(target);
+                super::focus::focus_correction(cx, target, &stale);
+                let focused = cx.world.document.borrow().interaction().focused;
+                // A focus listener can also correct or reassign its own
+                // control. Keep looking unless it chose a different target.
+                if focused.is_some_and(|id| id != target) {
+                    break;
+                }
+                if stale(cx) {
+                    continue;
+                }
+                if focused == Some(target) {
                     cx.view_of(target).reveal(target);
                 }
                 break;
@@ -1949,7 +2155,9 @@ pub fn check_form(cx: &mut Cx, form: NodeId, report: bool) -> bool {
 }
 
 pub(super) fn check_control(cx: &mut Cx, node: NodeId, report: bool) -> bool {
-    validate(cx, None, &[node], report)
+    // An unassociated control must still be unassociated when we report.
+    let form = owner(&cx.world.document.borrow(), node);
+    validate(cx, form, &[node], report)
 }
 
 pub const VALIDATION: &[Member] = &[
@@ -1984,7 +2192,7 @@ pub const VALIDATION: &[Member] = &[
     }),
     Method("setCustomValidity", 1, |cx| {
         let node = cx.this_node()?;
-        let message = cx.string(0)?;
+        let message = cx.string(0)?.replace("\r\n", "\n").replace('\r', "\n");
         mark_custom_error(cx, node, !message.is_empty());
         let message = cx.vm.new_string(&message);
         cx.set_cached("customValidity", message);
@@ -2000,6 +2208,56 @@ pub fn selected_bytes(text: &str, (start, end): (u32, u32)) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamping_does_not_change_the_dirty_flag_even_when_values_match() {
+        for dirty in [false, true] {
+            let mut input = Element::new(
+                "input",
+                vec![
+                    spook_dom::Attribute::new("type", "range"),
+                    spook_dom::Attribute::new("value", "85"),
+                    spook_dom::Attribute::new("max", "40"),
+                ],
+            );
+            if dirty {
+                input.extra_mut().value = Some("85".into());
+            }
+            range_constraint_changed(&mut input, "max", None);
+            input.attributes.pop();
+            range_constraint_changed(&mut input, "max", Some("40"));
+            let extra = input.extra.as_deref().unwrap();
+            assert_eq!(extra.value.as_deref(), Some("40"));
+            assert_eq!(extra.value_from_type, !dirty);
+            assert_eq!(input.attr("value"), Some("85"));
+        }
+    }
+
+    #[test]
+    fn color_fallback_is_distinct_from_a_stored_color_on_type_change() {
+        let mut input = Element::new("input", Vec::new());
+        assert_eq!(sanitize_as(&input, "color", ""), "#000000");
+        assert_eq!(outgoing_value(&input, "color", "text"), "");
+        input.extra_mut().selection = (0, 0);
+        assert_eq!(outgoing_value(&input, "color", "search"), "");
+        for kind in ["hidden", "checkbox", "radio", "submit"] {
+            assert_eq!(outgoing_value(&input, "color", kind), "#000000");
+        }
+        for color in ["#000000", "#ffffff"] {
+            input.extra_mut().value = Some(color.to_owned());
+            assert_eq!(outgoing_value(&input, "color", "text"), color);
+        }
+    }
+
+    #[test]
+    fn type_transitions_read_the_previous_mode_before_sanitizing_the_next() {
+        let input = Element::new("input", vec![spook_dom::Attribute::new("value", "#ABCDEF")]);
+        assert_eq!(outgoing_value(&input, "color", "text"), "#abcdef");
+        assert_eq!(outgoing_value(&input, "checkbox", "text"), "#ABCDEF");
+        let empty = Element::new("input", Vec::new());
+        assert_eq!(outgoing_value(&empty, "radio", "text"), "");
+        assert_eq!(outgoing_value(&empty, "range", "text"), "50");
+    }
 
     #[test]
     fn dates_go_both_ways() {

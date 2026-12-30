@@ -60,12 +60,16 @@ pub struct Painting {
     parts: Parts,
 }
 
+// Keep the containing frame's viewport for caption-only redraws.
+type DeckDrawing = (Rc<ComputedStyle>, Option<crate::deck::Film>);
+
 /// Where the drawing of an outermost `<svg>` is in the list, or the controls of a
 /// film or sound.
 struct Drawing {
     node: NodeId,
-    /// For controls, which look like it.
-    deck: Option<Rc<ComputedStyle>>,
+    /// Media style and, only when the decoded film is visible, its clip
+    /// radii. A redraw over a poster must not reveal the active captions.
+    deck: Option<DeckDrawing>,
     area: [f32; 4],
     items: Range<usize>,
 }
@@ -113,10 +117,8 @@ impl Painting {
             }
             let mut items = Vec::with_capacity(old.len());
             match &drawing.deck {
-                Some(style) => {
-                    if let Some(deck) = decks.get(&drawing.node) {
-                        deck.draw(drawing.area, style, fonts, &mut items);
-                    }
+                Some((style, film)) => {
+                    decks.draw(drawing.node, drawing.area, style, *film, fonts, &mut items);
                 }
                 None => {
                     spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items)
@@ -202,7 +204,7 @@ pub fn paint(
     let is_body = |f: &&Fragment| f.node.and_then(|n| document.element(n)).is_some_and(|e| e.name == "body");
     let source = canvas_source(document, root).or(paper.and_then(|paper| paper.canvas));
     let [canvas_color, _] = canvas(root.style.dark);
-    let own = source.map_or(Color::TRANSPARENT, |source| source.style.background_color);
+    let own = source.map_or(Color::TRANSPARENT, |source| source.style.background_paint());
     // On paper, there can be something behind it.
     let page_color = if paper.is_some() && source.is_some() { own } else { own.over(canvas_color) };
     let is_empty = root.style.color_scheme == ColorScheme::default()
@@ -228,7 +230,7 @@ pub fn paint(
     let pictures = |picture: Picture| {
         let image = pictures(picture);
         let count = match &image {
-            None | Some(Image::Awaited) => &waiting,
+            None | Some(Image::Awaited(_)) => &waiting,
             Some(image) if image.changes() => &odd,
             _ => return image,
         };
@@ -517,8 +519,9 @@ impl<'a> Painter<'a, '_> {
     fn inside(&mut self, parent: Placed<'a>) -> ([f32; 2], Around) {
         let Placed { fragment, x, y, mut around } = parent;
         if let Some(clip) = fragment.clip() {
+            let rect = controls::text_clip(self.document, fragment, clip.rect);
             around.flow =
-                Some(self.clip(fragment, Part::Content, around.flow, clip.rect.translate(x, y), clip.radii));
+                Some(self.clip(fragment, Part::Content, around.flow, rect.translate(x, y), clip.radii));
         }
         // The editor positions the value and caret together.
         if let Some(scroller) = self.movers.scroller(fragment)
@@ -974,7 +977,7 @@ impl<'a> Painter<'a, '_> {
     fn background(&mut self, placed: Placed<'a>, rect: Rect) {
         let Placed { fragment, around, .. } = placed;
         let style = &fragment.style;
-        let (color, visible) = (style.background_color, style.background.is_visible());
+        let (color, visible) = (style.background_paint(), style.background.is_visible());
         if color.a == 0 && !visible {
             return;
         }
@@ -1168,6 +1171,7 @@ impl<'a> Painter<'a, '_> {
             }
         }
         let area = [content.x, content.y, content.width, content.height];
+        let mut film = None;
         self.use_link(around.flow);
         let items = &mut self.list.items;
         if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), |address| {
@@ -1184,6 +1188,13 @@ impl<'a> Painter<'a, '_> {
             let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
                 .radii(BoxArea::Content);
             let inside = inside && radii == Radii::default();
+            if matches!(image, Image::Film(..)) {
+                let picture = match fragment.style.object_fit {
+                    spook_css::image::ObjectFit::Contain => sides(object),
+                    _ => area,
+                };
+                film = Some(crate::deck::Film { picture, radii, viewport: self.viewport });
+            }
             if !inside {
                 items.push(DisplayItem::PushClip { rect: area, radii });
             }
@@ -1216,11 +1227,9 @@ impl<'a> Painter<'a, '_> {
         if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
             let items = &mut self.list.items;
             let start = items.len();
-            if let Some(deck) = self.decks.get(&node) {
-                deck.draw(area, &fragment.style, self.fonts, items);
-            }
+            self.decks.draw(node, area, &fragment.style, film, self.fonts, items);
             // Even without any, as they can come later.
-            let deck = Some(fragment.style.clone());
+            let deck = Some((fragment.style.clone(), film));
             self.drawings.push(Drawing { node, deck, area, items: start..items.len() });
         }
     }
@@ -1257,7 +1266,7 @@ impl<'a> Painter<'a, '_> {
                     fragment,
                     Part::Content,
                     around.flow,
-                    clip.rect.translate(placed.x, placed.y),
+                    controls::text_clip(self.document, fragment, clip.rect).translate(placed.x, placed.y),
                     clip.radii,
                 )
             });
@@ -1314,10 +1323,21 @@ impl<'a> Painter<'a, '_> {
         let area = sides(rect);
         // What is in an SVG element decides for itself.
         let is_svg = |node: &NodeId| fragment.is_replaced() && self.scene.svg(*node).is_some();
-        let can_hit = |node: &NodeId| style.pointer_events != PointerEvents::None || is_svg(node);
+        let can_hit = |node: &NodeId| {
+            !style.is_inert() && (style.pointer_events != PointerEvents::None || is_svg(node))
+        };
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();
-            self.hits.add(area, radii, node, around.flow, self.space);
+            use crate::hits::MarkerHit;
+            let marker = if style.generated.is_marker_group {
+                Some(MarkerHit::Group(node))
+            } else {
+                style
+                    .generated
+                    .marker_owner
+                    .map(|host| MarkerHit::Marker(host, style.generated.marker_column))
+            };
+            self.hits.add(area, radii, node, marker, around.flow, self.space);
         }
         match &fragment.content {
             FragmentContent::Box if let Some(cut) = &fragment.cut => {
@@ -1487,6 +1507,12 @@ impl<'a> Painter<'a, '_> {
                     color: mark.background,
                 }));
                 self.text_lines(below, across, &run, None);
+                for mark in custom {
+                    if let Some(line) = &mark.underline {
+                        let span = [rect.x + mark.from, mark.to - mark.from];
+                        self.text_lines(std::slice::from_ref(line), span, &run, None);
+                    }
+                }
                 let mut stroke = self.text_stroke(style, &run);
                 if stroke.is_some() {
                     let parts = spook_svg::order(style).into_iter();
@@ -1497,8 +1523,12 @@ impl<'a> Painter<'a, '_> {
                         self.list.items.extend(stroke.take());
                     }
                 }
-                let color = style.svg.color(SvgProperty::TextFillColor, style.color);
-                text_fill(&mut self.list.items, &run, rect, color, custom);
+                let color = style.svg.color(SvgProperty::TextFillColor, style.text_paint());
+                // Selection ink replaces custom ink, including when translucent.
+                // Keep the separate selection pass above find results.
+                let combined = !custom.is_empty() && marks.is_empty();
+                let top = selected.filter(|_| combined).map(|(_, mark)| mark);
+                text_fill(&mut self.list.items, &run, rect, color, custom, top);
                 self.list.items.extend(stroke);
                 let caret = self.selected.and_then(|selected| selected.caret(fragment));
                 // On whole pixels, to be sharp.
@@ -1527,7 +1557,7 @@ impl<'a> Painter<'a, '_> {
                         DisplayItem::Pop,
                     ]);
                 }
-                if let Some((rect, Mark { ink: Some(color), .. })) = selected {
+                if !combined && let Some((rect, Mark { ink: Some(color), .. })) = selected {
                     self.list.items.extend([
                         DisplayItem::PushClip { rect, radii },
                         DisplayItem::Text {
@@ -1550,7 +1580,7 @@ impl<'a> Painter<'a, '_> {
                     return;
                 }
                 self.use_link(around.flow);
-                let (radii, color) = (Radii::default(), style.background_color);
+                let (radii, color) = (Radii::default(), style.background_paint());
                 for cell in cells.iter() {
                     let cell = sides(cell.translate(rect.x, rect.y));
                     self.list.items.push(DisplayItem::Rect { rect: cell, radii, color });
@@ -1661,7 +1691,14 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
 /// Use the ink of the highest layer that specifies it. Clip the original
 /// shaped run into disjoint spans so translucent ink replaces the normal ink
 /// and ligatures keep their positions.
-fn text_fill(items: &mut Vec<DisplayItem>, run: &TextRun, rect: Rect, color: Color, custom: &[Mark]) {
+fn text_fill(
+    items: &mut Vec<DisplayItem>,
+    run: &TextRun,
+    rect: Rect,
+    color: Color,
+    custom: &[Mark],
+    selection: Option<Mark>,
+) {
     let text = |color| DisplayItem::Text {
         shaped: run.shaped.clone(),
         origin: run.origin,
@@ -1673,12 +1710,13 @@ fn text_fill(items: &mut Vec<DisplayItem>, run: &TextRun, rect: Rect, color: Col
     // coverage. Keep the original run intact when every layer uses its ink.
     // Otherwise a top layer matching the base color can still cover another
     // highlight, so keep all of the edges in that case.
-    if !custom.iter().any(|mark| mark.ink.is_some_and(|ink| ink != color) && mark.from < mark.to) {
+    let layers = || custom.iter().chain(selection.iter());
+    if !layers().any(|mark| mark.ink.is_some_and(|ink| ink != color) && mark.from < mark.to) {
         items.push(text(color));
         return;
     }
     let mut edges = Vec::new();
-    for (layer, mark) in custom.iter().enumerate() {
+    for (layer, mark) in layers().enumerate() {
         if mark.ink.is_some() && mark.from < mark.to {
             edges.extend([(mark.from, layer, true), (mark.to, layer, false)]);
         }
@@ -1701,7 +1739,8 @@ fn text_fill(items: &mut Vec<DisplayItem>, run: &TextRun, rect: Rect, color: Col
     let mut active = BTreeSet::<usize>::new();
     let mut from = 0.0;
     for (at, layer, starts) in edges {
-        let ink = active.last().and_then(|&index| custom[index].ink).unwrap_or(color);
+        let top = active.last().and_then(|&index| custom.get(index).or(selection.as_ref()));
+        let ink = top.and_then(|mark| mark.ink).unwrap_or(color);
         span(from, at, ink);
         if starts {
             active.insert(layer);
