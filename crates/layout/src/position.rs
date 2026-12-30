@@ -12,7 +12,7 @@ use crate::anchors::Frame;
 use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset, is_by_content};
 use crate::boxes::BoxNode;
 use crate::fragment::OutOfFlow;
-use crate::grid::GridLines;
+use crate::grid::{GridLines, keep_basis};
 use crate::replaced::Proportion;
 use crate::turn::turn;
 use crate::{Fragment, FragmentContent, Fragments, Rect};
@@ -347,6 +347,7 @@ impl Layout<'_> {
             } else if let Some(grid) = containing.grid {
                 containing.area = grid.area(&node.style.grid, containing.area, around.writing);
             }
+            let is_in_area = containing.grid.is_some() || area.is_some() && !is_on_top;
             let is_placed = node.style.anchor.as_ref().is_some_and(|anchor| anchor.is_placed());
             let mut laid = match around.frame() {
                 Some(frame) if is_placed => {
@@ -356,6 +357,9 @@ impl Layout<'_> {
                 None if is_placed => return self.anchors.wait(),
                 _ => self.absolute(node, (&containing, around.writing), place, *align, &Hold::default()),
             };
+            if is_in_area {
+                keep_basis(&mut laid, &node.style, containing.area.width);
+            }
             laid.shift([-x, -y]);
             if let Some(breaking) = &mut laid.breaking {
                 breaking.is_fresh = true;

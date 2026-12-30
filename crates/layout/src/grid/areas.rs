@@ -2,7 +2,9 @@
 //! <https://drafts.csswg.org/css-grid/#abspos>
 
 use super::{Explicit, Lanes, lines};
+use crate::Fragment;
 use spook_css::grid::GridStyle;
+use spook_css::{ComputedStyle, Edges};
 
 /// Where the lines of a grid are, for the positioned boxes in it.
 #[derive(Debug)]
@@ -42,5 +44,18 @@ impl GridLines {
         let mirror = |edge: Option<f32>| edge.map(|x| self.width - x);
         let across = if self.rtl { [mirror(across[1]), mirror(across[0])] } else { across };
         [across, down]
+    }
+}
+
+/// Remembers the width of the area that a box is in if percentages refer to
+/// it. The box around the area cannot tell.
+pub fn keep_basis(fragment: &mut Fragment, style: &ComputedStyle, width: f32) {
+    let (Edges { top, right, bottom, left }, padding) = (&style.margin, &style.padding);
+    let is_relative = [top, right, bottom, left].iter().any(|margin| margin.has_percentage())
+        || [&padding.top, &padding.right, &padding.bottom, &padding.left]
+            .iter()
+            .any(|padding| padding.has_percentage());
+    if is_relative {
+        fragment.scrolling.get_or_insert_default().basis = Some(width);
     }
 }

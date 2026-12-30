@@ -17,7 +17,7 @@ use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
 use crate::fragment::UsedTracks;
 use crate::position::{placeholder, relative_offset};
-pub use areas::GridLines;
+pub use areas::{GridLines, keep_basis};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
 use spook_css::grid::{Breadth, GridLine, GridStyle, MAX_TRACKS, Template, Track};
@@ -634,6 +634,7 @@ impl Layout<'_> {
                 last = Some((item.last_baseline, export(laid.last_baseline)));
             }
             let mut fragment = laid.fragment;
+            keep_basis(&mut fragment, &item.node.style, area.width);
             fragment.relate(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
             if item.node.style.position == Position::Sticky {
                 let Rect { x, y, .. } = fragment.rect;
