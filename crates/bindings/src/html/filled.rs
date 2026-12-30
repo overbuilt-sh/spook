@@ -3,6 +3,7 @@
 //! <https://html.spec.whatwg.org/multipage/browsing-the-web.html#restore-persisted-state>
 
 use super::forms;
+use spook_dom::forms::date::DateEdit;
 use spook_dom::{Document, Element, NodeId};
 
 /// The most that is remembered of one document.
@@ -60,7 +61,15 @@ pub struct Filled {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
-    Text(String),
+    /// An unfinished number can be visible without being a form value.
+    /// Keep the edit, but never the document, its undo stack or an IME session.
+    Text {
+        value: String,
+        selection: (u32, u32),
+        unfinished: Option<Box<DateEdit>>,
+        user_edited: bool,
+        user_validity: bool,
+    },
     Checked(bool),
     /// The values of the options that are selected.
     Selected(Vec<String>),
@@ -77,7 +86,9 @@ pub fn filled(document: &Document, root: NodeId) -> Vec<Filled> {
     let all = document.descendants(root).filter_map(of).take(MAX_CONTROLS);
     let fits = |filled: &Filled| {
         let size = match &filled.what {
-            What::Text(text) => text.len(),
+            What::Text { value, unfinished, .. } => {
+                value.len() + unfinished.as_deref().map_or(0, size_of_val)
+            }
             What::Selected(values) => values.iter().map(String::len).sum(),
             What::Checked(_) => 0,
         };
@@ -103,9 +114,14 @@ pub fn fill_in(document: &mut Document, root: NodeId, all: &mut Vec<Filled>) {
 
 fn put(document: &mut Document, node: NodeId, what: &What) {
     match what {
-        What::Text(text) => {
+        What::Text { value, selection, unfinished, user_edited, user_validity } => {
             if let Some(element) = document.element_mut(node) {
-                element.extra_mut().value = Some(text.clone());
+                let extra = element.extra_mut();
+                extra.value = Some(value.clone());
+                extra.selection = *selection;
+                extra.date = unfinished.clone();
+                extra.user_edited = *user_edited;
+                extra.user_validity = *user_validity;
             }
         }
         What::Checked(checked) => spook_dom::forms::radio::set_checked(document, node, *checked),
@@ -154,12 +170,20 @@ fn changed(document: &Document, node: NodeId) -> Option<What> {
     }
     let is_field = element.is_text_control()
         || element.is_html("input") && matches!(element.input_type(), "range" | "color");
-    let value = extra.filter(|_| is_field)?.value.as_ref()?;
+    let extra = extra.filter(|_| is_field)?;
+    let value = extra.value.as_ref()?;
+    let unfinished = extra.date.as_ref().filter(|date| value.is_empty() && date.has_input());
     let is_same = match element.name.as_str() {
         "textarea" => *value == document.text_content(node),
         _ => value == element.attr("value").unwrap_or(""),
     };
-    (!is_same).then(|| What::Text(value.clone()))
+    (!is_same || unfinished.is_some()).then(|| What::Text {
+        value: value.clone(),
+        selection: extra.selection,
+        unfinished: unfinished.cloned(),
+        user_edited: extra.user_edited,
+        user_validity: extra.user_validity,
+    })
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#attr-fe-autocomplete>

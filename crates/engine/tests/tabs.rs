@@ -1,6 +1,6 @@
 //! What tabs and the pages in them keep, and what they give back.
 
-use spook_engine::{Page, Url};
+use spook_engine::{Key, Page, Url};
 use std::path::PathBuf;
 
 /// Pages in a directory of their own: a form, and some that only have a number.
@@ -81,6 +81,87 @@ fn old_pages_are_loaded_again_and_look_as_they_were_left() {
     page.reload();
     page.wait();
     assert_eq!(page.evaluate(STATE).unwrap(), "old,,,,text,true,true,false,x,x, 0");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
+    let (directory, addresses) = pages("edits", 12);
+    let file = addresses[0].to_file_path().unwrap();
+    let markup = "<title>Draft</title><form id=f>
+        <input type=number id=qty name=qty step=any><input type=number id=cost name=cost step=any>
+        <input type=date id=delivery name=when><input id=city name=city minlength=5>
+        <input type=email id=contact name=contact><input type=password id=pw>
+        <input autocomplete=off id=omit><input id=changed><input id=nowOff>
+        <input id=nowText type=number></form><form autocomplete=off><input id=skip></form>
+        <script>let sent=0; oninput=onchange=()=>sent++</script>";
+    std::fs::write(&file, markup).unwrap();
+    let mut page = Page::new(600.0, 360.0);
+    open(&mut page, &addresses[0]);
+    mark(&mut page);
+    let type_in = |page: &mut Page, id: &str, text: &str| {
+        page.evaluate(&format!("document.getElementById('{id}').focus()")).unwrap();
+        for ch in text.chars() {
+            page.key_pressed(&Key { key: ch.to_string(), ..Key::default() });
+        }
+    };
+    type_in(&mut page, "qty", "1e-");
+    type_in(&mut page, "cost", "+12.50");
+    type_in(&mut page, "delivery", "02/29");
+    type_in(&mut page, "city", "NY");
+    type_in(&mut page, "contact", " demo@example.org ");
+    page.evaluate(
+        "contact.blur();pw.value=omit.value=skip.value=changed.value=nowOff.value='old';
+         nowText.value='22';city.setSelectionRange(1,2)",
+    )
+    .unwrap();
+    let state = "[qty.value,qty.validity.badInput,cost.value,delivery.value,delivery.validity.badInput,
+                  city.validity.tooShort,city.matches(':user-invalid'),contact.value,
+                  new URLSearchParams(new FormData(f))].join('|')";
+    let draft = "|true|12.50||true|true|true|demo@example.org|\
+                 qty=&cost=12.50&when=&city=NY&contact=demo%40example.org";
+    assert_eq!(page.evaluate(state).unwrap(), draft);
+    for address in &addresses[1..] {
+        open(&mut page, address);
+    }
+    let next = markup
+        .replace("id=nowOff", "id=nowOff autocomplete=off")
+        .replace("id=nowText type=number", "id=nowText type=text");
+    std::fs::write(&file, next + "<script>changed.value='new'</script>").unwrap();
+    for _ in &addresses[1..] {
+        page.go_back();
+        page.wait();
+    }
+    assert!(!is_marked(&mut page));
+    let private = "[sent,pw.value,omit.value,skip.value,changed.value,nowOff.value,nowText.value].join()";
+    assert_eq!(page.evaluate(private).unwrap(), "0,,,,new,,");
+    assert_eq!(page.evaluate(state).unwrap(), draft);
+    assert_eq!(page.evaluate("[city.selectionStart,city.selectionEnd].join()").unwrap(), "1,2");
+    page.evaluate("city.setSelectionRange(2,2)").unwrap();
+    type_in(&mut page, "qty", "3");
+    page.evaluate("delivery.focus()").unwrap();
+    page.key_pressed(&Key { key: "End".into(), ..Key::default() });
+    type_in(&mut page, "delivery", "2028");
+    type_in(&mut page, "city", " City");
+    let corrected = "1e-3|false|12.50|2028-02-29|false|false|false|demo@example.org|\
+                     qty=1e-3&cost=12.50&when=2028-02-29&city=NY+City&contact=demo%40example.org";
+    assert_eq!(page.evaluate(state).unwrap(), corrected);
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.title(), "1");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate(state).unwrap(), corrected);
+    let reset = "f.reset();[qty.value,qty.validity.badInput,delivery.value,delivery.validity.badInput,
+                 city.validity.tooShort,contact.value].join()";
+    assert_eq!(page.evaluate(reset).unwrap(), ",false,,false,false,");
+    type_in(&mut page, "qty", "-");
+    type_in(&mut page, "delivery", "12/");
+    assert_eq!(page.evaluate("qty.validity.badInput && delivery.validity.badInput").unwrap(), "true");
+    page.reload();
+    page.wait();
+    assert_eq!(page.evaluate(private).unwrap(), "0,,,,new,,");
+    assert_eq!(page.evaluate(state).unwrap(), "|false|||false|false|false||qty=&cost=&when=&city=&contact=");
     std::fs::remove_dir_all(directory).unwrap();
 }
 
