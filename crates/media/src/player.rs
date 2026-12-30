@@ -111,6 +111,8 @@ pub enum News {
     Seeked,
     /// It plays, and some time passed.
     Time,
+    /// It reached the next requested text track boundary.
+    Cue,
     Ended,
     Failed(Failure),
     /// Bytes from this place of the file on are needed now, and nothing of what
@@ -304,6 +306,7 @@ struct State {
     /// Counts jumps to other places.
     jumps: u64,
     seeking: Option<Nanos>,
+    cue: Option<Nanos>,
     /// Whether there is a picture for where it is since the last jump.
     has_picture: bool,
     /// Whether there ever was one.
@@ -769,12 +772,24 @@ impl Player {
     pub fn seek(&self, to: Nanos) {
         self.shared.change(|state| {
             state.jumps += 1;
+            state.cue = None;
             (state.seeking, state.has_picture, state.has_ended) = (Some(to), false, false);
             self.shared.clock.run(false, Instant::now());
             self.shared.clock.jump(to);
             // Nothing from elsewhere shows until there is a picture for here.
             lock(&self.shared.shown).later.clear();
         });
+    }
+
+    /// Ask for one notification on the playback clock. Paused and stalled
+    /// players consider it when playback resumes. `Ended` covers the final
+    /// position, and a seek cancels the request.
+    pub fn set_cue_time(&self, time: Option<Nanos>) {
+        let mut state = lock(&self.shared.state);
+        if std::mem::replace(&mut state.cue, time) != time && state.is_running {
+            state.version += 1;
+            self.shared.changed.notify_all();
+        }
     }
 
     pub fn set_rate(&self, rate: f64) {
@@ -800,6 +815,11 @@ impl Player {
 
     pub fn position(&self) -> Nanos {
         self.shared.clock.now(Instant::now()).max(0)
+    }
+
+    /// An earlier `Seeked` may still be on its way to the page.
+    pub fn is_seeking(&self) -> bool {
+        lock(&self.shared.state).seeking.is_some()
     }
 
     /// When the last frame ends.
@@ -1412,6 +1432,7 @@ impl Main {
         );
         if is_over && state.is_playing && state.seeking.is_none() && !state.has_ended {
             state.has_ended = true;
+            state.cue = None;
             news.push(News::Ended);
         }
         let limit = until.unwrap_or(at).min(if state.is_complete { end } else { Nanos::MAX });
@@ -1420,6 +1441,10 @@ impl Main {
         let is_going = state.is_playing && !is_over && state.seeking.is_none();
         let is_running = is_going && ready >= Ready::Future;
         clock.run(is_running, now);
+        if is_going && state.cue.is_some_and(|time| time <= at) {
+            state.cue = None;
+            news.push(News::Cue);
+        }
         if is_over && at < end && state.seeking.is_none() {
             clock.jump(end);
         }
@@ -1447,9 +1472,10 @@ impl Main {
             let left = Duration::from_nanos((limit - at).max(0) as u64).div_f64(state.rate);
             left.clamp(Duration::from_millis(1), TIME)
         };
+        let cue = state.cue.and_then(|time| clock.until_cue(time, now));
         drop(state);
         news.into_iter().for_each(|news| (self.shared.tell)(news));
-        longest
+        cue.map_or(longest, |wait| longest.min(wait))
     }
 
     /// Decodes sound until enough of it waits.
@@ -1986,6 +2012,25 @@ mod tests {
             player.sound().mix_into(&mut [[0.0; 2]; 480], Instant::now());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn cue_deadlines_are_one_shot_and_cancelled_by_seeks() {
+        let (player, news) = player(VP9);
+        wait_for(&news, &News::Ready(Ready::Enough));
+        player.set_cue_time(Some(SECOND / 10));
+        player.seek(SECOND / 2);
+        let all = wait_for(&news, &News::Seeked);
+        assert!(!all.contains(&News::Cue));
+        assert_eq!(lock(&player.shared.state).cue, None);
+        player.set_cue_time(Some(SECOND));
+        player.set_cue_time(Some(3 * SECOND / 4));
+        player.set_rate(4.0);
+        player.play();
+        wait_for(&news, &News::Cue);
+        assert!(player.position() >= 3 * SECOND / 4);
+        let all = wait_for(&news, &News::Ended);
+        assert!(!all.contains(&News::Cue));
     }
 
     #[test]
