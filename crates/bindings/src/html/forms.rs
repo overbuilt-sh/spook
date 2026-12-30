@@ -1462,6 +1462,27 @@ fn context(vm: &mut Vm, object: ObjectId) -> Option<(Cx<'_>, NodeId)> {
     Some((cx, node))
 }
 
+// Forget aliases at the owner change, even if the control returns before
+// the next lookup. Renaming a control alone leaves its aliases intact.
+pub(crate) fn prune_past_names(cx: &Cx) {
+    let mut maps = cx.world.form_past_names.borrow_mut();
+    if maps.is_empty() {
+        return;
+    }
+    let document = cx.world.document.borrow();
+    maps.retain(|form, names| {
+        names.retain(|_, node| {
+            let current = if document.element(*node).is_some_and(|e| e.is_html("img")) {
+                implicit_owner(&document, *node)
+            } else {
+                owner(&document, *node)
+            };
+            current == Some(*form)
+        });
+        !names.is_empty()
+    });
+}
+
 /// `form[0]` and `form.name`
 pub struct FormObject;
 
@@ -1498,8 +1519,18 @@ impl HostClass for FormObject {
             found
         };
         let value = match named[..] {
-            [] => return Ok(None),
-            [one] => cx.wrap(one)?,
+            [] => {
+                let maps = cx.world.form_past_names.borrow();
+                let Some(&node) = maps.get(&form).and_then(|names| names.get(&name)) else {
+                    return Ok(None);
+                };
+                drop(maps);
+                cx.wrap(node)?
+            }
+            [one] => {
+                cx.world.form_past_names.borrow_mut().entry(form).or_default().insert(name, one);
+                cx.wrap(one)?
+            }
             _ => {
                 let elements = elements(&mut cx)?;
                 let method = cx.vm.key("namedItem");

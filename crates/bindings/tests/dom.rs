@@ -32,9 +32,28 @@ fn named_form_properties_follow_tree_order_and_ownership() {
          c.name='area'; console.log(typeof form.matches,form.area===c);
          a.name='street'; console.log(form.address===b,form.street===a);
          b.setAttribute('form','g'); console.log(form.address===icon,other.address===b);
-         icon.remove(); console.log(form.address,form.matches(':valid'));",
+         icon.remove(); c.remove(); console.log(form.address,form.matches(':valid'));",
     );
-    assert_eq!(log, "2 a b\n2 b a\ntrue function true\nfunction true\ntrue true\ntrue true\nundefined true");
+    assert_eq!(log, "2 a b\n2 b a\ntrue function true\nobject true\ntrue true\ntrue true\nundefined true");
+}
+
+#[test]
+fn form_past_names_follow_single_lookups_and_expire_on_owner_change() {
+    let mut page = page("<form id=f><input name=email id=first><input name=other></form><form id=g></form>");
+    let log = page.run(
+        "const form = document.forms[0], a = form.email, b = form[1];
+         console.log(form.first === a);
+         a.name = 'new'; a.id = 'changed'; b.name = 'email';
+         console.log(form.first === a, form.other, form.email === b);
+         b.name = 'new';
+         console.log(form.email === b, form.elements.namedItem('email'), form.new.length);
+         a.name = 'x'; b.name = 'y';
+         console.log(form.new);
+         b.setAttribute('form', 'g'); b.removeAttribute('form');
+         a.remove(); form.append(a);
+         console.log(form.first, form.email);",
+    );
+    assert_eq!(log, "true\ntrue undefined true\ntrue null 2\nundefined\nundefined undefined");
 }
 
 #[test]
