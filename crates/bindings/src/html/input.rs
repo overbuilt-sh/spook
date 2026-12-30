@@ -49,6 +49,7 @@ pub struct Mouse {
 struct Click {
     time: Instant,
     target: NodeId,
+    marker: Option<(NodeId, Option<usize>)>,
     mouse: Mouse,
     count: u32,
 }
@@ -93,8 +94,12 @@ pub struct Input {
     /// Where the tab key goes on from, including a click inside a focused panel:
     /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
     pub(super) start: focus::Start,
+    /// Marker focus is exposed through the scroller in document.activeElement.
+    pub(super) marker: Cell<Option<(NodeId, focus::markers::Target)>>,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
+    /// Distinguish a refocused field from the same uninterrupted edit.
+    pub(super) focus_revision: Cell<u64>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
     /// A focus listener may select the field before the click places its caret.
@@ -140,7 +145,14 @@ impl Input {
         self.history.borrow_mut().forget(node);
     }
 
+    pub(super) fn cancel_slider(&self, node: NodeId) {
+        if self.slider.get().is_some_and(|drag| drag.node == node) {
+            self.slider.set(None);
+        }
+    }
+
     pub(super) fn field_type_changed(&self, node: NodeId, keeps_selection: bool) {
+        self.cancel_slider(node);
         let Some(mut drag) = self.field_drag.get().filter(|drag| drag.node == node) else { return };
         // A replacement editor may retain the selection, but word boundaries
         // from the old display no longer apply (especially after masking).
@@ -157,9 +169,7 @@ impl Input {
         if self.dragged_field() == Some(node) {
             self.field_drag.set(None);
         }
-        if self.slider.get().is_some_and(|drag| drag.node == node) {
-            self.slider.set(None);
-        }
+        self.cancel_slider(node);
         if let Some((field, before)) = self.before.borrow_mut().as_mut()
             && *field == node
         {
@@ -246,12 +256,23 @@ fn target_of(cx: &mut Cx, mouse: Mouse) -> Option<NodeId> {
 
 /// Sends a mouse or pointer event to a node. Returns whether nothing canceled it.
 pub fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
+    send_mouse(cx, target, kind, mouse, extra, false)
+}
+
+fn send_mouse(
+    cx: &mut Cx,
+    target: NodeId,
+    kind: &str,
+    mouse: Mouse,
+    extra: &[(&'static str, Value)],
+    marker: bool,
+) -> bool {
     let Some(window) = cx.world.window_for(target) else { return true };
     let [x, y] = place_of(cx, &window);
     let before = cx.world.input.pointer.get().position().filter(|_| kind.ends_with("move"));
     let moved = before.map_or([0.0; 2], |before| [mouse.x - before.0, mouse.y - before.1]);
     let mouse = Mouse { x: mouse.x - x, y: mouse.y - y, ..mouse };
-    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, moved, extra))
+    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, moved, extra, marker))
 }
 
 /// Where a window is in that of the page.
@@ -274,6 +295,7 @@ fn send_here(
     mouse: Mouse,
     moved: [f64; 2],
     extra: &[(&'static str, Value)],
+    marker: bool,
 ) -> bool {
     let is_enter = kind.ends_with("enter") || kind.ends_with("leave");
     let is_capture = kind.ends_with("capture");
@@ -310,7 +332,11 @@ fn send_here(
     };
     let event =
         events::create(cx, interface, kind, [!is_enter, !is_enter && !is_capture, !is_enter], &fields);
-    events::dispatch(cx, object, event)
+    if marker {
+        events::dispatch_marker_click(cx, object, event)
+    } else {
+        events::dispatch(cx, object, event)
+    }
 }
 
 /// A disabled control gets no clicks and hides them from what is around it.
@@ -364,9 +390,9 @@ pub fn relative_motion(vm: &mut Vm, world: &Rc<World>, delta: (f64, f64), modifi
     let mouse = Mouse { x, y, modifiers, ..Mouse::default() };
     let moved = [delta.0, delta.1];
     world.task(vm, |cx| {
-        send_here(cx, target, "pointermove", mouse, moved, &[("button", (-1.0).into())]);
+        send_here(cx, target, "pointermove", mouse, moved, &[("button", (-1.0).into())], false);
         if world.input.pointer.get().target() == Some(target) && !world.input.is_handled.get() {
-            send_here(cx, target, "mousemove", mouse, moved, &[]);
+            send_here(cx, target, "mousemove", mouse, moved, &[], false);
         }
     });
 }
@@ -423,6 +449,12 @@ fn button_bit(button: u8) -> u16 {
     [1, 4, 2].get(usize::from(button)).copied().unwrap_or(0)
 }
 
+fn marker_at(cx: &Cx, target: NodeId, mouse: Mouse) -> Option<(NodeId, Option<usize>)> {
+    let window = cx.world.window_for(target)?;
+    let [x, y] = place_of(cx, &window);
+    cx.view_of(target).marker_owner_at(target, mouse.x - x, mouse.y - y)
+}
+
 /// `offset` is where in the text of a control the mouse is, if it is over one.
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
@@ -446,7 +478,8 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         input.pressed.borrow_mut().retain(|click| click.mouse.button != mouse.button);
         let Some(target) = target else { return true };
         let count = previous.filter(|c| c.continues(target, mouse)).map_or(1, |c| c.count + 1);
-        let click = Click { time: Instant::now(), target, mouse, count };
+        let marker = if mouse.button == 0 { marker_at(cx, target, mouse) } else { None };
+        let click = Click { time: Instant::now(), target, marker, mouse, count };
         input.last_click.set(Some(click));
         input.pressed.borrow_mut().push(click);
         if mouse.button == 0 {
@@ -468,7 +501,7 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             && !is_blocked(cx, target)
             && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())]);
         input.selecting.set(None);
-        if goes_on && mouse.button == 0 {
+        if goes_on && mouse.button == 0 && marker.is_none() {
             press(cx, target, mouse, count, offset);
             if offset.is_none() && input.slider.get().is_none() {
                 start_selecting(cx, target, mouse, count);
@@ -507,7 +540,10 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     cx.world.input.focused_by_mouse.set(new.is_some());
     let pending = new.filter(|_| is_text && count == 1);
     let previous = cx.world.input.pending_caret.replace(pending);
-    focus::set(cx, new, is_text);
+    // Editors need a focus indicator even when the pointer places the caret.
+    // Keep field-specific selection handling separate from contenteditable.
+    let visible = is_text || new.is_some_and(|n| cx.world.document.borrow().is_editing_host(n));
+    focus::set(cx, new, visible);
     let selected = cx.world.input.pending_caret.replace(previous) != pending;
     // When a listener redirected focus or a component delegated it, the
     // press was not in the new field's text or on its dropdown.
@@ -527,6 +563,16 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         return slider::press(cx, target, mouse);
     }
     let (Some(node), true) = (new, is_text) else { return };
+    if node == target
+        && cx.world.document.borrow().element(node).is_some_and(Element::is_number_input)
+        && let Some(window) = cx.world.window_for(node)
+    {
+        let [x, y] = place_of(cx, &window);
+        if let Some(up) = window.view.number_step_at(node, mouse.x - x, mouse.y - y) {
+            step_number(cx, node, up);
+            return;
+        }
+    }
     if date::pick(cx, node, offset.unwrap_or(0)) {
         let drag = FieldDrag { node, anchor: FieldAnchor::Date, changed: false };
         cx.world.input.field_drag.set(Some(drag));
@@ -830,6 +876,11 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             at.map(|at| pressed.remove(at))
         };
         let count = press.map_or(1, |click| click.count);
+        let marker = press.and_then(|click| {
+            let host = click.marker?;
+            (under == Some(click.target) && marker_at(cx, click.target, mouse) == Some(host))
+                .then_some((host, click.target))
+        });
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
         if let Some(target) = target {
@@ -870,8 +921,15 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 let Modifiers { shift, control, meta, .. } = mouse.modifiers;
                 let is_apart = if cfg!(target_os = "macos") { meta } else { control };
                 input.beside.set((is_apart || shift).then_some(shift));
-                send(cx, clicked, "click", mouse, &button);
+                let marker = marker.filter(|(_, target)| *target == clicked);
+                let activation = marker.and_then(|((host, column), target)| {
+                    Some((host, focus::markers::clicked_target(cx, host, target, column)?))
+                });
+                let allowed = send_mouse(cx, clicked, "click", mouse, &button, marker.is_some());
                 input.beside.set(None);
+                if allowed && let Some((host, target)) = activation {
+                    focus::markers::click(cx, host, target);
+                }
                 if count == 2 && cx.world.document.borrow().is_connected(clicked) {
                     send(cx, clicked, "dblclick", mouse, &button);
                 }
@@ -965,10 +1023,15 @@ fn key_code(key: &Key) -> u32 {
 
 fn send_key(cx: &mut Cx, kind: &str, key: &Key) -> bool {
     let Modifiers { control, alt, meta, .. } = key.modifiers;
+    let now = cx.world.document.borrow().interaction();
     if kind == "keydown" && !(control || alt || meta) {
         cx.world.input.focused_by_mouse.set(false);
+        // Key listeners can inspect the indicator before any default action
+        // moves focus, or cancel that action and keep focus here.
+        if now.focused.is_some() && !now.focus_visible {
+            cx.world.document.borrow_mut().set_interaction(Interaction { focus_visible: true, ..now });
+        }
     }
-    let now = cx.world.document.borrow().interaction();
     // Those for a frame go to what is in it.
     let focused =
         now.focused.filter(|node| cx.world.navigable_in(*node).is_none_or(|own| own.window().is_none()));
@@ -1034,7 +1097,10 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
             return false;
         }
         let before = cx.world.document.borrow().interaction().focused;
-        let slider = before.filter(|&node| slider::takes_key(cx, node, key));
+        let marker = cx.world.input.marker.get();
+        let slider = before
+            .filter(|&node| slider::takes_key(cx, node, key))
+            .map(|node| (node, cx.world.input.focus_revision.get()));
         let is_shortcut = key.modifiers.control || key.modifiers.meta;
         let inserts = !is_shortcut && (key.key.chars().count() == 1 || key.key == "Enter");
         let document = window.document.get();
@@ -1066,19 +1132,32 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         // A listener can move focus. Do not arm a different button or
         // transfer a key to or from the wrong select or slider.
         let after = cx.world.document.borrow().interaction().focused;
+        if marker.is_some()
+            && marker != cx.world.input.marker.get()
+            && matches!(
+                key.key.as_str(),
+                "Tab" | "Enter" | " " | "Home" | "End" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"
+            )
+        {
+            // A listener moved focus or detached the scroller. This marker's
+            // key must not activate the control that now has focus.
+            return false;
+        }
         // If this key locked the selected part of a draft, do not restart
         // it on the first line. A later key can recover a stale caret.
         if was_editable && before == after && inert_selection(cx, document) {
             return false;
         }
-        if let Some(node) = slider {
-            if before == after {
+        if let Some((node, focus)) = slider {
+            if before == after && cx.world.input.focus_revision.get() == focus {
                 slider::key(cx, node, key);
             }
             return false;
         }
         if before != after
             && (key.key == " "
+                || (key.key == "Enter" && [before, after].into_iter().flatten().any(|n| is_button(cx, n)))
+                || (radio_arrow(key) && [before, after].into_iter().flatten().any(|n| is_radio(cx, n)))
                 || after.is_some_and(|node| slider::takes_key(cx, node, key))
                 || (key.key != "Tab"
                     && [before, after]
@@ -1120,6 +1199,7 @@ pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
             && goes_on
             && cx.world.document.borrow().interaction().focused == Some(held)
             && presses_with_space(cx, held)
+            && !cx.world.document.borrow().is_inert(held)
         {
             activation::press(cx, held);
         }
@@ -1135,14 +1215,18 @@ pub fn cancel_key(world: &World) -> Option<NodeId> {
     Some(held)
 }
 
-fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
-    let document = cx.world.document.borrow();
-    document.element(node).is_some_and(|e| {
+fn is_button(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(|e| {
         e.is_html("button")
-            || e.is_html("summary")
-            || (e.is_html("input")
-                && matches!(e.input_type(), "checkbox" | "radio" | "submit" | "reset" | "button" | "image"))
+            || (e.is_html("input") && matches!(e.input_type(), "submit" | "reset" | "button" | "image"))
     })
+}
+
+fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
+    is_button(cx, node)
+        || cx.world.document.borrow().element(node).is_some_and(|e| {
+            e.is_html("summary") || (e.is_html("input") && matches!(e.input_type(), "checkbox" | "radio"))
+        })
 }
 
 /// What a key does by default. Returns whether it did anything.
@@ -1152,6 +1236,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     }
     let is_shortcut = key.modifiers.control || key.modifiers.meta;
     let focused = cx.world.document.borrow().interaction().focused;
+    if !is_shortcut && !key.modifiers.alt && focus::markers::press(cx, focused, key) {
+        return true;
+    }
     if let Some(node) = focused
         && let Some(handled) = date::key(cx, node, key)
     {
@@ -1171,11 +1258,13 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         focus::set(cx, next, true);
         if let Some(next) = next
             && cx.world.document.borrow().interaction().focused == Some(next)
+            && focus::is_focusable(cx, next)
         {
             if is_text(cx, next) && !date::enter(cx, next, key.modifiers.shift) {
                 forms::select(cx, next, 0, u32::MAX);
             }
             cx.view_of(next).reveal(next);
+            focus::markers::enter(cx, next, key.modifiers.shift);
             if cx.view_of(next).has_caret() && !is_text(cx, next) {
                 let document = cx.world.document.borrow().owner(next);
                 select_text(cx, document, (next, 0), (next, 0));
@@ -1183,8 +1272,8 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         }
         return true;
     }
-    // A disabled control can keep the focus. Tab still leaves it, but keys
-    // must not change its value, open a picker or submit its form.
+    // Before rendering clears disabled focus, Tab still leaves the control
+    // but keys must not change its value, open a picker or submit its form.
     if focused.is_some_and(|node| cx.world.document.borrow().is_disabled(node)) {
         return false;
     }
@@ -1207,6 +1296,11 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         return true;
     }
     let Some(node) = focused else { return false };
+    // A key listener can make the focused subtree inert before rendering
+    // moves focus away. Do not arm Space or dispatch an Enter click.
+    if matches!(key.key.as_str(), " " | "Enter") && cx.world.document.borrow().is_inert(node) {
+        return false;
+    }
     if super::media::controls::key(cx, node, key) {
         return true;
     }
@@ -1237,8 +1331,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         }
         " " => choices::open(cx, node),
         "ArrowDown" | "ArrowUp" if key.modifiers.alt && choices::open(cx, node) => true,
-        "ArrowDown" | "ArrowRight" => move_radio(cx, node, 1),
-        "ArrowUp" | "ArrowLeft" => move_radio(cx, node, -1),
+        _ if radio_arrow(key) => move_radio(cx, node, key),
         _ => false,
     }
 }
@@ -1376,8 +1469,18 @@ fn step_of(key: &Key) -> Option<(TextStep, bool)> {
 }
 
 /// Arrow keys go through a group of radio buttons.
-fn move_radio(cx: &mut Cx, node: NodeId, by: isize) -> bool {
-    if !cx.world.document.borrow().element(node).is_some_and(spook_dom::forms::radio::is_radio) {
+fn radio_arrow(key: &Key) -> bool {
+    let Modifiers { control, alt, meta, .. } = key.modifiers;
+    !(control || alt || meta)
+        && matches!(key.key.as_str(), "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight")
+}
+
+fn is_radio(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(spook_dom::forms::radio::is_radio)
+}
+
+fn move_radio(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
+    if !is_radio(cx, node) {
         return false;
     }
     let mut group = {
@@ -1387,13 +1490,26 @@ fn move_radio(cx: &mut Cx, node: NodeId, by: isize) -> bool {
         document.in_order(document.root_of(node), group)
     };
     group.retain(|n| focus::is_focusable(cx, *n));
+    if group.len() < 2 {
+        return false;
+    }
     if let Some(at) = group.iter().position(|n| *n == node) {
+        // Only horizontal navigation follows the focused radio's direction.
+        let forward = match key.key.as_str() {
+            "ArrowDown" => true,
+            "ArrowUp" => false,
+            _ => {
+                let rtl = cx.view_of(node).computed_value(node, None, "direction").as_deref() == Some("rtl");
+                (key.key == "ArrowRight") != rtl
+            }
+        };
+        let by = if forward { 1 } else { -1 };
         let next = group[(at as isize + by).rem_euclid(group.len() as isize) as usize];
         focus::set(cx, Some(next), true);
         // Focus handlers can redirect, disable or regroup the destination.
         if cx.world.document.borrow().interaction().focused == Some(next)
             && focus::is_focusable(cx, next)
-            && (node == next || forms::radio_group(&cx.world.document.borrow(), node).contains(&next))
+            && forms::radio_group(&cx.world.document.borrow(), node).contains(&next)
         {
             cx.view_of(next).reveal(next);
             activation::press(cx, next);
@@ -1439,6 +1555,43 @@ pub fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
     steps::travel(text, at, forward, word).1
 }
 
+/// Explicit selections use UTF-16 offsets; collapsed carets move by grapheme,
+/// word or to the beginning of the line.
+fn deletion_range(text: &str, (start, end): (u32, u32), key: &Key) -> (u32, u32) {
+    if start != end {
+        return (start, end);
+    }
+    let forward = key.key == "Delete";
+    if key.modifiers.meta && !forward {
+        let offset = crate::dom::text::byte(text, start);
+        let line = text[..offset].rfind('\n').map_or(0, |n| length(&text[..=n]));
+        return (line, steps::caret(text, start));
+    }
+    let word = key.modifiers.alt || key.modifiers.control;
+    let (at, other) = steps::travel(text, start, forward, word);
+    (at.min(other), at.max(other))
+}
+
+fn step_number(cx: &mut Cx, node: NodeId, up: bool) -> bool {
+    let document = cx.world.document.borrow();
+    let Some(element) = document.element(node).filter(|e| e.is_number_input()) else { return false };
+    if document.is_disabled(node)
+        || element.attr("readonly").is_some()
+        || element.extra.as_ref().is_some_and(|e| e.composing.is_some())
+    {
+        return false;
+    }
+    let text = forms::editing_value(&document, node);
+    let next = forms::number_step(element, &text, if up { 1.0 } else { -1.0 });
+    drop(document);
+    if let Some(next) = next
+        && let Ok(value) = cx.text(next.into())
+    {
+        change(cx, node, (0, length(&text)), &value, "insertReplacementText");
+    }
+    true
+}
+
 /// What a key does in a text control.
 fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     let (text, (start, end), is_area, readonly) = {
@@ -1460,20 +1613,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         && !modifiers.alt
         && !modifiers.shift
     {
-        let document = cx.world.document.borrow();
-        if let Some(element) = document.element(node).filter(|e| e.is_number_input()) {
-            if readonly || element.extra.as_ref().is_some_and(|e| e.composing.is_some()) {
-                return false;
-            }
-            let direction = if key.key == "ArrowUp" { 1.0 } else { -1.0 };
-            let next = forms::number_step(element, &text, direction);
-            drop(document);
-            if let Some(next) = next
-                && let Ok(value) = cx.text(next.into())
-            {
-                change(cx, node, (0, length(&text)), &value, "insertReplacementText");
-            }
-            return true;
+        if cx.world.document.borrow().element(node).is_some_and(Element::is_number_input) {
+            return step_number(cx, node, key.key == "ArrowUp");
         }
     }
     let line_start = |at: u32| {
@@ -1526,11 +1667,21 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     }
     match key.key.as_str() {
         "Enter" if !is_area => {
-            commit(cx);
-            if cx.world.document.borrow().interaction().focused == Some(node) {
+            // A change listener may replace the default button, but the
+            // pending Enter must not submit a newly associated form.
+            let owner = forms::owner(&cx.world.document.borrow(), node);
+            if commit(cx) && cx.world.document.borrow().interaction().focused == Some(node) {
                 remember_value(cx);
                 date::finish_part(cx, node);
-                if !cx.world.document.borrow().is_disabled(node) {
+                let same_field = {
+                    let document = cx.world.document.borrow();
+                    document.interaction().focused == Some(node)
+                        && document.is_connected(node)
+                        && !document.is_disabled(node)
+                        && document.element(node).is_some_and(Element::is_text_control)
+                        && forms::owner(&document, node) == owner
+                };
+                if same_field && reachable(cx, node) {
                     submit_implicitly(cx, node);
                 }
             }
@@ -1539,22 +1690,15 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         _ if readonly => false,
         "Backspace" | "Delete" => {
             let forward = key.key == "Delete";
-            let (from, to) = if start != end {
-                (start, end)
-            } else if modifiers.meta && !forward {
-                (line_start(start), steps::caret(&text, start))
-            } else {
-                let (at, other) = steps::travel(&text, start, forward, by_word);
-                (at.min(other), at.max(other))
-            };
-            let kind = match (forward, by_word) {
+            let (from, to) = deletion_range(&text, (start, end), key);
+            let kind = match (forward, by_word && start == end) {
                 (true, true) => "deleteWordForward",
                 (true, false) => "deleteContentForward",
                 (false, true) => "deleteWordBackward",
                 (false, false) => "deleteContentBackward",
             };
             if from != to {
-                change(cx, node, (from, to), "", kind);
+                change_with_key(cx, node, (from, to), "", kind, Some((key, &text)));
             }
             true
         }
@@ -1629,6 +1773,29 @@ pub fn copy(vm: &mut Vm, world: &Rc<World>, cut: bool) {
     });
 }
 
+// A listener may redirect the initial selection. Once marked text exists,
+// only that exact span may be replaced, even if the caret moves within it.
+#[derive(PartialEq)]
+struct CompositionTarget {
+    owner: NodeId,
+    multiple: bool,
+    kind: &'static str,
+    value: String,
+    marked: Option<(u32, u32)>,
+}
+
+fn composition_target(cx: &Cx, node: NodeId) -> Option<CompositionTarget> {
+    let document = cx.world.document.borrow();
+    let element = document.element(node)?;
+    Some(CompositionTarget {
+        owner: document.owner(node),
+        multiple: element.is_email_input() && element.attr("multiple").is_some(),
+        kind: element.input_type(),
+        value: forms::editing_value(&document, node),
+        marked: element.extra.as_ref().and_then(|extra| extra.composing),
+    })
+}
+
 /// Shows text that an input method is still changing, and which part of it is
 /// selected, in bytes. `is_final` ends that with this text. Nothing is left of
 /// what is empty.
@@ -1647,29 +1814,46 @@ pub fn compose(vm: &mut Vm, world: &Rc<World>, text: &str, selected: Option<(usi
             return;
         }
         let Some(node) = focused else { return };
-        let Some((mut range, is_composing)) = editable_part(cx, node) else { return };
+        let Some((range, is_composing)) = editable_part(cx, node) else { return };
         if let Some(date) = date::current(cx, node) {
             if is_final {
                 date::type_in(cx, node, date, Typed::Text(text));
             }
             return;
         }
+        if !is_composing && text.is_empty() {
+            return;
+        }
+        if !is_composing && is_final {
+            return change(cx, node, range, text, "insertText");
+        }
+        let original = composition_target(cx, node);
         if !is_composing {
-            if text.is_empty() {
+            let before = selected_text(&cx.world).unwrap_or_default();
+            if !composition_event(cx, node, "compositionstart", &before)
+                || editable_part(cx, node).is_none()
+                || composition_target(cx, node) != original
+            {
                 return;
             }
-            if is_final {
-                return change(cx, node, range, text, "insertText");
-            }
-            let before = selected_text(&cx.world).unwrap_or_default();
-            composition_event(cx, node, "compositionstart", &before);
-            // Scripts may have changed something.
-            let Some((now, _)) = editable_part(cx, node) else { return };
-            range = now;
         }
         composition_event(cx, node, "compositionupdate", text);
         if editable_part(cx, node).is_none() {
             end_composing(cx, node);
+            return;
+        }
+        if composition_target(cx, node) != original {
+            return;
+        }
+        // Composition beforeinput is non-cancelable, but its listeners can
+        // still replace the editor. Publish the IME selection only afterwards.
+        let Ok(target) = cx.wrap(node) else { return };
+        edit_event(cx, target, "beforeinput", COMPOSED, text);
+        let Some((range, _)) = editable_part(cx, node) else {
+            end_composing(cx, node);
+            return;
+        };
+        if composition_target(cx, node) != original {
             return;
         }
         let units = |at: usize| length(text.get(..at).unwrap_or(text));
@@ -1715,30 +1899,38 @@ pub(crate) fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)>
     Some((composing.or(extra.map(|extra| extra.selection)).unwrap_or_default(), composing.is_some()))
 }
 
-pub fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) {
-    let Ok(target) = cx.wrap(node) else { return };
+pub fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) -> bool {
+    let Ok(target) = cx.wrap(node) else { return false };
     let view = cx.window().this.into();
     let fields = [("data", cx.vm.new_string(text)), ("view", view)];
     let is_cancelable = name != "compositionend";
     let event = events::create(cx, "CompositionEvent", name, [true, is_cancelable, true], &fields);
-    events::dispatch(cx, target, event);
+    events::dispatch(cx, target, event)
 }
 
-fn end_composing(cx: &mut Cx, node: NodeId) {
+/// Whether a pending clipboard edit can continue after compositionend.
+fn end_composing(cx: &mut Cx, node: NodeId) -> bool {
     let text = {
         let mut document = cx.world.document.borrow_mut();
         let is_composing =
             document.element(node).is_some_and(|e| e.extra.as_ref().is_some_and(|e| e.composing.is_some()));
         if !is_composing {
-            return;
+            return true;
         }
         let text = forms::editing_value(&document, node);
-        let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) else { return };
+        let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) else {
+            return false;
+        };
         let (start, end) = extra.composing.take().unwrap_or_default();
         cx.world.input.history.borrow_mut().finish(node, extra);
         crate::dom::text::slice(&text, start, end.saturating_sub(start))
     };
+    // Finishing the IME step itself changes history. Only listener changes
+    // after that commit invalidate the pending operation.
+    let history = undo::revisions(cx, node);
+    let focus = cx.world.input.focus_revision.get();
     composition_event(cx, node, "compositionend", &text);
+    cx.world.input.focus_revision.get() == focus && undo::revisions(cx, node) == history
 }
 
 /// The kind of change that input methods make.
@@ -1782,23 +1974,62 @@ fn edit_event(cx: &mut Cx, target: Value, name: &str, kind: &str, new: &str) -> 
 }
 
 /// Replaces a part of a control's value for the user.
-fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &'static str) {
+fn change(cx: &mut Cx, node: NodeId, range: (u32, u32), new: &str, kind: &'static str) {
+    change_with_key(cx, node, range, new, kind, None);
+}
+
+fn change_with_key(
+    cx: &mut Cx,
+    node: NodeId,
+    (start, end): (u32, u32),
+    new: &str,
+    kind: &'static str,
+    deletion: Option<(&Key, &str)>,
+) {
     let Ok(target) = cx.wrap(node) else { return };
     let is_composing = kind == COMPOSED;
-    let before_edit = {
+    let (original_type, before_edit) = {
         let document = cx.world.document.borrow();
-        document.element(node).filter(|e| e.is_number_input() || e.is_email_input()).map(|e| {
-            (e.input_type(), e.attr("multiple").is_some(), document.owner(node), document.control_value(node))
-        })
+        let Some(element) = document.element(node) else { return };
+        let special = (element.is_number_input() || element.is_email_input()).then(|| {
+            (element.attr("multiple").is_some(), document.owner(node), document.control_value(node))
+        });
+        (element.input_type(), special)
     };
-    if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
+    let inserting = matches!(kind, "insertText" | "insertFromPaste" | "insertLineBreak");
+    // Number and email editors already snapshot their raw values above.
+    let snapshot = ((inserting || kind == "deleteByCut") && before_edit.is_none()).then(|| {
+        let document = cx.world.document.borrow();
+        (document.owner(node), forms::editing_value(&document, node))
+    });
+    let clipboard = matches!(kind, "deleteByCut" | "insertFromPaste");
+    let history = clipboard.then(|| undo::revisions(cx, node));
+    // compose dispatches beforeinput before installing the IME selection.
+    if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {
+        return;
+    }
+    if history.is_some_and(|before| undo::revisions(cx, node) != before) {
         return;
     }
     // A handler may have replaced the field, moved focus, or locked it
     // (including by disabling an ancestor fieldset).
-    if editable_part(cx, node).is_none() {
-        return;
+    let Some((mut selection, composing)) = editable_part(cx, node) else { return };
+    if composing && clipboard {
+        // A canceled clipboard edit leaves the preedit live. Otherwise commit
+        // it as its own undo step before replacing the actual selection.
+        if kind == "deleteByCut" && selected_text(&cx.world).is_none() {
+            return;
+        }
+        if !end_composing(cx, node) {
+            return;
+        }
+        // compositionend may redirect focus, lock the field or start another edit.
+        let Some((live, false)) = editable_part(cx, node) else { return };
+        selection = live;
     }
+    // A listener can redirect an insertion without replacing the value.
+    // Composition and replacement edits have their own explicit ranges.
+    let (start, end) = if inserting { selection } else { (start, end) };
     // A cut handler may have moved the selection out of this field. Even
     // when it stays, only delete what is still selected after beforeinput.
     let (start, end) = if kind == "deleteByCut" {
@@ -1819,10 +2050,16 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let old = forms::editing_value(&document, node);
         let owner = document.owner(node);
         let Some(element) = document.element_mut(node) else { return };
+        // Selection changes are allowed, but never cut or insert into a replacement editor.
+        if snapshot.is_some_and(|(root, value)| {
+            root != owner || value != old || element.input_type() != original_type
+        }) {
+            return;
+        }
         let number = element.is_number_input();
         if (number || element.is_email_input()) != before_edit.is_some()
-            || before_edit.is_some_and(|(kind, multiple, root, text)| {
-                kind != element.input_type()
+            || before_edit.is_some_and(|(multiple, root, text)| {
+                original_type != element.input_type()
                     || multiple != element.attr("multiple").is_some()
                     || root != owner
                     || text != old
@@ -1830,6 +2067,22 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         {
             return;
         }
+        // A listener can move the selection, including to a boundary with
+        // nothing left to delete. Never delete from a replacement value.
+        let (start, end) = if let Some((key, text)) = deletion {
+            if original_type != element.input_type() || text != old {
+                return;
+            }
+            let (a, b) = element.extra.as_ref().map_or((0, 0), |e| e.selection);
+            let limit = length(text);
+            let range = deletion_range(text, (a.min(limit), b.min(limit)), key);
+            if range.0 == range.1 {
+                return;
+            }
+            range
+        } else {
+            (start, end)
+        };
         // The script can put the caret inside a character. Keep explicit
         // selections and the exact range of an ongoing composition intact.
         let continuing = is_composing && element.extra.as_ref().is_some_and(|e| e.composing.is_some());
@@ -1884,6 +2137,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         cx.world.input.anchor.set(Some(extra.selection.0));
         if keep {
             let step = undo::Step {
+                revision: 0,
                 node,
                 owner,
                 text: old,
@@ -1901,6 +2155,22 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         range::control_changed(cx, node);
     }
     changed(cx, node, target, kind, new);
+    // An arrow step commits immediately. Blur during input may already have
+    // committed it, or a listener may have replaced this field or its value.
+    if kind == "insertReplacementText" && cx.world.input.edited.get() {
+        let current = {
+            let document = cx.world.document.borrow();
+            document.interaction().focused == Some(node)
+                && document.element(node).is_some_and(Element::is_number_input)
+                && forms::value(&document, node) == new
+        };
+        if current {
+            // Establish the next baseline before a change listener can edit.
+            remember_value(cx);
+            forms::show_feedback(&mut cx.world.document.borrow_mut(), node);
+            events::fire_at(cx, node, "change", true, false);
+        }
+    }
 }
 
 fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
@@ -1918,6 +2188,8 @@ fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
 /// A newly focused date starts on the first part. Committing with Enter
 /// while focus stays put must leave the selected part in place.
 pub fn remember(cx: &mut Cx) {
+    let revision = &cx.world.input.focus_revision;
+    revision.set(revision.get().wrapping_add(1));
     // Losing focus (including removal) ends a drag even if a listener
     // immediately gives the same control the focus back.
     cx.world.input.slider.set(None);
@@ -1954,16 +2226,21 @@ fn remember_value(cx: &Cx) -> Option<NodeId> {
 }
 
 /// Sends a `change` event if the user changed the control that had the focus.
-pub fn commit(cx: &mut Cx) {
+/// Returns false if a listener started a new focus session, even on the same node.
+pub fn commit(cx: &mut Cx) -> bool {
     let pending = cx.world.input.before.borrow().as_ref().map(|(id, _)| *id);
-    let Some(node) = pending else { return };
+    let Some(node) = pending else { return true };
     // A compositionend listener can reset the pending edit or move focus.
     // Leave the edit available to those steps and never take another field's.
+    let focus = cx.world.input.focus_revision.get();
     end_composing(cx, node);
     let input = &cx.world.input;
-    let Some((_, before)) = input.before.borrow_mut().take_if(|(id, _)| *id == node) else { return };
+    if input.focus_revision.get() != focus {
+        return false;
+    }
+    let Some((_, before)) = input.before.borrow_mut().take_if(|(id, _)| *id == node) else { return true };
     if !input.edited.take() {
-        return;
+        return true;
     }
     // Typing and then deleting the text counts as interaction even though
     // the final value does not warrant a change event.
@@ -1975,6 +2252,7 @@ pub fn commit(cx: &mut Cx) {
     if is_changed {
         events::fire_at(cx, node, "change", true, false);
     }
+    cx.world.input.focus_revision.get() == focus
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ mod anchored;
 mod computed;
 mod containers;
 mod counters;
+mod cue;
 mod custom;
 mod custom_map;
 mod effects;
@@ -21,7 +22,9 @@ mod tactics;
 mod zoom;
 
 pub use anchored::AnchorUse;
-pub use computed::{ComputedStyle, Edges, FontRequest, FontUnits, Outline, Parts, TableStyle};
+pub use computed::{
+    ComputedStyle, CueClasses, CueStyle, Edges, FontRequest, FontUnits, Outline, Parts, TableStyle,
+};
 pub use counters::CounterStyles;
 pub(crate) use custom::Substitutions;
 pub use effects::{Effect, Effects, Keyframe};

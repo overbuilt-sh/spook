@@ -169,6 +169,96 @@ fn into_texts(cx: &Cx, (start, end): (Point, Point)) -> (Point, Point) {
     (if is_text(from) { from } else { start }, if is_text(to) { to } else { end })
 }
 
+/// Joining paragraphs also removes the collapsed spaces at their facing
+/// edges. Report those characters without moving the script's selection.
+fn paragraph_edges(cx: &Cx, (mut start, mut end): (Point, Point)) -> (Point, Point) {
+    if start == end {
+        return (start, end);
+    }
+    let tree = cx.world.document.borrow();
+    let view = cx.view_of(start.0);
+    let block = |node| {
+        tree.element(node).is_some()
+            && view
+                .layout_style(node)
+                .is_some_and(|s| matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem))
+    };
+    let edge = |node, leading| {
+        let parent = tree.parent(node)?;
+        let sibling = if leading { tree.previous_sibling(node) } else { tree.next_sibling(node) };
+        if !block(sibling.unwrap_or(parent)) {
+            return None;
+        }
+        let style = view.layout_style(parent)?;
+        let space = style.white_space;
+        if !space.collapses_spaces() {
+            return None;
+        }
+        let text = tree.text(node)?;
+        let collapses =
+            |c| matches!(c, ' ' | '\t') || !space.preserves_newlines() && matches!(c, '\r' | '\n');
+        if leading {
+            let bytes = text.len() - text.trim_start_matches(collapses).len();
+            (bytes > 0).then_some(bytes as u32)
+        } else {
+            let shown = text.trim_end_matches(collapses);
+            (shown.len() < text.len()).then(|| text::length(shown))
+        }
+    };
+    // Selecting the rule by child offsets still consumes any collapsed
+    // whitespace in the adjacent text nodes.
+    if start.0 == end.0 {
+        if start.1.checked_add(1) == Some(end.1)
+            && tree.element(start.0).is_some()
+            && let Some(rule) = tree.children(start.0).nth(start.1 as usize)
+            && tree.element(rule).is_some_and(|e| e.is_html("hr"))
+        {
+            if let Some(prev) = tree.previous_sibling(rule)
+                && let Some(offset) = edge(prev, false)
+            {
+                start = (prev, offset);
+            }
+            if let Some(next) = tree.next_sibling(rule)
+                && let Some(offset) = edge(next, true)
+            {
+                end = (next, offset);
+            }
+        }
+        return (start, end);
+    }
+    if let Some(offset) = edge(start.0, false) {
+        start.1 = start.1.min(offset);
+    }
+    if let Some(offset) = edge(end.0, true) {
+        end.1 = end.1.max(offset);
+    }
+    (start, end)
+}
+
+// Joining an empty paragraph to a nonempty one consumes its sole caret
+// placeholder. Only expand the event range, never the live selection.
+fn deletion_end(cx: &Cx, (start, end): (Point, Point)) -> Point {
+    if end.1 != 0 || start.0 == end.0 || start.1 == 0 {
+        return end;
+    }
+    let tree = cx.world.document.borrow();
+    if let Some(left) = tree.previous_sibling(end.0)
+        && tree.last_child(left) == Some(start.0)
+        && tree.text(start.0).is_some_and(|s| text::length(s) == start.1)
+        && let Some(br) = tree.first_child(end.0)
+        && tree.last_child(end.0) == Some(br)
+        && tree.element(br).is_some_and(|e| e.is_html("br"))
+        && !tree.is_inert(br)
+        && super::nodes::outer_host(&tree, br) == super::nodes::outer_host(&tree, start.0)
+        && [left, end.0]
+            .into_iter()
+            .all(|node| cx.view_of(node).layout_style(node).is_some_and(|s| s.display == Display::Block))
+    {
+        return (end.0, 1);
+    }
+    end
+}
+
 /// A script's range can outlive the boxes at its ends. Resolve the target
 /// for the event and again after the handler, without changing the selection
 /// if the event is canceled. Never move a deletion to unrelated text.
@@ -206,6 +296,44 @@ fn edit_range(
     Some((at, at))
 }
 
+// A common ancestor can enclose both a locked island and an independent
+// editor inside it. Ordinary nested editable spans share an outer host.
+fn selection_host(cx: &Cx, (start, end): (Point, Point)) -> Option<NodeId> {
+    let tree = cx.world.document.borrow();
+    let host = super::nodes::outer_host(&tree, start.0)?;
+    (start.0 == end.0 || super::nodes::outer_host(&tree, end.0) == Some(host)).then_some(host)
+}
+
+// An inline selection can contain only locked siblings. If deletion skips
+// all of them, inserting at the start would leave an extra character beside
+// the protected content. Compare equivalent text and parent boundaries.
+fn only_locked(cx: &Cx, start: Point, end: Point) -> bool {
+    if start == end {
+        return false;
+    }
+    let tree = cx.world.document.borrow();
+    let boundary = |(node, offset): Point, after: bool| {
+        if let Some(value) = tree.text(node) {
+            if offset != if after { text::length(value) } else { 0 } {
+                return None;
+            }
+            Some((tree.parent(node)?, tree.index_of(node) + u32::from(after)))
+        } else {
+            Some((node, offset))
+        }
+    };
+    let (Some((parent, from)), Some((other, to))) = (boundary(start, true), boundary(end, false)) else {
+        return false;
+    };
+    parent == other
+        && from < to
+        && tree
+            .children(parent)
+            .skip(from as usize)
+            .take((to - from) as usize)
+            .all(|node| tree.is_inert(node) || super::nodes::outer_host(&tree, node).is_none())
+}
+
 /// Asks the page, changes the document, and tells the page.
 fn edit(
     cx: &mut Cx,
@@ -216,17 +344,58 @@ fn edit(
 ) -> bool {
     let document = cx.world.document.borrow().owner(host);
     let insert = matches!(kind, "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste");
+    let clipboard = matches!(kind, "insertFromPaste" | "deleteByCut");
     let Some(ends) = input.range.or_else(|| selected(cx, document)) else { return false };
+    let formatting = kind.starts_with("format");
+    let boundary = if formatting {
+        let Some(boundary) = super::commands::formatting_host(cx, document) else { return false };
+        Some(boundary)
+    } else if insert || kind.starts_with("delete") {
+        let Some(boundary) = selection_host(cx, ends) else { return false };
+        Some(boundary)
+    } else {
+        None
+    };
     let Some(target) = edit_range(cx, host, ends, insert, true) else { return false };
     let redirected = target != ends;
     let target = if input.range.is_none() { input::visible_selection(cx, target) } else { target };
-    let input = Input { kind, range: Some(into_texts(cx, target)), ..input };
+    let mut reported = into_texts(cx, target);
+    if matches!(kind, "deleteContentForward" | "deleteContentBackward") {
+        reported.1 = deletion_end(cx, reported);
+    }
+    let reported =
+        if insert || kind.starts_with("delete") { paragraph_edges(cx, reported) } else { reported };
+    let input = Input { kind, range: Some(reported), ..input };
+    // A nested undo can restore a different selection in the same editor.
+    // Selection-only changes can still redirect the shortcut.
+    let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
+    let check_history = formatting || clipboard || (kind.starts_with("delete") && !input.is_composing);
+    let revision = if check_history { history(cx) } else { None };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
         return false;
     }
     // Scripts may have changed anything.
     let original = host;
-    let Some(host) = host_around(cx, document) else { return false };
+    // Moving focus to a toolbar can leave a valid DOM selection behind.
+    let current = if boundary.is_some() { host_in_use(cx) } else { host_around(cx, document) };
+    let Some(host) = current else { return false };
+    // The clipboard transfer belongs to the host that received beforeinput.
+    if clipboard && host != original {
+        return false;
+    }
+    if check_history && history(cx) != revision {
+        return false;
+    }
+    if formatting {
+        if super::commands::formatting_host(cx, document) != boundary {
+            return false;
+        }
+    } else if let Some(boundary) = boundary {
+        let Some(live) = selected(cx, document) else { return false };
+        if selection_host(cx, live) != Some(boundary) {
+            return false;
+        }
+    }
     if input.is_composing && (host != original || !can_compose(cx, host, ends)) {
         return false;
     }
@@ -234,9 +403,15 @@ fn edit(
     editor.is_typed = true;
     if !input.is_composing {
         let selection = editor.ends();
+        if kind == "deleteByCut" && selection.0 == selection.1 {
+            return false;
+        }
         let reset_inert = redirected && selection == ends;
         let Some(range) = edit_range(editor.cx, host, selection, insert, reset_inert) else { return false };
         let (start, end) = input::visible_selection(editor.cx, range);
+        if kind == "insertText" && only_locked(editor.cx, start, end) {
+            return false;
+        }
         if (start, end) != selection {
             editor.place(start, end);
         }
@@ -279,7 +454,9 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     let document = cx.world.document.borrow().owner(host);
     let Some((start, end)) = selected(cx, document) else { return };
     let (start, end) = input::visible_selection(cx, (start, end));
-    let kind = match (step, forward) {
+    let is_caret = start == end;
+    // A modifier chooses the extent only when there is no selection.
+    let kind = match (if is_caret { step } else { TextStep::Letter }, forward) {
         (TextStep::Word, true) => "deleteWordForward",
         (TextStep::Word, false) => "deleteWordBackward",
         (TextStep::LineEnd, true) => "deleteSoftLineForward",
@@ -287,7 +464,6 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
         (_, true) => "deleteContentForward",
         (_, false) => "deleteContentBackward",
     };
-    let is_caret = start == end;
     let mut range = (start, end);
     if is_caret {
         let to = cx.view_of(start.0).text_step(start, step, forward);
@@ -308,6 +484,10 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     edit(cx, host, kind, Input { range: Some(range), ..Input::default() }, |editor| {
         let is_same = editor.ends() == (start, end);
         if is_caret && !is_letter && is_same {
+            // A listener may have locked the far end of a word or line.
+            if selection_host(editor.cx, range).is_none() {
+                return;
+            }
             editor.place(range.0, range.1);
         }
         if forward { editor.delete_forward() } else { editor.delete_backward() }
@@ -334,14 +514,35 @@ pub fn replay(cx: &mut Cx, document: NodeId, forward: bool, is_typed: bool) -> b
     let Some(window) = cx.world.window_for(document) else { return false };
     let state = window.editing.clone();
     let Some(host) = state.history.next_host(forward) else { return false };
-    let is_there = |cx: &Cx| cx.world.document.borrow().is_connected(host);
-    if !is_there(cx) {
-        return false;
+    let boundary = |cx: &Cx| {
+        let tree = cx.world.document.borrow();
+        if !tree.is_connected(host) || tree.owner(host) != document || tree.is_inert(host) {
+            return None;
+        }
+        super::nodes::outer_host(&tree, host)
+    };
+    let Some(original) = boundary(cx) else { return false };
+    if is_typed {
+        // History is document-wide. A listener can consume the pending step,
+        // edit a different host, or extend the same step without changing its host.
+        let revision = state.history.revision();
+        // A common selection ancestor can stay editable while one endpoint
+        // moves behind a read-only boundary.
+        let active = |cx: &mut Cx| {
+            let host = host_in_use(cx)?;
+            let ends = selected(cx, document)?;
+            Some((host, selection_host(cx, ends)?))
+        };
+        let Some(before) = active(cx) else { return false };
+        if !send(cx, host, "beforeinput", &Input { kind, ..Input::default() })
+            || state.history.revision() != revision
+            || boundary(cx) != Some(original)
+            || active(cx) != Some(before)
+        {
+            return true;
+        }
     }
-    if is_typed && !send(cx, host, "beforeinput", &Input { kind, ..Input::default() }) {
-        return true;
-    }
-    if !is_there(cx) || !state.history.replay(cx, document, forward) {
+    if !state.history.replay(cx, document, forward, original) {
         return false;
     }
     send(cx, host, "input", &Input { kind, ..Input::default() });
@@ -439,6 +640,10 @@ fn take(cx: &mut Cx, document: NodeId, cut: bool) -> bool {
     {
         return true;
     }
+    let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
+    let revision = cut.then(|| history(cx));
+    let field = if cut { focused_control(cx, document) } else { None };
+    let field_history = field.map(|node| (node, input::undo::revisions(cx, node)));
     let transfer = data_transfer::new(cx, true, &[]);
     cx.hold(&[transfer]);
     let name = if cut { "cut" } else { "copy" };
@@ -451,6 +656,14 @@ fn take(cx: &mut Cx, document: NodeId, cut: bool) -> bool {
         return true;
     }
     data_transfer::close(cx, transfer);
+    // A nested history action supersedes the default cut. Do not publish
+    // the restored selection or delete it. Selection-only redirects still
+    // use the live range below.
+    if revision.is_some_and(|before| history(cx) != before)
+        || field_history.is_some_and(|(node, before)| input::undo::revisions(cx, node) != before)
+    {
+        return true;
+    }
     if let Some(node) = focused_control(cx, document)
         && range::field_selection(&cx.world, document) == Some(node)
     {
@@ -492,6 +705,15 @@ pub fn cut(cx: &mut Cx, document: NodeId) -> bool {
 /// Pastes something for the user: texts by their types.
 pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     let document = input::window_in_use(cx).document.get();
+    let original = host_in_use(cx);
+    let allow_html = original.is_some_and(|host| !is_plain(cx, host));
+    // Text controls have no rich host and maintain their own undo stacks.
+    let field = focused_control(cx, document);
+    let field_history = field.map(|node| input::undo::revisions(cx, node));
+    // A listener may redirect the selection, but a nested edit or undo owns
+    // its new selection and redo stack. Check before sending beforeinput too.
+    let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
+    let revision = history(cx);
     let transfer = data_transfer::new(cx, false, items);
     cx.hold(&[transfer]);
     let goes_on = clipboard_event(cx, document, "paste", transfer);
@@ -499,21 +721,31 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     if !goes_on {
         return;
     }
+    // A paste listener can move the selection within the host, but must
+    // not forward a second clipboard-bearing event to another editor.
+    let current = host_in_use(cx);
+    if current != original
+        || history(cx) != revision
+        || focused_control(cx, document) != field
+        || field.map(|node| input::undo::revisions(cx, node)) != field_history
+    {
+        return;
+    }
     let find = |kind: &str| items.iter().find(|(known, _)| known == kind).map(|(_, text)| text.as_str());
     let text = find("text/plain").unwrap_or_default();
-    if let Some(node) = focused_control(cx, document) {
+    if let Some(node) = field {
         input::type_in(cx, node, input::Typed::Pasted(text));
         return;
     }
-    let Some(host) = host_in_use(cx) else { return };
-    let markup = find("text/html").filter(|_| !is_plain(cx, host)).map(str::to_owned);
+    let Some(host) = current else { return };
+    let markup = find("text/html").filter(|_| allow_html && !is_plain(cx, host));
     let transfer = data_transfer::new(cx, false, items);
     cx.hold(&[transfer]);
     // Unlike that of clipboard events, this one can still be read later.
     let input = Input { transfer, ..Input::default() };
     edit(cx, host, "insertFromPaste", input, |editor| match markup {
-        Some(markup) => editor.paste_html(&markup),
-        None => editor.paste_text(text),
+        Some(markup) if !is_plain(editor.cx, host) => editor.paste_html(markup),
+        _ => editor.paste_text(text),
     });
 }
 

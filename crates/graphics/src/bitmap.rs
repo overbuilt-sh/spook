@@ -42,6 +42,52 @@ struct Scaled {
 }
 
 impl Bitmap {
+    /// Wait for the complete first chunk only for a PNG signature.
+    pub fn header_ready(bytes: &[u8]) -> bool {
+        bytes.len() >= 13 && (!bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() >= 33)
+    }
+
+    /// Validate the fixed-size IHDR without trusting chunk lengths or allocating pixels.
+    pub fn png_size(bytes: &[u8]) -> Option<[u32; 2]> {
+        let header = bytes.get(..33)?;
+        if !header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
+            || crc32fast::hash(&header[12..29]).to_be_bytes() != header[29..33]
+        {
+            return None;
+        }
+        let depth = header[24];
+        let valid = match header[25] {
+            0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
+            2 | 4 | 6 => matches!(depth, 8 | 16),
+            3 => matches!(depth, 1 | 2 | 4 | 8),
+            _ => false,
+        };
+        if !valid || header[26] != 0 || header[27] != 0 || header[28] > 1 {
+            return None;
+        }
+        let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+        // Allow for transparency and 16-bit samples before conversion to RGBA8.
+        Self::bounded_size(width, height, if depth == 16 { 8 } else { 4 })
+    }
+
+    /// The GIF logical screen, without allocating pixels or reading a frame.
+    pub fn gif_size(bytes: &[u8]) -> Option<[u32; 2]> {
+        let header = bytes.get(..13)?;
+        if !matches!(&header[..6], b"GIF87a" | b"GIF89a") {
+            return None;
+        }
+        let [width, height] = [6, 8].map(|i| u32::from(u16::from_le_bytes([header[i], header[i + 1]])));
+        Self::bounded_size(width, height, 4)
+    }
+
+    fn bounded_size(width: u32, height: u32, pixel_bytes: u64) -> Option<[u32; 2]> {
+        ((1..=MAX_SIDE).contains(&width)
+            && (1..=MAX_SIDE).contains(&height)
+            && u64::from(width) * u64::from(height) * pixel_bytes <= MAX_BYTES)
+            .then_some([width, height])
+    }
+
     /// Decodes PNG, JPEG, GIF, WebP, BMP or ICO, going by the content. Of an
     /// animation, only the first frame is kept. Photos are turned the way that
     /// the camera says.
@@ -253,6 +299,61 @@ fn half(picture: &Pixmap) -> Option<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_dimensions_require_the_whole_valid_ihdr() {
+        let mut header = [0u8; 33];
+        header[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
+        header[16..20].copy_from_slice(&40u32.to_be_bytes());
+        header[20..24].copy_from_slice(&20u32.to_be_bytes());
+        header[24..26].copy_from_slice(&[8, 6]);
+        let seal = |bytes: &mut [u8; 33]| {
+            let crc = crc32fast::hash(&bytes[12..29]);
+            bytes[29..].copy_from_slice(&crc.to_be_bytes());
+        };
+        seal(&mut header);
+        for n in 0..33 {
+            assert!(!Bitmap::header_ready(&header[..n]));
+            assert_eq!(Bitmap::png_size(&header[..n]), None);
+        }
+        assert!(Bitmap::header_ready(&header));
+        assert_eq!(Bitmap::png_size(&header), Some([40, 20]));
+        let mut corrupt = header;
+        corrupt[32] ^= 1;
+        assert_eq!(Bitmap::png_size(&corrupt), None);
+        for (index, value) in
+            [(0, 0), (11, 14), (12, b'X'), (19, 0), (23, 0), (24, 4), (25, 1), (26, 1), (27, 1), (28, 2)]
+        {
+            let mut invalid = header;
+            invalid[index] = value;
+            seal(&mut invalid);
+            assert_eq!(Bitmap::png_size(&invalid), None, "byte {index}");
+        }
+        for (width, height, depth) in
+            [(MAX_SIDE + 1, 1u32, 8), (u32::MAX, u32::MAX, 16), (8192, 8193, 8), (8192, 4097, 16)]
+        {
+            header[16..20].copy_from_slice(&width.to_be_bytes());
+            header[20..24].copy_from_slice(&height.to_be_bytes());
+            header[24] = depth;
+            seal(&mut header);
+            assert_eq!(Bitmap::png_size(&header), None);
+        }
+    }
+
+    #[test]
+    fn gif_logical_screen_is_bounded_before_decode() {
+        let mut header = *b"GIF89a\x28\0\x14\0\0\0\0";
+        assert_eq!(Bitmap::gif_size(&header[..12]), None);
+        assert_eq!(Bitmap::gif_size(&header), Some([40, 20]));
+        header[6] = 0;
+        assert_eq!(Bitmap::gif_size(&header), None);
+        header[6..10].fill(255);
+        assert_eq!(Bitmap::gif_size(&header), None);
+        header[6..10].copy_from_slice(&[0, 32, 0, 32]);
+        assert_eq!(Bitmap::gif_size(&header), Some([8192, 8192]));
+        header[0] = b'X';
+        assert_eq!(Bitmap::gif_size(&header), None);
+    }
 
     /// How it was done one pixel after the other.
     fn slow_half(picture: &Pixmap) -> Option<Pixmap> {

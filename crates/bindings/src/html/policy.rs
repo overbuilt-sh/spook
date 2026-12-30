@@ -211,6 +211,19 @@ pub fn nonce_of(element: &spook_dom::Element) -> &str {
     if is_nonceable { element.nonce() } else { "" }
 }
 
+/// A style parsed in another document (including inert template contents)
+/// has not been checked against the receiving document's policy.
+pub fn adopted_style(cx: &mut Cx, node: NodeId) {
+    let needs_check = cx.world.document.borrow().element(node).is_some_and(|element| {
+        element.attr("style").is_some()
+            && (element.extra.as_ref().is_some_and(|extra| extra.has_blocked_style)
+                || cx.world.info(node).policies().has_csp())
+    });
+    if needs_check && let Some(text) = mutation::attr(cx, node, "style") {
+        check_style(cx, node, &text);
+    }
+}
+
 fn check_style(cx: &mut Cx, node: NodeId, text: &str) {
     let is_blocked = !allows_inline(cx, node, Inline::StyleAttribute, text);
     let mut document = cx.world.document.borrow_mut();

@@ -110,11 +110,14 @@ fn intercept(cx: &mut Cx) -> JsResult {
         let value = cx.member(options, name)?;
         match value {
             Some(value) if !cx.vm.is_function(value) => cx.type_error("The handler is not a function"),
+            Some(value) => {
+                // Later dictionary getters can run script and collect a callback.
+                cx.hold(&[value]);
+                Ok(Some(value))
+            }
             value => Ok(value),
         }
     };
-    let handler = function(cx, "handler")?;
-    let precommit = function(cx, "precommitHandler")?;
     let choice = |cx: &mut Cx, name: &str| -> JsResult<Option<bool>> {
         match cx.member_string(options, name)?.as_deref() {
             None => Ok(None),
@@ -123,7 +126,10 @@ fn intercept(cx: &mut Cx) -> JsResult {
             Some(_) => cx.type_error(&format!("There is no such {name}")),
         }
     };
-    let (focus, scroll) = (choice(cx, "focusReset")?, choice(cx, "scroll")?);
+    let focus = choice(cx, "focusReset")?;
+    let handler = function(cx, "handler")?;
+    let precommit = function(cx, "precommitHandler")?;
+    let scroll = choice(cx, "scroll")?;
     let (_, ongoing) = shared_checks(cx)?;
     let event = cx.state::<Event>()?;
     if event.field("canIntercept") != Value::TRUE {
@@ -166,7 +172,25 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
     if !is_enabled(window) || !is_used(window) {
         return true;
     }
-    ongoing::abort(cx, window, None);
+    if let Some(tracker) = &tracker {
+        tracker.hold(cx);
+    }
+    ongoing::abort_all(cx, window);
+    // Listeners may detach the window or prune the requested traversal.
+    if !is_enabled(window)
+        || going.entry.as_ref().is_some_and(|entry| {
+            entry.origin != window.origin || !super::known(window).0.iter().any(|e| e.id == entry.id)
+        })
+    {
+        if let Some(tracker) = tracker {
+            let error = cx.new_exception("AbortError", "The navigation was superseded");
+            tracker.failed(cx, error);
+        }
+        return false;
+    }
+    // A non-intercepted navigation started inside a completion listener has
+    // no transition of its own, even while the outer event is dispatching.
+    api.transition.set(None);
     *api.tracker.borrow_mut() = tracker.clone();
     let url = cx.world.info(window.document.get()).url.borrow().clone();
     let is_traversal = matches!(going.kind, Kind::Traverse(_));
@@ -188,7 +212,9 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
                 stays: going.stays,
             },
         )?;
+        cx.hold(&[destination]);
         let signal = abort::new_signal(cx)?;
+        cx.hold(&[signal]);
         let kind = cx.new_string(name_of(&going.kind))?;
         let download = cx.nullable(going.download.as_deref())?;
         let element = match going.cause.element {
@@ -217,7 +243,7 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
             ("sourceElement", element),
         ];
         let event = events::create(cx, "NavigateEvent", "navigate", [false, is_cancelable, false], &fields);
-        Ok(Ongoing::new(event, signal, destination, &going))
+        Ok(Ongoing::new(event, signal, destination, &going, window.view.viewport_scroll_generation()))
     });
     let (Ok(ongoing), Ok(target)) = (made, object(cx, window)) else { return true };
     let ongoing = Rc::new(ongoing);
@@ -228,7 +254,7 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
         if is_traversal {
             user_activation::use_up_history(cx);
         }
-        if !abort::is_aborted(cx, ongoing.signal) {
+        if ongoing::is_ongoing(window, &ongoing) {
             ongoing::abort(cx, window, None);
         }
         return false;
