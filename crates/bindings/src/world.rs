@@ -1016,10 +1016,17 @@ impl World {
         if let Some(window) = window {
             window.sign(&mut request);
         }
-        let (window, load) = (window.map(Rc::downgrade), Load::start(&request));
-        let pending = Pending { done: Box::new(done), values, blocks_load, window, load };
+        let (of, load) = (window.map(Rc::downgrade), Load::start(&request));
+        let pending = Pending { done: Box::new(done), values, blocks_load, window: of, load };
         self.pending.borrow_mut().insert(id, pending);
-        self.embedder.request(id, request);
+        // Frames look ahead for themselves.
+        let request = match window {
+            Some(window) => window.view.request_early(id, request),
+            None => Some(request),
+        };
+        if let Some(request) = request {
+            self.embedder.request(id, request);
+        }
         id
     }
 

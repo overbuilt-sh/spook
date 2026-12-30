@@ -798,9 +798,12 @@ impl View {
 
     /// The next answer to a request of a script.
     pub fn answer(&self) -> Option<Answer> {
-        let answer = self.answers.try_recv().ok()?;
-        self.requests.borrow_mut().remove(&answer.0);
-        Some(answer)
+        if let Ok(answer) = self.answers.try_recv() {
+            self.requests.borrow_mut().remove(&answer.0);
+            return Some(answer);
+        }
+        // Frames answer what they asked for early.
+        self.children().iter().find_map(|child| child.answer())
     }
 
     pub fn navigations(&self) -> Vec<Navigation> {
@@ -3320,6 +3323,14 @@ impl Embedder for View {
         if let Some(loading) = loading {
             self.requests.borrow_mut().insert(id, loading);
         }
+    }
+
+    fn request_early(&self, id: u64, request: Request) -> Option<Request> {
+        if !self.network.has_early(&request) {
+            return Some(request);
+        }
+        self.request(id, request);
+        None
     }
 
     fn preload(&self, request: Request) {

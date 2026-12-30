@@ -506,6 +506,12 @@ pub trait Embedder {
     /// Starts to load something. The answer goes to `World::respond`.
     fn request(&self, id: u64, request: Request);
 
+    /// The same if `preload` or `look_ahead` has started this here already.
+    /// Gives the request back otherwise.
+    fn request_early(&self, _id: u64, request: Request) -> Option<Request> {
+        Some(request)
+    }
+
     /// A streaming equivalent of `request` for child document navigations.
     /// Embedders with a separate request path keep delivering whole answers.
     fn frame_loader(&self) -> Option<Arc<dyn Loader>> {

@@ -583,6 +583,18 @@ impl Network {
         true
     }
 
+    /// Whether [`Self::load`] would answer this with something that started
+    /// early and that nobody has taken yet.
+    pub fn has_early(&self, request: &Request) -> bool {
+        let is_plain = request.method == "GET" && request.headers.is_empty();
+        is_plain
+            && request.cache == CacheMode::Default
+            && matches!(
+                lock(&self.early).get(&self.key(request)).map(|early| &early.state),
+                Some(EarlyState::Loading(None, _) | EarlyState::Ready(_))
+            )
+    }
+
     /// Whether something that started early arrived, or `None` if it is on its
     /// way.
     pub fn early_state(&self, request: &Request) -> Option<bool> {
