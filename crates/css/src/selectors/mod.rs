@@ -152,8 +152,11 @@ pub enum PseudoElement {
     Before,
     After,
     Marker,
+    ScrollMarker,
+    ScrollMarkerGroup,
     FirstLetter,
     Placeholder,
+    Cue,
     /// What is between something on top of the page and the page.
     Backdrop,
     /// This is not among the parts of a style, but made for what is selected.
@@ -165,7 +168,7 @@ pub enum PseudoElement {
     ViewPair(u16),
     ViewOld(u16),
     ViewNew(u16),
-    /// Valid, but not supported yet: `::cue` and so on.
+    /// Valid, but not supported yet: `::cue(selector)` and so on.
     Other,
 }
 
@@ -182,6 +185,8 @@ pub struct Compound {
     /// Only in the subject of a selector.
     pub reach: Option<Box<Reach>>,
     pub pseudo_element: Option<PseudoElement>,
+    /// State of the generated marker, independent of its originating element.
+    pub current_marker: bool,
 }
 
 /// Elements of another tree, which the rest of a compound leads to.
@@ -295,7 +300,7 @@ impl Compound {
     fn specificity(&self) -> Specificity {
         let simple = Specificity(
             self.ids.len() as u32,
-            (self.classes.len() + self.attributes.len()) as u32,
+            (self.classes.len() + self.attributes.len()) as u32 + u32::from(self.current_marker),
             u32::from(self.tag.is_some()) + u32::from(self.pseudo_element.is_some()),
         );
         let (inside, state) = match self.reach.as_deref() {

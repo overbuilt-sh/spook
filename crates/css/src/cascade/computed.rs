@@ -298,10 +298,15 @@ pub struct Parts {
     pub before: Option<Rc<ComputedStyle>>,
     pub after: Option<Rc<ComputedStyle>>,
     pub marker: Option<Rc<ComputedStyle>>,
+    pub scroll_marker: Option<Rc<ComputedStyle>>,
+    pub scroll_marker_group: Option<Rc<ComputedStyle>>,
     pub first_letter: Option<Rc<ComputedStyle>>,
     pub placeholder: Option<Rc<ComputedStyle>>,
     /// Only of something that is on top of the page.
     pub backdrop: Option<Rc<ComputedStyle>>,
+    pub cue: Option<Rc<ComputedStyle>>,
+    /// Without an explicit size, WebVTT sizes text relative to the video.
+    pub cue_sized: bool,
 }
 
 /// A line around a box that takes up no space.
@@ -759,10 +764,7 @@ impl ComputedStyle {
     /// different.
     pub fn takes_same_room(&self, other: &Self) -> bool {
         let parts = |style: &Self| {
-            let of = |parts: &Parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop } = parts.clone();
-                [before, after, marker, first_letter, placeholder, backdrop]
-            };
+            let of = |parts: &Parts| PARTS.map(|part| parts.get(part).cloned());
             style.parts.as_deref().map(of).unwrap_or_default()
         };
         let is_same = |pair: (Option<Rc<Self>>, Option<Rc<Self>>)| match pair {
@@ -804,6 +806,12 @@ impl ComputedStyle {
     /// or filters, if nothing else is different. These can change without
     /// another layout or display list.
     pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
+        // An explicit size may equal the inherited font size while replacing
+        // a different video-relative size in the caption painter.
+        let sized = |s: &Self| s.parts.as_ref().is_some_and(|parts| parts.cue_sized);
+        if sized(self) != sized(other) {
+            return None;
+        }
         let mut turned = Vec::new();
         let part = |style: &Self, part| style.parts.as_deref().and_then(|parts| parts.get(part).cloned());
         for name in PARTS {
@@ -1192,11 +1200,7 @@ impl ComputedStyle {
                 .as_ref()
                 .is_some_and(|content| content.items.iter().any(|item| matches!(item, ContentItem::Image(_))))
             || self.parts.as_ref().is_some_and(|parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop } = &**parts;
-                [before, after, marker, first_letter, placeholder, backdrop]
-                    .into_iter()
-                    .flatten()
-                    .any(|part| part.uses_picture_url())
+                PARTS.iter().filter_map(|part| parts.get(*part)).any(|part| part.uses_picture_url())
             })
     }
 
@@ -1406,6 +1410,13 @@ impl ComputedStyle {
 
     pub fn clips_overflow(&self) -> bool {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
+    }
+
+    /// The UA size containment of ::scroll-marker-group keeps the size of
+    /// its contents from feeding back into the scroller's layout.
+    pub fn contain_marker_group(&mut self) {
+        self.contain.width = true;
+        self.contain.height = true;
     }
 
     /// What the box keeps to itself. `replaced` is whether it shows a picture
@@ -2051,9 +2062,13 @@ impl ComputedStyle {
             (Longhand::Order, Value::Number(n)) => self.flex.order = *n as i32,
             (Longhand::ReadingOrder, Value::Number(n)) => self.flex.reading_order = *n as i32,
             (Longhand::ReadingFlow, Value::ReadingFlow(flow)) => self.flex.reading_flow = *flow,
+            (Longhand::ScrollMarkerGroup, Value::ScrollMarkerGroup(group)) => {
+                Rc::make_mut(&mut self.scroll).marker_group = *group;
+            }
             (Longhand::GridLanesDirection, Value::LaneDirection(direction)) => {
                 self.grid_mut().lane_direction = *direction;
             }
+            (Longhand::GridLanesPack, Value::Flag(dense)) => self.grid_mut().lane_dense = *dense,
             (Longhand::FitTolerance, value) => {
                 use crate::grid::FitTolerance;
                 self.grid_mut().fit_tolerance = match value {
@@ -2126,6 +2141,12 @@ impl ComputedStyle {
 
     pub(super) fn mask_mut(&mut self) -> &mut BackgroundStyle {
         Rc::make_mut(self.mask.get_or_insert_with(|| BackgroundStyle::mask().into()))
+    }
+
+    /// Excludes lines propagated from surrounding boxes, which do not extend
+    /// into a video's independently painted WebVTT cues.
+    pub fn own_decoration(&self) -> Option<&TextDecoration> {
+        self.decoration.as_deref()
     }
 
     pub(super) fn decoration_mut(&mut self) -> &mut TextDecoration {
@@ -2557,12 +2578,16 @@ impl ComputedStyle {
             Longhand::Order => self.flex.order = from.flex.order,
             Longhand::ReadingOrder => self.flex.reading_order = from.flex.reading_order,
             Longhand::ReadingFlow => self.flex.reading_flow = from.flex.reading_flow,
+            Longhand::ScrollMarkerGroup => {
+                Rc::make_mut(&mut self.scroll).marker_group = from.scroll.marker_group;
+            }
             Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
             Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,
             Longhand::JustifySelf => self.flex.justify_self = from.flex.justify_self,
             Longhand::GridTemplateColumns => self.grid_mut().columns = from.grid.columns.clone(),
             Longhand::FitTolerance => self.grid_mut().fit_tolerance = from.grid.fit_tolerance.clone(),
             Longhand::GridLanesDirection => self.grid_mut().lane_direction = from.grid.lane_direction,
+            Longhand::GridLanesPack => self.grid_mut().lane_dense = from.grid.lane_dense,
             Longhand::GridTemplateRows => self.grid_mut().rows = from.grid.rows.clone(),
             Longhand::GridTemplateAreas => self.grid_mut().areas = from.grid.areas.clone(),
             Longhand::GridAutoColumns => self.grid_mut().auto_columns = from.grid.auto_columns.clone(),

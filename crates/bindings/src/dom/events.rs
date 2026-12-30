@@ -556,9 +556,7 @@ pub fn dispatch_as(cx: &mut Cx, target: Value, object: Value, target_is_document
             let nodes: Vec<(NodeId, bool)> =
                 steps.iter().filter_map(|s| Some((s.node?, s.target.is_some()))).collect();
             drop(steps);
-            let mut candidates = nodes.into_iter().filter(|(_, at_target)| event.bubbles.get() || *at_target);
-            activation =
-                candidates.find(|(n, _)| crate::html::activation::has_behavior(cx, *n)).map(|(n, _)| n);
+            activation = crate::html::activation::click_target(cx, &nodes, event.bubbles.get());
         }
         let undo = activation.and_then(|node| crate::html::activation::before(cx, node));
         // Animations can begin and end with events.

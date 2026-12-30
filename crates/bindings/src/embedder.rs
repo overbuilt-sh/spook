@@ -201,6 +201,11 @@ pub enum Navigation {
     Inside {
         step: u64,
     },
+    /// Steps contributed by a frame that has been discarded, in order.
+    ForgetInside {
+        steps: Vec<u64>,
+        current: u64,
+    },
     /// What `navigation` stores with the current entry.
     Note {
         own: State,
@@ -767,6 +772,15 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// Elements with a nonempty scroll range accessible to the user.
+    fn scroll_regions(&self) -> Vec<NodeId> {
+        Vec::new()
+    }
+
+    fn is_scroll_region(&self, node: NodeId) -> bool {
+        self.scroll_regions().contains(&node)
+    }
+
     /// Sequential navigation scopes and their ordered flat-tree children.
     fn reading_scopes(&self) -> Vec<(NodeId, Vec<NodeId>)> {
         Vec::new()
@@ -928,6 +942,13 @@ pub trait Embedder {
     /// Shows what a fragment names.
     fn scroll_to_fragment(&self, _: &str) {}
 
+    /// Finish a same-document fragment after popstate. A handler may already
+    /// have selected a different scroll position or focus target.
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        self.scroll_to_fragment(fragment);
+        true
+    }
+
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {
         [0.0; 2]
@@ -961,6 +982,17 @@ pub trait Embedder {
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
         self.element_at(x, y)
     }
+
+    /// Originating element of a generated marker hit on this scroller.
+    fn marker_at(&self, _host: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
+        None
+    }
+
+    fn current_marker(&self, _targets: &[NodeId]) -> Option<NodeId> {
+        None
+    }
+
+    fn activate_marker(&self, _host: NodeId, _target: NodeId) {}
 
     /// The computed or used value of a property, serialized.
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
@@ -1053,6 +1085,9 @@ pub trait Embedder {
 
     /// Says what a `<video>` shows from now on, and how large that is.
     fn show_film(&self, _node: NodeId, _film: Option<(spook_media::Screen, [u32; 2])>) {}
+
+    /// Active video cue boxes in track order. An empty list clears the overlay.
+    fn show_captions(&self, _node: NodeId, _cues: Vec<spook_html::webvtt::Caption>) {}
 
     /// Says what the controls of a `<video>` or `<audio>` show, if it has any.
     fn show_controls(&self, _node: NodeId, _look: Option<crate::media_controls::Look>) {}

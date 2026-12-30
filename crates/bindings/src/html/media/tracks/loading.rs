@@ -82,7 +82,25 @@ fn reset(cx: &Cx, node: NodeId) {
 }
 
 fn change_mode(cx: &Cx, track: &Track, mode: &'static str) {
-    if (track.mode.replace(mode) == "disabled") != (mode == "disabled") {
+    let old = track.mode.replace(mode);
+    if old == mode {
+        return;
+    }
+    // The pending flag belongs to the media element, not the individual
+    // track. Clear it before dispatch so listeners can request another turn.
+    if let Some(media) = track.owner(cx)
+        && let Some(object) = cached(cx, media, "textTracks")
+        && let Some(list) = cx.state_of::<Tracks>(object)
+        && let Some(window) = cx.world.window_for(media)
+        && !list.change_pending.replace(true)
+    {
+        cx.world.queue_for(Some(&window), vec![object], |cx, values| {
+            let Some(list) = cx.state_of::<Tracks>(values[0]) else { return };
+            list.change_pending.set(false);
+            events::fire(cx, values[0], "change", false, false);
+        });
+    }
+    if (old == "disabled") != (mode == "disabled") {
         if mode == "disabled" {
             track.cues.borrow_mut().reset();
         }
@@ -91,7 +109,12 @@ fn change_mode(cx: &Cx, track: &Track, mode: &'static str) {
 }
 
 pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
+    let old = track.mode.get();
     change_mode(cx, track, mode);
+    // Switching between two enabled modes changes paint, not active flags.
+    if old != mode && old != "disabled" && mode != "disabled" {
+        timeline::changed(cx, track);
+    }
     let From::Element(element) = track.from else { return };
     track.resource.explicit.set(true);
     if mode == "disabled" {
@@ -161,11 +184,15 @@ pub fn find_new(cx: &mut Cx, new: &[NodeId]) {
 /// Wait for a stable state. Coalesce changes to sibling defaults, addresses
 /// and credentials before starting any requests.
 pub fn children_changed(cx: &mut Cx, media: NodeId) {
-    {
+    let nodes: Vec<_> = {
         let document = cx.world.document.borrow();
-        if !document.children(media).any(|node| document.element(node).is_some_and(|e| e.is_html("track"))) {
-            return;
-        }
+        document
+            .children(media)
+            .filter(|&node| document.element(node).is_some_and(|e| e.is_html("track")))
+            .collect()
+    };
+    if nodes.is_empty() && cached(cx, media, "textTracks").is_none() {
+        return;
     }
     let Some(window) = cx.world.window_for(media) else { return };
     cx.in_realm(window.realm, |cx| {
@@ -173,6 +200,11 @@ pub fn children_changed(cx: &mut Cx, media: NodeId) {
         cx.this = element;
         let Ok(object) = tracks(cx) else { return };
         let Some(list) = cx.state_of::<Tracks>(object) else { return };
+        let empty = nodes.is_empty();
+        list.sync_children(cx, object, nodes);
+        if empty {
+            return;
+        }
         if list.selecting.replace(true) {
             return;
         }

@@ -220,6 +220,13 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
             }
             Some(Token::Colon) => {
                 cursor.next();
+                if compound.pseudo_element == Some(PseudoElement::ScrollMarker)
+                    && matches!(cursor.peek(), Some(Token::Ident(name)) if name.eq_ignore_ascii_case("target-current"))
+                {
+                    cursor.next();
+                    compound.current_marker = true;
+                    continue;
+                }
                 if let Some(reach) = parse_reach(cursor, place)? {
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
@@ -379,12 +386,14 @@ fn parse_pseudo_element(
             "first-letter" => PseudoElement::FirstLetter,
             "first-line" => PseudoElement::Other,
             "marker" if double => PseudoElement::Marker,
+            "scroll-marker" if double => PseudoElement::ScrollMarker,
+            "scroll-marker-group" if double => PseudoElement::ScrollMarkerGroup,
             "backdrop" if double => PseudoElement::Backdrop,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
+            "cue" if double => PseudoElement::Cue,
             "backdrop"
             | "file-selector-button"
-            | "cue"
             | "target-text"
             | "spelling-error"
             | "grammar-error"

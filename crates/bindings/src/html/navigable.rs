@@ -10,7 +10,7 @@ use super::script::{AnyParser, ReadyState};
 use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
 use super::tabs::{self, Errand, Tab};
-use super::{location, policy, script, trusted_types, user_activation};
+use super::{history, location, policy, script, trusted_types, user_activation};
 use crate::dom::{events, mutation};
 use crate::embedder::{
     CacheMode, Destination, Kind, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response,
@@ -348,6 +348,22 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
     let Some(parent) = cx.world.window_for(node) else { return };
     let source = mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty());
     let url = source.and_then(|src| cx.world.resolve(node, &src));
+    // Shared iframe/frame attribute processing updates the initial document
+    // before lazy loading or firing load. Keep its inherited origin and base.
+    if is_new
+        && let Some(blank) = url.as_ref()
+        && &blank[..url::Position::AfterPath] == "about:blank"
+        && markup_of(cx, node).is_none()
+    {
+        if (blank.query().is_some() || blank.fragment().is_some())
+            && let Some(window) = navigable.window()
+        {
+            cx.in_realm(window.realm, |cx| {
+                history::update(cx, blank.clone(), &Kind::Replace, None, None, false);
+            });
+        }
+        return loaded(cx, navigable, navigable.is_leaving());
+    }
     let load = FrameLoad { is_new, url, policy: referrer_policy(cx, node) };
     if loads::put_off(cx, node, Lazy::Frame(load.clone())) {
         return cancel(cx, navigable);
@@ -481,6 +497,7 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     if navigable.is_closed.replace(true) {
         return;
     }
+    session::discard_frame(cx, navigable);
     navigable.entries.forget_edits();
     if let Some(window) = navigable.window() {
         navigation::gone(cx, &window);

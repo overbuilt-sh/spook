@@ -1,6 +1,8 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+mod markers;
+mod nested;
 mod print;
 mod transition;
 
@@ -149,6 +151,10 @@ pub struct View {
     pub window: Cell<Option<[f32; 2]>>,
     pub scale: Cell<f32>,
     pub scroll: Cell<[f32; 2]>,
+    /// Includes explicit requests that clamp to the current offset, unlike `scrolls`.
+    pub viewport_requests: Cell<u64>,
+    /// A fragment may wait for parser input, including across a script turn.
+    pub fragment_pending: Cell<bool>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
@@ -193,7 +199,7 @@ pub struct View {
     web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
     films: RefCell<HashMap<NodeId, (spook_media::Screen, [u32; 2])>>,
-    /// The controls of films and sounds, and how often they changed.
+    /// Media controls and caption overlays, and how often they changed.
     decks: RefCell<Decks>,
     decks_version: Cell<u64>,
     /// Counts changes to surfaces.
@@ -212,6 +218,8 @@ pub struct View {
     /// Which layout has the sizes of containers that styles know, and which of
     /// them that were.
     contained: Cell<(u64, u64)>,
+    marker_stamp: Cell<Option<(u64, u64, u64)>>,
+    marker_targets: RefCell<HashMap<NodeId, (NodeId, [f32; 2])>>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
     /// What screen readers know of the document, once there are any.
@@ -249,6 +257,7 @@ pub struct View {
     pub wants_frame: Cell<bool>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
+    nested: RefCell<nested::History>,
 }
 
 /// The boxes of a page, and all they depend on.
@@ -384,6 +393,8 @@ impl View {
             window: Cell::default(),
             scale: Cell::new(scale),
             scroll: Cell::default(),
+            viewport_requests: Cell::default(),
+            fragment_pending: Cell::new(true),
             offsets: RefCell::default(),
             remembered: RefCell::default(),
             looked: Cell::default(),
@@ -412,6 +423,8 @@ impl View {
             unit_changes: Cell::new(0),
             container_changes: Cell::new(0),
             contained: Cell::default(),
+            marker_stamp: Cell::default(),
+            marker_targets: RefCell::default(),
             counter_styles: RefCell::default(),
             motion: Motion::default(),
             accessible: RefCell::default(),
@@ -438,6 +451,7 @@ impl View {
             due: Cell::new(None),
             wants_frame: Cell::new(false),
             history: Cell::new((1, 0)),
+            nested: RefCell::default(),
         }
     }
 
@@ -825,6 +839,13 @@ impl View {
 
     /// Brings the styles up to date.
     pub fn update_styles(&self) {
+        self.update_containers();
+        if self.styles.borrow().map().has_marker_groups() {
+            self.update_markers();
+        }
+    }
+
+    fn update_containers(&self) {
         self.update_styles_once();
         // Styles can depend on sizes that depend on other styles. As nothing in
         // a container changes its size, this ends once for each one in another.
@@ -840,12 +861,18 @@ impl View {
             let containers = self.styles.borrow().containers();
             let places = laid.first_places(&self.document.borrow(), &containers);
             let mut styles = self.styles.borrow_mut();
-            let size = |(node, place): (NodeId, Placed)| {
-                let style = styles.map().get(&node)?;
-                style.containment(false).width.then(|| (node, content_size(&place, style)))
-            };
-            let sizes: Vec<_> = places.into_iter().filter_map(size).collect();
-            if !styles.resize_containers(sizes) {
+            let mut sizes = Vec::new();
+            let mut choices = Vec::new();
+            for (node, place) in places {
+                let Some(style) = styles.map().get(&node) else { continue };
+                if style.containment(false).width {
+                    sizes.push((node, content_size(&place, style)));
+                }
+                if style.container_type.anchored() && let Some(index) = place.fallback {
+                    choices.push((node, index));
+                }
+            }
+            if !styles.update_containers(sizes, choices) {
                 return;
             }
             drop(styles);
@@ -1268,12 +1295,6 @@ impl View {
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
         laid
-    }
-
-    /// The boxes in the page that are scrolled, and how far.
-    pub fn scrolled_boxes(&self) -> Vec<(NodeId, [f32; 2])> {
-        let offsets = self.offsets.borrow();
-        offsets.iter().filter(|(_, to)| **to != [0.0; 2]).map(|(node, to)| (*node, *to)).collect()
     }
 
     /// How much memory the pictures take, here and in documents inside.
@@ -1736,6 +1757,10 @@ impl View {
 
     /// The same, and where the point is in that box, before any transforms.
     fn hit_in(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2])> {
+        self.hit_detail(x, y).map(|(node, point, _)| (node, point))
+    }
+
+    fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<NodeId>)> {
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
@@ -1744,12 +1769,12 @@ impl View {
             let then = seen.and_then(|(at, _)| self.playing.borrow().transform(live.id, at));
             then.unwrap_or_else(|| live.get().transform)
         };
-        frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _| {
-            if document.is_inert(node) {
+        frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
+            if document.is_inert(node) || marker.is_some_and(|target| document.is_inert(target)) {
                 return None;
             }
             if document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg) {
-                return Some((node, point));
+                return Some((node, point, marker));
             }
             let fragment = frame.laid.find(&document, node)?;
             let inside = match &fragment.content {
@@ -1762,18 +1787,18 @@ impl View {
                 _ => None,
             };
             let is_hit = fragment.style.pointer_events != PointerEvents::None;
-            inside.or(is_hit.then_some(node)).map(|node| (node, point))
+            inside.or(is_hit.then_some(node)).map(|node| (node, point, marker))
         })
     }
 
     /// The controls at a point, and the point in the element that has them. Other
     /// ones with the mouse on them have none there.
     pub fn deck_at(&self, x: f32, y: f32) -> Option<(NodeId, Option<deck::Part>, [f32; 2])> {
-        if self.decks.borrow().is_empty() {
+        if self.decks.borrow().controls.is_empty() {
             return None;
         }
         let (node, [left, top]) = self.hit_in(x, y)?;
-        let deck = self.decks.borrow().get(&node).copied()?;
+        let deck = self.decks.borrow().controls.get(&node).copied()?;
         let (size, zoom, [x, y]) = self.deck_size(node)?;
         let point = [left - x, top - y];
         Some((node, deck.part_at(size, zoom, point), point))
@@ -1781,7 +1806,7 @@ impl View {
 
     /// What using a part of controls does at a point.
     pub fn deck_act(&self, node: NodeId, part: deck::Part, point: [f32; 2]) -> Option<Act> {
-        let deck = self.decks.borrow().get(&node).copied()?;
+        let deck = self.decks.borrow().controls.get(&node).copied()?;
         let (size, zoom, _) = self.deck_size(node)?;
         Some(deck.act(part, size, zoom, point))
     }
@@ -1796,7 +1821,7 @@ impl View {
 
     /// Notes that the mouse is over an element with controls, so that they show.
     pub fn use_deck(&self, node: NodeId) {
-        if let Some(deck) = self.decks.borrow_mut().get_mut(&node) {
+        if let Some(deck) = self.decks.borrow_mut().controls.get_mut(&node) {
             deck.used = Some(Instant::now());
         }
     }
@@ -1866,6 +1891,12 @@ impl View {
 
     /// Scrolls something as far as it goes, and returns whether it moved.
     pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if node.is_none() || by_user {
+            self.fragment_pending.set(false);
+        }
+        if node.is_none() {
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
+        }
         // This is where it stays.
         self.glides.borrow_mut().retain(|glide| glide.node != node);
         self.put_at(node, to, by_user)
@@ -1902,8 +1933,15 @@ impl View {
         if self.current_viewport().needs.less_motion {
             return self.scroll_target(node, to, false);
         }
+        if node.is_none() {
+            self.fragment_pending.set(false);
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
+        }
         let Some(range) = self.range_of(node) else { return false };
         let (from, to, now) = (self.offset(node), clamp(to, range), Instant::now());
+        if let Some(node) = node {
+            self.nested.borrow_mut().requested(node);
+        }
         let mut glides = self.glides.borrow_mut();
         match glides.iter_mut().find(|glide| glide.node == node) {
             Some(glide) if glide.to == to => return true,
@@ -1911,6 +1949,7 @@ impl View {
             None if from == to => return false,
             None => glides.push(Glide::new(node, from, to, now)),
         }
+        self.marker_stamp.set(None);
         self.wake_at(now);
         self.signal.wake();
         true
@@ -2033,6 +2072,9 @@ impl View {
     }
 
     fn put_at(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if let Some(node) = node {
+            self.nested.borrow_mut().requested(node);
+        }
         // The wheel must not wait for a layout each time while things move.
         let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.ranged() };
         let range = match node {
@@ -2449,6 +2491,8 @@ impl View {
 
     /// Scrolls to the element that an address names. Returns whether there is one.
     pub fn show_fragment(&self, name: &str, behavior: Behavior) -> bool {
+        use spook_bindings::{FragmentTarget, fragment_target};
+
         // In pictures inside of pages, a fragment names a view and not a place:
         // <https://github.com/w3c/svgwg/issues/1219>
         let is_picture = {
@@ -2459,23 +2503,17 @@ impl View {
         if is_picture && self.around.is_some() {
             return true;
         }
-        let find = |name: &str| {
-            let document = self.document.borrow();
-            document.descendants(self.root).find(|n| {
-                document.element(*n).is_some_and(|e| {
-                    e.attr("id") == Some(name) || (e.name == "a" && e.attr("name") == Some(name))
-                })
-            })
-        };
-        if let Some(target) = find(name).or_else(|| find(&percent_decode(name))) {
-            self.scroll_into_view(target, [Alignment::Nearest, Alignment::Start], behavior);
-            return true;
+        let target = fragment_target(&self.document.borrow(), self.root, name);
+        match target {
+            FragmentTarget::Element(node) => {
+                self.scroll_into_view(node, [Alignment::Nearest, Alignment::Start], behavior);
+            }
+            FragmentTarget::Top => {
+                self.scroll_with(None, Scrolling { behavior, ..Scrolling::default() });
+            }
+            FragmentTarget::Missing => return false,
         }
-        if name.is_empty() || name.eq_ignore_ascii_case("top") {
-            self.scroll_with(None, Scrolling { behavior, ..Scrolling::default() });
-            return true;
-        }
-        false
+        true
     }
 
     /// The used value of a property that depends on the layout.
@@ -2745,29 +2783,6 @@ pub fn is_checking() -> bool {
     *CHECKS.get_or_init(|| std::env::var_os("SPOOK_CHECK").is_some())
 }
 
-fn percent_decode(text: &str) -> String {
-    let decoded = url_decode(text.as_bytes());
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
-fn url_decode(bytes: &[u8]) -> Vec<u8> {
-    let digit = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
-    let (mut out, mut at) = (Vec::new(), 0);
-    while at < bytes.len() {
-        match (bytes[at], digit(at + 1), digit(at + 2)) {
-            (b'%', Some(high), Some(low)) => {
-                out.push((high * 16 + low) as u8);
-                at += 3;
-            }
-            (byte, ..) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    out
-}
-
 /// Loads for the workers of a page.
 struct Background {
     network: Network,
@@ -2958,17 +2973,25 @@ impl Embedder for View {
         self.network.use_blobs(blobs);
     }
 
-    fn navigate(&self, mut navigation: Navigation) {
-        if let Navigation::SameDocument { entry, scrolls, .. } = &mut navigation {
-            self.set_url(entry.url.clone());
-            // Script can read the new position before the host drains this
-            // queue. Only defer a fragment that has not been parsed yet.
-            if *scrolls {
-                *scrolls = !self.show_fragment(entry.url.fragment().unwrap_or(""), Behavior::Auto);
+    fn navigate(&self, navigation: Navigation) {
+        if let Navigation::SameDocument { entry, scrolls, replace, .. } = &navigation {
+            if self.around.is_none() {
+                // The same script may move a box again before the host sees this entry.
+                if !*replace {
+                    self.save_boxes();
+                }
+                self.set_box_entry(&entry.id);
             }
+            self.set_url(entry.url.clone());
+            self.fragment_pending.set(*scrolls);
             if self.around.is_some() {
                 return;
             }
+        }
+        if let Navigation::ForgetInside { steps, current } = &navigation {
+            let (count, index) = self.history.get();
+            let before = steps.partition_point(|step| step <= current);
+            self.history.set((count.saturating_sub(steps.len()).max(1), index.saturating_sub(before)));
         }
         if matches!(navigation, Navigation::SameDocument { replace: false, .. } | Navigation::Inside { .. }) {
             let (_, index) = self.history.get();
@@ -2985,6 +3008,15 @@ impl Embedder for View {
 
     fn scroll_to_fragment(&self, fragment: &str) {
         self.show_fragment(fragment, Behavior::Auto);
+    }
+
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        if !self.fragment_pending.get() {
+            return false;
+        }
+        let found = self.show_fragment(fragment, Behavior::Auto);
+        self.fragment_pending.set(!found);
+        found
     }
 
     fn print(&self) {
@@ -3206,6 +3238,19 @@ impl Embedder for View {
     fn layout_number(&self) -> [u64; 2] {
         let number = self.laid().number;
         [number, self.scrolls.get() + self.turning.borrow().count]
+    }
+
+    fn scroll_regions(&self) -> Vec<NodeId> {
+        self.laid()
+            .movers
+            .movers
+            .iter()
+            .filter_map(|mover| mover.scroller()?.allows_user_scroll().then_some(mover.node?))
+            .collect()
+    }
+
+    fn is_scroll_region(&self, node: NodeId) -> bool {
+        self.laid().movers.of_node(node).is_some_and(|(_, region)| region.allows_user_scroll())
     }
 
     fn reading_scopes(&self) -> Vec<(NodeId, Vec<NodeId>)> {
@@ -3554,6 +3599,27 @@ impl Embedder for View {
         child.target_at(x.into(), y.into()).or(Some(inside))
     }
 
+    fn marker_at(&self, host: NodeId, x: f64, y: f64) -> Option<NodeId> {
+        if !self.style_of(host)?.scroll.marker_group.enabled() {
+            return None;
+        }
+        let (node, _, marker) = self.hit_detail(x as f32, y as f32)?;
+        marker.filter(|_| node == host)
+    }
+
+    fn current_marker(&self, targets: &[NodeId]) -> Option<NodeId> {
+        self.update_styles();
+        let styles = self.styles.borrow();
+        targets.iter().copied().find(|id| styles.map().is_current_marker(*id))
+    }
+
+    fn activate_marker(&self, host: NodeId, target: NodeId) {
+        let destination = self.destination(Some(host));
+        self.marker_targets.borrow_mut().insert(host, (target, destination));
+        self.marker_stamp.set(None);
+        self.signal.wake();
+    }
+
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         let style = &self.style_of(node)?;
         if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
@@ -3563,6 +3629,17 @@ impl Embedder for View {
         }
         let property = &*style.placed_name(property);
         if let Some(pseudo) = pseudo {
+            if pseudo.trim_start_matches(':') == "scroll-marker" {
+                let document = self.document.borrow();
+                let styles = self.styles.borrow();
+                let owner = document.flat_ancestors(node).skip(1).find_map(|ancestor| {
+                    let style = styles.map().get(&ancestor)?;
+                    (style.overflow_x.scrolls() || style.overflow_y.scrolls()).then_some(style)
+                });
+                if !owner.is_some_and(|s| s.scroll.marker_group.enabled()) {
+                    return None;
+                }
+            }
             if matches!(property, "color" | "background-color")
                 && let Some(name) = pseudo.strip_prefix("::highlight(").and_then(|s| s.strip_suffix(')'))
             {
@@ -3580,6 +3657,8 @@ impl Embedder for View {
                 "before" => parts.and_then(|p| p.before.clone()),
                 "after" => parts.and_then(|p| p.after.clone()),
                 "marker" => parts.and_then(|p| p.marker.clone()),
+                "scroll-marker" => parts.and_then(|p| p.scroll_marker.clone()),
+                "scroll-marker-group" => parts.and_then(|p| p.scroll_marker_group.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
                 name if name.starts_with("view-transition") => {
@@ -3597,6 +3676,7 @@ impl Embedder for View {
             let boxless = match pseudo.trim_start_matches(':') {
                 "before" => Some(PseudoElement::Before),
                 "after" => Some(PseudoElement::After),
+                "scroll-marker" => Some(PseudoElement::ScrollMarker),
                 _ => None,
             };
             let part = match (part, boxless) {
@@ -3856,8 +3936,16 @@ impl Embedder for View {
         self.surface_resized();
     }
 
+    fn show_captions(&self, node: NodeId, cues: Vec<spook_html::webvtt::Caption>) {
+        if self.decks.borrow_mut().set_captions(node, cues) {
+            self.decks_version.set(self.decks_version.get() + 1);
+            self.surface_changed();
+        }
+    }
+
     fn show_controls(&self, node: NodeId, look: Option<Look>) {
-        let mut decks = self.decks.borrow_mut();
+        let mut overlays = self.decks.borrow_mut();
+        let decks = &mut overlays.controls;
         let old = decks.get(&node).copied();
         let new = look.map(|look| {
             let used = old.and_then(|deck| deck.used);
@@ -3872,6 +3960,9 @@ impl Embedder for View {
             None => _ = decks.remove(&node),
         }
         let is_seen = |deck: Option<Deck>| deck.filter(|deck| deck.shows).map(|deck| deck.look);
+        if is_seen(old).is_some() && is_seen(new).is_none() {
+            overlays.controls_hidden(node);
+        }
         if is_seen(new) != is_seen(old) {
             self.decks_version.set(self.decks_version.get() + 1);
             self.surface_changed();

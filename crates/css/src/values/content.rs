@@ -43,6 +43,9 @@ pub type Quotes = Rc<[[Rc<str>; 2]]>;
 /// Properties of generated content that few elements have.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GeneratedStyle {
+    /// Set only on layout copies of ::scroll-marker styles. The originating
+    /// node identifies the target; pointer events are exposed on this host.
+    pub marker_owner: Option<spook_dom::NodeId>,
     pub view_name: Option<Rc<str>>,
     pub view_classes: Option<Rc<[Rc<str>]>>,
     /// `None` is `normal` or `none`.

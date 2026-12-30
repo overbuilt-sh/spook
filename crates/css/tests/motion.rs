@@ -3,7 +3,7 @@
 use spook_css::easing::Easing;
 use spook_css::motion::Composite;
 use spook_css::{
-    Changes, Effect, Effects, PseudoElement, StyleEngine, StyleInput, Styles, Viewport, longhands,
+    Changes, Color, Effect, Effects, PseudoElement, StyleEngine, StyleInput, Styles, Viewport, longhands,
     parse_stylesheet, value_text,
 };
 use spook_dom::{Attribute, Document, NodeId};
@@ -261,6 +261,66 @@ fn effects_can_be_added_up() {
     page.update();
     assert_eq!(page.text("p", "width"), "180px");
     assert_eq!(page.text("p", "transform"), "matrix(9, 0, 0, 9, 10, 0)");
+}
+
+#[test]
+fn cue_typography_uses_its_own_defaults_and_decoration() {
+    use spook_css::FontStyle;
+    use spook_css::decoration::{LineStyle, Thickness};
+
+    let css = "video { font-weight: bold; font-style: italic; text-decoration: underline }
+        ::cue { color: lime }";
+    let page = Page::new(css, "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let cue = video.parts.as_ref().unwrap().cue.as_ref().unwrap();
+    assert_eq!((cue.font_weight, cue.font_style), (400, FontStyle::Normal));
+    assert!(cue.own_decoration().is_none());
+
+    let css = "video::cue { font-weight: 800; font-style: italic;
+        text-decoration: overline line-through double red 2px }
+        ::cue { font-weight: normal; text-decoration-color: blue }";
+    let page = Page::new(css, "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    assert!(!parts.cue_sized);
+    let cue = parts.cue.as_ref().unwrap();
+    assert_eq!((cue.font_weight, cue.font_style), (800, FontStyle::Italic));
+    let d = cue.own_decoration().unwrap();
+    assert!(d.lines.over && d.lines.through && !d.lines.under);
+    assert_eq!(d.style, LineStyle::Double);
+    assert_eq!(d.color, Some(Color::rgb(255, 0, 0)));
+    assert!(matches!(&d.thickness, Thickness::Length(length) if length.resolve(12.0) == 2.0));
+}
+
+#[test]
+fn cue_colors_distinguish_missing_transparent_and_current_color() {
+    let colors = |rules: &str| {
+        let page = Page::new(rules, "<video></video>");
+        let video = page.styles.map().get(&page.node("video")).unwrap();
+        let parts = video.parts.as_ref().unwrap();
+        let cue = parts.cue.as_ref().unwrap();
+        (cue.color, cue.background_color, parts.cue_sized)
+    };
+    let dark = Color { r: 0, g: 0, b: 0, a: 204 };
+    let clear = Color::TRANSPARENT;
+    assert_eq!(colors("video { color: red } ::cue { font-size: 30px }"), (Color::WHITE, dark, true));
+    assert_eq!(colors("video::cue { background: transparent }"), (Color::WHITE, clear, false));
+    assert_eq!(colors("video::cue { color: transparent }"), (clear, dark, false));
+    let css = "video::cue { color: #12345680; background-color: currentColor } ::cue { color: red }";
+    let tint = Color { r: 18, g: 52, b: 86, a: 128 };
+    assert_eq!(colors(css), (tint, tint, false));
+}
+
+#[test]
+fn cue_font_size_cascades_only_on_video() {
+    let css = "video::cue { font-size: 37px } ::cue { font-size: 20px }";
+    let page = Page::new(css, "<video></video><p>");
+    let size = |tag| {
+        let style = page.styles.map().get(&page.node(tag))?;
+        Some(style.parts.as_ref()?.cue.as_ref()?.font_size)
+    };
+    assert_eq!(size("video"), Some(37.0));
+    assert_eq!(size("p"), None);
 }
 
 #[test]

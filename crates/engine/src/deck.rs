@@ -2,6 +2,8 @@
 //! picture. Where they are painted is where the element is, so that whatever
 //! covers it covers them too.
 
+mod captions;
+
 use spook_bindings::media_controls::{Act, Look};
 use spook_css::{Color, ComputedStyle, FontFamily, FontRequest, FontStyle};
 use spook_dom::NodeId;
@@ -23,7 +25,52 @@ const LETTER: f32 = 6.6;
 /// `[x, y, width, height]`
 type Area = [f32; 4];
 
-pub type Decks = HashMap<NodeId, Deck>;
+#[derive(Default)]
+pub struct Decks {
+    pub controls: HashMap<NodeId, Deck>,
+    captions: HashMap<NodeId, captions::Caption>,
+}
+
+impl Decks {
+    pub fn set_captions(&mut self, node: NodeId, cues: Vec<spook_html::webvtt::Caption>) -> bool {
+        if cues.is_empty() {
+            return self.captions.remove(&node).is_some();
+        }
+        if let Some(caption) = self.captions.get_mut(&node) {
+            let controls = self.controls.get(&node).is_some_and(|deck| deck.shows);
+            return caption.update(cues, controls);
+        }
+        self.captions.insert(node, captions::Caption::new(cues));
+        true
+    }
+
+    pub fn controls_hidden(&self, node: NodeId) {
+        if let Some(caption) = self.captions.get(&node) {
+            caption.controls_hidden();
+        }
+    }
+
+    pub fn draw(
+        &self,
+        node: NodeId,
+        area: Area,
+        style: &ComputedStyle,
+        film: Option<Radii>,
+        fonts: &Fonts,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        let deck = self.controls.get(&node);
+        if let Some(radii) = film
+            && let Some(caption) = self.captions.get(&node)
+        {
+            let bar = if deck.is_some_and(|deck| deck.shows) { HEIGHT * style.scale } else { 0.0 };
+            caption.draw(area, radii, bar, style, fonts, items);
+        }
+        if let Some(deck) = deck {
+            deck.draw(area, style, fonts, items);
+        }
+    }
+}
 
 /// The controls of one element.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

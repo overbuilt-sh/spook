@@ -1163,6 +1163,54 @@ fn text_runs_from_right_to_left() {
 }
 
 #[test]
+fn nonmodal_close_uses_the_frame_in_the_dialog_as_the_focus_anchor() {
+    let mut page = Page::new(640.0, 480.0);
+    page.load_html(
+        "<button id=launch>Open</button><button id=other>Other</button>
+         <dialog id=d><iframe id=child srcdoc='<button>Inside</button>'></iframe></dialog>",
+        None,
+    );
+    page.wait();
+    let script = "const inner = child.contentDocument.querySelector('button');
+        launch.focus(); d.show(); inner.focus();
+        const inside = document.activeElement === child && child.contentDocument.activeElement === inner;
+        d.onclose = () => other.focus();
+        d.close();
+        [inside, document.activeElement.id].join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true,launch"));
+    page.wait();
+    assert_eq!(page.evaluate("document.activeElement.id").as_deref(), Ok("other"));
+    let outside = "d.onclose = null; launch.focus(); d.show(); inner.focus();
+        d.addEventListener('beforetoggle', () => other.focus());
+        d.close(); document.activeElement.id";
+    assert_eq!(page.evaluate(outside).as_deref(), Ok("other"));
+}
+
+#[test]
+fn modal_close_rechecks_the_invoker_and_respects_the_remaining_modal() {
+    for change in ["launch.remove()", "group.inert = true"] {
+        let mut page = Page::new(640.0, 480.0);
+        page.load_html(
+            "<div id=group><button id=launch>Open</button></div>
+             <dialog id=outer><button id=nextStep>Next</button></dialog>
+             <dialog id=inner><button id=finish>Finish</button></dialog>",
+            None,
+        );
+        page.wait();
+        let script = "launch.focus(); outer.showModal(); nextStep.focus(); inner.showModal();
+            finish.focus(); inner.close(); document.activeElement.id";
+        assert_eq!(page.evaluate(script).as_deref(), Ok("nextStep"));
+        let close = format!(
+            "outer.addEventListener('beforetoggle', () => {change});
+             outer.close(); document.activeElement.id"
+        );
+        assert_eq!(page.evaluate(&close).as_deref(), Ok("nextStep"), "{change}");
+        page.wait();
+        assert_eq!(page.evaluate("document.activeElement === document.body").as_deref(), Ok("true"));
+    }
+}
+
+#[test]
 fn dialogs_and_popovers_are_on_top() {
     let html = "<style>body{margin:0} #cover{position:absolute;inset:0;background:#0f0;z-index:9}\
                 dialog,[popover]{border:0;padding:0;width:40px;height:40px;background:red} button{position:absolute;\
@@ -2843,6 +2891,241 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn current_scroll_marker_style_tracks_scrolling_clicks_and_group_removal() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:20px}
+        section {height:40px}
+        section::scroll-marker:target-current {background:blue}
+        section::scroll-marker {content:""; width:20px; height:20px; background:lime}
+        </style><main id=panel><section></section><section></section><section></section></main>
+        <script>
+        function color(i) {return getComputedStyle(panel.children[i], '::scroll-marker').backgroundColor}
+        </script>"#,
+        None,
+    );
+    page.wait();
+    let supports = "CSS.supports('selector(section::scroll-marker:target-current)')";
+    assert_eq!(page.evaluate(supports).unwrap(), "true");
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 0, 255)");
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 255, 0)");
+    assert_eq!(pixel(&mut page, 10, 10), [0, 0, 255, 255]);
+    page.evaluate("panel.scrollTop=80").unwrap();
+    assert_eq!(pixel(&mut page, 50, 10), [0, 0, 255, 255]);
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 255, 0)");
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 0, 255)");
+    assert_eq!(page.evaluate("color(2)").unwrap(), "rgb(0, 255, 0)");
+    page.evaluate("panel.style.scrollMarkerGroup='none'; panel.scrollTop=0").unwrap();
+    assert_eq!(page.evaluate("color(1)").unwrap(), "");
+    page.evaluate("panel.style.scrollMarkerGroup='before'").unwrap();
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 255, 0)");
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 0, 255)");
+}
+
+#[test]
+fn carousel_marker_click_respects_cancellation_and_scrolls_the_originating_slide() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:flex; height:20px; gap:5px}
+        section {height:40px}
+        section::scroll-marker {content:""; width:20px; height:20px; background:green}
+        </style><main id=panel><section></section><section></section><section></section></main>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("panel.addEventListener('click', e=>e.preventDefault(), {once:true})").unwrap();
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+    page.click(22.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+    page.click(60.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "80");
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+}
+
+#[test]
+fn carousel_groups_paint_as_siblings_and_keep_markers_out_of_slide_geometry() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:flex; width:100px; height:20px; gap:5px; background:blue}
+        section {height:40px; background:white}
+        section::scroll-marker {content:""; width:20px; height:20px; background:red}
+        #two::scroll-marker {background:lime}
+        </style><main id=panel><section></section><section id=two></section></main>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(pixel(&mut page, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 22, 10), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 35, 10), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("panel.offsetTop + ',' + two.getClientRects().length").unwrap(), "20,1");
+    page.evaluate("panel.scrollTop=40").unwrap();
+    assert_eq!(pixel(&mut page, 35, 10), [0, 255, 0, 255]);
+    page.evaluate("panel.style.scrollMarkerGroup='after links'").unwrap();
+    assert_eq!(page.evaluate("panel.offsetTop").unwrap(), "0");
+    assert_eq!(pixel(&mut page, 35, 50), [0, 255, 0, 255]);
+    page.evaluate("two.remove()").unwrap();
+    assert_eq!(pixel(&mut page, 35, 50), [0, 0, 255, 255]);
+}
+
+#[test]
+fn scroll_marker_group_computes_specified_keywords_in_canonical_order() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html("<main id=host><div id=slide></div></main>", None);
+    page.wait();
+    let computed = "getComputedStyle(host).scrollMarkerGroup";
+    assert_eq!(page.evaluate(computed).unwrap(), "none");
+    for (value, expected) in [
+        ("before", "before"),
+        ("after", "after"),
+        ("tabs", "tabs"),
+        ("links", "links"),
+        ("TaBs BEFORE", "before tabs"),
+        ("after links", "after links"),
+    ] {
+        page.evaluate(&format!("host.style.scrollMarkerGroup='{value}'")).unwrap();
+        assert_eq!(page.evaluate("host.style.scrollMarkerGroup").unwrap(), expected);
+        assert_eq!(page.evaluate(computed).unwrap(), expected);
+    }
+    for invalid in ["before after", "after tab", "tabs links", "none links", "after, tabs"] {
+        let check = format!("CSS.supports('scroll-marker-group','{invalid}')");
+        assert_eq!(page.evaluate(&check).unwrap(), "false", "{invalid}");
+    }
+    let child = "getComputedStyle(slide).scrollMarkerGroup";
+    assert_eq!(page.evaluate(child).unwrap(), "none");
+    page.evaluate("slide.style.scrollMarkerGroup='inherit'").unwrap();
+    assert_eq!(page.evaluate(child).unwrap(), "after links");
+}
+
+fn carousel_key(page: &mut Page, name: &str, shift: bool) -> String {
+    let modifiers = Modifiers { shift, ..Modifiers::default() };
+    let key = Key { key: name.into(), modifiers, ..Key::default() };
+    page.key_pressed(&key);
+    page.key_released(&key);
+    page.evaluate("document.activeElement.id").unwrap()
+}
+
+#[test]
+fn carousel_marker_group_follows_live_placement_around_grid_order() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<style>
+        main {display:grid; grid-auto-flow:column; width:120px; height:100px;
+              overflow-x:auto; reading-flow:grid-order; scroll-marker-group:before}
+        main div {width:100px; height:100px}
+        main div::scroll-marker {content:"*"}
+        .off div::scroll-marker {content:none}
+        </style>
+        <button id=start>Start</button>
+        <main id=panel>
+          <div id=a tabindex=0 style="order:2"></div>
+          <div id=b tabindex=0 style="order:3"></div>
+          <div id=c tabindex=0 style="order:1"></div>
+        </main><button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(a,'::scroll-marker').content").unwrap(), "\"*\"");
+    page.evaluate("start.focus()").unwrap();
+    // The default mode is links. All three markers expose the same DOM
+    // focus anchor, followed by the slides in grid reading order.
+    for expected in ["panel", "panel", "panel", "c", "a", "b", "end"] {
+        assert_eq!(carousel_key(&mut page, "Tab", false), expected);
+    }
+    for expected in ["b", "a", "c", "panel", "panel", "panel", "start"] {
+        assert_eq!(carousel_key(&mut page, "Tab", true), expected);
+    }
+    page.evaluate("panel.style.scrollMarkerGroup='after'").unwrap();
+    for expected in ["c", "a", "b", "panel", "panel", "panel", "end"] {
+        assert_eq!(carousel_key(&mut page, "Tab", false), expected);
+    }
+    page.evaluate("panel.className='off'").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", true), "b");
+}
+
+#[test]
+fn carousel_marker_modes_navigate_targets_and_active_panel() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<style>
+        main {height:60px; overflow:auto; scroll-marker-group:before links}
+        section {height:60px}
+        section::scroll-marker {content:"*"}
+        </style>
+        <button id=start>Start</button>
+        <main id=panel>
+          <section><button id=a>A</button></section>
+          <section><button id=b>B</button></section>
+          <section><button id=c>C</button></section>
+        </main><button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    carousel_key(&mut page, "Enter", false);
+    assert_eq!(page.evaluate("panel.scrollTop > 0").unwrap(), "true");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    page.evaluate("panel.style.scrollMarkerGroup='before tabs'; panel.scrollTop=0; start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    assert_eq!(carousel_key(&mut page, "ArrowDown", false), "panel");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+}
+
+#[test]
+fn keyboard_scroll_regions_follow_overflow_and_child_focusability() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<button id=start>Start</button>
+        <div id=panel style="height:40px;overflow:scroll"><div id=item style="height:25px"></div></div>
+        <button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    let press = |page: &mut Page, shift| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        page.evaluate("document.activeElement.id").unwrap()
+    };
+    let focus = "start.focus(); panel.focus(); document.activeElement.id";
+    assert_eq!(page.evaluate(focus).unwrap(), "start");
+    page.evaluate("item.style.height='120px'").unwrap();
+    assert_eq!(page.evaluate(focus).unwrap(), "panel");
+    assert_eq!(page.evaluate("panel.tabIndex").unwrap(), "-1");
+    assert_eq!(press(&mut page, false), "end");
+    assert_eq!(press(&mut page, true), "panel");
+    page.evaluate("item.innerHTML='<button id=child>Go</button>'; panel.style.overflow='auto'").unwrap();
+    assert_eq!(page.evaluate(focus).unwrap(), "panel");
+    page.evaluate("start.focus()").unwrap();
+    assert_eq!(press(&mut page, false), "child");
+    assert_eq!(press(&mut page, true), "start");
+    page.evaluate("child.disabled=true").unwrap();
+    assert_eq!(press(&mut page, false), "panel");
+    for mode in ["hidden", "clip"] {
+        page.evaluate(&format!("panel.style.overflow='{mode}'")).unwrap();
+        assert_eq!(page.evaluate(focus).unwrap(), "start");
+        assert_eq!(press(&mut page, false), "end");
+    }
+}
+
+#[test]
 fn reading_order_tracks_live_layout_without_moving_controls() {
     let mut page = Page::new(700.0, 600.0);
     page.load_html(
@@ -2870,6 +3153,49 @@ fn reading_order_tracks_live_layout_without_moving_controls() {
     assert_eq!(page.evaluate("a.getBoundingClientRect().left === leftBefore").unwrap(), "true");
     for expected in ["d", "a", "b", "c", "start"] {
         assert_eq!(press(&mut page, true), expected);
+    }
+}
+
+#[test]
+fn grid_lanes_reads_overlapping_spanner_through_its_second_lane() {
+    for (axis, size, cross) in [("column", "block", "inline"), ("row", "inline", "block")] {
+        let mut page = Page::new(700.0, 600.0);
+        page.load_html(
+            &format!(
+                r#"<style>
+                main {{ display:grid-lanes; reading-flow:grid-lanes-flow; place-content:start;
+                        grid-template-{axis}s:repeat(3,60px); {cross}-size:180px }}
+                div {{ {size}-size:20px }}
+                </style>
+                <div id=before tabindex=0></div>
+                <main>
+                  <div id=a tabindex=0 style="grid-{axis}:1"></div>
+                  <div id=b tabindex=0 style="grid-{axis}:1; {size}-size:100px"></div>
+                  <div id=s tabindex=0 style="grid-{axis}:1/span 2; margin-{size}-start:-100px"></div>
+                  <div id=c tabindex=0 style="grid-{axis}:3"></div>
+                  <div id=d tabindex=0 style="grid-{axis}:3"></div>
+                  <div id=e tabindex=0 style="grid-{axis}:2"></div>
+                </main>
+                <div id=after tabindex=0></div>"#
+            ),
+            None,
+        );
+        page.wait();
+        page.evaluate("document.getElementById('before').focus()").unwrap();
+        for shift in [false, true] {
+            let modifiers = Modifiers { shift, ..Modifiers::default() };
+            let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+            let order = if shift {
+                ["e", "b", "d", "c", "s", "a", "before"]
+            } else {
+                ["a", "s", "c", "d", "b", "e", "after"]
+            };
+            for expected in order {
+                page.key_pressed(&key);
+                page.key_released(&key);
+                assert_eq!(page.evaluate("document.activeElement.id").unwrap(), expected, "{axis}");
+            }
+        }
     }
 }
 
@@ -3236,6 +3562,34 @@ fn focus_events_belong_to_their_own_document() {
         page.evaluate(script).unwrap(),
         "focus:main:-,blur:main:-,focus:a:-,blur:a:b,focus:b:a,blur:b:-,focus:main:-"
     );
+}
+
+#[test]
+fn fragment_scroll_and_focus_choose_the_same_spelling_and_element() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = "<!doctype html><body style='height:2200px'>
+        <a name='café' style='position:absolute;top:300px'>Earlier anchor</a>
+        <div id='café' tabindex=-1 style='position:absolute;top:900px'>ID</div>
+        <a name='a%20b' id=literal tabindex=-1 style='position:absolute;top:1200px'>Literal</a>
+        <div id='a b' tabindex=-1 style='position:absolute;top:1500px'>Decoded</div>";
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    for (fragment, expected) in [("caf%C3%A9", "café:900"), ("a%20b", "literal:1200")] {
+        let script = format!("location.hash='{fragment}'; document.activeElement.id + ':' + scrollY");
+        assert_eq!(page.evaluate(&script).unwrap(), expected);
+    }
+}
+
+#[test]
+fn empty_and_encoded_top_fragments_go_to_the_start_unless_top_is_an_id() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = "<!doctype html><body style='height:2200px'>
+        <div id='' style='position:absolute;top:700px'>Empty</div>
+        <div id='top' style='position:absolute;top:1200px'>Named top</div>";
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    for (fragment, expected) in [("%74op", "1200"), ("%54oP", "0"), ("#", "0")] {
+        let script = format!("scrollTo(0,500); location.hash='{fragment}'; scrollY");
+        assert_eq!(page.evaluate(&script).unwrap(), expected, "{fragment}");
+    }
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/interaction.html#focus>
 
+pub(super) mod markers;
+
 use super::navigable::Navigable;
 use super::overlays;
 use crate::dom::{events, mutation};
@@ -118,25 +120,20 @@ fn is_never_drawn(document: &Document, node: NodeId) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focusable-area>
 pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
-    !cx.world.document.borrow().is_disabled(node) && can_keep_focus(cx, node)
-}
-
-/// Whether an element that has the focus is still there for the user. One that
-/// was disabled meanwhile is.
-fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
-    {
+    let intrinsic = {
         let document = cx.world.document.borrow();
+        if document.is_disabled(node) {
+            return false;
+        }
         // Dialogs can have it, but only if a script says so.
         let is_dialog =
             || document.element(node).is_some_and(|e| e.is_html("dialog") && e.attr("open").is_some());
-        if !(is_control(&document, node) || index_of(&document, node).is_some() || is_dialog())
-            || document.is_inert(node)
-            || is_never_drawn(&document, node)
-        {
+        if document.element(node).is_none() || document.is_inert(node) || is_never_drawn(&document, node) {
             return false;
         }
-    }
-    is_visible(cx, node)
+        is_control(&document, node) || index_of(&document, node).is_some() || is_dialog()
+    };
+    (intrinsic || cx.view_of(node).is_scroll_region(node)) && is_visible(cx, node)
 }
 
 /// Whether the user can see an element, if it is not too far down.
@@ -333,6 +330,7 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
         cx.world.document.borrow_mut().set_interaction(Interaction { focus_visible: visible, ..before });
         return;
     }
+    cx.world.input.marker.set(None);
     let targets = [old, new].map(|n| n.and_then(|n| cx.wrap(n).ok()));
     cx.hold(&targets.iter().flatten().copied().collect::<Vec<_>>());
     super::input::commit(cx);
@@ -388,11 +386,16 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     tell(cx, &windows[0], "blur");
     // A listener may have moved it elsewhere.
     let now = cx.world.document.borrow().interaction();
-    let is_there = new.is_some_and(|n| cx.world.document.borrow().is_connected(n));
     if now.focused.is_some() {
         return;
     }
-    if !is_there {
+    // A blur listener can disable the destination or make its slot inert.
+    // Do not install focus (or select its text) even for a single frame.
+    let available = new.is_some_and(|node| {
+        let document = cx.world.document.borrow();
+        document.is_connected(node) && !document.is_disabled(node) && !document.is_inert(node)
+    });
+    if !available {
         service_workers::focus_moved(&cx.world);
         if new.is_none() {
             tell(cx, &windows[1], "focus");
@@ -419,11 +422,23 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
 }
 
-/// An element hidden during rendering loses focus to its document's viewport.
+/// A page waiting only for blur may have no animation callbacks or timers.
+/// Schedule rendering, leaving the final decision to fixup after scripts run.
+pub(crate) fn eligibility_changed(cx: &Cx) {
+    let document = cx.world.document.borrow();
+    if let Some(node) = document.interaction().focused
+        && (document.is_disabled(node) || document.is_inert(node))
+    {
+        cx.world.embedder.wake_for_frame();
+    }
+}
+
+/// Recheck effective disabledness here: a fieldset's first legend can change
+/// without any attribute change on the focused control itself.
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering>
 pub fn fix(cx: &mut Cx) {
     let focused = cx.world.document.borrow().interaction().focused;
-    if let Some(node) = focused.filter(|node| !can_keep_focus(cx, *node)) {
+    if let Some(node) = focused.filter(|node| !is_focusable(cx, *node)) {
         focus_viewport(cx, node);
     }
 }
@@ -538,6 +553,9 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         cx,
         invoked: overlays::popover::invoked(cx),
         reading: FastMap::default(),
+        regions: FastSet::default(),
+        groups: FastMap::default(),
+        inactive: FastSet::default(),
         found: Vec::new(),
         entered: FastSet::default(),
         start,
@@ -572,11 +590,13 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     let stops = |at| {
         let (before, after) = found.split_at(at);
         let entered = &order.entered;
+        let regions = &order.regions;
+        let groups = &order.groups;
         let mut skipped = FastSet::default();
         after.iter().chain(before).copied().filter(move |n| {
             !entered.contains(n)
                 && !skipped.contains(n)
-                && is_stop(cx, *n)
+                && navigation_stop(cx, *n, regions, groups)
                 && radio_stop(cx, *n, &mut skipped)
         })
     };
@@ -593,6 +613,42 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         return stops(place + 1).find(|n| !inside(panel, *n));
     }
     next
+}
+
+fn navigation_stop(
+    cx: &Cx,
+    node: NodeId,
+    regions: &FastSet<NodeId>,
+    groups: &FastMap<NodeId, markers::Group>,
+) -> bool {
+    if !regions.contains(&node) {
+        return is_stop(cx, node);
+    }
+    let document = cx.world.document.borrow();
+    if index_of(&document, node).is_some() || is_control(&document, node) {
+        drop(document);
+        return is_stop(cx, node);
+    }
+    let mut open: Vec<_> = document.flat_children(node).collect();
+    drop(document);
+    if delegates_focus(cx, node) || !is_focusable(cx, node) {
+        return false;
+    }
+    if groups.contains_key(&node) {
+        return true;
+    }
+    // A keyboard-accessible descendant already gives the user a way to scroll.
+    while let Some(child) = open.pop() {
+        if is_stop(cx, child)
+            || (regions.contains(&child)
+                && index_of(&cx.world.document.borrow(), child).is_none()
+                && is_focusable(cx, child))
+        {
+            return false;
+        }
+        open.extend(cx.world.document.borrow().flat_children(child));
+    }
+    true
 }
 
 fn is_stop(cx: &Cx, node: NodeId) -> bool {
@@ -619,6 +675,9 @@ fn is_shadow_slot(document: &Document, node: NodeId) -> bool {
 struct Order<'a, 'b> {
     cx: &'a Cx<'b>,
     reading: FastMap<NodeId, Vec<NodeId>>,
+    regions: FastSet<NodeId>,
+    groups: FastMap<NodeId, markers::Group>,
+    inactive: FastSet<NodeId>,
     /// Open popovers, each after what opened it.
     invoked: Vec<(NodeId, NodeId)>,
     found: Vec<NodeId>,
@@ -655,6 +714,16 @@ impl Order<'_, '_> {
     fn add_scope(&mut self, root: NodeId, popover: bool, depth: u32) {
         if depth == 0 || self.cx.world.document.borrow().owner(root) == root {
             self.reading.extend(self.cx.view_of(root).reading_scopes());
+            for node in self.cx.view_of(root).scroll_regions() {
+                self.regions.insert(node);
+                let index = index_of(&self.cx.world.document.borrow(), node);
+                if index.is_none_or(|i| i >= 0)
+                    && let Some(group) = markers::Group::of(self.cx, node)
+                {
+                    self.inactive.extend(group.inactive());
+                    self.groups.insert(node, group);
+                }
+            }
         }
         let reading = !popover && self.reading.contains_key(&root);
         let mut items = Vec::new();
@@ -669,7 +738,9 @@ impl Order<'_, '_> {
                 items.push((0, None, false));
                 continue;
             };
-            if node != root && self.invoked.iter().any(|(_, popover)| *popover == node) {
+            if self.inactive.contains(&node)
+                || (node != root && self.invoked.iter().any(|(_, popover)| *popover == node))
+            {
                 continue;
             }
             let document = self.cx.world.document.borrow();
@@ -680,7 +751,11 @@ impl Order<'_, '_> {
                     continue;
                 }
             }
-            if !reading && !self.reading.contains_key(&node) && !Self::owns_scope(&document, node) {
+            if !reading
+                && !self.reading.contains_key(&node)
+                && !self.groups.contains_key(&node)
+                && !Self::owns_scope(&document, node)
+            {
                 self.add_children(&mut open, node, &document);
             }
         }
@@ -693,7 +768,10 @@ impl Order<'_, '_> {
                 self.gap = Some(self.found.len());
                 continue;
             };
-            self.found.push(node);
+            let after = self.groups.get(&node).is_some_and(markers::Group::after);
+            if !after || depth >= MOST_SCOPES {
+                self.found.push(node);
+            }
             if depth >= MOST_SCOPES {
                 continue;
             }
@@ -704,9 +782,13 @@ impl Order<'_, '_> {
                 && index >= 0
                 && (reading
                     || self.reading.contains_key(&node)
+                    || self.groups.contains_key(&node)
                     || Self::owns_scope(&self.cx.world.document.borrow(), node))
             {
                 self.add_scope(node, false, depth + 1);
+            }
+            if after {
+                self.found.push(node);
             }
             let popovers = self.invoked.iter().filter(|(source, _)| *source == node);
             for popover in popovers.map(|(_, popover)| *popover).collect::<Vec<_>>() {
@@ -721,7 +803,7 @@ impl Order<'_, '_> {
         // Positive tabindex values inside a frame sort only within that frame.
         let start = self.found.len();
         self.add_scope(window.document.get(), false, depth);
-        if self.found[start..].iter().any(|n| is_stop(self.cx, *n)) {
+        if self.found[start..].iter().any(|n| navigation_stop(self.cx, *n, &self.regions, &self.groups)) {
             self.entered.insert(node);
         }
     }

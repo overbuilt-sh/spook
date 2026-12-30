@@ -49,6 +49,7 @@ pub struct Mouse {
 struct Click {
     time: Instant,
     target: NodeId,
+    marker: Option<NodeId>,
     mouse: Mouse,
     count: u32,
 }
@@ -93,6 +94,8 @@ pub struct Input {
     /// Where the tab key goes on from, including a click inside a focused panel:
     /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
     pub(super) start: focus::Start,
+    /// Marker focus is exposed through the scroller in document.activeElement.
+    pub(super) marker: Cell<Option<(NodeId, NodeId)>>,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
@@ -423,6 +426,12 @@ fn button_bit(button: u8) -> u16 {
     [1, 4, 2].get(usize::from(button)).copied().unwrap_or(0)
 }
 
+fn marker_at(cx: &Cx, target: NodeId, mouse: Mouse) -> Option<NodeId> {
+    let window = cx.world.window_for(target)?;
+    let [x, y] = place_of(cx, &window);
+    cx.view_of(target).marker_at(target, mouse.x - x, mouse.y - y)
+}
+
 /// `offset` is where in the text of a control the mouse is, if it is over one.
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
@@ -446,7 +455,8 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         input.pressed.borrow_mut().retain(|click| click.mouse.button != mouse.button);
         let Some(target) = target else { return true };
         let count = previous.filter(|c| c.continues(target, mouse)).map_or(1, |c| c.count + 1);
-        let click = Click { time: Instant::now(), target, mouse, count };
+        let marker = if mouse.button == 0 { marker_at(cx, target, mouse) } else { None };
+        let click = Click { time: Instant::now(), target, marker, mouse, count };
         input.last_click.set(Some(click));
         input.pressed.borrow_mut().push(click);
         if mouse.button == 0 {
@@ -468,7 +478,7 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             && !is_blocked(cx, target)
             && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())]);
         input.selecting.set(None);
-        if goes_on && mouse.button == 0 {
+        if goes_on && mouse.button == 0 && marker.is_none() {
             press(cx, target, mouse, count, offset);
             if offset.is_none() && input.slider.get().is_none() {
                 start_selecting(cx, target, mouse, count);
@@ -507,7 +517,10 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     cx.world.input.focused_by_mouse.set(new.is_some());
     let pending = new.filter(|_| is_text && count == 1);
     let previous = cx.world.input.pending_caret.replace(pending);
-    focus::set(cx, new, is_text);
+    // Editors need a focus indicator even when the pointer places the caret.
+    // Keep field-specific selection handling separate from contenteditable.
+    let visible = is_text || new.is_some_and(|n| cx.world.document.borrow().is_editing_host(n));
+    focus::set(cx, new, visible);
     let selected = cx.world.input.pending_caret.replace(previous) != pending;
     // When a listener redirected focus or a component delegated it, the
     // press was not in the new field's text or on its dropdown.
@@ -830,6 +843,11 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             at.map(|at| pressed.remove(at))
         };
         let count = press.map_or(1, |click| click.count);
+        let marker = press.and_then(|click| {
+            let origin = click.marker?;
+            (under == Some(click.target) && marker_at(cx, click.target, mouse) == Some(origin))
+                .then_some((click.target, origin))
+        });
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
         if let Some(target) = target {
@@ -870,8 +888,11 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 let Modifiers { shift, control, meta, .. } = mouse.modifiers;
                 let is_apart = if cfg!(target_os = "macos") { meta } else { control };
                 input.beside.set((is_apart || shift).then_some(shift));
-                send(cx, clicked, "click", mouse, &button);
+                let allowed = send(cx, clicked, "click", mouse, &button);
                 input.beside.set(None);
+                if allowed && let Some((host, target)) = marker.filter(|(host, _)| *host == clicked) {
+                    focus::markers::click(cx, host, target);
+                }
                 if count == 2 && cx.world.document.borrow().is_connected(clicked) {
                     send(cx, clicked, "dblclick", mouse, &button);
                 }
@@ -965,10 +986,15 @@ fn key_code(key: &Key) -> u32 {
 
 fn send_key(cx: &mut Cx, kind: &str, key: &Key) -> bool {
     let Modifiers { control, alt, meta, .. } = key.modifiers;
+    let now = cx.world.document.borrow().interaction();
     if kind == "keydown" && !(control || alt || meta) {
         cx.world.input.focused_by_mouse.set(false);
+        // Key listeners can inspect the indicator before any default action
+        // moves focus, or cancel that action and keep focus here.
+        if now.focused.is_some() && !now.focus_visible {
+            cx.world.document.borrow_mut().set_interaction(Interaction { focus_visible: true, ..now });
+        }
     }
-    let now = cx.world.document.borrow().interaction();
     // Those for a frame go to what is in it.
     let focused =
         now.focused.filter(|node| cx.world.navigable_in(*node).is_none_or(|own| own.window().is_none()));
@@ -1152,6 +1178,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     }
     let is_shortcut = key.modifiers.control || key.modifiers.meta;
     let focused = cx.world.document.borrow().interaction().focused;
+    if !is_shortcut && !key.modifiers.alt && focus::markers::press(cx, focused, key) {
+        return true;
+    }
     if let Some(node) = focused
         && let Some(handled) = date::key(cx, node, key)
     {
@@ -1171,11 +1200,13 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         focus::set(cx, next, true);
         if let Some(next) = next
             && cx.world.document.borrow().interaction().focused == Some(next)
+            && !cx.world.document.borrow().is_inert(next)
         {
             if is_text(cx, next) && !date::enter(cx, next, key.modifiers.shift) {
                 forms::select(cx, next, 0, u32::MAX);
             }
             cx.view_of(next).reveal(next);
+            focus::markers::enter(cx, next, key.modifiers.shift);
             if cx.view_of(next).has_caret() && !is_text(cx, next) {
                 let document = cx.world.document.borrow().owner(next);
                 select_text(cx, document, (next, 0), (next, 0));
@@ -1183,8 +1214,8 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         }
         return true;
     }
-    // A disabled control can keep the focus. Tab still leaves it, but keys
-    // must not change its value, open a picker or submit its form.
+    // Before rendering clears disabled focus, Tab still leaves the control
+    // but keys must not change its value, open a picker or submit its form.
     if focused.is_some_and(|node| cx.world.document.borrow().is_disabled(node)) {
         return false;
     }

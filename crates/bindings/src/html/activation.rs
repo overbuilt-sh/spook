@@ -83,6 +83,32 @@ fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, is_trusted: b
     cx.world.input.clicking.borrow_mut().retain(|n| *n != node);
 }
 
+/// Keep the original click path for the label's interactive-content rule.
+/// The label's control, in contrast, is resolved after listeners have run.
+/// <https://html.spec.whatwg.org/multipage/forms.html#the-label-element>
+pub fn click_target(cx: &Cx, path: &[(NodeId, bool)], bubbles: bool) -> Option<NodeId> {
+    let at = path.iter().position(|&(node, target)| (bubbles || target) && has_behavior(cx, node))?;
+    let node = path[at].0;
+    let document = cx.world.document.borrow();
+    if document.element(node)?.is_html("label") {
+        // Links, buttons and other descendants with activation behavior
+        // already win the search above. These are interactive without it.
+        for &(child, _) in &path[..at] {
+            let Some(element) = document.element(child) else { continue };
+            if element.namespace == spook_dom::Namespace::Html
+                && match element.name.as_str() {
+                    "details" | "embed" | "iframe" | "select" | "textarea" => true,
+                    "img" => element.attr("usemap").is_some(),
+                    _ => false,
+                }
+            {
+                return None;
+            }
+        }
+    }
+    Some(node)
+}
+
 pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
     let document = cx.world.document.borrow();
     let Some(element) = document.element(node) else { return false };
@@ -259,7 +285,8 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
         && super::is_shown(cx, node)
     {
         let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
-        let target = target_of(cx, node, None);
+        let own = mutation::attr(cx, node, "target").filter(|target| !target.is_empty());
+        let target = target_of(cx, node, own);
         let rel = mutation::attr(cx, node, "rel").unwrap_or_default().to_ascii_lowercase();
         let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
         let is_apart = has("noopener") || has("noreferrer");
@@ -300,8 +327,8 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
 /// The name of the window that a link or form is for:
 /// <https://html.spec.whatwg.org/multipage/semantics.html#get-an-element's-target>
 pub fn target_of(cx: &Cx, node: NodeId, own: Option<String>) -> String {
-    // One that is empty is as good as none, as in other browsers.
-    let own = own.or_else(|| mutation::attr(cx, node, "target")).filter(|target| !target.is_empty());
+    // An explicit empty formtarget selects the current window, even when
+    // the document supplies a base target.
     let target = own.or_else(|| {
         let document = cx.world.document.borrow();
         let mut all = document.descendants(document.owner(node)).filter_map(|n| document.element(n));

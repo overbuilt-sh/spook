@@ -64,8 +64,9 @@ pub struct Painting {
 /// film or sound.
 struct Drawing {
     node: NodeId,
-    /// For controls, which look like it.
-    deck: Option<Rc<ComputedStyle>>,
+    /// Media style and, only when the decoded film is visible, its clip
+    /// radii. A redraw over a poster must not reveal the active captions.
+    deck: Option<(Rc<ComputedStyle>, Option<Radii>)>,
     area: [f32; 4],
     items: Range<usize>,
 }
@@ -113,10 +114,8 @@ impl Painting {
             }
             let mut items = Vec::with_capacity(old.len());
             match &drawing.deck {
-                Some(style) => {
-                    if let Some(deck) = decks.get(&drawing.node) {
-                        deck.draw(drawing.area, style, fonts, &mut items);
-                    }
+                Some((style, film)) => {
+                    decks.draw(drawing.node, drawing.area, style, *film, fonts, &mut items);
                 }
                 None => {
                     spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items)
@@ -1168,6 +1167,7 @@ impl<'a> Painter<'a, '_> {
             }
         }
         let area = [content.x, content.y, content.width, content.height];
+        let mut film = None;
         self.use_link(around.flow);
         let items = &mut self.list.items;
         if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), |address| {
@@ -1184,6 +1184,9 @@ impl<'a> Painter<'a, '_> {
             let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
                 .radii(BoxArea::Content);
             let inside = inside && radii == Radii::default();
+            if matches!(image, Image::Film(..)) {
+                film = Some(radii);
+            }
             if !inside {
                 items.push(DisplayItem::PushClip { rect: area, radii });
             }
@@ -1216,11 +1219,9 @@ impl<'a> Painter<'a, '_> {
         if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
             let items = &mut self.list.items;
             let start = items.len();
-            if let Some(deck) = self.decks.get(&node) {
-                deck.draw(area, &fragment.style, self.fonts, items);
-            }
+            self.decks.draw(node, area, &fragment.style, film, self.fonts, items);
             // Even without any, as they can come later.
-            let deck = Some(fragment.style.clone());
+            let deck = Some((fragment.style.clone(), film));
             self.drawings.push(Drawing { node, deck, area, items: start..items.len() });
         }
     }
@@ -1317,7 +1318,8 @@ impl<'a> Painter<'a, '_> {
         let can_hit = |node: &NodeId| style.pointer_events != PointerEvents::None || is_svg(node);
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();
-            self.hits.add(area, radii, node, around.flow, self.space);
+            let owner = style.generated.marker_owner;
+            self.hits.add(area, radii, owner.unwrap_or(node), owner.map(|_| node), around.flow, self.space);
         }
         match &fragment.content {
             FragmentContent::Box if let Some(cut) = &fragment.cut => {

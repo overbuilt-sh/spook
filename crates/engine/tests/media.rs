@@ -43,8 +43,12 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
                 );
                 continue;
             }
-            if matches!(path, "/closed.vtt" | "/open.vtt") {
-                let body = "WEBVTT\n\n00:00.000 --> 00:01.000\nspeech";
+            if matches!(path, "/closed.vtt" | "/open.vtt" | "/placed.vtt") {
+                let body = if path == "/placed.vtt" {
+                    "WEBVTT\n\n00:00.000 --> 00:01.000 line:0 position:0%,line-left size:50% align:left\nHi"
+                } else {
+                    "WEBVTT\n\n00:00.000 --> 00:01.000\nspeech"
+                };
                 let cors = if path == "/open.vtt" { "Access-Control-Allow-Origin: *\r\n" } else { "" };
                 let _ = write!(
                     reader.get_mut(),
@@ -138,6 +142,103 @@ const EVENTS: &str = "const film = document.querySelector('video'), log = [];
             // Once more if the file is not as long as it says, at any time until it is all there.
             if (name !== 'durationchange' || !log.includes(name)) log.push(name);
         });";
+
+#[test]
+fn video_callback_survives_allocation_pressure_before_loading() {
+    let mut page = load(serve("<video muted></video>"), None);
+    page.evaluate("const v = document.querySelector('video'); let delivered = false;").unwrap();
+    page.evaluate("v.requestVideoFrameCallback(() => delivered = true);").unwrap();
+    // Only the element owns the callback. Even a WeakRef would retain it
+    // during a young collection.
+    page.evaluate("for (let i = 0; i < 100000; i++) globalThis.latest = {i};").unwrap();
+    let script = "v.src = 'vp9.webm';
+        await new Promise(resolve => v.onloadeddata = resolve);
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return delivered;";
+    assert_eq!(run(&mut page, script), "true");
+}
+
+#[test]
+fn video_sources_recheck_the_frame_viewport_only_on_reload() {
+    let mut page = load(serve("<iframe width=300 srcdoc='<video muted></video>'></iframe>"), None);
+    let script = r#"
+        const frame = document.querySelector('iframe');
+        const video = frame.contentDocument.querySelector('video');
+        const loaded = () => new Promise(resolve => video.onloadeddata = resolve);
+        video.getBoundingClientRect();
+        const first = loaded();
+        video.innerHTML = '<source src="vp9.webm" media="(min-width: 250px)"><source src="vp8.webm">';
+        await first;
+        const path = () => new URL(video.currentSrc).pathname;
+        const log = [path()];
+        frame.width = 150;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        log.push(path());
+        const second = loaded();
+        video.load();
+        await second;
+        return [...log, path()].join();
+    "#;
+    assert_eq!(run(&mut page, script), "/vp9.webm,/vp9.webm,/vp8.webm");
+}
+
+#[test]
+fn video_callbacks_follow_pictures_and_can_cancel_during_dispatch() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = r#"
+        const v = document.querySelector('video'), log = [];
+        const first = new Promise(resolve => {
+            const id = v.requestVideoFrameCallback((now, data) => {
+                v.cancelVideoFrameCallback(cancel);
+                log.push(data.width, data.height, data.presentedFrames > 0,
+                         data.presentationTime <= now, data.expectedDisplayTime >= data.presentationTime);
+                requestAnimationFrame(stamp => {
+                    log.push(stamp === now);
+                    resolve(data);
+                });
+            });
+            const cancel = v.requestVideoFrameCallback(() => log.push('cancelled'));
+            log.push(id !== cancel);
+        });
+        v.src = 'vp9.webm';
+        const a = await first;
+        const next = new Promise(resolve => v.requestVideoFrameCallback((now, data) => {
+            log.push(data.mediaTime > a.mediaTime, data.presentedFrames > a.presentedFrames);
+            resolve();
+        }));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        log.push('paused');
+        v.currentTime = 1.1;
+        await next;
+        return log.join();
+    "#;
+    assert_eq!(run(&mut page, script), "true,64,48,true,true,true,true,paused,true,true");
+}
+
+#[test]
+fn video_callbacks_registered_during_playback_wait_for_the_next_picture() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = r#"
+        const v = document.querySelector('video');
+        const frames = [];
+        const done = new Promise(resolve => {
+            function collect(now, data) {
+                frames.push(data);
+                if (frames.length < 3) v.requestVideoFrameCallback(collect);
+                else resolve();
+            }
+            v.requestVideoFrameCallback(collect);
+        });
+        v.src = 'vp9.webm';
+        await v.play();
+        await done;
+        v.pause();
+        return frames.every((frame, i) => !i ||
+            (frame.mediaTime > frames[i-1].mediaTime &&
+             frame.presentedFrames > frames[i-1].presentedFrames));
+    "#;
+    assert_eq!(run(&mut page, script), "true");
+}
 
 #[test]
 fn films_play_to_the_end() {
@@ -323,6 +424,23 @@ fn cue_events_on_seeks_skip_intermediate_cues_and_do_not_pause() {
         film.currentTime = .6; await seek(.2);
         return log";
     assert_eq!(cue_script(script), "+a,-a,+b,b,seeked,false,+a,-b,a,seeked,seeked");
+}
+
+#[test]
+fn enabling_a_paused_track_notifies_the_list_before_cue_events() {
+    let script = "await seek(.5);
+        const list = film.textTracks, t = element.track;
+        add(t, 0, 1, 'speech');
+        list.onchange = () => log.push('mode', t.mode, t.activeCues.length);
+        t.oncuechange = () => log.push('cues', t.activeCues.length);
+        const active = next(element, 'cuechange');
+        t.mode = 'hidden'; t.mode = 'showing';
+        await active;
+        const changed = next(list, 'change');
+        t.mode = 'hidden'; await changed;
+        await seek(1.25);
+        return log";
+    assert_eq!(cue_script(script), "mode,showing,1,+speech,cues,1,mode,hidden,1,-speech,cues,0");
 }
 
 #[test]
@@ -612,6 +730,207 @@ fn pictures_of_films_are_drawn() {
         return canvas.getImageData(5, 5, 1, 1).data[1] > 250";
     assert_eq!(run(&mut page, seek), "true");
     assert!(pixel(&mut page, [100, 90]).iter().all(|value| *value > 250));
+}
+
+#[test]
+fn live_cue_styles_repaint_inside_the_same_caption_box() {
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        video { display: block; width: 128px; font-size: 32px }
+        video.ink::cue { color: lime; background: transparent }
+        video.faded::cue { color: rgba(0, 255, 0, .5); background: transparent }
+        video.tint::cue { color: transparent; background-color: rgba(255, 0, 0, .5) }
+        video.clear::cue { color: transparent; background: transparent }
+        video.emphasis::cue { font-weight: bold; font-style: italic; text-decoration: none }
+        video.none::cue { text-decoration: none }
+        video.lines::cue { color: transparent; background: transparent;
+            text-decoration: overline line-through solid lime 2px }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        const t = v.addTextTrack('captions');
+        const c = new VTTCue(0, 1, '<u>Wide</u>');
+        c.size = 50; t.addCue(c); t.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0)); return t.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let paint = |page: &mut Page, class: &str| {
+        let edit = format!("v.className = '{class}'; return document.elementFromPoint(64, 88) === v");
+        assert_eq!(run(page, &edit), "true");
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        let mut visible = Vec::new();
+        for y in 0..96 {
+            for x in 0..128 {
+                let i = (y * 200 + x) * 4;
+                let rgb = [pixels[i], pixels[i + 1], pixels[i + 2]];
+                if rgb.iter().any(|&v| v > 20) {
+                    assert!((32..96).contains(&x));
+                    visible.push((i, rgb));
+                }
+            }
+        }
+        visible
+    };
+    let plain = paint(&mut page, "");
+    assert!(!plain.is_empty());
+    let ink = paint(&mut page, "ink");
+    assert!(ink.iter().map(|p| p.0).eq(plain.iter().map(|p| p.0)));
+    assert!(ink.iter().all(|&(_, [r, g, b])| r < 10 && g > 20 && b < 10));
+    let faded = paint(&mut page, "faded");
+    assert!(faded.iter().any(|&(_, [r, g, b])| r < 10 && (120..=136).contains(&g) && b < 10));
+    assert!(faded.iter().all(|&(_, [_, g, _])| g < 210));
+    let tint = paint(&mut page, "tint");
+    assert!(tint.len() > ink.len());
+    assert!(tint.iter().any(|&(_, [r, g, b])| (120..=136).contains(&r) && g < 10 && b < 10));
+    assert!(tint.iter().all(|&(_, [_, g, b])| g < 10 && b < 10));
+    assert!(paint(&mut page, "clear").is_empty());
+    let lines = paint(&mut page, "lines");
+    assert!(!lines.is_empty());
+    assert!(lines.iter().all(|&(_, [r, g, b])| r < 10 && g > 20 && b < 10));
+    assert_eq!(paint(&mut page, "none"), plain);
+    let emphasis = paint(&mut page, "emphasis");
+    assert!(!emphasis.is_empty());
+    assert_eq!(paint(&mut page, ""), plain);
+    let inline = "v.textTracks[0].activeCues[0].text = '<b><i><u>Wide</u></i></b>';
+        await new Promise(done => setTimeout(done, 0)); return v.textTracks[0].activeCues.length";
+    assert_eq!(run(&mut page, inline), "1");
+    // Repeating the same emphasis inline must not paint it a second time.
+    assert_eq!(paint(&mut page, "emphasis"), emphasis);
+}
+
+#[test]
+fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+        <video src=vp9.webm><track default kind=captions src=closed.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    // The first second is black. Count bright glyph pixels rather than
+    // depending on the platform's exact font metrics or antialiasing.
+    let ink = |page: &mut Page, rows: std::ops::Range<usize>| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        rows.flat_map(|y| (0..128).map(move |x| (y * 200 + x) * 4)).filter(|&i| pixels[i] > 100).count()
+    };
+    let setup = "window.v = document.querySelector('video'); window.t = v.textTracks[0];
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.c = t.cues[0];
+        return [t.mode, t.activeCues[0] === c, document.elementFromPoint(64, 83) === v]";
+    assert_eq!(run(&mut page, setup), "showing,true,true");
+    assert!(ink(&mut page, 70..96) > 0);
+    let edit = |page: &mut Page, code: &str| {
+        let script =
+            format!("{code}; await new Promise(done => setTimeout(done, 0)); return t.activeCues.length");
+        assert_eq!(run(page, &script), "1");
+    };
+    edit(&mut page, "t.mode = 'hidden'");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "t.mode = 'showing'");
+    assert!(ink(&mut page, 70..96) > 0);
+    edit(&mut page, "v.controls = true");
+    assert!(ink(&mut page, 30..55) > 0);
+    edit(&mut page, "v.controls = false");
+    assert!(ink(&mut page, 30..55) > 0);
+    assert_eq!(ink(&mut page, 70..96), 0);
+    // Equal decoded text with different markup must invalidate cached rows.
+    edit(&mut page, "c.text = 'I&nbsp;&nbsp;&nbsp;&nbsp;I'");
+    let plain = ink(&mut page, 70..96);
+    edit(&mut page, "c.text = '<u>I&nbsp;&nbsp;&nbsp;&nbsp;I</u>'");
+    assert!(ink(&mut page, 70..96) > plain);
+    edit(&mut page, "c.text = 'I&nbsp;&nbsp;&nbsp;&nbsp;I'");
+    assert_eq!(ink(&mut page, 70..96), plain);
+    edit(&mut page, "c.text = '<00:00.100><b></b>'");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "c.text = '<v A>First &amp; second\\n字幕</v>'");
+    assert!(ink(&mut page, 50..75) > 0);
+    let isolated = "const ctx = new OffscreenCanvas(128, 96).getContext('2d');
+        ctx.drawImage(v, 0, 0, 128, 96);
+        const data = ctx.getImageData(0, 0, 128, 96).data;
+        return data.some((value, i) => i % 4 === 0 && value > 100)";
+    assert_eq!(run(&mut page, isolated), "false");
+    // A too-tall half-width cue stays active, but no prefix should appear.
+    edit(&mut page, "c.size = 50; c.text = 'A long caption with several words. '.repeat(30)");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "c.text = 'prefix' + ' '.repeat(5000)");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "c.text = 'short'");
+    assert!(ink(&mut page, 70..96) > 0);
+    let metadata = "const m = v.addTextTrack('metadata'); m.mode = 'showing';
+        m.addCue(new VTTCue(0, 2, 'private')); t.mode = 'disabled';
+        await new Promise(done => setTimeout(done, 0)); return m.activeCues.length";
+    assert_eq!(run(&mut page, metadata), "1");
+    assert_eq!(ink(&mut page, 0..96), 0);
+}
+
+#[test]
+fn authored_cue_geometry_and_live_edits_move_only_the_overlay() {
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+        <video src=vp9.webm><track default kind=subtitles src=placed.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        await new Promise(done => setTimeout(done, 0));
+        window.t = v.textTracks[0]; window.c = t.activeCues[0];
+        window.changes = 0; t.oncuechange = () => changes++;
+        return [c.line, c.position, c.size, c.align]";
+    assert_eq!(run(&mut page, setup), "0,0,50,left");
+    // Locate white text on the black film without assuming a particular font.
+    let bounds = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        let mut bounds = [128usize, 96, 0, 0];
+        for y in 0..96 {
+            for x in 0..128 {
+                if pixels[4 * (200 * y + x)] > 100 {
+                    bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+                }
+            }
+        }
+        assert!(bounds[0] <= bounds[2]);
+        bounds
+    };
+    let edit = |page: &mut Page, code: &str| {
+        let script = format!("{code}; await new Promise(done => setTimeout(done, 0)); return changes");
+        assert_eq!(run(page, &script), "0");
+    };
+    let [_, _, right, bottom] = bounds(&mut page);
+    assert!(right < 32 && bottom < 24);
+    edit(&mut page, "c.align = 'right'");
+    let [left, _, right, _] = bounds(&mut page);
+    assert!(left >= 32 && right < 64);
+    edit(&mut page, "c.position = 100; c.positionAlign = 'line-right'; c.size = 25; c.align = 'left'");
+    assert!(bounds(&mut page)[0] >= 96);
+    edit(&mut page, "c.snapToLines = false; c.line = 50; c.lineAlign = 'end'");
+    let [_, top, _, bottom] = bounds(&mut page);
+    assert!(top >= 24 && bottom < 48);
+    edit(&mut page, "c.lineAlign = 'start'");
+    assert!(bounds(&mut page)[1] >= 48);
+    assert_eq!(run(&mut page, "return document.elementFromPoint(100, 52) === v"), "true");
+}
+
+#[test]
+fn script_subtitles_wrap_and_clear_at_seek_boundaries() {
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+        <video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.t = v.addTextTrack('subtitles'); t.mode = 'showing';
+        t.addCue(new VTTCue(1, 1.125, 'words that should wrap across several caption lines'));
+        window.seek = time => new Promise(done => { v.onseeked = () => done(t.activeCues.length);
+            v.currentTime = time });
+        return seek(1.1)";
+    assert_eq!(run(&mut page, setup), "1");
+    // Stay inside the fixture's 200 ms white flash for all three seeks.
+    let dark_rows = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        (0..96).filter(|&y| (0..128).any(|x| pixels[(y * 200 + x) * 4] < 150)).count()
+    };
+    assert!(dark_rows(&mut page) > 20);
+    assert_eq!(run(&mut page, "return seek(1.125)"), "0");
+    assert_eq!(dark_rows(&mut page), 0);
+    assert_eq!(run(&mut page, "return seek(1.0625)"), "1");
+    assert!(dark_rows(&mut page) > 20);
 }
 
 #[test]

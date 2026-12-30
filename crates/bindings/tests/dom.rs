@@ -7,6 +7,53 @@ fn page(body: &str) -> Page {
     Page::new(&format!("<!doctype html><title>t</title><body>{body}"), &[])
 }
 
+#[test]
+fn interactive_label_descendants_do_not_click_the_first_control() {
+    let mut page = page("<label id=wrap><button id=first>First</button></label>");
+    let log = page.run(
+        "let forwarded = 0;
+         first.onclick = () => forwarded++;
+         for (const tag of ['details','embed','iframe','select','textarea','img']) {
+             const child = document.createElement(tag);
+             if (tag === 'img') child.setAttribute('usemap', '');
+             const text = document.createElement('span');
+             child.append(text);
+             wrap.append(child);
+             let clicks = 0;
+             child.onclick = () => clicks++;
+             child.click();
+             text.click();
+             console.log(tag, clicks, forwarded);
+             child.remove();
+         }
+         const image = document.createElement('img');
+         wrap.append(image);
+         image.click();
+         console.log(forwarded);",
+    );
+    assert_eq!(log, "details 2 0\nembed 2 0\niframe 2 0\nselect 2 0\ntextarea 2 0\nimg 2 0\n1");
+}
+
+#[test]
+fn label_click_uses_the_original_path_and_the_current_association() {
+    let mut page = page("<div id=host></div>");
+    let log = page.run(
+        "const root = host.attachShadow({mode:'closed'});
+         root.innerHTML = '<label for=a><details><span>More</span></details></label>' +
+             '<input type=checkbox id=a><input type=checkbox id=b>';
+         const label = root.querySelector('label'), text = root.querySelector('span');
+         const [a,b] = root.querySelectorAll('input');
+         const show = () => console.log(a.checked, b.checked);
+         text.onclick = () => { label.append(text); label.htmlFor = 'b' };
+         text.click(); show();
+         label.htmlFor = 'a';
+         text.click(); show();
+         label.onclick = e => { label.htmlFor = 'a'; e.preventDefault() };
+         text.click(); show();",
+    );
+    assert_eq!(log, "false false\nfalse true\nfalse true");
+}
+
 fn check(body: &str, cases: &[(&str, &str)]) {
     let mut page = page(body);
     for (expression, expected) in cases {
@@ -32,9 +79,175 @@ fn named_form_properties_follow_tree_order_and_ownership() {
          c.name='area'; console.log(typeof form.matches,form.area===c);
          a.name='street'; console.log(form.address===b,form.street===a);
          b.setAttribute('form','g'); console.log(form.address===icon,other.address===b);
-         icon.remove(); console.log(form.address,form.matches(':valid'));",
+         icon.remove(); c.remove(); console.log(form.address,form.matches(':valid'));",
     );
-    assert_eq!(log, "2 a b\n2 b a\ntrue function true\nfunction true\ntrue true\ntrue true\nundefined true");
+    assert_eq!(log, "2 a b\n2 b a\ntrue function true\nobject true\ntrue true\ntrue true\nundefined true");
+}
+
+#[test]
+fn form_past_names_follow_single_lookups_and_expire_on_owner_change() {
+    let mut page = page("<form id=f><input name=email id=first><input name=other></form><form id=g></form>");
+    let log = page.run(
+        "const form = document.forms[0], a = form.email, b = form[1];
+         console.log(form.first === a);
+         a.name = 'new'; a.id = 'changed'; b.name = 'email';
+         console.log(form.first === a, form.other, form.email === b);
+         b.name = 'new';
+         console.log(form.email === b, form.elements.namedItem('email'), form.new.length);
+         a.name = 'x'; b.name = 'y';
+         console.log(form.new);
+         b.setAttribute('form', 'g'); b.removeAttribute('form');
+         a.remove(); form.append(a);
+         console.log(form.first, form.email);",
+    );
+    assert_eq!(log, "true\ntrue undefined true\ntrue null 2\nundefined\nundefined undefined");
+}
+
+#[test]
+fn form_names_interleave_images_controls_and_aliases_in_tree_order() {
+    let mut page = page(
+        "<input form=f id=outside name=shared><form id=f>\
+         <img id=logo name=shared><input name=one id=two>\
+         <input type=image id=skip><input name=submit id=''><input name=0></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0], keys = () => Object.getOwnPropertyNames(form).join(',');
+         console.log(keys());
+         const field = form.one;
+         console.log(form.two === field);
+         field.id = 'current'; field.name = 'email';
+         console.log(keys());
+         form.prepend(field);
+         console.log(keys());
+         console.log(Object.keys(form).join(','));",
+    );
+    assert_eq!(
+        log,
+        "0,1,2,3,outside,shared,logo,two,one,submit\ntrue\n\
+         0,1,2,3,outside,shared,logo,current,email,one,two,submit\n\
+         0,1,2,3,outside,shared,current,email,logo,submit\n0,1,2,3"
+    );
+}
+
+#[test]
+fn form_own_keys_do_not_create_aliases_or_duplicate_expandos() {
+    let mut page = page("<form><input name=before><input name=after></form>");
+    let log = page.run(
+        "const form = document.forms[0], keys = () => Reflect.ownKeys(form).join(',');
+         form.note = 42;
+         console.log(keys());
+         form[0].name = 'note';
+         console.log(keys(), form.note);
+         delete form.note;
+         console.log(keys(), form.note === form[0]);
+         form[0].name = 'after';
+         console.log(keys());
+         form[0].remove();
+         console.log(keys());",
+    );
+    assert_eq!(log, "0,1,before,after,note\n0,1,after,note 42\n0,1,note,after true\n0,1,after,note\n0,after");
+}
+
+#[test]
+fn named_form_images_stay_live_when_controls_take_precedence() {
+    let mut page = page(
+        "<form><img id=photo name=photo><img name=photo><input type=image name=photo></form>\
+         <form><img name=photo></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0], images = form.photo;
+         const first = images[0], second = images[1];
+         console.log(images instanceof RadioNodeList, images.length, images.value === '');
+         form.append(first);
+         console.log(images[0] === second, images[1] === first);
+         const field = document.createElement('input');
+         field.name = 'photo'; form.append(field);
+         console.log(form.photo === field, images.length);
+         document.forms[1].append(first);
+         field.remove();
+         console.log(form.photo === second, images.length);
+         second.name = 'icon';
+         console.log(images.length, form.photo === second);",
+    );
+    assert_eq!(log, "true 2 true\ntrue true\ntrue 2\ntrue 1\n0 true");
+}
+
+#[test]
+fn grouped_form_lookup_ignores_script_named_item_and_tracks_external_controls() {
+    let mut page = page(
+        "<input form=f name=plan type=radio value=a checked>\
+         <form id=f><input name=plan type=radio value=b><img name=plan></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0];
+         Object.defineProperty(form.elements, 'namedItem', {get() { throw Error('unexpected read') }});
+         const group = form.plan;
+         console.log(group instanceof RadioNodeList, group.length, group.value);
+         group.value = 'b';
+         console.log(group.value, group[1].checked);
+         group[0].removeAttribute('form');
+         console.log(group.length, form.plan === group[0]);
+         group[0].type = 'image';
+         console.log(group.length, form.plan.localName);",
+    );
+    assert_eq!(log, "true 2 a\nb true\n1 true\n0 img");
+}
+
+#[test]
+fn radio_list_value_ignores_non_inputs_with_radio_attributes() {
+    let mut page = page(
+        "<form><button name=plan type=radio checked value=fake></button>\
+         <input name=plan type=radio value=real checked><input name=plan type=radio>\
+         <img name=icon type=radio checked value=fake><img name=icon></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0], group = form.plan, icons = form.icon;
+         console.log(group.value, icons.value === '');
+         group[0].value = 'on';
+         group.value = 'on';
+         console.log(group[1].checked, group[2].checked, group.value);
+         icons.value = 'fake';
+         console.log(icons.value === '');",
+    );
+    assert_eq!(log, "real true\nfalse true on\ntrue");
+}
+
+#[test]
+fn rejected_form_writes_and_deletions_do_not_remember_names() {
+    let mut page = page("<form><input name=email id=contact><img name=badge></form>");
+    let log = page.run(
+        "const form = document.forms[0], input = form[0];
+         console.log(Reflect.set(form, 'email', 1), Reflect.deleteProperty(form, 'contact'));
+         console.log(Reflect.set(form, 'badge', 2), Reflect.deleteProperty(form, 'badge'));
+         input.name = 'next'; input.id = ''; form.lastChild.name = '';
+         console.log(form.email, form.contact, form.badge);
+         console.log(form.next === input); input.name = 'final';
+         console.log(Reflect.set(form, 'next', 3), Reflect.deleteProperty(form, 'next'));
+         console.log(form.next === input, Reflect.deleteProperty(form, '0'),
+                     Reflect.deleteProperty(form, '1'));
+         try { (function() { 'use strict'; delete form.final; })() }
+         catch (error) { console.log(error instanceof TypeError) }",
+    );
+    assert_eq!(
+        log,
+        "false false\nfalse false\nundefined undefined undefined\ntrue\nfalse false\ntrue false true\ntrue"
+    );
+}
+
+#[test]
+fn named_form_descriptors_share_live_lists_only_with_the_same_category() {
+    let mut page = page("<form><img name=photo><img name=photo><input name=photo><input name=photo></form>");
+    let log = page.run(
+        "const form = document.forms[0], desc = Object.getOwnPropertyDescriptor(form, 'photo');
+         console.log(desc.value === form.photo, desc.writable, desc.enumerable, desc.configurable);
+         const controls = desc.value, a = controls[0], b = controls[1];
+         a.remove(); b.remove();
+         const images = form.photo;
+         console.log(images === form.photo, images !== controls, controls.length, images.length);
+         form.append(b, a);
+         console.log(form.photo === controls, controls[0] === b, images.length);",
+    );
+    assert_eq!(log, "true false false true\ntrue true 0 2\ntrue true 2");
 }
 
 #[test]

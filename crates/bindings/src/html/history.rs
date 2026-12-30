@@ -66,16 +66,7 @@ pub const HISTORY: Interface = interface("History").members(&[
             })
         },
     ),
-    // The same object until the entry changes.
-    Get("state", |cx| {
-        in_own(cx, |cx| {
-            cx.cached("state", |cx| {
-                let document = cx.window().document.get();
-                let state = cx.world.info(document).state.borrow().clone();
-                state.map_or(Ok(Value::Null), |state| structured_clone::load(cx, &state))
-            })
-        })
-    }),
+    Get("state", |cx| in_own(cx, current_state)),
     Method("go", 0, |cx| {
         in_own(cx, |cx| {
             let by = cx.long(0)?;
@@ -88,13 +79,27 @@ pub const HISTORY: Interface = interface("History").members(&[
     Method("replaceState", 2, |cx| in_own(cx, |cx| change(cx, true))),
 ]);
 
+/// The same object until the entry changes. Event dispatch needs this internal
+/// value even if script shadows the `state` getter on the History object.
+fn current_state(cx: &mut Cx) -> JsResult {
+    cx.cached("state", |cx| {
+        let document = cx.window().document.get();
+        let state = cx.world.info(document).state.borrow().clone();
+        state.map_or(Ok(Value::Null), |state| structured_clone::load(cx, &state))
+    })
+}
+
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#shared-history-push/replace-state-steps>
 fn change(cx: &mut Cx, replace: bool) -> JsResult {
+    // Web IDL converts both strings before the algorithm serializes data.
+    // Even the unused title can run script or throw during conversion.
+    cx.string(1)?;
+    let address = cx.nullable_string(2)?;
     let state = structured_clone::store_for_storage(cx, cx.arg(0))?;
     let document = cx.window().document.get();
     let current = cx.world.info(document).url.borrow().clone();
     let mut url = current.clone();
-    if let Some(address) = cx.nullable_string(2)?
+    if let Some(address) = address
         && !address.is_empty()
     {
         let new = cx.world.resolve(document, &address);
@@ -142,13 +147,27 @@ pub fn update(
     let entry = session::commit(cx, &window.navigable, kind, entry);
     let replace = *kind != Kind::New;
     let previous_scroll = cx.view().scroll().map(|value| value as f32);
-    if is_fragment {
-        location::moved(cx, url);
+    let change = if is_fragment {
+        Some((entry.id.clone(), location::moved(cx, url)))
     } else {
         *info.url.borrow_mut() = url;
-    }
+        None
+    };
     cx.view().navigate(Navigation::SameDocument { entry, replace, previous_scroll, scrolls: is_fragment });
     navigation::entry_changed(cx, &window, &before, from.as_ref(), kind);
+    // Fragment navigations fire popstate even on a same-URL replacement.
+    // pushState and replaceState never do, even if they change the hash.
+    if let Some((id, change)) = change {
+        popstate(cx, &window, change);
+        // Publish the entry before dispatch, but scroll only after handlers
+        // return. A nested navigation owns its own fragment and focus.
+        if !window.is_closed.get()
+            && let Some(current) = entries.current().filter(|entry| entry.id == id)
+            && window.view.finish_fragment(current.url.fragment().unwrap_or(""))
+        {
+            location::focus_target(cx);
+        }
+    }
 }
 
 /// Changes what `navigation` stores with the current entry of a window.
@@ -192,19 +211,29 @@ pub fn traversed(cx: &mut Cx, entry: &Entry, from: Option<&Entry>) {
     forget_state(cx);
     // Handlers of `popstate` already see the new address.
     window.view.set_address(&entry.url);
-    location::moved(cx, entry.url.clone());
+    let change = location::moved(cx, entry.url.clone());
     let before = window.navigable.entries.all.borrow().clone();
     navigation::entry_changed(cx, &window, &before, from, &Kind::Traverse(entry.id.clone()));
+    popstate(cx, &window, change);
+    if !window.is_closed.get() {
+        navigation::arrived(cx, &window);
+    }
+}
+
+fn popstate(cx: &mut Cx, window: &Window, change: (Url, Url)) {
     if window.is_closed.get() {
         return;
     }
     let outer = std::mem::replace(&mut cx.this, window.this.into());
     let history = of_window(cx).unwrap_or_default();
     cx.this = history;
-    let key = cx.vm.key("state");
-    let value = cx.vm.get_value(history, key).unwrap_or(Value::Null);
+    let value = current_state(cx).unwrap_or(Value::Null);
     cx.this = outer;
     let event = events::create(cx, "PopStateEvent", "popstate", [false; 3], &[("state", value)]);
     events::dispatch(cx, window.this.into(), event);
-    navigation::arrived(cx, &window);
+    // A handler can navigate again. Queue its hashchange first and retain
+    // this navigation's original URLs, even if history was rewritten.
+    if !window.is_closed.get() {
+        location::queue_hashchange(cx, change);
+    }
 }
