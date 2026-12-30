@@ -535,9 +535,11 @@ fn frames_have_transitions_of_their_own() {
 /// A filter could say something about what the other site shows.
 #[test]
 fn filters_leave_pictures_of_other_sites_alone() {
-    // Only those that can do anything to pixels, like for frames themselves.
+    // Only from those that can do anything to pixels, like frames themselves.
     let turn = "type=table tableValues='1 0'";
-    for (sandbox, expected) in [("", [0, 255, 255]), ("sandbox", RED)] {
+    let inverted = [0, 255, 255];
+    let cases = [("", "invert(1)", inverted), ("sandbox", "invert(1)", inverted), ("sandbox", "url(#i)", RED)];
+    for (sandbox, filter, expected) in cases {
         for (old, new) in [(1, 0), (0, 1)] {
             let mut page = Page::new(24.0, 24.0);
             page.load_html(
@@ -545,7 +547,7 @@ fn filters_leave_pictures_of_other_sites_alone() {
                     "<!doctype html><style>html {{ view-transition-name: none }} body {{ margin: 0 }}
                      iframe {{ display: block; border: 0; width: 12px; height: 12px; view-transition-name: f }}
                      ::view-transition-group(f) {{ animation-play-state: paused }}
-                     ::view-transition-image-pair(f) {{ filter: url(#i) }}
+                     ::view-transition-image-pair(f) {{ filter: {filter} }}
                      ::view-transition-old(f) {{ animation: none; opacity: {old} }}
                      ::view-transition-new(f) {{ animation: none; opacity: {new} }}</style>
                      <svg width=0 height=0 style='position: absolute'><filter id=i
@@ -561,7 +563,7 @@ fn filters_leave_pictures_of_other_sites_alone() {
                 None,
             );
             wait_for(&mut page, "state === 'ready'");
-            assert_eq!(color_at(&mut page, 4, 4), expected, "{sandbox} {old} {new}");
+            assert_eq!(color_at(&mut page, 4, 4), expected, "{sandbox} {filter} {old} {new}");
         }
     }
 }

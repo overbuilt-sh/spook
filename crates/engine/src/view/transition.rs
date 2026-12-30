@@ -1,6 +1,9 @@
 //! View transitions within a document. Old states are kept as pixels, and new
 //! ones are drawn live in the tree above the page:
 //! <https://drafts.csswg.org/css-view-transitions-1/>
+//!
+//! Known gap: the tree does not find filters, masks and clip paths that its
+//! styles refer to by the id of an element of the page.
 
 use super::*;
 use crate::geometry::invert;
