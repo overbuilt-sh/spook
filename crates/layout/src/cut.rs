@@ -101,6 +101,15 @@ impl Cutter {
         out
     }
 
+    /// How much boxes around the current one keep at the top of a piece, and at
+    /// the bottom of the one before.
+    fn kept(&self, index: usize) -> [f32; 2] {
+        let from = self.starts[index];
+        let [above, below] = self.clones.at(from);
+        let room = self.starts.get(index + 1).map_or(f32::INFINITY, |next| next - from);
+        [above.min(room), below]
+    }
+
     fn index(&self, y: f32) -> usize {
         self.starts.partition_point(|start| *start <= y + SLACK).saturating_sub(1).max(self.least)
     }
@@ -193,6 +202,8 @@ impl Cutter {
             return;
         }
         let last = self.index(end - 3.0 * SLACK).max(first);
+        let skip = fragment.breaking.as_mut().and_then(|breaking| breaking.skip.take());
+        skip.into_iter().for_each(|range| self.clones.skip(range));
         let mut parts: BTreeMap<usize, (Vec<Fragment>, Vec<LineSpan>)> = BTreeMap::new();
         // Which children the pieces are from, for the rows of flex containers and grids.
         let groups = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.groups));
@@ -301,7 +312,7 @@ impl Cutter {
                 let mut whole = fragment.clone();
                 (whole.rect.x, whole.rect.y, whole.node) = (0.0, 0.0, None);
                 // What others keep at the breaks is not a part of this.
-                let kept = self.starts[first + 1..=last].iter().map(|from| self.clones.at(*from));
+                let kept = (first + 1..=last).map(|index| self.kept(index));
                 whole.rect.height -= kept.map(|[above, below]| above + below).sum::<f32>();
                 // But what goes past the ends of columns is.
                 let over = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
@@ -312,13 +323,17 @@ impl Cutter {
         self.pieces += (most - least + 1) * (1 + cells.as_ref().map_or(0, |cells| cells.len()));
         for index in least..=most {
             let from = self.starts[index];
-            let [kept_above, below] = self.clones.at(from);
+            let [kept_above, below] = self.kept(index);
             if index > first {
                 kept += kept_above + below;
             }
             let (mut children, mut spans) = parts.remove(&index).unwrap_or_default();
             let is_outside = !(first..=last).contains(&index);
-            if is_outside && children.is_empty() {
+            // Floats can take up all of the column.
+            let is_full = index > first
+                && skip.is_some()
+                && self.starts.get(index + 1).is_some_and(|next| kept_above >= next - from - SLACK);
+            if (is_outside || is_full) && children.is_empty() {
                 continue;
             }
             let y = if index == first { start - from } else { kept_above };
@@ -375,6 +390,9 @@ impl Cutter {
                 }
             }
             out.push((index, piece));
+        }
+        if skip.is_some() {
+            self.clones.end_skip();
         }
     }
 }

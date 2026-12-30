@@ -2839,6 +2839,39 @@ fn boxes_can_break_in_the_gap_above_their_content() {
 }
 
 #[test]
+fn boxes_go_around_floats_that_moved_to_another_column() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:70px}} #t{{display:flow-root;height:230px}}\
+         #f{{float:left;break-inside:avoid;width:100%;height:100px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f></div><div id=t></div></div>";
+    assert_eq!(boxes(&css, body, "f"), [[100.0, 0.0, 100.0, 100.0]]);
+    let [first, full] = [[0.0, 70.0, 100.0, 30.0], [200.0, 0.0, 100.0, 100.0]];
+    assert_eq!(boxes(&css, body, "t"), [first, full, [300.0, 0.0, 100.0, 100.0]]);
+    // It can share a column with the float.
+    let css = format!("{css} #f{{height:50px}} #t{{height:180px}}");
+    assert_eq!(boxes(&css, body, "t"), [first, [100.0, 50.0, 100.0, 50.0], full]);
+}
+
+#[test]
+fn lines_go_around_floats_that_moved_to_another_column() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px;orphans:1;widows:1;line-height:0}} #a{{height:50px}}\
+         #f{{float:left;break-inside:avoid;width:100%;height:100px}}\
+         i{{display:inline-block;vertical-align:top;width:100%;height:50px}}"
+    );
+    let lines = "<i id=t></i><i id=u></i><i></i><i id=v></i>";
+    for body in [
+        format!("<div id=m><div id=a></div><div id=f></div><div>{lines}</div></div>"),
+        format!("<div id=m><div id=a></div><div><div id=f></div>{lines}</div></div>"),
+    ] {
+        assert_eq!(boxes(&css, &body, "f"), [[100.0, 0.0, 100.0, 100.0]]);
+        let at = |id: &str| boxes(&css, &body, id)[0][..2].to_vec();
+        assert_eq!([at("t"), at("u"), at("v")], [[0.0, 50.0], [200.0, 0.0], [300.0, 0.0]]);
+    }
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
