@@ -1922,6 +1922,167 @@ fn an_existing_root_prevents_upgrade_once_without_losing_its_contents() {
 }
 
 #[test]
+fn parser_constructs_before_attributes_connection_and_descendants() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         new MutationObserver(rs=>log.push('body:'+rs.map(r=>r.addedNodes[0].nodeName).join()))
+           .observe(document.body,{childList:true});
+         customElements.define('x-box',class extends HTMLElement {
+           static get observedAttributes(){return ['id','role']}
+           constructor(){
+             super();
+             log.push(['made',this.attributes.length,this.childNodes.length,!!this.parentNode].join());
+             new MutationObserver(rs=>log.push('attr:'+rs.map(r=>r.attributeName).join()))
+               .observe(this,{attributes:true});
+             Promise.resolve().then(()=>log.push('tick:'+this.id));
+           }
+           attributeChangedCallback(n,old,v){log.push([n,v,!!this.parentNode,this.childNodes.length].join())}
+           connectedCallback(){log.push('linked:'+this.childNodes.length)}
+         });
+         </script><span></span><x-box id=card role=group>text<b>title</b></x-box><small></small>\
+         <script>window.result=log.join('|')</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(
+        page.evaluate("result").unwrap(),
+        "body:SPAN|made,0,0,false|tick:|id,card,false,0|attr:id,role|role,group,false,0|linked:0|\
+         body:X-BOX|body:SMALL,SCRIPT"
+    );
+}
+
+#[test]
+fn parser_constructs_during_writes_but_defers_microtasks_until_the_outer_script_returns() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         customElements.define('x-box',class extends HTMLElement {
+           constructor(){super();log.push('made:'+this.id);queueMicrotask(()=>log.push('tick:'+this.id))}
+           connectedCallback(){log.push(this.id+':'+this.childNodes.length)}
+         });
+         document.write('<x-box id=a>text</x-box><template><x-box id=b></x-box></template>');
+         log.push('return:'+a.textContent);
+         </script><div id=host><template shadowrootmode=open><x-box id=c>more</x-box></template></div>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("log.join('|')").unwrap(), "made:|a:0|return:text|tick:a|made:|tick:|c:0");
+}
+
+#[test]
+fn parser_inserts_the_returned_instance_and_recovers_from_failed_constructors() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         window.onerror=(m,s,l,c,e)=>{log.push(e.name);return true};
+         let first,second;
+         class Box extends HTMLElement {
+           constructor(){super();if(!first){first=this;second=new Box();return second}}
+         }
+         customElements.define('x-box',Box);
+         customElements.define('x-invalid',class extends HTMLElement {
+           constructor(){super();queueMicrotask(()=>this.id='invalid')}
+         });
+         customElements.define('x-error',class extends HTMLElement {
+           constructor(){super();throw new Error('failure')}
+         });
+         </script><x-box id=card>text</x-box><x-invalid id=a></x-invalid><x-error id=b>ok</x-error>\
+         <script>customElements.upgrade(document.body)</script>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate(
+        "[card===second,first.parentNode===null,card.textContent,a instanceof HTMLUnknownElement,
+          b instanceof HTMLUnknownElement,b.textContent,log].join()",
+    );
+    assert_eq!(result.unwrap(), "true,true,text,true,true,ok,NotSupportedError,Error");
+}
+
+#[test]
+fn parser_builtin_attributes_notify_observers_and_live_collections_before_reparenting() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><div id=holder></div><script>
+         const log=[], matches=document.getElementsByClassName('item');
+         new MutationObserver(rs=>log.push(rs.map(r=>r.attributeName+':'+r.oldValue).join()))
+           .observe(holder,{attributes:true,subtree:true,attributeOldValue:true});
+         class Row extends HTMLDivElement {
+           static get observedAttributes(){return ['class']}
+           constructor(){
+             super();log.push(this.attributes.length);
+             this.className='initial';holder.append(this);log.push(matches.length);
+           }
+           attributeChangedCallback(){log.push(this.parentNode.id+':'+matches.length)}
+         }
+         customElements.define('item-row',Row,{extends:'div'});
+         </script><div class=item is=item-row id=row>text</div>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate(
+        "[row instanceof Row,row.parentNode===document.body,holder.childNodes.length,row.textContent,log].join('|')",
+    );
+    assert_eq!(result.unwrap(), "true|true|0|text|0,0,holder:1,class:initial,is:null,id:null");
+}
+
+#[test]
+fn parser_guards_markup_operations_during_construction_and_attribute_reactions_only() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         const check=fn=>{try{fn()}catch(e){log.push(e.name)}};
+         customElements.define('x-box',class extends HTMLElement {
+           static get observedAttributes(){return ['title']}
+           constructor(){super();check(()=>document.open());check(()=>document.write('<i>bad</i>'))}
+           attributeChangedCallback(){check(()=>document.close());check(()=>document.writeln('bad'))}
+         });
+         document.write('<x-box title=hello></x-box>');
+         document.write('<b id=after>ok</b>');
+         </script>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate("[log,!!document.querySelector('i'),after.textContent].join()");
+    assert_eq!(
+        result.unwrap(),
+        "InvalidStateError,InvalidStateError,InvalidStateError,InvalidStateError,false,ok"
+    );
+}
+
+#[test]
+fn parser_constructs_xhtml_elements_with_namespaces_and_customized_input_defaults() {
+    let mut page = load(serve(&[(
+        "/",
+        "application/xhtml+xml",
+        "<html xmlns='http://www.w3.org/1999/xhtml' xmlns:p='http://www.w3.org/1999/xhtml' xmlns:t='urn:t'>\
+         <body><script><![CDATA[
+         const log=[];
+         new MutationObserver(rs=>log.push(rs[0].addedNodes[0].localName)).observe(document.body,{childList:true});
+         customElements.define('x-box',class extends HTMLElement {
+           static get observedAttributes(){return ['key']}
+           constructor(){super();log.push('made:'+this.attributes.length)}
+           attributeChangedCallback(n,o,v,ns){log.push(ns+':'+v)}
+           connectedCallback(){log.push(this.prefix+':'+this.childNodes.length)}
+         });
+         customElements.define('x-input',class extends HTMLInputElement {
+           constructor(){super();log.push(this.type);this.setAttribute('data-ctor','yes')}
+         },{extends:'input'});
+         ]]></script><b/><p:x-box t:key='v'><input is='x-input' type='number' id='field'/></p:x-box>\
+         </body></html>",
+    )]));
+    let result = page.evaluate(
+        "const input=document.getElementById('field');
+         [log,input.type,input.getAttribute('data-ctor'),input.parentNode.tagName].join('|')",
+    );
+    assert_eq!(result.unwrap(), "b,made:0,urn:t:v,p:0,x-box,text|number|yes|p:x-box");
+}
+
+#[test]
 fn what_the_parser_adds_is_found_wherever_it_ends_up() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html(
