@@ -176,7 +176,7 @@ pub struct Extra {
     /// The value of a form control, once it differs from the attribute.
     /// On an output the text is always current, so this saves the default.
     pub value: Option<String>,
-    /// A type change can sanitize the value without making it dirty. Such
+    /// Type or range constraint changes can sanitize a clean value. Such
     /// a value still follows the next change to the value attribute.
     pub value_from_type: bool,
     /// Whether a checkbox or radio button is checked, or an option selected,

@@ -219,6 +219,62 @@ fn type_changes_separate_reflected_values_from_sanitized_defaults_and_user_edits
 }
 
 #[test]
+fn reset_restores_author_defaults_and_clears_dirty_values_across_input_types() {
+    let mut page = Page::new("<form id=f><input id=q name=field></form>", &[]);
+    let log = page.run(
+        "for (const [kind,author,clean,edited,later] of [
+           ['number','invalid','','12','42'],
+           ['date','2025-02-29','','2024-02-29','2026-03-01'],
+           ['range','140','100','36','64'],
+           ['color','#ABCDEF','#abcdef','#000000','#fedcba']
+         ]) {
+           q.type=kind; q.defaultValue=author; f.reset();
+           const check=(expected)=>q.value===expected && new FormData(f).get('field')===expected;
+           const initial=check(clean) && q.defaultValue===author;
+           q.value=edited; q.defaultValue=later;
+           const dirty=check(edited);
+           q.type='text'; const carried=check(edited);
+           q.type=kind; f.reset();
+           const reset=check(later);
+           q.defaultValue=author;
+           const follows=check(clean);
+           q.type='text'; q.defaultValue='updated';
+           console.log(kind,initial,dirty,carried,reset,follows,check('updated'));
+         }",
+    );
+    let checks = "true true true true true true";
+    assert_eq!(log, format!("number {checks}\ndate {checks}\nrange {checks}\ncolor {checks}"));
+}
+
+#[test]
+fn range_constraint_sanitization_persists_without_dirtying_the_default() {
+    let mut page = Page::new("<form id=f><input id=q type=range name=x value=83></form>", &[]);
+    let log = page.run(
+        "let edits=0; q.oninput=q.onchange=()=>edits++;
+         const read=()=>console.log(q.value,q.defaultValue,new FormData(f).get('x'));
+         q.max='40'; q.max='100'; read();
+         q.type='text'; read(); q.defaultValue='73'; read();
+         q.type='range'; q.min='0'; q.step='10'; q.step='1'; read();
+         f.reset(); read();
+         q.value='73'; q.min='80'; q.min='0'; q.defaultValue='17'; read();
+         q.type='number'; read(); q.type='range'; f.reset(); read();
+         console.log(edits)",
+    );
+    assert_eq!(log, "40 83 40\n40 83 40\n73 73 73\n70 73 70\n73 73 73\n80 17 80\n80 17 80\n17 17 17\n0");
+}
+
+#[test]
+fn range_uses_the_previous_sanitized_value_when_bounds_or_step_base_change() {
+    let mut page = Page::new("<form id=f><input id=q type=range max=30 value=90></form>", &[]);
+    let log = page.run(
+        "q.max='100'; console.log(q.value); f.reset(); console.log(q.value);
+         q.step='10'; q.value='40'; q.defaultValue='3'; console.log(q.value);
+         q.step='any'; console.log(q.value); f.reset(); console.log(q.value)",
+    );
+    assert_eq!(log, "30\n90\n43\n43\n3");
+}
+
+#[test]
 fn range_text_converts_arguments_before_editing_and_normalizes_the_result() {
     let mut page = Page::new("<!doctype html><input id=q><textarea id=m></textarea>", &[]);
     let log = page.run(

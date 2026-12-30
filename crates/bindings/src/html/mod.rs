@@ -338,6 +338,14 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
     if name == "type" && old != new && html_name(cx, node) == "input" {
         forms::type_changed(cx, node, old, new);
     }
+    if matches!(name, "min" | "max" | "step" | "value")
+        && old != new
+        && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
+        && element.is_html("input")
+        && element.input_type() == "range"
+    {
+        forms::range_constraint_changed(element, name, old);
+    }
     if name == "value" && html_name(cx, node) == "input" {
         if let Some(extra) =
             cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())
