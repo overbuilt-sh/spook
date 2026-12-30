@@ -39,7 +39,7 @@ fn is_script(destination: Destination) -> bool {
 
 /// Whether the server says that its types are right:
 /// <https://fetch.spec.whatwg.org/#determine-nosniff>
-fn is_certain(response: &Response) -> bool {
+pub(crate) fn is_certain(response: &Response) -> bool {
     let first = response.header("x-content-type-options").and_then(|value| value.split(',').next());
     first.is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"))
 }

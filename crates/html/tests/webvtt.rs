@@ -54,6 +54,22 @@ fn cue_lines_allow_finite_signed_decimals_and_unsigned_percentages() {
 }
 
 #[test]
+fn repeated_coordinates_preserve_omitted_alignments_and_reject_invalid_pairs() {
+    let source = "WEBVTT\n\n00:00.000 --> 00:01.000 \
+        line:2,end line:75% line:4,bad line:bad,start \
+        position:20%,line-right position:80% position:40%,bad position:bad,center\nA\n\n\
+        00:01.000 --> 00:02.000 line:10%,center line:1,start \
+        position:50%,center position:25%,line-left\nB";
+    let file = parse_file(source.as_bytes()).unwrap();
+    let a = &file.cues[0].settings;
+    assert_eq!((a.line, a.line_align, a.snap_to_lines), (Some(75.0), "end", false));
+    assert_eq!((a.position, a.position_align), (Some(80.0), "line-right"));
+    let b = &file.cues[1].settings;
+    assert_eq!((b.line, b.line_align, b.snap_to_lines), (Some(1.0), "start", true));
+    assert_eq!((b.position, b.position_align), (Some(25.0), "line-left"));
+}
+
+#[test]
 fn recover_at_timing_lines_and_reject_oversized_files() {
     for bad in ["", "WEBVTTbad", "webvtt\n", "\nWEBVTT", "<html>WEBVTT"] {
         assert_eq!(parse_file(bad.as_bytes()).unwrap_err(), FileError::InvalidSignature);
@@ -72,6 +88,80 @@ fn recover_at_timing_lines_and_reject_oversized_files() {
         let input = format!("WEBVTT\n\n{block}");
         assert_eq!(parse_file(input.as_bytes()).unwrap_err(), FileError::TooLarge);
     }
+}
+
+#[test]
+fn style_blocks_are_independent_and_only_collected_before_cues() {
+    let input = "WEBVTT\r\n\r\nNOTE\r\nSTYLE\r\nignored\r\n\r\n\
+        STYLE \t\r\n::cue {\r\n color: green;\r\n}\r\n\r\n\
+        STYLE\r\n::cue(.a) { color: blue }\r\n\r\n\
+        STYLE\r\n00:00.000 --> 00:01.000\r\ntext\r\n\r\n\
+        STYLE\r\n::cue { color: red }\r\n\r\n00:01.000 --> 00:02.000\r\nlast";
+    let file = parse_file(input.as_bytes()).unwrap();
+    assert_eq!(file.styles, ["::cue {\n color: green;\n}", "::cue(.a) { color: blue }"]);
+    assert_eq!(file.cues.len(), 2);
+    assert_eq!(file.cues[0].id, "STYLE");
+    assert_eq!(file.cues[1].text, "last");
+}
+
+#[test]
+fn recover_style_only_in_headers_terminated_by_a_timing_line() {
+    let header = "WEBVTT\nNOTE\ncomment\nSTYLE\n::cue { color: green }\n";
+    let cue = "00:00.000 --> 00:01.000\nHello";
+    let recovered = parse_file(format!("{header}{cue}").as_bytes()).unwrap();
+    assert_eq!(recovered.styles, ["::cue { color: green }"]);
+    assert_eq!(recovered.cues[0].text, "Hello");
+    let normal = parse_file(format!("{header}\n{cue}").as_bytes()).unwrap();
+    assert!(normal.styles.is_empty());
+}
+
+#[test]
+fn style_limits_drop_whole_sheets_without_losing_cues() {
+    let large = format!("STYLE\n::cue {{ color: red }}\n{}\n\n", "x".repeat(16_384));
+    let small = "STYLE\n::cue { color: green }\n\n".repeat(20);
+    let input = format!("WEBVTT\n\n{large}{small}00:00.000 --> 00:01.000\nkept");
+    let file = parse_file(input.as_bytes()).unwrap();
+    assert_eq!(file.styles.len(), 16);
+    assert!(file.styles.iter().all(|sheet| sheet == "::cue { color: green }"));
+    assert_eq!(file.cues[0].text, "kept");
+}
+
+#[test]
+fn region_links_follow_setting_order_and_distinguish_missing_from_empty() {
+    for (settings, expected) in [
+        ("region:r region:missing", None),
+        ("region:r region:R", None),
+        ("region:r region:", Some(0)),
+        ("region:r size:50% size:100%", None),
+        ("region:r size:100% position:30%", Some(0)),
+        ("region:r line:0", None),
+        ("region:r vertical:rl", None),
+        ("region:r size:101% line:auto vertical:bad", Some(0)),
+        ("size:50% region:r", Some(0)),
+        ("line:0 region:r", Some(0)),
+        ("vertical:lr region:r", Some(0)),
+    ] {
+        let source = format!("WEBVTT\n\nREGION\nid:r\n\n00:00.000 --> 00:01.000 {settings}\nx");
+        let file = parse_file(source.as_bytes()).unwrap();
+        assert_eq!(file.cues[0].settings.region, expected, "{settings}");
+    }
+}
+
+#[test]
+fn region_blocks_preserve_order_and_stop_at_the_first_cue() {
+    let source = "WEBVTT\n\nREGION\n\nREGION\nwidth:30%\n\nREGION\nid:a:b width:10%\n\n\
+        REGION\t\x0c\nid:a:b width:80%\n\nREGION\n00:00.000 --> 00:01.000 region:a:b\nA\n\n\
+        REGION\nid:a:b width:90%\n\n00:01.000 --> 00:02.000 region:a:b\nB";
+    let file = parse_file(source.as_bytes()).unwrap();
+    assert_eq!(file.regions.len(), 3);
+    assert_eq!(file.regions[0].id, "");
+    assert_eq!(file.regions[0].width, 30.0);
+    assert_eq!(file.regions[2].width, 80.0);
+    assert_eq!(file.cues.len(), 2);
+    assert_eq!(file.cues[0].id, "REGION");
+    assert!(file.cues.iter().all(|cue| cue.settings.region == Some(2)));
+    let many = format!("WEBVTT\n\n{}", "REGION\nwidth:10%\n\n".repeat(257));
+    assert_eq!(parse_file(many.as_bytes()).unwrap_err(), FileError::TooLarge);
 }
 
 #[test]

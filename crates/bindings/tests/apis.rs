@@ -14,6 +14,940 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn input_event_keeps_script_ranges_across_dispatch_and_mutation() {
+    common::STRESS.set(3);
+    let mut page = Page::new("<!doctype html><body>abc", &[]);
+    common::STRESS.set(0);
+    let result = page.run(
+        "const text=document.body.firstChild;
+         function make(startOffset) { return new StaticRange({startContainer:text,startOffset,
+             endContainer:text,endOffset:3}) }
+         const first=make(0), second=make(1), source=[first,second,first];
+         const event=new InputEvent('input',{targetRanges:source.values()});
+         source.length=0;
+         const log=[];
+         function inspect() {
+             const ranges=event.getTargetRanges();
+             log.push(ranges.length,ranges[0]===first,ranges[1]===second,ranges[2]===first,ranges[0].endOffset);
+             ranges.pop();
+         }
+         inspect(); text.data='a';
+         document.body.oninput=inspect; document.body.dispatchEvent(event); inspect();
+         function* invalid() { yield first; yield {}; throw Error('read past invalid range') }
+         for(const targetRanges of [null,{},[first,document.createRange()],invalid()]) {
+             try { new InputEvent('input',{targetRanges});log.push('accepted') }
+             catch(e){ log.push(e.name) }
+         }
+         console.log(log.join())",
+    );
+    assert_eq!(
+        result,
+        "3,true,true,true,3,3,true,true,true,3,3,true,true,true,3,TypeError,TypeError,TypeError,TypeError"
+    );
+}
+
+#[test]
+fn composed_input_ranges_are_scoped_to_the_listener_tree() {
+    let mut page = Page::new("<!doctype html><body><div id=host></div>", &[]);
+    let result = page.run(
+        "const outer=host.attachShadow({mode:'closed'}), inner=document.createElement('div');
+         outer.append(inner);
+         const root=inner.attachShadow({mode:'closed'}), text=document.createTextNode('abc');
+         root.append(text);
+         const range=new StaticRange({startContainer:text,startOffset:0,endContainer:text,endOffset:2});
+         const e=new InputEvent('input',{composed:true,bubbles:true,targetRanges:[range]});
+         const log=[e.getTargetRanges().length];
+         for(const target of [document,outer,root]) {
+             for(const capture of [true,false])
+                 target.addEventListener('input', ev=>log.push(ev.getTargetRanges().length),capture);
+         }
+         text.dispatchEvent(e); log.push(e.getTargetRanges().length);
+         console.log(log.join())",
+    );
+    assert_eq!(result, "1,0,0,1,1,0,0,0");
+}
+
+#[test]
+fn an_inactive_image_never_selects_a_source_in_the_callers_view() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "const other = document.implementation.createHTMLDocument();
+         const photo = other.createElement('img');
+         photo.crossOrigin = 'anonymous';
+         photo.srcset = 'https://other.example/photo.png 1x';
+         other.body.append(photo)",
+    );
+    page.host.picture_choices.set(0);
+    let result = page.run("photo.decode().then(() => console.log('loaded'), e => console.log(e.name))");
+    assert_eq!(result, "EncodingError");
+    assert_eq!(page.host.picture_choices.get(), 0);
+}
+
+#[test]
+fn detached_decode_batches_keep_promise_order_through_gc_and_source_round_trips() {
+    common::STRESS.set(3);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.world.task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const log = [];
+             function watch(image, name) {
+                 image.decode().then(() => log.push(name), e => log.push(name + ':' + e.name));
+             }
+             (() => {
+                 const image = new Image();
+                 image.onload = () => log.push('load');
+                 image.src = 'a.png';
+                 watch(image, 'a1'); watch(image, 'a2');
+                 image.src = 'b.png';
+                 watch(image, 'b');
+                 image.src = 'a.png';
+                 watch(image, 'current'); watch(image, 'last');
+             })()",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(
+        page.eval("log.join()"),
+        "load,a1:EncodingError,a2:EncodingError,b:EncodingError,current,last"
+    );
+}
+
+#[test]
+fn promoted_lazy_images_keep_only_the_new_owners_decode_under_gc() {
+    common::STRESS.set(3);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.world.task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const log = [], other = document.implementation.createHTMLDocument();
+             const photo = new Image();
+             photo.loading = 'lazy';
+             photo.src = 'photo.png';
+             photo.onload = () => log.push('load');
+             photo.decode().then(() => log.push('stale'), e => log.push(e.name));
+             other.adoptNode(photo);
+             document.adoptNode(photo);
+             photo.decode().then(() => log.push('current'), e => log.push(e.name));
+             Promise.resolve().then(() => photo.loading = 'eager')",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("log.join()"), "load,EncodingError,current");
+}
+
+#[test]
+fn detached_image_targets_survive_collection_inside_an_earlier_load_handler() {
+    common::STRESS.set(3);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "const log = [];
+         function add(n) {
+             const photo = new Image();
+             photo.onload = () => {
+                 if (!n) for (let i = 0; i < 100; i++) log.push({i});
+                 log.push(n);
+             };
+             photo.src = 'image' + n + '.png';
+         }
+         add(0); add(1); add(2)",
+    );
+    assert_eq!(page.eval("log.slice(-3).join()"), "0,1,2");
+}
+
+#[test]
+fn adopted_image_decodes_stay_traced_until_the_old_requests_reject() {
+    common::STRESS.set(3);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.world.task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const results = [], other = document.implementation.createHTMLDocument();
+             for (let i = 0; i < 12; i++) {
+                 const photo = new Image();
+                 photo.src = 'photo.png';
+                 photo.decode().then(() => results.push('stale'), e => results.push(e.name));
+                 other.adoptNode(photo);
+                 document.adoptNode(photo);
+                 photo.decode().then(() => results.push('current'), e => results.push(e.name));
+             }",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("results.length"), "24");
+    assert_eq!(page.eval("results.filter(x => x === 'EncodingError').length"), "12");
+    assert_eq!(page.eval("results.filter(x => x === 'current').length"), "12");
+}
+
+#[test]
+fn restored_history_state_is_traced_by_the_history_and_then_the_retained_event() {
+    use spook_bindings::{Past, traversed};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let saved, weak, queued;
+         history.replaceState({nested:{n:1}}, '', '#one');
+         history.pushState({n:2}, '', '#two');
+         history.state.n = 3;
+         onpopstate = e => {
+             saved = e;
+             weak = new WeakRef(e.state);
+             e.state.nested.n = 7;
+         };
+         onhashchange = e => {
+             queued = [new URL(e.oldURL).hash, new URL(e.newURL).hash,
+                       history.state === saved.state, saved.state.nested.n].join();
+         }",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("history.state.n"), "3");
+    let entries: Vec<_> = page
+        .host
+        .navigations
+        .take()
+        .into_iter()
+        .filter_map(|navigation| match navigation {
+            Navigation::SameDocument { entry, .. } => Some(entry),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entries.len(), 2);
+    let past = Past { step: entries[0].step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    // Collect between synchronous popstate and the queued hashchange task.
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("queued"), "#two,#one,true,7");
+    assert_eq!(page.eval("history.state === saved.state && history.state.nested.n === 7"), "true");
+    page.run("history.replaceState({n:2}, '')");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("weak.deref() === saved.state && saved.state.nested.n === 7"), "true");
+    page.run("saved = null");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("weak.deref()"), "undefined");
+}
+
+#[test]
+fn reentrant_branch_disposes_in_order_and_preserves_the_activation_wrapper() {
+    use spook_bindings::{Past, traversed};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "const log = [], original = new WeakRef(navigation.currentEntry);
+         navigation.updateCurrentEntry({state:{n:7}});
+         navigation.currentEntry.ondispose = e => log.push('original',e.target === original.deref());
+         history.pushState(1,'','#one');
+         history.pushState(2,'','#two');
+         navigation.currentEntry.ondispose = e => log.push('two',e.target.index);
+         navigation.entries()[1].ondispose = e => {
+             log.push('one',e.target.index);
+             navigation.currentEntry.ondispose = () => log.push('branch');
+             history.replaceState(4,'','#last');
+         }",
+    );
+    let entries = page.world.main().entries.all.borrow().clone();
+    let past = Past { step: entries[0].step, from: Some(entries[2].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    page.settle();
+    page.run(
+        "navigation.oncurrententrychange = e => {
+             log.push(e.navigationType);
+             if (e.from === original.deref()) history.pushState(3,'','#branch');
+         };
+         history.replaceState(0,'','#start')",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("log.join()"), "replace,push,one,-1,replace,branch,two,-1,original,true");
+    page.run("const activated = navigation.activation.entry");
+    assert_eq!(
+        page.eval(
+            "[activated === original.deref(),activated.index,activated.getState().n,
+              navigation.entries().length,location.hash].join()"
+        ),
+        "true,-1,7,2,#last"
+    );
+}
+
+#[test]
+fn queued_traversal_follows_the_key_when_the_target_id_changes() {
+    use spook_bindings::{Entry, Past, may_traverse, traversed};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run("history.pushState(1,'','#later')");
+    page.world.clone().task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const old = navigation.entries()[0], log = [];
+             const back = navigation.traverseTo(old.key);
+             back.committed.then(e=>log.push(e.key===old.key,e.id!==old.id));
+             back.finished.then(e=>log.push(e===navigation.currentEntry,old.index))",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    // Synchronize a same-origin replacement before the queued lookup runs.
+    let mut entries = page.world.main().entries.all.borrow().clone();
+    let old = &entries[0];
+    let mut replacement = Entry::new(old.url.join("#replacement").unwrap(), old.document);
+    replacement.key.clone_from(&old.key);
+    replacement.step = old.step;
+    entries[0] = replacement.clone();
+    let updated = Past { step: entries[1].step, from: None, entries: entries.clone(), at: 1 };
+    traversed(&mut page.vm, &page.world, updated);
+    page.vm.collect_garbage();
+    page.settle();
+    let requests = page.host.navigations.take();
+    assert!(requests.iter().any(|n| matches!(n, Navigation::TraverseTo(key) if key == &replacement.key)));
+    assert!(may_traverse(&mut page.vm, &page.world, &replacement));
+    let arrived = Past { step: replacement.step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, arrived);
+    page.settle();
+    assert_eq!(page.eval("log.join()"), "true,true,true,-1");
+}
+
+#[test]
+fn queued_back_rejects_if_an_earlier_traversal_already_reached_the_target() {
+    use spook_bindings::{Past, traversed};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run("history.pushState(1,'','#later')");
+    let entries = page.world.main().entries.all.borrow().clone();
+    page.world.clone().task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const log = [];
+             navigation.onnavigate = navigation.onnavigateerror = e => log.push(e.type);
+             const back = navigation.back();
+             back.committed.catch(e => log.push(e.name));
+             back.finished.catch(e => log.push(e.name))",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    // Deliver the embedder's earlier commit before draining the queued back().
+    let past = Past { step: entries[0].step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("log.join()"), "InvalidStateError,InvalidStateError");
+}
+
+#[test]
+fn queued_forward_survives_gc_and_rejects_both_promises_when_pruned() {
+    use spook_bindings::{Past, traversed};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run("history.pushState(1,'','#old')");
+    let entries = page.world.main().entries.all.borrow().clone();
+    let past = Past { step: entries[0].step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    page.settle();
+    // Leave the traversal task queued, with no script references to its promises.
+    page.world.clone().task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const log = [], key = navigation.entries()[1].key;
+             navigation.onnavigateerror = () => log.push('unexpected');
+             (() => {
+                 const a = navigation.forward({info:{n:1}});
+                 const b = navigation.traverseTo(key);
+                 log.push(a.committed===b.committed,a.finished===b.finished);
+                 let reason;
+                 a.committed.catch(e=>{reason=e; log.push(e instanceof DOMException,e.name)});
+                 b.finished.catch(e=>log.push(e===reason,e.name));
+             })();
+             history.pushState(2,'','#branch')",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("log.join()"), "true,true,true,InvalidStateError,true,InvalidStateError");
+    page.run(
+        "log.length=0;
+         const missing = navigation.traverseTo(key);
+         missing.committed.catch(e=>log.push(e.name));
+         missing.finished.catch(e=>log.push(e.name))",
+    );
+    assert_eq!(page.eval("log.join()"), "InvalidStateError,InvalidStateError");
+}
+
+#[test]
+fn retained_replaced_entry_keeps_its_document_but_loses_its_index_after_gc() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "history.pushState(1,'','#old');
+         const old = navigation.currentEntry;
+         history.replaceState(2,'','#new');
+         const next = navigation.currentEntry",
+    );
+    page.vm.collect_garbage();
+    let state = "[old.key===next.key,old.id!==next.id,old.index,old.sameDocument,
+                  next.index,next.sameDocument,navigation.entries()[1]===next].join()";
+    assert_eq!(page.eval(state), "true,true,-1,true,1,true,true");
+}
+
+#[test]
+fn first_navigation_access_after_replacement_keeps_the_activation_url() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run("const initial = location.href; history.replaceState(1,'','#later')");
+    page.vm.collect_garbage();
+    page.run("const a = navigation.activation.entry");
+    let state = "[a.url===initial,a.index,a===navigation.currentEntry,navigation.entries().length].join()";
+    assert_eq!(page.eval(state), "true,-1,false,1");
+}
+
+#[test]
+fn restored_activation_traces_the_departing_entry_but_cannot_cross_an_origin_gap() {
+    use spook_bindings::{Entry, Past, next_serial, reactivated};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run("const saved = navigation.activation");
+    let first = page.world.main().entries.all.borrow()[0].clone();
+    let away = Entry::new(first.url.join("/away").unwrap(), next_serial());
+    let past = Past {
+        step: first.step,
+        entries: vec![first.clone(), away.clone()],
+        at: 0,
+        from: Some(away.clone()),
+    };
+    reactivated(&mut page.vm, &page.world, past);
+    page.run("const weak = new WeakRef(saved.from); history.pushState(1,'','#branch')");
+    page.vm.collect_garbage();
+    let kept = "[saved.from === weak.deref(),saved.from.index,new URL(saved.from.url).pathname].join()";
+    assert_eq!(page.eval(kept), "true,-1,/away");
+
+    let foreign = Entry::new("https://other.example/".parse().unwrap(), next_serial());
+    let step = first.step;
+    let past = Past { step, entries: vec![first, foreign, away.clone()], at: 0, from: Some(away) };
+    reactivated(&mut page.vm, &page.world, past);
+    page.vm.collect_garbage();
+    let state = "[saved === navigation.activation,saved.navigationType,saved.from === null].join()";
+    assert_eq!(page.eval(state), "true,traverse,true");
+}
+
+#[test]
+fn reactivation_refreshes_entries_before_pageshow_and_roots_pending_disposal() {
+    use spook_bindings::{Past, reactivated};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "const log = [], first = navigation.currentEntry;
+         history.pushState(1,'','#away');
+         navigation.updateCurrentEntry({state:{n:8}});
+         const weak = new WeakRef(navigation.currentEntry);
+         navigation.currentEntry.ondispose = e => {
+             log.push('dispose',e.target === weak.deref(),e.target.index,e.target.getState().n);
+         }",
+    );
+    let entries = page.world.main().entries.all.borrow().clone();
+    let step = entries[0].step;
+    page.run(
+        "navigation.oncurrententrychange = () => log.push('unexpected');
+         onpageshow = e => log.push('show',e.persisted,navigation.currentEntry === first,
+             navigation.entries().length,weak.deref().index)",
+    );
+    let past = Past { entries: vec![entries[0].clone()], at: 0, step, from: None };
+    reactivated(&mut page.vm, &page.world, past);
+    page.vm.collect_garbage();
+    // eval reads the log before the fixture drains queued tasks.
+    assert_eq!(page.eval("log.join()"), "show,true,true,1,-1");
+    assert_eq!(page.eval("log.join()"), "show,true,true,1,-1,dispose,true,-1,8");
+}
+
+#[test]
+fn a_foreign_history_boundary_disposes_only_previously_visible_wrappers() {
+    use spook_bindings::{Entry, Past, next_serial, reactivated};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "const first = navigation.currentEntry, log = [];
+         first.ondispose = e => log.push(e.target === first,first.index);
+         history.pushState(1,'','#current');
+         const current = navigation.currentEntry;
+         current.ondispose = () => log.push('wrong')",
+    );
+    let mut entries = page.world.main().entries.all.borrow().clone();
+    let foreign = Entry::new("https://other.example/".parse().unwrap(), next_serial());
+    entries.insert(1, foreign);
+    let past = Past { step: entries[2].step, entries, at: 2, from: None };
+    reactivated(&mut page.vm, &page.world, past);
+    page.settle();
+    let state = "[log.join(),navigation.entries().length,navigation.currentEntry === current].join()";
+    assert_eq!(page.eval(state), "true,-1,1,true");
+}
+
+#[test]
+fn navigation_converts_options_before_parsing_and_keeps_both_rejection_reasons_alive() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "const log = [];
+         const options = {
+             get info() { log.push('info') },
+             get history() { log.push('history'); return 'bad' },
+             get state() { log.push('unexpected') }
+         };
+         try { navigation.navigate('http://[', options) } catch (e) { log.push(e.name) }
+         const results = [];
+         const state = {get value() { log.push('serialize'); throw {detail:42} }};
+         results.push(navigation.navigate('http://[', {get state() { log.push('state'); return state }}));
+         results.push(navigation.navigate('#next', {state}), navigation.reload({state}));
+         const reasons = [];
+         for (const result of results) {
+             result.committed.catch(e => reasons.push(e));
+             result.finished.catch(e => reasons.push(e));
+         }",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("log.join()"), "info,history,TypeError,state,serialize,serialize");
+    assert_eq!(
+        page.eval(
+            "[reasons.length,reasons[0].name,reasons[2].detail,reasons[4].detail,
+              results.every((r,i)=>r.committed!==r.finished && reasons[2*i]===reasons[2*i+1])].join()"
+        ),
+        "6,SyntaxError,42,42,true"
+    );
+}
+
+#[test]
+fn document_open_aborts_before_erasing_listeners_and_ignores_late_interception_results() {
+    for precommit in [true, false] {
+        common::STRESS.set(7);
+        let mut page = Page::new("<!doctype html><body>original", &[]);
+        common::STRESS.set(0);
+        page.settle();
+        page.run(&format!("const pre = {precommit}"));
+        page.run(
+            "const log = [], checks = [];
+             let signal, late;
+             function pending() {
+                 return new Promise((resolve,reject) => late = () => pre ? resolve() : reject('late'));
+             }
+             navigation.onnavigate = e => {
+                 signal = e.signal;
+                 signal.onabort = () => {
+                     log.push('abort',document.body.textContent);
+                     window.addEventListener('probe',()=>log.push('stale window'));
+                     document.addEventListener('probe',()=>log.push('stale document'));
+                 };
+                 e.intercept(pre ? {precommitHandler:pending,handler:()=>log.push('stale handler')}
+                                 : {handler:pending});
+             };
+             navigation.onnavigateerror = e => log.push(e.error===signal.reason,e.error.name);
+             navigation.onnavigatesuccess = () => log.push('stale success');
+             const result = navigation.navigate('#old');
+             const transition = navigation.transition;
+             for (const pair of [result,transition]) {
+                 pair.committed.then(()=>checks.push(!pre),e=>checks.push(pre && e===signal.reason));
+                 pair.finished.then(()=>checks.push(false),e=>checks.push(e===signal.reason));
+             }
+             document.open();
+             document.write('<body>fresh');
+             document.close();
+             window.dispatchEvent(new Event('probe'));
+             document.dispatchEvent(new Event('probe'));",
+        );
+        page.vm.collect_garbage();
+        page.run("late()");
+        let state = "[log.join(),checks.length,checks.every(Boolean),navigation.transition===null,
+                      document.body.textContent,location.hash].join()";
+        let hash = if precommit { "" } else { "#old" };
+        let expected = format!("abort,original,true,AbortError,4,true,true,fresh,{hash}");
+        assert_eq!(page.eval(state), expected, "precommit={precommit}");
+    }
+}
+
+#[test]
+fn stopping_the_old_stream_keeps_the_replacements_precommit_handlers() {
+    for stop in ["document.open()", "window.stop()"] {
+        for listener in ["signal.onabort", "navigation.onnavigateerror"] {
+            let mut page = Page::new("<!doctype html><body>old", &[]);
+            page.settle();
+            page.run(
+                "const log = [];
+                 let signal, late, resume, fresh, next, transition;
+                 navigation.onnavigate = e => {
+                     signal = e.signal;
+                     e.intercept({handler:()=>new Promise((_,reject)=>late=reject)});
+                 };
+                 const old = navigation.navigate('#old'), previous = navigation.transition;
+                 old.finished.catch(e=>log.push(e===signal.reason));
+                 previous.finished.catch(e=>log.push(e===signal.reason));
+                 function replace() {
+                     navigation.onnavigateerror = null;
+                     document.open();
+                     document.write('<body>replacement');
+                     document.close();
+                     navigation.onnavigate = e => {
+                         fresh = e.signal;
+                         e.intercept({precommitHandler(c) {
+                             c.addHandler(()=>log.push('handler'));
+                             return new Promise(r=>resume=r);
+                         }});
+                     };
+                     next = navigation.navigate('#fresh');
+                     transition = navigation.transition;
+                     next.finished.then(()=>log.push('method'));
+                     transition.finished.then(()=>log.push('transition'));
+                 }",
+            );
+            page.run(&format!("{listener} = replace; {stop}"));
+            page.vm.collect_garbage();
+            page.run("late('stale')");
+            let pending = "[log.join(),signal.reason.name,fresh.aborted,transition===navigation.transition,
+                            transition!==previous,document.body.textContent].join()";
+            let expected = "true,true,AbortError,false,true,true,replacement";
+            assert_eq!(page.eval(pending), expected, "{stop} {listener}");
+            page.run("resume()");
+            let done = "[log.join(),location.hash,navigation.transition===null].join()";
+            let expected = "true,true,handler,method,transition,#fresh,true";
+            assert_eq!(page.eval(done), expected, "{stop} {listener}");
+        }
+    }
+}
+
+#[test]
+fn reentrant_open_from_abort_keeps_the_newer_stream() {
+    let mut page = Page::new("<!doctype html><body>old", &[]);
+    page.settle();
+    page.run(
+        "let signal, reason;
+         navigation.onnavigate = e => {
+             signal = e.signal;
+             signal.onabort = () => {
+                 document.open();
+                 document.write('<body>newer');
+                 document.close();
+             };
+             e.intercept({handler:()=>new Promise(()=>{})});
+         };
+         navigation.navigate('#pending').finished.catch(e=>reason=e);
+         document.open()",
+    );
+    page.vm.collect_garbage();
+    let state = "[document.body.textContent,signal.reason===reason,reason.name,navigation.transition===null]";
+    assert_eq!(page.eval(&format!("{state}.join()")), "newer,true,AbortError,true");
+}
+
+#[test]
+fn retained_precommit_controller_releases_unrun_handlers_after_document_open() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.settle();
+    page.run(
+        "let controller, weak, signal, release, reason;
+         navigation.onnavigate = e => {
+             signal = e.signal;
+             e.intercept({precommitHandler(c) {
+                 controller = c;
+                 const unused = () => { throw new Error('stale') };
+                 weak = new WeakRef(unused);
+                 c.addHandler(unused);
+                 return new Promise(r=>release=r);
+             }});
+         };
+         const result = navigation.navigate('#pending');
+         result.committed.catch(e=>reason=e);
+         result.finished.catch(()=>{});
+         document.open(); document.close();",
+    );
+    page.vm.collect_garbage();
+    let state = "[weak.deref()===undefined,signal.reason===reason,reason.name,navigation.transition===null]";
+    assert_eq!(page.eval(&format!("{state}.join()")), "true,true,AbortError,true");
+    page.run(
+        "let failure;
+         try {controller.addHandler(()=>{})} catch (e) {failure=e.name}
+         release()",
+    );
+    assert_eq!(page.eval("[failure,location.hash].join()"), "InvalidStateError,");
+}
+
+#[test]
+fn opening_a_document_inside_an_interceptor_skips_the_old_streams_remaining_callbacks() {
+    for phase in ["precommitHandler", "handler"] {
+        let mut page = Page::new("<!doctype html><body>", &[]);
+        page.settle();
+        page.run(&format!("const phase = '{phase}'"));
+        page.run(
+            "const log = [];
+             let signal;
+             navigation.onnavigate = e => {
+                 signal = e.signal;
+                 e.intercept({[phase]() {
+                     document.open();
+                     document.write('<body>replacement');
+                     document.close();
+                     return Promise.reject('late');
+                 }});
+                 e.intercept({[phase]:()=>log.push('stale')});
+             };
+             const result = navigation.navigate('#old');
+             result.committed.catch(()=>{});
+             result.finished.catch(e=>log.push(e===signal.reason,e.name));",
+        );
+        page.vm.collect_garbage();
+        assert_eq!(page.eval("log.join()"), "true,AbortError", "{phase}");
+        page.run(
+            "navigation.onnavigate = null;
+             navigation.navigate('#fresh').finished.then(()=>log.push(location.hash))",
+        );
+        assert_eq!(page.eval("log.join()"), "true,AbortError,#fresh", "{phase}");
+    }
+}
+
+#[test]
+fn window_stop_cancels_only_during_dispatch_and_keeps_one_abort_reason() {
+    for phase in ["dispatch", "precommit", "handler"] {
+        common::STRESS.set(7);
+        let mut page = Page::new("<!doctype html><body>", &[]);
+        common::STRESS.set(0);
+        page.run(&format!("const phase = '{phase}'"));
+        page.run(
+            "const checks = [], during = phase === 'dispatch', committed = phase === 'handler';
+             let event, reason, release, errors = 0, successes = 0;
+             const pending = () => new Promise(r => release = r);
+             navigation.onnavigate = e => {
+                 event = e;
+                 e.signal.onabort = () => {
+                     reason = e.signal.reason;
+                     checks.push(reason.name === 'AbortError',e.defaultPrevented === during);
+                 };
+                 e.intercept(phase === 'precommit' ? {precommitHandler:pending} : {handler:pending});
+                 if (during) window.stop();
+             };
+             navigation.addEventListener('navigate', e => checks.push(e.defaultPrevented === during));
+             navigation.onnavigateerror = e => {
+                 errors++;
+                 checks.push(e.error === reason,e.filename === 'test.js',e.lineno > 0,e.colno > 0);
+             };
+             navigation.onnavigatesuccess = () => successes++;
+             const result = navigation.navigate('?stopped');
+             const transition = navigation.transition;
+             const watch = pair => {
+                 pair.committed.then(()=>checks.push(committed),e=>checks.push(!committed && e===reason));
+                 pair.finished.then(()=>checks.push(false),e=>checks.push(e===reason));
+             };
+             watch(result);
+             if (transition) watch(transition);
+             if (!during) window.stop();
+             window.stop();",
+        );
+        page.vm.collect_garbage();
+        page.run("if (release) release()");
+        let state = "[event.defaultPrevented,event.signal.reason===reason,errors,successes,
+                      navigation.transition===null,checks.length,checks.every(Boolean)].join()";
+        let expected =
+            if phase == "dispatch" { "true,true,1,0,true,9,true" } else { "false,true,1,0,true,11,true" };
+        assert_eq!(page.eval(state), expected, "{phase}");
+    }
+}
+
+#[test]
+fn navigateerror_uses_the_original_error_site_and_preserves_rejection_order() {
+    for precommit in [true, false] {
+        let mut page = Page::new("<!doctype html><body>", &[]);
+        page.run("const reason = new Error('failed');");
+        page.run(&format!(
+            "const log = [], pre = {precommit};
+             let fail, signal;
+             const pending = () => new Promise((_,reject) => fail = reject);
+             navigation.onnavigate = e => {{
+                 signal = e.signal;
+                 signal.onabort = () => {{
+                     log.push('abort');
+                     reason.stack = 'Error: fake\\n    at fake.js:99:99';
+                 }};
+                 e.intercept(pre ? {{precommitHandler:pending}} : {{handler:pending}});
+             }};
+             navigation.onnavigateerror = e => {{
+                 log.push(e.filename,e.lineno,e.colno>0,e.error===reason,
+                     signal.reason===reason,navigation.transition===transition);
+                 queueMicrotask(() => log.push('event microtask'));
+             }};
+             const result = navigation.navigate('#next');
+             const transition = navigation.transition;
+             const rejected = label => e => log.push(e===reason && label);
+             result.committed.then(()=>log.push('committed'),rejected('not committed'));
+             result.finished.catch(rejected('finished'));
+             transition.committed.catch(rejected('transition committed'));
+             transition.finished.catch(rejected('transition finished'));"
+        ));
+        page.vm.collect_garbage();
+        page.run("fail(reason)");
+        let prefix = if precommit { "" } else { "committed," };
+        let method = if precommit { "not committed," } else { "" };
+        let transition = if precommit { "transition committed," } else { "" };
+        let expected = format!(
+            "{prefix}abort,test.js,1,true,true,true,true,{method}finished,event microtask,\
+             {transition}transition finished"
+        );
+        assert_eq!(page.eval("log.join()"), expected);
+        assert_eq!(page.eval("navigation.transition===null"), "true");
+    }
+}
+
+#[test]
+fn navigation_rejection_preserves_the_signal_reason_without_running_conversions() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let signal, dependent, weak, conversions = 0;
+         const checks = [];
+         navigation.onnavigate = e => {
+             signal = e.signal;
+             dependent = AbortSignal.any([signal]);
+             signal.onabort = () => checks.push(dependent.reason === signal.reason);
+             e.intercept({handler() {
+                 const reason = {detail:42, stack:'    at fake.js:7:8',
+                     toString() { conversions++; return 'unexpected' }};
+                 weak = new WeakRef(reason);
+                 throw reason;
+             }});
+         };
+         navigation.onnavigateerror = e => checks.push(e.error === signal.reason &&
+             e.filename === '' && e.lineno === 0 && e.colno === 0);
+         navigation.navigate('#failed').finished.catch(e => checks.push(e === signal.reason));
+         navigation.transition.finished.catch(e => checks.push(e === signal.reason))",
+    );
+    page.vm.collect_garbage();
+    let state = "[conversions,checks.join(),weak.deref() === signal.reason,dependent.reason.detail].join()";
+    assert_eq!(page.eval(state), "0,true,true,true,true,true,42");
+    page.run("signal = null; navigation.onnavigate = null; history.pushState(1,'','#next')");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("dependent.reason === weak.deref() && dependent.reason.detail === 42"), "true");
+}
+
+#[test]
+fn interrupted_precommit_keeps_its_own_promises_and_cannot_finish_the_next_transition() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "const log = [], start = navigation.currentEntry;
+         let late, release, signal;
+         navigation.onnavigate = e => {
+             if (e.info === 'first') {
+                 signal = e.signal;
+                 e.intercept({precommitHandler:() => new Promise(r => late = r)});
+             } else {
+                 e.intercept({handler:() => new Promise(r => release = r)});
+             }
+         };
+         const result = navigation.navigate('#first',{info:'first'});
+         const weak = new WeakRef(navigation.transition);
+         for (const p of [result.committed,result.finished,
+                          navigation.transition.committed,navigation.transition.finished]) {
+             p.catch(error => log.push(error === signal.reason && error.name === 'AbortError'));
+         }",
+    );
+    page.vm.collect_garbage();
+    let pending = "weak.deref() === navigation.transition && navigation.currentEntry === start";
+    assert_eq!(page.eval(pending), "true");
+    page.run(
+        "const next = navigation.navigate('#next');
+         const winner = navigation.transition;
+         next.finished.then(entry => log.push(entry === navigation.currentEntry));
+         winner.finished.then(() => log.push('done'));
+         late()",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("log.join()"), "true,true,true,true");
+    assert_eq!(page.eval("navigation.transition === winner && winner.from === start"), "true");
+    page.run("release()");
+    assert_eq!(page.eval("log.join()"), "true,true,true,true,true,done");
+    assert_eq!(page.eval("navigation.transition === null && location.hash === '#next'"), "true");
+}
+
+#[test]
+fn navigation_state_survives_disposal_and_collection_as_a_fresh_clone() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let saved, disposed;
+         const shared = {n:1}, source = {a:shared,b:shared};
+         source.self = source;
+         navigation.updateCurrentEntry({state:source});
+         source.a.n = 2;
+         navigation.currentEntry.ondispose = e => disposed = e.target.getState().a.n;
+         navigation.oncurrententrychange = e => saved = e.from;
+         history.replaceState(3,'','#edited')",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("[disposed,saved.index,history.state].join()"), "1,-1,3");
+    page.run("const copy = saved.getState(); copy.a.n = 4");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("copy.self === copy && copy.a === copy.b && saved.getState().a.n === 1"), "true");
+}
+
+#[test]
+fn replacing_an_entry_during_serialization_keeps_the_update_on_the_retained_event() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let change, before;
+         navigation.updateCurrentEntry({state:{n:1}});
+         navigation.oncurrententrychange = e => {
+             if (e.navigationType === 'replace') before = e.from.getState().n;
+             if (e.navigationType === null) change = e;
+         };
+         navigation.updateCurrentEntry({state:{
+             get nested() {
+                 history.replaceState({n:2}, '', '#edited');
+                 return {n:3};
+             }
+         }})",
+    );
+    page.vm.collect_garbage();
+    let state = "[before,change.from.index,change.from.getState().nested.n,history.state.n,
+        navigation.currentEntry.getState() === undefined].join()";
+    assert_eq!(page.eval(state), "1,-1,3,2,true");
+    page.run("change.from.getState().nested.n = 4; history.pushState(null, '', '#next')");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("change.from.getState().nested.n"), "3");
+}
+
+#[test]
+fn foreign_traversal_does_not_expose_navigation_state() {
+    use spook_bindings::{Entry, may_traverse, next_serial};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "navigation.updateCurrentEntry({state:'private'});
+         let seen = false;
+         navigation.onnavigate = e => seen = e.destination.getState() === 'private'",
+    );
+    let mut foreign = Entry::new("https://other.example/".parse().unwrap(), next_serial());
+    foreign.own = page.world.main().entries.current().unwrap().own;
+    assert!(foreign.own.is_some());
+    assert!(may_traverse(&mut page.vm, &page.world, &foreign));
+    assert_eq!(page.eval("seen"), "false");
+}
+
+#[test]
 fn fullscreen_requires_input_and_escape_always_exits() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     let world = page.world.clone();
