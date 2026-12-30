@@ -2843,6 +2843,33 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn carousel_marker_click_respects_cancellation_and_scrolls_the_originating_slide() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:flex; height:20px; gap:5px}
+        section {height:40px}
+        section::scroll-marker {content:""; width:20px; height:20px; background:green}
+        </style><main id=panel><section></section><section></section><section></section></main>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("panel.addEventListener('click', e=>e.preventDefault(), {once:true})").unwrap();
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+    page.click(22.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+    page.click(60.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "80");
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+}
+
+#[test]
 fn carousel_groups_paint_as_siblings_and_keep_markers_out_of_slide_geometry() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

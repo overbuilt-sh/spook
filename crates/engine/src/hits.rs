@@ -23,6 +23,7 @@ struct Area {
     /// Set if there are shaped corners.
     radii: Option<Box<Radii>>,
     node: NodeId,
+    marker: Option<NodeId>,
     link: Option<u32>,
     space: Option<u32>,
 }
@@ -104,7 +105,15 @@ fn contains_rounded([x, y, width, height]: Rect, radii: &Radii, point: [f32; 2])
 }
 
 impl HitMap {
-    pub fn add(&mut self, rect: Rect, radii: Radii, node: NodeId, link: Option<u32>, space: Option<u32>) {
+    pub fn add(
+        &mut self,
+        rect: Rect,
+        radii: Radii,
+        node: NodeId,
+        marker: Option<NodeId>,
+        link: Option<u32>,
+        space: Option<u32>,
+    ) {
         // Buttons are a little round by default, but only here.
         let shaped = radii
             .lengths
@@ -112,7 +121,7 @@ impl HitMap {
             .zip(radii.shapes)
             .any(|([x, y], k)| if k == 1.0 { *x > 4.0 || *y > 4.0 } else { *x > 0.0 && *y > 0.0 });
         let radii = shaped.then(|| Box::new(radii));
-        self.areas.push(Area { rect, radii, node, link, space });
+        self.areas.push(Area { rect, radii, node, marker, link, space });
     }
 
     pub fn count(&self) -> usize {
@@ -126,7 +135,9 @@ impl HitMap {
 
     /// Whether both have the same areas, to check one that was made in parts.
     pub fn is_like(&self, other: &Self) -> bool {
-        let look = |area: &Area| (area.rect, area.radii.clone(), area.node, area.link, area.space);
+        let look = |area: &Area| {
+            (area.rect, area.radii.clone(), area.node, area.marker, area.link, area.space)
+        };
         self.areas.iter().map(look).eq(other.areas.iter().map(look))
             && [self.links.len(), self.spaces.len()] == [other.links.len(), other.spaces.len()]
     }
@@ -165,7 +176,7 @@ impl HitMap {
         scroll: [f32; 2],
         shifts: impl Fn(u32, &Shift) -> [f32; 2],
         turn: impl Fn(&Live) -> [f32; 6],
-        resolve: impl Fn(NodeId, [f32; 2], Option<u32>) -> Option<T>,
+        resolve: impl Fn(NodeId, [f32; 2], Option<u32>, Option<NodeId>) -> Option<T>,
     ) -> Option<T> {
         // How far each link and those around it move things.
         let mut moved: Vec<[f32; 2]> = Vec::with_capacity(self.links.len());
@@ -225,7 +236,10 @@ impl HitMap {
                 Some(radii) => contains_rounded(area.rect, radii, [x, y]),
                 None => contains(area.rect, [x, y]),
             } && shown(area.link);
-            is_there.then(|| resolve(area.node, [x - area.rect[0], y - area.rect[1]], area.link)).flatten()
+            if !is_there {
+                return None;
+            }
+            resolve(area.node, [x - area.rect[0], y - area.rect[1]], area.link, area.marker)
         })
     }
 }

@@ -785,6 +785,7 @@ impl Builder<'_> {
                 && marker.display != Display::None
             {
                 let marker = change(marker, |style| {
+                    Rc::make_mut(&mut style.generated).marker_owner = Some(host);
                     style.is_item = flex && !style.position.leaves_flow();
                     if style.is_item {
                         style.float = Float::None;

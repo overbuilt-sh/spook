@@ -1736,6 +1736,10 @@ impl View {
 
     /// The same, and where the point is in that box, before any transforms.
     fn hit_in(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2])> {
+        self.hit_detail(x, y).map(|(node, point, _)| (node, point))
+    }
+
+    fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<NodeId>)> {
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
@@ -1744,12 +1748,12 @@ impl View {
             let then = seen.and_then(|(at, _)| self.playing.borrow().transform(live.id, at));
             then.unwrap_or_else(|| live.get().transform)
         };
-        frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _| {
-            if document.is_inert(node) {
+        frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
+            if document.is_inert(node) || marker.is_some_and(|target| document.is_inert(target)) {
                 return None;
             }
             if document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg) {
-                return Some((node, point));
+                return Some((node, point, marker));
             }
             let fragment = frame.laid.find(&document, node)?;
             let inside = match &fragment.content {
@@ -1762,7 +1766,7 @@ impl View {
                 _ => None,
             };
             let is_hit = fragment.style.pointer_events != PointerEvents::None;
-            inside.or(is_hit.then_some(node)).map(|node| (node, point))
+            inside.or(is_hit.then_some(node)).map(|node| (node, point, marker))
         })
     }
 
@@ -3565,6 +3569,14 @@ impl Embedder for View {
         let inside = self.element_at(x, y)?;
         let Some((child, [x, y])) = self.child_at(x as f32, y as f32) else { return Some(inside) };
         child.target_at(x.into(), y.into()).or(Some(inside))
+    }
+
+    fn marker_at(&self, host: NodeId, x: f64, y: f64) -> Option<NodeId> {
+        if !self.style_of(host)?.scroll.marker_group.enabled() {
+            return None;
+        }
+        let (node, _, marker) = self.hit_detail(x as f32, y as f32)?;
+        marker.filter(|_| node == host)
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
