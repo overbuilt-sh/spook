@@ -398,6 +398,9 @@ pub fn may_traverse(cx: &mut Cx, navigable: &Rc<Navigable>, entry: &Entry) -> bo
     }
     let api = &window.navigation;
     if api.agreed.take().is_some_and(|id| id == entry.id) {
+        // The first pass stopped before is_wanted could consume the refusal.
+        // This pass resumes that same traversal without dispatching again.
+        api.refused.take();
         return true;
     }
     let stays = entry.document == window.serial;

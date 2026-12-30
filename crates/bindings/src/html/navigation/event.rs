@@ -110,11 +110,14 @@ fn intercept(cx: &mut Cx) -> JsResult {
         let value = cx.member(options, name)?;
         match value {
             Some(value) if !cx.vm.is_function(value) => cx.type_error("The handler is not a function"),
+            Some(value) => {
+                // Later dictionary getters can run script and collect a callback.
+                cx.hold(&[value]);
+                Ok(Some(value))
+            }
             value => Ok(value),
         }
     };
-    let handler = function(cx, "handler")?;
-    let precommit = function(cx, "precommitHandler")?;
     let choice = |cx: &mut Cx, name: &str| -> JsResult<Option<bool>> {
         match cx.member_string(options, name)?.as_deref() {
             None => Ok(None),
@@ -123,7 +126,10 @@ fn intercept(cx: &mut Cx) -> JsResult {
             Some(_) => cx.type_error(&format!("There is no such {name}")),
         }
     };
-    let (focus, scroll) = (choice(cx, "focusReset")?, choice(cx, "scroll")?);
+    let focus = choice(cx, "focusReset")?;
+    let handler = function(cx, "handler")?;
+    let precommit = function(cx, "precommitHandler")?;
+    let scroll = choice(cx, "scroll")?;
     let (_, ongoing) = shared_checks(cx)?;
     let event = cx.state::<Event>()?;
     if event.field("canIntercept") != Value::TRUE {

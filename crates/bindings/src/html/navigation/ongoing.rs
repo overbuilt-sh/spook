@@ -221,8 +221,18 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
             (Err(error), _) => abort(cx, &own, Some(error)),
             (Ok(()), None) => commit(cx, &own, &now),
             (Ok(()), Some(entry)) => {
+                // A key can survive replacement. Resume only the original,
+                // still-visible destination after running arbitrary script.
+                if !super::known(&own).0.iter().any(|candidate| {
+                    candidate.id == entry.id && candidate.key == entry.key && candidate.origin == own.origin
+                }) {
+                    abort(cx, &own, None);
+                    return;
+                }
                 *own.navigation.agreed.borrow_mut() = Some(entry.id.clone());
-                session::traverse_to(cx, &own.navigable, &entry.key);
+                if !session::traverse_to(cx, &own.navigable, &entry.key) && is_ongoing(&own, &now) {
+                    abort(cx, &own, None);
+                }
             }
         }
     });
@@ -265,7 +275,10 @@ fn committed(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
 /// A window went back or forward, as its listeners were asked before.
 pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
     let ongoing = window.navigation.ongoing.borrow().clone();
-    if let Some(ongoing) = ongoing.filter(|ongoing| ongoing.entry.is_some()) {
+    let current = window.navigable.entries.current();
+    if let Some(ongoing) = ongoing.filter(|ongoing| {
+        ongoing.entry.as_ref().zip(current.as_ref()).is_some_and(|(to, at)| to.id == at.id)
+    }) {
         if ongoing.stage.get() == Stage::Intercepted {
             window.view.defer_traversal_scroll();
             ongoing.stage.set(Stage::Committed);
@@ -388,6 +401,7 @@ pub fn abort_all(cx: &mut Cx, window: &Rc<Window>) {
 pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
     let api = &window.navigation;
     let Some(ongoing) = api.ongoing.take() else { return };
+    api.agreed.take();
     let (tracker, completed) = take_completion(cx, window);
     api.focus_moved.set(false);
     cx.hold(&[ongoing.event, ongoing.signal]);

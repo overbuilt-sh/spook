@@ -26,6 +26,77 @@ fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
 }
 
 #[test]
+fn back_waits_for_precommit_then_allows_manual_scroll_once() {
+    let url = serve(|path| html(path, "<div style='height:3000px'></div><div id=frag></div>"));
+    let mut page = at(url);
+    page.evaluate("navigation.navigate('#frag'); 0").unwrap();
+    page.wait();
+    page.evaluate(
+        "let release;
+         const attempt=e=>{try {e.scroll(); return 'ok'} catch (err) {return err.name}};
+         navigation.onnavigate=e=>e.intercept({
+             scroll:'manual',
+             precommitHandler(controller) {
+                 log.push(location.hash,attempt(e),scrollY>0);
+                 controller.addHandler(()=>log.push(attempt(e)));
+                 return new Promise(r=>release=r);
+             },
+             handler() {log.push(attempt(e),scrollY)}
+         });
+         const back=navigation.back();
+         let committed=false;
+         back.committed.then(()=>committed=true);
+         back.finished.then(()=>log.push('finished')); 0",
+    )
+    .unwrap();
+    page.wait();
+    let before = "#frag,InvalidStateError,true";
+    assert_eq!(page.evaluate("log.join()").unwrap(), before);
+    assert_eq!(page.evaluate("committed").unwrap(), "false");
+    page.evaluate("release(); 0").unwrap();
+    page.wait();
+    let state = "[log.join(),location.hash,scrollY,committed,navigation.transition===null].join()";
+    let expected = format!("{before},ok,0,InvalidStateError,finished,,0,true,true");
+    assert_eq!(page.evaluate(state).unwrap(), expected);
+}
+
+#[test]
+fn rejected_or_superseded_precommit_cannot_resume_back() {
+    for supersede in [false, true] {
+        let mut page = load("/start");
+        page.evaluate("history.pushState(null,'','#here'); 0").unwrap();
+        page.wait();
+        page.evaluate(
+            "let release, signal;
+             navigation.onnavigate=e=>{
+                 signal=e.signal;
+                 e.intercept({
+                     precommitHandler:()=>new Promise((ok,fail)=>release=cancel=>cancel?ok():fail('stop')),
+                     handler:()=>log.push('stale')
+                 })
+             };
+             const back=navigation.back();
+             const reason=e=>log.push(e.name||e);
+             back.committed.catch(reason);
+             back.finished.catch(reason); 0",
+        )
+        .unwrap();
+        page.wait();
+        if supersede {
+            let replace = "navigation.onnavigate=null; navigation.navigate('#new'); release(true); 0";
+            page.evaluate(replace).unwrap();
+        } else {
+            page.evaluate("release(false); 0").unwrap();
+        }
+        page.wait();
+        let state = "[location.hash,signal.aborted,navigation.transition===null,log.join()].join()";
+        let expected =
+            if supersede { "#new,true,true,AbortError,AbortError" } else { "#here,true,true,stop,stop" };
+        assert_eq!(page.evaluate(state).unwrap(), expected);
+    }
+}
+
+#[test]
 fn intercepted_back_restores_only_when_requested_and_before_success() {
     let url = serve(|path| html(path, "<div style='height:3000px'></div>"));
     for (mode, expected) in
