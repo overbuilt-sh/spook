@@ -1310,15 +1310,16 @@ impl<'a> Planner<'a> {
         plan.moves.resize_with(children.len(), Default::default);
         let mut ends = Ends::default();
         let mut last: Option<&Row> = None;
+        let mut start_of_last = top;
         let mut shift = 0.0;
         for (at, row) in rows.iter().enumerate() {
             shift = ends.pass(row.top).unwrap_or(shift);
             let mut y = top + row.top + shift;
             if let Some(last) = last {
-                let before = ends.before.map(|new| Before { top: (top + new).min(y), bottom: top + new });
-                let before = before.unwrap_or(Before { top: y, bottom: y });
-                // The start of the row before tells which column it is in.
-                let before = Before { top: before.top.min(before.bottom - SLACK), ..before };
+                let bottom = ends.before.map_or(y, |new| top + new);
+                // It ends in the column that it is in, even right at the end of
+                // that.
+                let before = Before { top: start_of_last.max(bottom - 3.0 * SLACK).min(bottom), bottom };
                 let [first, second] =
                     [last, row].map(|row| row.children.iter().map(|index| &children[*index]));
                 let is_forced = second.clone().any(|child| before_any(child, self.rules.is_forced))
@@ -1336,6 +1337,7 @@ impl<'a> Planner<'a> {
                     y = self.fitted(need, y + start, Some(Before { bottom: y + start, ..before })) - start;
                 }
             }
+            start_of_last = y;
             let mut end = y + row.bottom - row.top;
             let mut lowest = f32::NEG_INFINITY;
             let past = plan.over.len();

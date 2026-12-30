@@ -2450,6 +2450,16 @@ fn column_lanes_keep_start_margins_only_after_forced_breaks() {
 }
 
 #[test]
+fn gaps_after_full_columns_do_not_skip_one() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:3;width:300px}} #f{{display:flex;flex-wrap:wrap;row-gap:100px}}\
+         #f>*{{width:100%;height:100px;contain:size}}"
+    );
+    let body = "<div id=m><div id=f><div></div><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 100.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
