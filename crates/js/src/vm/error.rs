@@ -126,6 +126,14 @@ impl Vm {
         Some((source.label().to_owned(), line, column))
     }
 
+    /// A source location suitable for a script-visible error event.
+    pub fn reportable_position(&self) -> Option<(String, u32, u32)> {
+        if self.frames.last()?.code.source.is_muted() {
+            return None;
+        }
+        self.position()
+    }
+
     /// The running functions, innermost first, one per line.
     pub(crate) fn stack_trace(&self) -> String {
         let mut out = String::new();
@@ -144,6 +152,14 @@ impl Vm {
             }
         }
         out
+    }
+
+    /// The trace captured at Error construction, independent of the writable
+    /// `stack` property. Arbitrary rejection values have no such trace.
+    pub fn error_trace(&self, value: Value) -> Option<&str> {
+        let Value::Object(id) = value else { return None };
+        let Kind::Error(trace) = &self.heap[id].kind else { return None };
+        Some(trace.as_ref())
     }
 
     /// Describes a thrown value for a log, without running any script.

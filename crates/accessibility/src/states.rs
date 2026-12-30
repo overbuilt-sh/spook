@@ -89,6 +89,9 @@ pub struct Range {
     pub now: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// Keyboard increment for a native range or number input.
+    #[serde(default)]
+    pub increment: Option<f64>,
 }
 
 impl Reader<'_> {
@@ -140,7 +143,12 @@ impl Reader<'_> {
         let current = self.words(node, "aria-current");
         states.set(State::Current, current.is_some_and(|word| !word.eq_ignore_ascii_case("false")));
         states.set(State::Focusable, self.is_focusable(node));
-        states.set(State::Disabled, document.is_disabled(node) || self.is_disabled_by_author(node));
+        // An option's HTML disabledness excludes its select, but it cannot
+        // be operated through a disabled control (including a fieldset).
+        let owner_disabled = (element.is_html("option") || element.is_html("optgroup"))
+            && document.select_of(node).is_some_and(|owner| document.is_disabled(owner));
+        let disabled = owner_disabled || document.is_disabled(node) || self.is_disabled_by_author(node);
+        states.set(State::Disabled, disabled);
         states.set(State::Modal, is("aria-modal") || element.extra.as_ref().is_some_and(|extra| extra.modal));
 
         let is_read_only = is_field && has("readonly") || is("aria-readonly");
@@ -237,22 +245,38 @@ impl Reader<'_> {
             "input" if element.input_type() == "range" => {
                 let slider = Slider::new(element);
                 Range {
-                    now: self.source.host.value(node).parse().ok(),
+                    now: Some(slider.sanitize(&self.source.host.value(node))),
                     min: Some(slider.min),
                     max: Some(slider.max),
+                    increment: Some(slider.increment()),
+                }
+            }
+            "input" if element.is_number_input() => {
+                use spook_dom::forms::number::{parse, step, submitted};
+                Range {
+                    now: parse(&submitted(&self.source.host.value(node))),
+                    min: element.attr("min").and_then(parse),
+                    max: element.attr("max").and_then(parse),
+                    increment: Some(step(element, 1.0).unwrap_or(1.0)),
                 }
             }
             "input" => Range {
                 now: self.source.host.value(node).parse().ok(),
                 min: number("min"),
                 max: number("max"),
+                increment: None,
             },
             "progress" | "meter" => {
                 let min = number("min").filter(|_| element.name == "meter").unwrap_or(0.0);
                 let is_whole = |max: &f64| *max > 0.0 || element.name == "meter";
                 let max = number("max").filter(is_whole).unwrap_or(1.0).max(min);
                 let now = number("value").or((element.name == "meter").then_some(0.0));
-                Range { now: now.map(|now| now.clamp(min, max)), min: Some(min), max: Some(max) }
+                Range {
+                    now: now.map(|now| now.clamp(min, max)),
+                    min: Some(min),
+                    max: Some(max),
+                    increment: None,
+                }
             }
             _ => {
                 let has_end = role != Role::SpinButton;
@@ -262,7 +286,7 @@ impl Reader<'_> {
                     Some((min, max)) => min + (max - min) / 2.0,
                     None => 0.0,
                 });
-                Range { now: number("aria-valuenow").or(middle), min, max }
+                Range { now: number("aria-valuenow").or(middle), min, max, increment: None }
             }
         };
         Some(range)

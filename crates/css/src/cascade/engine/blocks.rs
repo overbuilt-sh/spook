@@ -190,6 +190,19 @@ impl StyleEngine {
     /// Gathers what is not about elements, that of the strongest layers last.
     fn collect(&mut self, news: &mut News) {
         let ranks = layer_ranks(&self.blocks);
+        // A page can reserve a layer for a track without any rules in it.
+        let mut layers = HashMap::new();
+        for (block, ranks) in self.blocks.iter().zip(&ranks) {
+            for (path, rank) in block.sheet.layers.iter().zip(ranks) {
+                if !path.iter().any(|name| name.starts_with('(')) {
+                    layers.insert(path.clone(), *rank);
+                }
+            }
+        }
+        if layers != *self.cue_layers {
+            news.is_reordered = true;
+            self.cue_layers = Rc::new(layers);
+        }
         let sheets = || self.blocks.iter().map(|block| &*block.sheet).zip(&ranks);
         self.counter_styles = layered(sheets(), |sheet| &sheet.counter_styles, |rule| rule.layer);
         self.font_faces = layered(sheets(), |sheet| &sheet.font_faces, |rule| rule.layer);

@@ -157,6 +157,7 @@ pub fn needs() -> Needs {
     Needs {
         less_motion: workspace.accessibilityDisplayShouldReduceMotion(),
         more_contrast: workspace.accessibilityDisplayShouldIncreaseContrast(),
+        forced_colors: false,
     }
 }
 

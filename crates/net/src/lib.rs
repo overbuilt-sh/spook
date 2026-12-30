@@ -50,7 +50,9 @@ pub use mime::MimeType;
 pub use navigated::Navigated;
 pub use policy::may_use;
 pub use server_timing::Metric;
-pub use service::{Changed, Done, Ended, Loads, ScriptCookie, ScriptCookies, Tell, TellSocket, TellStream};
+pub use service::{
+    Changed, Done, Ended, Loads, Prefix, ScriptCookie, ScriptCookies, Tell, TellSocket, TellStream,
+};
 pub use site::{Place, is_same_site, site, site_of};
 pub use socket::{End, Limits, Message, News, Order as SocketOrder, Reason, Received, Socket};
 pub use spook_policy as policies;

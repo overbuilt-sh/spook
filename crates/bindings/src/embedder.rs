@@ -14,7 +14,7 @@ use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
 use spook_animation::{Animations, Handle, Target};
 use spook_css::font::FontFace;
-use spook_css::{ComputedStyle, Declaration};
+use spook_css::{ComputedStyle, CueClasses, Declaration};
 use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
@@ -201,12 +201,21 @@ pub enum Navigation {
     Inside {
         step: u64,
     },
-    /// What `navigation` stores with the current entry.
+    /// Steps contributed by a frame that has been discarded, in order.
+    ForgetInside {
+        steps: Vec<u64>,
+        current: u64,
+    },
+    /// The entry selected before serializing the Navigation API state.
     Note {
+        id: String,
         own: State,
     },
     /// Scrolls to where the current entry was.
-    RestoreScroll,
+    RestoreScroll {
+        id: String,
+        request: u64,
+    },
 }
 
 /// What scripts can ask, while everything on the page waits.
@@ -447,6 +456,8 @@ pub enum Alignment {
     Nearest,
     /// The same, but in the middle if nothing of it can be seen.
     CenterIfHidden,
+    /// Like CenterIfHidden, but a sticky control can occupy its own reserved edge.
+    Focus,
 }
 
 /// Whether scrolling takes a moment.
@@ -467,6 +478,15 @@ pub struct Scrolling {
     pub behavior: Behavior,
     /// Whether that is some way from where it is, and not just a place.
     pub is_relative: bool,
+}
+
+/// A change of snap targets, in block and inline order. The document's
+/// viewport has no container element.
+pub struct SnapChange {
+    pub container: Option<NodeId>,
+    pub targets: [Option<NodeId>; 2],
+    pub changing: bool,
+    pub changed: bool,
 }
 
 /// The engine around a document. Implementations must not call back into
@@ -604,12 +624,25 @@ pub trait Embedder {
     /// <https://html.spec.whatwg.org/multipage/interaction.html#dom-focus> says,
     /// but like in other browsers, what is seen already stays where it is.
     fn reveal(&self, node: NodeId) {
-        self.scroll_into_view(node, [Alignment::CenterIfHidden; 2], Behavior::Auto);
+        self.scroll_into_view(node, [Alignment::Focus; 2], Behavior::Auto);
     }
 
-    /// The same, but says where it should be in all that scrolls it, across
-    /// and down.
+    /// The same, with inline and block alignment in each scrolling box.
     fn scroll_into_view(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
+
+    /// Continue through these same-origin frame containers, innermost first.
+    fn scroll_into_view_through(
+        &self,
+        node: NodeId,
+        place: [Alignment; 2],
+        behavior: Behavior,
+        _frames: &[NodeId],
+    ) {
+        self.scroll_into_view(node, place, behavior);
+    }
+
+    /// Only scroll the innermost scrolling box, which may be the viewport.
+    fn scroll_into_nearest(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
 
     /// Asks to be run again after some time, or as soon as possible.
     fn wake_after(&self, delay: Duration);
@@ -767,6 +800,15 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// Elements with a nonempty scroll range accessible to the user.
+    fn scroll_regions(&self) -> Vec<NodeId> {
+        Vec::new()
+    }
+
+    fn is_scroll_region(&self, node: NodeId) -> bool {
+        self.scroll_regions().contains(&node)
+    }
+
     /// Sequential navigation scopes and their ordered flat-tree children.
     fn reading_scopes(&self) -> Vec<(NodeId, Vec<NodeId>)> {
         Vec::new()
@@ -807,6 +849,11 @@ pub trait Embedder {
 
     /// The place in the text of a control that is nearest to a point.
     fn control_text_at(&self, _control: NodeId, _x: f64, _y: f64) -> Option<u32> {
+        None
+    }
+
+    /// True for the upper half of a native number stepper, false for the lower.
+    fn number_step_at(&self, _node: NodeId, _x: f64, _y: f64) -> Option<bool> {
         None
     }
 
@@ -928,6 +975,22 @@ pub trait Embedder {
     /// Shows what a fragment names.
     fn scroll_to_fragment(&self, _: &str) {}
 
+    /// The intercept handler controls when traversal restores the viewport.
+    fn defer_traversal_scroll(&self) {}
+
+    fn viewport_scroll_generation(&self) -> u64 {
+        0
+    }
+
+    fn restore_traversal_scroll(&self, _id: &str) {}
+
+    /// Finish a same-document fragment after popstate. A handler may already
+    /// have selected a different scroll position or focus target.
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        self.scroll_to_fragment(fragment);
+        true
+    }
+
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {
         [0.0; 2]
@@ -954,12 +1017,37 @@ pub trait Embedder {
         Default::default()
     }
 
+    /// Snapshot predicted and settled snap targets before dispatching any events.
+    fn take_snap_changes(&self, _moved: &[Option<NodeId>], _ended: &[Option<NodeId>]) -> Vec<SnapChange> {
+        Vec::new()
+    }
+
     /// The topmost element at a point of the viewport.
     fn element_at(&self, x: f64, y: f64) -> Option<NodeId>;
 
     /// The same, but looks into the documents inside too.
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
         self.element_at(x, y)
+    }
+
+    /// Scroller that owns a marker hit on this originating element.
+    fn marker_owner_at(&self, _target: NodeId, _x: f64, _y: f64) -> Option<(NodeId, Option<usize>)> {
+        None
+    }
+
+    fn current_marker(&self, _targets: &[NodeId]) -> Option<NodeId> {
+        None
+    }
+
+    fn activate_marker(&self, _host: NodeId, _target: NodeId) {}
+
+    /// Elements with a fragment in each column, once per column in layout order.
+    fn marker_columns(&self, _host: NodeId) -> Vec<Vec<NodeId>> {
+        Vec::new()
+    }
+
+    fn activate_column(&self, _host: NodeId, _index: usize) -> bool {
+        false
     }
 
     /// The computed or used value of a property, serialized.
@@ -982,9 +1070,9 @@ pub trait Embedder {
     fn matches_media(&self, query: &str) -> bool;
 
     /// Whether the user prefers dark pages, less movement and more contrast,
-    /// and whether this is being printed.
-    fn preferences(&self) -> [bool; 4] {
-        [false; 4]
+    /// whether this is being printed, and whether colors are forced.
+    fn preferences(&self) -> [bool; 5] {
+        [false; 5]
     }
 
     /// The picture that an `<img>` shows.
@@ -1006,13 +1094,47 @@ pub trait Embedder {
     /// How wide an `<img>` is, which may decide which picture is the best.
     fn fit_picture(&self, _node: NodeId, _width: f64) {}
 
+    /// Replace the provisional fallback before the first request.
+    fn initial_picture_width(&self, node: NodeId, width: f64) {
+        self.fit_picture(node, width);
+        self.choices_changed(node);
+    }
+
     /// An `<img>` has something else to choose from.
     fn choices_changed(&self, _node: NodeId) {}
+
+    /// A pending replacement still selected after editing picture sources.
+    fn unchanged_replacement(&self, _node: NodeId) -> Option<PictureChoice> {
+        None
+    }
+
+    /// A broken or removed source no longer supplies fallback layout dimensions.
+    fn discard_picture_size(&self, _node: NodeId) {}
+
+    /// Intrinsic dimensions available before decoding, never pixels.
+    fn partial_picture_size(
+        &self,
+        _node: NodeId,
+        _source: &PictureSource,
+        _density: f64,
+    ) -> Option<[f64; 2]> {
+        None
+    }
 
     fn picture(&self, source: &PictureSource) -> Picture;
 
     /// Whether a picture has loaded already. This does not ask for it.
     fn has_picture(&self, _source: &PictureSource) -> bool {
+        false
+    }
+
+    /// Whether this request is in flight. Inspecting it must not start a load.
+    fn picture_loading(&self, _source: &PictureSource) -> bool {
+        false
+    }
+
+    /// Inspect a failed request without retrying it.
+    fn picture_failed(&self, _source: &PictureSource) -> bool {
         false
     }
 
@@ -1053,6 +1175,9 @@ pub trait Embedder {
 
     /// Says what a `<video>` shows from now on, and how large that is.
     fn show_film(&self, _node: NodeId, _film: Option<(spook_media::Screen, [u32; 2])>) {}
+
+    /// Active video cue boxes in track order. An empty list clears the overlay.
+    fn show_captions(&self, _node: NodeId, _cues: Vec<(spook_html::webvtt::Caption, CueClasses)>) {}
 
     /// Says what the controls of a `<video>` or `<audio>` show, if it has any.
     fn show_controls(&self, _node: NodeId, _look: Option<crate::media_controls::Look>) {}
