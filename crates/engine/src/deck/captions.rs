@@ -469,17 +469,44 @@ fn formatted(cue: &webvtt::Caption, space: WhiteSpace) -> std::borrow::Cow<'_, w
     let discard = space.spaces == Spaces::Discard;
     if !cue.text.contains('\t')
         && (space.preserves_newlines() || !cue.text.contains('\n'))
-        && (!collapse || !cue.text.contains("  "))
+        && (!collapse || cue.ruby.is_empty() && !cue.text.contains("  "))
         && (!discard || !cue.text.contains(' '))
     {
         return Cow::Borrowed(cue);
     }
     let mut result = cue.clone();
     let mut offsets = vec![0; cue.text.len() + 1];
+    // The reading is a separate inline context. Its padding must not
+    // become a separator in the base text. Work on the original disjoint
+    // ranges so the same byte map also fixes style and timestamp offsets.
+    let mut skip = Vec::new();
+    if collapse {
+        for pair in &mut result.ruby {
+            let base = &cue.text[pair.start..pair.annotation];
+            let reading = &cue.text[pair.annotation..pair.end];
+            let content = base.trim_matches([' ', '\t']);
+            if content.is_empty() {
+                continue;
+            }
+            pair.start = pair.annotation - base.trim_start_matches([' ', '\t']).len();
+            let left = pair.start + content.len();
+            let right = pair.end - reading.trim_start_matches([' ', '\t']).len();
+            skip.push(left..right);
+            let tail = pair.annotation + reading.trim_end_matches([' ', '\t']).len();
+            skip.push(tail.max(right)..pair.end);
+        }
+    }
+    let mut skip = skip.into_iter().peekable();
     let text = &mut result.text;
     text.clear();
     for (i, c) in cue.text.char_indices() {
         offsets[i] = text.len();
+        while skip.peek().is_some_and(|range| range.end <= i) {
+            skip.next();
+        }
+        if skip.peek().is_some_and(|range| range.contains(&i)) {
+            continue;
+        }
         match c {
             '\n' if space.preserves_newlines() => text.push('\n'),
             ' ' | '\t' | '\n' if discard || collapse && text.ends_with(' ') => {}
@@ -682,8 +709,8 @@ impl Lines {
                     && let Ok(end) = boundaries.binary_search(&pair.end)
                     && end - start <= 256
                     && boundaries.binary_search(&pair.annotation).is_ok()
-                    && !cue.text[pair.start..pair.end].starts_with(' ')
-                    && !cue.text[pair.start..pair.end].ends_with(' ')
+                    && (!collapse || !cue.text[pair.start..pair.end].starts_with(' '))
+                    && (!collapse || !cue.text[pair.start..pair.end].ends_with(' '))
                 {
                     ruby.push(*pair);
                 }
@@ -1362,6 +1389,68 @@ mod tests {
         let rows = wrap("<ruby>e<rt>&#x301;</ruby>");
         assert!(!rows[0].ruby);
         assert_eq!(&*rows[0].runs[0].shaped.text, "e\u{301}");
+    }
+
+    #[test]
+    fn ruby_reflows_inside_one_clipped_opacity_group() {
+        let fonts = Fonts::new();
+        let style = ComputedStyle::default();
+        let source = "<ruby>  A  <rt>  x  </rt></ruby>\nB";
+        let (cue, _) = webvtt::Caption::for_display(source, Settings::default(), 0.0..5.0, 0.0);
+        let sheet = "::cue { opacity: .5; white-space: pre; background: red }
+            ::cue(rt) { color: lime }
+            @media (max-height: 400px) { ::cue { white-space: normal } }
+            @media (max-height: 200px) { ::cue { opacity: 0 } }";
+        let caption = Caption::new(vec![(cue, CueClasses::from_webvtt(&[sheet.into()]))]);
+        let draw = |height| {
+            let mut items = Vec::new();
+            let film = (Radii::default(), Viewport::screen(800.0, height));
+            caption.draw([0.0, 0.0, 320.0, 160.0], film, 0.0, &style, &fonts, &mut items);
+            items
+        };
+        for (height, reading, cost) in [(500.0, "  x  ", 3), (300.0, "x", 2), (500.0, "  x  ", 3)] {
+            let items = draw(height);
+            let cache = caption.layout.borrow();
+            let lines = cache.as_ref().unwrap();
+            let layout = &lines.boxes[0];
+            assert_eq!(Row::cost(&layout.rows), cost);
+            assert_eq!(layout.placed.unwrap()[3], cost as f32 * lines.geometry.step);
+            assert!(matches!(items[0], DisplayItem::PushClip { .. }));
+            assert!(matches!(items[1], DisplayItem::PushClip { .. }));
+            assert!(matches!(&items[2], DisplayItem::PushOpacity(a) if (*a - 128.0 / 255.0).abs() < 0.001));
+            let group = &items[3..items.len() - 3];
+            assert!(matches!(group[0], DisplayItem::Rect { .. }));
+            assert!(group.iter().all(|item| {
+                matches!(item, DisplayItem::Rect { .. } | DisplayItem::Text { .. })
+            }));
+            assert!(group.iter().any(|item| matches!(
+                item, DisplayItem::Text { shaped, color, size, .. }
+                    if &*shaped.text == reading && *color == Color::rgb(0, 255, 0)
+                        && *size == lines.font.size * 0.5
+            )));
+            assert!(items[items.len() - 3..].iter().all(|item| matches!(item, DisplayItem::Pop)));
+        }
+        assert!(draw(200.0).is_empty());
+    }
+
+    #[test]
+    fn nowrap_ruby_after_a_full_probe_still_charges_the_second_slot() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let source = format!("{}<ruby>A<rt> x </ruby>", "a".repeat(256));
+        let (cue, _) = webvtt::Caption::for_display(&source, Settings::default(), 0.0..1.0, 0.0);
+        let rules = CueClasses::from_webvtt(&["::cue { white-space: nowrap; opacity: .5 }".into()]);
+        let text = formatted(&cue, whitespace(rules.root_style()));
+        let wrap = |limit| Lines::wrap(&font, 80.0, &fonts, &text, limit, &rules);
+        assert!(wrap(1).is_empty());
+        let rows = wrap(2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(Row::cost(&rows), 2);
+        let runs = &rows[0].runs;
+        assert_eq!(runs[0].bytes, 256);
+        assert!(runs[2].annotation);
+        assert_eq!(&*runs[2].shaped.text, "x");
+        assert!(runs[2].x >= runs[0].advance);
     }
 
     #[test]

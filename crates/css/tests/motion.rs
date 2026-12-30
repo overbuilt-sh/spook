@@ -436,6 +436,31 @@ fn cue_white_space_defaults_and_cascades_separately_from_the_video() {
 }
 
 #[test]
+fn ruby_ink_cascades_independently_of_root_white_space_and_opacity() {
+    use spook_css::text::Spaces;
+    let page = Page::new(
+        "video::cue { white-space: pre; opacity: .75 }
+         ::cue(rt) { color: red }",
+        "<video></video>",
+    );
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    let sheet = "::cue { white-space: normal; opacity: .5 !important }
+        ::cue(rt) { white-space: nowrap !important; opacity: 0 !important; color: lime }
+        @media (max-height: 400px) { ::cue { white-space: pre-line !important } }";
+    let track = spook_css::CueClasses::from_webvtt(&[sheet.into()]);
+    for (height, spaces, wraps) in [(500.0, Spaces::Preserve, false), (300.0, Spaces::PreserveBreaks, true)] {
+        let rules = parts.cue_classes.with_track(&track.for_viewport(Viewport::screen(800.0, height)));
+        let root = rules.root_style();
+        assert_eq!((root.spaces, root.wraps, root.opacity), (Some(spaces), Some(wraps), Some(128)));
+        let rt = rules.apply_tag(Default::default(), "rt", "", &[], None, None);
+        assert_eq!(rt.color, Some(Color::rgb(0, 255, 0)));
+        assert_eq!((rt.opacity, rt.spaces, rt.wraps), (None, None, None));
+    }
+    assert_eq!(parts.cue.as_ref().unwrap().opacity, 0.75);
+}
+
+#[test]
 fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
     let page = Page::new(
         "::cue { color: red; background-color: blue !important }

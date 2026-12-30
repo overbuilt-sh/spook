@@ -1016,6 +1016,7 @@ fn horizontal_ruby_paints_above_the_base_without_intercepting_hits() {
     const PAGE: &str = "<style>
         body { margin: 0 } video { display:block; width:320px; height:240px }
         ::cue { color: transparent; background: transparent; font-size: 20px; line-height: 28px }
+        video.kept::cue { white-space: pre; opacity: .5 }
         ::cue(ruby) { background: red }
         ::cue(rt) { background: lime }
         </style><video src=vp9.webm></video>";
@@ -1024,7 +1025,7 @@ fn horizontal_ruby_paints_above_the_base_without_intercepting_hits() {
     let setup = "window.v = document.querySelector('video');
         if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
         const track = v.addTextTrack('captions');
-        const cue = new VTTCue(0, 5, '<ruby>A<rt>reading</rt></ruby>');
+        const cue = new VTTCue(0, 5, '<ruby>A<rt>  reading  </rt></ruby>');
         cue.line = 0; cue.size = 50; track.addCue(cue); track.mode = 'showing';
         await new Promise(done => setTimeout(done, 0)); return track.activeCues.length";
     assert_eq!(run(&mut page, setup), "1");
@@ -1049,6 +1050,19 @@ fn horizontal_ruby_paints_above_the_base_without_intercepting_hits() {
     assert_eq!(rows[1].len(), 14);
     assert!(rows[1][13] < rows[0][0]);
     let hits = "return [14, 35].every(y => document.elementFromPoint(160, y) === v)";
+    assert_eq!(run(&mut page, hits), "true");
+    // Restyle the same active cue. The padded reading widens while both
+    // layers fade together, with the same clip and hit target.
+    let reading_width = |pixels: &[u8]| {
+        pixels[14 * 400 * 4..15 * 400 * 4].as_chunks::<4>().0.iter().filter(|p| p[1] > 64).count()
+    };
+    let original = reading_width(&pixels);
+    assert_eq!(run(&mut page, "v.className = 'kept'; return true"), "true");
+    page.render(&mut pixels, 400, 300, 1.0);
+    assert!(reading_width(&pixels) > original);
+    for (y, channel) in [(14, 1), (35, 0)] {
+        assert!((120..=136).contains(&pixels[(y * 400 + 160) * 4 + channel]));
+    }
     assert_eq!(run(&mut page, hits), "true");
 }
 
