@@ -51,12 +51,38 @@ pub const MEDIA_QUERY_LIST: Interface = interface("MediaQueryList").extends("Eve
     Handler("onchange"),
 ]);
 
+fn fire_snap(cx: &mut Cx, change: &crate::embedder::SnapChange, kind: &str) {
+    let document = cx.window().document.get();
+    let container = change.container.unwrap_or(document);
+    // A previous listener can remove a frame or adopt a snap target.
+    let belongs = |node| {
+        let tree = cx.world.document.borrow();
+        tree.contains(node) && tree.owner(node) == document && tree.is_connected(node)
+    };
+    if !belongs(container) || change.targets.iter().flatten().any(|&node| !belongs(node)) {
+        return;
+    }
+    let Ok(target) = cx.wrap(container) else { return };
+    let [block, inline] = change.targets.map(|node| {
+        node.and_then(|node| {
+            let node = events::retarget(cx, node, Some(container));
+            cx.wrap(node).ok()
+        })
+        .unwrap_or(Value::Null)
+    });
+    let fields = [("snapTargetBlock", block), ("snapTargetInline", inline)];
+    let flags = [change.container.is_none(), false, false];
+    let event = events::create(cx, "SnapEvent", kind, flags, &fields);
+    events::dispatch(cx, target, event);
+}
+
 /// Tells the page that its view has another size, was scrolled, or that
 /// media queries have other answers.
 pub fn view_changed(cx: &mut Cx) {
     let window = cx.window();
     let (resized, mut scrolled, other_screen) = window.take_view_change();
     let [moved, ended] = window.view.take_scrolled();
+    let snaps = window.view.take_snap_changes(&moved, &ended);
     scrolled |= moved.contains(&None);
     if resized {
         events::fire(cx, window.this.into(), "resize", false, false);
@@ -67,10 +93,18 @@ pub fn view_changed(cx: &mut Cx) {
     if other_screen {
         loads::screen_changed(cx);
     }
+    for change in snaps.iter().filter(|change| change.changing) {
+        fire_snap(cx, change, "scrollsnapchanging");
+    }
     if scrolled {
         events::fire_at(cx, window.document.get(), "scroll", true, false);
     }
     for (kind, targets) in [("scroll", moved), ("scrollend", ended)] {
+        if kind == "scrollend" {
+            for change in snaps.iter().filter(|change| change.changed) {
+                fire_snap(cx, change, "scrollsnapchange");
+            }
+        }
         for target in targets {
             match target {
                 Some(node) if cx.world.document.borrow().contains(node) => {

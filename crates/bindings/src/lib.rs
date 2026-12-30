@@ -38,7 +38,7 @@ pub use cssom::view::union;
 pub use dom::aria::default_of;
 pub use dom::range::{LiveRange, Point, compare_composed as compare_points};
 pub use editing::host_of as editing_host;
-pub use embedder::FontState;
+pub use embedder::{FontState, SnapChange};
 pub use embedder::{
     Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Entry, Kind, Loader, Mode, Navigation,
     Past, Picture, PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response,
@@ -118,6 +118,7 @@ const MAIN: &[&Interface] = &[
     &dom::ui_events::SUBMIT_EVENT,
     &dom::ui_events::FORM_DATA_EVENT,
     &dom::ui_events::TOGGLE_EVENT,
+    &dom::ui_events::SNAP_EVENT,
     &dom::ui_events::COMMAND_EVENT,
     &dom::ui_events::STORAGE_EVENT,
     &html::cookies::CHANGE_EVENT,

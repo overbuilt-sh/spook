@@ -327,6 +327,13 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             (Some(value), Field::Required) if name == "gamepad" && !cx.is(value, "Gamepad") => {
                 return cx.type_error("Expected a Gamepad");
             }
+            (Some(value), Field::Object)
+                if matches!(name, "snapTargetBlock" | "snapTargetInline")
+                    && value != Value::Null
+                    && cx.node_of(value).is_none() =>
+            {
+                return cx.type_error("Expected a snap target node");
+            }
             (Some(value), Field::Object | Field::Required) => match value {
                 Value::Object(_) | Value::Null => value,
                 _ => return cx.type_error(&format!("The option {name} is not an object")),

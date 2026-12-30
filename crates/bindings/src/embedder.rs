@@ -469,6 +469,15 @@ pub struct Scrolling {
     pub is_relative: bool,
 }
 
+/// A change of snap targets, in block and inline order. The document's
+/// viewport has no container element.
+pub struct SnapChange {
+    pub container: Option<NodeId>,
+    pub targets: [Option<NodeId>; 2],
+    pub changing: bool,
+    pub changed: bool,
+}
+
 /// The engine around a document. Implementations must not call back into
 /// scripts from any of these.
 pub trait Embedder {
@@ -952,6 +961,11 @@ pub trait Embedder {
     /// `None` stands for the page.
     fn take_scrolled(&self) -> [Vec<Option<NodeId>>; 2] {
         Default::default()
+    }
+
+    /// Snapshot predicted and settled snap targets before dispatching any events.
+    fn take_snap_changes(&self, _moved: &[Option<NodeId>], _ended: &[Option<NodeId>]) -> Vec<SnapChange> {
+        Vec::new()
     }
 
     /// The topmost element at a point of the viewport.
