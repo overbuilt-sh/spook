@@ -2512,9 +2512,12 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
 #[test]
 fn typing_does_not_insert_beside_an_unreplaceable_selection() {
     let mut page = load("<p id=q contenteditable>abc<span id=locked contenteditable=false>def</span>ghi</p>");
-    run(&mut page, "q.focus();const s=getSelection(),a=q.firstChild,b=q.lastChild;
+    run(
+        &mut page,
+        "q.focus();const s=getSelection(),a=q.firstChild,b=q.lastChild;
         let edits=0,before=0;q.oninput=()=>edits++;q.onbeforeinput=()=>before++;
-        s.setBaseAndExtent(a,3,b,0)");
+        s.setBaseAndExtent(a,3,b,0)",
+    );
     keys(&mut page, "a");
     assert_eq!(run(&mut page, "[q.textContent,before,edits].join()"), "abcdefghi,1,0");
     run(&mut page, "s.setBaseAndExtent(q,2,q,1);q.onbeforeinput=()=>s.setBaseAndExtent(a,1,a,2)");
@@ -5628,13 +5631,11 @@ fn selected_paragraphs_form_a_list_only_inside_the_nested_editor_and_undo_togeth
 fn partial_list_conversion_keeps_nested_markers_and_backward_anchor_through_history() {
     for (from, to, command) in [("ul", "ol", "insertOrderedList"), ("ol", "ul", "insertUnorderedList")] {
         let marker = if from == "ol" { "type=\"A\" start=\"7\"" } else { "type=\"square\"" };
-        let middle = format!(
-            "<li><b>abc</b><{from} {marker}><li>child</li></{from}></li><li><i>def</i></li>"
-        );
+        let middle =
+            format!("<li><b>abc</b><{from} {marker}><li>child</li></{from}></li><li><i>def</i></li>");
         let original = format!("<{from}><li>first</li>{middle}<li>last</li></{from}>");
-        let converted = format!(
-            "<{from}><li>first</li></{from}><{to}>{middle}</{to}><{from}><li>last</li></{from}>"
-        );
+        let converted =
+            format!("<{from}><li>first</li></{from}><{to}>{middle}</{to}><{from}><li>last</li></{from}>");
         let mut page = load(&format!("<div id=q contenteditable>{original}</div>"));
         run(
             &mut page,

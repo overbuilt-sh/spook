@@ -325,8 +325,13 @@ fn only_locked(cx: &Cx, start: Point, end: Point) -> bool {
     let (Some((parent, from)), Some((other, to))) = (boundary(start, true), boundary(end, false)) else {
         return false;
     };
-    parent == other && from < to && tree.children(parent).skip(from as usize).take((to - from) as usize)
-        .all(|node| tree.is_inert(node) || super::nodes::outer_host(&tree, node).is_none())
+    parent == other
+        && from < to
+        && tree
+            .children(parent)
+            .skip(from as usize)
+            .take((to - from) as usize)
+            .all(|node| tree.is_inert(node) || super::nodes::outer_host(&tree, node).is_none())
 }
 
 /// Asks the page, changes the document, and tells the page.
