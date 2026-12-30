@@ -98,6 +98,8 @@ pub struct Input {
     pub(super) marker: Cell<Option<(NodeId, focus::markers::Target)>>,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
+    /// Distinguish a refocused field from the same uninterrupted edit.
+    focus_revision: Cell<u64>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
     /// A focus listener may select the field before the click places its caret.
@@ -1889,21 +1891,29 @@ pub fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) -> b
     events::dispatch(cx, target, event)
 }
 
-fn end_composing(cx: &mut Cx, node: NodeId) {
+/// Whether a pending clipboard edit can continue after compositionend.
+fn end_composing(cx: &mut Cx, node: NodeId) -> bool {
     let text = {
         let mut document = cx.world.document.borrow_mut();
         let is_composing =
             document.element(node).is_some_and(|e| e.extra.as_ref().is_some_and(|e| e.composing.is_some()));
         if !is_composing {
-            return;
+            return true;
         }
         let text = forms::editing_value(&document, node);
-        let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) else { return };
+        let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) else {
+            return false;
+        };
         let (start, end) = extra.composing.take().unwrap_or_default();
         cx.world.input.history.borrow_mut().finish(node, extra);
         crate::dom::text::slice(&text, start, end.saturating_sub(start))
     };
+    // Finishing the IME step itself changes history. Only listener changes
+    // after that commit invalidate the pending operation.
+    let history = undo::revisions(cx, node);
+    let focus = cx.world.input.focus_revision.get();
     composition_event(cx, node, "compositionend", &text);
+    cx.world.input.focus_revision.get() == focus && undo::revisions(cx, node) == history
 }
 
 /// The kind of change that input methods make.
@@ -1993,7 +2003,9 @@ fn change_with_key(
         if kind == "deleteByCut" && selected_text(&cx.world).is_none() {
             return;
         }
-        end_composing(cx, node);
+        if !end_composing(cx, node) {
+            return;
+        }
         // compositionend may redirect focus, lock the field or start another edit.
         let Some((live, false)) = editable_part(cx, node) else { return };
         selection = live;
@@ -2159,6 +2171,8 @@ fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
 /// A newly focused date starts on the first part. Committing with Enter
 /// while focus stays put must leave the selected part in place.
 pub fn remember(cx: &mut Cx) {
+    let revision = &cx.world.input.focus_revision;
+    revision.set(revision.get().wrapping_add(1));
     // Losing focus (including removal) ends a drag even if a listener
     // immediately gives the same control the focus back.
     cx.world.input.slider.set(None);
@@ -2200,8 +2214,12 @@ pub fn commit(cx: &mut Cx) {
     let Some(node) = pending else { return };
     // A compositionend listener can reset the pending edit or move focus.
     // Leave the edit available to those steps and never take another field's.
+    let focus = cx.world.input.focus_revision.get();
     end_composing(cx, node);
     let input = &cx.world.input;
+    if input.focus_revision.get() != focus {
+        return;
+    }
     let Some((_, before)) = input.before.borrow_mut().take_if(|(id, _)| *id == node) else { return };
     if !input.edited.take() {
         return;

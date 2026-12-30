@@ -3406,6 +3406,61 @@ fn canceled_cut_leaves_the_ime_free_to_cancel_without_losing_redo() {
 }
 
 #[test]
+fn composition_end_replay_or_refocus_supersedes_pending_clipboard_edits() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for cut in [false, true] {
+            for (action, expected) in [
+                ("document.execCommand('undo')", "old"),
+                ("document.execCommand('undo'); document.execCommand('redo')", "A😀B"),
+                ("other.focus(); q.focus()", "A😀B"),
+            ] {
+                let mut page = load(&format!("{field}<input id=other value=stay>"));
+                run(&mut page, "q.value='old'; q.focus(); q.select()");
+                page.compose("A😀B", Some((1, 5)), false);
+                let setup = format!(
+                    "let ends=0, edits=0;
+                     q.oninput=e=>{{if(['insertFromPaste','deleteByCut'].includes(e.inputType)) edits++}};
+                     q.addEventListener('compositionend',()=>{{
+                       ends++; {action}; q.setSelectionRange(1,3,'backward')
+                     }})"
+                );
+                run(&mut page, &setup);
+                if cut {
+                    assert_eq!(page.copy(true).unwrap().text, "😀");
+                } else {
+                    page.paste(&Clip::from("stale".to_owned()));
+                }
+                let state = "[q.value,q.selectionStart,q.selectionEnd,q.selectionDirection,
+                              document.activeElement.id,other.value,ends,edits].join()";
+                assert_eq!(run(&mut page, state), format!("{expected},1,3,backward,q,stay,1,0"), "{action}");
+                if expected == "old" {
+                    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+                    assert_eq!(run(&mut page, "q.value"), "A😀B");
+                } else {
+                    press(&mut page, "z", COMMAND);
+                    assert_eq!(run(&mut page, "q.value"), "old");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn composition_end_selection_redirect_keeps_the_ime_and_paste_as_separate_steps() {
+    let mut page = load("<textarea id=q>old</textarea>");
+    run(&mut page, "q.focus(); q.select()");
+    page.compose("abc", Some((0, 1)), false);
+    run(&mut page, "q.addEventListener('compositionend',()=>q.setSelectionRange(1,3,'backward'))");
+    page.paste(&Clip::from("X".to_owned()));
+    assert_eq!(run(&mut page, "q.value"), "aX");
+    press(&mut page, "z", COMMAND);
+    let state = "[q.value,q.selectionStart,q.selectionEnd,q.selectionDirection].join()";
+    assert_eq!(run(&mut page, state), "abc,1,3,backward");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.value"), "old");
+}
+
+#[test]
 fn composition_end_can_redirect_focus_before_clipboard_mutation() {
     for cut in [true, false] {
         let mut page = load("<textarea id=q></textarea><input id=other value=stay>");
