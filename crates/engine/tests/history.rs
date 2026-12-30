@@ -351,6 +351,63 @@ fn fragment_scroll_is_visible_before_script_returns() {
 }
 
 #[test]
+fn history_scroll_reaches_a_list_rebuilt_after_popstate() {
+    let mut page = short_list_after_back();
+    page.evaluate("document.body.style.height='500px'").unwrap();
+    assert!(page.scroll() > 0.0 && page.scroll() < 900.0);
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 900.0);
+    page.evaluate("document.body.style.height='50px'; void document.body.offsetHeight").unwrap();
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 0.0);
+}
+
+fn short_list_after_back() -> Page {
+    let mut page = load("/list");
+    page.evaluate("document.body.style.height='2000px'; scrollTo(0,900)").unwrap();
+    page.evaluate("history.pushState(1,'','/detail')").unwrap();
+    page.evaluate("scrollTo(0,0); onpopstate=()=>{ document.body.style.height='50px' }; 0").unwrap();
+    page.go_back();
+    page.poll();
+    assert_eq!(page.scroll(), 0.0);
+    page
+}
+
+#[test]
+fn delayed_history_scroll_yields_to_manual_mode_and_new_scroll_requests() {
+    for action in ["history.scrollRestoration='manual'", "scrollTo(0,0)", "history.pushState(2,'','/new')"] {
+        let mut page = short_list_after_back();
+        page.evaluate(action).unwrap();
+        page.evaluate("document.body.style.height='2000px'").unwrap();
+        assert_eq!(page.scroll(), 0.0, "{action}");
+    }
+    let mut page = short_list_after_back();
+    page.evaluate("document.body.style.height='500px'").unwrap();
+    page.scroll_to(70.0);
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 70.0);
+}
+
+#[test]
+fn reloaded_page_can_take_over_scrolling_before_the_first_layout() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<script>
+             if (history.state) history.scrollRestoration = 'manual';
+             document.body.style.height = '2000px';
+             </script>",
+        )
+    });
+    let mut page = at(url);
+    page.evaluate("history.replaceState(1,''); scrollTo(0,900)").unwrap();
+    assert_eq!(page.scroll(), 900.0);
+    page.reload();
+    page.wait();
+    assert_eq!(page.evaluate("history.scrollRestoration + ':' + scrollY").as_deref(), Ok("manual:0"));
+}
+
+#[test]
 fn scroll_restoration_belongs_to_the_destination_entry() {
     let mut page = load("/top");
     page.evaluate("document.body.style.height='3000px'; history.scrollRestoration='manual'; scrollTo(0,120)")
