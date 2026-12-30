@@ -1948,6 +1948,31 @@ fn tab_after_disabled_or_removed_focus_preserves_document_selection() {
 }
 
 #[test]
+fn deletion_uses_the_selection_left_by_beforeinput() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for (key, from, to, expected) in [
+            ("Backspace", 2, 2, "Ae\u{301}Z|1|1"),
+            ("Delete", 3, 3, "A😀Z|3|3"),
+            ("Backspace", 1, 5, "AZ|1|1"),
+            ("Delete", 3, 4, "A😀\u{301}Z|3|3"),
+        ] {
+            let mut page = load(field);
+            let setup = format!(
+                "q.value = 'A😀e\\u0301Z'; q.focus(); q.select();
+                 const events = [];
+                 q.onbeforeinput = e => {{ events.push(e.inputType); q.setSelectionRange({from},{to}) }};
+                 q.oninput = e => events.push(e.inputType)"
+            );
+            run(&mut page, &setup);
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join('|')"), expected);
+            let kind = if key == "Delete" { "deleteContentForward" } else { "deleteContentBackward" };
+            assert_eq!(run(&mut page, "events.join()"), format!("{kind},{kind}"));
+        }
+    }
+}
+
+#[test]
 fn tab_resumes_after_a_slotted_button_becomes_inert() {
     for change in ["host.inert = true", "slot.inert = true", "q.slot = 'locked'"] {
         let mut page = load(
@@ -1972,6 +1997,28 @@ fn tab_resumes_after_a_slotted_button_becomes_inert() {
         assert_eq!(run(&mut page, "document.activeElement.id"), "after", "{change}");
         press(&mut page, "Tab", SHIFT);
         assert_eq!(run(&mut page, "document.activeElement.id"), "prior", "{change}");
+    }
+}
+
+#[test]
+fn beforeinput_can_stop_deletion_without_an_input_event() {
+    for (action, value) in [
+        ("q.setSelectionRange(0,0)", "draft"),
+        ("q.setSelectionRange(1,3); e.preventDefault()", "draft"),
+        ("q.type = 'password'", "draft"),
+        ("q.value = 'replacement'", "replacement"),
+        ("other.focus()", "draft"),
+    ] {
+        let mut page = load("<input id=q value=draft><input id=other value=stay>");
+        let setup = format!(
+            "q.focus(); q.select(); let calls = 0, edits = 0;
+             q.onbeforeinput = e => {{ calls++; {action} }};
+             document.addEventListener('input', () => edits++)"
+        );
+        run(&mut page, &setup);
+        keys(&mut page, "Backspace");
+        let state = "[q.value,other.value,calls,edits].join()";
+        assert_eq!(run(&mut page, state), format!("{value},stay,1,0"), "{action}");
     }
 }
 
@@ -2010,6 +2057,19 @@ fn tab_does_not_select_an_editor_disabled_during_blur() {
         let state =
             "[document.activeElement === document.body,q.selectionStart,q.selectionEnd,...seen].join()";
         assert_eq!(run(&mut page, state), "true,0,0", "{field}");
+    }
+}
+
+#[test]
+fn deletion_keeps_word_and_line_motion_after_beforeinput_moves_the_caret() {
+    for (modifiers, expected) in [
+        (Modifiers { alt: true, ..Modifiers::default() }, "a\none !"),
+        (Modifiers { meta: true, ..Modifiers::default() }, "a\n!"),
+    ] {
+        let mut page = load("<textarea id=q>a\none two!</textarea>");
+        run(&mut page, "q.focus(); q.select(); q.onbeforeinput = () => q.setSelectionRange(9,9)");
+        press(&mut page, "Backspace", modifiers);
+        assert_eq!(run(&mut page, "q.value"), expected);
     }
 }
 
