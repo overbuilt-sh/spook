@@ -49,6 +49,29 @@ enum Loaded {
 /// How deep pictures can be in others.
 const MAX_DEPTH: usize = 8;
 
+/// Only sniff untyped binary responses. An explicit GIF type still needs
+/// a valid logical screen, and a conflicting type never publishes a size.
+fn gif_header(response: &Response) -> Option<[u32; 2]> {
+    let size = Bitmap::gif_size(&response.body)?;
+    match response.mime_type().as_str() {
+        "image/gif" => Some(size),
+        "application/octet-stream" if !response.nosniff() => Some(size),
+        "" if response.header("content-type").is_none() && !response.nosniff() => Some(size),
+        _ => None,
+    }
+}
+
+pub(crate) fn partial_size(response: &Response, origin: &spook_net::Origin) -> Option<[u32; 2]> {
+    if response.kind != ResponseKind::Basic
+        || response.status != 200
+        || response.redirected
+        || &response.url.origin() != origin
+    {
+        return None;
+    }
+    gif_header(response)
+}
+
 impl Loaded {
     /// Reads a document that others refer to elements of.
     fn read_document(response: &Response) -> Option<(Self, bool)> {
@@ -75,7 +98,8 @@ impl Loaded {
     }
 
     fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
-        if response.mime_type() != "image/svg+xml" && !is_named_vector {
+        let vector = is_named_vector || response.mime_type() == "image/svg+xml";
+        if !vector || gif_header(response).is_some() {
             return Some(Self::Bitmap(Bitmap::decode(&response.body)?));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
@@ -409,11 +433,22 @@ impl Images {
         let source = source.clone();
         let (workers, signal, sender) = (self.workers.clone(), self.signal.clone(), self.sender.clone());
         let is_named_vector = source.url.path().ends_with(".svg");
-        let gif = !source.is_document
+        let observe = source.initiator == "img"
+            && !source.is_document
             && !source.is_from_style
             && source.integrity.is_empty()
-            && source.url.path().ends_with(".gif");
-        let key = gif.then(|| source.clone());
+            && matches!(source.url.scheme(), "http" | "https")
+            && self.network.is_own(&source.url);
+        let header: Option<crate::network::OnSize> = if observe {
+            let (key, sender, signal) = (source.clone(), sender.clone(), signal.clone());
+            Some(Box::new(move |size| {
+                if sender.send(Answer::Header(key, size)).is_ok() {
+                    signal.wake();
+                }
+            }))
+        } else {
+            None
+        };
         let done = move |result: Result<Response, spook_net::Error>| {
             workers.run(move || {
                 let read = || match source.is_document {
@@ -427,20 +462,7 @@ impl Images {
                 }
             });
         };
-        let loading = if let Some(key) = key {
-            let (sender, signal) = (self.sender.clone(), self.signal.clone());
-            self.network.load_gif(
-                request,
-                move |size| {
-                    if sender.send(Answer::Header(key, size)).is_ok() {
-                        signal.wake();
-                    }
-                },
-                done,
-            )
-        } else {
-            self.network.load_and_tell(request, done)
-        };
+        let loading = self.network.observe_and_tell(request, header, done);
         self.loading.extend(loading);
         Status::Loading
     }
@@ -542,5 +564,30 @@ impl Images {
         if self.pending == 0 {
             self.loading.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_dimensions_require_a_valid_direct_same_origin_response() {
+        let url = Url::parse("https://example.org/photo").unwrap();
+        let origin = url.origin();
+        let mut response = Response::found(url, "image/gif", b"GIF89a\x28\0\x14\0\0\0\0".to_vec());
+        assert_eq!(partial_size(&response, &origin), Some([40, 20]));
+        assert_eq!(partial_size(&response, &Url::parse("https://other.example/").unwrap().origin()), None);
+        response.redirected = true;
+        assert_eq!(partial_size(&response, &origin), None);
+        response.redirected = false;
+        response.kind = ResponseKind::Opaque;
+        assert_eq!(partial_size(&response, &origin), None);
+        response.kind = ResponseKind::Basic;
+        response.status = 404;
+        assert_eq!(partial_size(&response, &origin), None);
+        response.status = 200;
+        response.body[0] = b'X';
+        assert_eq!(partial_size(&response, &origin), None);
     }
 }

@@ -48,16 +48,16 @@ fn serve_as(kind: &'static str, headers: &'static str) -> Server {
                 let end = "Connection: close\r\n\r\n";
                 match path.as_str() {
                     "/redirect" => send(&format!("HTTP/1.1 302 Found\r\nLocation: /\r\n{end}")),
-                    "/" | "/pixel.gif" | "/truncated.gif" => {
-                        send(&format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{headers}{end}"));
+                    "/" | "/pixel.gif" | "/truncated.gif" | "/photo" | "/photo.png" | "/photo.svg" => {
+                        let mime =
+                            if kind.is_empty() { String::new() } else { format!("Content-Type: {kind}\r\n") };
+                        send(&format!("HTTP/1.1 200 OK\r\n{mime}{headers}{end}"));
                         let parts: &Receiver<&str> = &parts.lock().unwrap();
                         while let Some(part) = parts.recv().ok().filter(|part| !part.is_empty()) {
                             send(part);
                         }
-                        if path == "/pixel.gif" {
-                            // One black pixel with a local color table on the logical screen.
-                            let frame = b",\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02\x44\x01\0;";
-                            let _ = stream.write_all(frame);
+                        if matches!(path.as_str(), "/pixel.gif" | "/photo" | "/photo.png" | "/photo.svg") {
+                            let _ = stream.write_all(GIF_FRAME);
                         }
                     }
                     path if path.ends_with(".css") => {
@@ -121,6 +121,8 @@ const SMALL_IMAGE: &str =
     "data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/>";
 const LARGE_IMAGE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
 const GIF_SCREEN: &str = "GIF89a\x28\0\x14\0\0\0\0";
+// One black pixel with a local color table on the logical screen.
+const GIF_FRAME: &[u8] = b",\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02\x44\x01\0;";
 
 fn responsive_page(server: &Server, markup: &str) -> Page {
     let mut page = Page::new(200.0, 100.0);
@@ -134,6 +136,77 @@ fn responsive_page(server: &Server, markup: &str) -> Page {
     );
     page.load_html(&html, Some(server.url.join("feed").unwrap()));
     page
+}
+
+#[test]
+fn progressive_image_metadata_shares_one_request_and_one_completed_timing() {
+    for (path, mime) in [
+        ("/photo", "image/gif; version=89a"),
+        ("/photo.png", "application/octet-stream"),
+        ("/photo.svg", "image/gif"),
+        ("/photo", ""),
+    ] {
+        let server = serve_as(mime, "");
+        let mut page = responsive_page(&server, &format!("<img id=photo src='{path}'>"));
+        wait_for(&mut page, |page| server.has_seen(path) && run(page, "typeof decode") == "function");
+        page.evaluate(
+            "const peer = new Image(); peer.src = photo.src;
+             const timings = () => performance.getEntriesByType('resource').filter(e => e.name === photo.src);
+             decode('done'); 0",
+        )
+        .unwrap();
+        server.page.send(GIF_SCREEN).unwrap();
+        let state = "[photo.naturalWidth,peer.naturalHeight,peer.complete,
+                      timings().length,log.length].join()";
+        wait_for(&mut page, |page| run(page, state) == "40,20,false,0,0");
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "peer.complete && log.sort().join()") == "done:ok,load:40");
+        let timing = "timings().map(e => [e.initiatorType, e.decodedBodySize,
+                      e.responseEnd >= e.responseStart].join()).join()";
+        let expected = format!("img,{},true", GIF_SCREEN.len() + GIF_FRAME.len());
+        wait_for(&mut page, |page| run(page, timing) == expected);
+        assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == path).count(), 1);
+    }
+}
+
+#[test]
+fn an_image_consumes_its_preload_without_a_second_request_or_timing() {
+    let server = serve_as("image/gif", "");
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<link rel=preload as=image href=/photo><script></script>",
+        Some(server.url.join("feed").unwrap()),
+    );
+    wait_for(&mut page, |_| server.has_seen("/photo"));
+    server.page.send(GIF_SCREEN).unwrap();
+    // Let the preload receive the header before the element exists.
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    page.evaluate("const photo = new Image(); photo.src = '/photo'; 0").unwrap();
+    wait_for(&mut page, |page| run(page, "[photo.naturalWidth,photo.complete].join()") == "40,false");
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "photo.complete && photo.naturalWidth") == "40");
+    let timing = "performance.getEntriesByType('resource').filter(e => e.name === photo.src)
+                  .map(e => e.initiatorType).join()";
+    wait_for(&mut page, |page| run(page, timing) == "link");
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/photo").count(), 1);
+}
+
+#[test]
+fn a_gif_suffix_cannot_override_conflicting_mime_or_nosniff_for_partial_sizes() {
+    for (mime, headers) in [
+        ("image/png", ""),
+        ("application/octet-stream", "X-Content-Type-Options: nosniff\r\n"),
+    ] {
+        let server = serve_as(mime, headers);
+        let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'>");
+        wait_for(&mut page, |_| server.has_seen("/pixel.gif"));
+        server.page.send(GIF_SCREEN).unwrap();
+        page.run_until(Duration::from_millis(100), &mut |_| false);
+        assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "load:40");
+    }
 }
 
 #[test]
