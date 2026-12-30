@@ -141,6 +141,19 @@ type Looks = Vec<(Option<NodeId>, usize, bool, u8)>;
 /// Something that scrolls: a node's box in a document, or the document.
 type Target = (Rc<View>, crate::scroll::WheelTarget);
 
+/// Whether what was loaded for an entry again came from another origin. An
+/// opaque origin equals no other, not even that of the same file, so that
+/// takes the same address.
+fn is_elsewhere(place: &Place, url: &Url) -> bool {
+    let origin = url.origin();
+    let is_same_file = || {
+        !origin.is_tuple()
+            && !place.origin.is_tuple()
+            && place.url[..url::Position::AfterQuery] == url[..url::Position::AfterQuery]
+    };
+    place.origin != origin && !is_same_file()
+}
+
 /// Navigation relative to the block flow of the receiving scroll container.
 #[derive(Clone, Copy, Debug)]
 pub enum BlockKey {
@@ -1083,7 +1096,7 @@ impl Page {
         let mut remains: Rc<RefCell<Remains>> = Rc::default();
         let kind = match navigation.kind {
             NavigationKind::Traverse(index)
-                if self.history.get(index).is_some_and(|e| e.place.origin != url.origin()) =>
+                if self.history.get(index).is_some_and(|e| is_elsewhere(&e.place, &url)) =>
             {
                 // A redirect to another origin creates a separate document
                 // state. Sibling entries still belong to the old document.
