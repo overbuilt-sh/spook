@@ -76,6 +76,7 @@ pub const EVENT_TARGET: Interface =
     interface("EventTarget").everywhere().constructor(0, |cx| cx.construct(())).members(&[
         Method("addEventListener", 2, add_event_listener),
         Method("removeEventListener", 2, remove_event_listener),
+        Method("when", 1, super::observable::when),
         Method("dispatchEvent", 1, |cx| {
             let object = cx.arg(0);
             let Some(event) = cx.state_of::<Event>(object) else {
@@ -365,6 +366,20 @@ fn add_event_listener(cx: &mut Cx) -> JsResult {
     if !callback.is_nullish() && !callback.is_object() {
         return cx.type_error("The listener is not an object");
     }
+    listen(cx, kind, callback, capture, once, passive, signal)
+}
+
+/// Install a listener after option conversion. Event observables use the same
+/// listener list, passive defaults and signal removal as addEventListener.
+pub(super) fn listen(
+    cx: &mut Cx,
+    kind: String,
+    callback: Value,
+    capture: bool,
+    once: bool,
+    passive: Option<bool>,
+    signal: Option<ObjectId>,
+) -> JsResult {
     if signal.is_some_and(|s| super::abort::is_aborted(cx, s.into())) || callback.is_nullish() {
         return Ok(Value::Undefined);
     }

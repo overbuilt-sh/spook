@@ -162,6 +162,8 @@ const MAIN: &[&Interface] = &[
     &dom::collection::ALL,
     &dom::collection::FORM_CONTROLS,
     &dom::collection::OPTIONS,
+    &dom::observable::OBSERVABLE,
+    &dom::observable::SUBSCRIBER,
     &dom::observer::MUTATION_OBSERVER,
     &dom::observer::MUTATION_RECORD,
     &dom::range::ABSTRACT_RANGE,
