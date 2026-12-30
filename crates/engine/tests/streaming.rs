@@ -365,10 +365,8 @@ fn partial_image_decodes_follow_the_selection_even_on_a_round_trip() {
 #[test]
 fn equivalent_responsive_writes_preserve_partial_sizes_and_pending_decodes() {
     let server = serve_as("image/gif", "");
-    let mut page = responsive_page(
-        &server,
-        "<img id=photo src='/unused' srcset='/pixel.gif 200w' sizes='100vw'>",
-    );
+    let mut page =
+        responsive_page(&server, "<img id=photo src='/unused' srcset='/pixel.gif 200w' sizes='100vw'>");
     wait_for(&mut page, |page| server.has_seen("/pixel.gif") && run(page, "typeof decode") == "function");
     page.evaluate("decode('before'); 0").unwrap();
     server.page.send(GIF_SCREEN).unwrap();
@@ -421,10 +419,8 @@ fn equivalent_lazy_responsive_writes_leave_the_decode_deferred() {
 #[test]
 fn editing_an_unused_picture_fallback_preserves_the_selected_error() {
     let server = serve_as("image/gif", "");
-    let mut page = responsive_page(
-        &server,
-        "<picture><source srcset='/retry'><img id=photo src='/unused'></picture>",
-    );
+    let mut page =
+        responsive_page(&server, "<picture><source srcset='/retry'><img id=photo src='/unused'></picture>");
     wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
     server.page.send(GIF_SCREEN).unwrap();
     wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
@@ -463,10 +459,8 @@ fn responsive_reuse_does_not_cross_request_policy_changes() {
         let mut page = responsive_page(&server, "<img id=photo srcset='/retry 1x'>");
         server.page.send(GIF_SCREEN).unwrap();
         wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
-        page.evaluate(&format!(
-            "decode('old'); {change}; decode('new'); photo.srcset = './retry 1x'; 0"
-        ))
-        .unwrap();
+        page.evaluate(&format!("decode('old'); {change}; decode('new'); photo.srcset = './retry 1x'; 0"))
+            .unwrap();
         server.page.send("finish").unwrap();
         wait_for(&mut page, |_| server.seen.lock().unwrap().len() == 2);
         server.page.send("GIF89a\x14\0\x0a\0\0\0\0").unwrap();
