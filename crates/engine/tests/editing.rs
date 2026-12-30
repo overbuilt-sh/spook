@@ -1566,6 +1566,67 @@ fn space_press_is_canceled_even_when_focus_returns_before_keyup() {
 }
 
 #[test]
+fn enter_does_not_activate_a_submit_button_focused_by_a_key_listener() {
+    for event in ["keydown", "keypress"] {
+        for change in ["send.focus()", "first.remove(); send.focus()"] {
+            let mut page = load(
+                "<button id=first>First</button><form id=f><input id=send type=submit></form>",
+            );
+            let setup = format!(
+                "const log = [];
+                 document.addEventListener('click', e => log.push(e.target.id));
+                 f.onsubmit = e => {{ e.preventDefault(); log.push('submit') }};
+                 first.addEventListener('{event}', () => {{ {change} }});
+                 first.focus()"
+            );
+            run(&mut page, &setup);
+            let enter = Key { key: "Enter".into(), ..Key::default() };
+            page.key_pressed(&enter);
+            page.key_released(&enter);
+            assert_eq!(run(&mut page, "document.activeElement === send"), "true", "{event}: {change}");
+            assert_eq!(run(&mut page, "log.length"), "0", "{event}: {change}");
+            page.key_pressed(&enter);
+            page.key_released(&enter);
+            assert_eq!(run(&mut page, "log.join()"), "send,submit");
+        }
+    }
+}
+
+#[test]
+fn key_listeners_can_make_a_button_inert_before_activation() {
+    for button in ["<button id=q>Save</button>", "<input id=q type=button>"] {
+        for (name, event) in [
+            ("Enter", "keydown"),
+            ("Enter", "keypress"),
+            (" ", "keydown"),
+            (" ", "keypress"),
+            (" ", "keyup"),
+        ] {
+            let mut page = load(&format!("<div id=box>{button}</div>"));
+            let setup = format!(
+                "let clicks = 0; q.onclick = () => clicks++;
+                 q.addEventListener('{event}', () => box.inert = true, {{once:true}});
+                 q.focus()"
+            );
+            run(&mut page, &setup);
+            let key = Key { key: name.into(), ..Key::default() };
+            page.key_pressed(&key);
+            if name == " " {
+                let active = run(&mut page, "q.matches(':active')");
+                assert_eq!(active, if event == "keyup" { "true" } else { "false" }, "{button} {event}");
+            }
+            page.key_released(&key);
+            let state = "[box.inert,clicks,q.matches(':active')].join()";
+            assert_eq!(run(&mut page, state), "true,0,false", "{button} {name} {event}");
+            run(&mut page, "box.inert = false; q.focus()");
+            page.key_pressed(&key);
+            page.key_released(&key);
+            assert_eq!(run(&mut page, state), "false,1,false", "{button} {name} {event}");
+        }
+    }
+}
+
+#[test]
 fn space_press_does_not_follow_focus_or_survive_removal() {
     let mut page = load("<button id=a>First</button><button id=b>Second</button>");
     run(&mut page, "let clicks=[]; onclick=e=>clicks.push(e.target.id);a.focus()");
