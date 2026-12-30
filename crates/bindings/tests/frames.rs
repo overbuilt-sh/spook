@@ -624,6 +624,70 @@ fn sandboxes_and_headers_are_respected() {
 }
 
 #[test]
+fn links_choose_the_first_base_target_only_when_their_target_is_missing() {
+    let mut page = Page::new(
+        "<base href='/dir/'><base target=one><base target=two>
+         <iframe name=one src=child.html></iframe><iframe name=two src=child.html></iframe>
+         <a href='child.html#first'>go</a>",
+        &[("child.html", "<body>child")],
+    );
+    page.settle();
+    page.run(
+        "const a = document.links[0], [,first,second] = document.querySelectorAll('base');
+         let selfClicks = 0;
+         navigation.onnavigate = e => { selfClicks++; e.preventDefault() };
+         a.click();
+         a.target = '';
+         a.href = 'child.html#empty';
+         a.click();
+         a.target = 'two';
+         a.href = 'child.html#explicit';
+         a.click();",
+    );
+    let state = "[selfClicks,frames[0].location.hash,frames[1].location.hash].join()";
+    assert_eq!(page.eval(state), "1,#first,#explicit");
+    page.run(
+        "a.removeAttribute('target');
+         first.before(second);
+         a.href = 'child.html#reordered';
+         a.click();
+         second.target = '';
+         a.href = 'child.html#empty-base';
+         a.click();
+         second.remove();
+         document.querySelector('iframe').name = 'renamed';
+         first.target = 'renamed';
+         a.href = 'child.html#renamed';
+         a.click();",
+    );
+    assert_eq!(page.eval(state), "2,#renamed,#reordered");
+}
+
+#[test]
+fn markup_with_a_tab_or_newline_cannot_target_an_existing_frame() {
+    let mut page = Page::new(
+        "<base target=unused><iframe src=child.html></iframe><a href='child.html#hit'>go</a>",
+        &[("child.html", "<body>child")],
+    );
+    page.settle();
+    page.run(
+        r"const frame = document.querySelector('iframe'), a = document.links[0];
+          const base = document.querySelector('base'), seen = [];
+          navigation.onnavigate = e => e.preventDefault();
+          frames[0].navigation.onnavigate = e => { seen.push(frame.name); e.preventDefault() };
+          for (const name of ['x<', 'x\t', 'x\t<', 'x\n<', 'x\r<']) {
+              frame.name = name;
+              base.target = name;
+              a.removeAttribute('target');
+              a.click();
+              a.target = name;
+              a.click();
+          }",
+    );
+    assert_eq!(page.eval("seen.join()"), "x<,x<,x\t,x\t");
+}
+
+#[test]
 fn links_and_forms_find_their_window() {
     let markup = format!(
         "{LOG}<iframe name=one></iframe><a href=b.html target=one>a</a>
