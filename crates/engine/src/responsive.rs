@@ -41,7 +41,12 @@ pub fn choose(
     let of = |element: &Element, fallback: Option<&str>| {
         let sizes = element.attr("sizes").or_else(|| own.attr("sizes")).unwrap_or("");
         let choice = spook_css::choose_source_with_width(
-            element.attr("srcset")?, sizes, fallback, screen.viewport, screen.scale.into(), width,
+            element.attr("srcset")?,
+            sizes,
+            fallback,
+            screen.viewport,
+            screen.scale.into(),
+            width,
         )?;
         Some(PictureChoice { address: choice.address, density: choice.density, is_from_set: true })
     };

@@ -339,9 +339,9 @@ fn update_choice(cx: &Cx, image: NodeId) {
 pub fn allows_auto_sizes(element: &Element) -> bool {
     element.is_html("img")
         && element.attr("loading").is_some_and(|s| s.eq_ignore_ascii_case("lazy"))
-        && element.attr("sizes").is_some_and(|s| {
-            s.split(',').next().is_some_and(|first| first.eq_ignore_ascii_case("auto"))
-        })
+        && element
+            .attr("sizes")
+            .is_some_and(|s| s.split(',').next().is_some_and(|first| first.eq_ignore_ascii_case("auto")))
 }
 
 fn auto_width(cx: &Cx, window: &Window, node: NodeId) -> Option<f64> {
