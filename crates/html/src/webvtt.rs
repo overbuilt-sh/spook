@@ -45,7 +45,9 @@ pub fn parse_cue_text(document: &mut Document, owner: NodeId, mut input: &str) -
             if open.len() >= MAX_DEPTH {
                 continue;
             }
-            let (head, annotation) = tag.split_once(|c: char| c.is_ascii_whitespace()).unwrap_or((tag, ""));
+            // Script-created cues can contain raw CR. Unlike whitespace inside
+            // an annotation, CR doesn't end a tag name or class (WebVTT §6.4).
+            let (head, annotation) = tag.split_once(['\t', '\n', '\x0c', ' ']).unwrap_or((tag, ""));
             let mut parts = head.split('.');
             let name = parts.next().unwrap_or_default();
             let html = match name {
