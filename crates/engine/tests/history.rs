@@ -2831,6 +2831,33 @@ fn document_open_stops_if_the_intercepted_frames_abort_listener_removes_it() {
 }
 
 #[test]
+fn detaching_a_navigating_frame_keeps_live_parent_callbacks() {
+    for option in ["handler", "precommitHandler"] {
+        let mut page = load("/parent");
+        page.evaluate(
+            "const frame=document.createElement('iframe');
+            frame.src='/child';document.body.append(frame);0",
+        )
+        .unwrap();
+        expect(&mut page, "frame.contentDocument.title", "/child");
+        page.wait();
+        page.evaluate(&format!(
+            "const child=frame.contentWindow, nav=child.navigation;
+             const inactive=new child.Function('out',\"return ()=>out.push('stale')\")(log);
+             nav.onnavigate=e=>{{
+                 e.intercept({{{option}:()=>{{ log.push('remove'); frame.remove() }}}});
+                 e.intercept({{{option}:inactive}});
+                 e.intercept({{{option}:()=>log.push('parent')}});
+             }};
+             child.location.href='#next';0"
+        ))
+        .unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("log.join()").unwrap(), "remove,parent", "{option}");
+    }
+}
+
+#[test]
 fn detaching_an_intercepting_frame_rejects_both_finished_promises() {
     let mut page = load("/parent");
     page.evaluate(

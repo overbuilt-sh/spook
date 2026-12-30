@@ -218,7 +218,7 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
         let controller = controller.unwrap_or_default();
         cx.hold(&[controller]);
         held.iter()
-            .take_while(|_| is_active(window) && window.scripts.rewrites.get() == stream)
+            .take_while(|_| window.scripts.rewrites.get() == stream)
             .map(|handler| invoke_handler(cx, *handler, &[controller]))
             .collect()
     });
@@ -327,12 +327,13 @@ pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     let handlers = ongoing.handlers.take();
     cx.hold(&handlers);
     // document.open() can replace the stream synchronously in a handler.
-    // Still observe promises already returned, including late rejections.
+    // Removing a frame is different: a handler from its still-active parent
+    // can run. invoke_handler checks each callback's own realm.
     let stream = window.scripts.rewrites.get();
     let promises: Vec<Value> = cx.in_realm(window.realm, |cx| {
         handlers
             .iter()
-            .take_while(|_| is_active(window) && window.scripts.rewrites.get() == stream)
+            .take_while(|_| window.scripts.rewrites.get() == stream)
             .map(|handler| invoke_handler(cx, *handler, &[]))
             .collect()
     });
