@@ -274,12 +274,12 @@ impl Span {
             "right" => 100.0,
             _ => 50.0,
         };
-        let position = settings.position.unwrap_or(auto) as f32 / 100.0;
+        let position = settings.position.unwrap_or(auto) / 100.0;
         let anchor = match settings.position_align {
             "line-left" => 0.0,
             "line-right" => 1.0,
             "center" => 0.5,
-            _ => align,
+            _ => f64::from(align),
         };
         let maximum = if anchor == 0.0 {
             1.0 - position
@@ -288,31 +288,21 @@ impl Span {
         } else {
             2.0 * position.min(1.0 - position)
         };
-        let size = (settings.size as f32 / 100.0).min(maximum);
-        Self { left: (position - size * anchor) * width, width: size * width, align }
+        // Round only after applying the anchor, so e.g. 60% - 20% and
+        // 40% produce the same edge for collision and distance comparisons.
+        let size = (settings.size / 100.0).min(maximum);
+        let left = ((position - size * anchor) * f64::from(width)) as f32;
+        Self { left, width: (size * f64::from(width)) as f32, align }
     }
 
-    /// Try a bounded number of line steps, or the nearest free edge for a
-    /// percentage cue. Never walk from a script-supplied offscreen line.
-    fn place(
-        &self,
-        s: &Settings,
-        step: f32,
-        height: f32,
-        [viewport, available]: [f32; 2],
-        used: &[Area],
-    ) -> Option<Area> {
+    /// Never walk from a script-supplied offscreen line.
+    fn place(&self, s: &Settings, height: f32, geometry: Geometry, used: &[Area]) -> Option<Area> {
+        let Geometry { width, height: viewport, step, bar } = geometry;
+        let available = viewport - bar;
         let bottom = available - height;
         if bottom < 0.0 {
             return None;
         }
-        let overlaps = |&[x, _, w, _]: &Area| self.left < x + w && x < self.left + self.width;
-        let fit = |top: f32| {
-            let free = used
-                .iter()
-                .all(|rect| !overlaps(rect) || top + height <= rect[1] || rect[1] + rect[3] <= top);
-            (top >= 0.0 && top <= bottom && free).then_some([self.left, top, self.width, height])
-        };
         if s.snap_to_lines {
             let line = (s.line.unwrap_or(-1.0) + 0.5).floor() as f32;
             let from_end = line < 0.0;
@@ -329,24 +319,59 @@ impl Span {
                 line.min((bottom / step).floor()) * step
             };
             let delta = if from_end { -step } else { step };
+            let fit = |y: f32| {
+                let free = used.iter().all(|&[x, top, w, h]| {
+                    self.left + self.width <= x || self.left >= x + w || y + height <= top || y >= top + h
+                });
+                (y >= 0.0 && y <= bottom && free).then_some([self.left, y, self.width, height])
+            };
             return [delta, -delta]
                 .into_iter()
                 .find_map(|dy| (0..=MAX_CAPTION_ROWS).find_map(|i| fit(top + dy * i as f32)));
         }
-        let line = s.line.filter(|v| (0.0..=100.0).contains(v)).unwrap_or(100.0) as f32;
+        let line = s.line.filter(|v| (0.0..=100.0).contains(v)).unwrap_or(100.0);
         let offset = match s.line_align {
             "center" => height * 0.5,
             "end" => height,
             _ => 0.0,
         };
-        let top = (viewport * (line / 100.0) - offset).clamp(0.0, bottom);
-        fit(top).or_else(|| {
-            used.iter()
-                .filter(|rect| overlaps(rect))
-                .flat_map(|rect| [rect[1] - height, rect[1] + rect[3]])
-                .filter_map(fit)
-                .min_by(|a, b| (a[1] - top).abs().total_cmp(&(b[1] - top).abs()))
-        })
+        // Percentage anchors use the full video. Controls constrain the
+        // available space without changing the authored point of reference.
+        let target = (f64::from(viewport) * (line / 100.0) - f64::from(offset)) as f32;
+        let right = (width - self.width).max(0.0);
+        let left = self.left.clamp(0.0, right);
+        let top = target.clamp(0.0, bottom);
+        let fallback = [left, top, self.width, height];
+        // Use the same edge arithmetic as the candidates below so rounding
+        // cannot make a flush candidate overlap its own obstacle.
+        let free = |left: f32, top: f32| {
+            used.iter().all(|&[x, y, w, h]| {
+                left <= x - self.width || left >= x + w || top <= y - height || top >= y + h
+            })
+        };
+        if free(left, top) {
+            return Some(fallback);
+        }
+
+        // WebVTT §7.2: the closest free origin in each axis is either
+        // the projected anchor or flush with an obstacle. Include corners
+        // formed by different obstacles. At most (2 * MAX_CAPTION_ROWS + 1)²
+        // candidates, independent of viewport dimensions.
+        let xs = std::iter::once(left).chain(used.iter().flat_map(|r| [r[0] - self.width, r[0] + r[2]]));
+        let ys = std::iter::once(top).chain(used.iter().flat_map(|r| [r[1] - height, r[1] + r[3]]));
+        let mut best = None;
+        for y in ys.filter(|y| (0.0..=bottom).contains(y)) {
+            for x in xs.clone().filter(|x| (0.0..=right).contains(x)) {
+                // Equal distances prefer the highest, then leftmost box.
+                let distance = f64::from(x - self.left).powi(2) + f64::from(y - target).powi(2);
+                let score = (distance, y, x);
+                if best.is_none_or(|old| score < old) && free(x, y) {
+                    best = Some(score);
+                }
+            }
+        }
+        // If no free position exists, keep the text visible above controls.
+        Some(best.map_or(fallback, |(_, y, x)| [x, y, self.width, height]))
     }
 }
 
@@ -450,7 +475,7 @@ impl Lines {
         for ((cue, _), layout) in cues.iter().zip(&mut boxes) {
             if layout.region_clip.is_none() && layout.placed.is_none() && !layout.rows.is_empty() {
                 let h = layout.rows.len() as f32 * step;
-                layout.placed = layout.span.place(&cue.settings, step, h, [height, available], &used);
+                layout.placed = layout.span.place(&cue.settings, h, geometry, &used);
                 used.extend(layout.placed);
             }
         }
@@ -1107,7 +1132,8 @@ mod tests {
     fn snapped_boxes_stack_only_where_their_horizontal_spans_intersect() {
         let mut s = Settings { size: 50.0, align: "left", ..Settings::default() };
         let span = Span::new(&s, "A", 100.0);
-        let place = |span: Span, s: &Settings, used: &[Area]| span.place(s, 10.0, 10.0, [60.0, 30.0], used);
+        let geometry = Geometry { width: 100.0, height: 60.0, step: 10.0, bar: 30.0 };
+        let place = |span: Span, s: &Settings, used: &[Area]| span.place(s, 10.0, geometry, used);
         let first = place(span, &s, &[]).unwrap();
         assert_eq!(first, [0.0, 20.0, 50.0, 10.0]);
         let second = place(span, &s, &[first]).unwrap();
@@ -1123,10 +1149,98 @@ mod tests {
     }
 
     #[test]
+    fn percentage_cues_use_the_closest_free_corner_and_break_ties_by_position() {
+        let geometry = Geometry { width: 100.0, height: 100.0, step: 10.0, bar: 0.0 };
+        let s = Settings {
+            snap_to_lines: false,
+            line: Some(50.0),
+            line_align: "center",
+            position: Some(50.0),
+            position_align: "center",
+            size: 20.0,
+            ..Settings::default()
+        };
+        let span = Span::new(&s, "A", geometry.width);
+        let place = |used: &[Area]| span.place(&s, 20.0, geometry, used).unwrap();
+        let center = place(&[]);
+        assert_eq!(center, [40.0, 40.0, 20.0, 20.0]);
+        // Four equally close positions: prefer the highest.
+        assert_eq!(place(&[center]), [40.0, 20.0, 20.0, 20.0]);
+        let column = [40.0, 0.0, 20.0, 100.0];
+        let row = [0.0, 40.0, 100.0, 20.0];
+        assert_eq!(place(&[column]), [20.0, 40.0, 20.0, 20.0]);
+        assert_eq!(place(&[column, row]), [20.0, 20.0, 20.0, 20.0]);
+        assert_eq!(place(&[row, column]), place(&[column, row]));
+        assert_eq!(place(&[[0.0, 0.0, 100.0, 100.0]]), center);
+    }
+
+    #[test]
+    fn percentage_distance_uses_the_authored_anchor_before_controls_clearance() {
+        let geometry = Geometry { width: 100.0, height: 100.0, step: 10.0, bar: 20.0 };
+        let mut s = Settings {
+            snap_to_lines: false,
+            line: Some(100.0),
+            position: Some(60.0),
+            position_align: "line-right",
+            size: 20.0,
+            align: "left",
+            ..Settings::default()
+        };
+        let span = Span::new(&s, "A", geometry.width);
+        let occupied = [[40.0, 60.0, 20.0, 20.0]];
+        // Measured from y=100, moving sideways above the bar is closer
+        // than moving an additional row up, even though both clear it.
+        let placed = span.place(&s, 20.0, geometry, &occupied).unwrap();
+        assert_eq!(placed, [20.0, 60.0, 20.0, 20.0]);
+        s.line = Some(50.0);
+        s.line_align = "end";
+        assert_eq!(span.place(&s, 20.0, geometry, &[]).unwrap()[1], 30.0);
+        s.line = None;
+        assert_eq!(span.place(&s, 20.0, geometry, &[]).unwrap()[1], 60.0);
+        assert_eq!(span.place(&s, 90.0, geometry, &[]), None);
+    }
+
+    #[test]
+    fn percentage_cue_clips_follow_sideways_placement_when_controls_hide() {
+        let fonts = Fonts::new();
+        let style = ComputedStyle::default();
+        let make = |text| {
+            let settings = Settings {
+                snap_to_lines: false,
+                line: Some(100.0),
+                position: Some(50.0),
+                position_align: "line-left",
+                size: 12.5,
+                ..Settings::default()
+            };
+            unstyled(webvtt::Caption::parse(text, settings))
+        };
+        let caption = Caption::new(vec![make("A"), make("B")]);
+        let draw = |bar| {
+            let mut items = Vec::new();
+            caption.draw([5.0, 7.0, 200.0, 100.0], Radii::default(), bar, &style, &fonts, &mut items);
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    DisplayItem::PushClip { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let clips = draw(50.0);
+        assert_eq!(clips.len(), 3);
+        assert_eq!((clips[1][0], clips[2][0]), (105.0, 80.0));
+        assert_eq!(clips[1][1], clips[2][1]);
+        assert!((clips[2][1] + clips[2][3] - 57.0).abs() < 0.001);
+        assert_eq!(draw(0.0), clips);
+    }
+
+    #[test]
     fn percentage_lines_anchor_the_whole_box_and_respect_controls() {
         let mut s = Settings { snap_to_lines: false, line: Some(50.0), ..Settings::default() };
         let span = Span::new(&s, "A", 100.0);
-        let place = |s: &Settings, used: &[Area]| span.place(s, 10.0, 20.0, [100.0, 80.0], used).unwrap();
+        let geometry = Geometry { width: 100.0, height: 100.0, step: 10.0, bar: 20.0 };
+        let place = |s: &Settings, used: &[Area]| span.place(s, 20.0, geometry, used).unwrap();
         assert_eq!(place(&s, &[])[1], 50.0);
         s.line_align = "center";
         let middle = place(&s, &[]);

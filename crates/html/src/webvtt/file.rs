@@ -161,7 +161,9 @@ impl Settings {
                     }
                 }
                 "line" => {
-                    let (line, align) = value.split_once(',').unwrap_or((value, "start"));
+                    // A repeated coordinate without a suffix changes only
+                    // the coordinate, leaving the previous alignment intact.
+                    let (line, align) = value.split_once(',').unwrap_or((value, cue.line_align));
                     let Some(align) = keyword(align, &["start", "center", "end"]) else { continue };
                     let snap = !line.ends_with('%');
                     let number = if snap { line_number(line) } else { percentage(line) };
@@ -180,7 +182,7 @@ impl Settings {
                             };
                             (position, align)
                         }
-                        None => (value, "auto"),
+                        None => (value, cue.position_align),
                     };
                     if let Some(position) = percentage(position) {
                         cue.position = Some(position);
