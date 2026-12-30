@@ -91,10 +91,24 @@ impl State for Cue {
     }
 }
 
-fn set_time(cx: &mut Cx, field: fn(&Cue) -> &Cell<f64>) -> JsResult {
-    let time = cx.double(0)?;
+/// An end time may be unbounded. A start time is always finite.
+fn end_time(cx: &mut Cx, time: f64) -> JsResult<f64> {
+    if time.is_nan() || time == f64::NEG_INFINITY {
+        return cx.type_error("Invalid cue end time");
+    }
+    Ok(time)
+}
+
+fn set_time(cx: &mut Cx, end: bool) -> JsResult {
+    let time = if end {
+        let value = cx.vm.to_number(cx.arg(0))?;
+        end_time(cx, value)?
+    } else {
+        cx.double(0)?
+    };
     let cue = cx.state::<Cue>()?;
-    if field(&cue).replace(time) != time {
+    let field = if end { &cue.end } else { &cue.start };
+    if field.replace(time) != time {
         cues::retime(cx, &cue);
     }
     Ok(Value::Undefined)
@@ -114,8 +128,8 @@ pub const CUE: Interface = interface("TextTrackCue").extends("EventTarget").memb
             Ok(Value::Undefined)
         },
     ),
-    Attr("startTime", |cx| Ok(cx.state::<Cue>()?.start.get().into()), |cx| set_time(cx, |cue| &cue.start)),
-    Attr("endTime", |cx| Ok(cx.state::<Cue>()?.end.get().into()), |cx| set_time(cx, |cue| &cue.end)),
+    Attr("startTime", |cx| Ok(cx.state::<Cue>()?.start.get().into()), |cx| set_time(cx, false)),
+    Attr("endTime", |cx| Ok(cx.state::<Cue>()?.end.get().into()), |cx| set_time(cx, true)),
     Attr(
         "pauseOnExit",
         |cx| Ok(cx.state::<Cue>()?.pause.get().into()),
@@ -129,8 +143,9 @@ pub const CUE: Interface = interface("TextTrackCue").extends("EventTarget").memb
 ]);
 
 fn new_cue(cx: &mut Cx) -> JsResult {
-    let (start, end) = (cx.double(0)?, cx.double(1)?);
+    let (start, end) = (cx.double(0)?, cx.vm.to_number(cx.arg(1))?);
     let text = cx.vm.to_js_string(cx.arg(2))?;
+    let end = end_time(cx, end)?;
     let document = cx.wrap(cx.window().document.get())?;
     cx.construct(Cue::new(document, start, end, text, webvtt::Settings::default()))
 }

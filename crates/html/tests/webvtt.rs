@@ -21,6 +21,39 @@ fn decode_and_collect_cues() {
 }
 
 #[test]
+fn end_timestamp_stops_at_the_first_non_digit_and_keeps_later_settings() {
+    let file = parse_file(
+        b"WEBVTT\n\n00:00.000 --> 00:01.000\0align:end\nA\n\n\
+          00:00.000 --> 00:01.000\0 align:end\nB\n\n\
+          00:00.000\0 --> 00:01.000\nbad start\n\n\
+          00:00.000 --> 00:01.0007\nbad end\n\n\
+          00:01.000 --> 00:02.000\xff line:2\nC",
+    )
+    .unwrap();
+    assert_eq!(file.cues.len(), 3);
+    assert_eq!(file.cues[0].settings.align, "center");
+    assert_eq!(file.cues[1].settings.align, "end");
+    assert_eq!(file.cues[2].settings.line, Some(2.0));
+}
+
+#[test]
+fn cue_lines_allow_finite_signed_decimals_and_unsigned_percentages() {
+    let parse = |line: &str| {
+        let text = format!("WEBVTT\n\n00:00.000 --> 00:01.000 line:{line}\na");
+        parse_file(text.as_bytes()).unwrap().cues.remove(0).settings
+    };
+    assert_eq!(parse("-0").line.unwrap().to_bits(), 0);
+    assert_eq!(parse("-1.25").line, Some(-1.25));
+    assert_eq!(parse("0.25%").line, Some(0.25));
+    assert!(!parse("0.25%").snap_to_lines);
+    assert_eq!(parse(&f64::MAX.to_string()).line, Some(f64::MAX));
+    assert_eq!(parse(&"9".repeat(400)).line, None);
+    for bad in ["-.1", "-0%", "1.", "1..2", "1e5", "0.3%,startend"] {
+        assert_eq!(parse(bad).line, None);
+    }
+}
+
+#[test]
 fn recover_at_timing_lines_and_reject_oversized_files() {
     for bad in ["", "WEBVTTbad", "webvtt\n", "\nWEBVTT", "<html>WEBVTT"] {
         assert_eq!(parse_file(bad.as_bytes()).unwrap_err(), FileError::InvalidSignature);

@@ -252,9 +252,7 @@ impl Subscriber {
                 if let Some(world) = world_of(vm) {
                     let cx = &mut Cx::new(vm, &world);
                     let reason = abort::reason(cx, signal).unwrap_or_default();
-                    if let Some(Observer::Consumer(consumer)) = unsubscribe(cx, object, id, reason)? {
-                        consume::reject(cx, consumer, reason);
-                    }
+                    unsubscribe(cx, object, id, Err(reason))?;
                 }
                 Ok(Value::Undefined)
             });
@@ -325,17 +323,23 @@ fn subscribe(cx: &mut Cx, input: Value, observer: Observer, signal: Value) -> Js
     })
 }
 
-fn unsubscribe(cx: &mut Cx, object: Value, id: u64, reason: Value) -> JsResult<Option<Observer>> {
-    let Some(subscriber) = cx.state_of::<Subscriber>(object) else { return Ok(None) };
-    let Some(entry) = subscriber.observers.borrow_mut().remove(&id) else { return Ok(None) };
+fn unsubscribe(cx: &mut Cx, object: Value, id: u64, result: Result<Value, Value>) -> JsResult<()> {
+    let Some(subscriber) = cx.state_of::<Subscriber>(object) else { return Ok(()) };
+    let Some(entry) = subscriber.observers.borrow_mut().remove(&id) else { return Ok(()) };
     if let Some((signal, key)) = entry.abort {
         abort::forget(cx, signal, key);
     }
+    let reason = result.err().unwrap_or_default();
+    if let Observer::Consumer(consumer) = entry.observer {
+        // Queue reactions before the producer's abort handlers and teardowns.
+        // Resolving can itself run a then getter, so detach the entry first.
+        cx.hold(&[consumer, result.unwrap_or(reason)]);
+        consume::settle(cx, consumer, result);
+    }
     if subscriber.observers.borrow().is_empty() {
-        cx.hold(&entry.observer.values());
         close(cx, object, End::Abort(reason))?;
     }
-    Ok(Some(entry.observer))
+    Ok(())
 }
 
 fn active(cx: &Cx, object: Value) -> bool {
@@ -447,7 +451,7 @@ fn close(cx: &mut Cx, object: Value, end: End) -> JsResult<()> {
             (Observer::Notifier(out), End::Error(_)) => close(cx, out, End::Complete)?,
             (Observer::Notifier(_), End::Complete) => {}
             (Observer::Consumer(consumer), End::Complete) => consume::complete(cx, consumer),
-            (Observer::Consumer(consumer), End::Error(value)) => consume::reject(cx, consumer, value),
+            (Observer::Consumer(consumer), End::Error(value)) => consume::settle(cx, consumer, Err(value)),
         }
         cx.vm.forget_values(before);
         give_way(cx, index + 1)?;

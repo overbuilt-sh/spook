@@ -33,6 +33,31 @@ fn cue_settings_and_inherited_event_handlers() {
 }
 
 #[test]
+fn unbounded_cues_sort_before_finite_ends_and_reject_invalid_times() {
+    let mut page = Page::new("<video id=v></video>", &[]);
+    let log = page.run(
+        "const track = v.addTextTrack('captions');
+         track.mode = 'hidden';
+         const a = new VTTCue(0, 1, 'a'), b = new VTTCue(0, Infinity, 'b');
+         track.addCue(a);
+         track.addCue(b);
+         console.log(b.endTime, track.cues[0] === b);
+         b.endTime = 0.5;
+         console.log(track.cues[0] === a);
+         b.endTime = 'Infinity';
+         console.log(track.cues[0] === b);
+         for (const time of [-Infinity, NaN]) {
+            try { b.endTime = time } catch (e) { console.log(e.name, b.endTime) }
+            try { new VTTCue(0, time, '') } catch (e) { console.log(e.name) }
+         }",
+    );
+    assert_eq!(
+        log,
+        "Infinity true\ntrue\ntrue\nTypeError Infinity\nTypeError\nTypeError Infinity\nTypeError"
+    );
+}
+
+#[test]
 fn regions_and_invalid_assignments() {
     let script = r#"
         const r = new VTTRegion(), c = new VTTCue(0, 1, '');
