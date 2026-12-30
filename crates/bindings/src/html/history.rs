@@ -165,7 +165,7 @@ pub fn update(
             && let Some(current) = entries.current().filter(|entry| entry.id == id)
             && window.view.finish_fragment(current.url.fragment().unwrap_or(""))
         {
-            location::focus_target(cx);
+            location::focus_target(cx, &id);
         }
     }
 }
@@ -215,7 +215,7 @@ pub fn traversed(cx: &mut Cx, entry: &Entry, from: Option<&Entry>) {
     let before = window.navigable.entries.all.borrow().clone();
     navigation::entry_changed(cx, &window, &before, from, &Kind::Traverse(entry.id.clone()));
     popstate(cx, &window, change);
-    if !window.is_closed.get() {
+    if !window.is_closed.get() && window.navigable.entries.current().is_some_and(|now| now.id == entry.id) {
         navigation::arrived(cx, &window);
     }
 }

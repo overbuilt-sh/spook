@@ -480,11 +480,16 @@ pub fn traversed(cx: &mut Cx, past: Past) {
     let Past { entries, at, step, .. } = past;
     main.entries.all.replace(entries);
     main.entries.at.set(at);
+    // A listener can push a new branch synchronously. It must branch from
+    // the destination step, not from the entry we just left.
+    cx.world.step.set(step);
     let current = main.entries.current();
     let window = cx.window();
     navigation::forget(cx, &window);
     if let Some(entry) = current.filter(|entry| from.as_ref().is_none_or(|from| from.id != entry.id)) {
         history::traversed(cx, &entry, from.as_ref());
     }
-    go_to(cx, &main, step);
+    if cx.world.step.get() == step {
+        go_to(cx, &main, step);
+    }
 }

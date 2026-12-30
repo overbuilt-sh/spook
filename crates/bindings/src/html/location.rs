@@ -169,6 +169,9 @@ pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, asks: bool) {
     // Loading what is shown already gets no entry of its own.
     let is_same = url == self::url(cx) || window.navigable.is_initial.get();
     let kind = kind.unwrap_or(if is_same { Kind::Replace } else { Kind::New });
+    // Links and Location carry Navigation API state, but not classic history
+    // state. navigation.navigate supplies its own serialized value.
+    let own = own.or_else(|| window.navigable.entries.current()?.own);
     let going = Going { own: own.clone(), ..Going::to(url.clone(), kind.clone(), true) }.by(&trip);
     if !asks || navigation::may_go(cx, &window, going) {
         history::update(cx, url, &kind, None, own, true);
@@ -257,12 +260,10 @@ fn set_target(cx: &Cx, url: &Url) {
 
 /// Has the keyboard go on from there, which is what links that skip something
 /// are for.
-pub(super) fn focus_target(cx: &mut Cx) {
+pub(super) fn focus_target(cx: &mut Cx, entry: &str) {
     let target = cx.world.document.borrow().interaction().target;
     let Some(target) = target else { return };
-    let to = focus::delegate(cx, target);
-    focus::set(cx, to, !cx.world.input.focused_by_mouse.get());
-    cx.world.input.start.set(to.or(Some(target)));
+    focus::fragment(cx, target, entry);
 }
 
 pub fn percent_decode(text: &str) -> String {

@@ -318,11 +318,20 @@ pub fn for_selection(cx: &mut Cx, anchor: NodeId, end: NodeId) {
     {
         return;
     }
-    update(cx, Some(host), true, Caret::Selected);
+    update(cx, Some(host), true, Caret::Selected, None);
 }
 
 pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
-    update(cx, new, visible, Caret::Initialize);
+    update(cx, new, visible, Caret::Initialize, None);
+}
+
+pub(super) fn fragment(cx: &mut Cx, target: NodeId, entry: &str) {
+    let to = delegate(cx, target);
+    // Set this before callbacks so a listener can redirect even to a heading
+    // that only changes the Tab starting point without taking focus.
+    cx.world.input.start.set(to.or(Some(target)));
+    let visible = !cx.world.input.focused_by_mouse.get();
+    update(cx, to, visible, Caret::Initialize, Some(entry));
 }
 
 enum Caret {
@@ -332,7 +341,13 @@ enum Caret {
 
 /// Moves the focus:
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focus-update-steps>
-fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
+fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret, fragment: Option<&str>) {
+    let superseded = |cx: &Cx| {
+        fragment.is_some_and(|id| {
+            let window = cx.window();
+            window.is_closed.get() || window.navigable.entries.current().is_none_or(|now| now.id != id)
+        })
+    };
     let before = cx.world.document.borrow().interaction();
     let old = before.focused;
     if old == new {
@@ -346,7 +361,7 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     // A change listener can already have moved focus, including to a field
     // that needs correcting. It has also taken care of the old field's blur.
     let current = cx.world.document.borrow().interaction();
-    if current.focused != old {
+    if current.focused != old || superseded(cx) {
         return;
     }
     // Cancel Space before blur listeners can refocus the original button.
@@ -395,7 +410,7 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     tell(cx, &windows[0], "blur");
     // A listener may have moved it elsewhere.
     let now = cx.world.document.borrow().interaction();
-    if now.focused.is_some() {
+    if now.focused.is_some() || superseded(cx) {
         return;
     }
     // A blur listener can disable the destination or make it inert via CSS or its slot.
