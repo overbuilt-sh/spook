@@ -1749,6 +1749,54 @@ fn tab_after_disabled_or_removed_focus_preserves_document_selection() {
 }
 
 #[test]
+fn tab_resumes_after_a_slotted_button_becomes_inert() {
+    for change in ["host.inert = true", "slot.inert = true", "q.slot = 'locked'"] {
+        let mut page = load(
+            "<button id=prior>Prior</button><div id=host><button id=q>Save</button></div>
+             <button id=after>After</button>",
+        );
+        run(
+            &mut page,
+            "const root = host.attachShadow({mode:'closed'});
+             root.innerHTML = '<slot></slot><slot name=locked inert></slot>';
+             const slot = root.firstChild;
+             let blurs = 0;
+             q.onblur = () => blurs++;
+             q.focus()",
+        );
+        assert_eq!(run(&mut page, "document.activeElement === q"), "true");
+        run(&mut page, change);
+        page.wait();
+        let state = "[document.activeElement === document.body,blurs].join()";
+        assert_eq!(run(&mut page, state), "true,1", "{change}");
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, "document.activeElement.id"), "after", "{change}");
+        press(&mut page, "Tab", SHIFT);
+        assert_eq!(run(&mut page, "document.activeElement.id"), "prior", "{change}");
+    }
+}
+
+#[test]
+fn tab_does_not_select_an_input_when_its_slot_becomes_inert_during_focus_events() {
+    for (handler, count) in [("start.onblur", 0), ("q.onfocus", 1)] {
+        let mut page = load("<button id=start>Start</button><div id=host><input id=q value=draft></div>");
+        run(
+            &mut page,
+            "const root = host.attachShadow({mode:'open'});
+             root.innerHTML = '<slot></slot>';
+             let visits = 0;
+             q.addEventListener('focus', () => visits++);
+             start.focus()",
+        );
+        run(&mut page, &format!("{handler} = () => root.firstChild.inert = true"));
+        keys(&mut page, "Tab");
+        page.wait();
+        let state = "[document.activeElement === document.body,visits,q.selectionEnd].join()";
+        assert_eq!(run(&mut page, state), format!("true,{count},0"), "{handler}");
+    }
+}
+
+#[test]
 fn tab_does_not_select_an_editor_disabled_during_blur() {
     for field in ["<input id=q value=draft>", "<textarea id=q>draft</textarea>"] {
         let mut page = load(&format!("<button id=start>Start</button>{field}"));

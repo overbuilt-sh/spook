@@ -388,11 +388,11 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     if now.focused.is_some() {
         return;
     }
-    // A blur listener can disable the destination after Tab chose it.
+    // A blur listener can disable the destination or make its slot inert.
     // Do not install focus (or select its text) even for a single frame.
     let available = new.is_some_and(|node| {
         let document = cx.world.document.borrow();
-        document.is_connected(node) && !document.is_disabled(node)
+        document.is_connected(node) && !document.is_disabled(node) && !document.is_inert(node)
     });
     if !available {
         service_workers::focus_moved(&cx.world);
@@ -423,9 +423,11 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
 
 /// A page waiting only for blur may have no animation callbacks or timers.
 /// Schedule rendering, leaving the final decision to fixup after scripts run.
-pub(super) fn disabled_changed(cx: &Cx) {
+pub(crate) fn eligibility_changed(cx: &Cx) {
     let document = cx.world.document.borrow();
-    if document.interaction().focused.is_some_and(|node| document.is_disabled(node)) {
+    if let Some(node) = document.interaction().focused
+        && (document.is_disabled(node) || document.is_inert(node))
+    {
         cx.world.embedder.wake_for_frame();
     }
 }

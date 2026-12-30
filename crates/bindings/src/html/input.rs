@@ -1171,6 +1171,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         focus::set(cx, next, true);
         if let Some(next) = next
             && cx.world.document.borrow().interaction().focused == Some(next)
+            && !cx.world.document.borrow().is_inert(next)
         {
             if is_text(cx, next) && !date::enter(cx, next, key.modifiers.shift) {
                 forms::select(cx, next, 0, u32::MAX);

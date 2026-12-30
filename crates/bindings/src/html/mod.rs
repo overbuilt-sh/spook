@@ -309,7 +309,7 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
         }
         "style" => loads::style_changed(cx, node),
         "textarea" => forms::default_changed(cx, node),
-        "fieldset" => focus::disabled_changed(cx),
+        "fieldset" => focus::eligibility_changed(cx),
         "audio" | "video" => {
             media::tracks::children_changed(cx, node);
             media::children_changed(cx, node);
@@ -319,8 +319,8 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
-    if name == "disabled" && old.is_none() && new.is_some() {
-        focus::disabled_changed(cx);
+    if matches!(name, "disabled" | "inert") && old.is_none() && new.is_some() {
+        focus::eligibility_changed(cx);
     }
     if name == "multiple"
         && old.is_some() != new.is_some()
