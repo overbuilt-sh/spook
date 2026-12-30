@@ -667,10 +667,7 @@ impl Lines {
         let root = classes.root_style();
         let space = whitespace(root);
         let collapse = space.collapses_spaces();
-        let inherited = CueStyle {
-            underline: root.underline.filter(|&under| under),
-            ..CueStyle::default()
-        };
+        let inherited = CueStyle { underline: root.underline.filter(|&under| under), ..CueStyle::default() };
         let base = classes.apply(inherited, &cue.language, &[]);
         let resolve = |span: &webvtt::CaptionSpan| {
             let mut language = cue.language.as_str();
@@ -831,10 +828,7 @@ impl Lines {
                 }
             }
             let paragraph = &mut rows[first..];
-            if collapse
-                && paragraph.len() == 2
-                && line.len() <= 256
-                && !paragraph.iter().any(|row| row.ruby)
+            if collapse && paragraph.len() == 2 && line.len() <= 256 && !paragraph.iter().any(|row| row.ruby)
             {
                 let start = line_end - line.len();
                 Self::balance(font, fonts, styled, start, line, &breaks, paragraph);
@@ -1351,7 +1345,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!((row.width - a - b).abs() < 0.001);
         assert_eq!(row.runs.len(), 4);
-        for pair in row.runs.chunks_exact(2) {
+        for pair in row.runs.as_chunks::<2>().0 {
             assert!(!pair[0].annotation && pair[1].annotation);
             let center = |run: &Run| run.x + run.shaped.width * 0.5;
             assert!((center(&pair[0]) - center(&pair[1])).abs() < 0.001);
@@ -1420,9 +1414,11 @@ mod tests {
             assert!(matches!(&items[2], DisplayItem::PushOpacity(a) if (*a - 128.0 / 255.0).abs() < 0.001));
             let group = &items[3..items.len() - 3];
             assert!(matches!(group[0], DisplayItem::Rect { .. }));
-            assert!(group.iter().all(|item| {
-                matches!(item, DisplayItem::Rect { .. } | DisplayItem::Text { .. })
-            }));
+            assert!(
+                group
+                    .iter()
+                    .all(|item| { matches!(item, DisplayItem::Rect { .. } | DisplayItem::Text { .. }) })
+            );
             assert!(group.iter().any(|item| matches!(
                 item, DisplayItem::Text { shaped, color, size, .. }
                     if &*shaped.text == reading && *color == Color::rgb(0, 255, 0)

@@ -996,7 +996,9 @@ fn live_cue_white_space_changes_restore_original_spaces_without_resampling() {
         let mut pixels = vec![0; 400 * 300 * 4];
         page.render(&mut pixels, 400, 300, 1.0);
         let widths = pixels
-            .chunks_exact(400 * 4)
+            .as_chunks::<{ 400 * 4 }>()
+            .0
+            .iter()
             .take(240)
             .map(|row| row.as_chunks::<4>().0.iter().filter(|p| p[0] > 200 && p[1] < 32).count());
         let widest = widths.clone().max().unwrap();
@@ -1032,7 +1034,7 @@ fn horizontal_ruby_paints_above_the_base_without_intercepting_hits() {
     let mut pixels = vec![0; 400 * 300 * 4];
     page.render(&mut pixels, 400, 300, 1.0);
     let mut rows = [Vec::new(), Vec::new()];
-    for (y, row) in pixels.chunks_exact(400 * 4).take(240).enumerate() {
+    for (y, row) in pixels.as_chunks::<{ 400 * 4 }>().0.iter().take(240).enumerate() {
         for (x, pixel) in row.as_chunks::<4>().0.iter().take(320).enumerate() {
             if pixel[0] > 200 || pixel[1] > 200 {
                 assert!((80..240).contains(&x) && y < 56);

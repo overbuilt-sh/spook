@@ -83,7 +83,16 @@ fn is_usable(kind: &str, destination: Destination) -> bool {
         Destination::Font => kind.starts_with("font/") || kind.starts_with("application/"),
         Destination::Image => {
             let known = [
-                "png", "apng", "jpeg", "jpg", "gif", "webp", "svg+xml", "bmp", "x-icon", "vnd.microsoft.icon",
+                "png",
+                "apng",
+                "jpeg",
+                "jpg",
+                "gif",
+                "webp",
+                "svg+xml",
+                "bmp",
+                "x-icon",
+                "vnd.microsoft.icon",
             ];
             kind.strip_prefix("image/").is_some_and(|kind| known.contains(&kind))
         }

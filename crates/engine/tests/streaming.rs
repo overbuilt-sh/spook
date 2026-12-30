@@ -399,10 +399,8 @@ fn inserting_or_removing_the_selected_picture_source_replaces_the_decode() {
 fn a_picture_source_inserted_during_decode_keeps_the_images_cors_mode() {
     let server = serve_as("image/svg+xml", "");
     let foreign = serve_as("image/svg+xml", "");
-    let mut page = responsive_page(
-        &server,
-        "<picture id=art><img id=photo crossorigin=anonymous src='/'></picture>",
-    );
+    let mut page =
+        responsive_page(&server, "<picture id=art><img id=photo crossorigin=anonymous src='/'></picture>");
     wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
     page.evaluate(&format!(
         "decode('old'); const candidate = document.createElement('source');
