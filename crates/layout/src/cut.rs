@@ -212,6 +212,8 @@ impl Cutter {
                 }
             }
         }
+        // Keyboard traversal uses the entire container's order across columns.
+        let reading = fragment.children.reading_items();
         for (index, child) in std::mem::take(&mut fragment.children).into_vec().into_iter().enumerate() {
             while lines.next_if(|line| line.children.end <= index).is_some() {}
             let line = lines.peek().filter(|line| line.children.contains(&index));
@@ -312,7 +314,7 @@ impl Cutter {
                     height: if is_outside { 0.0 } else { (until - y).max(0.0) + over },
                     ..fragment.rect
                 },
-                children: children.into(),
+                children: crate::fragment::Fragments::with_grid(children, None, reading.clone()),
                 cut: whole.clone().map(|whole| Box::new(Cut { whole, at: [0.0, before + above] })),
                 ..fragment.clone()
             };
