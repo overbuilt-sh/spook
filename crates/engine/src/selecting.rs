@@ -1509,10 +1509,13 @@ impl View {
                 };
                 let custom = selected.custom.get(&run.address);
                 let colored = custom.is_some_and(|marks| marks.iter().any(|mark| mark.ink.is_some()));
+                // A rule with neither color leaves both as they are by default.
+                let is_default = paint.background.is_none() && paint.ink.is_none();
+                let follows = paint.follows || is_default;
                 // Without a color of its own it shows that of the element, even
                 // above a highlight. Only currentColor asks for what is below.
                 let (ink, own_lines) = match paint.ink {
-                    _ if paint.follows => (None, OwnLines::Below),
+                    _ if follows => (None, OwnLines::Below),
                     Some(ink) => (Some(ink), OwnLines::Ink(ink)),
                     None => {
                         let own = run.element.and_then(|node| styles.map().get(&node));
@@ -1520,14 +1523,17 @@ impl View {
                     }
                 };
                 let shown_ink = ink.filter(|ink| *ink != run.style.color || colored);
-                let background = background_of(paint, ink.unwrap_or(run.style.color));
+                let background = match is_default {
+                    true => SELECTION,
+                    false => background_of(paint, ink.unwrap_or(run.style.color)),
+                };
                 let mut mark = run.mark(&self.fonts, shown, background, shown_ink);
-                mark.background_follows = paint.background_follows && paint.follows;
+                mark.background_follows = paint.background_follows && follows;
                 mark.own_lines = own_lines;
                 if let Some(added) = added_lines(paint) {
-                    let ink = paint.ink.filter(|_| !paint.follows);
+                    let ink = paint.ink.filter(|_| !follows);
                     mark.decoration = Some(selected.decorations.len());
-                    mark.follows_ink = paint.follows && added.color.is_none();
+                    mark.follows_ink = follows && added.color.is_none();
                     let lines = spook_layout::highlight_lines(&run.style, added, ink, &*self.fonts);
                     selected.decorations.push(lines);
                 }

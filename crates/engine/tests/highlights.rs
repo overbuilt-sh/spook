@@ -1051,3 +1051,24 @@ fn current_color_layers_take_the_ink_of_the_next_layer_below() {
         assert_eq!(row::<4>(&mut page, 15), ink, "{action}");
     }
 }
+
+#[test]
+fn selection_rules_without_colors_keep_the_default_ones() {
+    let page = |rule: &str| {
+        let mut page =
+            load(&format!("<style>::highlight(a){{color:red}}{rule}</style><p id=word>██&nbsp;&nbsp;</p>"));
+        page.evaluate(
+            "const t = word.firstChild, r = new Range();
+             r.setStart(t,0); r.setEnd(t,1); CSS.highlights.set('a',new Highlight(r));
+             getSelection().selectAllChildren(word)",
+        )
+        .unwrap();
+        page
+    };
+    let mut plain = page("");
+    let mut lined = page("::selection{text-decoration:underline lime 2px}");
+    assert_eq!(row::<4>(&mut lined, 2), row::<4>(&mut plain, 2));
+    assert_eq!(row::<4>(&mut lined, 15), row::<4>(&mut plain, 15));
+    assert_eq!(row::<2>(&mut lined, 15), [RED, BLACK]);
+    assert!((16..30).any(|y| row::<4>(&mut lined, y)[3] == GREEN));
+}
