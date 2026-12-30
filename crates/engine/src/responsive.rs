@@ -125,7 +125,11 @@ impl Choices {
         images: &mut Images,
         source: impl Fn(&PictureChoice) -> Option<PictureSource>,
     ) -> Option<PictureChoice> {
+        // Looking for a loaded fallback must not start a deferred request.
+        // For lazy images the visibility or eager transition owns the fetch.
+        let lazy = document.element(node).is_some_and(is_lazy);
         let status = |choice: &PictureChoice, images: &mut Images| match source(choice) {
+            Some(source) if lazy => images.known(&source).unwrap_or(Status::Loading),
             Some(source) => images.get(&source),
             None => Status::Failed,
         };

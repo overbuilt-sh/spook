@@ -576,7 +576,11 @@ fn decoded(cx: &mut Cx) {
         let source = image_source(cx, waiting.node);
         let state = match &source {
             _ if superseded(cx, waiting.node, &waiting.selection) => Picture::Failed,
-            _ if window.loads.is_planned(waiting.node) => Picture::Loading,
+            // A resize can change a deferred source without changing any
+            // attributes. Only the still-selected request should keep waiting.
+            Some(source) if *source == waiting.source && window.loads.is_planned(waiting.node) => {
+                Picture::Loading
+            }
             Some(source) if *source == waiting.source => cx.view().picture(source),
             // The element shows another one by now.
             _ => Picture::Failed,

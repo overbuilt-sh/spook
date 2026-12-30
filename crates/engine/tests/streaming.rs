@@ -131,6 +131,77 @@ fn responsive_page(server: &Server, markup: &str) -> Page {
 }
 
 #[test]
+fn lazy_resize_rejects_the_old_decode_without_requesting_either_candidate() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div>
+         <img id=photo loading=lazy width=40 height=20 sizes='100vw' srcset='/old 200w, / 400w'>",
+    );
+    page.wait();
+    page.evaluate("decode('old'); 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    assert_eq!(run(&mut page, "photo.complete"), "false");
+    assert!(!server.has_seen("/old") && !server.has_seen("/"));
+    page.evaluate("decode('new'); photo.loading = 'eager'; 0").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,new:ok,old:EncodingError");
+    assert!(!server.has_seen("/old"));
+}
+
+#[test]
+fn moving_a_lazy_picture_out_of_a_clipped_slot_resumes_its_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div id=host hidden><img id=photo loading=lazy width=40 height=20 src='/'></div>
+         <script>host.attachShadow({mode:'open'}).innerHTML =
+           `<div style='height:40px;overflow:clip'><div style='height:100px'></div><slot></slot></div>`;
+           host.hidden = false;
+         </script>",
+    );
+    // The image is inside the viewport margin but completely clipped by
+    // the slot's parent. The light DOM alone has no clipping ancestor.
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    page.evaluate("decode('moved'); 0").unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "[photo.complete,log.length].join()"), "false,0");
+    assert!(!server.has_seen("/"));
+    page.evaluate("document.body.append(photo)").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,moved:ok");
+}
+
+#[test]
+fn lazy_source_replacement_survives_a_move_and_only_loads_the_eager_selection() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div><div id=target></div>
+         <img id=photo loading=lazy width=40 height=20 src='/old'>",
+    );
+    page.wait();
+    page.evaluate("decode('old'); photo.src = '/'; target.append(photo); decode('new'); 0").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    assert!(!server.has_seen("/old") && !server.has_seen("/"));
+    page.evaluate("photo.loading = 'eager'; document.body.prepend(photo); 0").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,new:ok,old:EncodingError");
+    assert!(!server.has_seen("/old"));
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/").count(), 1);
+}
+
+#[test]
 fn resizing_back_to_the_displayed_image_discards_the_pending_load_event() {
     for markup in [
         format!(
