@@ -1079,6 +1079,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         }
         if before != after
             && (key.key == " "
+                || (key.key == "Enter" && [before, after].into_iter().flatten().any(|n| is_button(cx, n)))
                 || after.is_some_and(|node| slider::takes_key(cx, node, key))
                 || (key.key != "Tab"
                     && [before, after]
@@ -1120,6 +1121,7 @@ pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
             && goes_on
             && cx.world.document.borrow().interaction().focused == Some(held)
             && presses_with_space(cx, held)
+            && !cx.world.document.borrow().is_inert(held)
         {
             activation::press(cx, held);
         }
@@ -1135,14 +1137,18 @@ pub fn cancel_key(world: &World) -> Option<NodeId> {
     Some(held)
 }
 
-fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
-    let document = cx.world.document.borrow();
-    document.element(node).is_some_and(|e| {
+fn is_button(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(|e| {
         e.is_html("button")
-            || e.is_html("summary")
-            || (e.is_html("input")
-                && matches!(e.input_type(), "checkbox" | "radio" | "submit" | "reset" | "button" | "image"))
+            || (e.is_html("input") && matches!(e.input_type(), "submit" | "reset" | "button" | "image"))
     })
+}
+
+fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
+    is_button(cx, node)
+        || cx.world.document.borrow().element(node).is_some_and(|e| {
+            e.is_html("summary") || (e.is_html("input") && matches!(e.input_type(), "checkbox" | "radio"))
+        })
 }
 
 /// What a key does by default. Returns whether it did anything.
@@ -1207,6 +1213,11 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         return true;
     }
     let Some(node) = focused else { return false };
+    // A key listener can make the focused subtree inert before rendering
+    // moves focus away. Do not arm Space or dispatch an Enter click.
+    if matches!(key.key.as_str(), " " | "Enter") && cx.world.document.borrow().is_inert(node) {
+        return false;
+    }
     if super::media::controls::key(cx, node, key) {
         return true;
     }
