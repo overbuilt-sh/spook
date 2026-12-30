@@ -924,6 +924,7 @@ impl Host {
                         Act::Focus => Assist::Focus,
                         Act::Write(text) => Assist::Write(text),
                         Act::SetValue(value) => Assist::SetValue(value),
+                        Act::StepRange { increase } => Assist::StepRange { increase },
                         Act::Select(spots) => return tab.page.select_accessible(spots),
                         Act::Reveal => return tab.page.reveal_accessible(id),
                     };
