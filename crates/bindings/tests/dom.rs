@@ -903,6 +903,25 @@ fn forms_have_values() {
 }
 
 #[test]
+fn option_text_and_posted_values_use_html_content_and_unqualified_attributes() {
+    let mut page = page("<form id=f><select id=s name=city><option id=q></select></form>");
+    let result = page.run(
+        "const img=document.createElement('img'), span=document.createElement('span');
+         img.alt='ignored'; img.append('private'); span.append('Pa',img,'ris ');
+         const svg=document.createElementNS('http://www.w3.org/2000/svg','script');
+         const text=document.createElementNS(null,'script');
+         svg.append('hidden'); text.append(' East ');
+         q.append(span,svg,text); q.setAttributeNS('urn:map','label','map'); q.setAttributeNS('urn:map','value','code');
+         const log=()=>console.log([q.text,q.label,q.value,s.value,new FormData(f).get('city')].join('|'));
+         log(); q.label=''; q.value=''; log(); q.label='City'; q.value='par'; log();",
+    );
+    assert_eq!(
+        result,
+        "Paris East|Paris East|Paris East|Paris East|Paris East\nParis East||||\nParis East|City|par|par|par"
+    );
+}
+
+#[test]
 fn option_setters_dirty_only_the_chosen_item_and_reset_restores_defaults() {
     for action in ["s.value='blue'", "s.selectedIndex=1", "s.options.selectedIndex=1", "b.selected=true"] {
         let mut page = page("<form id=f><select id=s name=color></select></form>");

@@ -48,7 +48,9 @@ pub fn option(cx: &mut Cx) -> JsResult {
         mutation::set_attr(cx, node, "selected", "");
     }
     // The fourth argument sets the initial state without making it dirty.
-    if is_selected != is_default && let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+    if is_selected != is_default
+        && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
+    {
         element.extra_mut().checked = Some(is_selected);
     }
     Ok(option)

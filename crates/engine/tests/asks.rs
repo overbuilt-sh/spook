@@ -329,6 +329,22 @@ fn option(page: &mut Page, wanted: &str) -> NodeId {
 }
 
 #[test]
+fn dropdown_picker_and_search_share_visible_option_labels() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<select id=s><option>London<optgroup id=g label=Europe></optgroup></select>", None);
+    page.wait();
+    page.evaluate(
+        "const q=new Option(), img=document.createElement('img'), wrap=document.createElement('div');
+         img.append('internal'); q.append(img,'Rome'); q.label=''; wrap.append(q); g.append(wrap);s.focus()",
+    )
+    .unwrap();
+    page.key_pressed(&Key { key: "r".into(), ..Key::default() });
+    assert_eq!(page.evaluate("s.value").unwrap(), "Rome");
+    page.evaluate("s.showPicker()").unwrap();
+    assert_eq!(labels(&mut page), ["London", "[Europe]", "Rome*"]);
+}
+
+#[test]
 fn dropdown_picker_checks_the_owner_against_the_top_origin() {
     const CHILD: &str = "<select id=s><option>One<option>Two</select><script>
         onmessage=()=>{try{s.showPicker();parent.postMessage('opened','*')}

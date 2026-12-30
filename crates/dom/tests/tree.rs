@@ -71,6 +71,21 @@ fn removal_takes_what_is_attached() {
 }
 
 #[test]
+fn option_text_follows_nested_content_without_recursion() {
+    let mut doc = Document::new();
+    let option = doc.create_element("option", vec![]);
+    let mut parent = option;
+    for _ in 0..4096 {
+        let span = doc.create_element("span", vec![]);
+        let part = doc.create_text("x");
+        doc.append(parent, part);
+        doc.append(parent, span);
+        parent = span;
+    }
+    assert_eq!(doc.option_text(option), "x".repeat(4096));
+}
+
+#[test]
 fn option_selection_survives_copying_moving_and_slot_reuse() {
     let mut doc = Document::new();
     let [a, b] = [0, 1].map(|_| doc.create_element("select", vec![]));

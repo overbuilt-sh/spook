@@ -3,13 +3,54 @@
 //! so that appending a long list does not repeatedly scan its earlier rows.
 //! <https://html.spec.whatwg.org/multipage/form-elements.html#the-option-element>
 
-use crate::{Document, Element, NodeId};
+use crate::{Document, Element, Namespace, NodeId};
 
 fn boundary(element: &Element) -> bool {
     element.is_html("option") || element.is_html("hr") || element.is_html("datalist")
 }
 
 impl Document {
+    /// HTML-aware text skips image and script subtrees. Walk the tree
+    /// iteratively; looking up the ancestors of every text node can make
+    /// deeply nested options quadratic.
+    pub fn option_text(&self, option: NodeId) -> String {
+        let mut text = String::new();
+        let mut next = self.first_child(option);
+        while let Some(node) = next {
+            if let Some(part) = self.text(node) {
+                text.push_str(part);
+            }
+            let skip = self.element(node).is_some_and(|e| {
+                e.is_html("img") || (e.name == "script" && matches!(e.namespace, Namespace::Html | Namespace::Svg))
+            });
+            if !skip && let Some(child) = self.first_child(node) {
+                next = Some(child);
+                continue;
+            }
+            next = std::iter::once(node)
+                .chain(self.ancestors(node))
+                .take_while(|&n| n != option)
+                .find_map(|n| self.next_sibling(n));
+        }
+        text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Only unqualified attributes provide HTML option labels and values.
+    pub fn option_attribute(&self, option: NodeId, name: &str) -> Option<&str> {
+        self.element(option)?
+            .attributes
+            .iter()
+            .find(|a| a.namespace.is_none() && a.name == name)
+            .map(|a| a.value.as_str())
+    }
+
+    /// An empty label is reflected as written, but the control shows the text.
+    pub fn option_label(&self, option: NodeId) -> String {
+        self.option_attribute(option, "label")
+            .filter(|label| !label.is_empty())
+            .map_or_else(|| self.option_text(option), str::to_owned)
+    }
+
     /// Wrappers are allowed, but only one option group can intervene.
     pub fn select_of(&self, option: NodeId) -> Option<NodeId> {
         let mut grouped = false;
@@ -69,9 +110,9 @@ fn multiple(document: &Document, select: NodeId) -> bool {
 }
 
 fn compact(document: &Document, select: NodeId) -> bool {
-    document.element(select).is_some_and(|e| {
-        e.attr("size").and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(1) <= 1
-    })
+    document
+        .element(select)
+        .is_some_and(|e| e.attr("size").and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(1) <= 1)
 }
 
 /// Only direct assignments and user choices dirty an option. An automatic
@@ -122,7 +163,8 @@ fn update_owner(document: &mut Document, option: NodeId) {
     let Some(select) = document.select_of(option).filter(|&s| !multiple(document, s)) else { return };
     if document.is_selected(option) {
         replace(document, select, Some(option), false);
-    } else if document.single_selections.get(&select).is_none_or(|old| old.is_none() || *old == Some(option)) {
+    } else if document.single_selections.get(&select).is_none_or(|old| old.is_none() || *old == Some(option))
+    {
         fallback(document, select);
     }
 }
@@ -134,7 +176,8 @@ pub(crate) fn fallback(document: &mut Document, select: NodeId) {
     if !compact(document, select) {
         return;
     }
-    let first = document.descendants(select).find(|&n| belongs(document, select, n) && !document.is_disabled(n));
+    let first =
+        document.descendants(select).find(|&n| belongs(document, select, n) && !document.is_disabled(n));
     if let Some(first) = first {
         replace(document, select, Some(first), false);
     }
@@ -150,7 +193,8 @@ pub fn defaults(document: &Document, select: NodeId) -> Vec<NodeId> {
         return options;
     }
     let last = options.iter().copied().rfind(marked);
-    let first = || options.into_iter().find(|&n| !document.is_disabled(n)).filter(|_| compact(document, select));
+    let first =
+        || options.into_iter().find(|&n| !document.is_disabled(n)).filter(|_| compact(document, select));
     last.or_else(first).into_iter().collect()
 }
 
@@ -220,7 +264,8 @@ pub(crate) fn removing(document: &Document, root: NodeId) -> Option<NodeId> {
     let reset = match document.single_selections.get(&select)? {
         Some(current) => document.is_inclusive_descendant(*current, root),
         None => {
-            belongs(document, select, root) || document.descendants(root).any(|n| belongs(document, select, n))
+            belongs(document, select, root)
+                || document.descendants(root).any(|n| belongs(document, select, n))
         }
     };
     reset.then_some(select)

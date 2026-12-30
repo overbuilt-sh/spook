@@ -35,8 +35,7 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         }
         let option = document.selected_options(node).first().copied();
         let label = option.map(|option| {
-            let label = document.element(option).and_then(|e| e.attr("label")).filter(|l| !l.is_empty());
-            let text = label.map_or_else(|| document.text_content(option), str::to_owned);
+            let text = document.option_label(option);
             text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
         });
         return plain(label.filter(|label| !label.is_empty()).unwrap_or(EMPTY.into()));

@@ -1088,22 +1088,8 @@ pub fn is_selected(document: &Document, option: NodeId) -> bool {
     document.is_selected(option)
 }
 
-/// What an option is called.
-pub fn option_text(document: &Document, option: NodeId) -> String {
-    let in_script = |n: NodeId| {
-        document
-            .ancestors(n)
-            .take_while(|a| *a != option)
-            .any(|a| document.element(a).is_some_and(|e| e.name == "script"))
-    };
-    let text: String =
-        document.descendants(option).filter(|n| !in_script(*n)).filter_map(|n| document.text(n)).collect();
-    text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 pub fn option_value(document: &Document, option: NodeId) -> String {
-    let value = document.element(option).and_then(|e| e.attr("value")).map(str::to_owned);
-    value.unwrap_or_else(|| option_text(document, option))
+    document.option_attribute(option, "value").map_or_else(|| document.option_text(option), str::to_owned)
 }
 
 /// Selects one option of a list and no other, or changes one of several.
