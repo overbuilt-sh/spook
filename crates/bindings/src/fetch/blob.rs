@@ -2,7 +2,7 @@
 
 use super::body::{decoded, text_of};
 use super::headers;
-use crate::embedder::{Policies, Request, Response, ResponseKind};
+use crate::embedder::{Destination, Policies, Request, Response, ResponseKind};
 use crate::html::encoding::new_bytes;
 use crate::html::structured_clone::new_buffer;
 use crate::post::Post;
@@ -152,6 +152,22 @@ struct Entry {
     blob: Blob,
 }
 
+/// The URL has already been checked and can now be revoked. Keep the shared
+/// bytes until delivery: many tracks can queue the very same file in one turn.
+pub struct BlobResponse {
+    response: Response,
+    shared: Option<Arc<[u8]>>,
+}
+
+impl BlobResponse {
+    pub fn read(mut self) -> Response {
+        if let Some(bytes) = self.shared {
+            self.response.body = bytes.to_vec();
+        }
+        self.response
+    }
+}
+
 impl Blobs {
     fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -192,13 +208,16 @@ impl Blobs {
         }
     }
 
-    pub fn respond(&self, request: &Request) -> Result<Response, String> {
+    pub fn respond(&self, request: &Request) -> Result<BlobResponse, String> {
         let mut address = request.url.clone();
         address.set_fragment(None);
         let known = self.known();
         let blob = known.get(address.as_str()).filter(|_| request.method == "GET");
         let Entry { blob, .. } = blob.ok_or_else(|| "there is no such blob".to_owned())?;
         let (size, wanted) = (blob.bytes.len(), headers::get(&request.headers, "range"));
+        if request.destination == Destination::Track && size > spook_html::webvtt::MAX_FILE_BYTES {
+            return Err("the text track is too large".to_owned());
+        }
         let range = match &wanted {
             Some(wanted) => part_of(wanted, size).ok_or_else(|| "the range is not valid".to_owned())?,
             None => 0..size,
@@ -213,14 +232,20 @@ impl Blobs {
             let said = format!("bytes {}-{}/{size}", range.start, range.end - 1);
             headers.push(("Content-Range".to_owned(), said));
         }
-        Ok(Response {
+        // A request for a byte range should not keep the entire blob alive.
+        let (body, shared) = if request.destination == Destination::Track && wanted.is_none() {
+            (Vec::new(), Some(blob.bytes.clone()))
+        } else {
+            (blob.bytes[range].to_vec(), None)
+        };
+        let response = Response {
             before: Vec::new(),
             url: request.url.clone(),
             redirected: false,
             status,
             status_text: status_text.to_owned(),
             headers,
-            body: blob.bytes[range].to_vec(),
+            body,
             kind: ResponseKind::Basic,
             referrer: None,
             times: spook_net::Times::default(),
@@ -228,7 +253,8 @@ impl Blobs {
             is_anonymous: false,
             part: Vec::new(),
             rest: None,
-        })
+        };
+        Ok(BlobResponse { response, shared })
     }
 }
 

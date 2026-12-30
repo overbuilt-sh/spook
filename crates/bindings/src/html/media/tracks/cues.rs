@@ -1,10 +1,11 @@
 //! A track owns its cues. Both of its live `TextTrackCueList`s read from here.
 
 use super::Track;
-use super::vtt::Cue;
+use super::vtt::{Cue, Region};
 use crate::cssom::sheets::Items;
 use crate::webidl::Member::{ArrayLike, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+use spook_html::webvtt;
 use spook_js::{JsResult, Tracer, Value};
 use std::rc::Rc;
 
@@ -14,6 +15,8 @@ struct Entry {
     cue: Rc<Cue>,
     /// When it was added to this track. Changing the times preserves this.
     order: u64,
+    /// A script moving or re-adding a cue takes it out of the file.
+    from_file: bool,
 }
 
 impl Entry {
@@ -44,6 +47,16 @@ impl Collection {
         self.ordered.iter().for_each(|entry| tracer.value(entry.object));
         let active = self.active.as_ref().map_or(0, |set| set.entries.capacity());
         tracer.add_bytes((self.ordered.capacity() + active) * size_of::<Entry>());
+    }
+
+    pub(super) fn clear_file(&mut self) {
+        self.active = None;
+        self.ordered.retain(|entry| {
+            if entry.from_file {
+                entry.cue.track.set(Value::Null);
+            }
+            !entry.from_file
+        });
     }
 
     fn take(&mut self, object: Value) -> Option<Entry> {
@@ -83,6 +96,43 @@ impl Collection {
     }
 }
 
+/// Allocate in the document's realm. Keep the new objects rooted through
+/// collection, and publish them together only once all allocations succeed.
+pub(super) fn load(cx: &mut Cx, track: &Track, owner: Value, file: webvtt::File) -> JsResult<()> {
+    let document = cx.wrap(cx.window().document.get())?;
+    let mut regions = Vec::with_capacity(file.regions.len());
+    for region in file.regions {
+        cx.vm.add_external_bytes(region.id.len() * 2 + size_of::<Region>());
+        let object = cx.create("VTTRegion", Region::from(region))?;
+        regions.push(cx.vm.keep(object));
+    }
+    let interface = cx.world.interface_id("VTTCue");
+    let mut entries = Vec::with_capacity(file.cues.len());
+    let mut order = track.cues.borrow().next;
+    for source in file.cues {
+        if entries.len().is_multiple_of(128) {
+            cx.vm.check_budget()?;
+            cx.vm.give_way()?;
+        }
+        cx.vm.add_external_bytes((source.text.len() + source.id.len()) * 2 + size_of::<Cue>());
+        let cue = Rc::new(Cue::from_file(document, source, &regions));
+        let object = cx.world.create(cx.vm, interface, None, cue.clone(), None);
+        let object = cx.vm.keep(object.into());
+        cue.track.set(owner);
+        entries.push(Entry { object, cue, order, from_file: true });
+        order += 1;
+    }
+    cx.vm.give_way()?;
+    let mut cues = track.cues.borrow_mut();
+    cues.active = None;
+    cues.next = order;
+    cues.ordered.extend(entries);
+    // Files can be in reverse order. Inserting each entry separately could
+    // move the entire list once per cue. All times are finite.
+    cues.ordered.sort_unstable_by(|a, b| a.key().partial_cmp(&b.key()).unwrap());
+    Ok(())
+}
+
 /// A time setter has already converted its argument, which could itself have
 /// moved this cue to another track.
 pub(super) fn retime(cx: &Cx, cue: &Cue) {
@@ -105,7 +155,7 @@ pub(super) fn add(cx: &mut Cx) -> JsResult {
     let mut cues = track.cues.borrow_mut();
     let order = cues.next;
     cues.next += 1;
-    cues.insert(Entry { object, cue, order });
+    cues.insert(Entry { object, cue, order, from_file: false });
     Ok(Value::Undefined)
 }
 

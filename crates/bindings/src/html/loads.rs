@@ -13,6 +13,7 @@ use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_net::policies::{Cause, Inline};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 use url::Url;
 
 enum What {
@@ -45,6 +46,9 @@ pub const NEAR: f64 = 1250.0;
 #[derive(Default)]
 pub struct Loads {
     waiting: RefCell<Vec<(NodeId, What)>>,
+    /// Each outstanding track selection or response holds a copy. This also
+    /// covers tasks for local resources that never enter the network queue.
+    tracks: Rc<()>,
     decoding: RefCell<Vec<Decoding>>,
     lazy: RefCell<Vec<(NodeId, Lazy, Cause)>>,
     /// Images that were asked for before, and are not again if they move.
@@ -92,11 +96,18 @@ impl Loads {
 
     /// Whether the page is not complete without one of them.
     pub fn delay_load(&self) -> bool {
+        if Rc::strong_count(&self.tracks) > 1 {
+            return true;
+        }
         self.waiting.borrow().iter().any(|(_, what)| match what {
             What::Planned(_, is_needed) | What::Picture(_, is_needed) => *is_needed,
             What::Sheet => true,
             What::Preload(_) | What::Module(_) | What::Next(_) | What::Refused => false,
         })
+    }
+
+    pub fn wait_for_track(&self) -> Rc<()> {
+        self.tracks.clone()
     }
 
     /// Whether a picture will be asked for soon, or when the user comes near.

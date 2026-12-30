@@ -1,21 +1,21 @@
-//! Script-created cues and regions: <https://w3c.github.io/webvtt/#api>
+//! Cues and regions: <https://w3c.github.io/webvtt/#api>
 
 use super::cues;
 use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+use spook_html::webvtt;
 use spook_js::{JsResult, JsString, Tracer, Value};
 use std::cell::{Cell, RefCell};
 
-/// A Web IDL enum attribute. The first choice is the initial value. Assigning
-/// an unknown keyword leaves the attribute alone.
+/// A Web IDL enum attribute. Assigning an unknown keyword leaves it alone.
 struct Keyword {
     choices: &'static [&'static str],
     value: Cell<&'static str>,
 }
 
 impl Keyword {
-    fn new(choices: &'static [&'static str]) -> Self {
-        Self { choices, value: Cell::new(choices[0]) }
+    fn new(choices: &'static [&'static str], initial: &'static str) -> Self {
+        Self { choices, value: Cell::new(initial) }
     }
 
     fn get(&self, cx: &mut Cx) -> JsResult {
@@ -87,7 +87,7 @@ impl State for Cue {
         tracer.value(self.document);
         tracer.value(self.track.get());
         tracer.value(self.region.get());
-        tracer.add_bytes((self.id.borrow().len() + self.text.borrow().len()) * 2);
+        tracer.add_bytes(size_of::<Self>() + (self.id.borrow().len() + self.text.borrow().len()) * 2);
     }
 }
 
@@ -132,24 +132,42 @@ fn new_cue(cx: &mut Cx) -> JsResult {
     let (start, end) = (cx.double(0)?, cx.double(1)?);
     let text = cx.vm.to_js_string(cx.arg(2))?;
     let document = cx.wrap(cx.window().document.get())?;
-    cx.construct(Cue {
-        document,
-        track: Cell::new(Value::Null),
-        id: RefCell::new(JsString::empty()),
-        start: Cell::new(start),
-        end: Cell::new(end),
-        pause: Cell::new(false),
-        region: Cell::new(Value::Null),
-        vertical: Keyword::new(&["", "rl", "lr"]),
-        snap: Cell::new(true),
-        line: Cell::new(None),
-        line_align: Keyword::new(&["start", "center", "end"]),
-        position: Cell::new(None),
-        position_align: Keyword::new(&["auto", "line-left", "center", "line-right"]),
-        size: Cell::new(100.0),
-        align: Keyword::new(&["center", "start", "end", "left", "right"]),
-        text: RefCell::new(text),
-    })
+    cx.construct(Cue::new(document, start, end, text, webvtt::Settings::default()))
+}
+
+impl Cue {
+    fn new(document: Value, start: f64, end: f64, text: JsString, settings: webvtt::Settings) -> Self {
+        Self {
+            document,
+            track: Cell::new(Value::Null),
+            id: RefCell::new(JsString::empty()),
+            start: Cell::new(start),
+            end: Cell::new(end),
+            pause: Cell::new(false),
+            region: Cell::new(Value::Null),
+            vertical: Keyword::new(&["", "rl", "lr"], settings.vertical),
+            snap: Cell::new(settings.snap_to_lines),
+            line: Cell::new(settings.line),
+            line_align: Keyword::new(&["start", "center", "end"], settings.line_align),
+            position: Cell::new(settings.position),
+            position_align: Keyword::new(
+                &["auto", "line-left", "center", "line-right"],
+                settings.position_align,
+            ),
+            size: Cell::new(settings.size),
+            align: Keyword::new(&["center", "start", "end", "left", "right"], settings.align),
+            text: RefCell::new(text),
+        }
+    }
+
+    pub(super) fn from_file(document: Value, source: webvtt::Cue, regions: &[Value]) -> Self {
+        let region = source.settings.region.and_then(|i| regions.get(i));
+        let text = JsString::from(source.text.as_str());
+        let cue = Self::new(document, source.start, source.end, text, source.settings);
+        cue.id.replace(JsString::from(source.id.as_str()));
+        cue.region.set(region.copied().unwrap_or(Value::Null));
+        cue
+    }
 }
 
 fn as_html(cx: &mut Cx) -> JsResult {
@@ -218,7 +236,7 @@ pub const VTT_CUE: Interface = interface("VTTCue").extends("TextTrackCue").const
     Method("getCueAsHTML", 0, as_html),
 ]);
 
-struct Region {
+pub(super) struct Region {
     id: RefCell<JsString>,
     width: Cell<f64>,
     lines: Cell<u32>,
@@ -231,7 +249,22 @@ struct Region {
 
 impl State for Region {
     fn trace(&self, tracer: &mut Tracer) {
-        tracer.add_bytes(self.id.borrow().len() * 2);
+        tracer.add_bytes(size_of::<Self>() + self.id.borrow().len() * 2);
+    }
+}
+
+impl From<webvtt::Region> for Region {
+    fn from(source: webvtt::Region) -> Self {
+        Self {
+            id: RefCell::new(JsString::from(source.id.as_str())),
+            width: Cell::new(source.width),
+            lines: Cell::new(source.lines),
+            region_x: Cell::new(source.region_anchor[0]),
+            region_y: Cell::new(source.region_anchor[1]),
+            viewport_x: Cell::new(source.viewport_anchor[0]),
+            viewport_y: Cell::new(source.viewport_anchor[1]),
+            scroll: Keyword::new(&["", "up"], source.scroll),
+        }
     }
 }
 
@@ -243,18 +276,7 @@ fn set_region(cx: &mut Cx, field: fn(&Region) -> &Cell<f64>) -> JsResult {
 }
 
 pub const REGION: Interface = interface("VTTRegion")
-    .constructor(0, |cx| {
-        cx.construct(Region {
-            id: RefCell::new(JsString::empty()),
-            width: Cell::new(100.0),
-            lines: Cell::new(3),
-            region_x: Cell::new(0.0),
-            region_y: Cell::new(100.0),
-            viewport_x: Cell::new(0.0),
-            viewport_y: Cell::new(100.0),
-            scroll: Keyword::new(&["", "up"]),
-        })
-    })
+    .constructor(0, |cx| cx.construct(Region::from(webvtt::Region::default())))
     .members(&[
         Attr(
             "id",

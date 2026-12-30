@@ -9,7 +9,7 @@ use crate::dom::queries::Queries;
 use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
 use crate::embedder::{BlobLoader, Dialog, Embedder, Policies, Request, Response};
-use crate::fetch::blob::Owner;
+use crate::fetch::blob::{BlobResponse, Owner};
 use crate::fetch::streaming::Streams;
 use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
@@ -933,7 +933,9 @@ impl World {
         }
         if request.url.scheme() == "blob" {
             let result = self.open_blob(window.map(|window| &**window), request);
-            self.queue_for(window, values, move |cx, values| done(cx, values, result));
+            self.queue_for(window, values, move |cx, values| {
+                done(cx, values, result.map(BlobResponse::read))
+            });
             return id;
         }
         if let Some(window) = window {
@@ -970,7 +972,7 @@ impl World {
     /// The answer to a request for something that a script made.
     /// Only its own origin may read it, unless `origin` is nothing, as when a
     /// document is made of it.
-    fn open_blob(&self, window: Option<&Window>, request: Request) -> Result<Response, String> {
+    fn open_blob(&self, window: Option<&Window>, request: Request) -> Result<BlobResponse, String> {
         // What a document is made of is its own, wherever it was made.
         let is_itself = |window: &&Window| {
             let url = self.info(window.document.get()).url.borrow().clone();
@@ -985,7 +987,7 @@ impl World {
     /// The same for what is not a script.
     pub fn blob_loader(&self, who: Owner) -> BlobLoader {
         let commons = self.commons.clone();
-        Arc::new(move |request| open_blob(&commons, Some(&who), request.clone()))
+        Arc::new(move |request| open_blob(&commons, Some(&who), request.clone()).map(BlobResponse::read))
     }
 
     /// Does something that is not the script's own time. Where the clock only
@@ -1012,7 +1014,7 @@ impl World {
         limit: Option<Duration>,
     ) -> Result<Response, String> {
         if request.url.scheme() == "blob" {
-            return self.open_blob(Some(window), request);
+            return self.open_blob(Some(window), request).map(BlobResponse::read);
         }
         let (start, patience) = (Instant::now(), self.patience.get());
         let limit = limit.unwrap_or(patience).min(patience);
@@ -1292,7 +1294,7 @@ impl World {
     }
 }
 
-fn open_blob(commons: &Commons, who: Option<&Owner>, mut request: Request) -> Result<Response, String> {
+fn open_blob(commons: &Commons, who: Option<&Owner>, mut request: Request) -> Result<BlobResponse, String> {
     let owner = commons.shared.blobs.owner(&request.url);
     if who.is_some_and(|who| owner.is_some_and(|owner| owner != *who)) {
         return Err("this belongs to someone else".to_owned());

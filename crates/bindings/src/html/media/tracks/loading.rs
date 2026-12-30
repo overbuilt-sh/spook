@@ -1,0 +1,314 @@
+//! <https://html.spec.whatwg.org/multipage/media.html#sourcing-out-of-band-text-tracks>
+
+use super::{From, Track, Tracks, cues, kind, track_elements, track_for, track_of, tracks};
+use crate::dom::events;
+use crate::embedder::{Destination, Mode, Request, Response, ResponseKind, credentials};
+use crate::html::policy;
+use crate::streams::queue_microtask;
+use crate::webidl::Cx;
+use spook_dom::{Element, NodeId};
+use spook_html::webvtt;
+use spook_js::{JsResult, Value};
+use std::cell::Cell;
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Ready {
+    #[default]
+    None,
+    Loading,
+    Loaded,
+    Error,
+}
+
+#[derive(Default)]
+pub(super) struct Resource {
+    explicit: Cell<bool>,
+    ready: Cell<Ready>,
+    request: Cell<Option<u64>>,
+    // A blob or invalid URL may already have queued a task when cancelled.
+    generation: Cell<u64>,
+}
+
+pub fn ready_state(cx: &mut Cx) -> JsResult {
+    let object = track_of(cx)?;
+    let ready = cx.state_of::<Track>(object).map_or(Ready::None, |track| track.resource.ready.get());
+    Ok(f64::from(ready as u8).into())
+}
+
+fn parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
+    let document = cx.world.document.borrow();
+    let media = document.parent(node)?;
+    let element = document.element(media)?;
+    (element.is_html("audio") || element.is_html("video")).then_some(media)
+}
+
+/// HTML attributes have no namespace, even if a namespaced attribute has
+/// the same spelling. Borrow the value so we can bound src before copying.
+fn attribute<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
+    let mut all = element.attributes.iter();
+    all.find(|a| a.namespace.is_none() && a.name == name).map(|a| a.value.as_str())
+}
+
+fn known(cx: &Cx, node: NodeId) -> Option<Rc<Track>> {
+    let object = cx.world.wrapper(node)?;
+    let platform = cx.world.platform(cx.vm, object.into())?;
+    let (_, track) = platform.cache.borrow().iter().find(|(name, _)| *name == "track").copied()?;
+    cx.state_of(track)
+}
+
+fn cancel(cx: &Cx, track: &Track) {
+    let resource = &track.resource;
+    if resource.ready.get() == Ready::Loading {
+        resource.ready.set(Ready::None);
+        if let Some(id) = resource.request.take() {
+            cx.world.cancel(id);
+        }
+    }
+}
+
+fn reset(cx: &Cx, node: NodeId) {
+    if let Some(track) = known(cx, node) {
+        cancel(cx, &track);
+        if track.resource.ready.replace(Ready::None) == Ready::Loaded {
+            track.cues.borrow_mut().clear_file();
+        }
+    }
+}
+
+pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
+    track.mode.set(mode);
+    let From::Element(element) = track.from else { return };
+    track.resource.explicit.set(true);
+    if mode == "disabled" {
+        cancel(cx, track);
+    }
+    if let Some(media) = cx.node_of(element).and_then(|node| parent(cx, node)) {
+        children_changed(cx, media);
+    }
+}
+
+pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str) {
+    if name == "src" {
+        reset(cx, node);
+    }
+    if let Some(media) = parent(cx, node) {
+        children_changed(cx, media);
+    }
+}
+
+pub fn cors_changed(cx: &mut Cx, media: NodeId, old: Option<&str>, new: Option<&str>) {
+    if old.map(credentials) == new.map(credentials) {
+        return;
+    }
+    {
+        let document = cx.world.document.borrow();
+        for node in document.children(media) {
+            if document.element(node).is_some_and(|e| e.is_html("track")) {
+                reset(cx, node);
+            }
+        }
+    }
+    children_changed(cx, media);
+}
+
+/// Removal from the media element matters even for a detached video. Removing
+/// the video from the page leaves its tracks associated with it.
+pub fn removed(cx: &Cx, node: NodeId) {
+    if cx.world.document.borrow().element(node).is_some_and(|e| e.is_html("track")) {
+        reset(cx, node);
+    }
+}
+
+pub fn adopted(cx: &mut Cx, node: NodeId) {
+    reset(cx, node);
+    if let Some(media) = parent(cx, node) {
+        children_changed(cx, media);
+    }
+}
+
+/// The HTML parser inserts children without calling DOM mutation steps.
+pub fn find_new(cx: &mut Cx, new: &[NodeId]) {
+    let mut media: Vec<_> = {
+        let document = cx.world.document.borrow();
+        let is_track = |node: &NodeId| document.element(*node).is_some_and(|e| e.is_html("track"));
+        new.iter().copied().filter(is_track).filter_map(|node| parent(cx, node)).collect()
+    };
+    media.dedup();
+    for node in media {
+        children_changed(cx, node);
+    }
+}
+
+/// Wait for a stable state. Coalesce changes to sibling defaults, addresses
+/// and credentials before starting any requests.
+pub fn children_changed(cx: &mut Cx, media: NodeId) {
+    {
+        let document = cx.world.document.borrow();
+        if !document.children(media).any(|node| document.element(node).is_some_and(|e| e.is_html("track"))) {
+            return;
+        }
+    }
+    let Some(window) = cx.world.window_for(media) else { return };
+    cx.in_realm(window.realm, |cx| {
+        let Ok(element) = cx.wrap(media) else { return };
+        cx.this = element;
+        let Ok(object) = tracks(cx) else { return };
+        let Some(list) = cx.state_of::<Tracks>(object) else { return };
+        if list.selecting.replace(true) {
+            return;
+        }
+        let waiting = Cell::new(Some(window.loads.wait_for_track()));
+        queue_microtask(cx, vec![object], move |cx, values| {
+            drop(waiting.take());
+            let Some(list) = cx.state_of::<Tracks>(values[0]) else { return };
+            list.selecting.set(false);
+            let Some(media) = cx.node_of(list.element) else { return };
+            let Some(window) = cx.world.window_for(media) else { return };
+            if !window.is_closed.get() && !window.is_stopped() {
+                cx.in_realm(window.realm, |cx| select(cx, media, &list));
+            }
+        });
+    });
+}
+
+/// With no language preferences, select the first default of each kind.
+/// Captions and subtitles compete for the same place. Metadata is never shown.
+fn select(cx: &mut Cx, media: NodeId, list: &Tracks) {
+    let mut showing = [false; 3];
+    let mut children = Vec::new();
+    for (index, node) in track_elements(cx, list).into_iter().enumerate() {
+        if index.is_multiple_of(128) && cx.vm.check_budget().is_err() {
+            return;
+        }
+        let (default, kind) = {
+            let document = cx.world.document.borrow();
+            let Some(element) = document.element(node) else { continue };
+            (attribute(element, "default").is_some(), kind(attribute(element, "kind")))
+        };
+        if !default && known(cx, node).is_none() {
+            continue;
+        }
+        let Ok(object) = track_for(cx, node) else { continue };
+        let Some(track) = cx.state_of::<Track>(object) else { continue };
+        let group = match kind {
+            "subtitles" | "captions" => Some(0),
+            "descriptions" => Some(1),
+            "chapters" => Some(2),
+            _ => None,
+        };
+        if let Some(index) = group
+            && track.resource.explicit.get()
+            && track.mode.get() == "showing"
+        {
+            showing[index] = true;
+        }
+        children.push((node, object, track, group, default));
+    }
+    for (index, (node, object, track, group, default)) in children.into_iter().enumerate() {
+        if index.is_multiple_of(128) && cx.vm.check_budget().is_err() {
+            return;
+        }
+        if !track.resource.explicit.get() {
+            let mode = match group {
+                None if default => "hidden",
+                Some(index) if default && !showing[index] => {
+                    showing[index] = true;
+                    "showing"
+                }
+                _ => "disabled",
+            };
+            track.mode.set(mode);
+        }
+        if track.mode.get() == "disabled" {
+            cancel(cx, &track);
+        } else if track.resource.ready.get() == Ready::None {
+            start(cx, media, node, object, &track.resource);
+        }
+    }
+}
+
+fn start(cx: &mut Cx, media: NodeId, node: NodeId, object: Value, resource: &Resource) {
+    // Even percent-encoded data URLs need bounded space before decoding.
+    const MAX_ADDRESS: usize = 4 * webvtt::MAX_FILE_BYTES;
+    let url = {
+        let document = cx.world.document.borrow();
+        let Some(src) = document.element(node).and_then(|e| attribute(e, "src")) else { return };
+        if src.len() > MAX_ADDRESS || src.trim_ascii().is_empty() {
+            None
+        } else {
+            cx.world.resolve(node, src)
+        }
+    };
+    let window = cx.window();
+    let generation = resource.generation.get() + 1;
+    resource.generation.set(generation);
+    resource.ready.set(Ready::Loading);
+    let waiting = window.loads.wait_for_track();
+    let done = move |cx: &mut Cx, values: &[Value], response| {
+        drop(waiting);
+        finish(cx, values[0], media, generation, response);
+    };
+    let usable = |url: &url::Url| {
+        url.username().is_empty() && url.password().is_none() && url.as_str().len() <= MAX_ADDRESS
+    };
+    let Some(url) = url.filter(usable) else {
+        cx.world.queue_for(Some(&window), vec![object], move |cx, values| done(cx, values, None));
+        return;
+    };
+    let cors = {
+        let document = cx.world.document.borrow();
+        document.element(media).and_then(|e| attribute(e, "crossorigin")).map(credentials)
+    };
+    let mut request = Request::get(url, cx.world.info(node).client());
+    request.destination = Destination::Track;
+    request.mode = if cors.is_some() { Mode::Cors } else { Mode::SameOrigin };
+    request.credentials = cors.unwrap_or_default();
+    request.cause = policy::cause(cx, Some(node));
+    // A generic preload for as=track may have used no-cors. Request WebVTT
+    // explicitly so this goes through fetch with the current media policy.
+    request.headers.push(("Accept".to_owned(), "text/vtt,*/*;q=0.1".to_owned()));
+    let mode = request.mode;
+    let id = cx.world.request_for(Some(&window), request, vec![object], false, move |cx, values, result| {
+        let response = result.ok().filter(|response| readable(cx, response, mode));
+        done(cx, values, response);
+    });
+    resource.request.set(Some(id));
+}
+
+/// Fetch checks CORS and redirects. No opaque body can be exposed as cues.
+/// The blob store checks ownership and the storage key before returning data.
+fn readable(cx: &Cx, response: &Response, mode: Mode) -> bool {
+    if !response.is_ok() {
+        return false;
+    }
+    match response.kind {
+        ResponseKind::Basic => {
+            matches!(response.url.scheme(), "data" | "blob") || response.url.origin() == cx.window().origin
+        }
+        ResponseKind::Cors => mode == Mode::Cors,
+        ResponseKind::Made => true,
+        ResponseKind::Opaque | ResponseKind::OpaqueRedirect => false,
+    }
+}
+
+fn finish(cx: &mut Cx, object: Value, media: NodeId, generation: u64, response: Option<Response>) {
+    let Some(track) = cx.state_of::<Track>(object) else { return };
+    let From::Element(element) = track.from else { return };
+    let resource = &track.resource;
+    if generation != resource.generation.get() || resource.ready.get() != Ready::Loading {
+        return;
+    }
+    resource.request.set(None);
+    if track.mode.get() == "disabled"
+        || cx.node_of(element).and_then(|node| parent(cx, node)) != Some(media)
+        || cx.world.info_document(media) != cx.window().document.get()
+    {
+        resource.ready.set(Ready::None);
+        return;
+    }
+    let file = response.and_then(|response| webvtt::parse_file(&response.body).ok());
+    let loaded = file.is_some_and(|file| cues::load(cx, &track, object, file).is_ok());
+    resource.ready.set(if loaded { Ready::Loaded } else { Ready::Error });
+    events::fire(cx, element, if loaded { "load" } else { "error" }, false, false);
+}

@@ -615,7 +615,7 @@ pub const TRACK: Interface = html(
         Reflect("srclang", "srclang", Str),
         Reflect("label", "label", Str),
         Reflect("default", "default", Bool),
-        Get("readyState", |_| Ok(0.0.into())),
+        Get("readyState", super::media::tracks::ready_state),
         Get("track", super::media::tracks::track_of),
     ],
 );
