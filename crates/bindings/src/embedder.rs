@@ -74,6 +74,16 @@ pub struct Clip {
     pub html: Option<String>,
 }
 
+impl Clip {
+    /// HTML editors use nonbreaking spaces to keep runs of typed spaces
+    /// visible. Let the plain-text destination wrap those spaces normally.
+    /// Form fields and text supplied by a copy handler are already literal.
+    pub fn from_selection(text: String, html: Option<String>) -> Self {
+        let text = if text.contains('\u{a0}') { text.replace('\u{a0}', " ") } else { text };
+        Self { text, html }
+    }
+}
+
 impl From<String> for Clip {
     fn from(text: String) -> Self {
         Self { text, html: None }

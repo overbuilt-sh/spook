@@ -6,7 +6,7 @@ use super::delete::{KEEPING, PLAIN};
 use super::{Editor, follow, selected};
 use crate::dom::range::{self, LiveRange, Point};
 use crate::dom::{events, text};
-use crate::embedder::TextStep;
+use crate::embedder::{Clip, TextStep};
 use crate::html::{clipboard, data_transfer, input};
 use crate::webidl::Cx;
 use spook_css::{Display, WhiteSpace};
@@ -355,6 +355,7 @@ fn take(cx: &mut Cx, document: NodeId, name: &str) -> Option<bool> {
     let selection = selected(cx, document).filter(|(start, end)| start != end)?;
     let text = range::rendered_text(cx, selection.0, selection.1);
     let html = range::to_html(cx, selection.0, selection.1);
+    let Clip { text, html } = Clip::from_selection(text, html);
     let mut items = vec![("text/plain".to_owned(), text)];
     items.extend(html.map(|html| ("text/html".to_owned(), html)));
     clipboard::put(cx, items);
