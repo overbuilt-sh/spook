@@ -414,6 +414,45 @@ fn byte(text: &str, offset: u32) -> usize {
     text.char_indices().find(is_it).map_or(text.len(), |(at, _)| at)
 }
 
+/// Sparse UTF-8/UTF-16 checkpoints shared by all ranges on a node during
+/// one paint. ASCII needs no table; other lookups scan at most one block.
+struct Offsets(Vec<(usize, u32)>);
+
+impl Offsets {
+    fn new(text: &str) -> Self {
+        let mut checkpoints = Vec::new();
+        if !text.is_ascii() {
+            let mut unit = 0;
+            for (i, (at, c)) in text.char_indices().enumerate() {
+                if i % 128 == 0 {
+                    checkpoints.push((at, unit));
+                }
+                unit += c.len_utf16() as u32;
+            }
+        }
+        Self(checkpoints)
+    }
+
+    fn byte(&self, text: &str, offset: u32) -> usize {
+        let i = self.0.partition_point(|&(_, unit)| unit <= offset);
+        if i == 0 {
+            return (offset as usize).min(text.len());
+        }
+        let (at, unit) = self.0[i - 1];
+        let end = self.0.get(i).map_or(text.len(), |p| p.0);
+        at + byte(&text[at..end], offset - unit)
+    }
+
+    fn units(&self, text: &str, offset: usize) -> u32 {
+        let i = self.0.partition_point(|&(at, _)| at <= offset);
+        if i == 0 {
+            return offset as u32;
+        }
+        let (at, unit) = self.0[i - 1];
+        unit + units(&text[at..], offset - at)
+    }
+}
+
 impl Texts {
     pub fn of(root: &Fragment, movers: &Tree) -> Self {
         let mut texts = Self::default();
@@ -655,6 +694,16 @@ fn next_after(document: &Document, mut node: NodeId, leave: &mut dyn FnMut(NodeI
 /// Goes through everything between two places, in the order of the tree.
 /// Shadow trees come before what else is in their hosts.
 fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(Visit)) {
+    visit_with(document, start, end, |_, text, offset| byte(text, offset), visitor);
+}
+
+fn visit_with(
+    document: &Document,
+    start: Point,
+    end: Point,
+    mut to_byte: impl FnMut(NodeId, &str, u32) -> usize,
+    visitor: &mut dyn FnMut(Visit),
+) {
     let after = |(node, offset): Point| {
         if offset == 0 {
             return first_inside(document, node).or_else(|| next_after(document, node, &mut |_| {}));
@@ -666,7 +715,8 @@ fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(
         })
     };
     let length = |node: NodeId| document.text(node).map(str::len);
-    let place = |(node, offset): Point| document.text(node).map(|text| byte(text, offset));
+    let mut place = |(node, offset): Point| document.text(node).map(|text| to_byte(node, text, offset));
+    let (from, to) = (place(start), place(end));
     let first = if length(start.0).is_some() { Some(start.0) } else { after(start) };
     // The end of a text is in it, and that of anything else is after it.
     let (last, stop) = if length(end.0).is_some() { (Some(end.0), None) } else { (None, after(end)) };
@@ -677,8 +727,8 @@ fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(
     loop {
         match length(node) {
             Some(length) => {
-                let from = place(start).filter(|_| node == start.0).unwrap_or(0);
-                let to = place(end).filter(|_| node == end.0).unwrap_or(length);
+                let from = from.filter(|_| node == start.0).unwrap_or(0);
+                let to = to.filter(|_| node == end.0).unwrap_or(length);
                 visitor(Visit::Text(node, from..to.max(from)));
             }
             None => visitor(Visit::Enter(node)),
@@ -1143,14 +1193,18 @@ impl View {
         let styles = self.styles.borrow();
         let font_units = |font: &_, unit| self.fonts.unit(font, unit);
         let has_text = |node| texts.of_node.contains_key(&node) || text_around(document, node).is_some();
+        let mut offsets = HashMap::new();
         registry.for_each_layer(document, self.root, |name, ranges| {
             let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
+            let mut to_byte = |node, text: &str, offset| {
+                offsets.entry(node).or_insert_with(|| Offsets::new(text)).byte(text, offset)
+            };
             for &(start, end) in ranges {
                 // Most editor annotations stay within one text node.
                 if start.0 == end.0
                     && let Some(text) = document.text(start.0)
                 {
-                    let part = byte(text, start.1)..byte(text, end.1);
+                    let part = to_byte(start.0, text, start.1)..to_byte(end.0, text, end.1);
                     if !part.is_empty() && has_text(start.0) {
                         spans.entry(start.0).or_default().push(part);
                     }
@@ -1159,7 +1213,7 @@ impl View {
                 // A DOM range cannot select the contents of a shadow root
                 // merely by spanning its host.
                 let tree = document.root_of(start.0);
-                visit(document, start, end, &mut |visit| {
+                visit_with(document, start, end, &mut to_byte, &mut |visit| {
                     let Visit::Text(node, part) = visit else { return };
                     let visible = !part.is_empty() && has_text(node);
                     if visible && document.root_of(node) == tree {
@@ -1188,7 +1242,9 @@ impl View {
                     let background = background.unwrap_or(Color::TRANSPARENT);
                     if background.a != 0 || ink.is_some() {
                         let text = document.text(node).unwrap_or("");
-                        let ranges = parts.iter().map(|p| units(text, p.start)..units(text, p.end)).collect();
+                        let index = offsets.entry(node).or_insert_with(|| Offsets::new(text));
+                        let at = |offset| index.units(text, offset);
+                        let ranges = parts.iter().map(|p| at(p.start)..at(p.end)).collect();
                         let layer = Highlight { ranges, background, ink, selection: false };
                         selected.highlights.entry(node).or_default().push(layer);
                     }
@@ -1530,6 +1586,21 @@ impl Paragraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_offsets_round_trip_across_multilingual_blocks() {
+        let text = "aé🙂界b".repeat(4096);
+        let offsets = Offsets::new(&text);
+        assert_eq!(offsets.0.len(), 160);
+        for i in (0..4096).rev() {
+            let start = i * 11;
+            let unit = i as u32 * 6;
+            assert_eq!(offsets.byte(&text, unit + 2), start + 3);
+            assert_eq!(offsets.byte(&text, unit + 3), start + 3);
+            assert_eq!(offsets.units(&text, start + 7), unit + 4);
+        }
+        assert_eq!(offsets.byte(&text, u32::MAX), text.len());
+    }
 
     #[test]
     fn letters_know_where_they_come_from() {

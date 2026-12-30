@@ -35,6 +35,34 @@ fn row<const N: usize>(page: &mut Page, y: u32) -> [Pixel; N] {
 }
 
 #[test]
+fn many_disjoint_svg_highlights_keep_fill_and_selection_on_a_long_label() {
+    let mut page = load(
+        "<style>text::highlight(tags){fill:red}text::selection{background:white;color:lime}</style>\
+         <svg width='240' height='120'><text id='label' y='30' fill='blue'></text></svg>",
+    );
+    page.evaluate(
+        "const labelText = document.getElementById('label');
+         labelText.textContent = '█'.repeat(4096);
+         const t = labelText.firstChild, tags = new Highlight();
+         for (let i = 4094; i >= 0; i -= 2) {
+             tags.add(new StaticRange({startContainer:t, startOffset:i, endContainer:t, endOffset:i+1}));
+         }
+         CSS.highlights.set('tags', tags);
+         getSelection().setBaseAndExtent(t, 2, t, 4); 0",
+    )
+    .unwrap();
+    assert_eq!(row::<6>(&mut page, 22), [RED, BLUE, GREEN, GREEN, RED, BLUE]);
+    page.evaluate(
+        "getSelection().removeAllRanges();
+         labelText.setAttribute('x', -labelText.getStartPositionOfChar(4090).x); 0",
+    )
+    .unwrap();
+    assert_eq!(row::<6>(&mut page, 22), [RED, BLUE, RED, BLUE, RED, BLUE]);
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert_eq!(row::<6>(&mut page, 22), [BLUE; 6]);
+}
+
+#[test]
 fn rotated_svg_highlight_ink_respects_layer_priority_and_selection() {
     let mut page = load(
         "<style>text::highlight(a){color:red}text::highlight(b){fill:lime}

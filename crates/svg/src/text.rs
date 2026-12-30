@@ -22,6 +22,71 @@ use unicode_segmentation::UnicodeSegmentation;
 /// More are not drawn.
 const MAX_LETTERS: usize = 100_000;
 
+/// Origins stay in logical order even for RTL pieces. Seek to the first
+/// intersecting range, then search only the remaining suffix for each edge.
+/// Collapsed whitespace can make disjoint DOM ranges touch on screen.
+fn covered_spans<T>(
+    group: &[T],
+    ranges: &[Range<u32>],
+    unit: impl Fn(&T) -> usize,
+    mut emit: impl FnMut(Range<usize>),
+) {
+    let Some(first) = group.first() else { return };
+    let low = unit(first);
+    let high = unit(&group[group.len() - 1]);
+    let start = ranges.partition_point(|r| r.end as usize <= low);
+    let mut span = 0usize..0;
+    for range in &ranges[start..] {
+        if range.start as usize > high {
+            break;
+        }
+        let from = span.end + group[span.end..].partition_point(|v| unit(v) < range.start as usize);
+        let to = from + group[from..].partition_point(|v| unit(v) < range.end as usize);
+        if from == to {
+            continue;
+        }
+        if from != span.end {
+            if !span.is_empty() {
+                emit(span);
+            }
+            span = from..to;
+        } else {
+            span.end = to;
+        }
+    }
+    if !span.is_empty() {
+        emit(span);
+    }
+}
+
+#[test]
+fn sparse_layers_seek_to_their_ranges_on_a_long_label() {
+    let origins: Vec<usize> = (0..65_536).map(|i| i * 2).collect();
+    let probes = std::cell::Cell::new(0usize);
+    let unit = |at: &usize| {
+        probes.set(probes.get() + 1);
+        *at
+    };
+    let ranges: Vec<_> = (0..2048u32).map(|i| 64 * i + 1..64 * i + 7).collect();
+    let mut spans = Vec::new();
+    covered_spans(&origins, &ranges, unit, |span| spans.push(span));
+    assert_eq!(spans.len(), ranges.len());
+    for (i, span) in spans.iter().enumerate() {
+        assert_eq!(*span, 32 * i + 1..32 * i + 4);
+    }
+    // The same coverage split across layers must not scan the label per layer.
+    probes.set(0);
+    let mut separate = Vec::new();
+    for range in &ranges {
+        covered_spans(&origins, std::slice::from_ref(range), unit, |span| separate.push(span));
+    }
+    assert_eq!(separate, spans);
+    assert!(probes.get() <= 48 * ranges.len(), "{} origin probes", probes.get());
+    let mut joined = Vec::new();
+    covered_spans(&[3, 4, 10, 11], &[0..1, 3..5, 7..9, 10..11], unit, |span| joined.push(span));
+    assert_eq!(joined, vec![0..3]);
+}
+
 /// Where the glyphs of a letter are in its piece. Letters that share a glyph
 /// have the same place.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -988,19 +1053,8 @@ impl Painter<'_, '_> {
             end += group.len();
             let Some(layers) = highlights.get(&group[0].0) else { continue };
             for layer in layers {
-                let ranges = &layer.ranges;
-                let covered = |at: usize| {
-                    let unit = at as u32;
-                    let i = ranges.partition_point(|range| range.end <= unit);
-                    ranges.get(i).is_some_and(|range| range.start <= unit)
-                };
-                let mut first = start;
-                for span in group.chunk_by(|a, b| covered(a.1) == covered(b.1)) {
-                    let cells = &piece.cells[first..first + span.len()];
-                    first += span.len();
-                    if !covered(span[0].1) {
-                        continue;
-                    }
+                covered_spans(group, &layer.ranges, |origin| origin.1, |span| {
+                    let cells = &piece.cells[start + span.start..start + span.end];
                     if layer.ink.is_some() || layer.selection && inks.is_some() {
                         let colors = inks.get_or_insert_with(|| vec![None; origins.len()]);
                         let from = cells[0].first - piece.letters.start;
@@ -1008,7 +1062,7 @@ impl Painter<'_, '_> {
                         colors[from..to].fill(layer.ink);
                     }
                     if layer.background.a == 0 {
-                        continue;
+                        return;
                     }
                     let left = cells.iter().map(|c| c.left).fold(f32::INFINITY, f32::min);
                     let right = cells.iter().map(|c| c.right).fold(f32::NEG_INFINITY, f32::max);
@@ -1016,7 +1070,7 @@ impl Painter<'_, '_> {
                     let area = [left, -ascent, right - left, ascent + descent];
                     let path = transform_path(piece.matrix, &crate::path::rounded(area, [[0.0; 2]; 4]));
                     self.fill(&path.into(), false, Some(Brush::Color(layer.background)), view.matrix);
-                }
+                });
             }
         }
         inks
