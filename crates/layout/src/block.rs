@@ -426,7 +426,7 @@ impl Layout<'_> {
             None => proportion
                 .filter(|_| !space.ignore_height)
                 .map(|proportion| proportion.down(width))
-                .or_else(|| node.is_slider.then_some(16.0 * style.scale)),
+                .or_else(|| node.control.map(|[_, height]| height * style.scale)),
         };
         // The height of the content may be a limit, which pictures know already.
         let is_picture = node.replaced.is_some();
@@ -891,7 +891,7 @@ impl Layout<'_> {
         }
         // Tables only stretch as items, and text controls also between insets.
         let control = || {
-            node.is_slider
+            node.control.is_some()
                 || node.columns.is_some()
                 || style.appearance
                     && node.node.and_then(|id| self.document.element(id)).is_some_and(|e| e.is_html("select"))
@@ -943,7 +943,7 @@ impl Layout<'_> {
         let isolated = establishes_context(node);
         let nothing = |size: &Size| content_size(size, height, 0.0, style).is_none_or(|size| size == 0.0);
         let mut through = !isolated
-            && !node.is_slider
+            && node.control.is_none()
             && node.marker.is_none()
             && inset.top + inset.bottom == 0.0
             && style.aspect_ratio.ratio.is_none()
@@ -1275,7 +1275,7 @@ impl Layout<'_> {
                 BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
                 _ => 0.0,
             }),
-            _ if node.is_slider => 130.0 * node.style.scale,
+            _ if let Some([width, _]) = node.control => width * node.style.scale,
             _ if let Some(columns) = node.columns => {
                 columns as f32 * self.shaper.unit(&node.style.font(), FontUnit::Zero)
             }
@@ -1541,7 +1541,10 @@ fn is_in_flow(block: &BoxNode) -> bool {
 fn shows(block: &BoxNode) -> bool {
     let nothing = matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty());
     is_in_flow(block)
-        && (!nothing || block.is_slider || block.replaced.is_some() || block.style.height != Size::Auto)
+        && (!nothing
+            || block.control.is_some()
+            || block.replaced.is_some()
+            || block.style.height != Size::Auto)
 }
 
 /// How much of the room in a block is above its content:

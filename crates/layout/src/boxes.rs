@@ -42,7 +42,7 @@ pub struct BoxNode {
     /// it.
     pub columns: Option<u32>,
     /// Range controls have intrinsic dimensions but can stretch on either axis.
-    pub is_slider: bool,
+    pub control: Option<[f32; 2]>,
     /// Whether the content is centered vertically.
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
@@ -285,7 +285,7 @@ impl BoxNode {
             picture: None,
             marker: None,
             columns: None,
-            is_slider: false,
+            control: None,
             is_centered: false,
             is_combined: false,
             is_piece: false,
@@ -309,7 +309,7 @@ impl BoxNode {
             picture: self.picture.clone(),
             marker: self.marker.clone(),
             columns: self.columns,
-            is_slider: self.is_slider,
+            control: self.control,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
             is_piece: self.is_piece,
@@ -611,8 +611,10 @@ impl Builder<'_> {
                 Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
             },
-            is_slider: matches!(source, Source::Element(id) if self.document.element(id)
-                .is_some_and(|e| e.is_html("input") && e.input_type() == "range")),
+            control: match source {
+                Source::Element(id) => self.document.element(id).and_then(control_size),
+                _ => None,
+            },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
             is_piece: false,
@@ -1125,6 +1127,16 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
 
 fn as_inline_block(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
     change(style, |style| style.display = Display::InlineBlock)
+}
+
+/// The natural size of a control that is drawn and has no content.
+fn control_size(element: &Element) -> Option<[f32; 2]> {
+    match element.input_type() {
+        _ if !element.is_html("input") => None,
+        "range" => Some([130.0, 16.0]),
+        "checkbox" | "radio" => Some([13.0, 13.0]),
+        _ => None,
+    }
 }
 
 /// Whether an element centers its content vertically: buttons and the controls

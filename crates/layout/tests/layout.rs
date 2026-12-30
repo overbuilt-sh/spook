@@ -1636,6 +1636,23 @@ fn percentages_need_a_definite_height_in_flex_columns() {
 }
 
 #[test]
+fn checkboxes_and_radios_have_a_natural_size() {
+    for kind in ["checkbox", "radio"] {
+        let html = format!("<input id=a type={kind}><div id=b></div>");
+        let own = |css: &str| {
+            let css = format!("#f{{height:40px}} #a{{margin:0}} #b{{flex:none;width:600px}} {css}");
+            let [_, _, width, height] = flex(&css, &html)[0];
+            [width, height]
+        };
+        assert_eq!(own(""), [13.0, 40.0], "{kind}");
+        assert_eq!(own("#a{align-self:start}"), [13.0, 13.0], "{kind}");
+        assert_eq!(own("#a{width:20px;height:30px}"), [13.0, 30.0], "{kind}");
+        let block = "#f{display:block} #a{display:block}";
+        assert_eq!(own(block), [13.0, 13.0], "{kind}");
+    }
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
