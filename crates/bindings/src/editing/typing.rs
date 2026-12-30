@@ -369,9 +369,7 @@ fn edit(
     // A nested undo can restore a different selection in the same editor.
     // Selection-only changes can still redirect the shortcut.
     let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
-    let check_history = formatting
-        || kind == "insertFromPaste"
-        || (kind.starts_with("delete") && !clipboard && !input.is_composing);
+    let check_history = formatting || clipboard || (kind.starts_with("delete") && !input.is_composing);
     let revision = if check_history { history(cx) } else { None };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
         return false;
@@ -642,6 +640,10 @@ fn take(cx: &mut Cx, document: NodeId, cut: bool) -> bool {
     {
         return true;
     }
+    let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
+    let revision = cut.then(|| history(cx));
+    let field = if cut { focused_control(cx, document) } else { None };
+    let field_history = field.map(|node| (node, input::undo::revisions(cx, node)));
     let transfer = data_transfer::new(cx, true, &[]);
     cx.hold(&[transfer]);
     let name = if cut { "cut" } else { "copy" };
@@ -654,6 +656,14 @@ fn take(cx: &mut Cx, document: NodeId, cut: bool) -> bool {
         return true;
     }
     data_transfer::close(cx, transfer);
+    // A nested history action supersedes the default cut. Do not publish
+    // the restored selection or delete it. Selection-only redirects still
+    // use the live range below.
+    if revision.is_some_and(|before| history(cx) != before)
+        || field_history.is_some_and(|(node, before)| input::undo::revisions(cx, node) != before)
+    {
+        return true;
+    }
     if let Some(node) = focused_control(cx, document)
         && range::field_selection(&cx.world, document) == Some(node)
     {

@@ -276,33 +276,52 @@ pub fn children_changed(cx: &mut Cx, media: NodeId) {
     });
 }
 
-/// With no language preferences, select the first default of each kind.
-/// Captions and subtitles compete for the same place. Metadata is never shown.
+fn selection_group(kind: &str) -> Option<usize> {
+    match kind {
+        "subtitles" | "captions" => Some(0),
+        "descriptions" => Some(1),
+        _ => None,
+    }
+}
+
+/// HTML's did-perform-automatic-track-selection flag belongs to the media
+/// element. Later mutations may require fetching, but must not redo the
+/// initial choice. Without a user language preference, use document order.
 fn select(cx: &mut Cx, media: NodeId, list: &Tracks) {
-    let mut showing = [false; 3];
+    let elements = track_elements(cx, list);
+    let automatic = !list.did_select.get() && !elements.is_empty();
+    let mut showing = [false; 2];
+    if automatic {
+        for (index, &object) in list.added.borrow().iter().enumerate() {
+            if index.is_multiple_of(128) && cx.vm.check_budget().is_err() {
+                return;
+            }
+            if let Some(track) = cx.state_of::<Track>(object)
+                && track.mode.get() == "showing"
+                && let From::Script { kind, .. } = &track.from
+                && let Some(group) = selection_group(kind)
+            {
+                showing[group] = true;
+            }
+        }
+    }
     let mut children = Vec::new();
-    for (index, node) in track_elements(cx, list).into_iter().enumerate() {
+    for (index, node) in elements.into_iter().enumerate() {
         if index.is_multiple_of(128) && cx.vm.check_budget().is_err() {
             return;
         }
         let (default, kind) = {
             let document = cx.world.document.borrow();
             let Some(element) = document.element(node) else { continue };
-            (attribute(element, "default").is_some(), kind(attribute(element, "kind")))
+            (automatic && attribute(element, "default").is_some(), kind(attribute(element, "kind")))
         };
         if !default && known(cx, node).is_none() {
             continue;
         }
         let Ok(object) = track_for(cx, node) else { continue };
         let Some(track) = cx.state_of::<Track>(object) else { continue };
-        let group = match kind {
-            "subtitles" | "captions" => Some(0),
-            "descriptions" => Some(1),
-            "chapters" => Some(2),
-            _ => None,
-        };
+        let group = selection_group(kind);
         if let Some(index) = group
-            && track.resource.explicit.get()
             && track.mode.get() == "showing"
         {
             showing[index] = true;
@@ -313,22 +332,24 @@ fn select(cx: &mut Cx, media: NodeId, list: &Tracks) {
         if index.is_multiple_of(128) && cx.vm.check_budget().is_err() {
             return;
         }
-        if !track.resource.explicit.get() {
-            let mode = match group {
-                None if default => "hidden",
-                Some(index) if default && !showing[index] => {
+        if default && !track.resource.explicit.get() && track.mode.get() == "disabled" {
+            match group {
+                None => change_mode(cx, &track, "hidden"),
+                Some(index) if !showing[index] => {
                     showing[index] = true;
-                    "showing"
+                    change_mode(cx, &track, "showing");
                 }
-                _ => "disabled",
-            };
-            change_mode(cx, &track, mode);
+                Some(_) => {}
+            }
         }
         if track.mode.get() == "disabled" {
             cancel(cx, &track);
         } else if track.resource.ready.get() == Ready::None {
             start(cx, media, node, object, &track.resource);
         }
+    }
+    if automatic {
+        list.did_select.set(true);
     }
     // Reattaching a track may also bring script-created cues with it.
     super::super::playing::track_settled(cx, media);

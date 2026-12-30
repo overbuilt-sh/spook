@@ -5135,6 +5135,85 @@ fn clipboard_handlers_can_replace_or_cancel_the_selection() {
 }
 
 #[test]
+fn nested_history_supersedes_cut_without_copying_or_deleting_the_restored_range() {
+    for event in ["cut", "beforeinput"] {
+        for command in ["undo", "redo"] {
+            let mut page = load("<div id=q contenteditable>abcd</div>");
+            run(
+                &mut page,
+                "q.focus(); const s=getSelection(), t=q.firstChild; s.setBaseAndExtent(t,3,t,1)",
+            );
+            write(&mut page, "X");
+            if command == "redo" {
+                press(&mut page, "z", COMMAND);
+            }
+            let setup = format!(
+                "s.setBaseAndExtent(q.firstChild,0,q.firstChild,1);
+                 const edits=[]; q.oninput=e=>edits.push(e.inputType);
+                 q.addEventListener('{event}',()=>{{
+                   document.execCommand('{command}');
+                   s.setBaseAndExtent(q.firstChild,2,q.firstChild,1)
+                 }},{{once:true}})"
+            );
+            run(&mut page, &setup);
+            let clip = page.copy(true);
+            if event == "cut" {
+                assert!(clip.is_none());
+            } else {
+                assert_eq!(clip.unwrap().text, "a");
+            }
+            let state = "[q.textContent,String(s),s.direction,edits].join()";
+            if command == "undo" {
+                assert_eq!(run(&mut page, state), "abcd,b,backward,historyUndo");
+                press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+                assert_eq!(run(&mut page, "q.textContent"), "aXd");
+            } else {
+                assert_eq!(run(&mut page, state), "aXd,X,backward,historyRedo");
+                press(&mut page, "z", COMMAND);
+                assert_eq!(run(&mut page, "q.textContent"), "abcd");
+            }
+        }
+    }
+}
+
+#[test]
+fn field_cut_detects_history_even_when_a_listener_restores_the_same_value() {
+    for event in ["cut", "beforeinput"] {
+        let mut page = load("<textarea id=q>abc</textarea>");
+        run(&mut page, "q.focus(); q.setSelectionRange(3,3)");
+        write(&mut page, "X");
+        let setup = format!(
+            "q.setSelectionRange(0,1); q.addEventListener('{event}',()=>{{
+               document.execCommand('undo'); document.execCommand('redo');
+               q.setSelectionRange(1,3,'backward')
+             }},{{once:true}})"
+        );
+        run(&mut page, &setup);
+        let clip = page.copy(true);
+        assert_eq!(clip.map(|c| c.text), (event == "beforeinput").then(|| "a".to_owned()));
+        let state = "[q.value,q.selectionStart,q.selectionEnd,q.selectionDirection].join()";
+        assert_eq!(run(&mut page, state), "abcX,1,3,backward");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.value"), "abc");
+    }
+}
+
+#[test]
+fn selection_only_cut_redirects_copy_and_delete_independently() {
+    let mut page = load("<div id=q contenteditable>abcdef</div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), t=q.firstChild; s.setBaseAndExtent(t,0,t,1);
+         q.oncut=()=>s.setBaseAndExtent(t,1,t,3);
+         q.addEventListener('beforeinput',()=>s.setBaseAndExtent(t,5,t,3),{once:true})",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "bc");
+    assert_eq!(run(&mut page, "q.textContent"), "abcf");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "[q.textContent,String(s),s.direction].join()"), "abcdef,de,backward");
+}
+
+#[test]
 fn cut_beforeinput_can_redirect_selection_but_not_delete_a_replacement() {
     for field in ["<input id=q>", "<textarea id=q></textarea>"] {
         for (action, expected) in [

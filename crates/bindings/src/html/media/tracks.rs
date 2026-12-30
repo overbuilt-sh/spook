@@ -87,6 +87,7 @@ struct Tracks {
     element: Value,
     document_generation: Cell<u64>,
     selecting: Cell<bool>,
+    did_select: Cell<bool>,
     change_pending: Cell<bool>,
     /// Last reported DOM membership. Indexed reads still use the live tree.
     children: RefCell<Vec<(NodeId, Value)>>,
@@ -111,6 +112,7 @@ pub fn tracks(cx: &mut Cx) -> JsResult {
             element,
             document_generation: Cell::new(0),
             selecting: Cell::new(false),
+            did_select: Cell::new(false),
             change_pending: Cell::new(false),
             children: RefCell::default(),
             added: RefCell::default(),
