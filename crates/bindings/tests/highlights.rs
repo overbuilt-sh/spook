@@ -60,6 +60,25 @@ fn iteration_follows_insertions_and_deletions_without_restarting() {
 }
 
 #[test]
+fn ordered_highlights_and_indexed_styles_can_iterate_during_form_edits() {
+    let mut page = Page::new("<!doctype html><body style='height: 4px; width: 5px'>", &[]);
+    let log = page.run(
+        "const reg = CSS.highlights, h = new Highlight(), data = new FormData();
+         reg.set('height', h).set('width', h);
+         const styles = document.body.attributeStyleMap;
+         const keys = styles.keys(), values = styles.values();
+         reg.forEach((_, key) => {
+           data.append(keys.next().value, values.next().value[0].toString());
+           reg.delete(key);
+           document.body.style.width = '7px';
+         });
+         data.forEach((value, key) => console.log(key, value));
+         console.log(reg.size, keys.next().done, values.next().done);",
+    );
+    assert_eq!(log, "height 4px\nwidth 7px\n0 true true");
+}
+
+#[test]
 fn invalid_calls_fail_before_changing_either_collection() {
     let mut page = Page::new("<body>", &[]);
     let log = page.run(
