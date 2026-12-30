@@ -16,19 +16,33 @@ struct Signal {
     reason: Cell<Option<Value>>,
     /// What to do then, with the values it needs.
     algorithms: RefCell<BTreeMap<u64, (Vec<Value>, crate::world::Action)>>,
-    /// How many of these there were.
+    /// Registration order, including dependencies that have since ended.
     count: Cell<u64>,
-    dependents: RefCell<Vec<Value>>,
+    dependents: RefCell<BTreeMap<u64, Value>>,
     /// Signals that abort this one.
     sources: RefCell<Vec<Value>>,
     task: Option<Box<priority::TaskSignal>>,
+}
+
+impl Signal {
+    fn next_id(&self) -> u64 {
+        let id = self.count.get();
+        self.count.set(id + 1);
+        id
+    }
+
+    fn add_dependent(&self, signal: Value) -> u64 {
+        let id = self.next_id();
+        self.dependents.borrow_mut().insert(id, signal);
+        id
+    }
 }
 
 impl State for Signal {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.reason.get().unwrap_or_default());
         self.algorithms.borrow().values().flat_map(|(values, _)| values).for_each(|v| tracer.value(*v));
-        self.dependents.borrow().iter().for_each(|v| tracer.value(*v));
+        self.dependents.borrow().values().for_each(|v| tracer.value(*v));
         self.sources.borrow().iter().for_each(|v| tracer.value(*v));
         if let Some(task) = &self.task {
             task.trace(tracer);
@@ -114,10 +128,30 @@ fn any(cx: &mut Cx, sources: Vec<Value>, task: Option<Box<priority::TaskSignal>>
     let signal = cx.create(interface, state)?;
     for source in sources.iter().filter(|_| aborted.is_none()) {
         if let Some(source) = cx.state_of::<Signal>(*source) {
-            source.dependents.borrow_mut().push(signal);
+            source.add_dependent(signal);
         }
     }
     Ok(signal)
+}
+
+/// A private dependent can stop following its source once its operation ends.
+pub(super) struct Dependency(Weak<Signal>, u64);
+
+impl Drop for Dependency {
+    fn drop(&mut self) {
+        if let Some(source) = self.0.upgrade() {
+            source.dependents.borrow_mut().remove(&self.1);
+        }
+    }
+}
+
+/// Follow a single, already validated, live signal in the same order as `any`.
+pub(super) fn follow(cx: &mut Cx, signal: Value) -> JsResult<(Value, Dependency)> {
+    let Some(source) = cx.state_of::<Signal>(signal) else { return cx.type_error("Expected an AbortSignal") };
+    let state = Signal { sources: RefCell::new(vec![signal]), ..Signal::default() };
+    let dependent = cx.create("AbortSignal", state)?;
+    let link = Dependency(Rc::downgrade(&source), source.add_dependent(dependent));
+    Ok((dependent, link))
 }
 
 fn reason_argument(cx: &mut Cx) -> Value {
@@ -145,8 +179,7 @@ pub fn on_abort(
     run: impl FnOnce(&mut Cx, &[Value]) + 'static,
 ) -> Option<u64> {
     let signal = cx.state_of::<Signal>(signal)?;
-    let id = signal.count.get();
-    signal.count.set(id + 1);
+    let id = signal.next_id();
     signal.algorithms.borrow_mut().insert(id, (values, Box::new(run)));
     Some(id)
 }
@@ -195,7 +228,7 @@ pub fn abort(cx: &mut Cx, signal: Value, reason: Value) {
             continue;
         }
         state.reason.set(Some(reason));
-        all.extend(state.dependents.take());
+        all.extend(state.dependents.take().into_values());
     }
     cx.hold(&all);
     cx.hold(&[reason]);

@@ -3,8 +3,7 @@
 //! an explicitly supplied `undefined`.
 
 use super::{Observer, abort, options, subscribe, unsubscribe};
-use crate::streams::new_result;
-use crate::webidl::{Cx, Member, world_of};
+use crate::webidl::Cx;
 use spook_js::{Error, Flags, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -26,6 +25,7 @@ struct Consumer {
     promise: ObjectId,
     callback: Value,
     result: Cell<Option<Value>>,
+    dependency: Cell<Option<abort::Dependency>>,
 }
 
 impl HostData for Consumer {
@@ -34,37 +34,6 @@ impl HostData for Consumer {
         tracer.value(self.callback);
         tracer.value(self.result.get().unwrap_or_default());
     }
-}
-
-/// Consumers that can stop early follow the caller via a dependent signal.
-/// That signal's algorithms run after the caller's abort event. Each consumer
-/// still removes only its own registration when it stops early.
-fn dependent(cx: &mut Cx) -> JsResult {
-    // Use the native AbortSignal.any operation with a private one-item
-    // iterable. Neither the global method nor Array's iterator is trusted.
-    let any = abort::ABORT_SIGNAL.members.iter().find_map(|member| match *member {
-        Member::Static("any", _, op) => Some(op),
-        _ => None,
-    });
-    let Some(any) = any else { return cx.type_error("AbortSignal.any is unavailable") };
-    let sources = cx.vm.new_object_with_prototype(None);
-    let key = cx.vm.symbol_iterator();
-    let iterator = cx.vm.new_function_from("", 0, |_, call| Ok(call.this()));
-    cx.vm.define_value(sources, key, iterator.into(), Flags::NONE);
-    let used = Cell::new(false);
-    let next = cx.vm.new_function_with("", 0, cx.this, move |vm, call| {
-        let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
-        let value = vm.function_data(call.callee.into()).unwrap_or_default();
-        Ok(new_result(&mut Cx::new(vm, &world), value, used.replace(true)))
-    });
-    cx.put(sources, "next", next.into());
-    let create = cx.vm.new_function_from("", 1, move |vm, call| {
-        let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
-        let mut cx = Cx::new(vm, &world);
-        cx.call = Some(*call);
-        any(&mut cx)
-    });
-    cx.vm.call(create.into(), Value::Undefined, &[sources.into()])
 }
 
 pub(super) fn start(cx: &mut Cx, kind: Kind) -> JsResult {
@@ -76,15 +45,14 @@ pub(super) fn start(cx: &mut Cx, kind: Kind) -> JsResult {
     if let Some(reason) = abort::reason(cx, signal) {
         return Err(Error::Exception(reason));
     }
-    let signal = match kind {
-        Kind::Array | Kind::Last => signal,
-        _ if signal.is_undefined() => signal,
+    // Consumers that can stop early follow the external signal after its
+    // abort event, in creation order relative to other dependent signals.
+    let (signal, dependency) = match kind {
+        Kind::Array | Kind::Last => (signal, None),
+        _ if signal.is_undefined() => (signal, None),
         _ => {
-            // A source signal retains its dependents. Share this private one
-            // so repeated short-lived consumers leave bounded state behind.
-            let mut source = Cx::new(cx.vm, &cx.world);
-            source.this = signal;
-            source.cached("Observable consumer signal", dependent)?
+            let (signal, link) = abort::follow(cx, signal)?;
+            (signal, Some(link))
         }
     };
     let result = match kind {
@@ -94,7 +62,7 @@ pub(super) fn start(cx: &mut Cx, kind: Kind) -> JsResult {
     };
     let promise = cx.vm.new_host_promise();
     cx.hold(&[promise.into()]);
-    let state = Consumer { kind, promise, callback, result: Cell::new(result) };
+    let state = Consumer { kind, promise, callback, result: Cell::new(result), dependency: Cell::new(dependency) };
     let consumer = cx.vm.new_host_object(None, 0, Some(Rc::new(state)), None);
     subscribe(cx, cx.this, Observer::Consumer(consumer.into()), signal)?;
     Ok(promise.into())
@@ -160,12 +128,14 @@ pub(super) fn next(
 
 pub(super) fn settle(cx: &mut Cx, consumer: Value, result: Result<Value, Value>) {
     if let Some(state) = cx.vm.host_object_data::<Consumer>(consumer) {
+        state.dependency.take();
         cx.vm.settle_promise(state.promise, result);
     }
 }
 
 pub(super) fn complete(cx: &mut Cx, consumer: Value) {
     let Some(state) = cx.vm.host_object_data::<Consumer>(consumer) else { return };
+    state.dependency.take();
     let result = match state.kind {
         Kind::Some => Ok(Value::FALSE),
         Kind::Every => Ok(Value::TRUE),

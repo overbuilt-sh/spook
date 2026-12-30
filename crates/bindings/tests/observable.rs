@@ -279,6 +279,48 @@ fn consumers_abort_independently_even_inside_a_predicate() {
 }
 
 #[test]
+fn early_consumers_follow_other_signal_dependents_in_creation_order() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "const ctrl = new AbortController(), seen = [];
+         function watch(name) {
+             new Observable(s => s.addTeardown(() => seen.push(name))).first(ctrl).catch(() => {});
+         }
+         watch('first');
+         const between = AbortSignal.any([ctrl.signal]);
+         between.onabort = () => seen.push('between');
+         watch('last');
+         ctrl.signal.onabort = () => seen.push('source');
+         ctrl.abort('done');
+         console.log(seen.join());",
+    );
+    assert_eq!(log, "source,first,between,last");
+}
+
+#[test]
+fn early_settlement_releases_the_consumer_while_the_caller_keeps_its_signal() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "const ctrl = new AbortController();
+         (() => {
+             const predicate = () => true;
+             globalThis.weakPredicate = new WeakRef(predicate);
+             const stream = new Observable(s => {
+                 globalThis.weakSink = new WeakRef(s);
+                 s.next(1);
+             });
+             stream.some(predicate, ctrl).then(v => console.log(v));
+         })();",
+    );
+    assert_eq!(log, "true");
+    page.vm.collect_garbage();
+    assert_eq!(
+        page.run("console.log(ctrl.signal.aborted, weakPredicate.deref(), weakSink.deref())"),
+        "false undefined undefined"
+    );
+}
+
+#[test]
 fn for_each_rejection_runs_between_outer_and_inner_abort_jobs() {
     STRESS.set(7);
     let mut page = Page::new("", &[]);
