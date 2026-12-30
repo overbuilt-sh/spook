@@ -133,7 +133,7 @@ fn image_prefix(request: &Request, report: OnSize) -> spook_net::Prefix {
             report(size);
         }
     };
-    (13, Box::new(inspect))
+    (Bitmap::header_ready, Box::new(inspect))
 }
 
 /// Loads things for one document, on any thread.

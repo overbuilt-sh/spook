@@ -49,12 +49,15 @@ enum Loaded {
 /// How deep pictures can be in others.
 const MAX_DEPTH: usize = 8;
 
-/// Only sniff untyped binary responses. An explicit GIF type still needs
-/// a valid logical screen, and a conflicting type never publishes a size.
-fn gif_header(response: &Response) -> Option<[u32; 2]> {
-    let size = Bitmap::gif_size(&response.body)?;
+/// Require a validated header and sniff only untyped binary responses.
+fn image_header(response: &Response) -> Option<[u32; 2]> {
+    let (mime, size) = if let Some(size) = Bitmap::gif_size(&response.body) {
+        ("image/gif", size)
+    } else {
+        ("image/png", Bitmap::png_size(&response.body)?)
+    };
     match response.mime_type().as_str() {
-        "image/gif" => Some(size),
+        kind if kind == mime => Some(size),
         "application/octet-stream" if !response.nosniff() => Some(size),
         "" if response.header("content-type").is_none() && !response.nosniff() => Some(size),
         _ => None,
@@ -69,7 +72,7 @@ pub(crate) fn partial_size(response: &Response, origin: &spook_net::Origin) -> O
     {
         return None;
     }
-    gif_header(response)
+    image_header(response)
 }
 
 impl Loaded {
@@ -99,7 +102,7 @@ impl Loaded {
 
     fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
         let vector = is_named_vector || response.mime_type() == "image/svg+xml";
-        if !vector || gif_header(response).is_some() {
+        if !vector || image_header(response).is_some() {
             return Some(Self::Bitmap(Bitmap::decode(&response.body)?));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());

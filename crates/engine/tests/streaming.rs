@@ -48,6 +48,24 @@ fn serve_as(kind: &'static str, headers: &'static str) -> Server {
                 let end = "Connection: close\r\n\r\n";
                 match path.as_str() {
                     "/redirect" => send(&format!("HTTP/1.1 302 Found\r\nLocation: /\r\n{end}")),
+                    "/raster" => {
+                        send(&format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{headers}{end}"));
+                        let mut png = Vec::new();
+                        {
+                            let mut encoder = png::Encoder::new(&mut png, 40, 20);
+                            encoder.set_color(png::ColorType::Grayscale);
+                            encoder.set_depth(png::BitDepth::Eight);
+                            let mut writer = encoder.write_header().unwrap();
+                            writer.write_image_data(&[0; 800]).unwrap();
+                            writer.finish().unwrap();
+                        }
+                        let parts = parts.lock().unwrap();
+                        for chunk in [&png[..13], &png[13..32], &png[32..33], &png[33..]] {
+                            if parts.recv() != Ok("next") || stream.write_all(chunk).is_err() {
+                                break;
+                            }
+                        }
+                    }
                     "/" | "/pixel.gif" | "/truncated.gif" | "/photo" | "/photo.png" | "/photo.svg" => {
                         let mime =
                             if kind.is_empty() { String::new() } else { format!("Content-Type: {kind}\r\n") };
@@ -206,6 +224,43 @@ fn a_gif_suffix_cannot_override_conflicting_mime_or_nosniff_for_partial_sizes() 
         page.wait();
         assert_eq!(run(&mut page, "log.join()"), "load:40");
     }
+}
+
+#[test]
+fn split_png_dimensions_wait_for_the_crc_and_decode_waits_for_pixels() {
+    let server = serve_as("image/png", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/raster'>");
+    wait_for(&mut page, |page| server.has_seen("/raster") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('png'); 0").unwrap();
+    let state = "[photo.naturalWidth,photo.naturalHeight,photo.complete,log.length].join()";
+    for _ in 0..2 {
+        server.page.send("next").unwrap();
+        page.run_until(Duration::from_millis(100), &mut |_| false);
+        assert_eq!(run(&mut page, state), "0,0,false,0");
+    }
+    server.page.send("next").unwrap();
+    wait_for(&mut page, |page| run(page, state) == "40,20,false,0");
+    assert_eq!(run(&mut page, "[photo.offsetWidth,photo.offsetHeight].join()"), "40,20");
+    server.page.send("next").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, state), "40,20,true,2");
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,png:ok");
+}
+
+#[test]
+fn cross_origin_png_dimensions_wait_for_completion() {
+    let server = serve_as("text/html", "");
+    let foreign = serve_as("image/png", "");
+    let mut page = responsive_page(&server, &format!("<img id=photo src='{}raster'>", foreign.url));
+    wait_for(&mut page, |_| foreign.has_seen("/raster"));
+    for _ in 0..3 {
+        foreign.page.send("next").unwrap();
+    }
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+    foreign.page.send("next").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
 }
 
 #[test]

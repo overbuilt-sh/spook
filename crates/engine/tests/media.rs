@@ -6,6 +6,7 @@ use spook_engine::{Key, Modifiers, Page, Url};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Two seconds of 64 by 48 pixels. After the first of them, it is white and
@@ -20,8 +21,14 @@ fn serve(page: &'static str) -> Url {
 }
 
 fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
+    serve_counted(page, redirect).0
+}
+
+fn serve_counted(page: &'static str, redirect: Option<Url>) -> (Url, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
@@ -33,6 +40,9 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
             }
             let request = request.to_lowercase();
             let path = request.split(' ').nth(1).unwrap_or_default();
+            if path.ends_with(".webm") {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
             if path == "/late-error.vtt" {
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(350));
@@ -163,7 +173,7 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
             let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body[from..end]));
         }
     });
-    url
+    (url, requests)
 }
 
 fn load(url: Url, mixer: Option<Arc<Mixer>>) -> Page {
@@ -182,6 +192,81 @@ fn run(page: &mut Page, script: &str) -> String {
     .unwrap();
     page.run_until(Duration::from_secs(20), &mut |page| page.evaluate("result").unwrap() != "undefined");
     page.evaluate("result").unwrap()
+}
+
+#[test]
+fn preload_none_waits_for_play_and_resumes_only_once() {
+    let (url, requests) = serve_counted("<video muted preload=none src=vp9.webm></video>", None);
+    let mut page = load(url, None);
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+    let script = "const v = document.querySelector('video'), log = [v.networkState, v.readyState];
+        v.onloadstart = () => log.push('reselected');
+        await Promise.all([v.play(), v.play()]);
+        return [...log, v.paused]";
+    assert_eq!(run(&mut page, script), "1,0,false");
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn play_from_loadstart_preserves_initial_idle_suspend() {
+    let (url, requests) = serve_counted("<video muted preload=none></video>", None);
+    let mut page = load(url, None);
+    let script = "const v = document.querySelector('video'), log = [];
+        const playing = new Promise((resolve, reject) => {
+            v.onloadstart = () => {
+                log.push('loadstart');
+                v.play().then(resolve, reject);
+            };
+        });
+        v.onsuspend = () => {
+            log.push('suspend', v.networkState, v.readyState);
+            v.onsuspend = null;
+        };
+        v.onloadedmetadata = () => log.push('metadata');
+        v.src = 'vp9.webm';
+        await playing;
+        return log";
+    assert_eq!(run(&mut page, script), "loadstart,suspend,1,0,metadata");
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn replacing_a_suspended_source_discards_its_pending_resume() {
+    let (url, requests) = serve_counted("<video muted preload=none></video>", None);
+    let mut page = load(url, None);
+    let script = "const v = document.querySelector('video'), log = [];
+        const done = new Promise((resolve, reject) => {
+            v.onloadstart = () => {
+                v.onloadstart = null;
+                v.play().then(() => log.push('stale'), e => log.push(e.name));
+            };
+            v.onsuspend = () => {
+                v.onsuspend = null;
+                v.src = 'vp8.webm';
+                v.play().then(resolve, reject);
+            };
+        });
+        v.src = 'vp9.webm';
+        await done;
+        return [...log, v.currentSrc.endsWith('/vp8.webm')]";
+    assert_eq!(run(&mut page, script), "AbortError,true");
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn immediate_play_wakes_offscreen_lazy_selection_before_its_microtask() {
+    let (url, requests) = serve_counted(
+        "<video muted loading=lazy preload=none style='position:absolute;top:100000px'></video>",
+        None,
+    );
+    let mut page = load(url, None);
+    let script = "const v = document.querySelector('video'), log = [];
+        v.onloadstart = () => log.push('loadstart');
+        v.src = 'vp9.webm';
+        await v.play();
+        return [...log, v.paused]";
+    assert_eq!(run(&mut page, script), "loadstart,false");
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
 }
 
 #[test]

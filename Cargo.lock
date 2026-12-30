@@ -4292,6 +4292,7 @@ dependencies = [
 name = "spook-graphics"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "image",
  "spook-css",
  "spook-media",
