@@ -48,6 +48,95 @@ fn scroll_region_focusability_tracks_layout() {
 }
 
 #[test]
+fn accessible_form_buttons_abandon_stale_actions_before_click() {
+    for (control, listener) in [
+        ("<button id=q>Go</button>", "q.setAttribute('form','g')"),
+        ("<button id=q type=reset>Clear</button>", "g.appendChild(q)"),
+        ("<input id=q type=submit>", "q.remove()"),
+        ("<input id=q type=reset>", "group.disabled=true"),
+        ("<button id=q type=submit>Go</button>", "q.setAttribute('aria-disabled','true')"),
+        ("<button id=q type=reset>Clear</button>", "q.type='submit'"),
+        ("<button id=q type=button>Go</button>", "q.removeAttribute('type')"),
+        ("<input id=q type=reset>", "field.focus()"),
+    ] {
+        let mut page = Page::new(400.0, 240.0);
+        let html = format!(
+            "<form id=f><input id=field value=old><fieldset id=group>{control}</fieldset></form>
+             <form id=g></form>"
+        );
+        page.load_html(&html, None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|n| n.role == Role::Button).unwrap().id;
+        let setup = format!(
+            "let log=[]; field.value='edited'; q.onclick=()=>log.push('click');
+             f.onsubmit=g.onsubmit=f.onreset=g.onreset=e=>{{log.push(e.type); e.preventDefault()}};
+             q.onfocus=()=>{{{listener}}}"
+        );
+        page.evaluate(&setup).unwrap();
+        page.assist(id, &Assist::Press);
+        assert_eq!(page.evaluate("[field.value,log.length].join()").unwrap(), "edited,0", "{listener}");
+    }
+}
+
+#[test]
+fn accessible_label_press_rechecks_the_submitter_after_the_previous_field_blurs() {
+    let mut page = Page::new(400.0, 240.0);
+    page.load_html(
+        "<form id=f><input id=field></form><form id=g></form>
+         <label for=q>Send</label><input type=submit id=q form=f>",
+        None,
+    );
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let label = tree.nodes().find(|n| n.role == Role::HtmlLabel).unwrap().id;
+    let setup = "let log=[]; field.focus(); field.onblur=()=>q.setAttribute('form','g');
+                 q.onclick=()=>log.push('click');
+                 f.onsubmit=g.onsubmit=e=>{log.push(e.target.id,e.submitter===q);e.preventDefault()}";
+    page.evaluate(setup).unwrap();
+    page.assist(label, &Assist::Press);
+    assert_eq!(page.evaluate("log.length").unwrap(), "0");
+    page.assist(label, &Assist::Press);
+    assert_eq!(page.evaluate("log.join()").unwrap(), "click,g,true");
+}
+
+#[test]
+fn accessible_form_actions_use_the_live_owner_after_click_and_respect_cancellation() {
+    for (kind, expected) in [("submit", "g,true,edited"), ("reset", "g,true,initial")] {
+        let mut page = Page::new(400.0, 240.0);
+        let html = format!(
+            "<form id=f></form><form id=g><input id=field value=initial></form>
+             <button id=q type={kind} form=f>Act</button>"
+        );
+        page.load_html(&html, None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|n| n.role == Role::Button).unwrap().id;
+        let setup = "let log=[]; field.value='edited';
+                     f.onsubmit=g.onsubmit=f.onreset=g.onreset=e=>{
+                       log.push(e.target.id,e.type==='reset'||e.submitter===q);
+                       if(e.type==='submit')e.preventDefault()
+                     };
+                     q.onclick=e=>e.preventDefault()";
+        page.evaluate(setup).unwrap();
+        page.assist(id, &Assist::Press);
+        assert_eq!(page.evaluate("[log.length,field.value].join()").unwrap(), "0,edited");
+        page.evaluate("q.onclick=()=>q.setAttribute('form','g')").unwrap();
+        page.assist(id, &Assist::Press);
+        assert_eq!(page.evaluate("[log.join(),field.value].join()").unwrap(), expected);
+        for action in ["q.disabled=true", "q.remove()"] {
+            let setup = format!("log=[]; q.disabled=false; q.onclick=()=>{{{action}}}");
+            page.evaluate(&setup).unwrap();
+            page.assist(id, &Assist::Press);
+            assert_eq!(page.evaluate("log.length").unwrap(), "0", "{kind}: {action}");
+        }
+    }
+}
+
+#[test]
 fn accessible_checkables_recheck_fieldsets_and_focus_before_clicking() {
     for (kind, role) in [("checkbox", Role::Checkbox), ("radio", Role::Radio)] {
         let mut page = Page::new(400.0, 240.0);

@@ -64,20 +64,45 @@ fn enabled_label(cx: &Cx, node: NodeId) -> bool {
     doc.is_connected(node) && !doc.is_inert(node) && !disabled_by_author(&doc, node)
 }
 
-pub(super) fn focus_checkable(cx: &mut Cx, node: NodeId) -> bool {
+// A focus listener can turn an ordinary button into a submitter, including
+// by removing its type. Compare effective actions, not attribute spelling.
+pub(super) fn button_kind(doc: &spook_dom::Document, node: NodeId) -> Option<&'static str> {
+    let field = doc.element(node)?;
+    if field.is_html("button") {
+        return Some(if forms::is_submit_button(doc, node) {
+            "submit"
+        } else if field.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("reset")) {
+            "reset"
+        } else {
+            "button"
+        });
+    }
+    if !field.is_html("input") {
+        return None;
+    }
+    match field.input_type() {
+        kind @ ("checkbox" | "radio" | "submit" | "image" | "reset" | "button") => Some(kind),
+        _ => None,
+    }
+}
+
+pub(super) fn focus_button(cx: &mut Cx, node: NodeId) -> bool {
     let target = |cx: &Cx| {
         let doc = cx.world.document.borrow();
-        let field = doc.element(node)?;
-        if !field.is_html("input")
-            || !matches!(field.input_type(), "checkbox" | "radio")
-            || !doc.is_connected(node)
+        let kind = button_kind(&doc, node)?;
+        if !doc.is_connected(node)
             || doc.is_disabled(node)
             || doc.is_inert(node)
             || disabled_by_author(&doc, node)
         {
             return None;
         }
-        Some((doc.owner(node), field.input_type()))
+        let form = if matches!(kind, "submit" | "image" | "reset") {
+            forms::owner(&doc, node)
+        } else {
+            None
+        };
+        Some((doc.owner(node), kind, form))
     };
     let Some(before) = target(cx) else { return false };
     let focused = cx.world.document.borrow().interaction().focused == Some(node);
@@ -93,9 +118,9 @@ fn press(cx: &mut Cx, node: NodeId) {
     let (select, option) = {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return };
-        if element.is_html("input") && matches!(element.input_type(), "checkbox" | "radio") {
+        if button_kind(&document, node).is_some() {
             drop(document);
-            if focus_checkable(cx, node) {
+            if focus_button(cx, node) {
                 activation::press(cx, node);
             }
             return;
