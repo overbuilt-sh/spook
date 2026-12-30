@@ -307,7 +307,7 @@ pub struct CueStyle {
 
 type CueRules = Rc<[super::cue::Rule]>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CueClasses(pub(super) Option<CueRules>);
 
 impl CueClasses {
@@ -335,7 +335,10 @@ impl CueClasses {
         past: Option<bool>,
     ) -> CueStyle {
         let Some(rules) = &self.0 else { return result };
-        for (_, selector, _, value) in rules.iter() {
+        for (_, selector, _, value, media) in rules.iter() {
+            if media.is_some() {
+                continue;
+            }
             let Some(selector) = selector else { continue };
             let matches = match selector {
                 CueSelector::Past => past == Some(true),

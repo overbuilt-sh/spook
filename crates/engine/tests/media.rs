@@ -46,8 +46,16 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
             if matches!(
                 path,
                 "/closed.vtt" | "/open.vtt" | "/placed.vtt" | "/region.vtt" | "/styled.vtt" | "/plain.vtt"
+                    | "/media.vtt"
             ) {
-                let body = if path == "/styled.vtt" {
+                let body = if path == "/media.vtt" {
+                    "WEBVTT\nNOTE\nNo blank lines before the first cue\nSTYLE\n\
+                     ::cue { color: red }\n\
+                     @media only screen and (max-height: 1000px) { ::cue { color: green } }\n\
+                     @media only screen and (max-height: 400px) { ::cue { background: green } }\n}\n\
+                     @media only screen and (max-height: 100px) { ::cue { background: red } }\n\
+                     00:00.000 --> 00:05.000\nThis <i>is</i> a <b>test</b> subtitle"
+                } else if path == "/styled.vtt" {
                     "WEBVTT\n\nSTYLE\n::cue { color: green }\n\n\
                      00:00.000 --> 00:01.000\nA <i>first</i> <b>cue</b>"
                 } else if path == "/plain.vtt" {
@@ -792,6 +800,29 @@ fn cue_channels(page: &mut Page, edit: &str) -> [bool; 2] {
         }
     }
     seen
+}
+
+#[test]
+fn embedded_style_media_queries_follow_frame_resize_with_a_fixed_video() {
+    const PAGE: &str = "<style>body { margin:0 } video { display:block; width:320px; height:240px }</style>
+        <video src=vp9.webm><track default src=media.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    page.resize(400.0, 500.0);
+    let setup = "const v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        await new Promise(done => setTimeout(done, 0));
+        return v.textTracks[0].activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let mut green = |height: usize| {
+        page.resize(400.0, height as f32);
+        let mut pixels = vec![0; 400 * height * 4];
+        page.render(&mut pixels, 400, height as u32, 1.0);
+        pixels.chunks_exact(4).filter(|p| p[1] > 64 && p[0] < 32 && p[2] < 32).count()
+    };
+    let text = green(500);
+    assert!(text > 0);
+    assert!(green(300) > text);
+    assert_eq!(green(500), text);
 }
 
 #[test]

@@ -55,16 +55,16 @@ impl Decks {
         node: NodeId,
         area: Area,
         style: &ComputedStyle,
-        film: Option<Radii>,
+        film: Option<(Radii, spook_css::Viewport)>,
         fonts: &Fonts,
         items: &mut Vec<DisplayItem>,
     ) {
         let deck = self.controls.get(&node);
-        if let Some(radii) = film
+        if let Some(film) = film
             && let Some(caption) = self.captions.get(&node)
         {
             let bar = if deck.is_some_and(|deck| deck.shows) { HEIGHT * style.scale } else { 0.0 };
-            caption.draw(area, radii, bar, style, fonts, items);
+            caption.draw(area, film, bar, style, fonts, items);
         }
         if let Some(deck) = deck {
             deck.draw(area, style, fonts, items);

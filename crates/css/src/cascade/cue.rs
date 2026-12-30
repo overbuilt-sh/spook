@@ -3,11 +3,14 @@
 
 use super::computed::{CueClasses, CueStyle};
 use super::engine::{Key, track_key};
+use crate::Viewport;
 use crate::selectors::{CueSelector, PseudoElement, parse_selectors};
-use crate::syntax::{Cursor, Token, read_declaration, tokenize_bounded};
+use crate::syntax::{Cursor, MediaQueryList, Token, read_declaration, tokenize_bounded};
 use crate::values::{Declaration, Longhand, Value};
+use std::rc::Rc;
 
-pub(super) type Rule = (Key, Option<CueSelector>, Longhand, CueStyle);
+type Conditions = Rc<[Rc<MediaQueryList>]>;
+pub(super) type Rule = (Key, Option<CueSelector>, Longhand, CueStyle, Option<Conditions>);
 pub(super) const PROPERTIES: [Longhand; 5] = [
     Longhand::Color,
     Longhand::BackgroundColor,
@@ -66,6 +69,7 @@ impl CueClasses {
         let mut rules: Vec<Rule> = Vec::new();
         let mut remaining = 4096;
         let mut selectors = 32;
+        let mut queries = 32;
         for sheet in sheets.iter().take(16) {
             if sheet.len() > 16 * 1024 {
                 continue;
@@ -73,15 +77,42 @@ impl CueClasses {
             let Some(tokens) = tokenize_bounded(sheet, remaining) else { continue };
             remaining -= tokens.len();
             let mut input = Cursor::new(&tokens);
-            while !input.is_empty() && selectors > 0 {
+            let mut stack = Vec::new();
+            let mut media: Option<Conditions> = None;
+            while selectors > 0 {
                 input.skip_whitespace();
+                if input.is_empty() {
+                    let Some((rest, outer)) = stack.pop() else { break };
+                    input = rest;
+                    media = outer;
+                    continue;
+                }
+                if input.eat(&Token::CloseCurly) {
+                    continue;
+                }
                 let mut head = input.take_until(|t| matches!(t, Token::OpenCurly | Token::Semicolon));
                 if input.next() != Some(&Token::OpenCurly) {
                     continue;
                 }
                 let body = input.block(&Token::CloseCurly);
                 head.trim();
-                // Skip at-rules as units, including @import and @font-face.
+                // Visit nested groups in source order, sharing the same
+                // limits across all sheets. Never resolve imports or fonts.
+                if let Some(Token::AtKeyword(name)) = head.peek() {
+                    if name.eq_ignore_ascii_case("media") && queries > 0 && stack.len() < 8 {
+                        queries -= 1;
+                        head.next();
+                        head.trim();
+                        if !head.is_empty() {
+                            let mut path = media.as_deref().unwrap_or_default().to_vec();
+                            path.push(Rc::new(MediaQueryList::parse(head)));
+                            stack.push((input, media));
+                            input = body;
+                            media = Some(path.into());
+                        }
+                    }
+                    continue;
+                }
                 if !head.tokens().starts_with(&[Token::Colon, Token::Colon]) {
                     continue;
                 }
@@ -107,7 +138,7 @@ impl CueClasses {
                         let winner = values.iter().filter(|v| v.1 == property).max_by_key(|v| v.0);
                         let Some(&(important, _, value)) = winner else { continue };
                         let key = track_key(important, selector.specificity);
-                        rules.push((key, subject.cue_selector.clone(), property, value));
+                        rules.push((key, subject.cue_selector.clone(), property, value, media.clone()));
                     }
                 }
             }
@@ -119,6 +150,21 @@ impl CueClasses {
     /// Charge the rule array at the owning track, not at every shared cue.
     pub fn rule_bytes(&self) -> usize {
         self.0.as_deref().map_or(0, std::mem::size_of_val)
+    }
+
+    /// Resolve track conditions in the containing browsing context.
+    pub fn for_viewport(&self, viewport: Viewport) -> Self {
+        let Some(rules) = &self.0 else { return self.clone() };
+        if rules.iter().all(|rule| rule.4.is_none()) {
+            return self.clone();
+        }
+        let mut active = Vec::new();
+        for (key, selector, property, value, media) in rules.iter() {
+            if media.as_ref().is_none_or(|path| path.iter().all(|q| q.matches(viewport))) {
+                active.push((*key, selector.clone(), *property, *value, None));
+            }
+        }
+        Self((!active.is_empty()).then(|| active.into()))
     }
 
     pub fn with_track(&self, track: &Self) -> Self {
@@ -134,8 +180,8 @@ impl CueClasses {
     pub fn root_style(&self) -> CueStyle {
         let mut root = CueStyle::default();
         if let Some(rules) = &self.0 {
-            for (_, selector, property, value) in rules.iter() {
-                if selector.is_some() {
+            for (_, selector, property, value, media) in rules.iter() {
+                if selector.is_some() || media.is_some() {
                     continue;
                 }
                 match property {

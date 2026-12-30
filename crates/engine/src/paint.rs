@@ -60,13 +60,16 @@ pub struct Painting {
     parts: Parts,
 }
 
+// Keep the containing frame's viewport for caption-only redraws.
+type DeckDrawing = (Rc<ComputedStyle>, Option<(Radii, Viewport)>);
+
 /// Where the drawing of an outermost `<svg>` is in the list, or the controls of a
 /// film or sound.
 struct Drawing {
     node: NodeId,
     /// Media style and, only when the decoded film is visible, its clip
     /// radii. A redraw over a poster must not reveal the active captions.
-    deck: Option<(Rc<ComputedStyle>, Option<Radii>)>,
+    deck: Option<DeckDrawing>,
     area: [f32; 4],
     items: Range<usize>,
 }
@@ -1219,6 +1222,7 @@ impl<'a> Painter<'a, '_> {
         if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
             let items = &mut self.list.items;
             let start = items.len();
+            let film = film.map(|radii| (radii, self.viewport));
             self.decks.draw(node, area, &fragment.style, film, self.fonts, items);
             // Even without any, as they can come later.
             let deck = Some((fragment.style.clone(), film));

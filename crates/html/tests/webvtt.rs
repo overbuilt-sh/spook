@@ -105,6 +105,17 @@ fn style_blocks_are_independent_and_only_collected_before_cues() {
 }
 
 #[test]
+fn recover_style_only_in_headers_terminated_by_a_timing_line() {
+    let header = "WEBVTT\nNOTE\ncomment\nSTYLE\n::cue { color: green }\n";
+    let cue = "00:00.000 --> 00:01.000\nHello";
+    let recovered = parse_file(format!("{header}{cue}").as_bytes()).unwrap();
+    assert_eq!(recovered.styles, ["::cue { color: green }"]);
+    assert_eq!(recovered.cues[0].text, "Hello");
+    let normal = parse_file(format!("{header}\n{cue}").as_bytes()).unwrap();
+    assert!(normal.styles.is_empty());
+}
+
+#[test]
 fn style_limits_drop_whole_sheets_without_losing_cues() {
     let large = format!("STYLE\n::cue {{ color: red }}\n{}\n\n", "x".repeat(16_384));
     let small = "STYLE\n::cue { color: green }\n\n".repeat(20);
