@@ -161,10 +161,7 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     page.reload();
     page.wait();
     assert_eq!(page.evaluate(private).unwrap(), "0,,,,new,,");
-    assert_eq!(
-        page.evaluate(state).unwrap(),
-        "|false|||false|false|false||qty=&cost=&when=&city=&contact="
-    );
+    assert_eq!(page.evaluate(state).unwrap(), "|false|||false|false|false||qty=&cost=&when=&city=&contact=");
     std::fs::remove_dir_all(directory).unwrap();
 }
 
