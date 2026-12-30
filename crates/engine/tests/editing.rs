@@ -3447,6 +3447,70 @@ fn nested_paste_undo_supersedes_keyboard_deletion_and_preserves_redo() {
 }
 
 #[test]
+fn deleting_list_and_paragraph_boundaries_joins_lines_in_one_history_step() {
+    for key in ["Backspace", "Delete"] {
+        for (html, from, to, expected) in [
+            ("abc<ul><li>def</li></ul>ghi", "q.firstChild", "li.firstChild", "abcdefghi"),
+            ("abc  <ol><li> def </li></ol>  ghi", "q.firstChild", "li.firstChild", "abcdefghi"),
+            (
+                "abc<ul><li>def</li><li>ghi</li></ul>jkl",
+                "q.firstChild",
+                "li.nextSibling.firstChild",
+                "abcghijkl",
+            ),
+            (
+                "abc<ul><li>def</li><li>ghi</li></ul>jkl",
+                "q.firstChild",
+                "li.firstChild",
+                "abcdef<ul><li>ghi</li></ul>jkl",
+            ),
+            (
+                "abc<ul><li>def</li></ul>ghi",
+                "li.firstChild",
+                "q.lastChild",
+                "abc<ul><li>defghi</li></ul>",
+            ),
+            ("<p>abc</p><p>def</p>", "q.firstChild.firstChild", "q.lastChild.firstChild", "<p>abcdef</p>"),
+        ] {
+            let mut page = load(&format!("<div contenteditable id=q>{html}</div>"));
+            run(
+                &mut page,
+                &format!(
+                    "q.focus(); const li=q.querySelector('li'), a={from}, b={to};
+                     getSelection().setBaseAndExtent(b,0,a,a.length)"
+                ),
+            );
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{key}: {html}");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "q.innerHTML"), html, "{key}: {html}");
+            press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{key}: {html}");
+        }
+    }
+}
+
+#[test]
+fn deleting_a_block_boundary_cannot_move_a_locked_inline_suffix() {
+    for key in ["Backspace", "Delete"] {
+        for html in [
+            "abc<ul><li>def<span contenteditable=false>locked</span></li></ul>ghi",
+            "<p>abc</p><p>def<span contenteditable=false>locked</span></p>",
+        ] {
+            let mut page = load(&format!("<div contenteditable id=q>{html}</div>"));
+            run(
+                &mut page,
+                "q.focus(); const walk=document.createTreeWalker(q,4), a=walk.nextNode(), b=walk.nextNode();
+                 getSelection().setBaseAndExtent(a,2,b,1); let edits=0; q.oninput=()=>edits++",
+            );
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.innerHTML"), html);
+            assert_eq!(run(&mut page, "edits"), "0");
+        }
+    }
+}
+
+#[test]
 fn plaintext_delete_at_the_last_blank_line_preserves_the_placeholder_and_empty_inline() {
     let mut page = load(
         "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>a\n<br><span></span></div>",
