@@ -671,6 +671,7 @@ fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
     }
     let Some((step, forward)) = step_of(key) else { return false };
     let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
+    let (anchor, focus) = visible_selection(cx, (anchor, focus));
     // Known gap: left is the way back also where text runs the other way.
     let to = window.view.text_step(focus, step, forward).filter(|to| {
         // Text that can be changed is not left.
@@ -1151,6 +1152,7 @@ fn edit_host(cx: &mut Cx, host: NodeId, key: &Key) -> bool {
 fn move_caret(cx: &mut Cx, document: NodeId, host: NodeId, key: &Key) -> bool {
     let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
     let Some((step, forward)) = step_of(key) else { return false };
+    let (anchor, focus) = visible_selection(cx, (anchor, focus));
     if anchor != focus && step == TextStep::Letter {
         let is_reversed = range::compare(&cx.world.document.borrow(), anchor, focus).is_gt();
         let to = if forward == is_reversed { anchor } else { focus };
@@ -1278,6 +1280,19 @@ fn submit_implicitly(cx: &mut Cx, node: NodeId) {
 }
 
 // Editing text.
+
+/// A script may collapse the selection inside a visible character. Use the
+/// following caret for user actions without moving the DOM selection before
+/// the page has a chance to cancel the action.
+pub(crate) fn visible_selection(cx: &Cx, (start, end): (Point, Point)) -> (Point, Point) {
+    if start == end
+        && let Some(text) = cx.world.document.borrow().text(start.0)
+    {
+        let at = (start.0, steps::caret(text, start.1));
+        return (at, at);
+    }
+    (start, end)
+}
 
 /// The next place a caret can be, or the end of the next word.
 pub fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {

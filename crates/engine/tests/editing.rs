@@ -1486,6 +1486,65 @@ fn character_steps_in_rich_text_report_the_range_that_is_actually_deleted() {
 }
 
 #[test]
+fn character_steps_in_rich_text_keep_script_offsets_until_the_action_succeeds() {
+    let mut page = load(
+        "<div id=e contenteditable></div><script>
+         let seen; e.onbeforeinput=ev=>{
+            const r=ev.getTargetRanges()[0];seen=[r.startOffset,r.endOffset].join(':');
+            if(window.cancelEdit)ev.preventDefault();
+            if(window.redirectEdit)getSelection().collapse(e.firstChild,0);
+         };
+         function start(s,n){e.textContent=s;e.focus();getSelection().collapse(e.firstChild,n)}
+         </script>",
+    );
+    for host in ["true", "plaintext-only"] {
+        run(&mut page, &format!("e.contentEditable='{host}'"));
+        for (letter, inside) in [("🙂", 2), ("👩🏽‍💻", 3), ("🇱🇧", 3), ("e\u{301}", 2)] {
+            let after = 1 + letter.encode_utf16().count();
+            let setup = format!("start('a{letter}bc',{inside})");
+            run(&mut page, &setup);
+            assert_eq!(run(&mut page, "getSelection().focusOffset"), inside.to_string());
+            keys(&mut page, "ArrowRight");
+            assert_eq!(run(&mut page, "getSelection().focusOffset"), (after + 1).to_string());
+            run(&mut page, &setup);
+            keys(&mut page, "ArrowLeft");
+            assert_eq!(run(&mut page, "getSelection().focusOffset"), "1");
+            run(&mut page, &setup);
+            press(&mut page, "ArrowLeft", SHIFT);
+            assert_eq!(run(&mut page, "String(getSelection())"), letter);
+            run(&mut page, &setup);
+            write(&mut page, "K");
+            assert_eq!(run(&mut page, "seen"), format!("{after}:{after}"));
+            assert_eq!(run(&mut page, "e.textContent"), format!("a{letter}Kbc"));
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "e.textContent"), format!("a{letter}bc"));
+            run(&mut page, &setup);
+            keys(&mut page, "Delete");
+            assert_eq!(run(&mut page, "seen"), format!("{after}:{}", after + 1));
+            assert_eq!(run(&mut page, "e.textContent"), format!("a{letter}c"));
+            run(&mut page, &setup);
+            keys(&mut page, "Backspace");
+            let left = if letter.starts_with('e') { "e" } else { "" };
+            assert_eq!(run(&mut page, "seen"), format!("{}:{after}", 1 + left.len()));
+            assert_eq!(run(&mut page, "e.textContent"), format!("a{left}bc"));
+        }
+    }
+    run(&mut page, "start('a🙂b',2);window.cancelEdit=true");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "[e.textContent,getSelection().focusOffset,seen].join()"), "a🙂b,2,1:3");
+    run(&mut page, "window.cancelEdit=false;window.redirectEdit=true");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "e.textContent"), "Ka🙂b");
+    run(&mut page, "window.redirectEdit=false;start('a🙂b',2)");
+    page.paste(&Clip::from("XY".to_owned()));
+    assert_eq!(run(&mut page, "e.textContent"), "a🙂XYb");
+    run(&mut page, "start('a🙂b',2)");
+    page.compose("あ", None, false);
+    page.compose("愛", None, true);
+    assert_eq!(run(&mut page, "e.textContent"), "a🙂愛b");
+}
+
+#[test]
 fn character_steps_drag_in_masked_and_tightly_spaced_fields() {
     let mut page = load("<input id=q style='width:360px;height:30px;font:inherit;border:0'>");
     for kind in ["password", "text"] {

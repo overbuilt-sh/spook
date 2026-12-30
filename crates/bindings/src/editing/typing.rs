@@ -134,7 +134,8 @@ fn edit(
     change: impl FnOnce(&mut Editor),
 ) -> bool {
     let document = cx.world.document.borrow().owner(host);
-    let input = Input { kind, range: input.range.or_else(|| selected(cx, document)), ..input };
+    let range = input.range.or_else(|| selected(cx, document).map(|ends| input::visible_selection(cx, ends)));
+    let input = Input { kind, range, ..input };
     let input = Input { range: input.range.map(|range| into_texts(cx, range)), ..input };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
         return false;
@@ -143,6 +144,13 @@ fn edit(
     let Some(host) = host_around(cx, document) else { return false };
     let Some(mut editor) = Editor::new(cx, document) else { return false };
     editor.is_typed = true;
+    if !input.is_composing {
+        let selection = editor.ends();
+        let (start, end) = input::visible_selection(editor.cx, selection);
+        if (start, end) != selection {
+            editor.place(start, end);
+        }
+    }
     change(&mut editor);
     let is_changed = editor.end(kind, Some(host));
     if is_changed || input.is_composing {
@@ -180,6 +188,7 @@ fn is_plain(cx: &Cx, host: NodeId) -> bool {
 pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     let document = cx.world.document.borrow().owner(host);
     let Some((start, end)) = selected(cx, document) else { return };
+    let (start, end) = input::visible_selection(cx, (start, end));
     let kind = match (step, forward) {
         (TextStep::Word, true) => "deleteWordForward",
         (TextStep::Word, false) => "deleteWordBackward",
@@ -450,6 +459,7 @@ pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32
             let Some(now) = selected(cx, document).filter(|_| host_around(cx, document) == Some(host)) else {
                 return;
             };
+            let now = input::visible_selection(cx, now);
             follow(cx, now)
         }
     };
