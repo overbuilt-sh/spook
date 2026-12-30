@@ -1058,6 +1058,22 @@ fn child_history_restores_values_quietly_in_a_new_document() {
 }
 
 #[test]
+fn child_history_shows_restored_choices_in_selectedcontent() {
+    let mut page = open_child(with_form(
+        "<select id=q><button><selectedcontent id=c></selectedcontent></button>
+         <option>one</option><option>two</option></select>
+         <select id=m multiple><button><selectedcontent id=d></selectedcontent></button>
+         <option>a</option><option>b</option></select>",
+    ));
+    page.evaluate("field('q').value = 'two'; field('m').options[1].selected = true").unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    let state = "field('q').value + ':' + field('c').textContent + ':' +
+        [...field('d').children].filter(o => o.matches(':checked')).map(o => o.textContent)";
+    expect(&mut page, state, "two:two:b");
+}
+
+#[test]
 fn child_history_distinguishes_visits_and_forgets_reset_and_reloaded_edits() {
     let mut page = open_child(with_form("<form><input id=q value=fresh></form>"));
     page.evaluate("field('q').value = 'first'; child.history.pushState(1, '', '#part')").unwrap();

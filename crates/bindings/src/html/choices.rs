@@ -1,7 +1,7 @@
 //! Choosing options of a `<select>` by keyboard, pointer or the host's menu.
 
 use super::activation::fire_input;
-use super::{forms, input, user_activation};
+use super::{custom_elements, forms, input, user_activation};
 use crate::dom::events;
 use crate::embedder::Embedder;
 use crate::webidl::Cx;
@@ -214,6 +214,12 @@ pub fn press(cx: &mut Cx, select: NodeId, target: NodeId, adds: bool) {
     }
 }
 
+/// What shows the choice, with any components in it, is up to date before the
+/// page hears of the change.
+fn set_selected(cx: &mut Cx, option: NodeId, selected: bool) {
+    custom_elements::property_change(cx, |cx| forms::set_selected(cx, option, selected));
+}
+
 enum Change {
     Replace,
     Toggle,
@@ -319,7 +325,7 @@ fn choose(cx: &mut Cx, select: NodeId, option: NodeId, change: Change) {
         (document.selected_options(select), is_multiple)
     };
     if is_multiple && matches!(change, Change::Toggle) {
-        forms::set_selected(cx, option, !old.contains(&option));
+        set_selected(cx, option, !old.contains(&option));
     } else if let Change::Extend(anchor) = change {
         let rows = {
             let document = cx.world.document.borrow();
@@ -346,15 +352,15 @@ fn choose(cx: &mut Cx, select: NodeId, option: NodeId, change: Change) {
                 .collect::<Vec<_>>()
         };
         for (row, selected) in rows {
-            forms::set_selected(cx, row, selected);
+            set_selected(cx, row, selected);
         }
     } else {
         if is_multiple {
             for &other in &old {
-                forms::set_selected(cx, other, false);
+                set_selected(cx, other, false);
             }
         }
-        forms::set_selected(cx, option, true);
+        set_selected(cx, option, true);
     }
     if is_multiple && cx.world.document.borrow().interaction().focused == Some(select) {
         let anchor = if let Change::Extend(anchor) = change { anchor } else { option };

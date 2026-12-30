@@ -71,6 +71,7 @@ pub fn interface_name(name: &str) -> &'static str {
         "blockquote" | "q" => "HTMLQuoteElement",
         "script" => "HTMLScriptElement",
         "select" => "HTMLSelectElement",
+        "selectedcontent" => "HTMLSelectedContentElement",
         "slot" => "HTMLSlotElement",
         "source" => "HTMLSourceElement",
         "span" => "HTMLSpanElement",
@@ -1766,6 +1767,8 @@ pub const SELECT: Interface = html(
 )
 .mixins(&[forms::VALIDATION])
 .class(|| std::rc::Rc::new(forms::SelectObject));
+
+pub const SELECTED_CONTENT: Interface = html("HTMLSelectedContentElement", &[]);
 
 pub const DATA_LIST: Interface =
     html("HTMLDataListElement", &[Get("options", |cx| descendants(cx, "options", |e| e.is_html("option")))]);

@@ -4,6 +4,7 @@
 use super::history;
 use super::policy;
 use super::script::{self, AnyParser};
+use super::selectedcontent;
 use super::trusted_types::{self, Kind};
 use crate::dom::{document::new_document, mutation, node::locate_namespace};
 use crate::embedder;
@@ -69,6 +70,7 @@ fn parse_document(
         }
     }
     settle(cx, document, document);
+    selectedcontent::parsed(cx, document, true);
     document
 }
 
@@ -144,6 +146,7 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
         fragment
     };
     settle(cx, fragment, target);
+    selectedcontent::parsed(cx, fragment, false);
     if cx.world.info(owner).policies().has_csp() {
         let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
         nodes.into_iter().for_each(|node| policy::check_attributes(cx, node));

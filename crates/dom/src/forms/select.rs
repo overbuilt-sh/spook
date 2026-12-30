@@ -60,7 +60,11 @@ impl Document {
             if element.is_html("select") {
                 return Some(node);
             }
-            if boundary(element) || (element.is_html("optgroup") && std::mem::replace(&mut grouped, true)) {
+            // Copies of options in a <selectedcontent> are not in the list.
+            if boundary(element)
+                || element.is_html("selectedcontent")
+                || (element.is_html("optgroup") && std::mem::replace(&mut grouped, true))
+            {
                 break;
             }
         }
@@ -100,13 +104,65 @@ impl Document {
         }
         self.single_selections.get(&select).copied().flatten().into_iter().collect()
     }
+
+    pub fn has_selectedcontent(&self) -> bool {
+        self.has_selectedcontent
+    }
+
+    /// The selects that changed what their `<selectedcontent>` has to show
+    /// since the last call. The host decides when each is brought up to date.
+    pub fn take_changed_selects(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.changed_selects)
+    }
+
+    pub fn has_changed_selects(&self) -> bool {
+        !self.changed_selects.is_empty()
+    }
+
+    /// The select that a `<selectedcontent>` reflects, unless it is disabled:
+    /// <https://html.spec.whatwg.org/multipage/form-elements.html#recalculate-a-selectedcontent-element's-disabledness>
+    pub fn reflected_select(&self, node: NodeId) -> Option<NodeId> {
+        let mut found = None;
+        for ancestor in self.ancestors(node) {
+            let Some(element) = self.element(ancestor) else { continue };
+            if element.is_html("select") {
+                if found.replace(ancestor).is_some() {
+                    return None;
+                }
+            } else if element.is_html("option") || element.is_html("selectedcontent") {
+                return None;
+            }
+        }
+        found
+    }
+
+    /// The `<selectedcontent>` elements that reflect a select, in tree order.
+    pub fn selectedcontents(&self, select: NodeId) -> Vec<NodeId> {
+        let is_one = |n: &NodeId| self.element(*n).is_some_and(|e| e.is_html("selectedcontent"));
+        self.descendants(select).filter(|n| is_one(n) && self.reflected_select(*n) == Some(select)).collect()
+    }
+}
+
+pub fn note_change(document: &mut Document, select: NodeId) {
+    if document.has_selectedcontent && !document.changed_selects.contains(&select) {
+        document.changed_selects.push(select);
+    }
+}
+
+/// Selects a copy in a `<selectedcontent>` like the option it was made of.
+pub fn mirror(document: &mut Document, copy: NodeId) {
+    let source = document.element(copy).and_then(|e| e.extra.as_ref()?.source_option);
+    if let Some(source) = source.filter(|&source| document.contains(source)) {
+        let selected = document.is_selected(source);
+        mark(document, copy, selected, false);
+    }
 }
 
 fn belongs(document: &Document, select: NodeId, node: NodeId) -> bool {
     document.element(node).is_some_and(|e| e.is_html("option")) && document.select_of(node) == Some(select)
 }
 
-fn multiple(document: &Document, select: NodeId) -> bool {
+pub fn multiple(document: &Document, select: NodeId) -> bool {
     document.element(select).is_some_and(|e| e.attr("multiple").is_some())
 }
 
@@ -153,11 +209,15 @@ pub fn choose(document: &mut Document, select: NodeId, option: Option<NodeId>) {
     } else {
         replace(document, select, option, true);
     }
+    note_change(document, select);
 }
 
 pub fn set_selected(document: &mut Document, option: NodeId, selected: bool) {
     mark(document, option, selected, true);
     update_owner(document, option);
+    if let Some(select) = document.select_of(option) {
+        note_change(document, select);
+    }
 }
 
 fn update_owner(document: &mut Document, option: NodeId) {
@@ -181,6 +241,7 @@ pub(crate) fn fallback(document: &mut Document, select: NodeId) {
         document.descendants(select).find(|&n| belongs(document, select, n) && !document.is_disabled(n));
     if let Some(first) = first {
         replace(document, select, Some(first), false);
+        note_change(document, select);
     }
 }
 
@@ -232,10 +293,19 @@ pub fn attribute_changed(
         if element.extra.as_ref().is_some_and(|extra| extra.dirty_checked) {
             return;
         }
+        // The attribute itself has changed already, but the state has not if
+        // the option has one of its own.
+        let own = element.extra.as_ref().and_then(|extra| extra.checked);
+        let before = own.unwrap_or_else(|| old.is_some());
         if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
             extra.checked = None;
         }
         update_owner(document, node);
+        if document.is_selected(node) != before
+            && let Some(select) = document.select_of(node)
+        {
+            note_change(document, select);
+        }
     } else if name == "disabled"
         && (element.is_html("option") || element.is_html("optgroup"))
         && let Some(select) = document.select_of(node)
@@ -247,14 +317,35 @@ pub fn attribute_changed(
 }
 
 /// A whole select can move without changing any of its options' owners.
-fn affected(document: &Document, root: NodeId) -> Option<NodeId> {
+fn list_around(document: &Document, root: NodeId) -> Option<NodeId> {
     let element = document.element(root)?;
     if !element.is_html("option")
-        && (document.first_child(root).is_none() || element.is_html("select") || boundary(element))
+        && (document.first_child(root).is_none()
+            || element.is_html("select")
+            || element.is_html("selectedcontent")
+            || boundary(element))
     {
         return None;
     }
-    document.select_of(root).filter(|&s| !multiple(document, s))
+    document.select_of(root)
+}
+
+fn affected(document: &Document, root: NodeId) -> Option<NodeId> {
+    list_around(document, root).filter(|&s| !multiple(document, s))
+}
+
+/// The select that shows something of what is about to be removed from it. A
+/// list that allows several choices shows all of its options.
+pub(crate) fn losing(document: &Document, root: NodeId) -> Option<NodeId> {
+    document.parent(root)?;
+    let select = list_around(document, root)?;
+    let is_shown = if multiple(document, select) {
+        belongs(document, select, root) || document.descendants(root).any(|n| belongs(document, select, n))
+    } else {
+        let current = document.single_selections.get(&select).copied().flatten()?;
+        document.is_inclusive_descendant(current, root)
+    };
+    is_shown.then_some(select)
 }
 
 /// Decide before unlinking, then find the fallback after the old rows
@@ -283,7 +374,16 @@ pub fn clearing_children(document: &mut Document, parent: NodeId) {
 }
 
 pub(crate) fn inserted(document: &mut Document, root: NodeId) {
-    let Some(select) = affected(document, root) else { return };
+    let Some(select) = list_around(document, root) else { return };
+    if multiple(document, select) {
+        if document.has_selectedcontent
+            && (belongs(document, select, root)
+                || document.descendants(root).any(|n| belongs(document, select, n)))
+        {
+            note_change(document, select);
+        }
+        return;
+    }
     if document.element(root).is_some_and(|e| e.is_html("option")) {
         joined(document, select, root);
     } else {
@@ -297,12 +397,14 @@ pub(crate) fn inserted(document: &mut Document, root: NodeId) {
 fn joined(document: &mut Document, select: NodeId, option: NodeId) {
     if document.is_selected(option) {
         replace(document, select, Some(option), false);
+        note_change(document, select);
         return;
     }
     match document.single_selections.get(&select) {
         Some(None) => fallback(document, select),
         None if compact(document, select) && !document.is_disabled(option) => {
             replace(document, select, Some(option), false);
+            note_change(document, select);
         }
         _ => {}
     }

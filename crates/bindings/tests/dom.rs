@@ -2164,6 +2164,169 @@ fn option_placeholder_can_be_wrapped_but_not_grouped() {
 }
 
 #[test]
+fn selectedcontent_follows_each_option_that_the_parser_finishes() {
+    let markup = "<!doctype html><script>
+            const log = [], text = nodes => [...nodes].map(n => n.textContent).join('');
+            new MutationObserver(records => {
+                for (const r of records)
+                    if (r.target.localName === 'selectedcontent' && r.target.closest('#a'))
+                        log.push(text(r.removedNodes) + '>' + text(r.addedNodes));
+            }).observe(document, {childList: true, subtree: true});
+            const shown = id => document.querySelector('#' + id + ' selectedcontent').innerHTML;
+        </script>
+        <select id=a><button><selectedcontent></selectedcontent></button>
+            <option><b>one</b><option>two<option selected>three</select>
+        <select id=b><button><selectedcontent></selectedcontent></button><b><option>X<div>Y</b>Z</select>
+        <select id=c><option>first</option><button><selectedcontent></selectedcontent></button></select>
+        <select id=d multiple><button><selectedcontent></selectedcontent></button>
+            <option selected>p</option><option>q<script>console.log(shown('d') || 'empty')</script></option>
+        </select>
+        <script>
+            console.log(log.join('|'));
+            console.log(shown('a'), shown('b'), shown('c'), shown('d'));
+        </script>";
+    // An option without an end tag is copied before the next one is there,
+    // and the adoption agency moves the block only after that.
+    assert_eq!(
+        common::output(markup, &[]),
+        "empty\n>one|one>|>three\n\
+         three X<div>Y</div> first <option selected=\"\">p</option><option>q</option>"
+    );
+}
+
+#[test]
+fn selectedcontent_shows_an_option_that_the_input_ends_in() {
+    let show = "<button><selectedcontent id=c></selectedcontent></button>";
+    for (markup, shown) in [
+        (format!("<select>{show}<option>x"), "x"),
+        (format!("<select>{show}<option>x<script>1"), "x"),
+        (format!("<select multiple>{show}<option>x"), "<option>x</option>"),
+    ] {
+        assert_eq!(page(&markup).eval("c.innerHTML"), shown);
+    }
+}
+
+#[test]
+fn selectedcontent_updates_at_once_for_choices_and_later_for_removals_and_moves() {
+    let mut page = page(
+        "<form id=f><select id=s><button><selectedcontent id=c></selectedcontent></button>
+         <option>one</option><option>two</option><option>three</option></select></form>
+         <select id=t><button id=other></button><option>elsewhere</option></select>",
+    );
+    let result = page.run(
+        "const seen = [], say = () => seen.push(c.innerHTML || '-');
+         const [one, two, three] = s.options;
+         say(); two.setAttribute('selected', ''); say();
+         s.value = 'three'; say(); s.selectedIndex = 0; say(); three.selected = true; say();
+         f.reset(); say(); s.selectedIndex = -1; say(); s.append(new Option('four')); say();
+         const watch = new MutationObserver(() => {}), count = () => seen.push(watch.takeRecords().length);
+         watch.observe(c, {childList: true});
+         s.append(new Option('five')); count();
+         s.append(new Option('six'), new Option('seven', '7', true, true)); say(); count();
+         s.options[s.length - 1].remove(); one.remove(); say();
+         Promise.resolve().then(() => {
+             say(); count();
+             other.moveBefore(c, null); say();
+             return Promise.resolve();
+         }).then(() => { say(); console.log(seen.join()) });",
+    );
+    assert_eq!(
+        result,
+        "one,two,three,one,three,two,-,one,0,seven,1,seven,two,1,two,elsewhere"
+    );
+}
+
+#[test]
+fn selectedcontent_of_several_choices_keeps_its_copies_until_the_options_change() {
+    let mut page = page(
+        "<select id=s multiple><button><selectedcontent id=c></selectedcontent></button>
+         <option>a<i>b</i></option><option selected>c</option></select>",
+    );
+    let result = page.run(
+        "const mark = o => o.textContent + (o.matches(':checked') ? '*' : '');
+         const text = () => [...c.children].map(mark).join('');
+         const seen = [text()], copies = [...c.children];
+         s.options[0].selected = true;
+         seen.push(text(), copies.every((copy, i) => copy === c.children[i]), s.options.length);
+         copies[1].selected = false;
+         seen.push(text(), s.selectedOptions.length);
+         s.append(new Option('d')); seen.push(text());
+         Promise.resolve().then(() => {
+             seen.push(text());
+             s.options[1].selected = false; s.multiple = false; seen.push(c.innerHTML);
+             s.multiple = true; seen.push(text());
+             console.log(seen.join(' '));
+         });",
+    );
+    assert_eq!(result, "abc* ab*c* true 2 ab*c 2 ab*c ab*c*d a<i>b</i> ab*cd");
+}
+
+#[test]
+fn selectedcontent_runs_component_reactions_before_the_choice_returns_and_copies_no_scripts() {
+    let mut page = page("<div id=host></div>");
+    let result = page.run(
+        "const log = [];
+         customElements.define('e-l', class extends HTMLElement {
+             connectedCallback() {
+                 log.push('+' + this.textContent + (this.closest('selectedcontent') ? 'c' : ''));
+             }
+             disconnectedCallback() { log.push('-' + this.textContent) }
+         });
+         host.innerHTML = `<select><button><selectedcontent></selectedcontent></button>
+             <option><e-l>0</e-l></option><option><e-l>1</e-l><script>log.push('ran')<\\/script></option></select>`;
+         const select = host.firstChild;
+         log.length = 0;
+         select.selectedIndex = 1;
+         log.push(select.querySelector('selectedcontent').innerHTML);
+         select.options[1].remove();
+         log.push('removed');
+         Promise.resolve().then(() => console.log(log.join()));",
+    );
+    assert_eq!(result, "+1c,-0,<e-l>1</e-l>,-1,removed,+0c,-1");
+}
+
+#[test]
+fn selectedcontent_waits_for_a_document_and_ignores_nested_lists() {
+    let mut page = page("<div id=host></div>");
+    let result = page.run(
+        "const make = markup => {
+             const div = document.createElement('div');
+             div.innerHTML = `<select>${markup}</select>`;
+             return div.firstChild;
+         };
+         const show = '<button><selectedcontent></selectedcontent></button>';
+         const shown = select => select.querySelector('selectedcontent').innerHTML || '-';
+         const late = make('<option>a</option>' + show), early = make(show + '<option>a<option selected>b');
+         console.log(shown(late), shown(early));
+         host.append(late); console.log(shown(late));
+         const inner = make(show + '<option>x<option>y');
+         late.append(inner); inner.value = 'y';
+         console.log(shown(inner), late.length);
+         inner.remove(); inner.value = 'y'; console.log(shown(inner));
+         const option = new Option('own', '', true, true);
+         late.querySelector('selectedcontent').append(option);
+         console.log(late.length, late.value, late.querySelector('selectedcontent').constructor.name);",
+    );
+    assert_eq!(result, "- b\na\nx 1\ny\n1 a HTMLSelectedContentElement");
+}
+
+#[test]
+fn selectedcontent_is_up_to_date_when_the_page_hears_of_a_pick() {
+    let mut page = page(
+        "<select id=s><button><selectedcontent id=c></selectedcontent></button>
+         <option>one</option><option id=o>two</option></select>",
+    );
+    page.run("var heard = []; s.oninput = s.onchange = e => heard.push(e.type + c.innerHTML)");
+    let [select, option] = ["s", "o"].map(|id| {
+        let document = page.world.document.borrow();
+        document.element_by_id(document.root(), id).unwrap()
+    });
+    let world = page.world.clone();
+    spook_bindings::pick_choice(&mut page.vm, &world, select, option);
+    assert_eq!(page.eval("heard.join()"), "inputtwo,changetwo");
+}
+
+#[test]
 fn option_history_restores_changes_without_recording_automatic_defaults() {
     let markup = "<form id=f><select id=one name=dest><option>A<option>B</select>
                   <select id=many multiple><option>X<option>Y</select></form>";

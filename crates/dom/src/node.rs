@@ -182,6 +182,9 @@ pub struct Extra {
     /// Whether a checkbox or radio button is checked, or an option selected,
     /// once that was changed.
     pub checked: Option<bool>,
+    /// The option that this is a copy of, in the `<selectedcontent>` of a list
+    /// that allows several choices. Its selectedness follows that option.
+    pub source_option: Option<NodeId>,
     /// Whether a control stopped following its checked or selected attribute.
     pub dirty_checked: bool,
     pub indeterminate: bool,
