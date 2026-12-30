@@ -41,6 +41,8 @@ pub struct BoxNode {
     /// How many letters a text control has room for by itself, whatever is in
     /// it.
     pub columns: Option<u32>,
+    /// Range controls have intrinsic dimensions but can stretch on either axis.
+    pub is_slider: bool,
     /// Whether the content is centered vertically.
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
@@ -283,6 +285,7 @@ impl BoxNode {
             picture: None,
             marker: None,
             columns: None,
+            is_slider: false,
             is_centered: false,
             is_combined: false,
             is_piece: false,
@@ -306,6 +309,7 @@ impl BoxNode {
             picture: self.picture.clone(),
             marker: self.marker.clone(),
             columns: self.columns,
+            is_slider: self.is_slider,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
             is_piece: self.is_piece,
@@ -607,6 +611,8 @@ impl Builder<'_> {
                 Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
             },
+            is_slider: matches!(source, Source::Element(id) if self.document.element(id)
+                .is_some_and(|e| e.is_html("input") && e.input_type() == "range")),
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
             is_piece: false,

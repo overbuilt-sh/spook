@@ -416,7 +416,10 @@ impl Layout<'_> {
         let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
         let natural_height = match &node.replaced {
             Some(natural) => Some(natural.height_for(style, width, proportion)),
-            None => proportion.filter(|_| !space.ignore_height).map(|proportion| proportion.down(width)),
+            None => proportion
+                .filter(|_| !space.ignore_height)
+                .map(|proportion| proportion.down(width))
+                .or_else(|| node.is_slider.then_some(16.0 * style.scale)),
         };
         // The height of the content may be a limit, which pictures know already.
         let is_picture = node.replaced.is_some();
@@ -854,7 +857,8 @@ impl Layout<'_> {
         }
         // Tables only stretch as items, and text controls also between insets.
         let control = || {
-            node.columns.is_some()
+            node.is_slider
+                || node.columns.is_some()
                 || style.appearance
                     && node.node.and_then(|id| self.document.element(id)).is_some_and(|e| e.is_html("select"))
         };
@@ -1241,6 +1245,7 @@ impl Layout<'_> {
                 BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
                 _ => 0.0,
             }),
+            _ if node.is_slider => 130.0 * node.style.scale,
             _ if let Some(columns) = node.columns => {
                 columns as f32 * self.shaper.unit(&node.style.font(), FontUnit::Zero)
             }
