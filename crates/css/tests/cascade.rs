@@ -26,6 +26,30 @@ const RED: Color = Color::rgb(255, 0, 0);
 const GREEN: Color = Color::rgb(0, 128, 0);
 
 #[test]
+fn angles_retain_their_dimension_in_calculated_values() {
+    for invalid in [
+        "abs(0deg)",
+        "calc(2 * 1turn)",
+        "min(3rad, 20)",
+        "calc(90deg + 10)",
+        "round(20deg, 2deg)",
+        "sqrt(100grad)",
+    ] {
+        assert_eq!(value_text("font-weight", invalid), None, "{invalid}");
+    }
+    let style = style_of(
+        "#t { font-weight: calc(100 * sibling-index() + 200 * sin(90deg));
+              color: hsl(calc(0.5turn - 60deg) 100% 50%);
+              transform: rotate(calc(2 * abs(-45deg))) }",
+        "<div></div><div id=t></div>",
+    );
+    assert_eq!(style.value_text("font-weight").as_deref(), Some("400"));
+    assert_eq!(style.color, Color::rgb(0, 255, 0));
+    assert_eq!(style.transform, style_of("#t { transform: rotate(90deg) }", "<div id=t>").transform);
+    assert!(value_text("background-image", "linear-gradient(max(1rad, 90deg), red, blue)").is_some());
+}
+
+#[test]
 fn positions_alone_do_not_transform_a_box() {
     let html = "<div id=t></div>";
     let initial = style_of("", html);

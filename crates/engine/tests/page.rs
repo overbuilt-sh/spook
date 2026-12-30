@@ -860,6 +860,30 @@ fn loads_web_fonts() {
 }
 
 #[test]
+fn text_emphasis_distinguishes_control_pictures_from_authored_symbols() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<!doctype html><style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         body{{margin:0;font:20px/1 square;color:white;white-space:pre-wrap;text-emphasis:red 'a'}}\
+         </style><div id=t><script>document.write(String.fromCodePoint(1, 127, 128, 159))</script></div>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let marks = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        assert!(page.render(&mut pixels, 200, 100, 1.0));
+        pixels.chunks_exact(4).filter(|rgba| rgba[0] == 255 && rgba[1] == 0).count()
+    };
+    assert_eq!(marks(&mut page), 0);
+    page.evaluate("t.textContent=String.fromCodePoint(0x2401,0xfffd)").unwrap();
+    let authored = marks(&mut page);
+    assert!(authored > 0);
+    page.evaluate("t.textContent=String.fromCodePoint(1,0x2401,128,0xfffd)").unwrap();
+    assert_eq!(marks(&mut page), authored);
+}
+
+#[test]
 fn text_emphasis_centers_marks_and_tracks_style_changes() {
     let mut page = Page::new(200.0, 100.0);
     let html = format!(
