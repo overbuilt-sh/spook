@@ -2140,6 +2140,51 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
 }
 
 #[test]
+fn multiline_span_backgrounds_preserve_ancestor_color_and_clip_each_row() {
+    const PAGE: &str = "<style>body { margin:0; background:black }
+        video { display:block; width:128px }
+        ::cue { font:16px/1 monospace; color:transparent; background:transparent; white-space:pre }
+        ::cue(.base) { background-color:rgba(255,0,0,.5) }
+        ::cue(.clear) { background-color:transparent }
+        ::cue(.tint) { background-color:rgba(0,0,255,.5) }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "const v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        const t = v.addTextTrack('captions');
+        window.c = new VTTCue(0, 2, '<c.base>A<c.clear>   </c><b>   B</b></c>\\n\\n\
+            <c.base><c.tint>CCCCCCCC</c></c>');
+        c.line = 0; c.position = 25; c.positionAlign = 'line-left'; c.align = 'left'; c.size = 25;
+        t.addCue(c); t.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0)); return t.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let mut pixels = vec![0; 128 * 96 * 4];
+    page.render(&mut pixels, 128, 96, 1.0);
+    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+        let (x, y) = (i % 128, i / 128);
+        let expected = match (x, y) {
+            (32..64, 0..16) => [128_u8, 0, 0],
+            (32..64, 32..48) => [64, 0, 128],
+            _ => [0, 0, 0],
+        };
+        assert!(pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3), "{x},{y}: {pixel:?}");
+    }
+    // Adjacent spans and preserved spaces should cover exactly the same
+    // pixels as a single run, including fractional shaping boundaries.
+    page.evaluate("c.text = '<c.base>A      B</c>\\n\\n<c.base><c.tint>CCCCCCCC</c></c>'").unwrap();
+    let mut reference = vec![0; pixels.len()];
+    page.render(&mut reference, 128, 96, 1.0);
+    assert!(pixels == reference);
+    let collapse = "document.querySelector('style').textContent += '::cue { white-space: pre-line }';
+        c.text = '<c.base>  A  </c>\\n   \\n<c.base>  B  </c>'";
+    page.evaluate(collapse).unwrap();
+    page.render(&mut pixels, 128, 96, 1.0);
+    page.evaluate("c.text = '<c.base>A</c>\\n\\n<c.base>B</c>'").unwrap();
+    page.render(&mut reference, 128, 96, 1.0);
+    assert!(pixels == reference);
+}
+
+#[test]
 fn authored_cue_geometry_and_live_edits_move_only_the_overlay() {
     const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
         <video src=vp9.webm><track default kind=subtitles src=placed.vtt></video>";

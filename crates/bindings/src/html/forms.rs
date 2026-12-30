@@ -531,6 +531,42 @@ fn selectable(kind: &str) -> bool {
     matches!(kind, "text" | "search" | "tel" | "url" | "password")
 }
 
+// A range's current value is sanitized when its scale changes. Reading
+// the old attribute again when a constraint is relaxed would undo that
+// sanitization. A clean value must still follow subsequent default changes.
+pub(super) fn range_constraint_changed(element: &mut Element, name: &str, old: Option<&str>) {
+    let extra = element.extra.as_deref();
+    let stored = extra.and_then(|e| e.value.as_deref());
+    let dirty = stored.is_some() && !extra.is_some_and(|e| e.value_from_type);
+    if name == "value" && !dirty {
+        // The new default replaces a clean value, including a cached one.
+        return;
+    }
+    let attribute = element.attr("value").unwrap_or("");
+    let scale = Slider::new(element);
+    let next = if let Some(value) = stored {
+        scale.sanitize(value)
+    } else {
+        // The initial value may have been clamped or snapped even before
+        // the first read. Reconstruct only the previous scale's attributes.
+        let attrs = ["min", "max", "step", "value"]
+            .into_iter()
+            .filter_map(|key| {
+                let value = if key == name { old } else { element.attr(key) };
+                value.map(|s| spook_dom::Attribute::new(key, s))
+            })
+            .collect();
+        let previous = Slider::new(&Element::new("input", attrs));
+        scale.snap(previous.sanitize(attribute))
+    };
+    let keep = dirty || next != scale.sanitize(attribute);
+    if keep || stored.is_some() {
+        let extra = element.extra_mut();
+        extra.value = keep.then(|| next.to_string());
+        extra.value_from_type = keep && !dirty;
+    }
+}
+
 fn outgoing_value(element: &Element, old: &str, new: &str) -> String {
     let attribute = element.attr("value").unwrap_or("");
     let extra = element.extra.as_deref();
@@ -2162,6 +2198,30 @@ pub fn selected_bytes(text: &str, (start, end): (u32, u32)) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamping_does_not_change_the_dirty_flag_even_when_values_match() {
+        for dirty in [false, true] {
+            let mut input = Element::new(
+                "input",
+                vec![
+                    spook_dom::Attribute::new("type", "range"),
+                    spook_dom::Attribute::new("value", "85"),
+                    spook_dom::Attribute::new("max", "40"),
+                ],
+            );
+            if dirty {
+                input.extra_mut().value = Some("85".into());
+            }
+            range_constraint_changed(&mut input, "max", None);
+            input.attributes.pop();
+            range_constraint_changed(&mut input, "max", Some("40"));
+            let extra = input.extra.as_deref().unwrap();
+            assert_eq!(extra.value.as_deref(), Some("40"));
+            assert_eq!(extra.value_from_type, !dirty);
+            assert_eq!(input.attr("value"), Some("85"));
+        }
+    }
 
     #[test]
     fn color_fallback_is_distinct_from_a_stored_color_on_type_change() {
