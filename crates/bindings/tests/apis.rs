@@ -14,6 +14,38 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn input_event_keeps_script_ranges_across_dispatch_and_mutation() {
+    common::STRESS.set(3);
+    let mut page = Page::new("<!doctype html><body>abc", &[]);
+    common::STRESS.set(0);
+    let result = page.run(
+        "const text=document.body.firstChild;
+         function make(startOffset) { return new StaticRange({startContainer:text,startOffset,
+             endContainer:text,endOffset:3}) }
+         const first=make(0), second=make(1), source=[first,second,first];
+         const event=new InputEvent('input',{targetRanges:source.values()});
+         source.length=0;
+         const log=[];
+         function inspect() {
+             const ranges=event.getTargetRanges();
+             log.push(ranges.length,ranges[0]===first,ranges[1]===second,ranges[2]===first,ranges[0].endOffset);
+             ranges.pop();
+         }
+         inspect(); text.data='a';
+         document.body.oninput=inspect; document.body.dispatchEvent(event); inspect();
+         for(const targetRanges of [null,{},[first,document.createRange()],[{}]]) {
+             try { new InputEvent('input',{targetRanges});log.push('accepted') }
+             catch(e){ log.push(e.name) }
+         }
+         console.log(log.join())",
+    );
+    assert_eq!(
+        result,
+        "3,true,true,true,3,3,true,true,true,3,3,true,true,true,3,TypeError,TypeError,TypeError,TypeError"
+    );
+}
+
+#[test]
 fn an_inactive_image_never_selects_a_source_in_the_callers_view() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     page.run(

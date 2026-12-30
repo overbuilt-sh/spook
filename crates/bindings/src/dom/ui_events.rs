@@ -203,10 +203,15 @@ pub const INPUT_EVENT: Interface = event(
         Field("isComposing", Bool),
         Method("getTargetRanges", 0, |cx| {
             let event = cx.state::<Event>()?;
-            // They are only known while the event is on its way.
+            // Only the editor's own range is limited to dispatch.
             let known = event.dispatching.get().then(|| event.field("targetRange"));
-            let ranges = known.filter(|range| range.as_object().is_some());
-            Ok(cx.vm.new_array(ranges.into_iter().collect()).into())
+            let mut ranges: Vec<_> = known.filter(|range| range.is_object()).into_iter().collect();
+            for &(name, value) in event.fields.borrow().iter() {
+                if name == "scriptTargetRange" {
+                    ranges.push(value);
+                }
+            }
+            Ok(cx.vm.new_array(ranges).into())
         }),
     ],
 )
