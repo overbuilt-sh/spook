@@ -72,6 +72,23 @@ fn number_arrows_paint_on_the_hit_tested_side() {
 }
 
 #[test]
+fn ranges_and_carets_follow_the_space_between_scripts() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:0;font:20px/30px monospace}</style><p id=p style='margin:0'>国X</p>
+         <script>function left(){const r=new Range();r.setStart(p.firstChild,1);r.setEnd(p.firstChild,2);
+           return r.getBoundingClientRect().left}
+         const before=left();p.style.textAutospace='normal';const after=left()</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("Math.round((after-before)*100)/100").unwrap(), "2.5");
+    // A click just after the space is before the letter.
+    let at = "document.caretPositionFromPoint(after+1,15).offset";
+    assert_eq!(page.evaluate(at).unwrap(), "1");
+}
+
+#[test]
 fn custom_state_updates_restyle_the_host_its_siblings_and_ancestors() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

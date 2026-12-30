@@ -265,6 +265,7 @@ const COMPUTED: &[&str] = &[
     "table-layout",
     "text-align",
     "text-align-last",
+    "text-autospace",
     "text-box-edge",
     "text-box-trim",
     "text-combine-upright",
