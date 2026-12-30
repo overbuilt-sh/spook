@@ -628,6 +628,10 @@ impl Layout<'_> {
             let least = least.min(own_size.unwrap_or(f32::INFINITY)).min(main.max);
             main.min = main.min.max(least);
         }
+        if matches!(node.content, BoxContent::Table(_) | BoxContent::Captioned(_)) {
+            // Tables never get smaller than what is in them.
+            main.min = main.min.max(content(Intrinsic::Min));
+        }
         main.size = main.clamp(base);
         let tight = alignment.item(across_lines, -1.0);
         let last = alignment.place == Place::LastBaseline;

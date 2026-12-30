@@ -1653,6 +1653,18 @@ fn checkboxes_and_radios_have_a_natural_size() {
 }
 
 #[test]
+fn tables_do_not_shrink_below_their_content() {
+    let size = |css: &str| {
+        let css = format!("table{{border-spacing:0;min-width:0;min-height:0}} td{{padding:0}} {css}");
+        let [_, _, width, height] = flex(&css, "<table id=a><tr><td>aaaaa</table>")[0];
+        [width, height]
+    };
+    assert_eq!(size("#f{width:20px}")[0], 50.0);
+    assert_eq!(size("#a{flex:0 0 10px}")[0], 50.0);
+    assert_eq!(size("#f{flex-direction:column;height:10px}")[1], 20.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
