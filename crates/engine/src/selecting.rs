@@ -1244,11 +1244,7 @@ impl View {
             let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
             let mut to_byte = |node, text: &str, offset, is_end: bool| {
                 let index = offsets.entry(node).or_insert_with(|| Offsets::new(text));
-                if is_end {
-                    index.highlight_end(text, offset)
-                } else {
-                    index.byte(text, offset)
-                }
+                if is_end { index.highlight_end(text, offset) } else { index.byte(text, offset) }
             };
             for &(start, end) in ranges {
                 // Most editor annotations stay within one text node.

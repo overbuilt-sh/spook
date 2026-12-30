@@ -159,9 +159,7 @@ fn wrapped_highlight_skips_trimmed_spaces_and_follows_graphemes_after_reflow() {
 
 #[test]
 fn html_highlights_cover_either_surrogate_half_without_tinting_neighbors() {
-    let mut page = load(
-        "<style>::highlight(note){background:rgba(255,0,0,.5)}</style><p id=word>A😀B</p>",
-    );
+    let mut page = load("<style>::highlight(note){background:rgba(255,0,0,.5)}</style><p id=word>A😀B</p>");
     let plain = draw(&mut page);
     page.evaluate(
         "const t = word.firstChild;

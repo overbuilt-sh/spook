@@ -785,29 +785,30 @@ impl Lines {
             let rows = Self::wrap(face, span.width, fonts, cue, limit, &rules);
             let cost = Row::cost(&rows);
             remaining -= cost;
-            let placed = previous.filter(|_| region_clip.is_none() && !vertical).and_then(|(earlier, old)| {
-                // A timestamp can change ink without moving a surviving cue.
-                // Recheck the row height below in case the font also changed.
-                let index = earlier.iter().position(|(known, _)| {
-                    known == raw
-                        || cue.identity.is_some()
-                            && known.region.is_none()
-                            && known.identity == cue.identity
-                            && known.settings == cue.settings
-                            && known.rtl[0] == raw.rtl[0]
-                            && known.text == raw.text
-                })?;
-                let prior = old.boxes.get(index)?;
-                if whitespace(prior.root) != whitespace(root)
-                    || prior.span != span
-                    || (cue.settings.snap_to_lines
-                        && prior.rows.first().map(|r| r.ruby) != rows.first().map(|r| r.ruby))
-                {
-                    return None;
-                }
-                let rect = prior.placed?;
-                (rect[3] == cost as f32 * step).then_some(rect)
-            });
+            let placed =
+                previous.filter(|_| region_clip.is_none() && !vertical).and_then(|(earlier, old)| {
+                    // A timestamp can change ink without moving a surviving cue.
+                    // Recheck the row height below in case the font also changed.
+                    let index = earlier.iter().position(|(known, _)| {
+                        known == raw
+                            || cue.identity.is_some()
+                                && known.region.is_none()
+                                && known.identity == cue.identity
+                                && known.settings == cue.settings
+                                && known.rtl[0] == raw.rtl[0]
+                                && known.text == raw.text
+                    })?;
+                    let prior = old.boxes.get(index)?;
+                    if whitespace(prior.root) != whitespace(root)
+                        || prior.span != span
+                        || (cue.settings.snap_to_lines
+                            && prior.rows.first().map(|r| r.ruby) != rows.first().map(|r| r.ruby))
+                    {
+                        return None;
+                    }
+                    let rect = prior.placed?;
+                    (rect[3] == cost as f32 * step).then_some(rect)
+                });
             let shadows = rules.track_shadows(face.size);
             boxes.push(CueBox { root, shadows, span, rows, placed, region_clip });
         }
