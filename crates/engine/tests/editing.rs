@@ -3136,6 +3136,72 @@ fn repeated_script_steps_stop_at_the_editor_edges() {
 }
 
 #[test]
+fn deletion_cannot_follow_beforeinput_into_an_independent_nested_editor() {
+    for key in ["Backspace", "Delete"] {
+        let mut page = load(
+            "<div id=q contenteditable>abc<span contenteditable=false>\
+             <span id=inner contenteditable>xyz</span></span>def</div>",
+        );
+        run(
+            &mut page,
+            "const s=getSelection(); q.focus(); s.collapse(q.firstChild,1);
+             let calls=0, edits=0;
+             document.oninput=()=>edits++;
+             q.addEventListener('beforeinput',()=>{
+                 calls++; s.setBaseAndExtent(inner.firstChild,2,inner.firstChild,1)
+             },{once:true})",
+        );
+        keys(&mut page, key);
+        let state = "[q.textContent,calls,edits,s.anchorNode===inner.firstChild,
+                      s.anchorOffset,s.focusOffset].join()";
+        assert_eq!(run(&mut page, state), "abcxyzdef,1,0,true,2,1", "{key}");
+        // An explicit second gesture belongs to the inner editor.
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "inner.textContent"), "xz");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.textContent"), "abcxyzdef");
+    }
+}
+
+#[test]
+fn deletion_preserves_a_selection_when_one_endpoint_becomes_read_only() {
+    for key in ["Backspace", "Delete"] {
+        let mut page = load("<div id=q contenteditable><b id=a>abc</b><i id=b>def</i></div>");
+        run(
+            &mut page,
+            "const s=getSelection(); q.focus(); s.setBaseAndExtent(b.firstChild,2,a.firstChild,1);
+             let edits=0; q.oninput=()=>edits++;
+             q.onbeforeinput=()=>{ b.contentEditable='false' }",
+        );
+        keys(&mut page, key);
+        let state = "[q.textContent,edits,s.anchorNode===b.firstChild,s.anchorOffset,
+                      s.focusNode===a.firstChild,s.focusOffset].join()";
+        assert_eq!(run(&mut page, state), "abcdef,0,true,2,true,1", "{key}");
+    }
+}
+
+#[test]
+fn deletion_can_follow_a_backward_selection_in_the_same_editor_and_undo() {
+    let mut page = load(
+        "<div id=q contenteditable>abc<span contenteditable=false>locked</span>\
+         <b id=leaf contenteditable>xyz</b></div>",
+    );
+    run(
+        &mut page,
+        "const s=getSelection(); q.focus(); s.collapse(q.firstChild,1);
+         q.addEventListener('beforeinput',()=>{
+             s.setBaseAndExtent(leaf.firstChild,2,leaf.firstChild,1)
+         },{once:true})",
+    );
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "q.textContent"), "abclockedxz");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.textContent"), "abclockedxyz");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.textContent"), "abclockedxz");
+}
+
+#[test]
 fn arrow_keys_and_script_selections_cross_read_only_mentions_in_one_step() {
     let mut page =
         load("<div id=q contenteditable>ab<span id=mention contenteditable=false><b>@Lee</b></span>cd</div>");
