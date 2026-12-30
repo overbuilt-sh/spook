@@ -605,6 +605,81 @@ fn expressions_find_nodes() {
 }
 
 #[test]
+fn calendar_fields_expose_utc_dates_and_iso_weeks() {
+    let mut page = page(
+        "<form id=f><input id=d name=day type=date><input id=m type=month>
+         <input id=w type=week><input id=t type=time></form>",
+    );
+    let result = page.run(
+        "let changes = 0;
+         f.oninput = f.onchange = () => changes++;
+         const when = new Date('2021-01-01T20:04:03.015Z');
+         for (const field of [d,m,w,t]) {
+           field.valueAsDate = when;
+           console.log(field.value, field.valueAsDate.toISOString());
+         }
+         w.stepUp();
+         console.log(w.value, w.valueAsDate.toISOString());
+         t.valueAsDate = new Date(-1);
+         console.log(t.value, t.valueAsNumber);
+         m.valueAsDate = new Date(-1);
+         console.log(m.value, m.valueAsNumber, m.valueAsDate.toISOString());
+         console.log(new FormData(f).get('day'), changes);",
+    );
+    assert_eq!(
+        result,
+        "2021-01-01 2021-01-01T00:00:00.000Z\n2021-01 2021-01-01T00:00:00.000Z\n\
+         2020-W53 2020-12-28T00:00:00.000Z\n20:04:03.015 1970-01-01T20:04:03.015Z\n\
+         2021-W01 2021-01-04T00:00:00.000Z\n23:59:59.999 86399999\n\
+         1969-12 -1 1969-12-01T00:00:00.000Z\n2021-01-01 0"
+    );
+}
+
+#[test]
+fn calendar_fields_check_the_internal_date_slot_and_use_the_original_constructor() {
+    let mut page = page("<input id=d type=date required><input id=local type=datetime-local><input id=q>");
+    let result = page.run(
+        "const NativeDate = Date;
+         const chosen = new Date('0024-02-29T23:59:00Z');
+         chosen.valueOf = chosen.getTime = () => { throw Error('hook') };
+         globalThis.Date = function() { throw Error('constructor') };
+         d.valueAsDate = chosen;
+         const a = d.valueAsDate;
+         console.log(d.value, a instanceof NativeDate, a !== d.valueAsDate);
+         a.setTime(0);
+         const failure = (field, value) => {
+           try { field.valueAsDate = value; return 'accepted' } catch(e) { return e.name }
+         };
+         console.log(failure(d, Object.create(NativeDate.prototype)), failure(d, new Proxy(chosen, {})), d.value);
+         console.log(local.valueAsDate, failure(local, chosen), failure(q, null));
+         for (const value of [null, new NativeDate(NaN), undefined]) {
+           d.valueAsDate = chosen;
+           d.valueAsDate = value;
+           console.log(d.valueAsDate === null, d.validity.valueMissing);
+         }",
+    );
+    assert_eq!(
+        result,
+        "0024-02-29 true true\nTypeError TypeError 0024-02-29\nnull InvalidStateError InvalidStateError\n\
+         true true\ntrue true\ntrue true"
+    );
+}
+
+#[test]
+fn calendar_times_normalize_local_strings_and_wrap_before_integer_conversion() {
+    check(
+        "<input id=local type=datetime-local value='2026-11-02 14:00:00.000'><input id=t type=time>",
+        &[
+            ("local.value", "2026-11-02T14:00"),
+            ("(local.value='2020-02-29T01:05:00.090', local.value)", "2020-02-29T01:05:00.09"),
+            ("(local.value='2020-03-01T09:20:00.001', local.value)", "2020-03-01T09:20:00.001"),
+            ("(t.valueAsNumber=2**64, t.valueAsNumber === (2**64 % 86400000))", "true"),
+            ("(t.valueAsNumber=-1, t.value)", "23:59:59.999"),
+        ],
+    );
+}
+
+#[test]
 fn forms_have_values() {
     check(
         "<form id=f><input name=t value=a><input type=checkbox name=c checked><select name=s><option>1<option selected>2</select>

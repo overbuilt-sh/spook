@@ -510,11 +510,19 @@ fn sanitize(element: &Element, value: &str) -> String {
                 && value[1..].bytes().all(|b| b.is_ascii_hexdigit());
             if is_color { value.to_ascii_lowercase() } else { "#000000".to_owned() }
         }
-        kind @ ("date" | "month" | "week" | "time" | "datetime-local") => {
+        "datetime-local" => {
             let normal = value.replacen(' ', "T", 1);
-            let fits = moment(kind, &normal).is_some();
-            if fits && kind == "datetime-local" { normal } else { checked(fits) }
+            if moment("datetime-local", &normal).is_none() {
+                return String::new();
+            }
+            // Keep the written date, even beyond millisecond precision in f64.
+            let (date, time) = normal.split_once('T').unwrap();
+            let time =
+                if time.contains('.') { time.trim_end_matches('0').trim_end_matches('.') } else { time };
+            let time = if time.len() == 8 { time.strip_suffix(":00").unwrap_or(time) } else { time };
+            format!("{date}T{time}")
         }
+        kind @ ("date" | "month" | "week" | "time") => checked(moment(kind, value).is_some()),
         _ => value.to_owned(),
     }
 }
@@ -613,7 +621,6 @@ fn moment(kind: &str, text: &str) -> Option<f64> {
 }
 
 fn moment_text(kind: &str, value: f64) -> String {
-    let value = value.floor() as i64;
     let clock = |millis: i64| {
         let (seconds, rest) = (millis / 1000, millis % 1000);
         let mut text = format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60);
@@ -626,6 +633,11 @@ fn moment_text(kind: &str, value: f64) -> String {
         text
     };
     const DAY: i64 = 86_400_000;
+    // A clock wraps at midnight even for numbers outside the range of i64.
+    if kind == "time" {
+        return clock(value.floor().rem_euclid(DAY as f64) as i64);
+    }
+    let value = value.floor() as i64;
     let (year, month, day) = date_of(value.div_euclid(DAY));
     let date = format!("{year:04}-{month:02}-{day:02}");
     match kind {
@@ -637,7 +649,6 @@ fn moment_text(kind: &str, value: f64) -> String {
                 [year + 1, year, year - 1].into_iter().find(|y| first_monday(*y) <= day).unwrap_or(year);
             format!("{year:04}-W{:02}", (day - first_monday(year)) / 7 + 1)
         }
-        "time" => clock(value.rem_euclid(DAY)),
         _ => format!("{date}T{}", clock(value.rem_euclid(DAY))),
     }
 }
@@ -761,6 +772,61 @@ pub fn text_value(cx: &mut Cx) -> JsResult {
 
 pub fn set_text_value(cx: &mut Cx) -> JsResult {
     let (node, text) = (cx.this_node()?, cx.string_not_null(0)?);
+    set_value(cx, node, &text);
+    Ok(Value::Undefined)
+}
+
+fn has_date(kind: &str) -> bool {
+    matches!(kind, "date" | "month" | "week" | "time")
+}
+
+/// <https://html.spec.whatwg.org/multipage/input.html#dom-input-valueasdate>
+pub fn value_as_date(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let millis = {
+        let document = cx.world.document.borrow();
+        let Some(kind) = document.element(node).map(Element::input_type).filter(|k| has_date(k)) else {
+            return Ok(Value::Null);
+        };
+        let text = value(&document, node);
+        if kind == "month" {
+            // valueAsNumber counts months; valueAsDate denotes the first UTC day.
+            moment("date", &format!("{text}-01"))
+        } else {
+            moment(kind, &text)
+        }
+    };
+    match millis {
+        Some(ms) if ms.abs() <= 8.64e15 => cx.vm.new_date(ms),
+        _ => Ok(Value::Null),
+    }
+}
+
+pub fn set_value_as_date(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let value = cx.arg(0);
+    if !matches!(value, Value::Null | Value::Undefined | Value::Object(_)) {
+        return cx.type_error("Expected a Date object or null");
+    }
+    let kind = cx.world.document.borrow().element(node).map_or("text", Element::input_type);
+    if !has_date(kind) {
+        return cx.throw("InvalidStateError", "This kind of input has no date");
+    }
+    let millis = match value {
+        Value::Null | Value::Undefined => f64::NAN,
+        _ => match cx.vm.date_value(value) {
+            Some(time) => time,
+            None => return cx.type_error("Expected a Date object"),
+        },
+    };
+    let text = if millis.is_nan() {
+        String::new()
+    } else if kind == "month" {
+        let (year, month, _) = date_of((millis as i64).div_euclid(86_400_000));
+        format!("{year:04}-{month:02}")
+    } else {
+        moment_text(kind, millis)
+    };
     set_value(cx, node, &text);
     Ok(Value::Undefined)
 }

@@ -413,6 +413,19 @@ impl Vm {
         self.heap.new_object(prototype, Kind::Ordinary)
     }
 
+    /// Construct a fresh Date in this realm even when script replaced globalThis.Date.
+    pub fn new_date(&mut self, millis: f64) -> JsResult {
+        self.construct_object(self.intrinsics().date.into(), &[millis.into()])
+    }
+
+    /// Read [[DateValue]] without invoking any of the object's methods.
+    pub fn date_value(&self, value: Value) -> Option<f64> {
+        match self.heap[value.as_object()?].kind {
+            Kind::Date(millis) => Some(millis),
+            _ => None,
+        }
+    }
+
     /// An object that stands for something of the host's, found again by `id` and `data`.
     pub fn new_host_object(
         &mut self,

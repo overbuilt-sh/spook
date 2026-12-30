@@ -1633,7 +1633,7 @@ pub const INPUT: Interface = html(
         Reflect("defaultValue", "value", Str),
         Attr("value", forms::input_value, forms::set_input_value),
         Attr("valueAsNumber", forms::value_as_number, forms::set_value_as_number),
-        Attr("valueAsDate", |_| Ok(Value::Null), |_| Ok(Value::Undefined)),
+        Attr("valueAsDate", forms::value_as_date, forms::set_value_as_date),
         Reflect("width", "width", ULong(0)),
         Method("stepUp", 0, |cx| forms::step(cx, 1.0)),
         Method("stepDown", 0, |cx| forms::step(cx, -1.0)),
