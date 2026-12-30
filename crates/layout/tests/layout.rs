@@ -1501,6 +1501,17 @@ fn stretched_tables_have_room_for_their_captions() {
 }
 
 #[test]
+fn baseline_is_start_for_positioned_flex_children() {
+    let top = |css: &str| {
+        let css = format!("#f{{height:60px;{css}}} #a{{position:absolute}}");
+        flex(&css, "<div id=a>a</div>")[0][1]
+    };
+    assert_eq!(top("align-items:baseline"), 0.0);
+    assert_eq!(top("align-items:baseline;flex-wrap:wrap-reverse"), 0.0);
+    assert_eq!(top("align-items:flex-start;flex-wrap:wrap-reverse"), 40.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

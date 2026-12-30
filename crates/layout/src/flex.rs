@@ -186,6 +186,8 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
     let cross = match flex.align_of(&node.style.flex).item(across, 0.0) {
         Align::Center => 0.5,
         Align::End => 1.0,
+        // This falls back to `start`, which stays where it is.
+        Align::Baseline if flex.wrap == FlexWrap::WrapReverse => 1.0,
         _ => 0.0,
     };
     let [reverse, wrap_reverse] = directions(container);
