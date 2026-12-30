@@ -1496,8 +1496,10 @@ impl View {
             // A change of selector can also affect only highlight rules.
             let document = self.document.borrow();
             let mut hash = DefaultHasher::new();
-            let Interaction { hovered, active, focused, focus_visible, target } = document.interaction();
-            (stamp, document.version(), hovered, active, focused, focus_visible, target).hash(&mut hash);
+            let Interaction { hovered, active, keyboard_active, focused, focus_visible, target } =
+                document.interaction();
+            (stamp, document.version(), hovered, active, keyboard_active, focused, focus_visible, target)
+                .hash(&mut hash);
             (self.sheets.borrow().generation, self.container_changes.get()).hash(&mut hash);
             hash.finish()
         });
