@@ -610,6 +610,9 @@ pub trait Embedder {
     /// The same, with inline and block alignment in each scrolling box.
     fn scroll_into_view(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
 
+    /// Only scroll the innermost scrolling box, which may be the viewport.
+    fn scroll_into_nearest(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
+
     /// Asks to be run again after some time, or as soon as possible.
     fn wake_after(&self, delay: Duration);
 

@@ -1388,6 +1388,67 @@ fn scrolling_brings_elements_into_view() {
 }
 
 #[test]
+fn nearest_container_stops_before_the_outer_box_and_viewport() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin:0; height:1200px }
+         #outer, #inner { height:100px; overflow:auto }
+         #inner { scroll-padding-top:7px }
+         #part { height:20px; scroll-margin-top:5px }
+         .space { height:300px }</style>
+         <div class=space></div><div id=outer><div style='height:200px'></div>
+         <div id=inner><div style='height:150px'></div><div id=part></div><div class=space></div></div>
+         <div class=space></div></div>",
+        None,
+    );
+    let setup = "const offsets = () => [inner.scrollTop, outer.scrollTop, scrollY].join();
+        part.scrollIntoView({container:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(setup).unwrap(), "138,0,0");
+    // A second request requires no movement in the inner box.
+    let again = "part.scrollIntoView({container:'nearest', block:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(again).unwrap(), "138,0,0");
+    for options in ["{container:'all'}", "", "true"] {
+        let script = format!(
+            "scrollTo(0,0); outer.scrollTop = inner.scrollTop = 0;
+             part.scrollIntoView({options}); offsets()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), "138,207,300", "{options}");
+    }
+}
+
+#[test]
+fn nearest_container_distinguishes_hidden_from_clip_and_falls_back_to_the_viewport() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin:0; height:1200px }
+         #wrap { overflow:hidden; height:80px }</style>
+         <div style='height:350px'></div><div id=wrap><div id=part style='height:20px'></div></div>",
+        None,
+    );
+    let reveal = "part.scrollIntoView({container:'nearest'}); scrollY";
+    assert_eq!(page.evaluate(reveal).unwrap(), "0");
+    page.evaluate("wrap.style.overflow = 'clip'").unwrap();
+    assert_eq!(page.evaluate(reveal).unwrap(), "350");
+}
+
+#[test]
+fn scroll_container_conversion_precedes_inline_and_any_scrolling() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<div style='height:600px'></div><p id=part>target</p>", None);
+    let script = "const seen = [];
+        try {
+            part.scrollIntoView({
+                get inline() { seen.push('inline'); return 'end' },
+                get container() { seen.push('container'); return 'parent' },
+                get block() { seen.push('block'); return 'start' },
+                get behavior() { seen.push('behavior'); return 'instant' }
+            });
+        } catch (error) { seen.push(error.name) }
+        seen.concat(scrollY).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "behavior,block,container,TypeError,0");
+}
+
+#[test]
 fn fragments_align_each_scrollport_in_its_own_writing_mode() {
     for (writing, expected) in [("vertical-rl", "-185,215,25"), ("vertical-lr", "185,215,25")] {
         let mut page = Page::new(300.0, 200.0);

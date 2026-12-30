@@ -114,13 +114,15 @@ enum Placement {
     Physical([Alignment; 2]),
     /// Inline and block, for fragments and scrollIntoView.
     Logical([Alignment; 2]),
+    /// Logical alignment limited to the first scrolling box.
+    NearestContainer([Alignment; 2]),
 }
 
 impl Placement {
     fn physical(&self, style: Option<&ComputedStyle>) -> [Alignment; 2] {
         let [inline, block] = match *self {
             Self::Physical(place) => return place,
-            Self::Logical(place) => place,
+            Self::Logical(place) | Self::NearestContainer(place) => place,
         };
         let Some(style) = style else { return [inline, block] };
         let orient = |align, side| match (align, style.writing.side(side)) {
@@ -1603,7 +1605,7 @@ impl View {
         if let Some((around, container)) = &self.around
             && let Some(around) = around.upgrade()
         {
-            around.bring_into_view(*container, [Alignment::Nearest; 2], Behavior::Instant);
+            around.scroll_into_view(*container, [Alignment::Nearest; 2], Behavior::Instant);
         }
     }
 
@@ -2341,7 +2343,7 @@ impl View {
 
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
-    fn bring_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
+    fn bring_into_view(&self, node: NodeId, placement: Placement, behavior: Behavior) {
         let style = self.style_of(node);
         let snaps = style.as_ref().is_some_and(|style| style.scroll.snap_align != [None; 2]);
         // A transform may have moved the snap area since the last layout.
@@ -2362,7 +2364,7 @@ impl View {
             let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
-        self.bring(link, snaps.then_some(node), &rect, margin, Placement::Logical(place), behavior);
+        self.bring(link, snaps.then_some(node), &rect, margin, placement, behavior);
     }
 
     /// Scrolls everything around something that `link` moves.
@@ -2469,6 +2471,11 @@ impl View {
                 } else if moves {
                     self.scroll_with(target, Scrolling { to, behavior, is_relative: false });
                 }
+            }
+            // The boundary is the box itself, even if the target is already
+            // aligned or the scroll range clamps the requested movement.
+            if matches!(placement, Placement::NearestContainer(_)) {
+                return;
             }
             let (now, then) = (self.offset(target), self.destination(target));
             (0..2).for_each(|axis| ahead[axis] += f64::from(then[axis] - now[axis]));
@@ -3094,7 +3101,11 @@ impl Embedder for View {
     }
 
     fn scroll_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
-        self.bring_into_view(node, place, behavior);
+        self.bring_into_view(node, Placement::Logical(place), behavior);
+    }
+
+    fn scroll_into_nearest(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
+        self.bring_into_view(node, Placement::NearestContainer(place), behavior);
     }
 
     fn wake_after(&self, delay: Duration) {
