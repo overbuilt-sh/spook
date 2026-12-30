@@ -179,6 +179,10 @@ impl Convolver {
     }
 
     pub fn process(&mut self, io: &mut Io) -> Activity {
+        // Scripts can take the samples out of a buffer before this gets them.
+        if self.parts.is_empty() {
+            return Activity::IDLE;
+        }
         let input = &io.inputs[0];
         let end = io.frame + io.frames as u64;
         let is_heard = |last: Option<u64>| last.is_some_and(|last| last + self.frames as u64 > io.frame);
@@ -293,6 +297,14 @@ mod tests {
             (state >> 16) as f32 / 65_536.0 - 0.5
         };
         (0..count).map(|_| next()).collect()
+    }
+
+    #[test]
+    fn a_response_without_samples_makes_no_sound() {
+        for channels in [&[&[][..]][..], &[&[], &[]]] {
+            let mut convolver = Convolver::new(&sound(channels, 48_000.0), true, 128, &Ledger::default()).unwrap();
+            assert!(run(&mut convolver, &[noise(256, 1)], 128).iter().all(Vec::is_empty));
+        }
     }
 
     /// What comes out for some input channels, until it is over.
