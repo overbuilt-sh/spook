@@ -4642,6 +4642,54 @@ fn formatting_commands_reject_locked_and_independent_editor_ranges() {
 }
 
 #[test]
+fn link_history_rechecks_protected_children_outside_the_selection() {
+    for redo in [false, true] {
+        let mut page = load(
+            "<div id=q contenteditable><a href='old'><b id=t>abc</b><span id=tail>def</span></a></div>",
+        );
+        run(&mut page, "q.focus(); getSelection().setBaseAndExtent(t.firstChild,1,t.firstChild,2)");
+        assert_eq!(run(&mut page, "document.execCommand('createLink',false,'new')"), "true");
+        if redo {
+            press(&mut page, "z", COMMAND);
+        }
+        run(
+            &mut page,
+            "let edits=0; q.oninput=()=>edits++;
+             q.addEventListener('beforeinput',()=>{tail.contentEditable='false'},{once:true});
+             const state=()=>[q.firstChild.getAttribute('href'),edits].join()",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "state()"), if redo { "old,0" } else { "new,0" });
+        assert_eq!(run(&mut page, "document.queryCommandEnabled('unlink')"), "false");
+        run(&mut page, "tail.contentEditable='inherit'");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "state()"), if redo { "new,1" } else { "old,1" });
+    }
+}
+
+#[test]
+fn unlink_during_keyboard_formatting_preserves_markup_and_undo() {
+    let mut page = load("<div id=q contenteditable><a href='old'><b id=t>abc</b></a></div>");
+    run(
+        &mut page,
+        "q.focus(); getSelection().setBaseAndExtent(t.firstChild,1,t.firstChild,2);
+         const original=q.innerHTML;
+         q.addEventListener('beforeinput',()=>document.execCommand('unlink'),{once:true})",
+    );
+    press(&mut page, "i", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<b id=\"t\">abc</b>");
+    run(&mut page, "q.contentEditable='plaintext-only'");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.querySelector('a')===null"), "true");
+    run(&mut page, "q.contentEditable='true'; q.focus()");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), "<b id=\"t\">abc</b>");
+}
+
+#[test]
 fn link_commands_update_a_nested_selection_without_losing_inline_markup() {
     let mut page = load("<div id=q contenteditable><a href='old'>a<b><i id=t>xyz</i></b>c</a></div>");
     run(
