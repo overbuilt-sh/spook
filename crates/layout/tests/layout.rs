@@ -2763,6 +2763,17 @@ fn positioned_boxes_at_the_end_are_in_the_column_where_they_start() {
 }
 
 #[test]
+fn inline_boxes_move_after_they_are_cut() {
+    let css = format!(
+        "{COLUMNS} #s{{position:relative;top:30px;left:10px}}\
+         #t{{position:absolute;top:0;left:0;width:50px;height:150px}}"
+    );
+    let body = "<div id=m><span id=s>a<div id=t></div></span></div>";
+    assert_eq!(boxes(&css, body, "s")[0][..2], [10.0, 30.0]);
+    assert_eq!(boxes(&css, body, "t"), [[10.0, 30.0, 50.0, 100.0], [110.0, 30.0, 50.0, 50.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

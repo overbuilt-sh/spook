@@ -12,7 +12,7 @@ pub mod transform;
 use crate::align::{clamp_baseline, static_part};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
-use crate::breaks::LineSpan;
+use crate::breaks::{Breaking, LineSpan};
 use crate::clamp::Clamp;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
@@ -214,7 +214,8 @@ fn as_atomic(
     let margin = laid.margin;
     laid.fragment.rect.x = margin.left;
     laid.fragment.rect.y = margin.top;
-    laid.fragment.shift(relative_offset(&node.style, width, height, block.rtl));
+    let moved = relative_offset(&node.style, width, height, block.rtl);
+    laid.fragment.relate(moved);
     let outer = margin.top + laid.fragment.rect.height + margin.bottom;
     let is_flipped = block.writing.is_flipped();
     let is_central = block.font().vertical.is_some();
@@ -1654,7 +1655,12 @@ impl Lines<'_> {
             children: children.into(),
         };
         let [x, y] = relative_offset(style, self.width, self.height, self.block.rtl);
-        fragment.shift([x, if is_flipped { -y } else { y }]);
+        if self.layout.cutting.get() && [x, y] != [0.0; 2] {
+            // This waits until all is cut. The line can be turned over before.
+            fragment.breaking = Some(Box::new(Breaking { moved: [x, y], ..Breaking::default() }));
+        } else {
+            fragment.shift([x, if is_flipped { -y } else { y }]);
+        }
         fragment
     }
 }

@@ -1898,6 +1898,17 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
         breaking.lines = lines;
         breaking.groups = groups.unwrap_or_default();
     }
+    if is_whole && moved != [0.0; 2] {
+        // They are no longer in the box that they move with.
+        let contains_fixed = fragment.style.contains_fixed();
+        for inner in
+            found.iter_mut().filter(|inner| contains_fixed || inner.style.position != Position::Fixed)
+        {
+            if let Some(breaking) = &mut inner.breaking {
+                breaking.moved = [breaking.moved[0] + moved[0], breaking.moved[1] + moved[1]];
+            }
+        }
+    }
     if !is_whole {
         let (rest, own) = found.into_iter().partition(leaves);
         found = rest;
