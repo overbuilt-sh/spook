@@ -103,6 +103,8 @@ pub struct Texts {
     of_node: HashMap<NodeId, Vec<usize>>,
     /// The nodes with text.
     order: Vec<NodeId>,
+    /// These still separate lines, but are not caret or pointer targets.
+    hidden_breaks: HashSet<NodeId>,
 }
 
 impl Run {
@@ -312,7 +314,13 @@ impl Texts {
         let link = around.enter(movers, fragment);
         let first = self.runs.len();
         if let FragmentContent::Text { text, rtl, origin, .. } = &fragment.content {
-            let Some(origin) = origin.filter(|_| fragment.style.visible) else { return };
+            let Some(origin) = *origin else { return };
+            if !fragment.style.visible {
+                if fragment.node == Some(origin.node) {
+                    self.hidden_breaks.insert(origin.node);
+                }
+                return;
+            }
             let known = self.of_node.entry(origin.node).or_insert_with(|| {
                 self.order.push(origin.node);
                 Vec::new()
@@ -1038,7 +1046,9 @@ impl View {
         let mut out = String::new();
         // Line breaks that are only needed if text follows.
         let mut breaks = 0;
-        let mut ends_inside = false;
+        // Only a collapsed space can disappear at the end of a line. Text
+        // from a preformatted run keeps all its spaces, including the last.
+        let mut trim_space = false;
         // A range around a component does not include the component's own
         // shadow text. Explicit cross-tree selections can traverse the trees
         // containing either endpoint, including their common document.
@@ -1049,8 +1059,8 @@ impl View {
                 || roots[0] != roots[1]
                     && roots.iter().any(|&own| document.is_shadow_including_ancestor(root, own))
         };
-        // Two visible spaces separated by an unselectable word still occupy
-        // two positions. Text with no layout at all never separates them.
+        // A skipped word or preserved space keeps neighboring collapsible
+        // spaces apart. Text with no layout at all never separates them.
         let mut separated = false;
         let around = |node: NodeId| {
             let style = styles.map().get(&node)?;
@@ -1093,7 +1103,6 @@ impl View {
                 let (text, rest) = rest.split_at(part.end - part.start);
                 // Spaces in the middle of text are seen.
                 let starts_inside = before.ends_with(|c: char| !c.is_ascii_whitespace());
-                ends_inside = rest.contains(|c: char| !c.is_ascii_whitespace());
                 let space = style.white_space;
                 let mut words = String::with_capacity(text.len());
                 for c in text.chars().filter(|c| *c != '\u{ad}') {
@@ -1112,26 +1121,33 @@ impl View {
                 if words.is_empty() {
                     return;
                 }
-                separated = false;
+                separated = !space.collapses_spaces() && words.ends_with([' ', '\t']);
                 if breaks > 0 {
-                    out.truncate(out.trim_end_matches(' ').len());
+                    if trim_space {
+                        out.pop();
+                    }
                     if !out.is_empty() {
                         let present = usize::from(out.ends_with('\n'));
                         out.extend(std::iter::repeat_n('\n', breaks - present));
                     }
                     breaks = 0;
                 }
+                trim_space = space.collapses_spaces() && words.ends_with(' ') && rest.trim_ascii().is_empty();
                 out.push_str(&words);
             }
             Visit::Enter(node) => {
                 if document.element(node).is_some_and(|e| e.is_html("br")) {
                     // Styles alone cannot tell whether the break is under a
                     // hidden ancestor, unslotted, or display:contents.
-                    if texts.is_break(node)
+                    if (texts.is_break(node) || texts.hidden_breaks.contains(&node))
                         && included(node)
                         && styles.map().get(&node).is_some_and(|s| s.used_user_select != UserSelect::None)
                         && !document.is_inert(node)
                     {
+                        if trim_space {
+                            out.pop();
+                            trim_space = false;
+                        }
                         if !out.is_empty() {
                             out.extend(std::iter::repeat_n('\n', breaks));
                         }
@@ -1149,13 +1165,14 @@ impl View {
                 let is_cell = style.display == Display::Cell;
                 if is_cell && breaks == 0 && !out.is_empty() && !out.ends_with(['\n', '\t']) {
                     out.push('\t');
+                    trim_space = false;
                 }
                 breaks = breaks.max(space);
             }
             Visit::Leave(node) => breaks = breaks.max(around(node).unwrap_or(0)),
         });
-        if !ends_inside {
-            out.truncate(out.trim_end_matches(' ').len());
+        if trim_space {
+            out.pop();
         }
         out
     }

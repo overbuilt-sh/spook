@@ -203,6 +203,42 @@ fn selected_lines_follow_layout_while_ranges_keep_their_source_text() {
 }
 
 #[test]
+fn line_breaks_can_separate_selected_lines_without_showing_their_contents() {
+    let mut page = load("<div id=q>a <span id=h style='visibility:hidden'>hide<br>hide</span>b</div>");
+    let all = "const s=getSelection();s.selectAllChildren(q);String(s)";
+    assert_eq!(page.evaluate(all).as_deref(), Ok("a\nb"));
+    assert_eq!(page.copy(false).unwrap().text, "a\nb");
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("a hidehideb"));
+    assert_eq!(page.evaluate("h.hidden=true;String(s)").as_deref(), Ok("a b"));
+    assert_eq!(page.evaluate("h.hidden=false;h.inert=true;String(s)").as_deref(), Ok("a b"));
+    let change = "h.inert=false;h.style.userSelect='none';String(s)";
+    assert_eq!(page.evaluate(change).as_deref(), Ok("a b"));
+}
+
+#[test]
+fn plain_text_copies_preserve_preformatted_spaces_and_source_case() {
+    let mut page = load("<div id=q><pre> hi </pre>there <br>next</div>");
+    let all = "const s=getSelection();s.selectAllChildren(q);String(s)";
+    assert_eq!(page.evaluate(all).as_deref(), Ok(" hi \nthere\nnext"));
+    assert_eq!(page.copy(false).unwrap().text, " hi \nthere\nnext");
+    for mode in ["pre", "pre-wrap", "break-spaces"] {
+        let set =
+            format!("q.style.whiteSpace='{mode}';q.textContent='a\\t  ';s.selectAllChildren(q);String(s)");
+        assert_eq!(page.evaluate(&set).as_deref(), Ok("a\t  "), "{mode}");
+        assert_eq!(page.copy(false).unwrap().text, "a\t  ");
+        let part = "s.setBaseAndExtent(q.firstChild,3,q.firstChild,0);String(s)";
+        assert_eq!(page.evaluate(part).as_deref(), Ok("a\t "));
+    }
+    let mixed = "q.style.whiteSpace='normal';q.innerHTML='<span style=\"white-space:pre\">a  </span> b  ';\
+                 s.selectAllChildren(q);String(s)";
+    assert_eq!(page.evaluate(mixed).as_deref(), Ok("a   b"));
+    page.evaluate("q.style.textTransform='uppercase';q.textContent='straße   so';s.selectAllChildren(q)")
+        .unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "straße so");
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("straße   so"));
+}
+
+#[test]
 fn only_visible_selectable_text_is_copied_even_when_the_result_is_empty() {
     let mut page = load("<div id=q contenteditable>one <span id=secret hidden>two</span> three</div>");
     page.evaluate("q.focus();const s=getSelection();s.selectAllChildren(q)").unwrap();
