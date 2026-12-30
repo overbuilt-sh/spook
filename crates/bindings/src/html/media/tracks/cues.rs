@@ -118,7 +118,7 @@ impl Collection {
                 settings.line = Some(auto_line);
             }
             let interval = cue.start.get()..cue.end.get();
-            let (mut caption, wake) = webvtt::Caption::sample(&data, settings, interval, time);
+            let (mut caption, wake) = webvtt::Caption::for_display(&data, settings, interval, time);
             caption.identity = entry.object.as_object().map(|object| (object.to_bits(), entry.order));
             if caption.settings.size > 0.0 && !caption.text.trim_ascii().is_empty() {
                 if caption.settings.vertical.is_empty() {

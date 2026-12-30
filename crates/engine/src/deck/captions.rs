@@ -2,9 +2,10 @@
 //! display items have no hit regions and are never part of the decoded frame.
 
 use super::Area;
-use spook_css::LineHeight;
 use spook_css::decoration::{LineStyle, TextDecoration, Thickness};
+use spook_css::text::Spaces;
 use spook_css::{Color, ComputedStyle, CueClasses, CueStyle, FontFamily, FontRequest, FontStyle, Viewport};
+use spook_css::{LineHeight, WhiteSpace};
 use spook_graphics::{DisplayItem, Radii};
 use spook_html::webvtt::{self, CaptionStyle, MAX_CAPTION_ROWS, Settings};
 use spook_text::{FontMetrics, Fonts, ShapedText, TextShaper};
@@ -456,6 +457,53 @@ impl Span {
     }
 }
 
+fn whitespace(root: CueStyle) -> WhiteSpace {
+    WhiteSpace { spaces: root.spaces.unwrap_or(Spaces::PreserveBreaks), wraps: root.wraps.unwrap_or(true) }
+}
+
+/// Transform decoded data only after the track and document cascade. Map
+/// byte boundaries once so spans, timestamps and ruby stay on the same text.
+fn formatted(cue: &webvtt::Caption, space: WhiteSpace) -> std::borrow::Cow<'_, webvtt::Caption> {
+    use std::borrow::Cow;
+    let collapse = space.collapses_spaces();
+    let discard = space.spaces == Spaces::Discard;
+    if !cue.text.contains('\t')
+        && (space.preserves_newlines() || !cue.text.contains('\n'))
+        && (!collapse || !cue.text.contains("  "))
+        && (!discard || !cue.text.contains(' '))
+    {
+        return Cow::Borrowed(cue);
+    }
+    let mut result = cue.clone();
+    let mut offsets = vec![0; cue.text.len() + 1];
+    let text = &mut result.text;
+    text.clear();
+    for (i, c) in cue.text.char_indices() {
+        offsets[i] = text.len();
+        match c {
+            '\n' if space.preserves_newlines() => text.push('\n'),
+            ' ' | '\t' | '\n' if discard || collapse && text.ends_with(' ') => {}
+            ' ' | '\t' | '\n' => text.push(' '),
+            _ => text.push(c),
+        }
+    }
+    offsets[cue.text.len()] = text.len();
+    result.spans.retain_mut(|span| {
+        span.range = offsets[span.range.start]..offsets[span.range.end];
+        !span.range.is_empty()
+    });
+    result.ruby.retain_mut(|pair| {
+        pair.start = offsets[pair.start];
+        pair.annotation = offsets[pair.annotation];
+        pair.end = offsets[pair.end];
+        pair.start < pair.annotation && pair.annotation < pair.end
+    });
+    if !space.preserves_newlines() {
+        result.rtl[0] = cue.joined_rtl;
+    }
+    Cow::Owned(result)
+}
+
 impl Lines {
     fn new(
         font: FontRequest,
@@ -485,6 +533,11 @@ impl Lines {
             if remaining == 0 {
                 break;
             }
+            let rules = classes.with_track(&track.for_viewport(viewport));
+            let root = rules.root_style();
+            let raw = cue;
+            let formatted = formatted(raw, whitespace(root));
+            let cue = formatted.as_ref();
             let region_clip = cue.region.map(|region| geometry.region(region));
             let mut span = Span::anchored(&cue.settings, cue.rtl[0], region_clip.map_or(width, |r| r[2]));
             if let Some([x, _, w, h]) = region_clip {
@@ -498,8 +551,6 @@ impl Lines {
                 }
             }
             let limit = if region_clip.is_some() { remaining } else { remaining.min(capacity) };
-            let rules = classes.with_track(&track.for_viewport(viewport));
-            let root = rules.root_style();
             let local_font;
             let face = if root.weight.is_some() || root.slant.is_some() {
                 local_font = styled_font(&font, CaptionStyle::default(), root);
@@ -514,15 +565,19 @@ impl Lines {
                 // A timestamp can change ink without moving a surviving cue.
                 // Recheck the row height below in case the font also changed.
                 let index = earlier.iter().position(|(known, _)| {
-                    known == cue
+                    known == raw
                         || cue.identity.is_some()
                             && known.region.is_none()
                             && known.identity == cue.identity
                             && known.settings == cue.settings
-                            && known.rtl[0] == cue.rtl[0]
-                            && known.text == cue.text
+                            && known.rtl[0] == raw.rtl[0]
+                            && known.text == raw.text
                 })?;
-                let rect = old.boxes.get(index)?.placed?;
+                let prior = old.boxes.get(index)?;
+                if whitespace(prior.root) != whitespace(root) || prior.span != span {
+                    return None;
+                }
+                let rect = prior.placed?;
                 (rect[3] == cost as f32 * step).then_some(rect)
             });
             boxes.push(CueBox { root, span, rows, placed, region_clip });
@@ -577,13 +632,16 @@ impl Lines {
         limit: usize,
         classes: &CueClasses,
     ) -> Vec<Row> {
-        let mut rows = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         if width <= 0.0 || limit == 0 {
             return rows;
         }
         // Resolve each bounded span once, outside width probes and balancing.
+        let root = classes.root_style();
+        let space = whitespace(root);
+        let collapse = space.collapses_spaces();
         let inherited = CueStyle {
-            underline: classes.root_style().underline.filter(|&under| under),
+            underline: root.underline.filter(|&under| under),
             ..CueStyle::default()
         };
         let base = classes.apply(inherited, &cue.language, &[]);
@@ -635,9 +693,15 @@ impl Lines {
         let mut remaining = limit.min(MAX_CAPTION_ROWS);
         let mut offset = 0;
         for (index, line) in cue.text.split_inclusive('\n').enumerate() {
-            let line_end = offset + line.trim_ascii_end().len();
+            let start = offset;
             offset += line.len();
-            let line = line.trim_ascii();
+            let line = line.strip_suffix('\n').unwrap_or(line);
+            let line = if collapse { line.trim_end_matches(' ') } else { line };
+            let line_end = start + line.len();
+            let line = if collapse { line.trim_start_matches(' ') } else { line };
+            if line.is_empty() && offset == cue.text.len() && !cue.text.ends_with('\n') {
+                break;
+            }
             if line.is_empty() {
                 if remaining == 0 {
                     return Vec::new();
@@ -650,7 +714,7 @@ impl Lines {
             let mut breaks = Vec::new();
             let mut rest = line;
             while !rest.is_empty() {
-                if remaining == 0 {
+                if remaining == 0 && (space.wraps || rows.len() == first) {
                     return Vec::new();
                 }
                 // Prefer a Unicode line break, then a grapheme boundary for
@@ -664,6 +728,34 @@ impl Lines {
                 }
                 let Some(&last) = ends.last() else { return Vec::new() };
                 let full = Row::shape(fonts, font, styled, start, &ends);
+                if !space.wraps {
+                    // Keep the same 256-grapheme probes. Append subsequent
+                    // chunks to one clipped row instead of soft wrapping.
+                    if rows.len() == first {
+                        let cost = 1 + usize::from(full.ruby);
+                        if cost > remaining {
+                            return Vec::new();
+                        }
+                        remaining -= cost;
+                        rows.push(full);
+                    } else {
+                        let row = &mut rows[first];
+                        if full.ruby && !row.ruby {
+                            if remaining == 0 {
+                                return Vec::new();
+                            }
+                            remaining -= 1;
+                            row.ruby = true;
+                        }
+                        for mut run in full.runs {
+                            run.x += row.width;
+                            row.runs.push(run);
+                        }
+                        row.width += full.width;
+                    }
+                    rest = &rest[last..];
+                    continue;
+                }
                 let end = if full.width <= width && last == rest.len() {
                     last
                 } else {
@@ -682,7 +774,9 @@ impl Lines {
                     // Most captions fit a single line. Only segment a paragraph
                     // when it actually needs a break, and reuse its offsets.
                     if breaks.is_empty() {
-                        breaks.extend(linebreaks(line).map(|(at, _)| line[..at].trim_ascii_end().len()));
+                        breaks.extend(linebreaks(line).map(|(at, _)| {
+                            if collapse { line[..at].trim_end_matches(' ').len() } else { at }
+                        }));
                     }
                     let consumed = line.len() - rest.len();
                     choices[..fits]
@@ -704,10 +798,17 @@ impl Lines {
                 }
                 remaining -= cost;
                 rows.push(row);
-                rest = rest[end..].trim_ascii_start();
+                rest = &rest[end..];
+                if collapse {
+                    rest = rest.trim_start_matches(' ');
+                }
             }
             let paragraph = &mut rows[first..];
-            if paragraph.len() == 2 && line.len() <= 256 && !paragraph.iter().any(|row| row.ruby) {
+            if collapse
+                && paragraph.len() == 2
+                && line.len() <= 256
+                && !paragraph.iter().any(|row| row.ruby)
+            {
                 let start = line_end - line.len();
                 Self::balance(font, fonts, styled, start, line, &breaks, paragraph);
             }
@@ -752,7 +853,7 @@ impl Lines {
         let mid = choices.partition_point(|&i| rows[0].prefix_width(fonts, font, &line[..i]) < target);
         let mut best = widest;
         for &at in choices.iter().skip(mid.saturating_sub(1)).take(2) {
-            let tail = line[at..].trim_ascii_start();
+            let tail = line[at..].trim_start_matches(' ');
             let right_ends: Vec<_> = tail.grapheme_indices(true).map(|(i, g)| i + g.len()).collect();
             let right = Row::shape(fonts, font, cue, start + line.len() - tail.len(), &right_ends);
             let count = ends.partition_point(|&end| end <= at);
@@ -1327,6 +1428,54 @@ mod tests {
         assert!(rows[1].runs[0].underline.is_none());
         assert_eq!(&*rows[2].runs[0].shaped.text, "Y");
         assert!(rows[2].runs[0].underline.is_some());
+    }
+
+    #[test]
+    fn white_space_reflows_decoded_spans_ruby_and_paragraph_direction() {
+        let source = "1  \r\n<b>  שלום</b>\t<ruby>字<rt>じ</ruby>&nbsp;X";
+        let (cue, _) = webvtt::Caption::for_display(source, Settings::default(), 0.0..2.0, 0.0);
+        let normal = formatted(&cue, WhiteSpace::NORMAL);
+        assert_eq!(normal.text, "1 שלום 字じ\u{a0}X");
+        assert!(normal.rtl[0]);
+        assert_eq!(&normal.text[normal.spans[0].range.clone()], "שלום");
+        let pair = normal.ruby[0];
+        assert_eq!(&normal.text[pair.start..pair.annotation], "字");
+        assert_eq!(&normal.text[pair.annotation..pair.end], "じ");
+        assert_eq!(cue.text, "1  \n  שלום\t字じ\u{a0}X");
+        assert!(!cue.rtl[0] && cue.rtl[1]);
+    }
+
+    #[test]
+    fn track_white_space_preserves_breaks_and_bounds_unwrapped_shaping() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let wrap = |source: &str, mode: &str, width| {
+            let (cue, _) = webvtt::Caption::for_display(source, Settings::default(), 0.0..2.0, 0.0);
+            let rules = CueClasses::from_webvtt(&[format!("::cue {{ white-space: {mode} }}")]);
+            let text = formatted(&cue, whitespace(rules.root_style()));
+            Lines::wrap(&font, width, &fonts, &text, MAX_CAPTION_ROWS, &rules)
+        };
+        let source = "  A  B \n\n  C  \n";
+        let pre = wrap(source, "pre", 1.0);
+        assert_eq!(pre.len(), 3);
+        assert_eq!(&*pre[0].runs[0].shaped.text, "  A  B ");
+        assert!(pre[1].runs.is_empty());
+        assert_eq!(&*pre[2].runs[0].shaped.text, "  C  ");
+        let collapsed = wrap(source, "pre-line", 1000.0);
+        assert_eq!(collapsed.len(), 3);
+        assert_eq!(&*collapsed[0].runs[0].shaped.text, "A B");
+        assert_eq!(&*collapsed[2].runs[0].shaped.text, "C");
+        let joined = wrap(source, "nowrap", 1.0);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(&*joined[0].runs[0].shaped.text, "A B C");
+        let width = fonts.shape(&font, "AA").width + 0.1;
+        assert_eq!(wrap("AA AA", "normal", width).len(), 2);
+        assert_eq!(wrap("AAAA", "pre-wrap", width).len(), 2);
+        let long = "a".repeat(600);
+        let rows = wrap(&long, "pre", width);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].runs.iter().map(|run| run.bytes).collect::<Vec<_>>(), [256, 256, 88]);
+        assert!(wrap(&"A\n".repeat(MAX_CAPTION_ROWS + 1), "pre", width).is_empty());
     }
 
     #[test]

@@ -300,6 +300,8 @@ pub struct TableStyle {
 pub struct CueStyle {
     /// Opacity of the entire cue box, in 8-bit alpha units.
     pub opacity: Option<u8>,
+    pub spaces: Option<crate::text::Spaces>,
+    pub wraps: Option<bool>,
     pub color: Option<Color>,
     pub background: Option<Color>,
     pub weight: Option<u16>,
