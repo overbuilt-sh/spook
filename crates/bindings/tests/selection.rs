@@ -162,12 +162,34 @@ fn a_sanitized_color_is_not_a_user_edit() {
     let mut page = Page::new("<!doctype html><form id=f><input id=q name=shade type=color></form>", &[]);
     let log = page.run(
         "q.focus(); q.type='text';
-         console.log(q.value,q.hasAttribute('value'),document.activeElement===q,new FormData(f).get('shade'));
+         console.log(q.value==='',q.hasAttribute('value'),document.activeElement===q,
+                     new FormData(f).get('shade')==='');
          q.defaultValue='fresh';console.log(q.value);
          q.type='color';q.value='#ffffff';q.type='text';q.defaultValue='later';console.log(q.value);
          f.reset();console.log(q.value)",
     );
-    assert_eq!(log, "#000000 false true #000000\nfresh\n#ffffff\nlater");
+    assert_eq!(log, "true false true true\nfresh\n#ffffff\nlater");
+}
+
+#[test]
+fn dynamic_color_inputs_keep_only_assigned_values_when_switching_to_text() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let log = page.run(
+        "for (const focus of [false,true]) {
+           const field=document.createElement('input');
+           field.type='color'; document.body.appendChild(field);
+           if (focus) field.focus();
+           const fallback=field.value;
+           field.type='text';
+           console.log(fallback,field.value==='',field.hasAttribute('value'));
+           for (const color of ['#000000','#ffffff']) {
+             field.type='color'; field.value=color; field.type='text';
+             console.log(field.value,(document.activeElement===field)===focus);
+           }
+         }",
+    );
+    let result = "#000000 true false\n#000000 true\n#ffffff true";
+    assert_eq!(log, format!("{result}\n{result}"));
 }
 
 #[test]

@@ -531,6 +531,25 @@ fn selectable(kind: &str) -> bool {
     matches!(kind, "text" | "search" | "tel" | "url" | "password")
 }
 
+fn outgoing_value(element: &Element, old: &str, new: &str) -> String {
+    let attribute = element.attr("value").unwrap_or("");
+    let extra = element.extra.as_deref();
+    let current = extra.and_then(|e| e.value.as_deref());
+    if access(old) != Access::Value {
+        return attribute.to_owned();
+    }
+    // An empty color input displays black without storing a live value.
+    // Don't turn that fallback into text. An explicit assignment (even
+    // black) has a stored value, and reflected modes take the old IDL value.
+    if old == "color" && access(new) == Access::Value && current.is_none() && attribute.is_empty() {
+        return String::new();
+    }
+    if old == "number" && extra.is_some_and(|e| e.user_edited) {
+        return spook_dom::forms::number::submitted(current.unwrap_or(""));
+    }
+    sanitize_as(element, old, current.unwrap_or(attribute))
+}
+
 /// <https://html.spec.whatwg.org/multipage/input.html#the-input-element>
 /// Carry the current value across a change of state. The element already
 /// has its new type, so read the outgoing value using the previous rules.
@@ -552,13 +571,7 @@ pub(super) fn type_changed(cx: &mut Cx, node: NodeId, old: Option<&str>, new: Op
     let current = extra.and_then(|e| e.value.as_deref());
     let was_value = access(old) == Access::Value;
     let dirty = was_value && current.is_some() && !extra.is_some_and(|e| e.value_from_type);
-    let outgoing = if !was_value {
-        attribute.to_owned()
-    } else if old == "number" && extra.is_some_and(|e| e.user_edited) {
-        spook_dom::forms::number::submitted(current.unwrap_or(""))
-    } else {
-        sanitize_as(element, old, current.unwrap_or(attribute))
-    };
+    let outgoing = outgoing_value(element, old, new);
     if access(new) != Access::Value {
         if let Some(extra) = tree.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
             extra.value = None;
@@ -2149,6 +2162,32 @@ pub fn selected_bytes(text: &str, (start, end): (u32, u32)) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_fallback_is_distinct_from_a_stored_color_on_type_change() {
+        let mut input = Element::new("input", Vec::new());
+        assert_eq!(sanitize_as(&input, "color", ""), "#000000");
+        assert_eq!(outgoing_value(&input, "color", "text"), "");
+        input.extra_mut().selection = (0, 0);
+        assert_eq!(outgoing_value(&input, "color", "search"), "");
+        for kind in ["hidden", "checkbox", "radio", "submit"] {
+            assert_eq!(outgoing_value(&input, "color", kind), "#000000");
+        }
+        for color in ["#000000", "#ffffff"] {
+            input.extra_mut().value = Some(color.to_owned());
+            assert_eq!(outgoing_value(&input, "color", "text"), color);
+        }
+    }
+
+    #[test]
+    fn type_transitions_read_the_previous_mode_before_sanitizing_the_next() {
+        let input = Element::new("input", vec![spook_dom::Attribute::new("value", "#ABCDEF")]);
+        assert_eq!(outgoing_value(&input, "color", "text"), "#abcdef");
+        assert_eq!(outgoing_value(&input, "checkbox", "text"), "#ABCDEF");
+        let empty = Element::new("input", Vec::new());
+        assert_eq!(outgoing_value(&empty, "radio", "text"), "");
+        assert_eq!(outgoing_value(&empty, "range", "text"), "50");
+    }
 
     #[test]
     fn dates_go_both_ways() {
