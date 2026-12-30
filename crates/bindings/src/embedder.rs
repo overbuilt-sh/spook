@@ -821,6 +821,9 @@ pub trait Embedder {
     /// Shows what is selected from now on, wherever the range goes.
     fn set_selection(&self, _range: Option<Rc<LiveRange>>) {}
 
+    /// The named ranges of this window, shared with scripts from first use.
+    fn set_highlight_registry(&self, _registry: Rc<crate::HighlightRegistry>) {}
+
     /// Marks the text that an input method is changing.
     fn set_composing(&self, _range: Option<Rc<LiveRange>>) {}
 

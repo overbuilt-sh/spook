@@ -156,6 +156,8 @@ pub enum PseudoElement {
     Backdrop,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
+    /// Named by `Selector::highlight`, styled only when painting text.
+    Highlight,
     ViewTransition,
     ViewGroup(u16),
     ViewPair(u16),
@@ -201,6 +203,8 @@ pub enum Reach {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selector {
     pub subject: Compound,
+    /// The case-sensitive argument of `::highlight()`.
+    pub highlight: Option<Rc<str>>,
     /// The rest of the selector, nearest compound first.
     pub ancestry: Vec<(Combinator, Compound)>,
     pub specificity: Specificity,
@@ -238,7 +242,8 @@ impl SelectorList {
     /// `&` where no rule is around: the root of what is styled.
     pub fn root() -> Self {
         let subject = Compound::root();
-        Self(vec![Selector { subject, ancestry: Vec::new(), specificity: Specificity::default() }])
+        let specificity = Specificity::default();
+        Self(vec![Selector { subject, highlight: None, ancestry: Vec::new(), specificity }])
     }
 
     /// The ids of which an element needs one to match this, unless it could

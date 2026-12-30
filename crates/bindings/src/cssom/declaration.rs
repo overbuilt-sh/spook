@@ -64,7 +64,18 @@ pub fn computed_style(cx: &mut Cx) -> JsResult {
         return cx.type_error("The argument is not an Element");
     }
     let pseudo = cx.nullable_string(1)?.filter(|p| p.starts_with(':'));
-    let pseudo = pseudo.map(|p| p.trim_start_matches(':').to_ascii_lowercase());
+    let pseudo = pseudo.map(|p| {
+        // The function name is ASCII-insensitive, its argument is not.
+        if p.starts_with("::")
+            && p.contains('(')
+            && let Some(list) = spook_css::parse_selector_list(&p)
+            && let [selector] = list.0.as_slice()
+            && let Some(name) = &selector.highlight
+        {
+            return format!("::highlight({name})");
+        }
+        p.trim_start_matches(':').to_ascii_lowercase()
+    });
     cx.create("CSSStyleDeclaration", Declaration::new(element, Some(pseudo)))
 }
 

@@ -146,7 +146,8 @@ fn parse_relative(mut cursor: Cursor, place: Place) -> Option<(Combinator, Selec
 
 fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
     cursor.skip_whitespace();
-    let mut subject = parse_compound(&mut cursor, place)?;
+    let mut highlight = None;
+    let mut subject = parse_compound(&mut cursor, place, &mut highlight)?;
     let mut ancestry = Vec::new();
     loop {
         let spaced = cursor.skip_whitespace();
@@ -166,7 +167,7 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
         if subject.pseudo_element.is_some() || subject.reach.is_some() {
             return None;
         }
-        let next = parse_compound(&mut cursor, place)?;
+        let next = parse_compound(&mut cursor, place, &mut highlight)?;
         ancestry.push((combinator, std::mem::replace(&mut subject, next)));
     }
     if place.depth > 0 && (subject.pseudo_element.is_some() || subject.reach.is_some()) {
@@ -175,10 +176,10 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
     ancestry.reverse();
     ancestry.shrink_to_fit();
     let specificity = ancestry.iter().fold(subject.specificity(), |sum, (_, c)| sum.plus(c.specificity()));
-    Some(Selector { subject, ancestry, specificity })
+    Some(Selector { subject, highlight, ancestry, specificity })
 }
 
-fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
+fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<str>>) -> Option<Compound> {
     let mut compound = Compound::default();
     let mut any = true;
     match cursor.peek() {
@@ -223,11 +224,14 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
                     }
-                } else if let Some(element) = parse_pseudo_element(cursor)? {
+                } else if let Some(element) = parse_pseudo_element(cursor, highlight)? {
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. }))
                         || compound.pseudo_element.replace(element).is_some()
                     {
                         return None;
+                    }
+                    if element == PseudoElement::Highlight {
+                        return Some(compound);
                     }
                 } else {
                     let pseudo = parse_pseudo(cursor, place)?;
@@ -362,7 +366,10 @@ fn parse_one_compound(cursor: Cursor, place: Place) -> Option<SelectorList> {
 
 /// Reads what follows the first colon if it is a pseudo-element. The outer
 /// `None` means that it is not valid.
-fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
+fn parse_pseudo_element(
+    cursor: &mut Cursor,
+    highlight: &mut Option<Rc<str>>,
+) -> Option<Option<PseudoElement>> {
     let mut ahead = *cursor;
     let double = ahead.eat(&Token::Colon);
     let element = match ahead.next()? {
@@ -390,9 +397,18 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
             _ => return if double { None } else { Some(None) },
         },
         Token::Function(name) if double => {
-            ahead.block(&Token::CloseParen);
+            let mut body = ahead.block(&Token::CloseParen);
             match name.to_ascii_lowercase().as_str() {
-                "highlight" | "cue" => PseudoElement::Other,
+                "highlight" => {
+                    body.trim();
+                    let name = custom_ident(&mut body)?;
+                    if !body.is_empty() || name.eq_ignore_ascii_case("revert-rule") {
+                        return None;
+                    }
+                    *highlight = Some(name.into());
+                    PseudoElement::Highlight
+                }
+                "cue" => PseudoElement::Other,
                 _ => return None,
             }
         }
@@ -402,25 +418,25 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
     Some(Some(element))
 }
 
-fn transition_selector(kind: String, mut body: Cursor) -> Option<Reach> {
-    fn ident(cursor: &mut Cursor) -> Option<String> {
-        let Token::Ident(name) = cursor.next()? else { return None };
-        (!matches!(
-            name.to_ascii_lowercase().as_str(),
-            "default" | "inherit" | "initial" | "unset" | "revert" | "revert-layer"
-        ))
-        .then(|| name.clone())
-    }
+fn custom_ident(cursor: &mut Cursor) -> Option<String> {
+    let Token::Ident(name) = cursor.next()? else { return None };
+    (!matches!(
+        name.to_ascii_lowercase().as_str(),
+        "default" | "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+    ))
+    .then(|| name.clone())
+}
 
+fn transition_selector(kind: String, mut body: Cursor) -> Option<Reach> {
     body.trim();
     let name = if body.eat(&Token::Delim('*')) || matches!(body.peek(), Some(Token::Delim('.'))) {
         None
     } else {
-        Some(ident(&mut body)?)
+        Some(custom_ident(&mut body)?)
     };
     let mut classes = Vec::new();
     while body.eat(&Token::Delim('.')) {
-        classes.push(ident(&mut body)?);
+        classes.push(custom_ident(&mut body)?);
     }
     body.is_empty().then_some(Reach::ViewTransition { kind, name, classes, only_child: false })
 }

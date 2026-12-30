@@ -5,6 +5,7 @@ pub mod css;
 pub mod declaration;
 pub mod fonts;
 pub mod geometry;
+pub mod highlights;
 pub mod media;
 pub mod observers;
 pub mod sheets;

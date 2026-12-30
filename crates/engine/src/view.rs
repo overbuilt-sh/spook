@@ -41,10 +41,10 @@ use spook_animation::{Animations, Handle, Target};
 use spook_bindings::media_controls::{Act, Look};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
-    PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet,
-    Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell,
-    TellPermit, TextPlace, TextStep, TextUnit,
+    HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit,
+    Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request,
+    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea,
+    SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -160,6 +160,8 @@ pub struct View {
     search: RefCell<Option<Search>>,
     /// What the user or a script selected in this document.
     selection: RefCell<Option<Rc<LiveRange>>>,
+    /// Created lazily by the window's `CSS.highlights` getter.
+    pub custom_highlights: RefCell<Option<Rc<HighlightRegistry>>>,
     /// What of that is in SVG elements, as it was last drawn.
     highlights: RefCell<Option<Rc<Highlights>>>,
     /// Text that an input method is changing.
@@ -310,7 +312,7 @@ pub struct Frame {
     search: Option<Search>,
     finds: Option<Finds>,
     selected: Shown,
-    /// See [`View::restyled`]. Unset if nothing is selected.
+    /// See [`View::restyled`]. Unset if nothing is highlighted.
     marked: Option<u64>,
     pub painting: Painting,
 }
@@ -388,6 +390,7 @@ impl View {
             scrolls: Cell::default(),
             search: RefCell::default(),
             selection: RefCell::default(),
+            custom_highlights: RefCell::default(),
             highlights: RefCell::default(),
             composing: RefCell::default(),
             scrolled: RefCell::default(),
@@ -806,6 +809,9 @@ impl View {
         let loaded = [images, self.web_fonts.borrow().generation];
         let mut inside = DefaultHasher::new();
         self.selection().hash(&mut inside);
+        if let Some(stamp) = self.highlight_stamp() {
+            stamp.hash(&mut inside);
+        }
         for child in self.children() {
             // Its size follows from this document, and only a layout knows it.
             let (_, sheets, loaded, drawings, .., inner) = child.stamp_at(viewport);
@@ -1340,8 +1346,8 @@ impl View {
         };
         let (moves, images) = (self.images.borrow().moves, self.shown_images.get());
         let shown = self.shown_selection();
-        // The colors of a selection can change without any box.
-        let marked = shown.range.is_some().then(|| self.restyled.get());
+        // Highlight colors can change without any box.
+        let marked = (shown.range.is_some() || shown.custom.is_some()).then(|| self.restyled.get());
         if let Some(frame) = &*self.frame.borrow()
             && Rc::ptr_eq(&frame.laid, &laid)
             && (frame.animated, frame.moves, frame.images) == (animated, moves, images)
@@ -1478,10 +1484,24 @@ impl View {
         is_in_use.then_some(point)
     }
 
+    fn highlight_stamp(&self) -> Option<u64> {
+        self.custom_highlights.borrow().as_ref()?.stamp()
+    }
+
     fn shown_selection(&self) -> Shown {
         let composing = self.composing.borrow();
         let composing = composing.as_ref().map(|range| (range.start.get(), range.end.get()));
-        Shown { range: self.selection(), caret: self.caret(), composing }
+        let custom = self.highlight_stamp().map(|stamp| {
+            // Static ranges can become invalid even if the layout survives.
+            // A change of selector can also affect only highlight rules.
+            let document = self.document.borrow();
+            let mut hash = DefaultHasher::new();
+            let Interaction { hovered, active, focused, focus_visible, target } = document.interaction();
+            (stamp, document.version(), hovered, active, focused, focus_visible, target).hash(&mut hash);
+            (self.sheets.borrow().generation, self.container_changes.get()).hash(&mut hash);
+            hash.finish()
+        });
+        Shown { range: self.selection(), caret: self.caret(), composing, custom }
     }
 
     /// Where the caret is in the text control with the focus, or the end of what
@@ -3247,6 +3267,10 @@ impl Embedder for View {
         self.signal.wake();
     }
 
+    fn set_highlight_registry(&self, registry: Rc<HighlightRegistry>) {
+        self.custom_highlights.replace(Some(registry));
+    }
+
     fn reveal_text(&self, at: Point) {
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
@@ -3419,6 +3443,18 @@ impl Embedder for View {
         }
         let property = &*style.placed_name(property);
         if let Some(pseudo) = pseudo {
+            if matches!(property, "color" | "background-color")
+                && let Some(name) = pseudo.strip_prefix("::highlight(").and_then(|s| s.strip_suffix(')'))
+            {
+                let units = |font: &_, unit| self.fonts.unit(font, unit);
+                let colors = self.styles.borrow().highlight(&self.document.borrow(), node, name, &units);
+                let [background, ink] = colors.unwrap_or_default();
+                let color = match property {
+                    "color" => ink.unwrap_or(style.color),
+                    _ => background.unwrap_or(spook_css::Color::TRANSPARENT),
+                };
+                return Some(spook_css::color_text(color));
+            }
             let parts = style.parts.as_ref();
             let part = match pseudo.trim_start_matches(':') {
                 "before" => parts.and_then(|p| p.before.clone()),

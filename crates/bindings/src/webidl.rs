@@ -22,6 +22,9 @@ pub type Pairs = fn(&mut Cx) -> JsResult<Vec<(Value, Value)>>;
 /// Read just one entry of a live iterable. The final argument is true when
 /// only the key is needed and the value may be left undefined.
 pub type PairAt = fn(&mut Cx, usize, bool) -> JsResult<Option<(Value, Value)>>;
+/// A collection can advance a cursor in insertion order even if a callback
+/// deletes the previous entry. It need not copy the collection for each step.
+pub type NextPair = fn(&mut Cx, &mut usize) -> JsResult<Option<(Value, Value)>>;
 
 pub enum Member {
     Const(&'static str, f64),
@@ -56,6 +59,8 @@ pub enum Member {
     AsyncPairs(Op, Op, Op),
     /// Like `Iterable`, but of single values.
     SetLike(Pairs),
+    OrderedSet(NextPair),
+    OrderedMap(NextPair),
     /// A member that workers do not have.
     InWindows(&'static Member),
     /// A member that only dedicated workers have.
@@ -675,6 +680,9 @@ fn install_member(
         Member::Iterable(pairs) | Member::SetLike(pairs) => {
             install_iterable(vm, id, target, Entries::All(pairs), matches!(member, Member::SetLike(_)));
         }
+        Member::OrderedMap(next) | Member::OrderedSet(next) => {
+            install_iterable(vm, id, target, Entries::Ordered(next), matches!(member, Member::OrderedSet(_)));
+        }
         Member::IterableAt(at) => install_iterable(vm, id, target, Entries::At(at), false),
     }
 }
@@ -718,14 +726,25 @@ enum Part {
 enum Entries {
     All(Pairs),
     At(PairAt),
+    Ordered(NextPair),
 }
 
 impl Entries {
-    fn get(self, cx: &mut Cx, index: usize, part: Part) -> JsResult<Option<(Value, Value)>> {
-        match self {
-            Self::All(pairs) => Ok(pairs(cx)?.get(index).copied()),
-            Self::At(at) => at(cx, index, part == Part::Keys),
-        }
+    fn next(self, cx: &mut Cx, index: &mut usize, part: Part) -> JsResult<Option<(Value, Value)>> {
+        let pair = match self {
+            Self::All(pairs) => pairs(cx)?.get(*index).copied(),
+            Self::At(at) => at(cx, *index, part == Part::Keys)?,
+            Self::Ordered(_) if *index == usize::MAX => return Ok(None),
+            Self::Ordered(next) => {
+                let pair = next(cx, index)?;
+                if pair.is_none() {
+                    *index = usize::MAX;
+                }
+                return Ok(pair);
+            }
+        };
+        *index += 1;
+        Ok(pair)
     }
 }
 
@@ -748,9 +767,8 @@ fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Entries, is_s
         let callback = cx.function(0)?;
         let (this, receiver) = (cx.this, cx.arg(1));
         let mut index = 0;
-        while let Some((key, value)) = pairs.get(&mut cx, index, Part::Entries)? {
+        while let Some((key, value)) = pairs.next(&mut cx, &mut index, Part::Entries)? {
             cx.vm.call(callback, receiver, &[value, key, this])?;
-            index += 1;
         }
         Ok(Value::Undefined)
     });
@@ -790,8 +808,9 @@ fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Entries, par
                 let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
                 let mut cx =
                     Cx { vm, world, this: iterator.object, call: None, interface: iterator.interface };
-                let pair = iterator.pairs.get(&mut cx, iterator.index.get(), iterator.part)?;
-                iterator.index.set(iterator.index.get() + 1);
+                let mut index = iterator.index.get();
+                let pair = iterator.pairs.next(&mut cx, &mut index, iterator.part)?;
+                iterator.index.set(index);
                 let value = match (pair, iterator.part) {
                     (None, _) => Value::Undefined,
                     (Some((key, _)), Part::Keys) => key,

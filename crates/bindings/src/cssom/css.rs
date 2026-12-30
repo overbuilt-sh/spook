@@ -1,11 +1,11 @@
 //! The `CSS` object: <https://drafts.csswg.org/css-conditional-3/#the-css-namespace>
 //! and <https://drafts.csswg.org/cssom/#utility-apis>
 
-use crate::webidl::{Cx, world_of};
+use crate::webidl::{Cx, accessor, world_of};
 use spook_css::registered::{Registration, Syntax, is_custom_name};
 use spook_js::{Flags, JsResult, Value, Vm};
 
-pub fn install(vm: &mut Vm) {
+pub fn install(vm: &mut Vm, is_window: bool) {
     let object = vm.new_object();
     let tag = vm.new_string("CSS");
     let key = vm.symbol_to_string_tag();
@@ -27,6 +27,14 @@ pub fn install(vm: &mut Vm) {
         });
         let key = vm.key(name);
         vm.define_value(object, key, function.into(), Flags::ALL);
+    }
+    if is_window {
+        let flags = Flags(Flags::ENUMERABLE.0 | Flags::CONFIGURABLE.0);
+        let get = |vm: &mut Vm, _: &spook_js::Call| {
+            let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+            super::highlights::registry(&mut Cx::new(vm, &world))
+        };
+        accessor(vm, object, "highlights", flags, get, None);
     }
     let (global, key) = (vm.global(), vm.key("CSS"));
     if world_of(vm).is_some_and(|world| !world.is_worker()) {

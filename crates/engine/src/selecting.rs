@@ -42,6 +42,9 @@ pub struct Mark {
 #[derive(Debug, Default)]
 pub struct Selected {
     marks: HashMap<*const Fragment, Mark>,
+    /// Named highlights, from the lowest layer to the highest. Selection
+    /// and find results are still drawn on top of these.
+    custom: HashMap<*const Fragment, Vec<Mark>>,
     /// The same for the text in SVG elements.
     pub highlights: Highlights,
     /// Which text the caret is in, and how far along its line.
@@ -56,17 +59,23 @@ pub struct Shown {
     pub range: Option<(Point, Point)>,
     pub caret: Option<Point>,
     pub composing: Option<(Point, Point)>,
+    pub custom: Option<u64>,
 }
 
 impl Selected {
     /// All fragments that something in here is for.
     pub fn shown(&self) -> HashSet<*const Fragment> {
         let caret = self.caret.iter().map(|(address, _)| address);
-        self.marks.keys().chain(self.composing.keys()).chain(caret).copied().collect()
+        let marked = self.marks.keys().chain(self.custom.keys());
+        marked.chain(self.composing.keys()).chain(caret).copied().collect()
     }
 
     pub fn mark(&self, fragment: &Fragment) -> Option<Mark> {
         self.marks.get(&std::ptr::from_ref(fragment)).copied()
+    }
+
+    pub fn custom(&self, fragment: &Fragment) -> &[Mark] {
+        self.custom.get(&std::ptr::from_ref(fragment)).map_or(&[], Vec::as_slice)
     }
 
     pub fn caret(&self, fragment: &Fragment) -> Option<f32> {
@@ -170,6 +179,19 @@ impl Run {
         if self.rtl { [length - to, length - from] } else { [from, to] }
     }
 
+    fn mark(&self, fonts: &Fonts, shown: Range<usize>, background: Color, ink: Option<Color>) -> Mark {
+        let [from, to] = self.extent(fonts, shown);
+        let line = match self.style.line_height {
+            LineHeight::Normal => 0.0,
+            LineHeight::Number(n) => n * self.style.font_size,
+            LineHeight::Px(px) => px,
+        };
+        // Not so far that it looks as if other lines were selected.
+        let height = self.sides()[1];
+        let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
+        Mark { from, to, beyond, background, ink }
+    }
+
     /// The end of a letter that is nearest to a place on the line, and the
     /// start of the letter there.
     fn letter_at(&self, fonts: &Fonts, along: f32) -> [usize; 2] {
@@ -190,10 +212,15 @@ impl Run {
         if self.text.is_empty() || part.end <= first {
             return 0..0;
         }
-        let places = sources(&self.text, self.source(document));
+        self.shown_in(&sources(&self.text, self.source(document)), part)
+    }
+
+    /// Several ranges in a run can share the mapping to the original text.
+    fn shown_in(&self, places: &[(usize, usize)], part: &Range<usize>) -> Range<usize> {
+        let first = self.origin.at as usize;
         let at = |place: usize| {
-            let found = places.iter().find(|(_, source)| first + *source >= place);
-            found.map_or(self.text.len(), |(shown, _)| *shown)
+            let index = places.partition_point(|(_, source)| first + *source < place);
+            places.get(index).map_or(self.text.len(), |(shown, _)| *shown)
         };
         // A hyphen that layout adds belongs to what is before it.
         let is_all = places.last().is_some_and(|(_, source)| first + *source <= part.end);
@@ -946,11 +973,93 @@ impl View {
         found.into_iter().map(|(area, _)| area).collect()
     }
 
+    /// A highlight covers the union of its ranges. Merge them before shaping:
+    /// overlapping ranges must not make a translucent background any darker.
+    fn custom_marks(&self, document: &Document, texts: &Texts, selected: &mut Selected) {
+        let registry = self.custom_highlights.borrow();
+        let Some(registry) = registry.as_ref() else { return };
+        let styles = self.styles.borrow();
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        registry.for_each_layer(document, self.root, |name, ranges| {
+            let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
+            for &(start, end) in ranges {
+                // Most editor annotations stay within one text node.
+                if start.0 == end.0
+                    && let Some(text) = document.text(start.0)
+                {
+                    let part = byte(text, start.1)..byte(text, end.1);
+                    if !part.is_empty() && texts.of_node.contains_key(&start.0) {
+                        spans.entry(start.0).or_default().push(part);
+                    }
+                    continue;
+                }
+                // A DOM range cannot select the contents of a shadow root
+                // merely by spanning its host.
+                let tree = document.root_of(start.0);
+                visit(document, start, end, &mut |visit| {
+                    let Visit::Text(node, part) = visit else { return };
+                    let visible = !part.is_empty() && texts.of_node.contains_key(&node);
+                    if visible && document.root_of(node) == tree {
+                        spans.entry(node).or_default().push(part);
+                    }
+                });
+            }
+            let mut colors = HashMap::new();
+            for (node, mut parts) in spans {
+                parts.sort_unstable_by_key(|part| part.start);
+                parts.dedup_by(|next, previous| {
+                    if next.start > previous.end {
+                        return false;
+                    }
+                    previous.end = previous.end.max(next.end);
+                    true
+                });
+                let length = document.text(node).map_or(0, str::len);
+                for &index in &texts.of_node[&node] {
+                    let run = &texts.runs[index];
+                    let Some(element) = run.element else { continue };
+                    let own = colors.entry(element).or_insert_with(|| {
+                        if document.element(element)?.is_text_control() {
+                            return None;
+                        }
+                        styles.highlight(document, element, name, &units)
+                    });
+                    let Some([background, ink]) = *own else { continue };
+                    let background = background.unwrap_or(Color::TRANSPARENT);
+                    if background.a == 0 && ink.is_none() {
+                        continue;
+                    }
+                    let mut add = |shown: Range<usize>| {
+                        if !shown.is_empty() {
+                            let mark = run.mark(&self.fonts, shown, background, ink);
+                            selected.custom.entry(run.address).or_default().push(mark);
+                        }
+                    };
+                    let first = run.origin.at as usize;
+                    let start = parts.partition_point(|part| part.end <= first);
+                    let Some(part) = parts.get(start) else { continue };
+                    if *part == (0..length) {
+                        add(0..run.text.len());
+                        continue;
+                    }
+                    let places = sources(&run.text, run.source(document));
+                    let last = first + places.last().map_or(0, |(_, source)| *source);
+                    for part in parts[start..].iter().take_while(|part| part.start <= last) {
+                        add(run.shown_in(&places, part));
+                    }
+                }
+            }
+        });
+    }
+
     /// What of the text is selected, and how that looks.
     pub fn selected(&self, laid: &Laid, shown: Shown) -> Selected {
         let mut selected = Selected::default();
         let texts = laid.texts();
         let document = &*self.document.borrow();
+        if shown.custom.is_some() {
+            self.custom_marks(document, texts, &mut selected);
+        }
         let caret = shown.caret.and_then(|at| texts.run_of(document, texts.resolve(document, at)?));
         selected.caret = caret.map(|(run, at)| {
             let run = &texts.runs[run];
@@ -1001,17 +1110,10 @@ impl View {
                     continue;
                 }
                 let (background, ink) = color_of(run.element);
-                let ink = ink.filter(|ink| *ink != run.style.color);
-                let [from, to] = run.extent(&self.fonts, shown);
-                let line = match run.style.line_height {
-                    LineHeight::Normal => 0.0,
-                    LineHeight::Number(n) => n * run.style.font_size,
-                    LineHeight::Px(px) => px,
-                };
-                // Not so far that it looks as if other lines were selected.
-                let height = run.sides()[1];
-                let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
-                selected.marks.insert(run.address, Mark { from, to, beyond, background, ink });
+                let custom = selected.custom.get(&run.address);
+                let colored = custom.is_some_and(|marks| marks.iter().any(|mark| mark.ink.is_some()));
+                let ink = ink.filter(|ink| *ink != run.style.color || colored);
+                selected.marks.insert(run.address, run.mark(&self.fonts, shown, background, ink));
             }
         });
         selected

@@ -32,6 +32,7 @@ mod workers;
 mod world;
 mod wrappers;
 
+pub use cssom::highlights::HighlightRegistry;
 pub use cssom::sheets::ScriptSheet;
 pub use cssom::view::union;
 pub use dom::aria::default_of;
@@ -408,6 +409,8 @@ const MAIN: &[&Interface] = &[
     &dom::ui_events::PLAYBACK_EVENT,
     &cssom::fonts::FONT_FACE,
     &cssom::fonts::FONT_FACE_SET,
+    &cssom::highlights::HIGHLIGHT,
+    &cssom::highlights::REGISTRY,
     &dom::ui_events::FONTS_EVENT,
     &cssom::sheets::STYLE_SHEET,
     &cssom::sheets::SHEET,
