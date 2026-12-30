@@ -829,6 +829,11 @@ pub trait Embedder {
         None
     }
 
+    /// The visible insertion point beside a subtree that stopped rendering.
+    fn caret_beside(&self, _host: NodeId, _hidden: NodeId) -> Option<Point> {
+        None
+    }
+
     /// The text between two places as it looks.
     fn selected_text(&self, _start: Point, _end: Point) -> Option<String> {
         None

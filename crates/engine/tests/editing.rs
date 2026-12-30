@@ -3098,6 +3098,109 @@ fn focus_and_typing_skip_hidden_content_but_can_enter_visible_descendants() {
 }
 
 #[test]
+fn when_a_selected_label_disappears_the_next_key_goes_to_a_visible_neighbor() {
+    for mode in ["true", "plaintext-only"] {
+        for (before, after, expected) in [
+            ("", "after", "after:0:abcKafter"),
+            ("before", "", "before:6:beforeKabc"),
+            ("<b>before</b>", "<i>after</i>", "before:6:beforeKabcafter"),
+            ("<p>before</p>", "<p>after</p>", "after:0:beforeabcKafter"),
+            ("start<p>", "after</p>", "after:0:startabcKafter"),
+            ("before<br>", "<br>after", "DIV:3:beforeabcKafter"),
+            ("", "", "DIV:0:Kabc"),
+        ] {
+            let mut page = load(&format!(
+                "<div contenteditable={mode} id=q>{before}<span id=mid>abc</span>{after}</div>"
+            ));
+            run(
+                &mut page,
+                "q.focus();const s=getSelection();s.setBaseAndExtent(mid.firstChild,3,mid.firstChild,1);
+                 mid.hidden=true;let seen;q.onbeforeinput=e=>{
+                   const r=e.getTargetRanges()[0], n=r.startContainer;
+                   seen=[n.data||n.nodeName,r.startOffset].join(':')
+                 }",
+            );
+            write(&mut page, "K");
+            assert_eq!(run(&mut page, "mid.textContent"), "abc");
+            assert_eq!(run(&mut page, "seen+':'+q.textContent"), expected, "{mode}: {before} {after}");
+        }
+    }
+}
+
+#[test]
+fn a_stale_caret_does_not_replace_a_hidden_message_when_typing_is_canceled() {
+    let mut page = load("<div id=q contenteditable><i id=a>abc</i><b id=b>two</b></div>");
+    run(
+        &mut page,
+        "q.focus();const s=getSelection();s.setBaseAndExtent(a.firstChild,3,a.firstChild,1);
+         const old=s.getRangeAt(0);a.hidden=true;q.onbeforeinput=e=>e.preventDefault()",
+    );
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "[s.getRangeAt(0)===old,s.anchorOffset,s.focusOffset].join()"), "true,3,1");
+    run(&mut page, "q.onbeforeinput=null");
+    keys(&mut page, "Backspace Delete");
+    _ = page.copy(true);
+    assert_eq!(run(&mut page, "q.textContent"), "abctwo");
+    page.paste(&Clip::from("note".to_owned()));
+    assert_eq!(run(&mut page, "a.textContent+'|'+b.textContent"), "abc|notetwo");
+}
+
+#[test]
+fn script_changes_to_the_target_are_honored_after_beforeinput() {
+    for (action, expected) in [
+        ("a.hidden=true", "abc|Ktwo"),
+        ("a.style.visibility='hidden'", "abc|Ktwo"),
+        ("a.inert=true", "abc|two"),
+        ("q.inert=true", "abc|two"),
+        ("q.hidden=true", "abc|two"),
+        ("a.contentEditable='false'", "abc|two"),
+        ("a.hidden=true;s.collapse(b.firstChild,2)", "abc|twKo"),
+        ("a.hidden=true;a.hidden=false", "aKbc|two"),
+    ] {
+        let mut page = load("<div id=q contenteditable><i id=a>abc</i><b id=b>two</b></div>");
+        run(
+            &mut page,
+            &format!(
+                "q.focus();const s=getSelection();s.collapse(a.firstChild,1);q.onbeforeinput=()=>{{{action}}}"
+            ),
+        );
+        write(&mut page, "K");
+        assert_eq!(run(&mut page, "a.textContent+'|'+b.textContent"), expected, "{action}");
+    }
+}
+
+#[test]
+fn toolbar_return_replaces_an_inert_or_read_only_range_but_keeps_the_label() {
+    for mode in ["true", "plaintext-only"] {
+        for lock in ["mid.inert=true", "mid.contentEditable='false'"] {
+            let mut page = load(&format!(
+                "<button id=tool>Format</button><div id=q contenteditable={mode}>before<span id=mid>abc</span>after</div>"
+            ));
+            let script = format!(
+                "q.focus();const s=getSelection();s.setBaseAndExtent(mid.firstChild,3,mid.firstChild,1);
+                 tool.focus();{lock};q.focus();[s.focusNode===q.firstChild,s.focusOffset].join()"
+            );
+            assert_eq!(run(&mut page, &script), "true,0");
+            write(&mut page, "K");
+            assert_eq!(run(&mut page, "q.textContent"), "Kbeforeabcafter");
+            assert_eq!(run(&mut page, "mid.textContent"), "abc");
+        }
+    }
+}
+
+#[test]
+fn a_hidden_editor_cannot_receive_a_paste_or_return_key() {
+    let mut page = load("<div id=q contenteditable=plaintext-only><b id=a>secret</b>after</div>");
+    run(&mut page, "q.focus();const s=getSelection();s.collapse(a.firstChild,1);q.onpaste=()=>q.hidden=true");
+    page.paste(&Clip::from("x".to_owned()));
+    assert_eq!(run(&mut page, "q.textContent"), "secretafter");
+    run(&mut page, "q.hidden=false;q.focus();s.collapse(a.firstChild,1);a.hidden=true");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "a.innerHTML"), "secret");
+    assert_eq!(run(&mut page, "q.querySelectorAll('br').length"), "1");
+}
+
+#[test]
 fn the_first_key_stays_outside_nested_controls_and_read_only_content() {
     for html in
         ["<textarea>value</textarea>", "<select><option>choice</option></select>", "<img alt=a>", "<input>"]

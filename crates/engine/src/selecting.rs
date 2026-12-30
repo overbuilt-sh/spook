@@ -428,6 +428,17 @@ fn join(a: Rect, b: Rect, is_vertical: bool) -> Option<Rect> {
 }
 
 impl Texts {
+    /// The first or last rendered character boundary, in source order.
+    fn edge(&self, document: &Document, node: NodeId, is_end: bool) -> Option<Point> {
+        let runs = self.of_node.get(&node)?.iter().map(|run| &self.runs[*run]);
+        if !is_end {
+            return runs.min_by_key(|run| run.origin.at)?.point(document, 0);
+        }
+        let run = runs.max_by_key(|run| run.origin.at)?;
+        let end = sources(&run.text, run.source(document)).last().map_or(0, |(_, source)| *source);
+        run.point(document, end)
+    }
+
     fn is_break(&self, node: NodeId) -> bool {
         self.of_node.get(&node).and_then(|runs| runs.first()).is_some_and(|run| self.runs[*run].is_break)
     }
@@ -758,6 +769,55 @@ impl View {
         Some((paragraph.point(document, range.start, false)?, end))
     }
 
+    /// A hidden inline node leaves the caret at the end of the text before
+    /// it. At the start of a line, use the following text or break instead.
+    pub(super) fn beside_hidden(&self, host: NodeId, hidden: NodeId) -> Option<Point> {
+        let laid = self.lay_out(true);
+        let texts = laid.texts();
+        let document = &*self.document.borrow();
+        let styles = self.styles.borrow();
+        let inline = |node| styles.map().get(&node).is_some_and(|style| is_in_line(style));
+        let side = |forward: bool| {
+            let mut at = hidden;
+            while at != host {
+                let sibling = if forward { document.next_sibling(at) } else { document.previous_sibling(at) };
+                let Some(node) = sibling else {
+                    at = document.parent(at)?;
+                    if !inline(at) {
+                        break;
+                    }
+                    continue;
+                };
+                at = node;
+                let text = if texts.of_node.contains_key(&node) {
+                    node
+                } else if let Some(span) = texts.spans.get(&node) {
+                    let run = if forward { span.start } else { span.end - 1 };
+                    texts.runs[run].origin.node
+                } else {
+                    // display:contents has no box in the span index.
+                    let mut inside = document.descendants(node).filter(|n| texts.of_node.contains_key(n));
+                    let Some(text) = (if forward { inside.next() } else { inside.last() }) else { continue };
+                    text
+                };
+                let parent = document.parent(node)?;
+                let mut path = document.ancestors(text).take_while(|n| *n != parent);
+                if !forward && (texts.is_break(text) || path.any(|n| !inline(n))) {
+                    break;
+                }
+                if !document.is_inclusive_descendant(text, node)
+                    || document.is_inert(text)
+                    || spook_bindings::editing_host(document, text) != Some(host)
+                {
+                    break;
+                }
+                return texts.edge(document, text, !forward);
+            }
+            None
+        };
+        side(false).or_else(|| side(true))
+    }
+
     /// Where a place in the text goes with a key.
     pub fn step_from(&self, from: Point, step: TextStep, forward: bool) -> Option<Point> {
         let laid = self.lay_out(true);
@@ -770,15 +830,7 @@ impl View {
             let mut after = std::iter::successors(next, |node| document.next_in_tree(*node));
             Some((after.find(|node| texts.of_node.contains_key(node))?, 0))
         })?;
-        let edge = |node: NodeId, is_end: bool| {
-            let runs = texts.of_node.get(&node)?.iter().map(|run| &texts.runs[*run]);
-            let run = match is_end {
-                true => runs.max_by_key(|run| run.origin.at),
-                false => runs.min_by_key(|run| run.origin.at),
-            }?;
-            let end = sources(&run.text, run.source(document)).last().map_or(0, |(_, source)| *source);
-            run.point(document, if is_end { end } else { 0 })
-        };
+        let edge = |node, is_end| texts.edge(document, node, is_end);
         // The next text or empty line, that way.
         let beyond = |index: usize| {
             let step = |index: usize| if forward { index.checked_add(1) } else { index.checked_sub(1) };

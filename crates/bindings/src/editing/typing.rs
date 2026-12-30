@@ -65,8 +65,17 @@ pub fn enter(cx: &mut Cx, host: NodeId) {
         }
         tree.owner(host)
     };
-    if selected(cx, document).is_some_and(|ends| is_within(cx, host, ends)) {
-        return;
+    if let Some(ends) = selected(cx, document).filter(|ends| is_within(cx, host, *ends)) {
+        // A toolbar can put focus back after the page has locked the
+        // selected part of a draft. Keep genuine ranges, including their
+        // direction, when they still reach editable content.
+        let tree = cx.world.document.borrow();
+        if [ends.0.0, ends.1.0]
+            .iter()
+            .any(|node| !tree.is_inert(*node) && super::nodes::host_of(&tree, *node).is_some())
+        {
+            return;
+        }
     }
     let place = initial_caret(cx, host).unwrap_or((host, 0));
     range::with_selection(cx, document, |cx| _ = range::select(cx, place, place));
@@ -160,6 +169,43 @@ fn into_texts(cx: &Cx, (start, end): (Point, Point)) -> (Point, Point) {
     (if is_text(from) { from } else { start }, if is_text(to) { to } else { end })
 }
 
+/// A script's range can outlive the boxes at its ends. Resolve the target
+/// for the event and again after the handler, without changing the selection
+/// if the event is canceled. Never move a deletion to unrelated text.
+fn edit_range(
+    cx: &Cx,
+    host: NodeId,
+    ends: (Point, Point),
+    insert: bool,
+    reset_inert: bool,
+) -> Option<(Point, Point)> {
+    let tree = cx.world.document.borrow();
+    let (start, end) = ends;
+    let view = cx.view_of(host);
+    let at = if tree.is_inert(start.0) || start.0 != end.0 && tree.is_inert(end.0) {
+        if !insert || !reset_inert || tree.is_inert(host) || view.hidden_ancestor(host).is_some() {
+            return None;
+        }
+        initial_caret(cx, host).unwrap_or((host, 0))
+    } else {
+        let first = view.hidden_ancestor(start.0);
+        let last = if start.0 == end.0 { first } else { view.hidden_ancestor(end.0) };
+        let Some(hidden) = first.or(last) else { return Some(ends) };
+        if !insert || hidden == host || !tree.is_inclusive_descendant(hidden, host) {
+            return None;
+        }
+        // A partly hidden selection must not delete the concealed text.
+        if first.is_none() {
+            start
+        } else if last.is_none() {
+            end
+        } else {
+            view.caret_beside(host, hidden).or_else(|| Some((tree.parent(hidden)?, tree.index_of(hidden))))?
+        }
+    };
+    Some((at, at))
+}
+
 /// Asks the page, changes the document, and tells the page.
 fn edit(
     cx: &mut Cx,
@@ -169,9 +215,12 @@ fn edit(
     change: impl FnOnce(&mut Editor),
 ) -> bool {
     let document = cx.world.document.borrow().owner(host);
-    let range = input.range.or_else(|| selected(cx, document).map(|ends| input::visible_selection(cx, ends)));
-    let input = Input { kind, range, ..input };
-    let input = Input { range: input.range.map(|range| into_texts(cx, range)), ..input };
+    let insert = matches!(kind, "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste");
+    let Some(ends) = input.range.or_else(|| selected(cx, document)) else { return false };
+    let Some(target) = edit_range(cx, host, ends, insert, true) else { return false };
+    let redirected = target != ends;
+    let target = if input.range.is_none() { input::visible_selection(cx, target) } else { target };
+    let input = Input { kind, range: Some(into_texts(cx, target)), ..input };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
         return false;
     }
@@ -179,9 +228,15 @@ fn edit(
     let Some(host) = host_around(cx, document) else { return false };
     let Some(mut editor) = Editor::new(cx, document) else { return false };
     editor.is_typed = true;
-    if !input.is_composing {
+    if input.is_composing {
+        if edit_range(editor.cx, host, ends, false, false).is_none() {
+            return false;
+        }
+    } else {
         let selection = editor.ends();
-        let (start, end) = input::visible_selection(editor.cx, selection);
+        let reset_inert = redirected && selection == ends;
+        let Some(range) = edit_range(editor.cx, host, selection, insert, reset_inert) else { return false };
+        let (start, end) = input::visible_selection(editor.cx, range);
         if (start, end) != selection {
             editor.place(start, end);
         }
