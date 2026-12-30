@@ -268,6 +268,18 @@ pub fn offers_moved(cx: &mut Cx, parent: NodeId, nodes: &[NodeId], next: Option<
     }
 }
 
+/// Visit the union of the old and new following siblings once, in final order.
+pub fn source_reordered(cx: &mut Cx, parent: NodeId, source: NodeId, old_next: Option<NodeId>) {
+    if super::html_name(cx, parent) != "picture" {
+        return;
+    }
+    let start =
+        cx.world.document.borrow().children(parent).find(|&id| id == source || Some(id) == old_next);
+    if let Some(start) = start {
+        offers_changed(cx, parent, start);
+    }
+}
+
 /// What a `<picture>` offers to the images from `start` on changed.
 pub fn offers_changed(cx: &mut Cx, picture: NodeId, start: NodeId) {
     let images: Vec<NodeId> = {
@@ -280,20 +292,28 @@ pub fn offers_changed(cx: &mut Cx, picture: NodeId, start: NodeId) {
     };
     for image in images {
         let Some(window) = cx.world.window_for(image) else { continue };
+        // Forgetting the choice also drops the displayed fallback. Keep it
+        // when the edited offers still select the same pending replacement.
+        let waiting = window.loads.waiting.borrow();
+        let request = waiting.iter().find(|(node, _)| *node == image).map(|(_, what)| what);
+        if let Some(What::Next(pending)) = request
+            && let Some(choice) = window.view.unchanged_replacement(image)
+            && source_of(cx, image, &choice).as_ref() == Some(pending)
+        {
+            continue;
+        }
         window.view.choices_changed(image);
         // Editing a source need not change the selected request. In
         // particular an unsupported type can leave the fallback loading.
         // Compare the full request, including CORS and referrer policy.
         if let Some(selected) = image_source(cx, image) {
-            let loads = &window.loads;
-            let pending = loads.waiting.borrow().iter().any(|(id, what)| {
-                *id == image
-                    && matches!(what, What::Picture(source, _) | What::Next(source) if *source == selected)
-            });
-            if pending || planned_decode(cx, loads, image, &selected) {
+            let pending = matches!(request, Some(What::Picture(source, _) | What::Next(source))
+                if *source == selected);
+            if pending || planned_decode(cx, &window.loads, image, &selected) {
                 continue;
             }
         }
+        drop(waiting);
         request_image(cx, image);
     }
 }

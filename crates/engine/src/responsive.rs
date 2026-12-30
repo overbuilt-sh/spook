@@ -110,6 +110,23 @@ pub struct Choices {
 }
 
 impl Choices {
+    /// Check the offered candidate without consuming resize news, starting
+    /// a lazy load, or promoting a replacement before its bytes are ready.
+    pub fn unchanged_replacement(
+        &self,
+        document: &Document,
+        node: NodeId,
+        screen: Screen,
+    ) -> Option<PictureChoice> {
+        let old = self.chosen.get(&node)?;
+        old.before.as_ref()?;
+        let width = self.widths.get(&node).map(|&(w, _)| w);
+        if old.screen != screen || old.width != width {
+            return None;
+        }
+        choose(document, node, screen, width).filter(|choice| Some(choice) == old.now.as_ref())
+    }
+
     /// Charge a sweep to at least as many operations as the larger live
     /// map. Each operation adds at most one entry, and hits count too so a
     /// shrinking document need not grow the cache to reclaim stale handles.

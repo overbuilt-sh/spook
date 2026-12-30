@@ -4350,6 +4350,10 @@ impl Embedder for View {
         self.choices.borrow_mut().forget(node);
     }
 
+    fn unchanged_replacement(&self, node: NodeId) -> Option<PictureChoice> {
+        self.choices.borrow().unchanged_replacement(&self.document.borrow(), node, self.screen())
+    }
+
     fn discard_picture_size(&self, node: NodeId) {
         self.image_sizes.borrow_mut().remove(&node);
     }
