@@ -140,6 +140,31 @@ fn films_play_to_the_end() {
 }
 
 #[test]
+fn active_cues_follow_the_media_position_and_track_edits() {
+    let mut page = load(serve("<video><track></video>"), None);
+    let script = "const film = document.querySelector('video'), result = [];
+        const track = film.addTextTrack('metadata'), other = film.textTracks[0];
+        const a = new VTTCue(0, 1, 'a'), b = new VTTCue(1, 2, 'b'), c = new VTTCue(0, 2, 'c');
+        b.id = 'later'; track.addCue(a); track.addCue(b); track.addCue(c);
+        const active = track.activeCues, sample = () => result.push([...active].map(c => c.text).join(''));
+        const seek = async time => {
+            const done = new Promise(resolve => film.onseeked = resolve);
+            film.currentTime = time; await done;
+        };
+        result.push(active.length); film.src = 'vp9.webm';
+        await new Promise(resolve => film.oncanplaythrough = resolve);
+        sample(); await seek(1); sample();
+        result.push(active.getCueById('later') === b);
+        b.startTime = 1.5; sample(); b.startTime = 1; other.mode = 'showing'; other.addCue(b);
+        sample(); result.push(other.activeCues[0] === b);
+        track.mode = 'disabled'; result.push(track.activeCues === null, active.length);
+        track.mode = 'hidden'; await seek(0.5); sample();
+        result.push(active === track.activeCues, other.activeCues.length);
+        return result.join()";
+    assert_eq!(run(&mut page, script), "0,ca,cb,true,c,c,true,true,0,ca,true,0");
+}
+
+#[test]
 fn films_come_in_parts_of_one_file() {
     let mut page = load(serve("<video>"), None);
     let script = format!(

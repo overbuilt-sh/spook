@@ -9,10 +9,12 @@ mod foreign;
 mod serialize;
 mod tokenizer;
 mod tree_builder;
+mod webvtt;
 mod xml;
 
 pub use encoding::{decode_xml, encoding};
 pub use serialize::{serialize, serialize_children, serialize_xml};
 pub use tokenizer::{ContentModel, Token, Tokenizer};
 pub use tree_builder::{Options, Parser, Step, parse, parse_fragment, parse_into};
+pub use webvtt::parse_cue_text;
 pub use xml::{XmlParser, is_name_char, is_name_start, is_xml_name, parse_xml, parse_xml_fragment};

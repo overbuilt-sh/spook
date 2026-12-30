@@ -2,20 +2,27 @@
 //!
 //! Scripts can add them, but their files are not loaded yet.
 
+mod cues;
+mod vtt;
+
 use crate::cssom::sheets::Items;
 use crate::dom::{events, mutation};
 use crate::webidl::Member::{ArrayLike, Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+pub use cues::CUES;
 use spook_dom::NodeId;
 use spook_js::{JsResult, Tracer, Value};
+use spook_media::Ready;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+pub use vtt::{CUE, REGION, VTT_CUE};
 
 const KINDS: [&str; 5] = ["subtitles", "captions", "descriptions", "chapters", "metadata"];
 
 struct Track {
     from: From,
     mode: Cell<&'static str>,
+    cues: RefCell<cues::Collection>,
 }
 
 /// Where a track comes from.
@@ -23,6 +30,7 @@ enum From {
     /// A `<track>`, whose attributes describe it.
     Element(Value),
     Script {
+        media: Value,
         kind: String,
         label: String,
         language: String,
@@ -31,9 +39,30 @@ enum From {
 
 impl State for Track {
     fn trace(&self, tracer: &mut Tracer) {
-        if let From::Element(element) = self.from {
-            tracer.value(element);
+        match self.from {
+            From::Element(element) => tracer.value(element),
+            From::Script { media, .. } => tracer.value(media),
         }
+        self.cues.borrow().trace(tracer);
+    }
+}
+
+impl Track {
+    fn new(from: From, mode: &'static str) -> Self {
+        Self { from, mode: Cell::new(mode), cues: RefCell::default() }
+    }
+
+    /// A default start position set before metadata arrives is not playback.
+    fn position(&self, cx: &Cx) -> Option<f64> {
+        if self.mode.get() == "disabled" {
+            return None;
+        }
+        let node = match self.from {
+            From::Script { media, .. } => cx.node_of(media)?,
+            From::Element(element) => cx.world.document.borrow().parent(cx.node_of(element)?)?,
+        };
+        let media = cx.world.players.of(node)?;
+        (media.ready.get() >= Ready::Metadata).then(|| media.position())
     }
 }
 
@@ -64,7 +93,7 @@ pub fn add(cx: &mut Cx) -> JsResult {
     }
     let (label, language) = (cx.string_or(1, "")?, cx.string_or(2, "")?);
     let list = tracks(cx)?;
-    let track = Track { from: From::Script { kind, label, language }, mode: Cell::new("hidden") };
+    let track = Track::new(From::Script { media: cx.this, kind, label, language }, "hidden");
     let track = cx.create("TextTrack", track)?;
     if let Some(tracks) = cx.state_of::<Tracks>(list) {
         tracks.added.borrow_mut().push(track);
@@ -81,8 +110,8 @@ pub fn track_of(cx: &mut Cx) -> JsResult {
     let (element, node) = (cx.this, cx.this_node()?);
     cx.cached("track", |cx| {
         let is_default = mutation::attr(cx, node, "default").is_some();
-        let mode = Cell::new(if is_default { "showing" } else { "disabled" });
-        cx.create("TextTrack", Track { from: From::Element(element), mode })
+        let mode = if is_default { "showing" } else { "disabled" };
+        cx.create("TextTrack", Track::new(From::Element(element), mode))
     })
 }
 
@@ -174,16 +203,9 @@ pub const TRACK: Interface = interface("TextTrack").extends("EventTarget").membe
             Ok(Value::Undefined)
         },
     ),
-    Get("cues", |cx| match cx.state::<Track>()?.mode.get() {
-        "disabled" => Ok(Value::Null),
-        _ => cx.cached("cues", |cx| cx.create("TextTrackCueList", ())),
-    }),
+    Get("cues", |cx| cues::list(cx, false)),
+    Get("activeCues", |cx| cues::list(cx, true)),
+    Method("addCue", 1, cues::add),
+    Method("removeCue", 1, cues::remove),
     Handler("oncuechange"),
-]);
-
-/// Always empty, as the files of tracks are not loaded yet.
-pub const CUES: Interface = interface("TextTrackCueList").members(&[
-    ArrayLike,
-    Get("length", |_| Ok(0.0.into())),
-    Method("getCueById", 1, |cx| cx.string(0).map(|_| Value::Null)),
 ]);
