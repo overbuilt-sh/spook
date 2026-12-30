@@ -83,6 +83,8 @@ pub struct Scripts {
     noticed: Cell<u64>,
     /// Set while the document is parsed, also while scripts run in between.
     pub parsing: Cell<bool>,
+    /// An aborted parser cannot be replaced by document.open or document.write.
+    pub aborted: Cell<bool>,
     /// Where the text of the last script starts.
     pub parsed_at: Cell<(u32, u32)>,
     /// Set after `document.open()`.
@@ -914,6 +916,23 @@ fn run_ready(cx: &mut Cx) {
     }
 }
 
+/// Abort the active document parser without running the normal EOF steps.
+pub fn abort_parser(cx: &mut Cx) {
+    let window = cx.window();
+    let scripts = &window.scripts;
+    if !scripts.is_parsing() || scripts.opened.get() {
+        return;
+    }
+    scripts.aborted.set(true);
+    scripts.stop();
+    if !cx.world.open_windows().iter().any(|other| other.scripts.is_parsing()) {
+        cx.world.document.borrow_mut().note_created(false);
+    }
+    let document = window.document.get();
+    set_ready(cx, document, ReadyState::Interactive);
+    set_ready(cx, document, ReadyState::Complete);
+}
+
 /// Runs the parser until it has to wait for something.
 fn parse(cx: &mut Cx) {
     let window = cx.window();
@@ -1273,7 +1292,8 @@ pub fn write(cx: &mut Cx, text: &str) -> bool {
 }
 
 pub fn may_write(cx: &Cx) -> bool {
-    !cx.window().scripts.no_writing.get()
+    let window = cx.window();
+    !window.scripts.aborted.get() && !window.scripts.no_writing.get()
 }
 
 /// Ends the input of a parser that `document.open()` made.

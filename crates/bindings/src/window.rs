@@ -1042,6 +1042,7 @@ pub const WINDOW: Interface = interface("Window")
             navigable::stop(cx, &navigable);
             event_source::stop(cx);
             streaming::stop(cx);
+            script::abort_parser(cx);
             Ok(Value::Undefined)
         }),
         Method("focus", 0, cross_origin::focus),

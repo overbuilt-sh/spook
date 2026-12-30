@@ -19,6 +19,10 @@ struct Server {
 
 /// Starts a server whose page comes in parts, and everything else at once.
 fn serve(headers: &'static str) -> Server {
+    serve_as("text/html;charset=utf-8", headers)
+}
+
+fn serve_as(kind: &'static str, headers: &'static str) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let (page, parts) = channel::<&'static str>();
@@ -44,9 +48,7 @@ fn serve(headers: &'static str) -> Server {
                 let end = "Connection: close\r\n\r\n";
                 match path.as_str() {
                     "/" => {
-                        send(&format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html;charset=utf-8\r\n{headers}{end}"
-                        ));
+                        send(&format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{headers}{end}"));
                         let parts: &Receiver<&str> = &parts.lock().unwrap();
                         while let Some(part) = parts.recv().ok().filter(|part| !part.is_empty()) {
                             send(part);
@@ -93,6 +95,61 @@ fn wait_for(page: &mut Page, is_done: impl Fn(&mut Page) -> bool) {
     });
     let state = "document.readyState + ' ' + document.documentElement.outerHTML";
     assert!(done, "this did not happen in time: {:?}", page.evaluate(state));
+}
+
+#[test]
+fn plain_text_is_visible_and_inert_before_eof() {
+    let server = serve_as("text/plain", "");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server.page.send("a").unwrap();
+    let text = "document.querySelector('pre').textContent";
+    wait_for(&mut page, |page| run(page, text) == "a");
+    assert_eq!(run(&mut page, "document.contentType"), "text/plain");
+    server.page.send("&amp;<scr").unwrap();
+    wait_for(&mut page, |page| run(page, text) == "a&amp;<scr");
+    server.page.send("ipt src=/evil.js></script>").unwrap();
+    let expected = "a&amp;<script src=/evil.js></script>";
+    wait_for(&mut page, |page| run(page, text) == expected);
+    assert_eq!(run(&mut page, "document.readyState"), "loading");
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    assert_eq!(run(&mut page, text), expected);
+    assert!(!server.has_seen("/evil.js"));
+}
+
+#[test]
+fn a_short_html_prefix_can_declare_its_encoding_before_eof() {
+    let server = serve_as("text/html", "");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server.page.send("<meta charset=utf-8><body>café").unwrap();
+    wait_for(&mut page, |page| run(page, "document.body.textContent") == "café");
+    assert_eq!(run(&mut page, "document.readyState"), "loading");
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+}
+
+#[test]
+fn stopping_the_parser_discards_buffered_and_future_markup() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<body><b>kept</b><script>window.stop(); document.open(); document.write('lost');\
+             window.afterStop = document.readyState</script><i>buffered</i>",
+        )
+        .unwrap();
+    wait_for(&mut page, |page| run(page, "self.afterStop") == "complete");
+    server.page.send("<i>later</i>").unwrap();
+    server.page.send("").unwrap();
+    run(&mut page, "setTimeout(() => window.tick = true, 0)");
+    wait_for(&mut page, |page| run(page, "self.tick") == "true");
+    assert_eq!(run(&mut page, "document.querySelector('b').textContent"), "kept");
+    assert_eq!(run(&mut page, "document.querySelectorAll('i').length"), "0");
+    assert_eq!(run(&mut page, "document.body.lastChild.localName"), "script");
 }
 
 #[test]

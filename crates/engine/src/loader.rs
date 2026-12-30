@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 /// How long a document that runs nothing so far may take to be complete, until
 /// it is shown in parts. Those that are shown at once need less.
 const PATIENCE: Duration = Duration::from_millis(50);
+/// Yield to decoding between batches, even when the producer never falls behind.
+const BATCH: usize = 64 * 1024;
 
 pub struct Loaded {
     pub url: Option<Url>,
@@ -106,8 +108,8 @@ pub fn load(
         _ => None,
     });
     let was_ahead = ahead.is_some();
-    // Dropping the latter at the end stops what nobody wants.
-    let (first, Arriving { events, loading: _loading }) = ahead.unwrap_or_else(|| {
+    // A streamed page takes ownership of the load when it becomes visible.
+    let (first, arriving) = ahead.unwrap_or_else(|| {
         let arriving = Arriving::start(request, &network);
         (arriving.events.recv(), arriving)
     });
@@ -121,11 +123,14 @@ pub fn load(
             find(Found::File(Download::new(*response, None)));
             return;
         }
-        Ok(Event::Start(response)) if is_html(&response) => {
+        Ok(Event::Start(response))
+            if is_html(&response)
+                || (response.mime_type() == "text/plain" && response.url.scheme() != "file") =>
+        {
             let navigated = Navigated { was_ahead, ..Navigated::new(request, began, &response) };
-            return stream(*response, navigated, &events, &network, show, wake);
+            return stream(*response, navigated, arriving, &network, show, wake);
         }
-        Ok(Event::Start(response)) => complete(*response, &events),
+        Ok(Event::Start(response)) => complete(*response, &arriving.events),
         Ok(Event::End(Err(error))) => Err(error),
         _ => Err(Error::Network("loading failed".to_owned())),
     };
@@ -183,18 +188,78 @@ fn describe(loaded: Loaded, response: &Response, navigated: Navigated) -> Loaded
     }
 }
 
+/// Wait for the first event only. Leave the next batch (including any EOF)
+/// in the channel so the page can see this prefix before it is complete.
+fn read_batch(
+    events: &Receiver<Event>,
+    body: &mut Vec<u8>,
+    started: Option<Instant>,
+) -> Option<Result<(), Error>> {
+    let mut next = match started {
+        Some(start) => events.recv_timeout(PATIENCE.saturating_sub(start.elapsed())),
+        None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    };
+    loop {
+        match next {
+            Ok(Event::Data(bytes)) => body.extend_from_slice(&bytes),
+            Ok(Event::End(result)) => return Some(result),
+            Err(RecvTimeoutError::Timeout) => return None,
+            Ok(Event::Start(_)) | Err(RecvTimeoutError::Disconnected) => {
+                return Some(Err(Error::Network("loading failed".to_owned())));
+            }
+        }
+        if body.len() >= BATCH || started.is_some_and(|start| start.elapsed() >= PATIENCE) {
+            return None;
+        }
+        next = Ok(events.try_recv().ok()?);
+    }
+}
+
+#[test]
+fn queued_input_yields_before_eof_and_disconnect_is_not_success() {
+    let (send, events) = std::sync::mpsc::channel();
+    send.send(Event::Data(vec![b'a'; BATCH].into())).unwrap();
+    send.send(Event::Data(vec![b'b'].into())).unwrap();
+    send.send(Event::End(Ok(()))).unwrap();
+    drop(send);
+    let mut body = Vec::new();
+    assert!(read_batch(&events, &mut body, None).is_none());
+    assert_eq!(body.len(), BATCH);
+    body.clear();
+    assert!(matches!(read_batch(&events, &mut body, None), Some(Ok(()))));
+    assert_eq!(body, b"b");
+    assert!(matches!(read_batch(&events, &mut body, None), Some(Err(_))));
+}
+
+#[test]
+fn the_display_deadline_applies_even_with_data_queued() {
+    let (send, events) = std::sync::mpsc::channel();
+    let mut body = Vec::new();
+    let expired = Some(Instant::now() - PATIENCE);
+    assert!(read_batch(&events, &mut body, expired).is_none());
+    send.send(Event::Data(vec![b'x'].into())).unwrap();
+    send.send(Event::End(Ok(()))).unwrap();
+    assert!(read_batch(&events, &mut body, expired).is_none());
+    assert_eq!(body, b"x");
+    assert!(matches!(read_batch(&events, &mut body, None), Some(Ok(()))));
+}
+
 /// Reads a document while it arrives.
 fn stream(
     mut response: Response,
     navigated: Navigated,
-    events: &Receiver<Event>,
+    arriving: Arriving,
     network: &Network,
     show: impl Fn(Loaded) -> bool,
     wake: impl Fn(),
 ) {
+    let Arriving { events, loading } = arriving;
+    let mut loading = Some(loading);
     let network = network.with(Arc::new(response.policies())).at(Place::top(&response.url));
     network.set_document(Some(response.url.clone()));
     let refresh = response.header("refresh").map(str::to_owned);
+    let plain = response.mime_type() == "text/plain";
+    let content_type = if plain { "text/plain" } else { "text/html" };
     let mut ahead = Lookahead::new(Some(response.url.clone()), network.clone());
     ahead.links(&response);
     let mut decoder: Option<(Encoding, Decoder)> = None;
@@ -205,29 +270,9 @@ fn stream(
     let mut end = None;
     let mut size = 0;
     while end.is_none() {
-        let mut next = match started.filter(|_| feed.is_none()) {
-            Some(started) => events.recv_timeout(PATIENCE.saturating_sub(Instant::elapsed(&started))),
-            None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        let is_late = matches!(next, Err(RecvTimeoutError::Timeout));
-        // Everything that is there already.
-        loop {
-            match next {
-                Ok(Event::Data(bytes)) => {
-                    size += bytes.len();
-                    response.body.extend_from_slice(&bytes);
-                }
-                Ok(Event::End(result)) => end = Some(result),
-                Ok(Event::Start(_)) | Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    end = end.or_else(|| Some(Err(Error::Network("loading failed".to_owned()))));
-                }
-            }
-            match events.try_recv() {
-                Ok(event) if end.is_none() => next = Ok(event),
-                _ => break,
-            }
-        }
+        let before = response.body.len();
+        end = read_batch(&events, &mut response.body, started.filter(|_| feed.is_none()));
+        size += response.body.len() - before;
         if end.is_some() {
             navigated.ended(size);
         }
@@ -236,7 +281,8 @@ fn stream(
             show(failed(&response.url, error, network));
             return;
         }
-        if decoder.is_none()
+        let first = decoder.is_none();
+        if first
             && let Some(encoding) = encoding_so_far(&response, end.is_some())
         {
             let start = spook_encoding::sniff(&response.body).map_or(0, |(_, length)| length);
@@ -245,24 +291,38 @@ fn stream(
         }
         let Some((encoding, decoder)) = &mut decoder else { continue };
         started = started.or_else(|| Some(Instant::now()));
-        let text = decoder.decode(&response.body, end.is_some()).unwrap_or_default();
+        let mut text = decoder.decode(&response.body, end.is_some()).unwrap_or_default();
         response.body.clear();
+        // Both the speculative parser and the live one must see only literal
+        // text, even when a tag or character reference spans several reads.
+        if plain {
+            text = escape(&text);
+            if first {
+                text.insert_str(0, "<pre>\n");
+            }
+            if end.is_some() {
+                text += "</pre>";
+            }
+        }
+        if feed.as_ref().is_some_and(|feed| !feed.is_read()) {
+            return;
+        }
         ahead.push(&text);
         match &feed {
-            Some(feed) if !feed.is_read() => return,
             Some(feed) => {
                 feed.push(&text);
                 wake();
             }
             None => markup += &text,
         }
+        let is_late = started.is_some_and(|start| start.elapsed() >= PATIENCE);
         if feed.is_none() && end.is_none() && (ahead.needs_page() || refresh.is_some() || is_late) {
             let new = Feed::default();
             new.push(&std::mem::take(&mut markup));
             let loaded = Loaded {
                 url: Some(response.url.clone()),
-                content: Content::Arriving(new.clone()),
-                content_type: "text/html".to_owned(),
+                content: Content::Arriving(new.reader(loading.take().expect("first show"))),
+                content_type: content_type.to_owned(),
                 encoding: *encoding,
                 referrer: String::new(),
                 last_modified: None,
@@ -288,8 +348,8 @@ fn stream(
         None => {
             let encoding = decoder.map_or(Encoding::Utf8, |(encoding, _)| encoding);
             let url = Some(response.url.clone());
-            let failure = says_nothing(&response, markup.is_empty());
-            let loaded = finish(ahead, markup, url, "text/html".to_owned(), encoding, network, refresh);
+            let failure = says_nothing(&response, if plain { size == 0 } else { markup.is_empty() });
+            let loaded = finish(ahead, markup, url, content_type.to_owned(), encoding, network, refresh);
             show(describe(Loaded { failure, ..loaded }, &response, navigated));
         }
     }

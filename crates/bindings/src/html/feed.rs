@@ -1,5 +1,6 @@
 //! Markup that arrives while the page already shows what came before.
 
+use spook_net::Loading;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The text of a document, for its parser.
@@ -11,8 +12,19 @@ pub enum Input {
 }
 
 /// Where another thread leaves text. Clones are the same.
-#[derive(Clone, Debug, Default)]
-pub struct Feed(Arc<Mutex<Text>>);
+#[derive(Clone, Default)]
+pub struct Feed {
+    text: Arc<Mutex<Text>>,
+    // Only the reader owns the request. Dropping the parser must be able to
+    // interrupt a loader waiting for the next network event.
+    _loading: Option<Arc<Mutex<Loading>>>,
+}
+
+impl std::fmt::Debug for Feed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Feed").field("text", &self.text).finish_non_exhaustive()
+    }
+}
 
 #[derive(Debug, Default)]
 struct Text {
@@ -22,7 +34,11 @@ struct Text {
 
 impl Feed {
     fn lock(&self) -> MutexGuard<'_, Text> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.text.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn reader(&self, loading: Loading) -> Self {
+        Self { text: self.text.clone(), _loading: Some(Arc::new(Mutex::new(loading))) }
     }
 
     pub fn push(&self, text: &str) {
@@ -36,7 +52,7 @@ impl Feed {
 
     /// Whether the page is still there.
     pub fn is_read(&self) -> bool {
-        Arc::strong_count(&self.0) > 1
+        Arc::strong_count(&self.text) > 1
     }
 
     /// What is new, and whether that was all.
@@ -44,4 +60,16 @@ impl Feed {
         let mut text = self.lock();
         (std::mem::take(&mut text.text), text.is_complete)
     }
+}
+
+#[test]
+fn dropping_the_last_reader_cancels_the_request() {
+    let writer = Feed::default();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = writer.reader(Loading::new(move || send.send(()).unwrap()));
+    drop(reader.clone());
+    assert!(writer.is_read() && receive.try_recv().is_err());
+    drop(reader);
+    assert!(!writer.is_read());
+    receive.try_recv().unwrap();
 }
