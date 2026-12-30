@@ -1681,7 +1681,14 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
 }
 
 pub(super) fn integer(cursor: &mut Cursor) -> Option<Value> {
-    number(cursor).filter(|n| n.fract() == 0.0).map(Value::Number)
+    // A calculation in an integer context rounds to nearest, ties toward
+    // positive infinity. A literal must already be integral.
+    let plain = matches!(cursor.peek(), Some(Token::Number(_)));
+    let n = number(cursor)?;
+    if n.fract() == 0.0 {
+        return Some(Value::Number(n));
+    }
+    (!plain).then(|| Value::Number((n + 0.5).floor()))
 }
 
 fn position(cursor: &mut Cursor) -> Option<Value> {
@@ -2616,6 +2623,12 @@ fn font_weight(cursor: &mut Cursor) -> Option<Value> {
         }
         cursor.next();
         return Some(Value::FontWeight(*n as u16));
+    }
+    // In the font shorthand a length calculation can be the size instead.
+    let mut ahead = *cursor;
+    if let Some(n) = calc::parse_number(&mut ahead) {
+        *cursor = ahead;
+        return Some(Value::FontWeight(n.clamp(1.0, 1000.0) as u16));
     }
     keyword(
         cursor,

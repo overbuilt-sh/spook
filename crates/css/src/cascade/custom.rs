@@ -9,13 +9,15 @@ use super::functions::{
 };
 use super::presentation::with_units;
 use crate::hash::FastMap;
+use crate::syntax::container::Numeric;
 use crate::syntax::{Cursor, Token};
 use crate::values::mix::How;
 use crate::values::motion::Composite;
 use crate::values::registered::Registration;
-use crate::values::typed::{Measure, Needs, absolute_length};
+use crate::values::typed::{Measure, Needs, absolute_length, is_independent};
 use crate::values::{
-    Declaration, Length, LengthPercentage, Longhand, Unparsed, Value, parse_property, scheme, wide_keyword,
+    Declaration, Length, LengthPercentage, Longhand, Unparsed, Value, parse_property, scheme, viewport_length,
+    wide_keyword,
 };
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -267,14 +269,20 @@ impl<'a> Resolver<'a> {
     /// The computed value of a registered property, or `None` if it does not
     /// have the right form.
     fn computed(&mut self, typed: &Registration, tokens: &Tokens) -> Option<Tokens> {
-        let counted;
-        let mut value: &[Token] = tokens;
-        if let Some(place) = self.place
-            && has_counts(value)
-        {
-            counted = with_counts(value, place());
-            value = &counted;
-        }
+        let computed = self.measured(tokens, |value, measure| typed.syntax.compute(value, measure))?;
+        // Children often have the same, and can share it.
+        Some(if computed == **tokens { tokens.clone() } else { computed.into() })
+    }
+
+    /// Resolve tree-dependent numbers here, leaving inherited token streams
+    /// intact until a typed property or a numeric comparison consumes them.
+    fn measured<T>(
+        &mut self,
+        value: &[Token],
+        compute: impl FnOnce(&[Token], &Measure) -> Option<T>,
+    ) -> Option<T> {
+        let counted = self.place.filter(|_| has_counts(value)).map(|place| with_counts(value, place()));
+        let value = counted.as_deref().unwrap_or(value);
         let (needs, ground) = (Needs::of(value), self.ground);
         let style = if needs.line || needs.root_line && ground.is_root {
             Some(self.stage(true)?)
@@ -285,9 +293,7 @@ impl<'a> Resolver<'a> {
         };
         let style = style.as_deref().unwrap_or(ground.parent);
         let measure = Measure { length: &|length| (ground.length)(style, length), is_dark: style.dark };
-        let computed = typed.syntax.compute(value, &measure)?;
-        // Children often have the same, and can share it.
-        Some(if computed == **tokens { tokens.clone() } else { computed.into() })
+        compute(value, &measure)
     }
 
     /// The style that units are relative to. `None` if it depends on what asks.
@@ -426,6 +432,12 @@ impl Properties for Resolver<'_> {
             None => Some(value.into()),
         }
     }
+
+    fn numeric(&mut self, value: &[Token]) -> Option<Numeric> {
+        self.measured(value, |value, measure| {
+            Numeric::read(value, |length| (measure.length)(length).resolve(0.0))
+        })
+    }
 }
 
 /// An element whose custom properties are known.
@@ -467,6 +479,17 @@ impl Properties for Known<'_> {
             }
             None => Some(value.into()),
         }
+    }
+
+    fn numeric(&mut self, value: &[Token]) -> Option<Numeric> {
+        let counted = self.facts.place.filter(|_| has_counts(value)).map(|place| with_counts(value, place()));
+        let value = counted.as_deref().unwrap_or(value);
+        // The font is not known yet at this stage of the cascade.
+        if !is_independent(value) {
+            return None;
+        }
+        let size = self.facts.viewport.map_or([0.0; 2], |v| [v.width, v.height]);
+        Numeric::read(value, |length| viewport_length(length, size).resolve(0.0))
     }
 }
 
