@@ -1602,7 +1602,11 @@ fn start_if_wanted(cx: &mut Cx, media: &Rc<Media>) {
         && media.can_start.get()
         && media.is_paused.get()
         && has_attribute(cx, media.node, "autoplay");
-    if is_wanted && !cx.world.embedder.is_hidden() && may_play(cx, media) {
+    if is_wanted
+        && !cx.world.embedder.is_hidden()
+        && cx.world.window_of(media.realm.get()).pending_visibility.get() == 0
+        && may_play(cx, media)
+    {
         start(cx, media);
     }
 }

@@ -1132,10 +1132,18 @@ impl World {
     pub fn visibility_changed(&self) {
         for window in self.open_windows() {
             let document = window.document.get();
+            let visible = !window.view.is_hidden();
+            if visible {
+                window.pending_visibility.set(window.pending_visibility.get() + 1);
+            }
             self.queue_for(Some(&window), Vec::new(), move |cx, _| {
                 crate::animations::transition::visibility_changed(cx);
                 crate::dom::events::fire_at(cx, document, "visibilitychange", true, false);
-                crate::html::media::visibility_changed(cx, document);
+                if visible {
+                    let window = cx.window();
+                    window.pending_visibility.set(window.pending_visibility.get().saturating_sub(1));
+                    crate::html::media::visibility_changed(cx, document);
+                }
             });
         }
     }
