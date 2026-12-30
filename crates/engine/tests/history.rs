@@ -2203,6 +2203,24 @@ fn nested_replacement_does_not_retarget_an_event_already_in_dispatch() {
 }
 
 #[test]
+fn navigation_uses_the_document_encoding_only_for_the_base_query() {
+    let site = serve(|path| {
+        html(path, "<base href='/dir/?q=&#233;'>").replace("text/html", "text/html; charset=windows-1252")
+    });
+    let mut page = at(site.join("/start").unwrap());
+    page.evaluate(
+        "navigation.onnavigate = e => {
+             log.push(e.destination.url.slice(location.origin.length), e.destination.sameDocument);
+             e.preventDefault();
+         };
+         navigation.navigate('#é').finished.catch(()=>{});
+         navigation.navigate('?q=é#%23').finished.catch(()=>{}); 0",
+    )
+    .unwrap();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "/dir/?q=%E9#%C3%A9,false,/dir/?q=%C3%A9#%23,false");
+}
+
+#[test]
 fn intercepted_fragments_separate_destination_state_from_api_method_state() {
     let mut page = load("/state");
     page.evaluate(
