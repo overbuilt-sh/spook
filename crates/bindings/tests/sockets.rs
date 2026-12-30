@@ -4,6 +4,7 @@ mod common;
 
 use common::Page;
 use sha1::{Digest, Sha1};
+use spook_net::{End, News, Socket, SocketOrder};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -116,6 +117,63 @@ fn send_copies_a_view_and_converts_a_shared_buffer_to_text() {
     ));
     let text = "[object SharedArrayBuffer]";
     assert_eq!(log, format!("{}\nobject 1,2,3\nstring {text}", 3 + text.len()));
+}
+
+#[test]
+fn a_peer_close_before_the_final_bytes_rejects_pending_and_future_writes_together() {
+    let mut page = Page::new("", &[]);
+    page.host.resources.serve_sockets(|tell| {
+        tell(News::Open { protocol: String::new(), extensions: String::new() });
+        Socket::new(move |order| {
+            if let SocketOrder::Send(message) = order {
+                // The socket can flush the rest of a frame while replying
+                // to the peer's Close. It is too late to count as sent.
+                tell(News::Closing);
+                tell(News::Sent(message.size()));
+                tell(News::Closed(End {
+                    code: 4567,
+                    reason: "away".into(),
+                    is_clean: true,
+                    has_failed: false,
+                }));
+            }
+        })
+    });
+    let log = page.run(
+        "const socket=new WebSocketStream('wss://example.org/');
+         const outcome=p=>p.then(()=>({name:'success'}),e=>e);
+         socket.opened.then(async ({writable})=>{
+           const w=writable.getWriter();
+           const [a,b,closed]=await Promise.all([
+             outcome(w.write('draft')),outcome(w.write('next')),outcome(socket.closed)
+           ]);
+           const again=await outcome(w.write('later'));
+           console.log(a.name,a===b,b===again,a===await outcome(w.closed));
+           console.log(closed.name,closed.closeCode,closed.reason)
+         })",
+    );
+    assert_eq!(log, "InvalidStateError true true true\nWebSocketError 4567 away");
+}
+
+#[test]
+fn a_clean_socket_stream_drains_queued_and_empty_messages_before_closing() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(&format!(
+        "const socket=new WebSocketStream('ws://127.0.0.1:{}/',{{protocols:['chat']}});
+         socket.opened.then(async ({{readable,writable}})=>{{
+           const w=writable.getWriter(),r=readable.getReader();
+           await Promise.all([w.write('one'),w.write(''),w.write(new Uint8Array(0)),w.write('two'),w.close()]);
+           const messages=[];
+           for(;;){{
+             const {{value,done}}=await r.read();
+             if(done)break;
+             messages.push(typeof value==='string'?'text:'+value:'bytes:'+value.length)
+           }}
+           console.log(messages.join(),(await socket.closed).closeCode)
+         }})",
+        serve()
+    ));
+    assert_eq!(log, "text:one,text:,bytes:0,text:two 1005");
 }
 
 #[test]
