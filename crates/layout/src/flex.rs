@@ -292,8 +292,13 @@ impl Layout<'_> {
         } else if how == Distribute::Stretch && free > 0.0 {
             let share = free / lines.len() as f32;
             lines.iter_mut().for_each(|line| line.cross += share);
+            let last = lines.len() - 1;
+            let others = lines[..last].iter().fold(0.0, |at, line| at + (line.cross + cross_gap));
+            lines[last].cross = inner_cross - others;
             free = 0.0;
         }
+        // The last line ends exactly where the container does.
+        let is_even = how == Distribute::SpaceBetween && free > 0.0 && lines.len() > 1;
         let (mut line_start, between) = distribute(how, free, lines.len());
 
         let mut contents = Contents::default();
@@ -318,6 +323,9 @@ impl Layout<'_> {
         let last_line = lines.len() - 1;
         let sources = if wrap_reverse { [last_line, 0] } else { [0, last_line] };
         for (index, line) in lines.iter_mut().enumerate() {
+            if is_even && index == last_line {
+                line_start = inner_cross - line.cross;
+            }
             let start = if reverse_cross { inner_cross - line_start - line.cross } else { line_start };
             let mut own = Row { top: start, ..Row::default() };
             place_main(line, inner_main, main_gap, style);
@@ -789,12 +797,19 @@ fn place_main(line: &mut Line, inner: f32, gap: f32, style: &ComputedStyle) {
         }
         free = free.min(0.0);
     }
-    let (mut position, between) =
-        distribute(justified(style).content(axes(style, style)[0], free), free, count);
-    for item in &mut line.items {
+    // Whether the last item ends exactly where the line does.
+    let how = justified(style).content(axes(style, style)[0], free);
+    let is_even = autos > 0 && free == 0.0 || how == Distribute::SpaceBetween && free > 0.0 && count > 1;
+    let (mut position, between) = distribute(how, free, count);
+    let is_reversed = directions(style)[0];
+    for (index, item) in line.items.iter_mut().enumerate() {
         let outer = item.main.outer();
-        let start = if directions(style)[0] { inner - position - outer } else { position };
-        item.main.position = start + item.main.margin[0];
+        let start = if is_reversed { inner - position - outer } else { position };
+        item.main.position = match is_even && index + 1 == count {
+            true if is_reversed => item.main.margin[0],
+            true => inner - item.main.margin[1] - item.main.size,
+            false => start + item.main.margin[0],
+        };
         position += outer + gap + between;
     }
 }

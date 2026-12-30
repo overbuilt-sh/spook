@@ -1514,7 +1514,9 @@ fn baseline_is_start_for_positioned_flex_children() {
 #[test]
 fn flex_items_export_the_baselines_of_tables_and_grids() {
     let top = |align: &str, css: &str, inner: &str| {
-        let css = format!("#f{{align-items:{align}}} table{{border-spacing:0}} td{{padding:0;vertical-align:baseline}} {css}");
+        let css = format!(
+            "#f{{align-items:{align}}} table{{border-spacing:0}} td{{padding:0;vertical-align:baseline}} {css}"
+        );
         flex(&css, &format!("<div id=a>a</div>{inner}"))[0][1]
     };
     let table = "<table><tr><td>a<tr><td>b</table>";
@@ -1561,6 +1563,32 @@ fn stretched_pictures_fill_their_box() {
     };
     collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut found);
     assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn the_last_flex_item_and_line_end_where_the_container_does() {
+    let html = format!("{}<p id=a>", "<p>".repeat(7));
+    for step in 0..10 {
+        let size = 40.0 + step as f32 / 10.0;
+        let ends = |css: &str| {
+            let css = format!("#f{{display:flex}} p{{width:5px;height:5px}} {css}");
+            let (doc, tree) = run(&css, &format!("<div id=f>{html}</div>"));
+            let end = std::cell::Cell::new([0.0; 2]);
+            let pick = |f: &Fragment| {
+                if f.node.and_then(|n| doc.element(n)).is_some_and(|e| e.attr("id") == Some("a")) {
+                    end.set([f.rect.x + f.rect.width, f.rect.y + f.rect.height]);
+                }
+                false
+            };
+            collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut Vec::new());
+            end.get()
+        };
+        let row = format!("#f{{width:{size}px;justify-content:space-between}}");
+        assert_eq!(ends(&row)[0], size);
+        assert_eq!(ends(&format!("#f{{width:{size}px}} p{{margin-left:auto}}"))[0], size);
+        let lines = format!("#f{{width:5px;height:{size}px;flex-wrap:wrap;align-content:space-between}}");
+        assert_eq!(ends(&lines)[1], size);
+    }
 }
 
 #[test]
