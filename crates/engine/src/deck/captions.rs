@@ -2,6 +2,7 @@
 //! display items have no hit regions and are never part of the decoded frame.
 
 use super::Area;
+use spook_css::background::Shadow;
 use spook_css::decoration::{LineStyle, TextDecoration, Thickness};
 use spook_css::text::Spaces;
 use spook_css::{Color, ComputedStyle, CueClasses, CueStyle, FontFamily, FontRequest, FontStyle, Viewport};
@@ -49,6 +50,7 @@ struct Lines {
 }
 
 struct CueBox {
+    shadows: Option<Vec<Shadow>>,
     root: CueStyle,
     span: Span,
     rows: Vec<Row>,
@@ -114,6 +116,7 @@ struct Styled<'a> {
 }
 
 struct Ink<'a> {
+    shadows: &'a [Shadow],
     size: f32,
     color: Color,
     metrics: FontMetrics,
@@ -287,26 +290,52 @@ impl Row {
         let [x, y, _, step] = area;
         let underlined = ink.decoration.is_some_and(|d| d.lines.under);
         let gaps = self.runs.iter().any(|r| !r.annotation && r.scoped.visible == Some(false));
-        for run in &self.runs {
-            if run.scoped.visible == Some(false) {
-                continue;
-            }
-            let left = x + run.x;
-            if gaps && !run.annotation {
-                ink.decorate([left, y, run.shaped.width, step], baseline, items);
-            }
-            let (top, height, baseline, size) = if run.annotation {
+        let geometry = |run: &Run| {
+            if run.annotation {
                 let height = step * 0.5;
                 let top = y - height;
                 (top, height, (top + (baseline - y) * 0.5).round(), ink.size * 0.5)
             } else {
                 (y, step, baseline, ink.size)
-            };
-            let bottom = top + height;
+            }
+        };
+        let visible = self.runs.iter().filter(|r| r.scoped.visible != Some(false));
+        for run in visible.clone() {
             if let Some(color) = run.scoped.background.filter(|c| c.a != 0) {
-                let rect = [left, top, run.shaped.width, height];
+                let (top, height, _, _) = geometry(run);
+                let rect = [x + run.x, top, run.shaped.width, height];
                 items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
             }
+        }
+        // Paint each layer across all runs before any foreground glyphs.
+        // Reuse shaping and bound both the number and radius of blur passes.
+        for shadow in ink.shadows.iter().take(CueClasses::MAX_SHADOWS).rev() {
+            let [dx, dy] = shadow.offset;
+            if !dx.is_finite() || !dy.is_finite() || !shadow.blur.is_finite() {
+                continue;
+            }
+            for run in visible.clone() {
+                let color = shadow.color.or(run.scoped.color).unwrap_or(ink.color);
+                if color.a == 0 {
+                    continue;
+                }
+                let (_, _, base, size) = geometry(run);
+                items.push(DisplayItem::Text {
+                    shaped: run.shaped.clone(),
+                    origin: [x + run.x + dx, base + dy],
+                    size,
+                    color,
+                    blur: Some(shadow.blur.clamp(0.0, 16.0)),
+                });
+            }
+        }
+        for run in visible {
+            let left = x + run.x;
+            if gaps && !run.annotation {
+                ink.decorate([left, y, run.shaped.width, step], baseline, items);
+            }
+            let (top, height, baseline, size) = geometry(run);
+            let bottom = top + height;
             let color = run.scoped.color.unwrap_or(ink.color);
             if color.a == 0 {
                 continue;
@@ -616,7 +645,8 @@ impl Lines {
                 let rect = prior.placed?;
                 (rect[3] == cost as f32 * step).then_some(rect)
             });
-            boxes.push(CueBox { root, span, rows, placed, region_clip });
+            let shadows = rules.track_shadows(face.size);
+            boxes.push(CueBox { root, shadows, span, rows, placed, region_clip });
         }
         // Fill each region from its bottom edge. Later cues occupy the
         // lowest rows; an overflowing older cue can remain partly visible.
@@ -974,6 +1004,7 @@ impl Caption {
         let metrics = fonts.metrics(&font);
         // Paint-only changes leave the shaped rows and placement intact.
         let ink = Ink {
+            shadows: cue.and_then(|c| c.text_shadows.as_deref()).unwrap_or_default(),
             size,
             color: cue.map_or(Color::WHITE, |c| c.color),
             metrics,
@@ -1031,6 +1062,7 @@ impl Caption {
             }
             let background = layout.root.background.unwrap_or(background);
             let ink = Ink {
+                shadows: layout.shadows.as_deref().unwrap_or(ink.shadows),
                 color: layout.root.color.unwrap_or(ink.color),
                 decoration: ink.decoration.filter(|_| visible && layout.root.underline.is_none()),
                 ..ink
@@ -1311,6 +1343,7 @@ mod tests {
         d.style = LineStyle::Double;
         let mut items = Vec::new();
         let ink = Ink {
+            shadows: &[],
             size: font.size,
             color: Color::rgb(0, 255, 0),
             metrics: fonts.metrics(&font),
@@ -1341,7 +1374,8 @@ mod tests {
         assert_eq!(row.prefix_width(&fonts, &font, "aH"), start + fonts.shape(&emphasis, "H").width);
         let mut items = Vec::new();
         let ink = Color { r: 31, g: 63, b: 127, a: 100 };
-        let paint = Ink { size: font.size, color: ink, metrics: fonts.metrics(&font), decoration: None };
+        let metrics = fonts.metrics(&font);
+        let paint = Ink { shadows: &[], size: font.size, color: ink, metrics, decoration: None };
         row.draw([0.0, 0.0, row.width, 25.0], 20.0, &paint, &mut items);
         assert_eq!(items.len(), 4);
         assert!(matches!(&items[1], DisplayItem::Text { color, .. } if *color == ink));
@@ -1372,7 +1406,7 @@ mod tests {
             assert!((center(&pair[0]) - center(&pair[1])).abs() < 0.001);
         }
         let metrics = fonts.metrics(&font);
-        let ink = Ink { size: font.size, color: Color::WHITE, metrics, decoration: None };
+        let ink = Ink { shadows: &[], size: font.size, color: Color::WHITE, metrics, decoration: None };
         let mut items = Vec::new();
         row.draw([0.0, 24.0, row.width, 32.0], 48.0, &ink, &mut items);
         let DisplayItem::Text { size, origin, .. } = &items[1] else { panic!("missing annotation") };
@@ -1404,6 +1438,35 @@ mod tests {
         let rows = wrap("<ruby>e<rt>&#x301;</ruby>");
         assert!(!rows[0].ruby);
         assert_eq!(&*rows[0].runs[0].shaped.text, "e\u{301}");
+    }
+
+    #[test]
+    fn cue_shadows_share_clips_opacity_and_visible_ruby_glyphs() {
+        let fonts = Fonts::new();
+        let style = ComputedStyle::default();
+        let cue = webvtt::Caption::parse("<ruby>A<rt>x</ruby>", Settings::default());
+        let sheet = "::cue { opacity: .5; background: transparent; text-shadow: 1px 0, 0 2px 99px red }
+            ::cue(ruby) { visibility: hidden }
+            ::cue(rt) { visibility: visible; color: lime }";
+        let caption = Caption::new(vec![(cue, CueClasses::from_webvtt(&[sheet.into()]))]);
+        let mut items = Vec::new();
+        let film = (Radii::default(), VIEW);
+        caption.draw([0.0, 0.0, 320.0, 160.0], film, 0.0, &style, &fonts, &mut items);
+        assert_eq!(items.len(), 9);
+        assert!(matches!(items[0], DisplayItem::PushClip { .. }));
+        assert!(matches!(items[1], DisplayItem::PushClip { .. }));
+        assert!(matches!(items[2], DisplayItem::PushOpacity(_)));
+        let DisplayItem::Text { origin, shaped, blur: None, .. } = &items[5] else { panic!() };
+        assert_eq!(&*shaped.text, "x");
+        for (i, dx, dy, radius, expected) in [
+            (3, 0.0, 2.0, 16.0, Color::rgb(255, 0, 0)),
+            (4, 1.0, 0.0, 0.0, Color::rgb(0, 255, 0)),
+        ] {
+            let DisplayItem::Text { origin: at, color, blur, .. } = &items[i] else { panic!() };
+            assert_eq!(*at, [origin[0] + dx, origin[1] + dy]);
+            assert_eq!((*color, *blur), (expected, Some(radius)));
+        }
+        assert!(items[6..].iter().all(|item| matches!(item, DisplayItem::Pop)));
     }
 
     #[test]
@@ -1460,7 +1523,7 @@ mod tests {
         let row = &rows[0];
         let mut items = Vec::new();
         let metrics = fonts.metrics(&font);
-        let ink = Ink { size: font.size, color: Color::WHITE, metrics, decoration: None };
+        let ink = Ink { shadows: &[], size: font.size, color: Color::WHITE, metrics, decoration: None };
         row.draw([0.0, 0.0, row.width, 25.0], 20.0, &ink, &mut items);
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[1], DisplayItem::Text { shaped, origin, .. }

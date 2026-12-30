@@ -356,7 +356,7 @@ impl CueClasses {
     ) -> CueStyle {
         let Some(rules) = &self.0 else { return result };
         let has_class = |name: &Rc<str>| classes.iter().any(|class| class.as_str() == name.as_ref());
-        for (_, selector, _, value, media) in rules.iter() {
+        for (_, selector, _, value, media, _) in rules.iter() {
             if media.is_some() {
                 continue;
             }

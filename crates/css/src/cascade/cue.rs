@@ -6,7 +6,8 @@ use super::engine::{Key, UNLAYERED, rank, track_key};
 use crate::Viewport;
 use crate::selectors::{CueSelector, PseudoElement, parse_selectors};
 use crate::syntax::{Cursor, MediaQueryList, Token, layer_name, read_declaration, tokenize_bounded};
-use crate::values::{Declaration, Longhand, Value};
+use crate::background::{Shadow, ShadowValue};
+use crate::values::{Declaration, Length, Longhand, Value};
 use std::rc::Rc;
 
 pub(super) type PageLayers = std::collections::HashMap<Vec<String>, u32>;
@@ -44,8 +45,10 @@ fn layer(key: Key) -> u32 {
 }
 
 type Conditions = Rc<[Rc<MediaQueryList>]>;
-pub(super) type Rule = (Key, Option<CueSelector>, Longhand, CueStyle, Option<Conditions>);
-pub(super) const PROPERTIES: [Longhand; 9] = [
+type Shadows = Option<Rc<[ShadowValue]>>;
+pub(super) type Rule = (Key, Option<CueSelector>, Longhand, CueStyle, Option<Conditions>, Shadows);
+pub(super) const PROPERTIES: [Longhand; 10] = [
+    Longhand::TextShadow,
     Longhand::Visibility,
     Longhand::Opacity,
     Longhand::WhiteSpaceCollapse,
@@ -57,7 +60,7 @@ pub(super) const PROPERTIES: [Longhand; 9] = [
     Longhand::DecorationLine,
 ];
 
-fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
+fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle, Shadows)> {
     let mut out = Vec::new();
     while !body.is_empty() {
         let mut item = body.take_until(|t| *t == Token::Semicolon);
@@ -68,6 +71,7 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
             name.to_ascii_lowercase().as_str(),
             "color"
                 | "opacity"
+                | "text-shadow"
                 | "visibility"
                 | "white-space"
                 | "white-space-collapse"
@@ -89,7 +93,16 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
         read_declaration(&mut item, &mut parsed);
         for Declaration { property, value, important, .. } in parsed {
             let mut style = CueStyle::default();
+            let mut shadows = None;
             match (property, value) {
+                (Longhand::TextShadow, Value::Shadows(list)) => {
+                    let list = &list[..list.len().min(CueClasses::MAX_SHADOWS)];
+                    let supported = |l: &Length| matches!(l, Length::Px(_) | Length::Em(_));
+                    if !list.iter().flat_map(|s| &s.lengths).all(supported) {
+                        continue;
+                    }
+                    shadows = Some(Rc::from(list));
+                }
                 (Longhand::Visibility, Value::Flag(visible)) => style.visible = Some(visible),
                 // Cue boxes are neither table rows nor flex items.
                 (Longhand::Visibility, Value::Auto) => style.visible = Some(false),
@@ -107,7 +120,7 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
                 }
                 _ => continue,
             }
-            out.push((important, property, style));
+            out.push((important, property, style, shadows));
         }
     }
     out
@@ -230,15 +243,19 @@ impl CueClasses {
                         if subject.cue_selector.is_some()
                             && matches!(
                                 property,
-                                Longhand::Opacity | Longhand::WhiteSpaceCollapse | Longhand::TextWrapMode
+                                Longhand::Opacity
+                                    | Longhand::WhiteSpaceCollapse
+                                    | Longhand::TextWrapMode
+                                    | Longhand::TextShadow
                             )
                         {
                             continue;
                         }
                         let winner = values.iter().filter(|v| v.1 == property).max_by_key(|v| v.0);
-                        let Some(&(important, _, value)) = winner else { continue };
-                        let key = track_key(important, selector.specificity, current);
-                        rules.push((key, subject.cue_selector.clone(), property, value, media.clone()));
+                        let Some((important, _, value, shadows)) = winner else { continue };
+                        let key = track_key(*important, selector.specificity, current);
+                        let selector = subject.cue_selector.clone();
+                        rules.push((key, selector, property, *value, media.clone(), shadows.clone()));
                     }
                 }
             }
@@ -264,7 +281,9 @@ impl CueClasses {
 
     /// Charge shared rules and layer paths once at the owning track.
     pub fn rule_bytes(&self) -> usize {
-        let rules = self.0.as_deref().map_or(0, std::mem::size_of_val);
+        let entries = self.0.as_deref().unwrap_or_default();
+        let rules = std::mem::size_of_val(entries)
+            + entries.iter().filter_map(|r| r.5.as_deref()).map(std::mem::size_of_val).sum::<usize>();
         let Layers::Track(paths) = &self.1 else { return rules };
         rules
             + std::mem::size_of_val(&**paths)
@@ -279,9 +298,9 @@ impl CueClasses {
             return self.clone();
         }
         let mut active = Vec::new();
-        for (key, selector, property, value, media) in rules.iter() {
+        for (key, selector, property, value, media, shadows) in rules.iter() {
             if media.as_ref().is_none_or(|path| path.iter().all(|q| q.matches(viewport))) {
-                active.push((*key, selector.clone(), *property, *value, None));
+                active.push((*key, selector.clone(), *property, *value, None, shadows.clone()));
             }
         }
         Self((!active.is_empty()).then(|| active.into()), self.1.clone())
@@ -328,11 +347,31 @@ impl CueClasses {
         Self(Some(rules.into()), Layers::None)
     }
 
+    pub const MAX_SHADOWS: usize = 4;
+
+    /// None leaves the computed document value in force. An empty list
+    /// explicitly clears it. Resolve em against the full-size cue face.
+    pub fn track_shadows(&self, size: f32) -> Option<Vec<Shadow>> {
+        let rule = self.0.as_ref()?.iter().rev().find(|r| {
+            r.1.is_none() && r.2 == Longhand::TextShadow && r.4.is_none()
+        })?;
+        let mut result = Vec::new();
+        for entry in rule.5.as_deref()? {
+            let [x, y, blur, _] = entry.lengths.each_ref().map(|l| match l {
+                Length::Px(v) => *v,
+                Length::Em(v) => v * size,
+                _ => unreachable!(),
+            });
+            result.push(Shadow { color: entry.color, offset: [x, y], blur, spread: 0.0, inset: false });
+        }
+        Some(result)
+    }
+
     /// Bare ::cue applies once to the cue box, before markup and scoped rules.
     pub fn root_style(&self) -> CueStyle {
         let mut root = CueStyle::default();
         if let Some(rules) = &self.0 {
-            for (_, selector, property, value, media) in rules.iter() {
+            for (_, selector, property, value, media, _) in rules.iter() {
                 if selector.is_some() || media.is_some() {
                     continue;
                 }
