@@ -19,6 +19,7 @@ mod accessible;
 use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
 use crate::deck::Part;
+use crate::find::Search;
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::playing::Player;
@@ -205,6 +206,7 @@ impl Drop for Scripts {
 }
 
 enum Goal {
+    Text(Search, Option<String>),
     Fragment(String),
     Position { target: [f32; 2], request: u64, until: Option<Instant> },
 }
@@ -222,6 +224,7 @@ struct Entry {
 }
 
 struct Navigation {
+    text: Option<Search>,
     url: Url,
     kind: NavigationKind,
     started: Instant,
@@ -499,12 +502,13 @@ impl Page {
 
     /// Starts loading `url` on behalf of the user. The current document stays
     /// until [`Self::poll`] picks up the new one.
-    pub fn navigate(&mut self, url: Url) {
+    pub fn navigate(&mut self, mut url: Url) {
+        let text = take_directive(&mut url);
         // The same address again takes the place of what is there, so that the way
         // back does not lead to the same page: https://html.spec.whatwg.org/#navigate
         let is_same = self.history.get(self.current).is_some_and(|entry| entry.place.url == url);
         let kind = if is_same { NavigationKind::Replace(None) } else { NavigationKind::New(None) };
-        self.start(navigation_to(url), kind);
+        self.start_with_text(navigation_to(url), kind, text);
     }
 
     pub fn reload(&mut self) {
@@ -584,6 +588,9 @@ impl Page {
             self.previous = None;
         }
         self.update_history();
+        if matches!(self.shown.goal, Some(Goal::Text(..))) {
+            self.shown.goal = None;
+        }
         self.shown.view.set_url(url.clone());
         self.shown.update();
         let request = self.shown.view.viewport_requests.get();
@@ -610,6 +617,12 @@ impl Page {
     }
 
     fn start(&mut self, mut request: Request, kind: NavigationKind) {
+        // Content-initiated loads and traversals get no text search capability.
+        loader::strip_directive(&mut request.url);
+        self.start_with_text(request, kind, None);
+    }
+
+    fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: Option<Search>) {
         if !self.may_leave() {
             return;
         }
@@ -637,7 +650,7 @@ impl Page {
             };
             loader::load(&request, ahead, network, show, || signal.wake());
         });
-        self.loading = Some(Navigation { url, kind, started: Instant::now(), result });
+        self.loading = Some(Navigation { url, kind, text, started: Instant::now(), result });
     }
 
     /// Lets the page go on: takes in finished background work and runs
@@ -911,6 +924,28 @@ impl Page {
             }
         }
         match self.shown.goal.take() {
+            Some(Goal::Text(text, fallback)) => {
+                let view = &self.shown.view;
+                let Some(entry) = self.history.get(self.current) else { return };
+                if !view.fragment_pending.get()
+                    || entry.place.document != self.shown.id
+                    || !view.is_current_entry(&entry.place.id)
+                {
+                    return;
+                }
+                if !is_complete {
+                    self.shown.goal = Some(Goal::Text(text, fallback));
+                    return;
+                }
+                let (opener, opened) = self.tabs.known();
+                if view.scrolls.get() == 0
+                    && !(opener.is_none() && opened.is_empty() && view.show_text(&text))
+                    && let Some(name) = fallback
+                {
+                    view.show_fragment(&name, Behavior::Instant);
+                }
+                view.fragment_pending.set(false);
+            }
             // Nobody has seen where a new page starts.
             Some(Goal::Fragment(name)) => {
                 if !self.shown.view.fragment_pending.get() {
@@ -1004,7 +1039,7 @@ impl Page {
     fn finish(&mut self, mut loaded: Loaded) {
         let Some(navigation) = self.loading.take() else { return };
         if loaded.url.is_none() {
-            loaded.url = Some(navigation.url);
+            loaded.url = Some(navigation.url.clone());
         }
         let Some(url) = loaded.url.clone() else { return };
         self.save_scroll();
@@ -1052,7 +1087,17 @@ impl Page {
             }
         };
         let coming = Coming { kind, own: None, past: Some(self.past(from)) };
+        let text = navigation.text.filter(|_| {
+            loaded.allows_text
+                && loaded.failure.is_none()
+                && matches!(url.scheme(), "http" | "https")
+                && url == navigation.url
+                && loaded.network.policies.sandbox().allows(spook_net::policies::Sandbox::SAME_ORIGIN)
+        });
         self.show(loaded, id, coming);
+        if let Some(text) = text {
+            self.shown.goal = Some(Goal::Text(text, url.fragment().map(str::to_owned)));
+        }
         self.shown.remains = remains;
         self.shown.watch_old_boxes();
         self.forget_unused();
@@ -1157,6 +1202,7 @@ impl Page {
 
     fn show(&mut self, loaded: Loaded, id: u64, coming: Coming) {
         let Loaded {
+            allows_text: _,
             url,
             content,
             content_type,
@@ -1237,6 +1283,10 @@ impl Page {
         (self.dragged, self.gesture, self.pressed_at) = (None, None, None);
         self.held = None;
         let mut old = std::mem::replace(&mut self.shown, new);
+        old.view.clear_article();
+        if matches!(old.goal, Some(Goal::Text(..))) {
+            old.goal = None;
+        }
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
             shown(vm, world, false);
@@ -2175,6 +2225,18 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         client: None,
         load: None,
     }
+}
+
+// Split before decoding: an escaped delimiter belongs to the anchor or phrase.
+fn take_directive(url: &mut Url) -> Option<Search> {
+    let (_, directives) = url.fragment()?.split_once(":~:")?;
+    let text = if directives.len() <= 16384 {
+        directives.split('&').find_map(|part| Search::directive(part.strip_prefix("text=")?))
+    } else {
+        None
+    };
+    loader::strip_directive(url);
+    text
 }
 
 /// A request by the user.
