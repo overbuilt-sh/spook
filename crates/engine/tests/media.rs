@@ -1476,6 +1476,22 @@ fn authored_cue_geometry_and_live_edits_move_only_the_overlay() {
     edit(&mut page, "c.lineAlign = 'start'");
     assert!(bounds(&mut page)[1] >= 48);
     assert_eq!(run(&mut page, "return document.elementFromPoint(100, 52) === v"), "true");
+    // A single glyph wider than the clamped box still paints through its
+    // clip. Opaque background makes both edges independent of glyph ink.
+    edit(
+        &mut page,
+        "document.querySelector('style').textContent +=
+            '::cue { background:white; color:transparent; font:20px/1 monospace }';
+         c.text = 'W'; c.size = 100; c.align = 'center'; c.positionAlign = 'auto'; c.position = 1.5625",
+    );
+    assert_eq!(bounds(&mut page), [0, 48, 3, 67]);
+    edit(&mut page, "c.position = 98.4375");
+    assert_eq!(bounds(&mut page), [124, 48, 127, 67]);
+    edit(&mut page, "c.positionAlign = 'line-left'");
+    assert_eq!(bounds(&mut page), [126, 48, 127, 67]);
+    edit(&mut page, "c.position = 1.5625; c.positionAlign = 'line-right'");
+    assert_eq!(bounds(&mut page), [0, 48, 1, 67]);
+    assert_eq!(run(&mut page, "return document.elementFromPoint(1, 52) === v"), "true");
 }
 
 #[test]
