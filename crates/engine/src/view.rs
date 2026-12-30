@@ -1250,10 +1250,12 @@ impl View {
         }
         if !laid.is_print {
             self.stay(&laid);
-            self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
             if self.is_at_rest() {
+                // The old offset identifies the snapped box, even when the new
+                // page is too short to scroll that far.
                 self.snap_again(&laid.movers);
             }
+            self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
         }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         self.looked.set(self.scroll_state());
@@ -1548,7 +1550,7 @@ impl View {
             y >= space && y + high <= f64::from(height) - space && x >= 0.0 && x + wide <= f64::from(width)
         };
         let down = if is_seen { Alignment::Nearest } else { Alignment::Center };
-        self.bring(place.link, &rect, Edges::all(0.0), [Alignment::Nearest, down], Behavior::Instant);
+        self.bring(place.link, None, &rect, Edges::all(0.0), [Alignment::Nearest, down], Behavior::Instant);
         if let Some((around, container)) = &self.around
             && let Some(around) = around.upgrade()
         {
@@ -1838,6 +1840,11 @@ impl View {
         let Scrolling { to, behavior, is_relative } = scrolling;
         let to = to.map(|along| along as f32);
         let to = self.aim(node, Aim { from: self.offset(node), to, is_directed: is_relative });
+        self.scroll_to_place(node, to, behavior)
+    }
+
+    /// The destination already accounts for snapping.
+    fn scroll_to_place(&self, node: Option<NodeId>, to: [f32; 2], behavior: Behavior) -> bool {
         let is_smooth = match behavior {
             Behavior::Auto => {
                 let laid = self.laid();
@@ -2271,7 +2278,10 @@ impl View {
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
     fn bring_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
-        let laid = self.laid();
+        let style = self.style_of(node);
+        let snaps = style.as_ref().is_some_and(|style| style.scroll.snap_align != [None; 2]);
+        // A transform may have moved the snap area since the last layout.
+        let laid = if snaps { self.ranged() } else { self.laid() };
         let link = {
             // What is in an `<svg>` moves with that.
             let document = self.document.borrow();
@@ -2280,7 +2290,7 @@ impl View {
             { around }.find_map(|node| Some(laid.place(&document, node)?.link))
         };
         let Some(link) = link.filter(|_| !self.boxes(node).is_empty()) else { return };
-        let margin = self.style_of(node).map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
+        let margin = style.map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
         let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
         // A sticky box is wanted where it belongs, not where it sticks.
         let rect = || {
@@ -2288,13 +2298,14 @@ impl View {
             let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
-        self.bring(link, &rect, margin, place, behavior);
+        self.bring(link, snaps.then_some(node), &rect, margin, place, behavior);
     }
 
     /// Scrolls everything around something that `link` moves.
     fn bring(
         &self,
         link: Link,
+        mut element: Option<NodeId>,
         rect: &dyn Fn() -> Rect,
         margin: Edges<f64>,
         place: [Alignment; 2],
@@ -2364,12 +2375,31 @@ impl View {
             // Scrolling brings nothing closer that does not move along.
             let by = [0, 1].map(|axis| if follows[axis] { by[axis] } else { 0.0 });
             let [x, y] = self.offset(target);
-            // What is fine where it is does not need to go to a better place.
-            if by != [0.0; 2] || self.destination(target) != [x, y] {
+            // Only the nearest scroller can snap to the named box. A request
+            // for alignment can snap even if the box is already visible.
+            let named = element.take();
+            let moves = by != [0.0; 2] || self.destination(target) != [x, y];
+            let aligns =
+                place.iter().any(|p| matches!(p, Alignment::Start | Alignment::End | Alignment::Center));
+            if moves || named.is_some() && aligns {
                 // Text is only sharp on whole pixels.
                 let scale = f64::from(self.scale.get());
                 let to = [x + by[0], y + by[1]].map(|to| (f64::from(to) * scale).round() / scale);
-                self.scroll_with(target, Scrolling { to, behavior, is_relative: false });
+                let snapped = named.and_then(|node| {
+                    let (snaps, range) = match scroller {
+                        Some(index) => {
+                            let scroller = laid.movers.scroller_at(index)?;
+                            (&scroller.snaps, scroller.range)
+                        }
+                        None => (&laid.movers.snaps, laid.movers.range),
+                    };
+                    snaps.as_ref()?.for_element(node, clamp(to.map(|at| at as f32), range))
+                });
+                if let Some(to) = snapped {
+                    self.scroll_to_place(target, to, behavior);
+                } else if moves {
+                    self.scroll_with(target, Scrolling { to, behavior, is_relative: false });
+                }
             }
             let (now, then) = (self.offset(target), self.destination(target));
             (0..2).for_each(|axis| ahead[axis] += f64::from(then[axis] - now[axis]));
@@ -3221,7 +3251,7 @@ impl Embedder for View {
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
             let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
-            self.bring(link, &rect, Edges::all(4.0), [Alignment::Nearest; 2], Behavior::Instant);
+            self.bring(link, None, &rect, Edges::all(4.0), [Alignment::Nearest; 2], Behavior::Instant);
         }
     }
 

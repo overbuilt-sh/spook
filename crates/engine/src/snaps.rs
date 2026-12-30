@@ -138,8 +138,59 @@ impl Snaps {
         place
     }
 
+    /// A fragment or `scrollIntoView` names a particular box. Even if another
+    /// box is closer, it is this one's snap position that must be used.
+    /// <https://drafts.csswg.org/css-scroll-snap-1/#choosing>
+    pub fn for_element(&self, node: NodeId, to: [f32; 2]) -> Option<[f32; 2]> {
+        let stop = self.stops.iter().find(|stop| stop.node == Some(node) && stop.at != [None; 2])?;
+        let mut place = [0, 1].map(|axis| stop.at[axis].unwrap_or(to[axis]));
+        for axis in 0..2 {
+            let other = place[1 - axis];
+            if stop.at[axis].is_none() {
+                // An independent snap on the other axis must not hide the target.
+                let aim = Aim { from: to, to, is_directed: false };
+                if let Some((at, _)) = self.along(axis, aim, other)
+                    && self.is_seen(stop, axis, at)
+                {
+                    place[axis] = at;
+                }
+            } else if self.covers(stop, axis, to[axis]) && self.has_room(axis, to[axis], other) {
+                place[axis] = to[axis];
+            }
+        }
+        Some(place)
+    }
+
     fn is_seen(&self, stop: &Stop, axis: usize, at: f32) -> bool {
         stop.span[axis][0] < at + self.size[axis] && stop.span[axis][1] > at
+    }
+
+    fn candidates(&self, axis: usize, other: f32) -> impl DoubleEndedIterator<Item = (f32, &Stop)> {
+        self.stops
+            .iter()
+            .filter(move |stop| self.is_seen(stop, 1 - axis, other))
+            .filter_map(move |stop| Some((stop.at[axis]?, stop)))
+    }
+
+    fn covers(&self, stop: &Stop, axis: usize, at: f32) -> bool {
+        let [start, end] = stop.span[axis];
+        let size = self.size[axis];
+        end - start > size && start <= at && end >= at + size
+    }
+
+    /// Inside a large snap area, free scrolling is allowed only where the
+    /// neighboring snap positions are farther apart than the snapport.
+    fn has_room(&self, axis: usize, at: f32, other: f32) -> bool {
+        let (mut before, mut after) = (f32::NEG_INFINITY, f32::INFINITY);
+        for (there, _) in self.candidates(axis, other) {
+            if there <= at {
+                before = before.max(there);
+            }
+            if there >= at {
+                after = after.min(there);
+            }
+        }
+        after - before > self.size[axis]
     }
 
     /// The same for one axis, if anything there attracts it. `other` is where it
@@ -147,8 +198,7 @@ impl Snaps {
     fn along(&self, axis: usize, aim: Aim, other: f32) -> Option<(f32, Option<&Stop>)> {
         let is_mandatory = self.is_mandatory[axis]?;
         let (from, to, size) = (aim.from[axis], aim.to[axis], self.size[axis]);
-        let seen = || self.stops.iter().filter(|stop| self.is_seen(stop, 1 - axis, other));
-        let stops = || seen().filter_map(|stop| Some((stop.at[axis]?, stop)));
+        let stops = || self.candidates(axis, other);
         let way = if aim.is_directed { to - from } else { 0.0 };
         let is_ahead = |at: f32| (at - from) * way.signum() > CLOSE;
         if way != 0.0 {
@@ -161,22 +211,13 @@ impl Snaps {
             }
         }
         // Something larger than the view can be read in peace.
-        let is_covered = stops().any(|(_, stop)| {
-            let [start, end] = stop.span[axis];
-            end - start > size && start <= to && end >= to + size
-        });
-        if is_covered {
-            let before = stops().map(|(at, _)| at).filter(|at| *at <= to).fold(f32::NEG_INFINITY, f32::max);
-            let after = stops().map(|(at, _)| at).filter(|at| *at >= to).fold(f32::INFINITY, f32::min);
-            if after - before > size {
-                return Some((to, None));
-            }
+        if stops().any(|(_, stop)| self.covers(stop, axis, to)) && self.has_room(axis, to, other) {
+            return Some((to, None));
         }
         // Both ends of something larger than the view are good places, too.
         let ends = || {
-            let large = seen()
-                .filter(|stop| stop.at[axis].is_some() && stop.span[axis][1] - stop.span[axis][0] > size);
-            large.flat_map(|stop| [(stop.span[axis][0], stop), (stop.span[axis][1] - size, stop)])
+            let large = stops().filter(|(_, stop)| stop.span[axis][1] - stop.span[axis][0] > size);
+            large.flat_map(|(_, stop)| [(stop.span[axis][0], stop), (stop.span[axis][1] - size, stop)])
         };
         let nearest = |ahead: bool| {
             { stops().chain(ends()) }
@@ -186,6 +227,33 @@ impl Snaps {
         let (at, stop) =
             Some(way != 0.0).filter(|ahead| *ahead).and_then(nearest).or_else(|| nearest(false))?;
         (is_mandatory || (at - to).abs() <= size * NEAR).then_some((at, Some(stop)))
+    }
+
+    /// Which box was snapped, and how far into it if it filled the snapport
+    /// without being at its specified alignment.
+    fn snapped(
+        &self,
+        axis: usize,
+        at: [f32; 2],
+        rank: &dyn Fn(NodeId) -> u8,
+    ) -> Option<(NodeId, Option<f32>)> {
+        self.is_mandatory[axis]?;
+        let other = at[1 - axis];
+        let aligned = |stop: &Stop, axis: usize| {
+            stop.at[axis].is_some_and(|there| (there - at[axis]).abs() < CLOSE)
+        };
+        // Overlapping areas share the same gap between neighboring stops.
+        let mut room = None;
+        let there = self.candidates(axis, other).filter(|(_, stop)| {
+            aligned(stop, axis)
+                || self.covers(stop, axis, at[axis])
+                    && *room.get_or_insert_with(|| self.has_room(axis, at[axis], other))
+        });
+        // The first one of the best.
+        let (_, stop) =
+            there.rev().max_by_key(|(_, stop)| (stop.node.map_or(0, rank), aligned(stop, 1 - axis)))?;
+        let inside = (!aligned(stop, axis)).then_some(at[axis] - stop.span[axis][0]);
+        Some((stop.node?, inside))
     }
 
     /// Where to go from `at`, which was right for `before`, now that everything
@@ -198,25 +266,38 @@ impl Snaps {
         range: [[f32; 2]; 2],
         rank: &dyn Fn(NodeId) -> u8,
     ) -> [f32; 2] {
-        let mut to = clamp(at, range);
-        for axis in 0..2 {
-            let is_there = |stop: &Stop, axis: usize| {
-                stop.at[axis].is_some_and(|there| (there - at[axis]).abs() < CLOSE)
+        let base = clamp(at, range);
+        // Recover both boxes before checking visibility: a box snapped in
+        // both axes can move to a different row and column at the same time.
+        let keep = [0, 1].map(|axis| {
+            let (node, inside) = before?.snapped(axis, at, rank)?;
+            let stop = self.stops.iter().find(|stop| stop.node == Some(node))?;
+            let aligned = stop.at[axis]?;
+            let [start, end] = stop.span[axis];
+            let [least, most] = range[axis];
+            let first = start.max(least);
+            let last = (end - self.size[axis]).min(most);
+            let position = match inside {
+                Some(by) if first <= last => (start + by).clamp(first, last),
+                _ => aligned,
             };
-            let known = before.and_then(|before| {
-                let there = before
-                    .stops
-                    .iter()
-                    .filter(|stop| is_there(stop, axis) && before.is_seen(stop, 1 - axis, at[1 - axis]));
-                // The first one of the best.
-                there.rev().max_by_key(|stop| (stop.node.map_or(0, rank), is_there(stop, 1 - axis)))?.node
-            });
-            let is_known = |stop: &&Stop| known.is_some() && stop.node == known;
-            if let Some(there) = self.stops.iter().find(is_known).and_then(|stop| stop.at[axis]) {
-                to[axis] = there;
-            } else if self.is_mandatory[axis] == Some(true) {
+            Some((stop, aligned, position))
+        });
+        let mut to = [0, 1].map(|axis| keep[axis].map_or(base[axis], |(_, _, position)| position));
+        for axis in 0..2 {
+            let other = to[1 - axis];
+            if let Some((stop, aligned, position)) = keep[axis]
+                && self.is_seen(stop, 1 - axis, other)
+            {
+                if position != aligned && !self.has_room(axis, position, other) {
+                    to[axis] = aligned;
+                }
+                continue;
+            }
+            to[axis] = base[axis];
+            if self.is_mandatory[axis] == Some(true) {
                 let aim = Aim { from: to, to, is_directed: false };
-                to[axis] = self.along(axis, aim, to[1 - axis]).map_or(to[axis], |(there, _)| there);
+                to[axis] = self.along(axis, aim, other).map_or(to[axis], |(there, _)| there);
             }
         }
         to
