@@ -655,6 +655,29 @@ impl Styles {
     /// How selected text in an element looks if the page says so: the color
     /// behind it and its own. What an element does not say is as around it.
     pub fn selection(&self, document: &Document, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
+        let [background, ink] = self.highlight_colors(document, node, None, units)?;
+        let own = self.map.get(&node)?.color;
+        Some([background.unwrap_or(Color::TRANSPARENT), ink.unwrap_or(own)])
+    }
+
+    /// An unspecified ink leaves the color of the text below this layer alone.
+    pub fn highlight(
+        &self,
+        document: &Document,
+        node: NodeId,
+        name: &str,
+        units: FontUnits,
+    ) -> Option<[Option<Color>; 2]> {
+        self.highlight_colors(document, node, Some(name), units)
+    }
+
+    fn highlight_colors(
+        &self,
+        document: &Document,
+        node: NodeId,
+        name: Option<&str>,
+        units: FontUnits,
+    ) -> Option<[Option<Color>; 2]> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let top = self.top.and_then(|top| self.map.get(&top));
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
@@ -675,17 +698,13 @@ impl Styles {
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
-            let own = engine.selection(&entry.matches, lookup, &entry.style, top.map(|top| &**top));
+            let own = engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name);
             found = [found[0].or(own[0]), found[1].or(own[1])];
             if found.iter().all(Option::is_some) {
                 break;
             }
         }
-        if found == [None; 2] {
-            return None;
-        }
-        let own = self.map.get(&node)?.color;
-        Some([found[0].unwrap_or(Color::TRANSPARENT), found[1].unwrap_or(own)])
+        (found != [None; 2]).then_some(found)
     }
 
     /// The style of an element, or of a part of it, with some more
@@ -1694,7 +1713,7 @@ impl Styles {
                     before.as_ref().filter(|before| !is_new && !Rc::ptr_eq(&before.matches, &matches))
                     && (engine.selects(&before.matches) || engine.selects(&matches))
                 {
-                    // Styles do not say how selected text looks.
+                    // The element's own style does not include highlight colors.
                     result.elements.push(id);
                 }
                 let (mut style, base) =

@@ -19,6 +19,9 @@ type Native = dyn Fn(&mut Vm, &Call) -> JsResult;
 pub type Op = fn(&mut Cx) -> JsResult;
 /// What `for (const [key, value] of object)` goes through.
 pub type Pairs = fn(&mut Cx) -> JsResult<Vec<(Value, Value)>>;
+/// A collection can advance a cursor in insertion order even if a callback
+/// deletes the previous entry. It need not copy the collection for each step.
+pub type NextPair = fn(&mut Cx, &mut usize) -> JsResult<Option<(Value, Value)>>;
 
 pub enum Member {
     Const(&'static str, f64),
@@ -52,6 +55,8 @@ pub enum Member {
     AsyncPairs(Op, Op, Op),
     /// Like `Iterable`, but of single values.
     SetLike(Pairs),
+    OrderedSet(NextPair),
+    OrderedMap(NextPair),
     /// A member that workers do not have.
     InWindows(&'static Member),
     /// A member that only dedicated workers have.
@@ -665,7 +670,10 @@ fn install_member(
         | Member::WithServiceWorkers(_)
         | Member::Secure(_) => {}
         Member::Iterable(pairs) | Member::SetLike(pairs) => {
-            install_iterable(vm, id, target, pairs, matches!(member, Member::SetLike(_)));
+            install_iterable(vm, id, target, Source::List(pairs), matches!(member, Member::SetLike(_)));
+        }
+        Member::OrderedMap(next) | Member::OrderedSet(next) => {
+            install_iterable(vm, id, target, Source::Ordered(next), matches!(member, Member::OrderedSet(_)));
         }
     }
 }
@@ -705,7 +713,33 @@ enum Part {
     Entries,
 }
 
-fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Pairs, is_set: bool) {
+#[derive(Clone, Copy)]
+enum Source {
+    List(Pairs),
+    Ordered(NextPair),
+}
+
+impl Source {
+    fn next(self, cx: &mut Cx, index: &mut usize) -> JsResult<Option<(Value, Value)>> {
+        match self {
+            Self::List(pairs) => {
+                let pair = pairs(cx)?.get(*index).copied();
+                *index += 1;
+                Ok(pair)
+            }
+            Self::Ordered(_) if *index == usize::MAX => Ok(None),
+            Self::Ordered(next) => {
+                let pair = next(cx, index)?;
+                if pair.is_none() {
+                    *index = usize::MAX;
+                }
+                Ok(pair)
+            }
+        }
+    }
+}
+
+fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Source, is_set: bool) {
     let parts = [("entries", Part::Entries), ("keys", Part::Keys), ("values", Part::Values)];
     for (name, part) in parts {
         define(vm, target, name, 0, move |vm, call| {
@@ -724,9 +758,8 @@ fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Pairs, is_set
         let callback = cx.function(0)?;
         let (this, receiver) = (cx.this, cx.arg(1));
         let mut index = 0;
-        while let Some((key, value)) = pairs(&mut cx)?.get(index).copied() {
+        while let Some((key, value)) = pairs.next(&mut cx, &mut index)? {
             cx.vm.call(callback, receiver, &[value, key, this])?;
-            index += 1;
         }
         Ok(Value::Undefined)
     });
@@ -735,7 +768,7 @@ fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Pairs, is_set
 struct PairIterator {
     object: Value,
     index: Cell<usize>,
-    pairs: Pairs,
+    pairs: Source,
     interface: u16,
     part: Part,
 }
@@ -746,7 +779,7 @@ impl HostData for PairIterator {
     }
 }
 
-fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Pairs, part: Part) -> JsResult {
+fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Source, part: Part) -> JsResult {
     let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
     let window = world.window(vm);
     let known = window.iterators.borrow().get(&interface).copied();
@@ -766,8 +799,9 @@ fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Pairs, part:
                 let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
                 let mut cx =
                     Cx { vm, world, this: iterator.object, call: None, interface: iterator.interface };
-                let pair = (iterator.pairs)(&mut cx)?.get(iterator.index.get()).copied();
-                iterator.index.set(iterator.index.get() + 1);
+                let mut index = iterator.index.get();
+                let pair = iterator.pairs.next(&mut cx, &mut index)?;
+                iterator.index.set(index);
                 let value = match (pair, iterator.part) {
                     (None, _) => Value::Undefined,
                     (Some((key, _)), Part::Keys) => key,

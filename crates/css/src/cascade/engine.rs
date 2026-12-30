@@ -414,10 +414,13 @@ impl StyleEngine {
         found && !is_inner()
     }
 
-    /// Whether any of these rules is about selected text.
+    /// Whether any of these rules is about highlighted text.
     pub(super) fn selects(&self, matches: &Matches) -> bool {
         let part = |rule: &Match| self.rules[rule.0 as usize].selector.subject.pseudo_element;
-        matches.parts.iter().any(|rule| part(rule) == Some(PseudoElement::Selection))
+        matches
+            .parts
+            .iter()
+            .any(|rule| matches!(part(rule), Some(PseudoElement::Selection | PseudoElement::Highlight)))
     }
 
     /// Sets what scripts registered. The next style is the first to have it.
@@ -718,7 +721,7 @@ impl StyleEngine {
         let (own, right) = (all(self, own), all(other, right));
         // Names may have other numbers.
         let texts = |all: &[&Selector]| -> Vec<String> {
-            let text = |selector: &&Selector| format!("{:?}", (&selector.subject, &selector.ancestry));
+            let text = |s: &&Selector| format!("{:?}", (&s.subject, &s.highlight, &s.ancestry));
             all.iter().map(text).collect()
         };
         let (own, right) = (texts(&own), texts(&right));
@@ -999,20 +1002,23 @@ impl StyleEngine {
         (style, base.map(Rc::new))
     }
 
-    /// What `::selection` says about an element with this style: the color
-    /// behind text and that of text, if rules set them.
-    pub(super) fn selection(
+    /// The background and ink of `::selection` or a named `::highlight()`,
+    /// keeping absent declarations separate for highlight inheritance.
+    pub(super) fn highlight(
         &self,
         matches: &Matches,
         lookup: Lookup,
         style: &ComputedStyle,
         root: Option<&ComputedStyle>,
+        name: Option<&str>,
     ) -> [Option<Color>; 2] {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
+        let part = if name.is_some() { PseudoElement::Highlight } else { PseudoElement::Selection };
         for rule in &matches.parts {
             let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
-            if selector.subject.pseudo_element == Some(PseudoElement::Selection)
+            if selector.subject.pseudo_element == Some(part)
+                && selector.highlight.as_deref() == name
                 && (containers.is_empty() || lookup.matches(containers))
             {
                 self.declarations(*rule, &mut matched);
@@ -1021,7 +1027,10 @@ impl StyleEngine {
         let declarations = cascade(&mut matched);
         let is_set = |property: Longhand| {
             let last = declarations.iter().rev().find(|d| d.property == property);
-            last.is_some_and(|d| !rollback::is_special(d))
+            last.is_some_and(|d| {
+                !rollback::is_special(d)
+                    && (name.is_none() || !matches!(d.value, Value::Inherit | Value::Unset))
+            })
         };
         let (has_ink, has_background) = (is_set(Longhand::Color), is_set(Longhand::BackgroundColor));
         if !has_ink && !has_background {

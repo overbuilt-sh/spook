@@ -52,6 +52,10 @@ impl State for StaticRange {
     }
 }
 
+pub(crate) fn static_points(cx: &Cx, value: Value) -> Option<(Point, Point)> {
+    cx.state_of::<StaticRange>(value).map(|range| (range.start, range.end))
+}
+
 /// A `StaticRange`, for events.
 pub fn new_static(cx: &mut Cx, start: Point, end: Point) -> Value {
     let world = cx.world.clone();

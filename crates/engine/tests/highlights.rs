@@ -1,0 +1,185 @@
+//! Author-defined text highlights, including changes that require only paint.
+
+use spook_engine::Page;
+
+const WIDTH: u32 = 240;
+const HEIGHT: u32 = 120;
+type Pixel = [u8; 4];
+const WHITE: Pixel = [255; 4];
+const BLACK: Pixel = [0, 0, 0, 255];
+const RED: Pixel = [255, 0, 0, 255];
+const GREEN: Pixel = [0, 255, 0, 255];
+const BLUE: Pixel = [0, 0, 255, 255];
+
+fn load(html: &str) -> Page {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    let start = "<!doctype html><style>*{margin:0;padding:0}body{font:20px/30px monospace}</style>";
+    page.load_html(&format!("{start}{html}"), None);
+    page.wait();
+    page
+}
+
+fn draw(page: &mut Page) -> Vec<u8> {
+    let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+    assert!(page.render(&mut pixels, WIDTH, HEIGHT, 1.0));
+    pixels
+}
+
+/// Sample the middle of each 12px character, above the ink or on its baseline.
+fn row<const N: usize>(page: &mut Page, y: u32) -> [Pixel; N] {
+    let pixels = draw(page);
+    std::array::from_fn(|i| {
+        let at = ((y * WIDTH + 6) as usize + i * 12) * 4;
+        pixels[at..at + 4].try_into().unwrap()
+    })
+}
+
+#[test]
+fn moving_a_range_and_restyling_only_the_highlight_repaint() {
+    let mut page = load(
+        "<style>.word::highlight(Tag){background:var(--mark,#0f0);color:red}
+                .other::highlight(Tag){color:blue} ::highlight(tag){background:blue}</style>\
+         <p id=word class=word>████</p>",
+    );
+    let before = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild, r = new Range(), h = new Highlight(r);
+         r.setStart(t, 1); r.setEnd(t, 3); CSS.highlights.set('Tag', h)",
+    )
+    .unwrap();
+    assert!(page.needs_drawing());
+    assert_eq!(row::<4>(&mut page, 2), [WHITE, GREEN, GREEN, WHITE]);
+    assert_eq!(row::<4>(&mut page, 15), [BLACK, RED, RED, BLACK]);
+    assert_eq!(
+        page.evaluate(
+            "const css = getComputedStyle(word, '::HIGHLIGHT(Tag)');
+             css.color + '/' + getComputedStyle(word, '::highlight(tag)').backgroundColor",
+        )
+        .unwrap(),
+        "rgb(255, 0, 0)/rgb(0, 0, 255)"
+    );
+    page.evaluate("r.setStart(t, 2)").unwrap();
+    assert!(page.needs_drawing());
+    assert_eq!(row::<4>(&mut page, 2), [WHITE, WHITE, GREEN, WHITE]);
+    page.evaluate("word.classList.add('other')").unwrap();
+    assert_eq!(row::<4>(&mut page, 15), [BLACK, BLACK, BLUE, BLACK]);
+    page.evaluate("word.style.setProperty('--mark', 'red')").unwrap();
+    assert_eq!(row::<4>(&mut page, 2), [WHITE, WHITE, RED, WHITE]);
+    assert_eq!(page.evaluate("css.backgroundColor").unwrap(), "rgb(255, 0, 0)");
+    page.evaluate("CSS.highlights.delete('Tag')").unwrap();
+    assert!(page.needs_drawing());
+    assert!(draw(&mut page) == before);
+    assert_eq!(page.selected_text(), None);
+}
+
+#[test]
+fn overlaps_paint_once_per_name_and_priority_orders_the_layers() {
+    let mut page = load(
+        "<style>::highlight(a){background:rgba(255,0,0,.5);color:blue}
+                ::highlight(b){background:lime;color:transparent}</style><p id=word>█████</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild;
+         const range = (i, j) => { const r = new Range(); r.setStart(t, i); r.setEnd(t, j); return r };
+         const last = range(4, 5), a = new Highlight(range(1, 3), last, range(0, 2));
+         const b = new Highlight(range(1, 2));
+         CSS.highlights.set('a', a)",
+    )
+    .unwrap();
+    let [single, overlap, next, gap, end] = row(&mut page, 2);
+    assert!(single[0] == 255 && (126..=129).contains(&single[1]));
+    assert_eq!([overlap, next, gap, end], [single, single, WHITE, single]);
+    page.evaluate("CSS.highlights.set('b', b)").unwrap();
+    assert_eq!(row::<5>(&mut page, 15), [BLUE, GREEN, BLUE, BLACK, BLUE]);
+    page.evaluate("a.priority = 1").unwrap();
+    assert!(page.needs_drawing());
+    assert_eq!(row::<5>(&mut page, 15), [BLUE, BLUE, BLUE, BLACK, BLUE]);
+    page.evaluate("a.priority = 0; CSS.highlights.delete('a'); CSS.highlights.set('a', a)").unwrap();
+    assert_eq!(row::<5>(&mut page, 15), [BLUE, BLUE, BLUE, BLACK, BLUE]);
+    page.evaluate("a.delete(last); b.clear()").unwrap();
+    assert_eq!(row::<5>(&mut page, 2), [single, single, single, WHITE, WHITE]);
+    page.evaluate("a.clear(); b.add(last)").unwrap();
+    assert_eq!(row::<5>(&mut page, 2), [WHITE, WHITE, WHITE, WHITE, GREEN]);
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert_eq!(row::<5>(&mut page, 2), [WHITE; 5]);
+}
+
+#[test]
+fn static_ranges_are_validated_again_after_edits_and_cross_element_boundaries() {
+    let mut page = load(
+        "<style>div::highlight(note){background:lime}span::highlight(note){background:blue}</style>\
+         <div id=editor>aa<span>bb</span>cc</div>",
+    );
+    page.evaluate(
+        "const first = editor.firstChild, last = editor.lastChild;
+         const span = (startContainer, startOffset, endContainer, endOffset) =>
+             new StaticRange({startContainer, startOffset, endContainer, endOffset});
+         const h = new Highlight(span(first, 1, last, 1), span(first, 0, last, 99),
+                                 span(last, 1, first, 0), span(first, 0, first, 0),
+                                 span(first, 0, document.createTextNode('other'), 2));
+         CSS.highlights.set('note', h)",
+    )
+    .unwrap();
+    assert_eq!(row::<6>(&mut page, 2), [WHITE, GREEN, BLUE, BLUE, GREEN, WHITE]);
+    page.evaluate("last.deleteData(0, 2)").unwrap();
+    assert_eq!(row::<4>(&mut page, 2), [WHITE; 4]);
+    page.evaluate("last.appendData('cc')").unwrap();
+    assert_eq!(row::<6>(&mut page, 2), [WHITE, GREEN, BLUE, BLUE, GREEN, WHITE]);
+    page.evaluate("h.clear(); h.add(span(editor, 1, editor, 2))").unwrap();
+    assert_eq!(row::<6>(&mut page, 2), [WHITE, WHITE, BLUE, BLUE, WHITE, WHITE]);
+}
+
+#[test]
+fn only_the_registry_of_the_window_showing_the_range_can_paint_it() {
+    let mut page = load(
+        "<style>::highlight(note){background:red}</style><p>abc</p>\
+         <iframe style='display:block;border:0;width:120px;height:60px' srcdoc='<!doctype html>\
+         <style>body{margin:0;font:20px/30px monospace}::highlight(note){background:lime}</style>\
+         <body>abc'></iframe>",
+    );
+    page.evaluate(
+        "const child = frames[0], text = child.document.body.firstChild, r = new child.Range();
+         r.selectNodeContents(text);
+         const h = new Highlight(r);
+         CSS.highlights.set('note', h)",
+    )
+    .unwrap();
+    assert_eq!(row::<3>(&mut page, 2), [WHITE; 3]);
+    assert_eq!(row::<3>(&mut page, 32), [WHITE; 3]);
+    page.evaluate("child.CSS.highlights.set('note', h)").unwrap();
+    assert!(page.needs_drawing());
+    assert_eq!(row::<3>(&mut page, 32), [GREEN; 3]);
+    page.evaluate("CSS.highlights.clear(); r.setStart(text, 1)").unwrap();
+    assert_eq!(row::<3>(&mut page, 32), [WHITE, GREEN, GREEN]);
+    page.evaluate("child.CSS.highlights.clear()").unwrap();
+    assert!(page.needs_drawing());
+    assert_eq!(row::<3>(&mut page, 32), [WHITE; 3]);
+}
+
+#[test]
+fn highlights_follow_edits_but_leave_selection_controls_and_find_alone() {
+    let mut page = load(
+        "<style>::highlight(note){background:lime}::selection{background:red}</style>\
+         <p id=word>ghost</p><textarea style='display:block'>other</textarea>",
+    );
+    let before = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild, r = new Range(); r.selectNodeContents(t);
+         const all = new Range(); all.selectNodeContents(document.querySelector('textarea'));
+         CSS.highlights.set('note', new Highlight(r, all)); t.insertData(0, 'a')",
+    )
+    .unwrap();
+    assert_eq!(row::<6>(&mut page, 2), [GREEN; 6]);
+    let controls = (30 * WIDTH * 4) as usize;
+    assert!(draw(&mut page)[controls..] == before[controls..]);
+    assert_eq!(page.selected_text(), None);
+    page.evaluate("getSelection().setBaseAndExtent(t, 1, t, 3)").unwrap();
+    assert_eq!(page.selected_text().as_deref(), Some("gh"));
+    assert_eq!(row::<6>(&mut page, 2), [GREEN, RED, RED, GREEN, GREEN, GREEN]);
+    assert_eq!(page.find("ghost").count, 1);
+    let found = draw(&mut page);
+    assert!(found.as_chunks::<4>().0.contains(&[255, 159, 67, 255]));
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert_eq!(page.found().count, 1);
+    assert_eq!(page.selected_text().as_deref(), Some("gh"));
+}

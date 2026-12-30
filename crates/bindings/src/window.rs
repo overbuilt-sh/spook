@@ -93,6 +93,8 @@ pub struct Window {
     pub timeline: Timeline,
     pub types: Types,
     pub animations: Objects,
+    /// The registry returned by `CSS.highlights`, once requested.
+    pub highlights: Cell<Value>,
     pub close_watchers: Manager,
     pub elements: crate::html::custom_elements::Definitions,
     pub autofocus: crate::html::autofocus::Autofocus,
@@ -169,6 +171,7 @@ impl Window {
         tracer.object(self.navigable.proxy);
         self.elements.trace(tracer);
         self.animations.trace(tracer);
+        tracer.value(self.highlights.get());
         self.close_watchers.trace(tracer);
         self.navigation.trace(tracer);
         self.editing.trace(&self.platform.world, tracer);
@@ -597,7 +600,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     let window = enter(vm, world, parts, inside);
     vm.set_code_guard(policy::guard_code);
     console::install(vm, world);
-    css::install(vm);
+    css::install(vm, !world.is_worker());
     window
 }
 
@@ -622,6 +625,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         serial: parts.serial,
         navigation: navigation::Api::default(),
         animations: Objects::default(),
+        highlights: Cell::default(),
         close_watchers: Manager::default(),
         elements: Default::default(),
         autofocus: Default::default(),

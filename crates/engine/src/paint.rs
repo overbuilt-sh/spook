@@ -35,7 +35,7 @@ use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect
 use spook_svg::Scene;
 use spook_text::Fonts;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1434,6 +1434,15 @@ impl<'a> Painter<'a, '_> {
                 }
                 let marks = self.finds.map_or(&[][..], |finds| finds.marks(fragment));
                 let radii = Radii::default();
+                let area = |mark: &Mark| {
+                    let (top, height) = (rect.y - mark.beyond, rect.height + 2.0 * mark.beyond);
+                    [rect.x + mark.from, top, mark.to - mark.from, height]
+                };
+                let custom = self.selected.map_or(&[][..], |selected| selected.custom(fragment));
+                for mark in custom.iter().filter(|mark| mark.background.a != 0) {
+                    let rect = area(mark);
+                    self.list.items.push(DisplayItem::Rect { rect, radii, color: mark.background });
+                }
                 let marked =
                     |mark: &find::Mark| [rect.x + mark.from, rect.y, mark.to - mark.from, rect.height];
                 self.list.items.extend(marks.iter().map(|mark| DisplayItem::Rect {
@@ -1442,38 +1451,31 @@ impl<'a> Painter<'a, '_> {
                     color: if mark.is_active { find::ACTIVE } else { find::MARK },
                 }));
                 let selected = self.selected.and_then(|selected| selected.mark(fragment));
-                let selected = selected.map(|mark| {
-                    let (top, height) = (rect.y - mark.beyond, rect.height + 2.0 * mark.beyond);
-                    ([rect.x + mark.from, top, mark.to - mark.from, height], mark)
-                });
+                let selected = selected.map(|mark| (area(&mark), mark));
                 self.list.items.extend(selected.map(|(rect, mark)| DisplayItem::Rect {
                     rect,
                     radii,
                     color: mark.background,
                 }));
                 self.text_lines(below, across, &run, None);
-                let text = DisplayItem::Text {
-                    shaped: shaped.clone(),
-                    origin: [rect.x, baseline],
-                    size: style.font_size,
-                    color: style.svg.color(SvgProperty::TextFillColor, style.color),
-                    blur: None,
-                };
-                match self.text_stroke(style, &run) {
-                    None => self.list.items.push(text),
-                    Some(stroke) => {
-                        let parts = spook_svg::order(style).into_iter();
-                        let is_first = parts
-                            .take_while(|part| *part != spook_svg::Part::Fill)
-                            .any(|p| p == spook_svg::Part::Stroke);
-                        self.list.items.extend(if is_first { [stroke, text] } else { [text, stroke] });
+                let mut stroke = self.text_stroke(style, &run);
+                if stroke.is_some() {
+                    let parts = spook_svg::order(style).into_iter();
+                    let is_first = parts
+                        .take_while(|part| *part != spook_svg::Part::Fill)
+                        .any(|p| p == spook_svg::Part::Stroke);
+                    if is_first {
+                        self.list.items.extend(stroke.take());
                     }
                 }
+                let color = style.svg.color(SvgProperty::TextFillColor, style.color);
+                text_fill(&mut self.list.items, &run, rect, color, custom);
+                self.list.items.extend(stroke);
                 let caret = self.selected.and_then(|selected| selected.caret(fragment));
                 // On whole pixels, to be sharp.
                 let caret = caret.map(|along| [(rect.x + along).floor(), rect.y, 1.0, rect.height]);
                 let composing = self.selected.and_then(|selected| selected.composing(fragment));
-                if selected.is_some() || caret.is_some() || composing.is_some() {
+                if !custom.is_empty() || selected.is_some() || caret.is_some() || composing.is_some() {
                     self.note_odd();
                 }
                 let composing =
@@ -1598,6 +1600,57 @@ impl<'a> Painter<'a, '_> {
             });
         }
     }
+}
+
+/// Use the ink of the highest layer that specifies it. Clip the original
+/// shaped run into disjoint spans so translucent ink replaces the normal ink
+/// and ligatures keep their positions.
+fn text_fill(items: &mut Vec<DisplayItem>, run: &TextRun, rect: Rect, color: Color, custom: &[Mark]) {
+    let text = |color| DisplayItem::Text {
+        shaped: run.shaped.clone(),
+        origin: run.origin,
+        size: run.size,
+        color,
+        blur: None,
+    };
+    let mut edges = Vec::new();
+    for (layer, mark) in custom.iter().enumerate() {
+        if mark.ink.is_some() && mark.from < mark.to {
+            edges.extend([(mark.from, layer, true), (mark.to, layer, false)]);
+        }
+    }
+    if edges.is_empty() {
+        items.push(text(color));
+        return;
+    }
+    edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut span = |from: f32, to: f32, ink: Color| {
+        if from >= to || ink.a == 0 {
+            return;
+        }
+        if from <= 0.0 && to >= rect.width {
+            items.push(text(ink));
+            return;
+        }
+        // Allow letters to overhang the ends of the run.
+        let left = if from <= 0.0 { -run.size } else { from };
+        let right = if to >= rect.width { rect.width + run.size } else { to };
+        let rect = [rect.x + left, rect.y - run.size, right - left, rect.height + 2.0 * run.size];
+        items.extend([DisplayItem::PushClip { rect, radii: Radii::default() }, text(ink), DisplayItem::Pop]);
+    };
+    let mut active = BTreeSet::<usize>::new();
+    let mut from = 0.0;
+    for (at, layer, starts) in edges {
+        let ink = active.last().and_then(|&index| custom[index].ink).unwrap_or(color);
+        span(from, at, ink);
+        if starts {
+            active.insert(layer);
+        } else {
+            active.remove(&layer);
+        }
+        from = at;
+    }
+    span(from, rect.width, color);
 }
 
 /// The way from a line to the page, if it is vertical. The rectangle is that of
