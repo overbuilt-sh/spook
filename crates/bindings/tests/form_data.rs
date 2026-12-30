@@ -435,6 +435,136 @@ fn form_data_rejects_invalid_submitters_before_running_listeners() {
 }
 
 #[test]
+fn form_scheme_and_method_select_the_query_without_losing_the_fragment() {
+    for (action, method, expected) in [
+        ("/save", "get", "https://example.org/save?q=a+b%2Bc#end"),
+        ("data:,page", "get", "data:,page?q=a+b%2Bc#end"),
+        ("data:,page", "post", "data:,page?old#end"),
+        ("ftp://example.org/save", "get", "ftp://example.org/save?old#end"),
+        ("mailto:a@example.org", "get", "mailto:a@example.org?q=a%20b%2Bc#end"),
+        ("mailto:a@example.org", "post", "mailto:a@example.org?old&body=q=a+b%2Bc#end"),
+    ] {
+        let mut page = Page::new(
+            &format!("<form action='{action}?old#end' method={method}><input name=q value='a b+c'></form>"),
+            &[],
+        );
+        page.run("document.forms[0].submit()");
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.url.as_str(), expected);
+        assert!(request.body.is_none());
+    }
+}
+
+#[test]
+fn plain_mail_body_uses_utf8_path_escaping_without_an_entity_body() {
+    let mut page = Page::new(
+        "<form action='mailto:a@example.org' method=post enctype=text/plain accept-charset=windows-1252>
+         <input name=q value='é ?#'></form>",
+        &[],
+    );
+    page.run("document.forms[0].submit()");
+    let navigations = page.host.navigations.take();
+    let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+    assert_eq!(request.url.query(), Some("body=q=%C3%A9%20%3F%23%0D%0A"));
+    assert!(request.body.is_none());
+}
+
+#[test]
+fn post_overrides_use_the_selected_charset_and_normalize_names_values_and_filenames() {
+    for (enctype, mime, expected) in [
+        (
+            "invalid",
+            "application/x-www-form-urlencoded",
+            &b"_charset_=windows-1252&a%0D%0Ab=%E9%0D%0A%26%239731%3B&file=x%0D%0Ay"[..],
+        ),
+        (
+            "TeXt/PlAiN",
+            "text/plain",
+            &b"_charset_=windows-1252\r\na\r\nb=\xe9\r\n&#9731;\r\nfile=x\r\ny\r\n"[..],
+        ),
+    ] {
+        let mut page = Page::new(
+            "<form id=f action='/save?keep#end' method=get enctype=multipart/form-data
+                   accept-charset='bogus windows-1252 utf-8'>
+             <input type=hidden name=_charset_><button id=go>Go</button></form>",
+            &[],
+        );
+        page.run(&format!(
+            r"f.onformdata = e => {{
+                  f.acceptCharset = 'utf-8';
+                  go.formMethod = 'PoSt';
+                  go.formEnctype = '{enctype}';
+                  e.formData.append('a\rb', 'é\n☃');
+                  e.formData.append('file', new File([], 'x\ny'));
+              }};
+              f.requestSubmit(go);"
+        ));
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url.as_str(), "https://example.org/save?keep#end");
+        assert!(request.headers.iter().any(|(k, v)| k == "Content-Type" && v == mime));
+        assert_eq!(request.body.as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn multipart_escapes_encoded_header_bytes_without_normalizing_filenames_or_file_bytes() {
+    let mut page = Page::new(
+        "<form id=f accept-charset=iso-2022-jp>
+         <button id=go formmethod=post formenctype=multipart/form-data>Go</button></form>",
+        &[],
+    );
+    page.run(
+        r#"f.onformdata = e => {
+               e.formData.append('a\n"b', 'one\rtwo');
+               e.formData.append('あ', new File(['raw\nbytes'], 'あ\n"\r.txt'));
+           };
+           f.requestSubmit(go);"#,
+    );
+    let navigations = page.host.navigations.take();
+    let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+    let (_, mime) = request.headers.iter().find(|(k, _)| k == "Content-Type").unwrap();
+    let boundary = mime.strip_prefix("multipart/form-data; boundary=").unwrap();
+    // JIS X 0208 encodes あ as 0x24 0x22 between the mode switches.
+    let escaped = "\x1b$B$%22\x1b(B";
+    let expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"a%0D%0A%22b\"\r\n\r\none\r\ntwo\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"{escaped}\"; \
+         filename=\"{escaped}%0A%22%0D.txt\"\r\nContent-Type: application/octet-stream\r\n\r\n\
+         raw\nbytes\r\n--{boundary}--\r\n"
+    );
+    assert_eq!(request.body.as_deref(), Some(expected.as_bytes()));
+}
+
+#[test]
+fn dialog_submission_uses_live_submitter_kind_and_no_toggle_source() {
+    for (control, edit, expected) in [
+        ("input type=image formmethod=dialog", "f.method = 'post'", "0,0"),
+        ("input type=submit", "", "yes"),
+        ("button", "go.type = 'button'", "old"),
+        ("button", "go.removeAttribute('value')", "old"),
+        ("button", "go.value = ''", ""),
+    ] {
+        let end = if control == "button" { "</button>" } else { "" };
+        let markup = format!(
+            "<dialog id=d open><form id=f method=dialog><{control} id=go value=yes>{end}</form></dialog>"
+        );
+        let mut page = Page::new(&markup, &[]);
+        let log = page.run(&format!(
+            "d.returnValue = 'old';
+             d.onbeforetoggle = e => console.log(e.source === null);
+             f.onformdata = () => {{ {edit} }};
+             f.requestSubmit(go);
+             console.log(d.open, '[' + d.returnValue + ']');"
+        ));
+        assert_eq!(log, format!("true\nfalse [{expected}]"), "{control} {edit}");
+        assert!(page.host.navigations.borrow().is_empty());
+    }
+}
+
+#[test]
 fn form_data_uses_utf8_except_during_actual_submission() {
     let mut page =
         Page::new("<form id=f accept-charset=windows-1252><input type=hidden name=_charset_></form>", &[]);
