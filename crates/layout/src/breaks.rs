@@ -867,6 +867,9 @@ impl<'a> Planner<'a> {
         if let Some(strips) = &breaking.columns {
             return breaking.edges[0] + strips.first().map_or(0.0, |first| self.lead(first));
         }
+        if Self::has_gap(fragment) {
+            return breaking.edges[0];
+        }
         if !breaking.lines.is_empty() {
             if breaking.has_rows {
                 return breaking.lines[0].top;
@@ -909,6 +912,33 @@ impl<'a> Planner<'a> {
             .filter(|(_, child)| !is_aside(child) && child.rect.y <= row)
             .map(|(index, _)| lead(index))
             .fold(0.0, f32::max)
+    }
+
+    /// Whether there is room above the first child or line that a break can be
+    /// in, as alignment and floats leave it:
+    /// <https://drafts.csswg.org/css-break/#possible-breaks>
+    fn has_gap(fragment: &Fragment) -> bool {
+        let Some(breaking) = &fragment.breaking else { return false };
+        let above = breaking.edges[0] + SLACK;
+        if let Some(line) = breaking.lines.first() {
+            return !breaking.has_rows && line.top > above;
+        }
+        let start = |child: &Fragment| {
+            child.rect.y - child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0)
+        };
+        let children = || fragment.children.iter().filter(|child| !is_aside(child));
+        match &breaking.groups {
+            Groups::Rows(rows) => rows.first().is_some_and(|row| row.top > above),
+            Groups::Lanes(_) | Groups::Spans(_) => {
+                children().next().is_some() && children().all(|child| start(child) > above)
+            }
+            // Margins can be those of what is deeper inside.
+            Groups::Unknown => {
+                breaking.stacks
+                    && !fragment.style.flex.align_content.is_normal()
+                    && in_flow(fragment).next().is_some_and(|child| start(child) > above)
+            }
+        }
     }
 
     /// Whether a box can only stay together with what follows it if all of it
@@ -1252,6 +1282,18 @@ impl<'a> Planner<'a> {
         }
         let mut shifts = Vec::with_capacity(count);
         let (mut shift, mut first, mut index) = (0.0, 0, 0);
+        if Self::has_gap(fragment) {
+            // The first line does not have to be in the column where the box
+            // starts.
+            let old = top + lines[0].top;
+            let y = self.below_leading_floats(fragment, lines, top);
+            shift = y - old;
+            let need = lines[orphans.min(count) - 1].bottom - lines[0].top;
+            if need <= self.most() + SLACK && y + need > self.end(y) + SLACK && !self.is_start(y) {
+                self.shortage = self.shortage.min(y + need - self.end(y));
+                shift = self.fitting(y, need) - old;
+            }
+        }
         while index < count {
             let line = &lines[index];
             if self.pages.is_some() && index > first {
@@ -1305,7 +1347,9 @@ impl<'a> Planner<'a> {
         let mut reach = (lines[count - 1].bottom, lines[count - 1].bottom + shift - over);
         for (index, child) in fragment.children.iter().enumerate().filter(|(index, _)| !is_line[*index]) {
             let above = lines.partition_point(|line| line.bottom <= child.rect.y + SLACK);
-            let dy = if is_placed(child) { 0.0 } else { shifts[above.min(count - 1)] };
+            // Floats above the first line do not depend on that.
+            let is_first = above == 0 && child.rect.y < lines[0].top - SLACK;
+            let dy = if is_placed(child) || is_first { 0.0 } else { shifts[above.min(count - 1)] };
             let mut y = top + child.rect.y + dy;
             if child.style.float != Float::None {
                 let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
@@ -1322,6 +1366,8 @@ impl<'a> Planner<'a> {
                 self.next(y) + child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0).max(0.0)
             } else if is_aside(child) {
                 y
+            } else if child.style.float != Float::None {
+                self.float(fragment, child, y)
             } else {
                 self.place(&fragment.children, &[index], (y, before), 0.0)
             };
@@ -1341,6 +1387,32 @@ impl<'a> Planner<'a> {
     /// <https://drafts.csswg.org/css2/#float-position>
     fn below_earlier_floats(&self, y: f32, margin: f32) -> f32 {
         self.floats.iter().map(|float| float.top + margin).fold(y, f32::max)
+    }
+
+    /// Where the first line goes if floats right above it go to another column.
+    fn below_leading_floats(&mut self, fragment: &Fragment, lines: &[LineSpan], top: f32) -> f32 {
+        let line = &lines[0];
+        let mut y = top + line.top;
+        for child in fragment.children.iter().filter(|child| child.style.float != Float::None) {
+            let [above, below] = [&child.style.margin.top, &child.style.margin.bottom]
+                .map(|margin| margin.resolve(fragment.rect.width).unwrap_or(0.0));
+            if (child.rect.y + child.rect.height + below - line.top).abs() > 0.5 {
+                continue;
+            }
+            let old = top + child.rect.y;
+            let new = self.float(fragment, child, old);
+            if new <= old + SLACK {
+                continue;
+            }
+            // There can be room for all lines where it was.
+            let start = old - above;
+            let height = lines[lines.len() - 1].bottom - line.top;
+            if start + height <= self.end(start) + SLACK {
+                return start;
+            }
+            y = y.max(new + child.rect.height + below);
+        }
+        y
     }
 
     fn note_float(
@@ -1460,6 +1532,10 @@ impl<'a> Planner<'a> {
             }
             let start = y;
             let stacks = fragment.breaking.as_ref().is_none_or(|breaking| breaking.stacks);
+            if before.is_none() && !is_float && Self::has_gap(fragment) {
+                let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                before = Some(Before { top, bottom: y - margin });
+            }
             let is_forced_float = is_float && (self.rules.is_forced)(child.style.breaks.before);
             let forcing = last.filter(|last| {
                 is_forced_float
@@ -1609,7 +1685,12 @@ impl<'a> Planner<'a> {
                     y = if stays { y } else { new };
                 }
             } else {
-                self.tallest = self.tallest.max(self.row_need(children, rows, follower).height);
+                let need = self.row_need(children, rows, follower);
+                self.tallest = self.tallest.max(need.height);
+                if Self::has_gap(fragment) {
+                    let start = row.start(children) - row.top;
+                    y = self.fitted(need, y + start, Some(Before { top, bottom: y + start })) - start;
+                }
             }
             start_of_last = y;
             let floor = self.floor;

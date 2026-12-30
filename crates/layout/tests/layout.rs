@@ -2813,6 +2813,32 @@ fn boxes_without_height_stay_at_the_end_of_a_column() {
 }
 
 #[test]
+fn boxes_can_break_in_the_gap_above_their_content() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:50px}} #f{{display:flex;height:350px}}\
+         #f>*{{contain:size;height:50px;width:100%}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><div id=t></div><div></div></div></div>";
+    for rule in ["flex-direction:column;justify-content:end", "flex-wrap:wrap;align-content:end"] {
+        let css = format!("{css} #f{{{rule}}}");
+        assert_eq!(boxes(&css, body, "f")[0], [0.0, 50.0, 100.0, 50.0], "{rule}");
+        assert_eq!(boxes(&css, body, "t"), [[300.0, 0.0, 100.0, 50.0]], "{rule}");
+    }
+    // The same goes for lines below a float, which goes to another column alone.
+    let css = format!(
+        "{COLUMNS} #m{{columns:3;width:300px;orphans:1;widows:1}} #t{{padding-top:90px}}\
+         #b{{float:left;width:100%;height:75px;break-inside:avoid}}"
+    );
+    let body = "<div id=m><div id=t><div id=b></div>a</div></div>";
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 0.0, 100.0, 75.0]]);
+    assert_eq!(texts(&css, body)[0][..2], [100.0, 75.0]);
+    // Unless there is room for them where it was.
+    let css = format!("{css} #t{{padding-top:50px}}");
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 0.0, 100.0, 75.0]]);
+    assert_eq!(texts(&css, body)[0][..2], [0.0, 50.0]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
