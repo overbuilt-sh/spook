@@ -90,7 +90,7 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     let file = addresses[0].to_file_path().unwrap();
     let markup = "<title>Draft</title><form id=f>
         <input type=number id=qty name=qty step=any><input type=number id=cost name=cost step=any>
-        <input type=date id=when name=when><input id=city name=city minlength=5>
+        <input type=date id=delivery name=when><input id=city name=city minlength=5>
         <input type=email id=contact name=contact><input type=password id=pw>
         <input autocomplete=off id=omit><input id=changed><input id=nowOff>
         <input id=nowText type=number></form><form autocomplete=off><input id=skip></form>
@@ -100,14 +100,14 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     open(&mut page, &addresses[0]);
     mark(&mut page);
     let type_in = |page: &mut Page, id: &str, text: &str| {
-        page.evaluate(&format!("{id}.focus()")).unwrap();
+        page.evaluate(&format!("document.getElementById('{id}').focus()")).unwrap();
         for ch in text.chars() {
             page.key_pressed(&Key { key: ch.to_string(), ..Key::default() });
         }
     };
     type_in(&mut page, "qty", "1e-");
     type_in(&mut page, "cost", "+12.50");
-    type_in(&mut page, "when", "02/29");
+    type_in(&mut page, "delivery", "02/29");
     type_in(&mut page, "city", "NY");
     type_in(&mut page, "contact", " demo@example.org ");
     page.evaluate(
@@ -115,10 +115,11 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
          nowText.value='22'",
     )
     .unwrap();
-    let state = "[qty.value,qty.validity.badInput,cost.value,when.value,when.validity.badInput,
+    let state = "[qty.value,qty.validity.badInput,cost.value,delivery.value,delivery.validity.badInput,
                   city.validity.tooShort,city.matches(':user-invalid'),contact.value,
                   new URLSearchParams(new FormData(f))].join('|')";
-    let draft = "|true|12.50||true|true|true|demo@example.org|qty=&cost=12.50&when=&city=NY&contact=demo%40example.org";
+    let draft = "|true|12.50||true|true|true|demo@example.org|\
+                 qty=&cost=12.50&when=&city=NY&contact=demo%40example.org";
     assert_eq!(page.evaluate(state).unwrap(), draft);
     for address in &addresses[1..] {
         open(&mut page, address);
@@ -136,11 +137,12 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     assert_eq!(page.evaluate(private).unwrap(), "0,,,,new,,");
     assert_eq!(page.evaluate(state).unwrap(), draft);
     type_in(&mut page, "qty", "3");
-    page.evaluate("when.focus()").unwrap();
+    page.evaluate("delivery.focus()").unwrap();
     page.key_pressed(&Key { key: "End".into(), ..Key::default() });
-    type_in(&mut page, "when", "2028");
+    type_in(&mut page, "delivery", "2028");
     type_in(&mut page, "city", " City");
-    let corrected = "1e-3|false|12.50|2028-02-29|false|false|demo@example.org|qty=1e-3&cost=12.50&when=2028-02-29&city=NY+City&contact=demo%40example.org";
+    let corrected = "1e-3|false|12.50|2028-02-29|false|false|demo@example.org|\
+                     qty=1e-3&cost=12.50&when=2028-02-29&city=NY+City&contact=demo%40example.org";
     assert_eq!(page.evaluate(state).unwrap(), corrected);
     page.go_forward();
     page.wait();
@@ -148,7 +150,7 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     page.go_back();
     page.wait();
     assert_eq!(page.evaluate(state).unwrap(), corrected);
-    let reset = "f.reset();[qty.value,qty.validity.badInput,when.value,when.validity.badInput,
+    let reset = "f.reset();[qty.value,qty.validity.badInput,delivery.value,delivery.validity.badInput,
                  city.validity.tooShort,contact.value].join()";
     assert_eq!(page.evaluate(reset).unwrap(), ",false,,false,false,");
     std::fs::remove_dir_all(directory).unwrap();
