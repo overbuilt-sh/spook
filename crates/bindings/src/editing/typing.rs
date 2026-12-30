@@ -285,7 +285,8 @@ fn edit(
     // A nested undo can restore a different selection in the same editor.
     // Selection-only changes can still redirect the shortcut.
     let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
-    let revision = if formatting { history(cx) } else { None };
+    let check_history = formatting || (kind.starts_with("delete") && !clipboard && !input.is_composing);
+    let revision = if check_history { history(cx) } else { None };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
         return false;
     }
@@ -298,8 +299,11 @@ fn edit(
     if clipboard && host != original {
         return false;
     }
+    if check_history && history(cx) != revision {
+        return false;
+    }
     if formatting {
-        if history(cx) != revision || super::commands::formatting_host(cx, document) != boundary {
+        if super::commands::formatting_host(cx, document) != boundary {
             return false;
         }
     } else if let Some(boundary) = boundary {

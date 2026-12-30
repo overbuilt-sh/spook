@@ -666,13 +666,19 @@ impl Editor<'_, '_> {
             || !self.is_collapsed_break(br)
             || !self.in_same_host(node, text)
             || !self.is_editable(text)
-            || !self.is_editable(br)
         {
             return false;
         }
         let value = self.text(text);
         let Some(rest) = value.strip_suffix('\n') else { return false };
         let from = text::length(rest);
+        // A beforeinput listener can lock the placeholder independently
+        // of the text. Do not fall through to generic deletion in that case.
+        if (at == from + 1 || forward && at == from)
+            && (!self.is_editable(br) || self.tree().is_inert(br) || !self.in_same_host(text, br))
+        {
+            return true;
+        }
         if forward && at == from + 1 {
             // Do not consume the placeholder or empty inline nodes at the
             // end of the host. A following block can still be joined.
