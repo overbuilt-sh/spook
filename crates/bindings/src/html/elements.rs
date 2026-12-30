@@ -1145,6 +1145,11 @@ pub const TEMPLATE: Interface = html(
         }),
         Reflect("shadowRootMode", "shadowrootmode", Enum(&["open", "closed"], "", "")),
         Reflect("shadowRootDelegatesFocus", "shadowrootdelegatesfocus", Bool),
+        Reflect(
+            "shadowRootSlotAssignment",
+            "shadowrootslotassignment",
+            Enum(&["named", "manual"], "named", "named"),
+        ),
         Reflect("shadowRootClonable", "shadowrootclonable", Bool),
         Reflect("shadowRootSerializable", "shadowrootserializable", Bool),
     ],

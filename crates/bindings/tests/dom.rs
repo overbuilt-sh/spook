@@ -397,6 +397,22 @@ fn custom_elements_and_shadow_trees_work() {
 }
 
 #[test]
+fn declarative_shadow_templates_reflect_slot_assignment() {
+    let log = page("").run(
+        "const t = document.createElement('template'), attr = 'shadowrootslotassignment';
+         const read = () => console.log(t.getAttribute(attr), t.shadowRootSlotAssignment);
+         read();
+         t.setAttribute(attr, 'MaNuAl');
+         read();
+         for (const mode of ['named', 'manual', 'other']) {
+             t.shadowRootSlotAssignment = mode;
+             read();
+         }",
+    );
+    assert_eq!(log, "null named\nMaNuAl manual\nnamed named\nmanual manual\nother named");
+}
+
+#[test]
 fn declarative_shadow_markup_preserves_manual_slots_and_omits_the_default() {
     check(
         "<div id=a><template shadowrootmode=closed shadowrootslotassignment=manual \
