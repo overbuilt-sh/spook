@@ -1389,10 +1389,12 @@ fn character_steps_respect_utf16_limits_without_inserting_replacement_characters
         assert_eq!(run(&mut page, "[f.value,f.selectionStart,edits].join()"), ",0,0");
         run(&mut page, "f.value='a';f.select()");
         page.paste(&Clip::from("🙂".to_owned()));
-        assert_eq!(run(&mut page, "[f.value,f.selectionStart,f.selectionEnd,edits].join()"), "a,0,1,0");
+        assert_eq!(run(&mut page, "[f.value,f.selectionStart,f.selectionEnd,edits].join()"), ",0,0,1");
         run(&mut page, "f.maxLength=3");
         page.paste(&Clip::from("🙂🙂".to_owned()));
-        assert_eq!(run(&mut page, "[f.value,f.selectionStart,edits].join()"), "🙂,2,1");
+        assert_eq!(run(&mut page, "[f.value,f.selectionStart,edits].join()"), "🙂,2,2");
+        page.paste(&Clip::from("🙂".to_owned()));
+        assert_eq!(run(&mut page, "[f.value,f.selectionStart,edits].join()"), "🙂,2,3");
         page.paste(&Clip::from("e\u{301}".to_owned()));
         assert_eq!(run(&mut page, "f.value"), "🙂e");
     }

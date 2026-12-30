@@ -1664,7 +1664,9 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
             let room = limit.saturating_sub(length(&old) - (end - start).min(length(&old)));
             // A length in UTF-16 units must not split a surrogate pair.
             let bytes = crate::dom::text::byte(&new, room);
-            if bytes == 0 && !new.is_empty() && !is_composing {
+            // A replacement still removes the selection, even if none of
+            // the inserted characters fit. A rejected keystroke does not edit.
+            if bytes == 0 && !new.is_empty() && start == end && kind == "insertText" {
                 return;
             }
             new.truncate(bytes);
