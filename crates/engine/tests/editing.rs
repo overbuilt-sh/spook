@@ -4644,9 +4644,8 @@ fn formatting_commands_reject_locked_and_independent_editor_ranges() {
 #[test]
 fn link_history_rechecks_protected_children_outside_the_selection() {
     for redo in [false, true] {
-        let mut page = load(
-            "<div id=q contenteditable><a href='old'><b id=t>abc</b><span id=tail>def</span></a></div>",
-        );
+        let mut page =
+            load("<div id=q contenteditable><a href='old'><b id=t>abc</b><span id=tail>def</span></a></div>");
         run(&mut page, "q.focus(); getSelection().setBaseAndExtent(t.firstChild,1,t.firstChild,2)");
         assert_eq!(run(&mut page, "document.execCommand('createLink',false,'new')"), "true");
         if redo {
