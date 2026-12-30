@@ -87,6 +87,8 @@ struct Chosen {
     is_news: bool,
 }
 
+const MIN_SWEEP_INTERVAL: usize = 4096;
+
 /// What was chosen for each element that has a choice.
 #[derive(Default)]
 pub struct Choices {
@@ -97,9 +99,41 @@ pub struct Choices {
     changed: bool,
     /// How wide elements are that pictures are chosen by.
     widths: HashMap<NodeId, f64>,
+    until_sweep: usize,
+    #[cfg(test)]
+    sweeps: usize,
+    #[cfg(test)]
+    entries_checked: usize,
 }
 
 impl Choices {
+    /// Charge a sweep to at least as many operations as the larger live
+    /// map. Each operation adds at most one entry, and hits count too so a
+    /// shrinking document need not grow the cache to reclaim stale handles.
+    fn maintain(&mut self, document: &Document) {
+        if self.until_sweep == 0 {
+            #[cfg(test)]
+            {
+                self.sweeps += 1;
+                // retain calls its predicate once per occupied entry.
+                self.entries_checked += self.chosen.len() + self.widths.len();
+            }
+            self.chosen.retain(|node, _| document.contains(*node));
+            self.widths.retain(|node, _| document.contains(*node));
+            let interval = MIN_SWEEP_INTERVAL.max(self.chosen.len()).max(self.widths.len());
+            // HashMap::retain also visits empty buckets. Don't keep paying
+            // for the high-water mark after a large subtree disappears.
+            if self.chosen.capacity() > 4 * interval {
+                self.chosen.shrink_to_fit();
+            }
+            if self.widths.capacity() > 4 * interval {
+                self.widths.shrink_to_fit();
+            }
+            self.until_sweep = interval;
+        }
+        self.until_sweep -= 1;
+    }
+
     /// Forgets about an element that has something else to choose from.
     pub fn forget(&mut self, node: NodeId) {
         self.changed |= self.chosen.remove(&node).is_some();
@@ -114,13 +148,15 @@ impl Choices {
 
     /// There are no intrinsic dimensions to invalidate until a resource
     /// arrives. The caller handles an already cached image separately.
-    pub fn initial_width(&mut self, node: NodeId, width: f64) {
+    pub fn initial_width(&mut self, document: &Document, node: NodeId, width: f64) {
+        self.maintain(document);
         self.widths.insert(node, width);
         self.chosen.remove(&node);
     }
 
     /// Says how wide an element is.
-    pub fn fit(&mut self, node: NodeId, width: f64) {
+    pub fn fit(&mut self, document: &Document, node: NodeId, width: f64) {
+        self.maintain(document);
         if self.widths.insert(node, width) != Some(width) {
             self.changed = true;
         }
@@ -142,6 +178,7 @@ impl Choices {
         images: &mut Images,
         source: impl Fn(&PictureChoice) -> Option<PictureSource>,
     ) -> Option<PictureChoice> {
+        self.maintain(document);
         // Looking for a loaded fallback must not start a deferred request.
         // For lazy images the visibility or eager transition owns the fetch.
         let lazy = document.element(node).is_some_and(is_lazy);
@@ -180,11 +217,94 @@ impl Choices {
         {
             chosen.before = None;
         }
-        if self.chosen.len() > 4096 {
-            self.chosen.retain(|node, _| document.contains(*node));
-            self.widths.retain(|node, _| document.contains(*node));
-        }
         let Chosen { now, before, .. } = self.chosen.entry(node).insert_entry(chosen).into_mut();
         before.as_ref().or(now.as_ref()).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::{Network, Session};
+    use spook_text::Fonts;
+    use std::rc::Rc;
+
+    #[test]
+    fn large_live_sets_amortize_sweeps_and_hits_reclaim_removed_nodes() {
+        const LIVE: usize = 16_384;
+        let session = Session::default();
+        let mut images = Images::new(
+            Network::new(&session),
+            session.pictures.clone(),
+            Default::default(),
+            Rc::new(Fonts::new()),
+        );
+        let mut document = Document::new();
+        let mut choices = Choices::default();
+        let screen = Screen { viewport: Viewport::screen(800.0, 600.0), scale: 1.0 };
+        let nodes: Vec<_> = (0..LIVE).map(|_| document.create_element("img", vec![])).collect();
+        for &node in &nodes {
+            choices.fit(&document, node, 80.0);
+            assert!(choices.of(&document, node, screen, &mut images, |_| None).is_none());
+        }
+        assert!(choices.entries_checked <= 6 * LIVE);
+        let (sweeps, checks) = (choices.sweeps, choices.entries_checked);
+        for _ in 0..4 {
+            for &node in &nodes {
+                assert!(choices.of(&document, node, screen, &mut images, |_| None).is_none());
+            }
+        }
+        // Four full passes cost four sweeps, each checking both maps once.
+        assert_eq!(choices.sweeps - sweeps, 4);
+        assert_eq!(choices.entries_checked - checks, 8 * LIVE);
+        let keep = nodes[0];
+        for &node in &nodes[1..] {
+            document.remove(node);
+        }
+        for _ in 0..LIVE {
+            assert!(choices.of(&document, keep, screen, &mut images, |_| None).is_none());
+        }
+        assert_eq!((choices.chosen.len(), choices.widths.len()), (1, 1));
+        assert_eq!(choices.chosen[&keep].width, Some(80.0));
+        assert!(choices.chosen.capacity() <= 4 * MIN_SWEEP_INTERVAL);
+        assert!(choices.widths.capacity() <= 4 * MIN_SWEEP_INTERVAL);
+
+        let checks = choices.entries_checked;
+        for _ in 0..LIVE {
+            let node = document.create_element("img", vec![]);
+            choices.fit(&document, node, 32.0);
+            assert!(choices.of(&document, node, screen, &mut images, |_| None).is_none());
+            document.remove(node);
+            assert!(choices.chosen.len() <= MIN_SWEEP_INTERVAL + 1);
+            assert!(choices.widths.len() <= MIN_SWEEP_INTERVAL + 1);
+        }
+        assert!(choices.entries_checked - checks <= 4 * LIVE);
+        assert_eq!(choices.chosen[&keep].width, Some(80.0));
+    }
+
+    #[test]
+    fn width_only_churn_bounds_stale_generations_without_choice_lookups() {
+        let mut document = Document::new();
+        let mut choices = Choices::default();
+        let keep = document.create_element("img", vec![]);
+        choices.fit(&document, keep, 64.0);
+        let operations = 8 * MIN_SWEEP_INTERVAL;
+        for i in 0..operations {
+            let node = document.create_element("img", vec![]);
+            assert!(!choices.widths.contains_key(&node));
+            if i % 2 == 0 {
+                choices.initial_width(&document, node, 100.0);
+            } else {
+                choices.fit(&document, node, 200.0);
+            }
+            document.remove(node);
+            assert!(choices.widths.len() <= MIN_SWEEP_INTERVAL + 1);
+        }
+        assert!(choices.entries_checked <= 2 * operations);
+        for _ in 0..MIN_SWEEP_INTERVAL {
+            choices.fit(&document, keep, 64.0);
+        }
+        assert_eq!(choices.widths.len(), 1);
+        assert_eq!(choices.widths[&keep], 64.0);
     }
 }

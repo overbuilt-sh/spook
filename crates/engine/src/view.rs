@@ -4302,11 +4302,11 @@ impl Embedder for View {
     }
 
     fn fit_picture(&self, node: NodeId, width: f64) {
-        self.choices.borrow_mut().fit(node, width);
+        self.choices.borrow_mut().fit(&self.document.borrow(), node, width);
     }
 
     fn initial_picture_width(&self, node: NodeId, width: f64) {
-        self.choices.borrow_mut().initial_width(node, width);
+        self.choices.borrow_mut().initial_width(&self.document.borrow(), node, width);
     }
 
     fn choices_changed(&self, node: NodeId) {
