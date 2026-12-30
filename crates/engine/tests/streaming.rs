@@ -131,6 +131,35 @@ fn responsive_page(server: &Server, markup: &str) -> Page {
 }
 
 #[test]
+fn adoption_cancels_a_transferred_image_event_and_releases_the_load_delay() {
+    let initial = serve_as("image/svg+xml", "");
+    let next = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &initial,
+        &format!("<img id=photo sizes='100vw' srcset='/ 200w, {} 400w'>", next.url),
+    );
+    wait_for(&mut page, |page| initial.has_seen("/") && run(page, "document.readyState") == "interactive");
+    page.evaluate("window.onload = () => log.push('window'); decode('old'); 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| next.has_seen("/"));
+    page.poll();
+    assert_eq!(run(&mut page, "document.readyState"), "interactive");
+    page.evaluate(
+        "const held = photo;
+         held.onload = held.onerror = e => log.push(e.type);
+         decode('next'); document.implementation.createHTMLDocument().adoptNode(held); 0",
+    )
+    .unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    for server in [&initial, &next] {
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+    }
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "next:EncodingError,old:EncodingError,window");
+}
+
+#[test]
 fn adopting_a_pending_image_releases_the_old_document_but_detaching_does_not() {
     for adopt in [false, true] {
         let server = serve_as("image/svg+xml", "");
@@ -241,10 +270,16 @@ fn parser_images_keep_the_delay_of_the_request_that_actually_started() {
 
 #[test]
 fn eager_before_selection_blocks_load_but_resuming_a_deferred_image_does_not() {
-    for deferred in [false, true] {
+    for (deferred, adopt) in [(false, false), (true, false), (false, true)] {
         let server = serve_as("image/svg+xml", "");
         let mut page = Page::new(200.0, 100.0);
-        let promote = if deferred {
+        let promote = if adopt {
+            // The first selection's job runs before promotion, but belongs
+            // to the old request. The adopted request starts after promotion.
+            "document.implementation.createHTMLDocument().adoptNode(photo);
+             Promise.resolve().then(() => photo.loading = 'eager');
+             document.adoptNode(photo)"
+        } else if deferred {
             "Promise.resolve().then(() => photo.loading = 'eager')"
         } else {
             "photo.loading = 'eager'"

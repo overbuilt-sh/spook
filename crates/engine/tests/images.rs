@@ -347,6 +347,30 @@ fn an_absolute_descendant_can_bypass_the_observer_root() {
 }
 
 #[test]
+fn decode_rejects_after_the_images_frame_is_removed_or_navigated() {
+    for change in ["frame.remove()", "frame.srcdoc = '<p>replacement</p>'"] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html("<iframe id=frame srcdoc='<body></body>'></iframe>", None);
+        page.wait();
+        let image = square("red", 20);
+        page.evaluate(&format!(
+            "const old = frame.contentDocument, photo = old.createElement('img');
+             photo.src = \"{image}\"; 0"
+        ))
+        .unwrap();
+        wait_for(&mut page, "photo.naturalWidth", "20");
+        page.evaluate(&format!("{change}; 0")).unwrap();
+        page.wait();
+        page.evaluate(
+            "let result = '';
+             photo.decode().then(() => result = 'loaded', e => result = e.name); 0",
+        )
+        .unwrap();
+        wait_for(&mut page, "result", "EncodingError");
+    }
+}
+
+#[test]
 fn lazy_frames_wait_until_the_user_comes_near() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
