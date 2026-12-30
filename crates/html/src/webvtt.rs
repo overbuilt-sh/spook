@@ -30,6 +30,8 @@ pub struct CaptionStyle {
 
 #[derive(Debug, PartialEq)]
 pub struct CaptionSpan {
+    /// None for the current phrase, Some(true) for past, Some(false) for future.
+    pub past: Option<bool>,
     pub range: std::ops::Range<usize>,
     pub style: CaptionStyle,
     /// Tags from outermost to innermost, with one cascade per tag.
@@ -95,10 +97,46 @@ fn close<T>(open: &mut Vec<(&str, T)>, end: &str) {
     }
 }
 
+/// Keep the offsets as remaining source lengths, just like the data pass.
+/// Entity decoding and whitespace folding cannot shift a boundary.
+fn timestamps(input: &str, interval: std::ops::Range<f64>) -> Vec<(usize, f64)> {
+    let mut markers = Vec::new();
+    let mut rest = input;
+    let mut last = interval.start;
+    while last < interval.end && markers.len() < MAX_CAPTION_SPANS - 1 {
+        let Some((_, tail)) = rest.split_once('<') else { break };
+        let Some((tag, tail)) = tail.split_once('>') else { break };
+        rest = tail;
+        if let Some(at) = file::seconds(tag)
+            && at > last
+            && at < interval.end
+        {
+            markers.push((rest.len(), at));
+            last = at;
+        }
+    }
+    markers
+}
+
 impl Caption {
     /// Keep the cue parser's nesting rules without allocating nodes in the
     /// playing document. Decode only data, so escaped tags stay literal.
-    pub fn parse(mut input: &str, settings: Settings) -> Self {
+    pub fn parse(input: &str, settings: Settings) -> Self {
+        Self::sample(input, settings, 0.0..0.0, 0.0).0
+    }
+
+    /// Absolute media times. Return the next visual transition separately
+    /// from cue membership so it never generates enter/exit events.
+    pub fn sample(
+        mut input: &str,
+        settings: Settings,
+        interval: std::ops::Range<f64>,
+        time: f64,
+    ) -> (Self, Option<f64>) {
+        let markers = timestamps(input, interval);
+        let mut phrase = 0usize;
+        let mut phrase_start = 0;
+        let mut next: Option<f64> = None;
         let mut cue = Self {
             identity: None,
             language: String::new(),
@@ -131,7 +169,25 @@ impl Caption {
                 }
                 after_cr = c == '\r';
             }
-            if start < cue.text.len() && !open.is_empty() && cue.spans.len() < MAX_CAPTION_SPANS {
+            if start < cue.text.len()
+                && (!open.is_empty() || !markers.is_empty())
+                && cue.spans.len() < MAX_CAPTION_SPANS
+            {
+                // WebVTT §8.2.2: a later timestamp must be strictly behind
+                // playback, or an earlier one strictly ahead. Neither matches
+                // the current phrase (including both sides at equality).
+                let before = phrase.checked_sub(1).map(|i| markers[i].1);
+                let after = markers.get(phrase).map(|m| m.1);
+                let (past, wake) = if before.is_some_and(|at| at > time) {
+                    (Some(false), before)
+                } else if after.is_some_and(|at| at < time) {
+                    (Some(true), None)
+                } else {
+                    (None, after.map(f64::next_up))
+                };
+                if let Some(at) = wake {
+                    next = Some(next.map_or(at, |old| old.min(at)));
+                }
                 let mut scopes = Vec::new();
                 let mut left = MAX_CLASSES_PER_SPAN;
                 for (_, tag) in open.iter().rev() {
@@ -161,16 +217,23 @@ impl Caption {
                 scopes.reverse();
                 if let Some(last) = cue.spans.last_mut()
                     && last.range.end == start
+                    && last.past == past
+                    && last.range.start >= phrase_start
                     && last.style == style
                     && last.scopes == scopes
                 {
                     last.range.end = cue.text.len();
-                } else if style != CaptionStyle::default() || !scopes.is_empty() {
-                    cue.spans.push(CaptionSpan { range: start..cue.text.len(), style, scopes });
+                } else if !markers.is_empty() || style != CaptionStyle::default() || !scopes.is_empty() {
+                    cue.spans.push(CaptionSpan { range: start..cue.text.len(), past, style, scopes });
                 }
             }
-            let Some((tag, rest)) = tag.split_once('>') else { return cue };
+            let Some((tag, rest)) = tag.split_once('>') else { return (cue, next) };
             input = rest;
+            if markers.get(phrase).is_some_and(|m| m.0 == rest.len()) {
+                phrase += 1;
+                phrase_start = cue.text.len();
+                continue;
+            }
             if let Some(end) = tag.strip_prefix('/') {
                 close(&mut open, end);
             } else if open.len() < MAX_DEPTH {

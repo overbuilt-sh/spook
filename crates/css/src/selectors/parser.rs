@@ -433,6 +433,16 @@ fn parse_pseudo_element(
                     if let [Token::Delim('.'), Token::Ident(class)] = body.tokens() {
                         *cue_selector = Some(CueSelector::Class(class.as_str().into()));
                         PseudoElement::Cue
+                    } else if let [Token::Colon, Token::Ident(state)] = body.tokens() {
+                        if state.eq_ignore_ascii_case("past") {
+                            *cue_selector = Some(CueSelector::Past);
+                            PseudoElement::Cue
+                        } else if state.eq_ignore_ascii_case("future") {
+                            *cue_selector = Some(CueSelector::Future);
+                            PseudoElement::Cue
+                        } else {
+                            PseudoElement::Other
+                        }
                     } else if let Some(voice) = cue_voice(body) {
                         *cue_selector = Some(voice);
                         PseudoElement::Cue

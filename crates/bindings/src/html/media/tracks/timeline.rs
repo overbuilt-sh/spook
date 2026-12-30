@@ -24,6 +24,7 @@ pub struct Timeline {
     destination: Cell<Option<f64>>,
     repaint: Cell<bool>,
     has_captions: Cell<bool>,
+    timestamp: Cell<Option<f64>>,
 }
 
 pub(super) fn attached(cx: &Cx, media: &Media) -> bool {
@@ -55,6 +56,7 @@ impl Timeline {
         self.scheduled.set(false);
         self.batches.set(0);
         self.destination.set(None);
+        self.timestamp.set(None);
     }
 }
 
@@ -152,7 +154,8 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     let mut affected = Vec::new();
     let mut showing = Vec::new();
     let mut auto_line = 0.0;
-    let mut repaint = jump || media.cues.repaint.get();
+    let due = media.cues.timestamp.get().is_some_and(|t| t <= time);
+    let mut repaint = jump || media.cues.repaint.get() || due;
     let mut pause = false;
     let playing = !media.is_paused.get();
     for (index, object) in tracks(cx, media).into_iter().enumerate() {
@@ -196,12 +199,19 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     media.cues.repaint.set(false);
     if repaint && (!showing.is_empty() || media.cues.has_captions.get()) {
         let mut captions = Vec::new();
+        let mut timestamp = None;
         // Bound work across all tracks, not just per script-created cue.
         let mut remaining = 4096;
         if cx.world.document.borrow().element(media.node).is_some_and(|e| e.is_html("video")) {
             for (track, line) in showing {
                 let first = captions.len();
-                track.cues.borrow().append_captions(&mut captions, &mut remaining, line);
+                track.cues.borrow().append_captions(
+                    &mut captions,
+                    &mut remaining,
+                    line,
+                    time,
+                    &mut timestamp,
+                );
                 if first == captions.len() {
                     continue;
                 }
@@ -219,10 +229,15 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
                 }
             }
         }
+        media.cues.timestamp.set(timestamp);
         let had_captions = media.cues.has_captions.replace(!captions.is_empty());
         if had_captions || !captions.is_empty() {
             cx.view_of(media.node).show_captions(media.node, captions);
         }
+    }
+    // Preserve the pending visual wake across unrelated track samples.
+    if let Some(timestamp) = media.cues.timestamp.get() {
+        next = next.min(timestamp);
     }
     // A point cue at the initial or sought position waits for actual progress.
     // Round up so a fractional nanosecond cannot re-arm the very same wake.

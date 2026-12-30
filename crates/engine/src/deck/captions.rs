@@ -355,7 +355,15 @@ impl Lines {
             let rows = Self::wrap(&font, span.width, fonts, cue, remaining.min(capacity), classes);
             remaining -= rows.len();
             let placed = previous.and_then(|(earlier, old)| {
-                let index = earlier.iter().position(|known| known == cue)?;
+                // A timestamp can change ink without moving a surviving cue.
+                // Recheck the row height below in case the font also changed.
+                let index = earlier.iter().position(|known| {
+                    known == cue
+                        || cue.identity.is_some()
+                            && known.identity == cue.identity
+                            && known.settings == cue.settings
+                            && known.text == cue.text
+                })?;
                 let rect = old.boxes.get(index)?.placed?;
                 (rect[3] == rows.len() as f32 * step).then_some(rect)
             });
@@ -392,13 +400,22 @@ impl Lines {
         let base = classes.apply(CueStyle::default(), &cue.language, &[]);
         let resolve = |span: &webvtt::CaptionSpan| {
             let mut language = cue.language.as_str();
+            let Some((inner, ancestors)) = span.scopes.split_last() else {
+                return classes.apply_timed(CueStyle::default(), language, &[], None, span.past);
+            };
             let mut style = base;
-            for scope in &span.scopes {
+            for scope in ancestors {
                 language = scope.language.as_deref().unwrap_or(language);
                 // Children inherit the resolved ink, not the voice attribute.
                 style = classes.apply_node(style, language, &scope.classes, scope.voice.as_deref());
             }
-            style
+            classes.apply_timed(
+                style,
+                inner.language.as_deref().unwrap_or(language),
+                &inner.classes,
+                inner.voice.as_deref(),
+                span.past,
+            )
         };
         let spans: Vec<_> = cue.spans.iter().map(resolve).collect();
         let styled = Styled { cue, base, spans: &spans };

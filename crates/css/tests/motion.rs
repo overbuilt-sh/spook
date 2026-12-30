@@ -347,6 +347,26 @@ fn cue_and_marker_cascades_stay_independent_on_restyle() {
 }
 
 #[test]
+fn timed_cue_styles_leave_the_current_phrase_alone() {
+    let css = "video::cue(:PAST) { color: lime; font-weight: bold }
+        video::cue(:future) { color: blue }
+        video::cue(.hot) { color: red }
+        video::cue(:current) { color: black !important }";
+    let page = Page::new(css, "<video></video>");
+    let parts = page.styles.map().get(&page.node("video")).unwrap().parts.as_ref().unwrap();
+    assert!(parts.cue.is_none());
+    let timed = |past, classes: &[String]| {
+        parts.cue_classes.apply_timed(Default::default(), "", classes, None, past)
+    };
+    assert_eq!(timed(None, &[]), Default::default());
+    assert_eq!(timed(Some(false), &[]).color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(timed(Some(true), &[]).color, Some(Color::rgb(0, 255, 0)));
+    let hot = timed(Some(true), &["hot".into()]);
+    assert_eq!(hot.color, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(hot.weight, Some(700));
+}
+
+#[test]
 fn cue_voice_matches_only_the_voice_node_and_cascades_with_its_classes_and_language() {
     let css = r#"video.live::cue(v[voice = "Jo Lee"]) { color: blue; font-weight: bold }
         video.live::cue(.lead) { color: red; font-style: italic }
