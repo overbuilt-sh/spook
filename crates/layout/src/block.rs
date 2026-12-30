@@ -914,6 +914,7 @@ impl Layout<'_> {
         let isolated = establishes_context(node);
         let nothing = |size: &Size| content_size(size, height, 0.0, style).is_none_or(|size| size == 0.0);
         let mut through = !isolated
+            && !node.is_slider
             && node.marker.is_none()
             && inset.top + inset.bottom == 0.0
             && style.aspect_ratio.ratio.is_none()
@@ -1496,7 +1497,8 @@ fn is_in_flow(block: &BoxNode) -> bool {
 /// Whether a block takes part in deciding where clamped content ends.
 fn shows(block: &BoxNode) -> bool {
     let nothing = matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty());
-    is_in_flow(block) && (!nothing || block.replaced.is_some() || block.style.height != Size::Auto)
+    is_in_flow(block)
+        && (!nothing || block.is_slider || block.replaced.is_some() || block.style.height != Size::Auto)
 }
 
 /// How much of the room in a block is above its content:

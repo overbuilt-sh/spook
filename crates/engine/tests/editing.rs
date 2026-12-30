@@ -355,6 +355,7 @@ fn slider(attributes: &str) -> Page {
 #[test]
 fn range_slider_thumb_and_track_drags_after_text_selection_commit_once() {
     let mut page = slider("");
+    assert_eq!(run(&mut page, "f.offsetHeight"), "16");
     let none = Modifiers::default();
     page.mouse_pressed(1.0, 31.0, 0, none);
     page.mouse_moved(95.0, 31.0, none);

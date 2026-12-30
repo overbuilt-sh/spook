@@ -2094,11 +2094,8 @@ const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;he
 fn column_lanes_keep_start_margins_only_after_forced_breaks() {
     let body = "<div id=m><section><p id=a></p><p id=b></p><p id=c></p></section></div>";
     for span in [1, 2] {
-        let cases = [
-            ("#a{break-after:column}", 10.),
-            ("#b{break-before:column}", 10.),
-            ("#a{height:90px}", 0.),
-        ];
+        let cases =
+            [("#a{break-after:column}", 10.), ("#b{break-before:column}", 10.), ("#a{height:90px}", 0.)];
         for (rule, margin) in cases {
             let css = format!(
                 "{COLUMNS}section{{display:grid-lanes;grid-template-columns:50px 50px}}\
