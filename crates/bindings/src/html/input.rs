@@ -41,6 +41,24 @@ pub struct Mouse {
     pub modifiers: Modifiers,
 }
 
+#[derive(Clone, Copy)]
+struct Click {
+    time: Instant,
+    target: NodeId,
+    mouse: Mouse,
+    count: u32,
+}
+
+impl Click {
+    fn continues(self, target: NodeId, mouse: Mouse) -> bool {
+        self.target == target
+            && self.mouse.button == mouse.button
+            && self.time.elapsed() < DOUBLE_CLICK
+            && (self.mouse.x - mouse.x).abs() < 4.0
+            && (self.mouse.y - mouse.y).abs() < 4.0
+    }
+}
+
 /// <https://w3c.github.io/uievents-key/>
 #[derive(Clone, Debug, Default)]
 pub struct Key {
@@ -61,10 +79,9 @@ pub struct Input {
     /// Whether the page wants no mouse events until the mouse is released, as
     /// it handles those of the pointer.
     is_handled: Cell<bool>,
-    /// The element that each button was pressed on.
-    pressed: RefCell<Vec<(u8, NodeId)>>,
-    /// The last click: when, where, and the how many-th in a row.
-    last_click: Cell<Option<(Instant, f64, f64, u32)>>,
+    /// Each button keeps its own count until release, even during a chord.
+    pressed: RefCell<Vec<Click>>,
+    last_click: Cell<Option<Click>>,
     /// Whether the user last chose what has the focus with the mouse. Scripts
     /// that move it on then show it no more than the mouse does, even if nothing
     /// has the focus in between.
@@ -359,20 +376,13 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             input.is_handled.set(false);
             input.capture.document.set(target.map(|target| cx.world.info_document(target)));
         }
-        let count = match input.last_click.get() {
-            Some((time, x, y, count))
-                if time.elapsed() < DOUBLE_CLICK
-                    && (x - mouse.x).abs() < 4.0
-                    && (y - mouse.y).abs() < 4.0 =>
-            {
-                count + 1
-            }
-            _ => 1,
-        };
-        input.last_click.set(Some((Instant::now(), mouse.x, mouse.y, count)));
+        let previous = input.last_click.take();
+        input.pressed.borrow_mut().retain(|click| click.mouse.button != mouse.button);
         let Some(target) = target else { return true };
-        input.pressed.borrow_mut().retain(|(button, _)| *button != mouse.button);
-        input.pressed.borrow_mut().push((mouse.button, target));
+        let count = previous.filter(|c| c.continues(target, mouse)).map_or(1, |c| c.count + 1);
+        let click = Click { time: Instant::now(), target, mouse, count };
+        input.last_click.set(Some(click));
+        input.pressed.borrow_mut().push(click);
         if mouse.button == 0 {
             let now = cx.world.document.borrow().interaction();
             cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(target), ..now });
@@ -700,7 +710,12 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         if mouse.button == 0 {
             input.selecting.set(None);
         }
-        let count = input.last_click.get().map_or(1, |(.., count)| count);
+        let press = {
+            let mut pressed = input.pressed.borrow_mut();
+            let at = pressed.iter().position(|click| click.mouse.button == mouse.button);
+            at.map(|at| pressed.remove(at))
+        };
+        let count = press.map_or(1, |click| click.count);
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
         if let Some(target) = target {
@@ -720,11 +735,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         }
         let now = cx.world.document.borrow().interaction();
         cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
-        let pressed = {
-            let mut pressed = input.pressed.borrow_mut();
-            let at = pressed.iter().position(|(b, _)| *b == mouse.button);
-            at.map(|at| pressed.remove(at).1)
-        };
+        let pressed = press.map(|click| click.target);
         // A click is for what the mouse was over both times, or what captured it.
         let clicked = pressed.zip(captured.or(under)).and_then(|(a, b)| {
             let document = cx.world.document.borrow();
@@ -878,6 +889,9 @@ pub fn fullscreen(vm: &mut Vm, world: &Rc<World>, target: Option<NodeId>) {
 
 /// Returns whether the browser may still use the key, as nothing here did.
 pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
+    // A quick click to reposition the caret after typing must not select
+    // the word that was just entered.
+    world.input.last_click.set(None);
     world.task(vm, |cx| {
         let window = window_in_use(cx);
         if key.key != "Escape" {
@@ -925,6 +939,7 @@ pub fn replay_edit(vm: &mut Vm, world: &Rc<World>, forward: bool) {
 /// Menu actions have the same default behavior as the corresponding shortcut,
 /// without dispatching keyboard events to the page.
 fn edit_command(vm: &mut Vm, world: &Rc<World>, key: &str, shift: bool) {
+    world.input.last_click.set(None);
     let is_mac = cfg!(target_os = "macos");
     let modifiers = Modifiers { meta: is_mac, control: !is_mac, shift, ..Modifiers::default() };
     let key = Key { key: key.into(), modifiers, ..Key::default() };
@@ -1417,6 +1432,7 @@ pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
 
 /// Pastes something where the caret is.
 pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &Clip) {
+    world.input.last_click.set(None);
     let mut items = vec![("text/plain".to_owned(), clip.text.clone())];
     items.extend(clip.html.iter().map(|html| ("text/html".to_owned(), html.clone())));
     world.task(vm, |cx| typing::paste(cx, &items));
@@ -1424,6 +1440,9 @@ pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &Clip) {
 
 /// Copies what is selected into the clipboard, and removes it if it is `cut`.
 pub fn copy(vm: &mut Vm, world: &Rc<World>, cut: bool) {
+    if cut {
+        world.input.last_click.set(None);
+    }
     world.task(vm, |cx| {
         let document = window_in_use(cx).document.get();
         if cut { typing::cut(cx, document) } else { typing::copy(cx, document) }
@@ -1434,6 +1453,9 @@ pub fn copy(vm: &mut Vm, world: &Rc<World>, cut: bool) {
 /// selected, in bytes. `is_final` ends that with this text. Nothing is left of
 /// what is empty.
 pub fn compose(vm: &mut Vm, world: &Rc<World>, text: &str, selected: Option<(usize, usize)>, is_final: bool) {
+    if !text.is_empty() {
+        world.input.last_click.set(None);
+    }
     world.task(vm, |cx| {
         let focused = cx.world.document.borrow().interaction().focused;
         if !focused.is_some_and(|node| is_text(cx, node)) {
