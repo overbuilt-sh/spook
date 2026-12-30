@@ -2718,7 +2718,18 @@ impl View {
                 ]
             });
             let padding = padding.unwrap_or_default();
-            let stuck = laid.movers.stuck_by(next);
+            let stuck = laid.movers.stuck_by(next, None);
+            let stuck_at = |to| {
+                let mut offsets = self.offsets.borrow().clone();
+                let page = if let Some(node) = target {
+                    offsets.insert(node, to);
+                    self.scroll.get()
+                } else {
+                    to
+                };
+                let shifts = laid.movers.shifts(page, &mut offsets);
+                laid.movers.stuck_by(next, Some(&shifts))
+            };
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
                 let (start, end) = (start - margins[0], start + size + margins[1]);
                 let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
@@ -2736,12 +2747,8 @@ impl View {
                     _ => end - to,
                 };
                 let by = by as f32;
-                // Moving away from a stuck edge first has to release the
-                // sticky offset. Scrolling further into that edge would just
-                // move the content behind an already visible target.
-                if by * stuck[axis] < 0.0 {
-                    by - stuck[axis]
-                } else if stuck[axis] != 0.0 && start >= from && end <= to {
+                // Avoid scrolling behind a visible target pinned at its inset.
+                if by * stuck[axis] > 0.0 && start >= from && end <= to {
                     0.0
                 } else {
                     by
@@ -2752,8 +2759,19 @@ impl View {
                 along(1, rect.y, rect.height, port.y, port.height, [margin.top, margin.bottom]),
             ];
             // Scrolling brings nothing closer that does not move along.
-            let by = [0, 1].map(|axis| if follows[axis] { by[axis] } else { 0.0 });
+            let mut by = [0, 1].map(|axis| if follows[axis] { by[axis] } else { 0.0 });
             let [x, y] = self.offset(target);
+            // A header pushed out by its table's end can move back into
+            // view without releasing any sticky offset. Only scroll through
+            // the pinned distance if the box would stick before alignment.
+            if (0..2).any(|axis| by[axis] * stuck[axis] < 0.0) {
+                let proposed = stuck_at([x + by[0], y + by[1]]);
+                for axis in 0..2 {
+                    if by[axis] * stuck[axis] < 0.0 && proposed[axis] != stuck[axis] {
+                        by[axis] -= stuck[axis];
+                    }
+                }
+            }
             // Only the nearest scroller can snap to the named box. A request
             // for alignment can snap even if the box is already visible.
             let named = snap_target.take();
@@ -2793,12 +2811,11 @@ impl View {
                 return ahead;
             }
             let (now, then) = (self.offset(target), self.destination(target));
-            for axis in 0..2 {
-                let delta = then[axis] - now[axis];
-                // During a smooth reveal, scrolling back through the sticky
-                // distance leaves the painted box stationary for that part.
-                let held = stuck[axis].clamp((-delta).min(0.0), (-delta).max(0.0));
-                ahead[axis] += f64::from(delta + held);
+            if then != now {
+                let predicted = if stuck == [0.0; 2] { stuck } else { stuck_at(then) };
+                for axis in 0..2 {
+                    ahead[axis] += f64::from(then[axis] - now[axis] + stuck[axis] - predicted[axis]);
+                }
             }
             let Some(index) = scroller else { return ahead };
             next = laid.movers.movers[index as usize].around.mover;

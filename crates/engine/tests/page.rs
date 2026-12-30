@@ -1493,6 +1493,138 @@ fn sticky_boxes_stay_in_view() {
 }
 
 #[test]
+fn nested_sticky_table_reveals_stop_at_the_first_visible_grid_edge() {
+    for (group, edge, lead, initial, aligned, outer) in [
+        ("thead", "top", 0, 410, 400, 100),
+        ("tbody", "top", 0, 410, 400, 100),
+        ("tfoot", "bottom", 130, 40, 50, 180),
+    ] {
+        let track = format!(
+            "<{group} id=track><tr id=line><td id=cell><div id=label></div></td></tr></{group}>"
+        );
+        let rows = "<tbody><tr><td style='height:400px'></td></tr></tbody>";
+        let grid = if group == "tfoot" { format!("{rows}{track}") } else { format!("{track}{rows}") };
+        let mut page = Page::new(320.0, 240.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>body {{margin:0}}
+                 #wrap,#panel {{height:100px;overflow:auto}}
+                 table {{border-spacing:0}} td {{width:100px;padding:0}}
+                 #track,#line,#cell {{position:sticky;{edge}:0}} #label {{height:20px}}
+                 </style><div id=wrap><div style='height:180px'></div><div id=panel>
+                 <div style='height:{lead}px'></div><table>{grid}</table>
+                 <div style='height:200px'></div></div></div>"
+            ),
+            None,
+        );
+        page.wait();
+        for (target, behavior) in [("track", "instant"), ("label", "smooth")] {
+            let reset = format!("wrap.scrollTop = 0; panel.scrollTop = {initial}");
+            let state = "[panel.scrollTop,wrap.scrollTop,scrollY].join()";
+            let nearest = format!(
+                "{reset}; {target}.scrollIntoView({{block:'nearest',container:'nearest'}}); {state}"
+            );
+            assert_eq!(page.evaluate(&nearest).unwrap(), format!("{aligned},0,0"), "{group} {target}");
+            let reveal = format!("{target}.scrollIntoView({{block:'nearest',behavior:'{behavior}'}})");
+            page.evaluate(&format!("{reset}; {reveal}")).unwrap();
+            page.wait();
+            let expected = format!("{aligned},{outer},0");
+            assert_eq!(page.evaluate(state).unwrap(), expected, "{group} {behavior}");
+            assert_eq!(page.evaluate(&format!("{reveal}; {state}")).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn sticky_table_tracks_release_together_at_the_end_of_a_long_grid() {
+    for group in ["thead", "tbody"] {
+        let mut page = Page::new(200.0, 100.0);
+        let rows = "<tr><td></td></tr>".repeat(50);
+        page.load_html(
+            &format!("<!doctype html><style>
+            body {{margin:0}} #port {{height:100px; overflow:auto}}
+            table {{border-collapse:collapse; width:120px}} th,td {{height:20px; padding:0}}
+            #head,#row,#cell {{position:sticky; top:8px; margin-bottom:40px}}
+            #cell {{background:lime}} #tail {{height:200px; background:blue}}
+            </style><div id=port><div style='height:40px'></div><table>
+            <{group} id=head><tr id=row><th id=cell></th></tr></{group}>
+            <tbody>{rows}</tbody></table><div id=tail></div></div>"),
+            None,
+        );
+        page.wait();
+        // The last 12px of the table remain visible at scrollTop 1048.
+        for (offset, top) in [(0, 40), (500, 8), (1032, 8), (1048, -8), (1080, -40), (400, 8)] {
+            let script = format!(
+                "port.scrollTop = {offset};
+                 [head,row,cell].map(e => e.getBoundingClientRect().top).join()"
+            );
+            assert_eq!(page.evaluate(&script).unwrap(), format!("{top},{top},{top}"), "{group} {offset}");
+            if top == 8 {
+                assert_eq!(pixel(&mut page, 30, 15), [0, 255, 0, 255]);
+                assert_eq!(page.element_id_at(30.0, 15.0).as_deref(), Some("cell"));
+            } else if top < 0 {
+                assert_eq!(pixel(&mut page, 30, 15), [0, 0, 255, 255]);
+                assert_eq!(page.element_id_at(30.0, 15.0).as_deref(), Some("tail"));
+            }
+        }
+    }
+}
+
+#[test]
+fn sticky_footer_row_cannot_rise_above_its_table() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>
+         body {margin:0} #port {height:100px;overflow:auto} table {border-spacing:0}
+         td {padding:0;width:100px} #foot,#row,#cell {position:sticky;bottom:5px}
+         </style><div id=port><div style='height:130px'></div><table>
+         <tbody><tr><td style='height:400px'></td></tr></tbody>
+         <tfoot id=foot><tr id=row><td id=cell style='height:20px'></td></tr></tfoot>
+         </table><div style='height:120px'></div></div>",
+        None,
+    );
+    page.wait();
+    for (offset, top) in [(0, 130), (40, 90), (100, 75), (480, 50), (0, 130)] {
+        let script = format!(
+            "port.scrollTop = {offset}; [foot,row,cell].map(e => e.getBoundingClientRect().top).join()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), format!("{top},{top},{top}"), "{offset}");
+    }
+}
+
+#[test]
+fn sticky_corner_cell_keeps_its_horizontal_shift_when_the_header_releases() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>
+         body {margin:0} #port {width:150px;height:100px;overflow:auto}
+         table {border-spacing:0;width:400px;table-layout:fixed}
+         thead {position:sticky;top:0} th,td {padding:0}
+         #corner {position:sticky;top:0;left:0;width:50px;height:20px;background:lime}
+         </style><div id=port><table>
+         <thead><tr><th id=corner></th><th></th></tr></thead>
+         <tbody><tr><td style='height:400px'></td><td></td></tr></tbody>
+         </table><div style='height:200px;background:blue'></div></div>",
+        None,
+    );
+    page.wait();
+    let mut scene = page.scene(1.0);
+    let mut ahead = page.ahead().unwrap();
+    for (by, top) in [([100.0, 200.0], 0), ([30.0, 210.0], -10), ([-20.0, -120.0], 0)] {
+        let at = std::time::Instant::now();
+        assert!(ahead.wheel_turned(20.0, 40.0, by, at));
+        ahead.apply(&mut scene);
+        let predicted = picture_of(&page, &scene);
+        assert!(page.wheel_turned_at(20.0, 40.0, by, Modifiers::default(), at));
+        let actual = page.scene(1.0);
+        assert!(predicted == picture_of(&page, &actual));
+        let position = "[corner.getBoundingClientRect().left,corner.getBoundingClientRect().top].join()";
+        assert_eq!(page.evaluate(position).unwrap(), format!("0,{top}"));
+        assert_eq!(page.element_id_at(10.0, 5.0).as_deref(), Some("corner"));
+    }
+}
+
+#[test]
 fn boxes_from_outside_do_not_scroll_along() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(
