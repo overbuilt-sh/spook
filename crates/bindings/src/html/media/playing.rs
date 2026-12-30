@@ -133,6 +133,8 @@ pub struct Media {
 /// What it loads.
 struct File {
     url: Url,
+    /// The initial preload suspension must finish before the first request.
+    suspending: bool,
     /// What the answers said, for parts that come later.
     known: Arc<Mutex<Option<Known>>>,
     /// Whether the player says which parts it needs. That is known before the
@@ -784,7 +786,10 @@ fn is_lazy(value: &str) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#will-lazy-load-element-steps>
 fn may_wait(cx: &Cx, media: &Media) -> bool {
-    !media.is_near.get() && attribute(cx, media.node, "loading").is_some_and(|value| is_lazy(&value))
+    // play() can precede the selection microtask, before wake() sees is_lazy.
+    media.is_paused.get()
+        && !media.is_near.get()
+        && attribute(cx, media.node, "loading").is_some_and(|value| is_lazy(&value))
 }
 
 /// Goes on with one that waited until the user is near.
@@ -893,6 +898,7 @@ fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
     }
     let file = File {
         url,
+        suspending: false,
         known: Arc::default(),
         has_parts: Arc::default(),
         count: 0,
@@ -982,6 +988,29 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
     let wants_more = wants_more(cx, media);
     let mut file = media.file.borrow_mut();
     let Some(file) = file.as_mut().filter(|file| !file.is_complete) else { return };
+    if file.suspending {
+        return;
+    }
+    if !wants_more && file.count == 0 && media.network.get() == LOADING {
+        // HTML's optional preload=none steps queue suspend, then a separate
+        // task to release the load delay. A loadstart or suspend listener
+        // may request playback, change preload, or replace the resource.
+        file.suspending = true;
+        media.network.set(IDLE);
+        fire_soon(cx, media, "suspend");
+        let run = media.run.get();
+        later(cx, media, move |cx, media| {
+            if media.run.get() != run {
+                return;
+            }
+            media.delays_load.set(false);
+            if let Some(file) = media.file.borrow_mut().as_mut() {
+                file.suspending = false;
+            }
+            fetch_on(cx, media);
+        });
+        return;
+    }
     let size = file.size.load(Ordering::Relaxed);
     let has_parts = file.has_parts.load(Ordering::Acquire);
     if has_parts {
@@ -996,6 +1025,9 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
         return;
     }
     if file.loading.is_none() && !has_parts {
+        if file.count == 0 && media.network.get() == IDLE {
+            media.delays_load.set(true);
+        }
         request(cx, media, file, 0, size);
     }
 }
