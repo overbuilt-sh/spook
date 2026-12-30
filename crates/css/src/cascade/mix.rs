@@ -532,6 +532,7 @@ impl ComputedStyle {
                     Some(Some(positive(how.length(a.as_ref()?, b.as_ref()?))))
                 })
             }
+            L::ReadingFlow => Mixed::Same,
             L::Display | L::ContentVisibility => {
                 let is_none = |style: &Self| match property {
                     L::Display => style.display == Display::None,

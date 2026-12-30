@@ -3211,7 +3211,7 @@ impl Embedder for View {
             .styles
             .borrow()
             .map()
-            .iter()
+            .reading_candidates()
             .filter_map(|(id, style)| {
                 let flow = style.flex.reading_flow;
                 let display = style.display;

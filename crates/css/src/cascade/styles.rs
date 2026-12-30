@@ -24,6 +24,8 @@ use std::rc::Rc;
 pub struct StyleMap {
     /// By the index of the node.
     entries: Vec<Option<Entry>>,
+    /// Keep ordinary Tab navigation independent of the number of styled nodes.
+    reading: FastSet<NodeId>,
 }
 
 #[derive(Clone)]
@@ -50,6 +52,10 @@ impl StyleMap {
         self.entry(*id).map(|entry| &entry.style)
     }
 
+    pub fn reading_candidates(&self) -> impl Iterator<Item = (NodeId, &Rc<ComputedStyle>)> {
+        self.reading.iter().filter_map(|id| Some((*id, self.get(id)?)))
+    }
+
     /// The style without what animations and transitions do.
     pub fn base(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
         self.entry(*id).map(|entry| entry.base.as_ref().unwrap_or(&entry.style))
@@ -64,11 +70,21 @@ impl StyleMap {
         if self.entries.len() <= index {
             self.entries.resize_with(index + 1, || None);
         }
+        if !self.reading.is_empty()
+            && let Some(old) = &self.entries[index]
+        {
+            self.reading.remove(&old.node);
+        }
+        if entry.style.flex.reading_flow != crate::ReadingFlow::Normal {
+            self.reading.insert(entry.node);
+        }
         self.entries[index] = Some(entry);
     }
 
     fn remove(&mut self, id: NodeId) -> Option<Entry> {
-        self.entries.get_mut(id.index())?.take_if(|entry| entry.node == id)
+        let entry = self.entries.get_mut(id.index())?.take_if(|entry| entry.node == id)?;
+        self.reading.remove(&id);
+        Some(entry)
     }
 }
 
