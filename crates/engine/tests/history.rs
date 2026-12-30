@@ -56,6 +56,41 @@ fn expect(page: &mut Page, expression: &str, value: &str) {
     assert_eq!(page.evaluate(expression).as_deref(), Ok(value), "{expression}");
 }
 
+#[test]
+fn article_text_is_private_and_takes_precedence_over_the_anchor() {
+    let url = serve(|path| {
+        html(path, "<script>log.push(location.hash)</script><div id='intro'>cat naps</div>\
+            <div hidden>cat nap</div><div style='height:900px'></div>Cat <b>nap</b>")
+    });
+    let mut page = at(url.join("#intro:~:text=cat%20nap").unwrap());
+    expect(&mut page, "log[0] + ':' + location.hash", "#intro:#intro");
+    expect(&mut page, "scrollY > 700", "true");
+}
+
+#[test]
+fn article_text_falls_back_to_the_anchor_and_requires_user_navigation() {
+    let url = serve(|path| {
+        html(path, "<div style='height:900px'></div><div id='end'>Destination</div>")
+    });
+    let mut page = at(url.join("#end:~:text=missing").unwrap());
+    expect(&mut page, "scrollY > 700", "true");
+    page.evaluate("location.href = '/other#:~:text=Destination'; 0").unwrap();
+    page.wait();
+    expect(&mut page, "location.pathname + location.hash + ':' + scrollY", "/other:0");
+}
+
+#[test]
+fn article_text_does_not_follow_a_cross_origin_redirect() {
+    let other = serve(|path| html(path, "<div style='height:900px'></div>Destination"));
+    let target = other.clone();
+    let url = serve(move |_| {
+        format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    });
+    let mut page = at(url.join("#:~:text=Destination").unwrap());
+    expect(&mut page, "location.href", other.as_str());
+    expect(&mut page, "scrollY", "0");
+}
+
 fn with_form(markup: &'static str) -> Url {
     serve(move |path| html(path, if path == "/form" { markup } else { "" }))
 }

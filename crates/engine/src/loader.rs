@@ -22,6 +22,7 @@ const PATIENCE: Duration = Duration::from_millis(50);
 const BATCH: usize = 64 * 1024;
 
 pub struct Loaded {
+    pub allows_text: bool,
     pub url: Option<Url>,
     pub content: Content,
     pub content_type: String,
@@ -179,6 +180,10 @@ fn says_nothing(response: &Response, is_empty: bool) -> Option<Failure> {
 fn describe(loaded: Loaded, response: &Response, navigated: Navigated) -> Loaded {
     let has_server = matches!(response.url.scheme(), "http" | "https");
     Loaded {
+        allows_text: response.is_ok()
+            && matches!(response.mime_type().as_str(), "text/html" | "text/plain")
+            && response.header("document-policy").is_none()
+            && response.before.is_empty(),
         navigated: has_server.then_some(navigated),
         referrer: response.referrer.as_ref().map(ToString::to_string).unwrap_or_default(),
         last_modified: response.header("last-modified").map(str::to_owned),
@@ -318,6 +323,7 @@ fn stream(
             let new = Feed::default();
             new.push(&std::mem::take(&mut markup));
             let loaded = Loaded {
+                allows_text: false,
                 url: Some(response.url.clone()),
                 content: Content::Arriving(new.reader(loading.take().expect("first show"))),
                 content_type: content_type.to_owned(),
@@ -425,6 +431,7 @@ fn finish(
         failure,
         realm: None,
         navigated: None,
+        allows_text: false,
     }
 }
 

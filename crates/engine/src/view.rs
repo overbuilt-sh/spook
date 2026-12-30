@@ -1559,6 +1559,19 @@ impl View {
         places.iter().position(|place| frame.laid.on_window(place, self.scroll.get()).y >= 0.0)
     }
 
+    /// Search just this document without changing the user's find session.
+    pub fn show_text(&self, text: &str) -> bool {
+        let Some(mut search) = Search::new(text) else { return false };
+        search.directive = true;
+        let frame = self.frame();
+        let Some(root) = frame.laid.tree.root.as_ref() else { return false };
+        let found = find::find(root, &frame.laid.movers, &self.fonts, &search);
+        let Some(place) = found.places.first() else { return false };
+        let rect = || frame.laid.on_window(place, self.scroll.get());
+        self.bring(place.link, None, &rect, Edges::all(0.0), [Alignment::Center; 2], Behavior::Instant);
+        true
+    }
+
     /// Scrolls until a find is seen, in all documents around this one too.
     pub fn show_find(&self, index: usize) {
         let frame = self.frame();
@@ -2750,7 +2763,7 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-fn url_decode(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn url_decode(bytes: &[u8]) -> Vec<u8> {
     let digit = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
     let (mut out, mut at) = (Vec::new(), 0);
     while at < bytes.len() {

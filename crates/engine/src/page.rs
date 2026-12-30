@@ -193,6 +193,7 @@ impl Drop for Scripts {
 }
 
 enum Goal {
+    Text(String, Option<String>),
     Fragment(String),
     Position([f32; 2]),
 }
@@ -210,6 +211,7 @@ struct Entry {
 }
 
 struct Navigation {
+    text: Option<String>,
     url: Url,
     kind: NavigationKind,
     started: Instant,
@@ -487,12 +489,13 @@ impl Page {
 
     /// Starts loading `url` on behalf of the user. The current document stays
     /// until [`Self::poll`] picks up the new one.
-    pub fn navigate(&mut self, url: Url) {
+    pub fn navigate(&mut self, mut url: Url) {
+        let text = take_directive(&mut url);
         // The same address again takes the place of what is there, so that the way
         // back does not lead to the same page: https://html.spec.whatwg.org/#navigate
         let is_same = self.history.get(self.current).is_some_and(|entry| entry.place.url == url);
         let kind = if is_same { NavigationKind::Replace(None) } else { NavigationKind::New(None) };
-        self.start(navigation_to(url), kind);
+        self.start_with_text(navigation_to(url), kind, text);
     }
 
     pub fn reload(&mut self) {
@@ -588,6 +591,12 @@ impl Page {
     }
 
     fn start(&mut self, mut request: Request, kind: NavigationKind) {
+        // Content-initiated loads and traversals get no text search capability.
+        take_directive(&mut request.url);
+        self.start_with_text(request, kind, None);
+    }
+
+    fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: Option<String>) {
         if !self.may_leave() {
             return;
         }
@@ -615,7 +624,7 @@ impl Page {
             };
             loader::load(&request, ahead, network, show, || signal.wake());
         });
-        self.loading = Some(Navigation { url, kind, started: Instant::now(), result });
+        self.loading = Some(Navigation { url, kind, text, started: Instant::now(), result });
     }
 
     /// Lets the page go on: takes in finished background work and runs
@@ -874,6 +883,20 @@ impl Page {
             }
         }
         let is_there = match &self.shown.goal {
+            Some(Goal::Text(text, fallback)) => {
+                let view = &self.shown.view;
+                let (opener, opened) = self.tabs.known();
+                if !is_complete {
+                    return;
+                }
+                if view.scrolls.get() == 0
+                    && !(opener.is_none() && opened.is_empty() && view.show_text(text))
+                    && let Some(name) = fallback
+                {
+                    view.show_fragment(name, Behavior::Instant);
+                }
+                true
+            }
             // Nobody has seen where a new page starts.
             Some(Goal::Fragment(name)) => {
                 let is_seen = is_complete && self.drawn.is_some();
@@ -949,7 +972,7 @@ impl Page {
     fn finish(&mut self, mut loaded: Loaded) {
         let Some(navigation) = self.loading.take() else { return };
         if loaded.url.is_none() {
-            loaded.url = Some(navigation.url);
+            loaded.url = Some(navigation.url.clone());
         }
         let Some(url) = loaded.url.clone() else { return };
         self.save_scroll();
@@ -997,7 +1020,17 @@ impl Page {
             }
         };
         let coming = Coming { kind, own: None, past: Some(self.past(from)) };
+        let text = navigation.text.filter(|_| {
+            loaded.allows_text
+                && loaded.failure.is_none()
+                && matches!(url.scheme(), "http" | "https")
+                && url == navigation.url
+                && loaded.network.policies.sandbox().allows(spook_net::policies::Sandbox::SAME_ORIGIN)
+        });
         self.show(loaded, id, coming);
+        if let Some(text) = text {
+            self.shown.goal = Some(Goal::Text(text, url.fragment().map(str::to_owned)));
+        }
         self.shown.remains = remains;
         self.forget_unused();
         if let Some(scroll) = restored {
@@ -1069,6 +1102,7 @@ impl Page {
 
     fn show(&mut self, loaded: Loaded, id: u64, coming: Coming) {
         let Loaded {
+            allows_text: _,
             url,
             content,
             content_type,
@@ -2056,6 +2090,22 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         client: None,
         load: None,
     }
+}
+
+// Split before decoding: an escaped delimiter belongs to the anchor or phrase.
+fn take_directive(url: &mut Url) -> Option<String> {
+    let (anchor, directives) = url.fragment()?.split_once(":~:")?;
+    let anchor = anchor.to_owned();
+    let text = directives.split('&').find_map(|part| {
+        let value = part.strip_prefix("text=")?;
+        if value.contains(',') || value.starts_with('-') || value.ends_with('-') {
+            return None;
+        }
+        let phrase = String::from_utf8(crate::view::url_decode(value.as_bytes())).ok()?;
+        (!phrase.trim().is_empty()).then_some(phrase)
+    });
+    url.set_fragment((!anchor.is_empty()).then_some(anchor.as_str()));
+    text
 }
 
 /// A request by the user.

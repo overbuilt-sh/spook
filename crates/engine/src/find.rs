@@ -8,10 +8,12 @@ use spook_layout::{Fragment, FragmentContent};
 use spook_text::{Fonts, TextShaper};
 use std::collections::HashMap;
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// What to look for in a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Search {
+    pub directive: bool,
     /// As [`fold`] makes them.
     pub words: String,
     /// The place that the user is at, if it is in this document.
@@ -23,7 +25,7 @@ impl Search {
     pub fn new(text: &str) -> Option<Self> {
         let mut words = Folded::default();
         words.add(text, 0);
-        (!words.text.is_empty()).then_some(Self { words: words.text, active: None })
+        (!words.text.is_empty()).then_some(Self { words: words.text, active: None, directive: false })
     }
 
     pub fn has_same_words(&self, other: &Self) -> bool {
@@ -96,10 +98,21 @@ impl Folded {
     }
 
     /// The parts of the whole that have these words.
-    fn find(&self, words: &str) -> impl Iterator<Item = Range<usize>> {
-        self.text
-            .match_indices(words)
-            .map(|(at, found)| self.sources[at].start..self.sources[at + found.len() - 1].end)
+    fn find(&self, search: &Search) -> impl Iterator<Item = Range<usize>> {
+        let mut boundaries = self.text.split_word_bound_indices().map(|(at, _)| at).peekable();
+        let mut boundary = move |index| {
+            while boundaries.peek().is_some_and(|&pos| pos < index) {
+                boundaries.next();
+            }
+            index == self.text.len() || boundaries.peek() == Some(&index)
+        };
+        self.text.match_indices(search.words.as_str()).filter_map(move |(at, found)| {
+            let end = at + found.len();
+            if search.directive && !(boundary(at) && boundary(end)) {
+                return None;
+            }
+            Some(self.sources[at].start..self.sources[end - 1].end)
+        })
     }
 }
 
@@ -147,7 +160,11 @@ fn is_ideograph(char: char) -> bool {
 impl<'a> Finder<'a> {
     fn walk(&mut self, fragment: &'a Fragment, mut around: Around) {
         let link = around.enter(self.movers, fragment);
-        if let FragmentContent::Text { text, .. } = &fragment.content {
+        if let FragmentContent::Text { text, origin, .. } = &fragment.content {
+            if self.search.directive && origin.is_none() {
+                self.finish_block();
+                return;
+            }
             if fragment.style.visible {
                 self.add(Run { fragment, text, start: self.end, around, link });
             }
@@ -182,7 +199,10 @@ impl<'a> Finder<'a> {
 
     fn finish_block(&mut self) {
         let folded = std::mem::take(&mut self.folded);
-        for range in folded.find(&self.search.words) {
+        for range in folded.find(self.search) {
+            if self.search.directive && !self.finds.places.is_empty() {
+                break;
+            }
             let index = self.finds.places.len();
             let is_active = self.search.active == Some(index);
             let first = self.runs.partition_point(|run| run.start + run.text.len() <= range.start);
@@ -222,7 +242,7 @@ mod tests {
         let mut folded = Folded::default();
         folded.add(text, 0);
         let Some(search) = Search::new(words) else { return Vec::new() };
-        folded.find(&search.words).map(|range| (range.start, range.end)).collect()
+        folded.find(&search).map(|range| (range.start, range.end)).collect()
     }
 
     #[test]
