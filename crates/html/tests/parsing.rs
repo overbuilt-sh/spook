@@ -1,6 +1,7 @@
 use spook_dom::{Attribute, Document, Element, Mode, Namespace, NodeData, NodeId};
 use spook_html::{
-    Options, Parser, Step, parse, parse_cue_text, parse_fragment, parse_xml, parse_xml_fragment, serialize_xml,
+    Options, Parser, Step, parse, parse_cue_text, parse_fragment, parse_xml, parse_xml_fragment,
+    serialize_xml,
 };
 
 /// Compact text form of a tree: `div.x(p("hi"))`.

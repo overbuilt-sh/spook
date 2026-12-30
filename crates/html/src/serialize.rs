@@ -323,9 +323,10 @@ fn preferred(scope: &[Binding], uri: &str, own: Option<&str>) -> Option<String> 
     if let Some(prefix) = own.filter(|p| lookup(scope, p) == Some(uri)) {
         return Some(prefix.to_owned());
     }
-    scope.iter().rev().find_map(|(p, u)| {
-        (!p.is_empty() && u == uri && lookup(scope, p) == Some(uri)).then(|| p.clone())
-    })
+    scope
+        .iter()
+        .rev()
+        .find_map(|(p, u)| (!p.is_empty() && u == uri && lookup(scope, p) == Some(uri)).then(|| p.clone()))
 }
 
 fn generate(scope: &[Binding], generated: &mut usize) -> String {

@@ -239,9 +239,8 @@ impl Snaps {
     ) -> Option<(NodeId, Option<f32>)> {
         self.is_mandatory[axis]?;
         let other = at[1 - axis];
-        let aligned = |stop: &Stop, axis: usize| {
-            stop.at[axis].is_some_and(|there| (there - at[axis]).abs() < CLOSE)
-        };
+        let aligned =
+            |stop: &Stop, axis: usize| stop.at[axis].is_some_and(|there| (there - at[axis]).abs() < CLOSE);
         // Overlapping areas share the same gap between neighboring stops.
         let mut room = None;
         let there = self.candidates(axis, other).filter(|(_, stop)| {
