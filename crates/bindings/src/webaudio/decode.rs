@@ -1,7 +1,7 @@
 //! Decodes whole files:
 //! <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-decodeaudiodata>
 
-use super::{Context, buffer, later, living};
+use super::{buffer, later, living};
 use crate::jobs;
 use crate::streams;
 use crate::webidl::Cx;

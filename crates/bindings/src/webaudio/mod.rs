@@ -30,7 +30,7 @@ use spook_js::{Error, JsResult, ObjectId, Tracer, Value};
 use spook_webaudio::{Fault, Graph, Handle, NodeId, Shared, check_buffer};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ops::{Deref, DerefMut};
+use std::ops::DerefMut;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -76,7 +76,7 @@ impl State for Context {
 }
 
 impl Context {
-    fn new(cx: &mut Cx, mut graph: Graph, driver: impl FnOnce(&Arc<Shared>) -> Driver) -> JsResult {
+    fn create(cx: &mut Cx, mut graph: Graph, driver: impl FnOnce(&Arc<Shared>) -> Driver) -> JsResult {
         let (rate, destination, listener) = (graph.rate(), graph.destination(), graph.listener());
         let shared = Arc::new(Shared::new(graph));
         let context = Self {
@@ -100,7 +100,7 @@ impl Context {
     }
 
     /// The graph at the time that it is, for a moment.
-    pub fn graph(&self) -> impl Deref<Target = Graph> + DerefMut + '_ {
+    pub fn graph(&self) -> impl DerefMut<Target = Graph> + '_ {
         let mut graph = self.shared.lock();
         if let Driver::Live(live) = &self.driver {
             live.catch_up(&mut graph);

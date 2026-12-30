@@ -90,7 +90,8 @@ pub fn player(cx: &mut Cx, context: &Rc<Context>, origin: Origin) -> JsResult {
     let loop_end = double_option(cx, options, "loopEnd", 0.0)?;
     let loop_start = double_option(cx, options, "loopStart", 0.0)?;
     let speed = float_option(cx, options, "playbackRate", 1.0)?;
-    let player = Player { is_looping, loop_start, loop_end, ..Player::default() };
+    let mut player = Player::default();
+    (player.is_looping, player.loop_start, player.loop_end) = (is_looping, loop_start, loop_end);
     let processor = Processor::Player(player);
     let layout = Layout::default();
     let object = finish(cx, context, origin, "AudioBufferSourceNode", processor, &[speed, detune], layout)?;
@@ -517,7 +518,9 @@ pub fn panner(cx: &mut Cx, context: &Rc<Context>, origin: Origin) -> JsResult {
     settings.nearest = double_option(cx, options, "refDistance", settings.nearest)?;
     settings.rolloff = double_option(cx, options, "rolloffFactor", settings.rolloff)?;
     check(cx, settings.check())?;
-    let processor = Processor::Panner(Box::new(Panner { settings, ..Panner::default() }));
+    let mut panner = Box::<Panner>::default();
+    panner.settings = settings;
+    let processor = Processor::Panner(panner);
     finish(cx, context, origin, "PannerNode", processor, &values, layout)
 }
 
@@ -744,7 +747,7 @@ pub fn compressor(cx: &mut Cx, context: &Rc<Context>, origin: Origin) -> JsResul
     for (name, value) in ["threshold", "knee", "ratio", "attack", "release"].iter().zip(&mut values) {
         *value = float_option(cx, options, name, *value)?;
     }
-    let processor = Processor::Compressor(Box::new(Compressor::default()));
+    let processor = Processor::Compressor(Box::default());
     finish(cx, context, origin, "DynamicsCompressorNode", processor, &values, layout)
 }
 

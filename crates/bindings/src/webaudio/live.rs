@@ -252,7 +252,7 @@ fn construct(cx: &mut Cx) -> JsResult {
             }
         });
     };
-    let object = Context::new(cx, graph, |shared: &Arc<Shared>| {
+    let object = Context::create(cx, graph, |shared: &Arc<Shared>| {
         let engine = Engine::new(shared.clone(), latency, tell);
         Driver::Live(Live {
             sound: Sound::new(engine.clone()),
