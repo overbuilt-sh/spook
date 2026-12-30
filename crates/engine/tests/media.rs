@@ -226,6 +226,228 @@ fn active_cues_follow_the_media_position_and_track_edits() {
     assert_eq!(run(&mut page, script), "0,ca,cb,true,c,c,true,true,0,ca,true,0");
 }
 
+fn cue_script(script: &str) -> String {
+    let mut page = load(serve("<video muted><track></video>"), None);
+    let setup = "const film = document.querySelector('video'), element = document.querySelector('track');
+        const track = film.addTextTrack('metadata'), log = [];
+        const next = (target, type) => new Promise(done => target.addEventListener(type, done, {once:true}));
+        const seek = (time, fast = false) => {
+            const ready = next(film, 'seeked');
+            if (fast) film.fastSeek(time); else film.currentTime = time;
+            return ready;
+        };
+        const add = (t, from, to, text) => {
+            const c = new VTTCue(from, to, text);
+            c.onenter = () => log.push('+' + text);
+            c.onexit = () => log.push('-' + text);
+            t.addCue(c);
+            return c;
+        };
+        film.src = 'vp9.webm'; await next(film, 'canplaythrough');";
+    run(&mut page, &format!("{setup}\n{script}"))
+}
+
+#[test]
+fn cue_events_follow_playback_and_pause_on_exit() {
+    let script = "const active = track.activeCues, c = add(track, .1, .8, 'a');
+        c.pauseOnExit = true;
+        c.onenter = function(e) {
+            log.push(e.type, this === c && e.target === c, e.isTrusted, e.bubbles, e.cancelable,
+                active[0] === c, film.paused);
+        };
+        c.onexit = e => log.push(e.type, film.paused, active.length);
+        film.onpause = () => log.push('pause');
+        const done = new Promise(resolve => track.oncuechange = e => {
+            log.push(e.target === track ? 'track' : 'other', active.length);
+            if (!active.length) resolve();
+        });
+        await film.play(); await done;
+        const onTime = film.currentTime >= .8 && film.currentTime < film.duration;
+        return [...log, onTime, active === track.activeCues]";
+    assert_eq!(
+        cue_script(script),
+        "enter,true,true,false,false,true,false,track,1,pause,exit,true,0,track,0,true,true"
+    );
+}
+
+#[test]
+fn cue_events_order_ties_and_instant_cues_across_tracks() {
+    let script = "const first = element.track; first.mode = 'showing';
+        add(first, 0, .2, 'a'); add(track, 0, .2, 'b');
+        add(first, .2, .2, 'point').pauseOnExit = true;
+        add(first, .2, .9, 'short'); add(first, .2, 1.1, 'long');
+        add(track, .2, .2, 'one'); add(track, .2, .2, 'two'); add(track, .2, .1, 'reverse');
+        await next(track, 'cuechange'); log.length = 0;
+        first.oncuechange = () => log.push('first');
+        element.oncuechange = () => log.push('element');
+        track.oncuechange = () => log.push('second');
+        const changed = next(track, 'cuechange');
+        await film.play(); await changed;
+        return [...log, film.paused, first.activeCues.length, track.activeCues.length]";
+    assert_eq!(
+        cue_script(script),
+        "-a,+long,+short,+point,-point,-b,+one,-one,+two,-two,+reverse,-reverse,first,element,second,true,2,0"
+    );
+}
+
+#[test]
+fn playback_reports_missed_cues_but_not_past_insertions() {
+    // The player clock cannot sample a position inside this interval.
+    let script = "add(track, 0, 0, 'point');
+        add(track, 1e-10, 2e-10, 'short').pauseOnExit = true;
+        const changed = next(track, 'cuechange');
+        await film.play(); await changed; log.push(film.paused, track.activeCues.length);
+        await seek(1);
+        add(track, .1, .4, 'past').pauseOnExit = true;
+        film.playbackRate = 4;
+        const stopped = next(film, 'pause');
+        await film.play(); await stopped;
+        log.push(film.ended);
+        add(track, film.duration, film.duration, 'end').pauseOnExit = true;
+        await seek(film.duration);
+        return log";
+    assert_eq!(cue_script(script), "+point,-point,+short,-short,true,0,true");
+}
+
+#[test]
+fn cue_events_on_seeks_skip_intermediate_cues_and_do_not_pause() {
+    let script = "add(track, 0, .5, 'a').pauseOnExit = true;
+        add(track, .5, .8, 'skip').pauseOnExit = true;
+        add(track, 1, 3, 'b').pauseOnExit = true;
+        await next(track, 'cuechange');
+        track.oncuechange = () => log.push(track.activeCues[0].text);
+        film.onseeked = () => log.push('seeked');
+        const playing = film.play();
+        await seek(1.2); await playing; log.push(film.paused);
+        film.pause(); await seek(.1, true);
+        film.currentTime = .6; await seek(.2);
+        return log";
+    assert_eq!(cue_script(script), "+a,-a,+b,b,seeked,false,+a,-b,a,seeked,seeked");
+}
+
+#[test]
+fn cue_edits_and_transfers_update_paused_tracks() {
+    let script = "await seek(.5);
+        const other = film.addTextTrack('subtitles'), active = track.activeCues;
+        const c = add(track, 0, 1, 'c'); c.pauseOnExit = true;
+        log.push(active[0] === c); await next(track, 'cuechange');
+        c.startTime = .75; log.push(active.length); await next(track, 'cuechange');
+        c.startTime = .25; await next(track, 'cuechange');
+        c.endTime = .5; await next(track, 'cuechange');
+        c.endTime = 2; await next(track, 'cuechange');
+        other.addCue(c); await next(other, 'cuechange');
+        return [...log, active.length, other.activeCues[0] === c, c.track === other]";
+    assert_eq!(cue_script(script), "true,+c,0,-c,+c,-c,+c,+c,0,true,true");
+}
+
+#[test]
+fn cue_removal_and_disabling_cancel_pending_events() {
+    let script = "const other = film.addTextTrack('metadata'), retained = other.activeCues;
+        const a = add(track, .2, 1, 'a'), b = add(track, .2, 1, 'b');
+        add(other, .2, 1, 'disabled');
+        a.onenter = () => {
+            track.removeCue(b); other.mode = 'disabled';
+            log.push('first', b.track, retained.length, other.activeCues === null);
+        };
+        track.oncuechange = () => log.push('track');
+        other.oncuechange = () => log.push('other');
+        await seek(.5); track.removeCue(a);
+        log.push(track.activeCues.length); other.mode = 'hidden';
+        await next(other, 'cuechange'); await seek(1);
+        return log";
+    assert_eq!(cue_script(script), "first,,0,true,track,0,+disabled,other,-disabled,other");
+}
+
+#[test]
+fn cue_events_follow_loaded_files_and_track_removal() {
+    let script = "const t = element.track;
+        element.onload = () => {
+            const c = t.cues[0]; log.push('load', c.text);
+            c.onenter = () => log.push('enter');
+            c.onexit = () => log.push('exit');
+        };
+        t.oncuechange = () => {
+            log.push('track', t.activeCues.length);
+            if (!t.activeCues.length) element.remove();
+        };
+        element.oncuechange = e => log.push('element', e.target === element);
+        element.src = 'closed.vtt'; t.mode = 'hidden';
+        await next(element, 'cuechange'); await seek(1);
+        return [...log, element.readyState, t.cues.length, t.activeCues.length]";
+    assert_eq!(cue_script(script), "load,speech,enter,track,1,element,true,exit,track,0,0,0,0");
+}
+
+#[test]
+fn cue_handlers_can_seek_or_replace_the_resource() {
+    let script = "const first = add(track, .25, 1, 'a'), old = add(track, .25, 1, 'old');
+        first.onenter = () => { log.push('jump'); film.currentTime = 1.25 };
+        first.onexit = old.onexit = null;
+        film.onseeked = () => log.push('seeked', film.currentTime);
+        await seek(.5);
+        first.onenter = () => { log.push('replace'); film.src = 'vp8.webm' };
+        const loaded = next(film, 'canplaythrough');
+        film.currentTime = .5; await loaded;
+        return [...log, film.currentTime, track.activeCues.length]";
+    assert_eq!(cue_script(script), "jump,seeked,1.25,replace,0,0");
+}
+
+#[test]
+fn cue_events_stop_when_the_media_is_detached() {
+    let script = "const first = add(track, 0, 1, 'first'); add(track, 0, 1, 'old');
+        add(track, 1, 2, 'new');
+        first.onenter = () => { film.remove(); log.push(track.activeCues.length) };
+        track.oncuechange = () => log.push('change');
+        await next(first, 'enter'); await seek(1.2);
+        log.push(track.activeCues.length);
+        document.body.append(film); await next(track, 'cuechange');
+        return [...log, track.activeCues[0].text]";
+    assert_eq!(cue_script(script), "0,0,+new,change,new");
+}
+
+#[test]
+fn terminal_cues_run_before_ended_and_can_restart_playback() {
+    let script = "const c = add(track, 0, film.duration, 'last');
+        let replay = true;
+        c.onexit = () => {
+            log.push('exit', film.currentTime === film.duration, film.paused);
+            if (replay) {
+                replay = false; c.pauseOnExit = true;
+                film.currentTime = film.duration - .5;
+            }
+        };
+        film.onpause = () => log.push('pause');
+        film.onended = () => log.push('ended');
+        film.playbackRate = 4; await film.play(); await next(film, 'ended');
+        return [...log, track.activeCues.length]";
+    assert_eq!(cue_script(script), "+last,exit,true,false,+last,pause,exit,true,true,ended,0");
+}
+
+#[test]
+fn looping_resamples_cues_from_the_beginning() {
+    let script = "add(track, 0, film.duration, 'whole');
+        film.loop = true; film.playbackRate = 4;
+        film.onended = () => log.push('ended');
+        const looped = next(film, 'seeked');
+        await film.play(); await looped;
+        log.push(film.paused, track.activeCues.length); film.pause();
+        return log";
+    assert_eq!(cue_script(script), "+whole,-whole,+whole,false,1");
+}
+
+#[test]
+fn cue_batches_keep_order_and_revalidate_targets() {
+    let script = "const all = [];
+        for (let i = 0; i < 135; ++i) all.push(add(track, .2, 1, i));
+        all[0].onenter = () => {
+            log.push('+0'); track.removeCue(all[100]);
+        };
+        track.oncuechange = () => log.push('change');
+        await seek(.5);
+        const expected = all.filter(c => c.track).map(c => '+' + c.text);
+        return [log.join() === [...expected, 'change'].join(), log.length, track.activeCues.length]";
+    assert_eq!(cue_script(script), "true,135,134");
+}
+
 #[test]
 fn films_come_in_parts_of_one_file() {
     let mut page = load(serve("<video>"), None);
