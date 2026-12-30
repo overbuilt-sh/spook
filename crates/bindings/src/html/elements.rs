@@ -1780,7 +1780,9 @@ pub const OPTION: Interface = html(
                 let node = cx.this_node()?;
                 let label = {
                     let document = cx.world.document.borrow();
-                    document.option_attribute(node, "label").map_or_else(|| document.option_text(node), str::to_owned)
+                    document
+                        .option_attribute(node, "label")
+                        .map_or_else(|| document.option_text(node), str::to_owned)
                 };
                 cx.new_string(&label)
             },

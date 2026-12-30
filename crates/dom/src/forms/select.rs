@@ -21,7 +21,8 @@ impl Document {
                 text.push_str(part);
             }
             let skip = self.element(node).is_some_and(|e| {
-                e.is_html("img") || (e.name == "script" && matches!(e.namespace, Namespace::Html | Namespace::Svg))
+                e.is_html("img")
+                    || (e.name == "script" && matches!(e.namespace, Namespace::Html | Namespace::Svg))
             });
             if !skip && let Some(child) = self.first_child(node) {
                 next = Some(child);

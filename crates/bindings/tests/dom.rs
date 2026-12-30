@@ -910,7 +910,7 @@ fn option_text_and_posted_values_use_html_content_and_unqualified_attributes() {
          img.alt='ignored'; img.append('private'); span.append('Pa',img,'ris ');
          const svg=document.createElementNS('http://www.w3.org/2000/svg','script');
          const text=document.createElementNS(null,'script');
-         svg.append('hidden'); text.append(' East ');
+         svg.append('void 42'); text.append(' East ');
          q.append(span,svg,text); q.setAttributeNS('urn:map','label','map'); q.setAttributeNS('urn:map','value','code');
          const log=()=>console.log([q.text,q.label,q.value,s.value,new FormData(f).get('city')].join('|'));
          log(); q.label=''; q.value=''; log(); q.label='City'; q.value='par'; log();",
@@ -1025,7 +1025,10 @@ fn option_history_restores_changes_without_recording_automatic_defaults() {
         spook_bindings::filled(&doc, doc.root())
     };
     assert!(saved(&old).is_empty());
-    assert_eq!(old.run("one.value='B';many.options[1].selected=true;console.log(one.value+many.value)"), "BY");
+    assert_eq!(
+        old.run("one.value='B';many.options[1].selected=true;console.log(one.value+many.value)"),
+        "BY"
+    );
     let mut values = saved(&old);
     assert_eq!(values.len(), 2);
     let mut restored = page(markup);
