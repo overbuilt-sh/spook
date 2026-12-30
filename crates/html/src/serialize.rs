@@ -127,6 +127,14 @@ fn write_html(document: &Document, mut work: Vec<Work>, shows: Shows) -> String 
                     _ => element.qualified_name(),
                 };
                 _ = write!(out, "<{name}");
+                if element.namespace == Namespace::Html
+                    && let Some(is) = element.is_value()
+                    && element.attr("is").is_none()
+                {
+                    out.push_str(" is=\"");
+                    escape(is, true, &mut out);
+                    out.push('"');
+                }
                 for attribute in &element.attributes {
                     _ = write!(out, " {}=\"", attribute_name(attribute));
                     escape(&attribute.value, true, &mut out);

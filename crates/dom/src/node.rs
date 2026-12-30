@@ -188,6 +188,9 @@ pub struct Extra {
     pub animated: Option<Animated>,
     /// Whether the policy of the page forbids what is in its `style` attribute.
     pub has_blocked_style: bool,
+    /// The `is` value supplied at creation. Changing an attribute later
+    /// cannot change which definition an element or its clone will use.
+    pub is_value: Option<Box<str>>,
     /// Whether this custom element has its class.
     pub defined: bool,
     /// Whether the element has a form-associated custom element definition.
@@ -227,7 +230,26 @@ pub struct Extra {
 
 impl Element {
     pub fn new(name: impl Into<String>, attributes: Vec<Attribute>) -> Self {
-        Self { name: name.into(), attributes, ..Self::default() }
+        let mut element = Self { name: name.into(), attributes, ..Self::default() };
+        if let Some(is) = element.attr("is").map(Box::from) {
+            element.extra_mut().is_value = Some(is);
+        }
+        element
+    }
+
+    pub fn is_value(&self) -> Option<&str> {
+        self.extra.as_ref()?.is_value.as_deref()
+    }
+
+    /// The registry key. An autonomous name takes priority over `is`.
+    pub fn custom_name(&self) -> Option<&str> {
+        if self.namespace != Namespace::Html {
+            None
+        } else if self.name.contains('-') {
+            Some(&self.name)
+        } else {
+            self.is_value()
+        }
     }
 
     pub fn attr(&self, name: &str) -> Option<&str> {

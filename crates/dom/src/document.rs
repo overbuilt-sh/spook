@@ -457,10 +457,10 @@ impl Document {
     }
 
     fn definition(&self, owner: NodeId, element: &Element) -> Option<&Definition> {
-        if self.definitions.is_empty() || element.namespace != Namespace::Html {
+        if self.definitions.is_empty() {
             return None;
         }
-        let name = if element.name.contains('-') { &element.name } else { element.attr("is")? };
+        let name = element.custom_name()?;
         self.definitions.get(&owner)?.get(name).filter(|d| d.local == element.name)
     }
 

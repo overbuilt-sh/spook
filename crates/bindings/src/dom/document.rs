@@ -63,7 +63,8 @@ pub const DOM_IMPLEMENTATION: Interface = interface("DOMImplementation").members
             mutation::pre_insert(cx, document, doctype, None)?;
         }
         if !name.is_empty() {
-            let root = create_element_ns(cx, document, namespace, &name)?;
+            let data = element_ns(cx, namespace, &name)?;
+            let root = mutation::create_in(cx, document, NodeData::Element(data));
             mutation::pre_insert(cx, document, root, None)?;
         }
         cx.wrap(document)
@@ -246,6 +247,7 @@ pub const DOCUMENT: Interface = interface("Document")
         }),
         Method("createElement", 1, |cx| {
             let (document, name) = (cx.this_node()?, cx.string(0)?);
+            let is = cx.member_string(cx.arg(1).as_object(), "is")?;
             if !names::is_element_name(&name) {
                 return cx.throw("InvalidCharacterError", &format!("'{name}' is not a valid element name"));
             }
@@ -254,13 +256,13 @@ pub const DOCUMENT: Interface = interface("Document")
             let is_xhtml = *cx.world.info(document).content_type.borrow() == "application/xhtml+xml";
             let namespace = if !kind.xml || is_xhtml { Namespace::Html } else { Namespace::None };
             let data = Element { name, namespace, ..Element::default() };
-            let node = mutation::create_in(cx, document, NodeData::Element(data));
-            crate::html::custom_elements::create(cx, node)
+            crate::html::custom_elements::create(cx, document, data, is)
         }),
         Method("createElementNS", 2, |cx| {
             let (document, namespace, name) = (cx.this_node()?, cx.nullable_string(0)?, cx.string(1)?);
-            let node = create_element_ns(cx, document, namespace, &name)?;
-            crate::html::custom_elements::create(cx, node)
+            let is = cx.member_string(cx.arg(2).as_object(), "is")?;
+            let data = element_ns(cx, namespace, &name)?;
+            crate::html::custom_elements::create(cx, document, data, is)
         }),
         Method("createDocumentFragment", 0, |cx| {
             let document = cx.this_node()?;
@@ -605,20 +607,14 @@ fn character_set(cx: &mut Cx) -> JsResult {
     cx.new_string(encoding.name())
 }
 
-pub fn create_element_ns(
-    cx: &mut Cx,
-    document: NodeId,
-    namespace: Option<String>,
-    name: &str,
-) -> JsResult<NodeId> {
+fn element_ns(cx: &mut Cx, namespace: Option<String>, name: &str) -> JsResult<Element> {
     let (namespace, prefix, local) = names::extract(cx, namespace, name, true)?;
-    let data = Element {
+    Ok(Element {
         name: local,
         namespace: Namespace::from_uri(namespace.as_deref().unwrap_or("")),
         prefix: prefix.map(|p| p.as_str().into()),
         ..Element::default()
-    };
-    Ok(mutation::create_in(cx, document, NodeData::Element(data)))
+    })
 }
 
 /// The element that holds the title: <https://html.spec.whatwg.org/multipage/dom.html#document.title>

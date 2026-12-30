@@ -5,7 +5,7 @@ use super::forms;
 use crate::dom::mutation;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_dom::{Namespace, NodeId, is_custom_element_name};
+use spook_dom::{Element, Namespace, NodeData, NodeId, is_custom_element_name};
 use spook_js::{FastMap, FastSet, JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -307,13 +307,12 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
 
 fn definition_for(cx: &Cx, node: NodeId) -> Option<Rc<Definition>> {
     let document = cx.world.document.borrow();
-    let element = document.element(node).filter(|e| e.namespace == Namespace::Html)?;
-    // Names of custom elements have a hyphen.
-    let own = element.name.contains('-').then_some(element.name.as_str());
-    let mut names = own.into_iter().chain(element.attr("is")).peekable();
-    names.peek()?;
-    let window = cx.world.window_for(node)?;
-    names.filter_map(|name| window.elements.called(name)).find(|d| d.local == element.name)
+    lookup(cx, node, document.element(node)?)
+}
+
+fn lookup(cx: &Cx, owner: NodeId, element: &Element) -> Option<Rc<Definition>> {
+    let name = element.custom_name()?;
+    cx.world.window_for(owner)?.elements.called(name).filter(|d| d.local == element.name)
 }
 
 pub fn is_defined(cx: &Cx, node: NodeId) -> bool {
@@ -590,27 +589,43 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
 }
 
 /// Finishes `document.createElement`, which runs the constructor right away.
-pub fn create(cx: &mut Cx, node: NodeId) -> JsResult {
-    let options = cx.arg(cx.arg_count().saturating_sub(1).max(1));
-    if let Value::Object(options) = options
-        && let Some(is) = cx.member_string(Some(options), "is")?
-        && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
-    {
-        element.attributes.push(spook_dom::Attribute::new("is", is));
+pub fn create(cx: &mut Cx, owner: NodeId, mut data: Element, is: Option<String>) -> JsResult {
+    if let Some(is) = is {
+        data.extra_mut().is_value = Some(is.into());
     }
-    let Some(definition) = definition_for(cx, node) else { return cx.wrap(node) };
-    if definition.name != definition.local {
-        let element = cx.wrap(node)?;
+    let definition = lookup(cx, owner, &data);
+    if let Some(definition) = &definition
+        && definition.name == definition.local
+    {
+        if let Some(made) = autonomous(cx, owner, data.prefix.clone(), definition) {
+            return Ok(made);
+        }
+        let node = mutation::create_in(cx, owner, NodeData::Element(data));
+        return Ok(unknown(cx, node));
+    }
+    let node = mutation::create_in(cx, owner, NodeData::Element(data));
+    let element = cx.wrap(node)?;
+    if definition.is_some() {
         try_upgrade(cx, node);
         run_reactions(cx);
-        return Ok(element);
     }
-    Ok(autonomous(cx, node, &definition))
+    Ok(element)
+}
+
+fn unknown(cx: &mut Cx, node: NodeId) -> Value {
+    cx.world.reactions.failed.borrow_mut().insert(node);
+    let world = cx.world.clone();
+    world.wrap_as(cx.vm, node, world.interface_id("HTMLUnknownElement"), None)
 }
 
 /// Unlike an upgrade, the object returned by an autonomous constructor
-/// supplies the node. The empty token is only used if construction fails.
-fn autonomous(cx: &mut Cx, node: NodeId, definition: &Definition) -> Value {
+/// supplies the node. The namespace prefix belongs to that instance alone.
+fn autonomous(
+    cx: &mut Cx,
+    owner: NodeId,
+    prefix: Option<std::sync::Arc<str>>,
+    definition: &Definition,
+) -> Option<Value> {
     let result = cx.vm.construct_object(definition.constructor, &[]).and_then(|made| {
         cx.hold(&[made]);
         cx.checkpoint_if_done();
@@ -624,7 +639,7 @@ fn autonomous(cx: &mut Cx, node: NodeId, definition: &Definition) -> Value {
                         Some("children")
                     } else if document.parent(n).is_some() {
                         Some("a parent")
-                    } else if document.owner(n) != document.owner(node) {
+                    } else if document.owner(n) != owner {
                         Some("another document")
                     } else if e.name != definition.local {
                         Some("another name")
@@ -643,35 +658,31 @@ fn autonomous(cx: &mut Cx, node: NodeId, definition: &Definition) -> Value {
             None => Ok(made),
         }
     });
-    match result {
-        Ok(made) => made,
-        Err(error) => {
-            cx.check(Err(error));
-            cx.world.reactions.failed.borrow_mut().insert(node);
-            let world = cx.world.clone();
-            world.wrap_as(cx.vm, node, world.interface_id("HTMLUnknownElement"), None)
+    let made = cx.check(result)?;
+    if let Some(node) = cx.node_of(made) {
+        let mut tree = cx.world.document.borrow_mut();
+        if tree.element(node).is_some_and(|e| e.prefix != prefix)
+            && let Some(element) = tree.element_mut(node)
+        {
+            element.prefix = prefix;
         }
     }
+    Some(made)
 }
 
 /// <https://html.spec.whatwg.org/multipage/parsing.html#create-an-element-for-the-token>
 pub(super) fn from_token(cx: &mut Cx, token: NodeId) -> NodeId {
     let Some(definition) = definition_for(cx, token) else { return token };
-    let (attributes, prefix) = {
+    let (attributes, prefix, owner) = {
         let mut tree = cx.world.document.borrow_mut();
+        let owner = tree.owner(token);
         let Some(element) = tree.element_mut(token) else { return token };
-        (std::mem::take(&mut element.attributes), element.prefix.clone())
+        (std::mem::take(&mut element.attributes), element.prefix.clone(), owner)
     };
     enter(cx);
     let node = if definition.name == definition.local {
-        let instance = autonomous(cx, token, &definition);
-        let node = cx.node_of(instance).unwrap_or(token);
-        if prefix.is_some()
-            && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
-        {
-            element.prefix = prefix;
-        }
-        node
+        let instance = autonomous(cx, owner, prefix, &definition).unwrap_or_else(|| unknown(cx, token));
+        cx.node_of(instance).unwrap_or(token)
     } else {
         let result = cx.wrap(token).and_then(|element| upgrade(cx, token, element, &definition));
         cx.check(result);
@@ -718,9 +729,12 @@ pub fn construct(cx: &mut Cx) -> JsResult {
         Some(None) => cx.type_error("The element was constructed already"),
         None => {
             let document = cx.window().document.get();
-            let mut data = spook_dom::Element::new(definition.local.as_str(), Vec::new());
+            let mut data = Element::new(definition.local.as_str(), Vec::new());
+            if definition.name != definition.local {
+                data.extra_mut().is_value = Some(definition.name.as_str().into());
+            }
             definition.apply(&mut data);
-            let node = mutation::create_in(cx, document, spook_dom::NodeData::Element(data));
+            let node = mutation::create_in(cx, document, NodeData::Element(data));
             cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
             association::track(cx, node, &definition);
             Ok(world.wrap_as(cx.vm, node, id, Some(prototype)))

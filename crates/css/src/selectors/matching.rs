@@ -702,7 +702,7 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         }
         State::Defined => {
             !is_html
-                || !(is_custom_element_name(&element.name) || element.attr("is").is_some())
+                || !(is_custom_element_name(&element.name) || element.is_value().is_some())
                 || element.extra.as_ref().is_some_and(|e| e.defined)
         }
         State::PopoverOpen => element.extra.as_ref().is_some_and(|e| e.popover_open),
