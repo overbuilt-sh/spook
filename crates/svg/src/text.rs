@@ -916,23 +916,35 @@ impl Painter<'_, '_> {
         self.out.extend(faded.iter().map(|_| DisplayItem::Pop));
     }
 
-    /// Fills the area behind letters that are selected.
+    /// Use the shaped cells and the same local transform as the glyphs.
     fn highlight(&mut self, piece: &Piece, layout: &TextLayout, highlights: &Highlights, view: View) {
-        let color_of = |letter: usize| {
-            let (node, at) = layout.origins[letter];
-            highlights.get(&node).filter(|(units, _)| units.contains(&(at as u32))).map(|own| own.1)
-        };
-        let letters: Vec<usize> = piece.letters.clone().collect();
-        for letters in letters.chunk_by(|a, b| color_of(*a) == color_of(*b)) {
-            let Some(color) = color_of(letters[0]) else { continue };
-            let cells = letters.iter().map(|letter| &piece.cells[letter - piece.letters.start]);
-            let (left, right) = cells.fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), cell| {
-                (left.min(cell.left), right.max(cell.right))
-            });
-            let FontMetrics { ascent, descent, .. } = piece.metrics;
-            let area = [left, -ascent, right - left, ascent + descent];
-            let path = transform_path(piece.matrix, &crate::path::rounded(area, [[0.0; 2]; 4]));
-            self.fill(&path.into(), false, Some(Brush::Color(color)), view.matrix);
+        let origins = &layout.origins[piece.letters.clone()];
+        let mut end = 0;
+        for group in origins.chunk_by(|a, b| a.0 == b.0) {
+            let start = end;
+            end += group.len();
+            let Some(layers) = highlights.get(&group[0].0) else { continue };
+            for (ranges, color) in layers {
+                let covered = |at: usize| {
+                    let unit = at as u32;
+                    let i = ranges.partition_point(|range| range.end <= unit);
+                    ranges.get(i).is_some_and(|range| range.start <= unit)
+                };
+                let mut first = start;
+                for span in group.chunk_by(|a, b| covered(a.1) == covered(b.1)) {
+                    let cells = &piece.cells[first..first + span.len()];
+                    first += span.len();
+                    if !covered(span[0].1) {
+                        continue;
+                    }
+                    let left = cells.iter().map(|c| c.left).fold(f32::INFINITY, f32::min);
+                    let right = cells.iter().map(|c| c.right).fold(f32::NEG_INFINITY, f32::max);
+                    let FontMetrics { ascent, descent, .. } = piece.metrics;
+                    let area = [left, -ascent, right - left, ascent + descent];
+                    let path = transform_path(piece.matrix, &crate::path::rounded(area, [[0.0; 2]; 4]));
+                    self.fill(&path.into(), false, Some(Brush::Color(*color)), view.matrix);
+                }
+            }
         }
     }
 
