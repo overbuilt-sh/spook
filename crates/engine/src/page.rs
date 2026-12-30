@@ -577,6 +577,7 @@ impl Page {
         self.update_history();
         self.shown.view.set_url(url.clone());
         self.shown.update();
+        let request = self.shown.view.viewport_requests.get();
         if !is_same && !place.manual_scroll.get() {
             self.shown.view.begin_box_restore();
         }
@@ -589,7 +590,10 @@ impl Page {
         }
         if !is_same {
             self.shown.goal = None;
-            if !place.manual_scroll.get() {
+            if !place.manual_scroll.get()
+                && self.shown.view.is_current_entry(&place.id)
+                && self.shown.view.viewport_requests.get() == request
+            {
                 self.restore_position(scroll, Some(Instant::now() + SCROLL_GRACE));
             }
         }
@@ -881,8 +885,7 @@ impl Page {
         });
         self.shown.view.restore_boxes(automatic);
         if self.shown.wants_filling() && !self.shown.view.is_parsing.get() {
-            self.shown.check_box_source(automatic);
-            self.shown.fill_in(is_complete);
+            self.shown.fill_in(is_complete, self.history.get(self.current));
         }
         if self.previous.is_some() {
             let is_blocked = || self.shown.scripts.as_ref().is_some_and(|s| s.world.is_render_blocked());
@@ -897,6 +900,9 @@ impl Page {
         match self.shown.goal.take() {
             // Nobody has seen where a new page starts.
             Some(Goal::Fragment(name)) => {
+                if !self.shown.view.fragment_pending.get() {
+                    return;
+                }
                 let is_seen = is_complete && self.drawn.is_some();
                 let behavior = if is_seen { Behavior::Auto } else { Behavior::Instant };
                 if !self.shown.view.show_fragment(&name, behavior) && !is_complete {
@@ -908,25 +914,17 @@ impl Page {
                 let Some(entry) = self.history.get(self.current) else { return };
                 let place = &entry.place;
                 if place.document != self.shown.id
+                    || !self.shown.view.is_current_entry(&place.id)
                     || place.manual_scroll.get()
                     || request != self.shown.view.viewport_requests.get()
                     || until.is_some_and(|end| now >= end)
                 {
                     return;
                 }
+                if until.is_none() && !self.shown.matches_resource(&place.url) {
+                    return;
+                }
                 if is_complete && until.is_none() {
-                    // Only extend a fresh load beyond completion for the same
-                    // resource and effective origin. Live traversals already
-                    // carry their deadline and never cross documents.
-                    let same = self.shown.url.as_ref() == Some(&place.url)
-                        && place.origin.is_tuple()
-                        && self.shown.scripts.as_ref().is_none_or(|scripts| {
-                            scripts.world.window(&scripts.vm).origin == place.origin
-                        });
-                    if !same {
-                        self.shown.view.set_scroll(target);
-                        return;
-                    }
                     self.restore_position(target, Some(now + SCROLL_GRACE));
                 } else {
                     self.restore_position(target, until);
@@ -1047,8 +1045,9 @@ impl Page {
         self.forget_unused();
         if let Some(scroll) = restored {
             // A manual traversal must also suppress the new load's fragment goal.
-            let manual = self.history[self.current].place.manual_scroll.get();
-            self.shown.goal = (!manual).then_some(Goal::Position {
+            let place = &self.history[self.current].place;
+            let automatic = !place.manual_scroll.get() && self.shown.matches_resource(&place.url);
+            self.shown.goal = automatic.then_some(Goal::Position {
                 target: scroll,
                 request: self.shown.view.viewport_requests.get(),
                 until: None,
@@ -2000,6 +1999,7 @@ fn expired_history_scroll_leaves_late_content_alone() {
         scroll: [0.0, 900.0],
         remains: Rc::default(),
     });
+    page.update_history();
     page.restore_position([0.0, 900.0], Some(Instant::now()));
     assert!(page.shown.goal.is_some());
     page.evaluate("document.body.style.height='2000px'").unwrap();

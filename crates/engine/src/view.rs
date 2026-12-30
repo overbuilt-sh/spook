@@ -152,6 +152,8 @@ pub struct View {
     pub scroll: Cell<[f32; 2]>,
     /// Includes explicit requests that clamp to the current offset, unlike `scrolls`.
     pub viewport_requests: Cell<u64>,
+    /// A fragment may wait for parser input, including across a script turn.
+    pub fragment_pending: Cell<bool>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
@@ -389,6 +391,7 @@ impl View {
             scale: Cell::new(scale),
             scroll: Cell::default(),
             viewport_requests: Cell::default(),
+            fragment_pending: Cell::new(true),
             offsets: RefCell::default(),
             remembered: RefCell::default(),
             looked: Cell::default(),
@@ -1866,6 +1869,9 @@ impl View {
 
     /// Scrolls something as far as it goes, and returns whether it moved.
     pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if node.is_none() || by_user {
+            self.fragment_pending.set(false);
+        }
         if node.is_none() {
             self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
         }
@@ -1906,6 +1912,7 @@ impl View {
             return self.scroll_target(node, to, false);
         }
         if node.is_none() {
+            self.fragment_pending.set(false);
             self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
         }
         let Some(range) = self.range_of(node) else { return false };
@@ -2943,8 +2950,8 @@ impl Embedder for View {
         self.network.use_blobs(blobs);
     }
 
-    fn navigate(&self, mut navigation: Navigation) {
-        if let Navigation::SameDocument { entry, scrolls, replace, .. } = &mut navigation {
+    fn navigate(&self, navigation: Navigation) {
+        if let Navigation::SameDocument { entry, scrolls, replace, .. } = &navigation {
             if self.around.is_none() {
                 // The same script may move a box again before the host sees this entry.
                 if !*replace {
@@ -2953,11 +2960,7 @@ impl Embedder for View {
                 self.set_box_entry(&entry.id);
             }
             self.set_url(entry.url.clone());
-            // Script can read the new position before the host drains this
-            // queue. Only defer a fragment that has not been parsed yet.
-            if *scrolls {
-                *scrolls = !self.show_fragment(entry.url.fragment().unwrap_or(""), Behavior::Auto);
-            }
+            self.fragment_pending.set(*scrolls);
             if self.around.is_some() {
                 return;
             }
@@ -2977,6 +2980,15 @@ impl Embedder for View {
 
     fn scroll_to_fragment(&self, fragment: &str) {
         self.show_fragment(fragment, Behavior::Auto);
+    }
+
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        if !self.fragment_pending.get() {
+            return false;
+        }
+        let found = self.show_fragment(fragment, Behavior::Auto);
+        self.fragment_pending.set(!found);
+        found
     }
 
     fn print(&self) {

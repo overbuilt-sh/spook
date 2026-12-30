@@ -144,7 +144,7 @@ pub fn update(
     let replace = *kind != Kind::New;
     let previous_scroll = cx.view().scroll().map(|value| value as f32);
     let change = if is_fragment {
-        Some(location::moved(cx, url))
+        Some((entry.id.clone(), location::moved(cx, url)))
     } else {
         *info.url.borrow_mut() = url;
         None
@@ -153,8 +153,16 @@ pub fn update(
     navigation::entry_changed(cx, &window, &before, from.as_ref(), kind);
     // Fragment navigations fire popstate even on a same-URL replacement.
     // pushState and replaceState never do, even if they change the hash.
-    if let Some(change) = change {
+    if let Some((id, change)) = change {
         popstate(cx, &window, change);
+        // Publish the entry before dispatch, but scroll only after handlers
+        // return. A nested navigation owns its own fragment and focus.
+        if !window.is_closed.get()
+            && let Some(current) = entries.current().filter(|entry| entry.id == id)
+            && window.view.finish_fragment(current.url.fragment().unwrap_or(""))
+        {
+            location::focus_target(cx);
+        }
     }
 }
 

@@ -48,6 +48,10 @@ fn eligible(document: &Document, root: NodeId, node: NodeId) -> bool {
 }
 
 impl View {
+    pub(crate) fn is_current_entry(&self, id: &str) -> bool {
+        self.nested.borrow().current == id
+    }
+
     pub(crate) fn set_box_entry(&self, id: &str) {
         let mut history = self.nested.borrow_mut();
         if history.current != id {

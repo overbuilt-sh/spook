@@ -96,14 +96,7 @@ fn discarded_custom_control_receives_the_saved_state_once() {
     );
     let mut page = at(url.join("/form").unwrap());
     page.evaluate("d.i.setFormValue('submitted', 'draft'); window.old = true").unwrap();
-    for step in 0..11 {
-        page.navigate(url.join(&format!("/away{step}")).unwrap());
-        page.wait();
-    }
-    for _ in 0..11 {
-        page.go_back();
-        page.wait();
-    }
+    evict_and_return(&mut page, &url);
     assert_eq!(
         page.evaluate("[typeof window.old, ...log].join()").unwrap(),
         "undefined,d,draft,restore,initial"
@@ -621,9 +614,91 @@ fn nested_scroll_retries_stop_when_a_panel_moves_or_manual_mode_is_selected() {
 }
 
 #[test]
+fn fragment_and_back_handlers_see_committed_state_and_can_take_over_scrolling() {
+    let mut page = with_panels();
+    let script = "document.body.style.height='2500px';
+        document.body.insertAdjacentHTML('beforeend',
+            `<div id='deep link' tabindex=-1 style='position:absolute;top:1100px'>target</div>`);
+        history.replaceState({route:'list'}, '', '#list');
+        scrollTo(0,240); leftPane.scrollTop=210; rightPane.scrollTop=320;
+        navigation.oncurrententrychange=()=>log.push('entry'+location.hash);
+        onpopstate=e=>{
+            log.push('pop'+location.hash, e.state===history.state, scrollY);
+            if (e.state?.route==='list') {
+                scrollTo(0,70);
+                leftPane.scrollTop=20;
+            }
+        };
+        onhashchange=e=>log.push('hash'+new URL(e.newURL).hash);
+        location.hash='deep%20link';
+        [log.join(),scrollY,document.activeElement.id].join('|')";
+    assert_eq!(
+        page.evaluate(script).unwrap(),
+        "entry#deep%20link,pop#deep%20link,true,240|1100|deep link"
+    );
+    page.wait();
+    assert_eq!(page.evaluate("log.at(-1)").unwrap(), "hash#deep%20link");
+    page.evaluate("log=[]; leftPane.scrollTop=0; rightPane.scrollTop=0; scrollTo(0,600)").unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "entry#list,pop#list,true,600,hash#list");
+    let offsets = "[scrollY,leftPane.scrollTop,rightPane.scrollTop].join()";
+    assert_eq!(page.evaluate(offsets).unwrap(), "70,20,320");
+}
+
+#[test]
+fn a_reentrant_route_change_cancels_the_old_fragments_focus_and_scroll() {
+    let mut page = load("/app");
+    let script = "document.body.style.height='2500px';
+        document.body.insertAdjacentHTML('beforeend',
+            `<div id=old tabindex=-1 style='position:absolute;top:1200px'>old</div>`);
+        onhashchange=e=>log.push(new URL(e.newURL).hash);
+        onpopstate=()=>{
+            history.pushState({route:'new'}, '', '#new');
+            scrollTo(0,130);
+        };
+        location.hash='old'; 0";
+    page.evaluate(script).unwrap();
+    page.wait();
+    let state = "[location.hash,history.state.route,scrollY,document.activeElement.id,...log].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "#new,new,130,,#old");
+}
+
+#[test]
+fn a_form_restore_callback_can_take_over_the_discarded_pages_scroll_positions() {
+    let url = with_form(
+        "<style>body {height:2500px}</style>
+         <section id=pane style='overflow:auto;height:100px'><div style='height:1500px'></div></section>
+         <x-route id=d></x-route><script>
+         customElements.define('x-route', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); this.i=this.attachInternals() }
+           formStateRestoreCallback(state, mode) {
+             history.scrollRestoration='manual';
+             scrollTo(0,65);
+             log.push(state,mode);
+           }
+         });
+         </script>",
+    );
+    let mut page = at(url.join("form").unwrap());
+    page.evaluate("d.i.setFormValue('sent','draft'); pane.scrollTop=340; scrollTo(0,750)").unwrap();
+    evict_and_return(&mut page, &url);
+    let state = "[...log,history.scrollRestoration,scrollY,pane.scrollTop].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "draft,restore,manual,65,0");
+}
+
+#[test]
 fn discarded_panels_do_not_restore_across_a_redirect() {
-    let markup = "<section id=pane style='height:80px;overflow:auto'>
-        <div style='height:900px'></div></section>";
+    let markup = "<style>body {height:2200px}</style>
+        <section id=pane style='height:80px;overflow:auto'><div style='height:900px'></div></section>
+        <input id=q><x-route id=d></x-route><script>
+        customElements.define('x-route', class extends HTMLElement {
+          static formAssociated = true;
+          constructor() { super(); this.i=this.attachInternals() }
+          formStateRestoreCallback(state) { log.push(state) }
+        });
+        </script>";
     let other = serve(move |path| html(path, markup));
     let mut first = true;
     let url = serve(move |path| {
@@ -638,7 +713,14 @@ fn discarded_panels_do_not_restore_across_a_redirect() {
         )
     });
     let mut page = at(url.join("list").unwrap());
-    page.evaluate("pane.scrollTop=350").unwrap();
+    page.evaluate("pane.scrollTop=350; scrollTo(0,700); q.value='private'; d.i.setFormValue('private')")
+        .unwrap();
+    evict_and_return(&mut page, &url);
+    let state = "[document.title,pane.scrollTop,scrollY,q.value,log.length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "/new,0,0,,0");
+}
+
+fn evict_and_return(page: &mut Page, url: &Url) {
     for step in 0..11 {
         page.navigate(url.join(&format!("away{step}")).unwrap());
         page.wait();
@@ -647,7 +729,6 @@ fn discarded_panels_do_not_restore_across_a_redirect() {
         page.go_back();
         page.wait();
     }
-    assert_eq!(page.evaluate("[document.title,pane.scrollTop].join()").unwrap(), "/new,0");
 }
 
 #[test]
