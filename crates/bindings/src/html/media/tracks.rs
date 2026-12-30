@@ -71,7 +71,14 @@ impl Track {
             return None;
         }
         let media = cx.world.players.of(self.owner(cx)?)?;
-        (media.ready.get() >= Ready::Metadata && timeline::attached(cx, &media)).then(|| media.position())
+        if media.ready.get() < Ready::Metadata || !timeline::attached(cx, &media) {
+            return None;
+        }
+        // activeCues follows the last time-marches-on sample. The player
+        // clock can already be at a pending seek destination or past the
+        // next boundary while script is handling the current one.
+        let seeking = media.is_seeking.get();
+        self.cues.borrow().sample_time(seeking).or_else(|| (!seeking).then(|| media.position()))
     }
 }
 

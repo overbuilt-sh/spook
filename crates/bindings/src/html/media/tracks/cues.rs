@@ -65,6 +65,12 @@ struct Active {
 }
 
 impl Collection {
+    pub(super) fn sample_time(&self, seeking: bool) -> Option<f64> {
+        // An edit invalidates the boundary index. Outside a seek, let
+        // synchronous reads reflect the edit at the current playback time.
+        if seeking || self.ends.is_some() { self.last } else { None }
+    }
+
     pub(super) fn trace(&self, tracer: &mut Tracer) {
         // The active entries are always a subset of these.
         self.ordered.iter().for_each(|entry| tracer.value(entry.object));
