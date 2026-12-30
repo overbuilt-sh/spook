@@ -196,8 +196,6 @@ pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     cx.world.input.submitting.borrow_mut().retain(|n| *n != form);
     if goes_on {
-        // This replaces what listeners submitted.
-        navigable::forget_plans(cx, form);
         submit(cx, form, submitter);
     }
 }
