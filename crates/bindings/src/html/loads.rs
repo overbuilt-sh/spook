@@ -670,17 +670,27 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// Never fall back to the caller's view for an inactive document.
+fn decode_window(cx: &Cx, node: NodeId) -> Option<Rc<Window>> {
+    let window = cx.world.window_for(node)?;
+    (window.document.get() == cx.world.info_document(node)
+        && !window.navigable.is_gone()
+        && super::navigation::is_active(&window))
+        .then_some(window)
+}
+
 /// `image.decode()`
 pub fn decode(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    let window = loads_of(cx, node);
-    if window.loads.is_planned(node) {
-        prepare_auto(cx, node);
-    }
     let promise = cx.vm.new_host_promise();
-    let is_shown = cx.world.window_for(node).is_some_and(|window| !window.navigable.is_gone());
-    match image_source(cx, node).filter(|_| is_shown) {
-        Some(source) => {
+    let request = decode_window(cx, node).and_then(|window| {
+        if window.loads.is_planned(node) {
+            prepare_auto(cx, node);
+        }
+        image_source(cx, node).map(|source| (window, source))
+    });
+    match request {
+        Some((window, source)) => {
             let selection = selection(cx, node);
             window.loads.decoding.borrow_mut().push(Decoding { node, selection, source, promise });
             cx.world.embedder.wake_after(std::time::Duration::ZERO);
@@ -697,9 +707,10 @@ pub fn decode(cx: &mut Cx) -> JsResult {
 
 /// Nothing is decoded for a window anymore.
 pub fn give_up(cx: &mut Cx, window: &Window) {
-    for waiting in window.loads.decoding.take() {
+    for waiting in window.loads.decoding.borrow().iter() {
         settle(cx, waiting.promise, false);
     }
+    window.loads.decoding.borrow_mut().clear();
 }
 
 fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
@@ -713,14 +724,17 @@ fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
 /// Tells those who wait for a picture, unless it still loads.
 fn decoded(cx: &mut Cx) {
     let window = cx.window();
-    for waiting in window.loads.decoding.take() {
-        if superseded(cx, waiting.node, &waiting.selection) {
+    // Creating an exception can collect garbage. Leave promises and detached
+    // nodes in the traced list until every settlement has been queued.
+    let mut keep = Vec::new();
+    for waiting in window.loads.decoding.borrow().iter() {
+        if decode_window(cx, waiting.node).is_none_or(|owner| !Rc::ptr_eq(&owner, &window))
+            || superseded(cx, waiting.node, &waiting.selection)
+            // A resize can change a deferred source without changing any attributes.
+            || image_source(cx, waiting.node).as_ref() != Some(&waiting.source)
+        {
             settle(cx, waiting.promise, false);
-            continue;
-        }
-        // A resize can change a deferred source without changing any attributes.
-        if image_source(cx, waiting.node).as_ref() != Some(&waiting.source) {
-            settle(cx, waiting.promise, false);
+            keep.push(false);
             continue;
         }
         // A handler can queue another cached load for the next batch.
@@ -729,12 +743,14 @@ fn decoded(cx: &mut Cx) {
             || window.loads.waiting.borrow().iter().any(|(id, what)| {
                 *id == waiting.node && matches!(what, What::Picture(request, _) if *request == waiting.source)
             });
-        let state = if pending { Picture::Loading } else { cx.view().picture(&waiting.source) };
-        match state {
-            Picture::Loading => window.loads.decoding.borrow_mut().push(waiting),
-            _ => settle(cx, waiting.promise, state != Picture::Failed),
+        let state = if pending { Picture::Loading } else { window.view.picture(&waiting.source) };
+        keep.push(state == Picture::Loading);
+        if state != Picture::Loading {
+            settle(cx, waiting.promise, state != Picture::Failed);
         }
     }
+    let mut keep = keep.into_iter();
+    window.loads.decoding.borrow_mut().retain(|_| keep.next().unwrap());
 }
 
 /// Sends the events of what finished loading.

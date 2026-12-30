@@ -14,6 +14,50 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn an_inactive_image_never_selects_a_source_in_the_callers_view() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "const other = document.implementation.createHTMLDocument();
+         const photo = other.createElement('img');
+         photo.crossOrigin = 'anonymous';
+         photo.srcset = 'https://other.example/photo.png 1x';
+         other.body.append(photo)",
+    );
+    page.host.picture_choices.set(0);
+    let result = page.run("photo.decode().then(() => console.log('loaded'), e => console.log(e.name))");
+    assert_eq!(result, "EncodingError");
+    assert_eq!(page.host.picture_choices.get(), 0);
+}
+
+#[test]
+fn adopted_image_decodes_stay_traced_until_the_old_requests_reject() {
+    common::STRESS.set(3);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.world.task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const results = [], other = document.implementation.createHTMLDocument();
+             for (let i = 0; i < 12; i++) {
+                 const photo = new Image();
+                 photo.src = 'photo.png';
+                 photo.decode().then(() => results.push('stale'), e => results.push(e.name));
+                 other.adoptNode(photo);
+                 document.adoptNode(photo);
+                 photo.decode().then(() => results.push('current'), e => results.push(e.name));
+             }",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("results.length"), "24");
+    assert_eq!(page.eval("results.filter(x => x === 'EncodingError').length"), "12");
+    assert_eq!(page.eval("results.filter(x => x === 'current').length"), "12");
+}
+
+#[test]
 fn restored_history_state_is_traced_by_the_history_and_then_the_retained_event() {
     use spook_bindings::{Past, traversed};
 
