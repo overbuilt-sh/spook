@@ -129,7 +129,7 @@ fn text_of(cx: &mut Cx, value: Value) -> JsResult<String> {
 pub(super) fn read_edge(cx: &mut Cx, value: Value, usual: f32) -> JsResult<RangeEdge> {
     let is_value = cx.is(value, "CSSStyleValue");
     if let Some(object) = value.as_object().filter(|_| !is_value) {
-        let name = cx.member(Some(object), "rangeName")?.filter(|name| !name.is_null());
+        let name = cx.member(Some(object), "rangeName")?.filter(|name| *name != Value::Null);
         let name = name.map(|name| cx.text(name)).transpose()?.filter(|name| name != "none");
         let known = name.as_deref().map(timeline::range_name);
         if known == Some(None) {
