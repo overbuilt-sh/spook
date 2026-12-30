@@ -148,6 +148,10 @@ pub fn supported(name: &str) -> bool {
 // Formatting can wrap a whole subtree. Checking only the common ancestor
 // misses locked descendants and independent editors behind those boundaries.
 pub(super) fn formatting_host(cx: &mut Cx, document: NodeId) -> Option<NodeId> {
+    formatting_selection(cx, document, false)
+}
+
+fn formatting_selection(cx: &mut Cx, document: NodeId, skip_locked: bool) -> Option<NodeId> {
     let (start, end) = selected(cx, document)?;
     let tree = cx.world.document.borrow();
     let host = super::nodes::outer_host(&tree, start.0)?;
@@ -160,9 +164,13 @@ pub(super) fn formatting_host(cx: &mut Cx, document: NodeId) -> Option<NodeId> {
     if start != end {
         let range = range::LiveRange::new(start, end);
         for node in range::contained(&tree, &range) {
-            if tree.element(node).is_some()
-                && (tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(host))
-            {
+            if tree.element(node).is_none() {
+                continue;
+            }
+            // Inline formatting and alignment visit editable nodes individually.
+            // A locked island can be skipped, but never enter a different editor.
+            let owner = super::nodes::outer_host(&tree, node);
+            if tree.is_inert(node) || (owner != Some(host) && !(skip_locked && owner.is_none())) {
                 return None;
             }
         }
@@ -212,12 +220,10 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
             formatting_host(cx, document).is_some()
                 && Editor::new(cx, document).is_some_and(|editor| editor.can_toggle_list())
         }
-        Command::Look(_)
-        | Command::RemoveFormat
-        | Command::FormatBlock
-        | Command::Indent
-        | Command::Outdent
-        | Command::Justify(_) => formatting_host(cx, document).is_some(),
+        Command::Look(_) | Command::RemoveFormat | Command::Justify(_) => {
+            formatting_selection(cx, document, true).is_some()
+        }
+        Command::FormatBlock | Command::Indent | Command::Outdent => formatting_host(cx, document).is_some(),
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
             command.is_plain() || !super::nodes::takes_only_text(&cx.world.document.borrow(), host)
