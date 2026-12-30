@@ -2849,6 +2849,106 @@ fn what_is_seen_stays_in_its_place() {
 }
 
 #[test]
+fn an_image_handler_can_cancel_another_completion_in_the_same_batch() {
+    let mut page = replacement_images();
+    page.evaluate(
+        "const log = [];
+         first.onload = () => { log.push('first'); second.src = '/next.svg' };
+         second.onload = () => log.push('second:' + second.naturalWidth);
+         first.src = '/cached.svg'; second.src = '/cached.svg'; 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "first,second:40");
+}
+
+#[test]
+fn replacing_an_empty_source_cancels_its_queued_error() {
+    let mut page = replacement_images();
+    page.evaluate(
+        "const log = [];
+         first.onload = first.onerror = e => log.push(e.type);
+         first.src = '';
+         Promise.resolve().then(() => first.src = '/next.svg'); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "load");
+}
+
+#[test]
+fn decoding_a_superseded_request_rejects_even_if_the_url_returns() {
+    let mut page = replacement_images();
+    page.evaluate(
+        "const log = [];
+         first.src = '/next.svg';
+         first.decode().then(() => log.push('stale'), e => log.push(e.name));
+         Promise.resolve().then(() => {
+             first.src = '/cached.svg'; first.src = '/next.svg';
+             first.decode().then(() => log.push('current'));
+         }); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "EncodingError,current");
+}
+
+#[test]
+fn a_broken_or_removed_image_cannot_lend_dimensions_to_a_later_request() {
+    for broken in [false, true] {
+        let mut page = replacement_images();
+        let state = "[first.complete,first.naturalWidth,first.naturalHeight,first.offsetHeight].join()";
+        assert_eq!(page.evaluate(state).unwrap(), "true,20,10,10");
+        page.evaluate("const log = []; first.onload = first.onerror = e => log.push(e.type)").unwrap();
+        let replace = if broken {
+            page.evaluate("first.src = '/broken.svg'").unwrap();
+            page.wait();
+            let failed = "[log,first.complete,first.naturalWidth,first.naturalHeight].join()";
+            assert_eq!(page.evaluate(failed).unwrap(), "error,true,0,0");
+            "first.src = '/next.svg'"
+        } else {
+            // No intervening layout should be needed to discard the old size.
+            "first.removeAttribute('src'); first.src = '/next.svg'"
+        };
+        assert_eq!(page.evaluate(&format!("{replace}; {state}")).unwrap(), "false,0,0,0");
+        page.wait();
+        assert_eq!(page.evaluate(state).unwrap(), "true,40,30,30");
+        assert_eq!(page.evaluate("log.join()").unwrap(), if broken { "error,load" } else { "load" });
+    }
+}
+
+#[test]
+fn replacing_a_local_image_with_a_foreign_image_still_taints_the_canvas() {
+    let mut page = replacement_images();
+    let foreign = serve(&[("/", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='25'/>")]);
+    page.evaluate(&format!("first.src = '{foreign}'")).unwrap();
+    page.wait();
+    let script = "const ctx = document.createElement('canvas').getContext('2d');
+        ctx.drawImage(first,0,0);
+        try { ctx.getImageData(0,0,1,1); 'readable' } catch (e) { [first.naturalWidth,e.name].join() }";
+    assert_eq!(page.evaluate(script).unwrap(), "50,SecurityError");
+}
+
+fn replacement_images() -> Page {
+    let url = serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><style>img {display:block}</style>
+             <img id=first src='/small.svg'><img id=second src='/small.svg'><img src='/cached.svg'>",
+        ),
+        ("/small.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>"),
+        ("/cached.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='25' height='15'/>"),
+        ("/next.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'/>"),
+        ("/broken.svg", SVG, "not an image"),
+    ]);
+    let mut page = Page::new(240.0, 160.0);
+    page.navigate(url);
+    page.wait();
+    page
+}
+
+#[test]
 fn nested_history_retry_preserves_the_photo_on_the_restored_axis() {
     let mut page = pending_photo_restore();
     // The wider replacement makes the saved x reachable. Its extra height
