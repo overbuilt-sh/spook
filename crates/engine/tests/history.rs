@@ -68,25 +68,46 @@ fn article_text_is_private_and_takes_precedence_over_the_anchor() {
 }
 
 #[test]
+fn article_context_selects_the_right_occurrence_and_scrolls_to_the_range_start() {
+    let url = serve(|path| {
+        html(path, "<div id='intro'>old chapter</div><div style='height:900px'></div>\
+            <p>New <b>chapter</b></p><div style='height:900px'></div><p>Conclusion, here</p>")
+    });
+    let mut page = at(url.join("#intro:~:text=new-,chapter,conclusion%2C,-here").unwrap());
+    expect(&mut page, "location.hash", "#intro");
+    expect(&mut page, "scrollY > 700 && scrollY < 1200", "true");
+}
+
+#[test]
+fn article_range_needs_a_visible_end_and_matching_suffix() {
+    let url = serve(|path| {
+        html(path, "<div id='intro'>Start</div><div style='height:900px'></div>\
+            <p>Chapter</p><p hidden>End here</p><p>End elsewhere</p>")
+    });
+    let mut page = at(url.join("#intro:~:text=chapter,end,-here").unwrap());
+    expect(&mut page, "scrollY", "0");
+}
+
+#[test]
 fn article_text_falls_back_to_the_anchor_and_requires_user_navigation() {
     let url = serve(|path| {
-        html(path, "<div style='height:900px'></div><div id='end'>Destination</div>")
+        html(path, "<div style='height:900px'></div><div id='end'>The Destination ends here</div>")
     });
     let mut page = at(url.join("#end:~:text=missing").unwrap());
     expect(&mut page, "scrollY > 700", "true");
-    page.evaluate("location.href = '/other#:~:text=Destination'; 0").unwrap();
+    page.evaluate("location.href = '/other#:~:text=the-,Destination,ends,-here'; 0").unwrap();
     page.wait();
     expect(&mut page, "location.pathname + location.hash + ':' + scrollY", "/other:0");
 }
 
 #[test]
 fn article_text_does_not_follow_a_cross_origin_redirect() {
-    let other = serve(|path| html(path, "<div style='height:900px'></div>Destination"));
+    let other = serve(|path| html(path, "<div style='height:900px'></div>The Destination ends here"));
     let target = other.clone();
     let url = serve(move |_| {
         format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
     });
-    let mut page = at(url.join("#:~:text=Destination").unwrap());
+    let mut page = at(url.join("#:~:text=the-,Destination,ends,-here").unwrap());
     expect(&mut page, "location.href", other.as_str());
     expect(&mut page, "scrollY", "0");
 }

@@ -13,7 +13,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// What to look for in a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Search {
-    pub directive: bool,
+    pub(crate) directive: Option<Context>,
     /// As [`fold`] makes them.
     pub words: String,
     /// The place that the user is at, if it is in this document.
@@ -25,11 +25,93 @@ impl Search {
     pub fn new(text: &str) -> Option<Self> {
         let mut words = Folded::default();
         words.add(text, 0);
-        (!words.text.is_empty()).then_some(Self { words: words.text, active: None, directive: false })
+        (!words.text.is_empty()).then_some(Self { words: words.text, active: None, directive: None })
     }
 
     pub fn has_same_words(&self, other: &Self) -> bool {
         self.words == other.words
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Context {
+    prefix: Option<String>,
+    end: Option<String>,
+    suffix: Option<String>,
+}
+
+impl Search {
+    /// Parse separators while they are still distinct from escaped punctuation.
+    pub fn directive(value: &str) -> Option<Self> {
+        if value.len() > 4096 {
+            return None;
+        }
+        let term = |raw: &str| {
+            if raw.starts_with('-') || raw.ends_with('-') || raw.contains(',') {
+                return None;
+            }
+            let decoded = String::from_utf8(crate::view::url_decode(raw.as_bytes())).ok()?;
+            let words = Self::new(decoded.trim())?.words;
+            (!words.trim().is_empty()).then_some(words)
+        };
+        let (prefix, rest) = match value.split_once("-,") {
+            Some((prefix, rest)) => (Some(term(prefix)?), rest),
+            None => (None, value),
+        };
+        let (rest, suffix) = match rest.rsplit_once(",-") {
+            Some((rest, suffix)) => (rest, Some(term(suffix)?)),
+            None => (rest, None),
+        };
+        let (start, end) = match rest.split_once(',') {
+            Some((start, end)) => (start, Some(term(end)?)),
+            None => (rest, None),
+        };
+        let directive = Some(Context { prefix, end, suffix });
+        Some(Self { words: term(start)?, active: None, directive })
+    }
+}
+
+impl Context {
+    fn locate(&self, text: &str, start: &str) -> Option<Range<usize>> {
+        let mut boundaries = vec![false; text.len() + 1];
+        for (at, _) in text.split_word_bound_indices() {
+            boundaries[at] = true;
+        }
+        boundaries[text.len()] = true;
+        // Avoid repeatedly comparing a long context on highly repetitive pages.
+        let mut budget = 8 * 1024 * 1024usize;
+        let follows = |end: usize| {
+            self.suffix.as_ref().map_or(boundaries[end], |suffix| {
+                let after = text[end..].trim_start();
+                after.starts_with(suffix) && boundaries[text.len() - after.len() + suffix.len()]
+            })
+        };
+        // A later start cannot rescue a missing end. Search the tail only once.
+        for (at, _) in text.match_indices(start) {
+            budget = budget.checked_sub(self.prefix.as_ref().map_or(1, String::len))?;
+            let before = text[..at].trim_end();
+            let preceded = self.prefix.as_ref().map_or(boundaries[at], |prefix| {
+                before.ends_with(prefix) && boundaries[before.len() - prefix.len()]
+            });
+            if !preceded {
+                continue;
+            }
+            let from = at + start.len();
+            if let Some(end) = &self.end {
+                for (offset, _) in text[from..].match_indices(end.as_str()) {
+                    budget = budget.checked_sub(self.suffix.as_ref().map_or(1, String::len))?;
+                    if follows(from + offset + end.len()) {
+                        return Some(at..from);
+                    }
+                }
+                return None;
+            }
+            budget = budget.checked_sub(self.suffix.as_ref().map_or(1, String::len))?;
+            if follows(from) {
+                return Some(at..from);
+            }
+        }
+        None
     }
 }
 
@@ -99,19 +181,13 @@ impl Folded {
 
     /// The parts of the whole that have these words.
     fn find(&self, search: &Search) -> impl Iterator<Item = Range<usize>> {
-        let mut boundaries = self.text.split_word_bound_indices().map(|(at, _)| at).peekable();
-        let mut boundary = move |index| {
-            while boundaries.peek().is_some_and(|&pos| pos < index) {
-                boundaries.next();
-            }
-            index == self.text.len() || boundaries.peek() == Some(&index)
-        };
-        self.text.match_indices(search.words.as_str()).filter_map(move |(at, found)| {
-            let end = at + found.len();
-            if search.directive && !(boundary(at) && boundary(end)) {
-                return None;
-            }
-            Some(self.sources[at].start..self.sources[end - 1].end)
+        let directive = search.directive.as_ref().and_then(|c| c.locate(&self.text, &search.words));
+        let ordinary = self.text
+            .match_indices(search.words.as_str())
+            .take(if search.directive.is_some() { 0 } else { usize::MAX })
+            .map(|(at, found)| at..at + found.len());
+        directive.into_iter().chain(ordinary).map(|range| {
+            self.sources[range.start].start..self.sources[range.end - 1].end
         })
     }
 }
@@ -127,6 +203,7 @@ struct Run<'a> {
 }
 
 struct Finder<'a> {
+    remaining: usize,
     movers: &'a Tree,
     fonts: &'a Fonts,
     search: &'a Search,
@@ -139,9 +216,12 @@ struct Finder<'a> {
 
 pub fn find(root: &Fragment, movers: &Tree, fonts: &Fonts, search: &Search) -> Finds {
     let (runs, folded, finds) = Default::default();
-    let mut finder = Finder { movers, fonts, search, runs, folded, end: 0, finds };
+    let remaining = if search.directive.is_some() { 1024 * 1024 } else { usize::MAX };
+    let mut finder = Finder { movers, fonts, search, runs, folded, end: 0, finds, remaining };
     finder.walk(root, Around::default());
-    finder.finish_block();
+    if finder.remaining != 0 {
+        finder.finish_block();
+    }
     finder.finds
 }
 
@@ -159,13 +239,26 @@ fn is_ideograph(char: char) -> bool {
 
 impl<'a> Finder<'a> {
     fn walk(&mut self, fragment: &'a Fragment, mut around: Around) {
+        if self.search.directive.is_some() {
+            // Charge for empty boxes too. Never match against an artificial EOF.
+            self.remaining = self.remaining.saturating_sub(16);
+            if self.remaining == 0 {
+                return;
+            }
+        }
         let link = around.enter(self.movers, fragment);
         if let FragmentContent::Text { text, origin, .. } = &fragment.content {
-            if self.search.directive && origin.is_none() {
-                self.finish_block();
+            if self.search.directive.is_some() && origin.is_none() {
+                self.block_edge();
                 return;
             }
             if fragment.style.visible {
+                if self.search.directive.is_some() {
+                    self.remaining = self.remaining.saturating_sub(text.len());
+                    if self.remaining == 0 {
+                        return;
+                    }
+                }
                 self.add(Run { fragment, text, start: self.end, around, link });
             }
             return;
@@ -173,13 +266,26 @@ impl<'a> Finder<'a> {
         around.go_inside(self.movers, fragment, link);
         let is_apart = !is_in_line(fragment);
         if is_apart {
-            self.finish_block();
+            self.block_edge();
         }
         for child in &fragment.children {
             self.walk(child, around);
+            if self.remaining == 0 {
+                return;
+            }
         }
         if is_apart {
+            self.block_edge();
+        }
+    }
+
+    fn block_edge(&mut self) {
+        if self.search.directive.is_none() {
             self.finish_block();
+        } else if !self.folded.text.is_empty() && !self.folded.text.ends_with('\n') {
+            // Terms fold all whitespace to spaces. Only context and ranges can
+            // cross this separator, which has no source glyph.
+            self.folded.push('\n', &(self.end..self.end));
         }
     }
 
@@ -200,9 +306,6 @@ impl<'a> Finder<'a> {
     fn finish_block(&mut self) {
         let folded = std::mem::take(&mut self.folded);
         for range in folded.find(self.search) {
-            if self.search.directive && !self.finds.places.is_empty() {
-                break;
-            }
             let index = self.finds.places.len();
             let is_active = self.search.active == Some(index);
             let first = self.runs.partition_point(|run| run.start + run.text.len() <= range.start);
@@ -237,6 +340,29 @@ impl<'a> Finder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directive_context_and_range_boundaries() {
+        let locate = |text: &str, raw: &str| {
+            let search = Search::directive(raw)?;
+            search.directive.as_ref()?.locate(text, &search.words)
+        };
+        assert_eq!(locate("a cat no a cat yes", "a-,cat,-yes"), Some(11..14));
+        assert_eq!(locate("a,b\nend no end yes", "a%2Cb,end,-yes"), Some(0..3));
+        assert_eq!(locate("badcat end", "ad-,cat,end"), None);
+        assert_eq!(locate("cat ending", "cat,end"), None);
+        assert_eq!(locate("end cat", "cat,end"), None);
+        assert_eq!(locate("a\nb", "a%20b"), None);
+        assert_eq!(locate("a-b", "a%2Db"), Some(0..3));
+        for invalid in ["-,cat", "cat,-", "cat,", "a,b,c", "cat,,end", "cat,%FF"] {
+            assert!(Search::directive(invalid).is_none(), "{invalid}");
+        }
+        assert!(Search::directive(&"x".repeat(4097)).is_none());
+        let repeated = "a".repeat(4090);
+        let selector = format!("{repeated}-,x");
+        assert_eq!(locate(&format!("{repeated} x"), &selector), Some(4091..4092));
+        assert_eq!(locate(&format!("{}{repeated} x", "x ".repeat(3000)), &selector), None);
+    }
 
     fn found(text: &str, words: &str) -> Vec<(usize, usize)> {
         let mut folded = Folded::default();

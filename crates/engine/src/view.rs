@@ -1560,12 +1560,10 @@ impl View {
     }
 
     /// Search just this document without changing the user's find session.
-    pub fn show_text(&self, text: &str) -> bool {
-        let Some(mut search) = Search::new(text) else { return false };
-        search.directive = true;
+    pub fn show_text(&self, search: &Search) -> bool {
         let frame = self.frame();
         let Some(root) = frame.laid.tree.root.as_ref() else { return false };
-        let found = find::find(root, &frame.laid.movers, &self.fonts, &search);
+        let found = find::find(root, &frame.laid.movers, &self.fonts, search);
         let Some(place) = found.places.first() else { return false };
         let rect = || frame.laid.on_window(place, self.scroll.get());
         self.bring(place.link, None, &rect, Edges::all(0.0), [Alignment::Center; 2], Behavior::Instant);

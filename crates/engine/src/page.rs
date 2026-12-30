@@ -19,6 +19,7 @@ mod accessible;
 use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
 use crate::deck::Part;
+use crate::find::Search;
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::playing::Player;
@@ -193,7 +194,7 @@ impl Drop for Scripts {
 }
 
 enum Goal {
-    Text(String, Option<String>),
+    Text(Search, Option<String>),
     Fragment(String),
     Position([f32; 2]),
 }
@@ -211,7 +212,7 @@ struct Entry {
 }
 
 struct Navigation {
-    text: Option<String>,
+    text: Option<Search>,
     url: Url,
     kind: NavigationKind,
     started: Instant,
@@ -596,7 +597,7 @@ impl Page {
         self.start_with_text(request, kind, None);
     }
 
-    fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: Option<String>) {
+    fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: Option<Search>) {
         if !self.may_leave() {
             return;
         }
@@ -2093,17 +2094,14 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
 }
 
 // Split before decoding: an escaped delimiter belongs to the anchor or phrase.
-fn take_directive(url: &mut Url) -> Option<String> {
+fn take_directive(url: &mut Url) -> Option<Search> {
     let (anchor, directives) = url.fragment()?.split_once(":~:")?;
     let anchor = anchor.to_owned();
-    let text = directives.split('&').find_map(|part| {
-        let value = part.strip_prefix("text=")?;
-        if value.contains(',') || value.starts_with('-') || value.ends_with('-') {
-            return None;
-        }
-        let phrase = String::from_utf8(crate::view::url_decode(value.as_bytes())).ok()?;
-        (!phrase.trim().is_empty()).then_some(phrase)
-    });
+    let text = if directives.len() <= 16384 {
+        directives.split('&').find_map(|part| Search::directive(part.strip_prefix("text=")?))
+    } else {
+        None
+    };
     url.set_fragment((!anchor.is_empty()).then_some(anchor.as_str()));
     text
 }
