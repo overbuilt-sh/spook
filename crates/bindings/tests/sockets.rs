@@ -69,6 +69,56 @@ fn sockets_talk_to_servers() {
 }
 
 #[test]
+fn send_checks_buffers_before_the_socket_state() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(&format!(
+        "const socket = new WebSocket('ws://127.0.0.1:{}/', 'chat');
+         const resizable = new ArrayBuffer(4, {{ maxByteLength: 8 }});
+         const shared = new WebAssembly.Memory({{ initial: 1, maximum: 1, shared: true }}).buffer;
+         const inputs = [resizable, new Uint8Array(resizable), new DataView(resizable, 1, 2),
+                         new Uint8Array(shared, 0, 2), new DataView(shared, 0, 2)];
+         function check() {{
+             const errors = inputs.map(data => {{
+                 try {{ socket.send(data) }} catch (error) {{ return error.name }}
+             }});
+             console.log(socket.readyState, errors.join(), socket.bufferedAmount);
+         }}
+         check();
+         socket.onopen = () => {{ check(); socket.close(); check() }};
+         socket.onclose = check",
+        serve()
+    ));
+    let errors = ["TypeError"; 5].join(",");
+    assert_eq!(log, [0, 1, 2, 3].map(|state| format!("{state} {errors} 0")).join("\n"));
+}
+
+#[test]
+fn send_copies_a_view_and_converts_a_shared_buffer_to_text() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(&format!(
+        "const socket = new WebSocket('ws://127.0.0.1:{}/', 'chat');
+         socket.binaryType = 'arraybuffer';
+         socket.onopen = () => {{
+             const bytes = new Uint8Array([0, 1, 2, 3, 4]);
+             socket.send(new DataView(bytes.buffer, 1, 3));
+             bytes.fill(9);
+             const shared = new WebAssembly.Memory({{ initial: 0, maximum: 1, shared: true }}).buffer;
+             socket.send(shared);
+             console.log(socket.bufferedAmount);
+         }};
+         let messages = 0;
+         socket.onmessage = event => {{
+             const data = event.data;
+             console.log(typeof data, typeof data === 'string' ? data : new Uint8Array(data).join());
+             if (++messages === 2) socket.close();
+         }}",
+        serve()
+    ));
+    let text = "[object SharedArrayBuffer]";
+    assert_eq!(log, format!("{}\nobject 1,2,3\nstring {text}", 3 + text.len()));
+}
+
+#[test]
 fn wrong_addresses_and_names_throw() {
     let mut page = Page::new("", &[]);
     for arguments in ["'ftp://a/'", "'ws://a/#b'", "'ws://a b/'", "'ws://a/', ['x', 'X']", "'ws://a/', 'a b'"]
