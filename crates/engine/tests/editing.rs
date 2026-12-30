@@ -585,6 +585,70 @@ fn range_slider_continuous_drag_returns_to_the_exact_grab_value() {
 }
 
 #[test]
+fn range_drag_uses_live_bounds_when_returning_to_the_grab_position() {
+    let mut page = slider("value=50");
+    let none = Modifiers::default();
+    run(&mut page, "q.addEventListener('input',()=>q.max='200',{once:true})");
+    page.mouse_pressed(58.0, 8.0, 0, none);
+    page.mouse_moved(88.0, 8.0, none);
+    page.mouse_moved(58.0, 8.0, none);
+    page.mouse_released(58.0, 8.0, 0, none);
+    assert_eq!(run(&mut page, "take()"), "i80,i100,c100");
+}
+
+#[test]
+fn range_drag_does_not_resume_after_a_listener_temporarily_disables_the_control() {
+    for action in ["q.disabled=true; q.disabled=false", "group.disabled=true; group.disabled=false"] {
+        let mut page = slider("");
+        let setup = format!(
+            "const group=document.createElement('fieldset'); group.style.display='contents';
+             f.appendChild(group); group.appendChild(q);
+             q.addEventListener('input',()=>{{{action}}},{{once:true}})"
+        );
+        run(&mut page, &setup);
+        let none = Modifiers::default();
+        page.mouse_pressed(58.0, 8.0, 0, none);
+        page.mouse_moved(88.0, 8.0, none);
+        page.mouse_moved(108.0, 8.0, none);
+        page.mouse_released(108.0, 8.0, 0, none);
+        assert_eq!(run(&mut page, "[q.value,take()].join()"), "80,i80", "{action}");
+        run(&mut page, "q.focus()");
+        keys(&mut page, "ArrowRight");
+        assert_eq!(run(&mut page, "take()"), "i81,c81");
+    }
+}
+
+#[test]
+fn range_keys_recheck_bounds_and_focus_after_callbacks() {
+    let mut page = slider("value=50");
+    run(
+        &mut page,
+        "q.focus(); q.addEventListener('input',()=>q.max='50',{once:true});
+         q.addEventListener('change',()=>{q.step='5'; q.max='60'},{once:true})",
+    );
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, "[q.value,take()].join()"), "50,i50");
+    keys(&mut page, "ArrowLeft ArrowRight");
+    assert_eq!(run(&mut page, "take()"), "i49,c50,i55,c55");
+    run(&mut page, "q.addEventListener('keydown',()=>{q.blur();q.focus()},{once:true})");
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, "[q.value,take()].join()"), "55,");
+    run(&mut page, "q.addEventListener('input',()=>{q.blur();q.focus()},{once:true})");
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, "take()"), "i60");
+}
+
+#[test]
+fn range_page_keys_round_decimal_half_steps_without_rounding_up_nearby_values() {
+    for (max, expected) in [("0.7", "0.08"), ("0.699999", "0.06")] {
+        let mut page = slider(&format!("min=0 max={max} step=0.02 value=0"));
+        run(&mut page, "q.focus()");
+        keys(&mut page, "PageUp PageDown");
+        assert_eq!(run(&mut page, "take()"), format!("i{expected},c{expected},i0,c0"));
+    }
+}
+
+#[test]
 fn range_slider_keys_respect_decimal_steps_bounds_direction_and_disabled_state() {
     let mut page = slider("min=-2 max=0.95 step=0.1 value=0.8");
     run(&mut page, "q.focus()");

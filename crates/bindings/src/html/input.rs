@@ -145,7 +145,14 @@ impl Input {
         self.history.borrow_mut().forget(node);
     }
 
+    pub(super) fn cancel_slider(&self, node: NodeId) {
+        if self.slider.get().is_some_and(|drag| drag.node == node) {
+            self.slider.set(None);
+        }
+    }
+
     pub(super) fn field_type_changed(&self, node: NodeId, keeps_selection: bool) {
+        self.cancel_slider(node);
         let Some(mut drag) = self.field_drag.get().filter(|drag| drag.node == node) else { return };
         // A replacement editor may retain the selection, but word boundaries
         // from the old display no longer apply (especially after masking).
@@ -162,9 +169,7 @@ impl Input {
         if self.dragged_field() == Some(node) {
             self.field_drag.set(None);
         }
-        if self.slider.get().is_some_and(|drag| drag.node == node) {
-            self.slider.set(None);
-        }
+        self.cancel_slider(node);
         if let Some((field, before)) = self.before.borrow_mut().as_mut()
             && *field == node
         {
@@ -1093,7 +1098,9 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         }
         let before = cx.world.document.borrow().interaction().focused;
         let marker = cx.world.input.marker.get();
-        let slider = before.filter(|&node| slider::takes_key(cx, node, key));
+        let slider = before
+            .filter(|&node| slider::takes_key(cx, node, key))
+            .map(|node| (node, cx.world.input.focus_revision.get()));
         let is_shortcut = key.modifiers.control || key.modifiers.meta;
         let inserts = !is_shortcut && (key.key.chars().count() == 1 || key.key == "Enter");
         let document = window.document.get();
@@ -1141,8 +1148,8 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         if was_editable && before == after && inert_selection(cx, document) {
             return false;
         }
-        if let Some(node) = slider {
-            if before == after {
+        if let Some((node, focus)) = slider {
+            if before == after && cx.world.input.focus_revision.get() == focus {
                 slider::key(cx, node, key);
             }
             return false;
