@@ -1149,7 +1149,13 @@ impl ApplicationHandler<Wake> for App {
                 browser.wheel(by, modifiers);
                 return window.refresh();
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                // On focus gain winit replays keys that are already down. The
+                // real press can still be in the queue, or belong to another
+                // window. Keep genuine repeats and releases on focus loss.
+                if is_synthetic && event.state == ElementState::Pressed {
+                    return;
+                }
                 let Some(key) = keys::pressed(&event, modifiers) else { return };
                 match event.state {
                     ElementState::Pressed => browser.key_pressed(&key, event.text.as_deref()),
