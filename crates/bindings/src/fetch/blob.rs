@@ -112,6 +112,11 @@ pub const BLOB: Interface = interface("Blob")
         }),
     ]);
 
+pub(crate) fn modified_now() -> f64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0.0, |d| d.as_millis() as f64)
+}
+
 pub const FILE: Interface = interface("File")
     .everywhere()
     .extends("Blob")
@@ -120,10 +125,7 @@ pub const FILE: Interface = interface("File")
         let options = cx.dict(2)?;
         let modified = match cx.member(options, "lastModified")? {
             Some(time) => cx.vm.to_number(time)?.trunc(),
-            None => {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-                now.map_or(0.0, |d| d.as_millis() as f64)
-            }
+            None => modified_now(),
         };
         cx.construct(Blob { name: Some(name), modified, ..blob })
     })

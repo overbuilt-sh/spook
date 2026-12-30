@@ -4,6 +4,32 @@ mod common;
 use common::Page;
 
 #[test]
+fn form_data_filename_overloads_preserve_files_and_stamp_new_blobs() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "const data = new FormData(), file = new File(['a'], 'note', {lastModified:123});
+         const blob = new Blob(['abc'], {type:'text/plain'});
+         for (const method of ['append', 'set']) {
+             data.set('saved', file);
+             try { data[method]('saved', 'wrong', 'notes') } catch (e) { console.log(e.name) }
+             console.log(data.getAll('saved').length, data.get('saved') === file);
+             const before = Date.now();
+             data[method]('attachment', blob, 'file.txt');
+             const added = data.get('attachment');
+             console.log(added.name, added.type, added.size, added.lastModified >= before &&
+                         added.lastModified <= Date.now());
+             data[method]('renamed', file, 'other.txt');
+             const renamed = data.get('renamed');
+             console.log(renamed !== file, renamed.name, renamed.lastModified);
+             data.delete('attachment');
+             data.delete('renamed');
+         }",
+    );
+    let one = "TypeError\n1 true\nfile.txt text/plain 3 true\ntrue other.txt 123";
+    assert_eq!(log, format!("{one}\n{one}"));
+}
+
+#[test]
 fn form_data_rejects_invalid_submitters_before_running_listeners() {
     let mut page = Page::new(
         "<button id=outside form=f name=action value=save></button>\

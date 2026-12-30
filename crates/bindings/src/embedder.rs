@@ -783,6 +783,11 @@ pub trait Embedder {
         None
     }
 
+    /// Coordinates in an image submit button, relative to its content edge.
+    fn image_coordinate(&self, _node: NodeId, _x: f64, _y: f64) -> Option<[i32; 2]> {
+        None
+    }
+
     /// Whether the user can select text in an element.
     fn can_select(&self, _node: NodeId) -> bool {
         true
