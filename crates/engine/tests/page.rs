@@ -5294,6 +5294,21 @@ fn fragment_scroll_and_focus_choose_the_same_spelling_and_element() {
 }
 
 #[test]
+fn tab_from_a_fragment_outside_tab_order_uses_the_nearest_tree_neighbors() {
+    for target in [
+        "<h2 id=section>Heading</h2>",
+        "<a name=section>Named anchor</a>",
+        "<h2 id=section tabindex=-1>Focusable heading</h2>",
+    ] {
+        let html = format!(
+            "<button id=old>Old</button><input id=prev tabindex=2><button disabled>Skip</button>\
+             {target}<section inert><input></section><input id=next tabindex=1><button id=tail>Tail</button>"
+        );
+        check_tab_after(&html, "old.focus(); location.hash='section'", "prev", "next");
+    }
+}
+
+#[test]
 fn empty_and_encoded_top_fragments_go_to_the_start_unless_top_is_an_id() {
     let mut page = Page::new(400.0, 200.0);
     let html = "<!doctype html><body style='height:2200px'>
@@ -5304,6 +5319,88 @@ fn empty_and_encoded_top_fragments_go_to_the_start_unless_top_is_an_id() {
         let script = format!("scrollTo(0,500); location.hash='{fragment}'; scrollY");
         assert_eq!(page.evaluate(&script).unwrap(), expected, "{fragment}");
     }
+}
+
+#[test]
+fn tab_from_a_heading_uses_tree_neighbors_then_the_live_reading_flow() {
+    let html = "<div style='reading-flow:source-order'>\
+        <button id=prev>Previous</button><h2 id=section>Section</h2>\
+        <button id=next style='reading-order:-1'>Next</button><button id=tail>Tail</button></div>";
+    for (shift, expected) in [(false, ["next", "prev"]), (true, ["prev", "next"])] {
+        let mut page = Page::new(720.0, 600.0);
+        page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+        page.wait();
+        page.evaluate("location.hash='section'").unwrap();
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let tab = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        for id in expected {
+            page.key_pressed(&tab);
+            page.key_released(&tab);
+            assert_eq!(page.evaluate("document.activeElement.id").unwrap(), id);
+        }
+    }
+}
+
+#[test]
+fn anchor_navigation_recognizes_implicit_scroll_stops_in_reading_scopes() {
+    let html = "<div style='reading-flow:source-order'>\
+        <button id=prev>Previous</button>\
+        <div id=panel style='height:40px;overflow:auto'><div style='height:200px'>Text</div></div>\
+        <button id=next style='reading-order:-1'>Next</button></div><button id=end>End</button>";
+    check_tab_after(html, "location.hash='panel'", "prev", "end");
+    let html = "<div id=prev style='height:40px;overflow:auto'><div style='height:200px'>A</div></div>\
+        <h2 id=section>Section</h2>\
+        <div id=next style='height:40px;overflow:auto'><div style='height:200px'>B</div></div>";
+    check_tab_after(html, "location.hash='section'", "prev", "next");
+}
+
+#[test]
+fn tab_from_a_sequential_fragment_keeps_numbered_order() {
+    let html = "<input id=prev tabindex=1><button>Before</button><input id=target tabindex=2>\
+        <button>After</button><input id=next tabindex=3>";
+    check_tab_after(html, "location.hash='target'", "prev", "next");
+}
+
+#[test]
+fn tab_from_an_anchor_enters_neighboring_frames_in_their_own_order() {
+    let html = "<button>Above</button>\
+        <iframe id=prev tabindex=2 srcdoc='<input id=last><input id=first tabindex=1>'></iframe>\
+        <h2 id=section>Section</h2>\
+        <iframe id=next tabindex=1 srcdoc='<input id=last><input id=first tabindex=1>'></iframe>\
+        <button>Below</button>";
+    for (shift, expected) in [(false, "next/first"), (true, "prev/last")] {
+        let mut page = Page::new(720.0, 600.0);
+        page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+        page.wait();
+        page.evaluate("location.hash='section'").unwrap();
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let tab = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&tab);
+        page.key_released(&tab);
+        let active = "const f=document.activeElement; f.id+'/'+f.contentDocument.activeElement.id";
+        assert_eq!(page.evaluate(active).unwrap(), expected);
+    }
+}
+
+#[test]
+fn fragment_tab_uses_live_shadow_tree_order_then_resumes_sequential_order() {
+    let html = "<button id=above>Above</button><main id=section><div id=host></div></main>\
+        <input id=next tabindex=2><button id=tail>Tail</button>";
+    let mut page = Page::new(500.0, 300.0);
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    page.wait();
+    page.evaluate(
+        "location.hash='section'; const root=host.attachShadow({mode:'open'});
+         root.innerHTML='<input id=first tabindex=3><input id=second tabindex=1>'; 0",
+    )
+    .unwrap();
+    let tab = Key { key: "Tab".into(), ..Key::default() };
+    page.key_pressed(&tab);
+    page.key_released(&tab);
+    assert_eq!(page.evaluate("root.activeElement.id").unwrap(), "first");
+    page.key_pressed(&tab);
+    page.key_released(&tab);
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "tail");
 }
 
 #[test]

@@ -172,6 +172,39 @@ fn article_rows(page: &mut Page) -> [bool; 5] {
 }
 
 #[test]
+fn private_article_text_does_not_supply_a_keyboard_starting_point() {
+    use spook_engine::{Key, Modifiers};
+
+    let url = serve(|path| {
+        html(
+            path,
+            "<div style='reading-flow:source-order'><button id=left>Left</button>\
+             <div id=section>Destination</div><button id=right>Right</button>\
+             <button id=first style='reading-order:-1'>First</button>\
+             <button id=last>Last</button></div>",
+        )
+    });
+    for (shift, expected) in [(false, "first"), (true, "last")] {
+        let mut page = at(url.join("#:~:text=Destination").unwrap());
+        assert!(article_rows(&mut page).contains(&true));
+        let state = "[location.hash,document.activeElement.id,getSelection().rangeCount].join()";
+        expect(&mut page, state, ",,0");
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let tab = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&tab);
+        page.key_released(&tab);
+        expect(&mut page, "document.activeElement.id", expected);
+        // A subsequent ordinary anchor does set the keyboard starting point.
+        page.evaluate("location.hash='section'").unwrap();
+        page.wait();
+        assert_eq!(article_rows(&mut page), [false; 5]);
+        page.key_pressed(&tab);
+        page.key_released(&tab);
+        expect(&mut page, "document.activeElement.id", if shift { "left" } else { "right" });
+    }
+}
+
+#[test]
 fn article_paints_only_the_matched_range_without_selecting_or_finding_it() {
     let url = serve(|path| {
         html(
