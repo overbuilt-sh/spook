@@ -1995,6 +1995,52 @@ fn content_is_cut_off_after_some_lines() {
 }
 
 #[test]
+fn floats_are_cut_off_where_clamped_content_ends() {
+    let css = |more: &str| {
+        format!(
+            "body{{margin:0;font:10px/10px a}} #t{{line-clamp:2;padding:4px}} p{{margin:0}}
+             #f{{float:left;width:20px;height:50px;{more}}}"
+        )
+    };
+    let clip = |css: &str, html: &str| {
+        let (doc, tree) = run(css, &format!("<div id=t>{html}</div>"));
+        let float = doc.element_by_id(doc.root(), "f");
+        let mut found = Vec::new();
+        clips_around(tree.root.as_ref().unwrap(), 0.0, float, &mut found);
+        (boxes(css, &format!("<div id=t>{html}</div>"), "t")[0][3], found)
+    };
+    let float = "<div id=f></div>";
+    let lines = format!("{float}a<br>b<br>c");
+    // The box is as high as its lines, and its padding is free of the float.
+    assert_eq!(clip(&css(""), &lines), (28.0, vec![24.0]));
+    assert_eq!(boxes(&css(""), &format!("<div id=t>{lines}</div>"), "f"), [[4.0, 4.0, 20.0, 50.0]]);
+    assert_eq!(clip(&css(""), &format!("<p>{lines}</p>")), (28.0, vec![24.0]));
+    // The same if all lines show.
+    assert_eq!(clip(&css(""), &format!("{float}a")), (18.0, vec![14.0]));
+    // It can move out of the box, but not further down.
+    assert_eq!(clip(&css("position:relative;top:9px"), &lines), (28.0, vec![24.0]));
+    // Floats that fit stay alone, also in a box with more room.
+    assert_eq!(clip(&css("height:15px"), &lines), (28.0, vec![]));
+    assert_eq!(clip(&(css("") + "#t{height:60px}"), &lines), (68.0, vec![]));
+    // Those of other formatting contexts belong to them.
+    assert_eq!(clip(&css(""), &format!("<p style=display:flow-root>{float}</p>a")), (68.0, vec![]));
+}
+
+/// Where the boxes around an element cut it off at the bottom.
+fn clips_around(fragment: &Fragment, y: f32, node: Option<NodeId>, found: &mut Vec<f32>) -> bool {
+    if fragment.node == node {
+        return true;
+    }
+    let y = y + fragment.rect.y;
+    let is_around = fragment.children.iter().any(|child| clips_around(child, y, node, found));
+    if is_around {
+        let end = |clip: spook_layout::Clip| y - fragment.rect.y + clip.rect.y + clip.rect.height;
+        found.extend(fragment.clip().map(end));
+    }
+    is_around
+}
+
+#[test]
 fn clamped_boxes_in_each_other_are_not_exponential() {
     let html = "<div>".repeat(40) + "a<br>b<br>c<br>d" + &"</div>".repeat(40);
     let css = "div{line-clamp:auto;max-height:50px;font:10px/10px a}";

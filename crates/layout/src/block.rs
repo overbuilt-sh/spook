@@ -4,7 +4,7 @@ use crate::align::{block_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
-use crate::clamp::Clamp;
+use crate::clamp::{Clamp, clip_floats};
 use crate::columns::{Strips, columns_of};
 use crate::floats::{Flow, Seen};
 use crate::fragment::Scrolling;
@@ -575,6 +575,10 @@ impl Layout<'_> {
         }
         if let Some((_, [x, y])) = &mut contents.grid_lines {
             (*x, *y) = (*x + inset.left, *y + inset.top);
+        }
+        let is_upright = style.upright.is_none() && !style.writing.is_vertical();
+        if style.clamp.is_some() && isolated && !flow.is_empty() && is_upright && !self.cutting.get() {
+            clip_floats(&mut contents.fragments, inset.top + height, style);
         }
         let mut scrolling = self.scrolling(style, width + horizontal, &inset, &border, &contents);
         if let Some(mut short) = abbreviated {

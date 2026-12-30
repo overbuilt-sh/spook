@@ -440,7 +440,7 @@ impl Fragment {
 
     /// Whether its content is where it seems, and it goes along with what is
     /// around it.
-    fn is_simple(&self) -> bool {
+    pub(crate) fn is_simple(&self) -> bool {
         let style = &self.style;
         !style.position.leaves_flow()
             && style.position != Position::Sticky
@@ -583,6 +583,11 @@ impl Fragment {
         };
         // `clip` can leave the other axis open.
         const FAR: f32 = 1e6;
+        if self.is_piece() {
+            // This is where a clamped box ends, see `crate::clamp`. The lower edge
+            // stays exact if the upper one is not too far away.
+            (rect.y, rect.height) = (rect.y - 1e4, rect.height + 1e4);
+        }
         if style.overflow_x == Overflow::Visible && !all {
             (rect.x, rect.width, radii) = (rect.x - FAR, rect.width + 2.0 * FAR, Default::default());
         }

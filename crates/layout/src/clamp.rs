@@ -1,10 +1,13 @@
 //! Finding the place where a box with `line-clamp` ends:
 //! <https://drafts.csswg.org/css-overflow-4/#line-clamp>
 //!
-//! Known gaps: floats are not clipped where the box ends. Positioned boxes that
+//! Known gaps: floats are not clipped where the box ends if its lines are
+//! vertical or it is cut into pages or columns. Positioned boxes that
 //! are deep inside of what is hidden never show, even if they are placed
 //! relative to something that does.
 
+use crate::{Fragment, FragmentContent, Rect};
+use spook_css::{ComputedStyle, Display, Float, Overflow, Position};
 use std::rc::Rc;
 
 /// Follows the lines of one block formatting context.
@@ -129,4 +132,59 @@ impl Clamp {
     pub fn leave(&mut self) {
         self.around.pop();
     }
+}
+
+/// Cuts off the floats of a box that has `line-clamp`, in case they go further
+/// down than `end`. Anything else about them stays the same.
+pub fn clip_floats(fragments: &mut [Fragment], end: f32, style: &ComputedStyle) {
+    if !fragments.iter().any(|fragment| sticks_out(fragment, end)) {
+        return;
+    }
+    let mut around = ComputedStyle::inheriting(style);
+    around.display = Display::Block;
+    around.overflow_y = Overflow::Clip;
+    clip(fragments, end, &around.into());
+}
+
+fn clip(fragments: &mut [Fragment], end: f32, style: &Rc<ComputedStyle>) {
+    for fragment in fragments.iter_mut().filter(|fragment| sticks_out(fragment, end)) {
+        let Rect { x, y, .. } = fragment.rect;
+        if fragment.style.float == Float::None {
+            fragment.children.edit(|children| clip(children, end - y, style));
+            continue;
+        }
+        let y = y.min(end);
+        let mut around = Fragment::plain(style.clone(), Rect { x, y, width: 0.0, height: end - y });
+        // It is not a box of its own.
+        around.ends = [false; 2];
+        let mut float = std::mem::replace(fragment, around);
+        float.shift([-x, -y]);
+        fragment.children = vec![float].into();
+    }
+}
+
+/// Whether this is a float that may show below `end`, or has one inside that is
+/// in the same formatting context.
+fn sticks_out(fragment: &Fragment, end: f32) -> bool {
+    let (style, inside) = (&fragment.style, fragment.children.summary());
+    if matches!(fragment.content, FragmentContent::Text { .. } | FragmentContent::OutOfFlow(_))
+        || style.position.leaves_flow()
+    {
+        return false;
+    }
+    let Rect { y, height, .. } = fragment.rect;
+    if style.float != Float::None {
+        let is_plain = fragment.is_simple() && inside.is_simple && style.position == Position::Static;
+        return !is_plain || y + height.max(inside.reach[3]) > end;
+    }
+    let is_open = matches!(style.display, Display::Block | Display::ListItem | Display::Inline)
+        && !style.is_item
+        && !style.overflow_y.scrolls()
+        && style.clamp.is_none()
+        && !style.containment(false).layout
+        && !style.containment(false).paint
+        && !fragment.is_replaced();
+    is_open
+        && (inside.has_floats || inside.has_layers)
+        && fragment.children.iter().any(|child| sticks_out(child, end - y))
 }
