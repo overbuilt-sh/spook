@@ -285,6 +285,7 @@ pub enum Value {
     AspectRatio(AspectRatio),
     MaxContent,
     FitContent,
+    FitContentLimit(Length),
     Length(Length),
     Color(Color),
     CurrentColor,
@@ -1702,6 +1703,19 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
 
 /// `none` is what the property calls having no size of its own.
 fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
+    let mut ahead = *cursor;
+    if let Some(Token::Function(name)) = ahead.next()
+        && name.eq_ignore_ascii_case("fit-content")
+    {
+        let mut argument = ahead.block(&Token::CloseParen);
+        argument.trim();
+        let limit = non_negative_length(&mut argument)?;
+        if !argument.is_empty() {
+            return None;
+        }
+        *cursor = ahead;
+        return Some(Value::FitContentLimit(limit));
+    }
     keyword(
         cursor,
         &[

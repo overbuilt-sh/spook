@@ -822,6 +822,9 @@ impl Layout<'_> {
                 _ => self.intrinsic(node, Intrinsic::Max),
             }),
             Size::FitContent => Some(self.fit_content(node, available)),
+            Size::FitContentLimit(limit) => {
+                Some(self.fit_width(node, limit, basis.0, inset.left + inset.right))
+            }
             Size::Stretch => Some(available),
             size => content_size(size, Some(basis.0), inset.left + inset.right, style),
         };
@@ -829,7 +832,7 @@ impl Layout<'_> {
         let mut least = specified(&style.min_width).unwrap_or(0.0);
         let mut most = specified(&style.max_width).unwrap_or(f32::INFINITY);
         // The natural widths of a box with a ratio follow from its height too.
-        let is_natural = matches!(style.width, Size::MinContent | Size::MaxContent | Size::FitContent);
+        let is_natural = is_by_content(&style.width);
         let mut own = match &style.width {
             Size::Interpolated(mix) => specified(&mix.0),
             width => specified(width),
@@ -1198,6 +1201,15 @@ impl Layout<'_> {
         if widest <= available { widest } else { self.intrinsic(node, Intrinsic::Min).max(available) }
     }
 
+    /// The argument replaces the available margin-box width. Percentages in
+    /// both the argument and the margins still refer to the containing block.
+    pub fn fit_width(&self, node: &BoxNode, limit: &LengthPercentage, basis: f32, inset: f32) -> f32 {
+        let margin = &node.style.margin;
+        let left = margin.left.resolve(basis).unwrap_or(0.0);
+        let right = margin.right.resolve(basis).unwrap_or(0.0);
+        self.fit_content(node, limit.resolve(basis).max(0.0) - left - right - inset)
+    }
+
     /// The natural width of a box's content.
     pub fn intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
         let cached = &node.cache.intrinsic[intrinsic as usize];
@@ -1406,6 +1418,9 @@ impl Layout<'_> {
                 let own = match size {
                     Size::MinContent => self.intrinsic(node, Intrinsic::Min),
                     Size::MaxContent => self.intrinsic(node, Intrinsic::Max),
+                    Size::FitContentLimit(limit) if !limit.has_percentage() => {
+                        self.fit_width(node, limit, 0.0, horizontal)
+                    }
                     _ => self.intrinsic(node, intrinsic),
                 };
                 if style.aspect_ratio.ratio.is_none() || node.replaced.is_some() {
@@ -1434,15 +1449,19 @@ impl Layout<'_> {
         let padding = style.padding.map(|p| p.resolve(0.0));
         let margin = style.margin.map(|m| m.resolve(0.0).unwrap_or(0.0));
         let inset = style.border_width.left + style.border_width.right + padding.left + padding.right;
-        let specified = |size: &Size| match size {
+        let specified = |size: &Size, cyclic| match size {
             Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
             Size::MaxContent => Some(self.intrinsic(node, Intrinsic::Max)),
             Size::FitContent => Some(self.intrinsic(node, intrinsic)),
+            // A cyclic minimum starts at zero and a maximum at infinity.
+            // Clamping those to the intrinsic range selects its endpoints.
+            Size::FitContentLimit(limit) if limit.has_percentage() => Some(self.intrinsic(node, cyclic)),
+            Size::FitContentLimit(limit) => Some(self.fit_width(node, limit, 0.0, inset)),
             size => content_size(size, None, inset, style),
         };
         let width = content(inset)
-            .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
-            .max(specified(&style.min_width).unwrap_or(0.0))
+            .min(specified(&style.max_width, Intrinsic::Max).unwrap_or(f32::INFINITY))
+            .max(specified(&style.min_width, Intrinsic::Min).unwrap_or(0.0))
             .max(self.least_width(node));
         width + inset + margin.left + margin.right
     }
@@ -1450,7 +1469,7 @@ impl Layout<'_> {
 
 /// Whether a height is that of the content.
 pub fn is_by_content(size: &Size) -> bool {
-    matches!(size, Size::MinContent | Size::MaxContent | Size::FitContent)
+    matches!(size, Size::MinContent | Size::MaxContent | Size::FitContent | Size::FitContentLimit(_))
 }
 
 /// Whether the height of a box is about the one around it.
