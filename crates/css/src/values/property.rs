@@ -1816,7 +1816,9 @@ pub(super) fn non_negative(cursor: &mut Cursor) -> Option<Value> {
 pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     let mut ahead = *cursor;
     let length = length(&mut ahead)?;
-    // Math functions are clamped later instead.
+    // A negative literal is invalid. A math function is valid and its
+    // result is clamped. parse_length can already have folded the function
+    // down to a single negative length or percentage.
     if let Length::Px(n)
     | Length::Em(n)
     | Length::Rem(n)
@@ -1832,6 +1834,14 @@ pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     | Length::Percent(n) = length
         && n < 0.0
     {
+        if matches!(cursor.peek(), Some(Token::Function(_))) {
+            *cursor = ahead;
+            return Some(if matches!(length, Length::Percent(_)) {
+                Length::Percent(0.0)
+            } else {
+                Length::Px(0.0)
+            });
+        }
         return None;
     }
     *cursor = ahead;

@@ -111,11 +111,14 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
 
 /// A value for a property as scripts see it, or `None` if it is not valid.
 pub fn value_text(name: &str, value: &str) -> Option<String> {
-    let tokens = tokenize(value);
+    value_from_tokens(name, &tokenize(value))
+}
+
+pub(crate) fn value_from_tokens(name: &str, tokens: &[Token]) -> Option<String> {
     let is_outside = |t: &Token| matches!(t, Token::Semicolon | Token::Delim('!'));
-    let mut all = Cursor::new(&tokens);
+    let mut all = Cursor::new(tokens);
     all.take_until(is_outside);
-    if all.is_empty() { checked(name, Cursor::new(&tokens)) } else { None }
+    if all.is_empty() { checked(name, Cursor::new(tokens)) } else { None }
 }
 
 /// Reads a number or a percentage, as a part of one, that says nothing about
@@ -445,7 +448,7 @@ fn simplify_alignment(name: &str, tokens: &mut Vec<Token>) {
 }
 
 /// Ends the blocks that the end of a style sheet left open.
-fn close(tokens: &mut Vec<Token>) {
+pub(crate) fn close(tokens: &mut Vec<Token>) {
     let mut open = Vec::new();
     for token in &*tokens {
         match token {

@@ -127,6 +127,7 @@ pub const COMMON: &[Member] = &[
         mutation::set_attr(cx, node, "style", &text);
         Ok(Value::Undefined)
     }),
+    Get("attributeStyleMap", crate::cssom::typed::inline_style_map),
 ];
 
 pub const fn html(name: &'static str, members: &'static [Member]) -> Interface {

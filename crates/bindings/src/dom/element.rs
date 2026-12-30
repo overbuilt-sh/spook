@@ -198,6 +198,7 @@ pub const ELEMENT: Interface = interface("Element")
             insert_adjacent(cx, node, &place, text)?;
             Ok(Value::Undefined)
         }),
+        Method("computedStyleMap", 0, crate::cssom::typed::computed_style_map),
         crate::webidl::Member::Async("requestFullscreen", 0, crate::html::overlays::fullscreen::request),
         Handler("onfullscreenchange"),
         Handler("onfullscreenerror"),

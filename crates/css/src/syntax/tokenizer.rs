@@ -33,13 +33,19 @@ pub enum Token {
 }
 
 pub fn tokenize(css: &str) -> Vec<Token> {
-    read(css, &mut |_| {})
+    read(css, &mut |_| {}, usize::MAX)
+}
+
+/// Stop as soon as one more token than the caller can use has been read.
+pub(crate) fn tokenize_bounded(css: &str, limit: usize) -> Option<Vec<Token>> {
+    let tokens = read(css, &mut |_| {}, limit);
+    (tokens.len() <= limit).then_some(tokens)
 }
 
 /// Also says at which byte each token starts.
 pub fn tokenize_with_starts(css: &str) -> (Vec<Token>, Vec<usize>) {
     let mut offsets: Vec<usize> = Vec::new();
-    let tokens = read(css, &mut |position| offsets.push(position));
+    let tokens = read(css, &mut |position| offsets.push(position), usize::MAX);
     // So far these count characters.
     if !css.is_ascii() {
         let mut bytes = css.char_indices().map(|(byte, _)| byte).enumerate();
@@ -50,10 +56,10 @@ pub fn tokenize_with_starts(css: &str) -> (Vec<Token>, Vec<usize>) {
     (tokens, offsets)
 }
 
-fn read(css: &str, started: &mut dyn FnMut(usize)) -> Vec<Token> {
+fn read(css: &str, started: &mut dyn FnMut(usize), limit: usize) -> Vec<Token> {
     let mut tokenizer = Tokenizer { chars: css.chars().collect(), position: 0, in_ranges: false };
     let mut tokens = Vec::new();
-    loop {
+    while tokens.len() <= limit {
         tokenizer.skip_comments();
         let position = tokenizer.position;
         let Some(token) = tokenizer.next_token() else { return tokens };
@@ -65,6 +71,7 @@ fn read(css: &str, started: &mut dyn FnMut(usize)) -> Vec<Token> {
         }
         tokens.push(token);
     }
+    tokens
 }
 
 struct Tokenizer {

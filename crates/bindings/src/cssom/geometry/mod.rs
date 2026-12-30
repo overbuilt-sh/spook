@@ -13,7 +13,7 @@ use crate::embedder::Rect;
 use crate::svg::Home;
 use crate::webidl::Member::{Attr, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
-use matrix::{DomMatrix, Matrix};
+pub(crate) use matrix::{DomMatrix, FLAT, IDENTITY, Matrix, multiply, rotation};
 use rect::DomRect;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use std::cell::Cell;

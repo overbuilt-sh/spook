@@ -74,6 +74,11 @@ impl Color {
     }
 }
 
+/// Whether a name is one of the browser's system colors.
+pub fn is_system_color(name: &str) -> bool {
+    SYSTEM.iter().any(|(known, _)| known.eq_ignore_ascii_case(name))
+}
+
 /// How deeply colors may be made of others.
 const MAX_DEPTH: usize = 16;
 

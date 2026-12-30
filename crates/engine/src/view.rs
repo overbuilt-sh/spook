@@ -3387,6 +3387,28 @@ impl Embedder for View {
         Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
     }
 
+    fn computed_style_text(&self, node: NodeId, property: &str) -> Option<String> {
+        let style = self.style_of(node)?.without_zoom();
+        if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
+            let values: Option<_> = sides.iter().map(|side| self.computed_style_text(node, side)).collect();
+            return values.map(join_sides);
+        }
+        let property = &*style.placed_name(property);
+        if property == "transform"
+            && let Some(text) = style.typed_transform()
+        {
+            return Some(text);
+        }
+        if property == "transform-origin" {
+            let document = self.document.borrow();
+            let shape =
+                document.element(node).is_some_and(|e| e.namespace == Namespace::Svg && e.name != "svg");
+            return Some(style.typed_transform_origin(shape));
+        }
+        let value = style.value_text(property)?;
+        Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
+    }
+
     fn zoom(&self, node: NodeId) -> f64 {
         self.zoom_of(node).into()
     }
