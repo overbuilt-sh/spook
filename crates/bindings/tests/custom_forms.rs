@@ -585,6 +585,53 @@ fn disabled_and_excluded_controls_match_neither_validity_selector() {
 }
 
 #[test]
+fn replacing_the_first_legend_changes_validation_and_entries_before_focus_fixup() {
+    let mut page = Page::new(
+        "<form id=f><fieldset disabled id=box><span></span>\
+         <legend id=first><input id=a name=a required></legend>\
+         <legend id=second><input id=b name=b value=ok></legend></fieldset></form>",
+        &[],
+    );
+    let log = page.run(
+        "const show = () => console.log(a.willValidate, b.willValidate, f.checkValidity(),
+                                         new URLSearchParams(new FormData(f)).toString());
+         a.onblur = () => console.log('blur', a.matches(':disabled'));
+         a.focus(); show();
+         box.insertBefore(second, first);
+         show();
+         console.log(document.activeElement === a);",
+    );
+    assert_eq!(log, "true false false a=\nfalse true true b=ok\ntrue\nblur true");
+    assert_eq!(page.eval("document.activeElement === document.body"), "true");
+    let log = page.run(
+        "box.append(second); show();
+         a.focus();
+         const temporary = document.createElement('legend');
+         box.prepend(temporary); temporary.remove();",
+    );
+    assert_eq!(log, "true false false a=");
+    assert_eq!(page.eval("document.activeElement === a"), "true");
+}
+
+#[test]
+fn an_inner_legend_does_not_shield_a_focused_input_from_an_outer_disabled_fieldset() {
+    let mut page = Page::new(
+        "<form id=f></form><fieldset id=outer><legend>Account</legend>\
+         <fieldset disabled><legend><input form=f id=q name=q required></legend></fieldset></fieldset>",
+        &[],
+    );
+    let log = page.run(
+        "const show = () => console.log(q.willValidate, f.checkValidity(), new FormData(f).has('q'));
+         q.focus(); show();
+         outer.disabled = true; show();
+         console.log(document.activeElement === q);",
+    );
+    assert_eq!(log, "true false true\nfalse true false\ntrue");
+    assert_eq!(page.eval("document.activeElement === document.body"), "true");
+    assert_eq!(page.run("outer.disabled = false; show()"), "true false true");
+}
+
+#[test]
 fn reset_callbacks_see_the_restored_controls_and_can_restore_submission_values() {
     let mut page = Page::new(
         "<my-item id=first form=f disabled></my-item><form id=f><my-item id=part name=qty></my-item>\
