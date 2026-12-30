@@ -154,6 +154,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
         super::range::inserting(&cx.world, parent, child, 1);
     }
     cx.world.document.borrow_mut().insert_before(parent, node, before);
+    crate::html::forms::prune_past_names(cx);
     let new_previous = cx.world.document.borrow().previous_sibling(node);
     observer::add_transient(cx, node, old);
     observer::queue_tree_record(cx, old, &[], &[node], previous, next);
@@ -203,6 +204,7 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
         }
         cx.world.document.borrow_mut().insert_before(parent, *child, before);
     }
+    crate::html::forms::prune_past_names(cx);
     if records {
         observer::queue_tree_record(cx, parent, &nodes, &[], previous, before);
     }
@@ -305,6 +307,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     super::shadow::slots_moved(cx, node);
     cx.world.document.borrow_mut().detach(node);
     crate::html::forms::detached(&mut cx.world.document.borrow_mut(), node, parent);
+    crate::html::forms::prune_past_names(cx);
     spook_dom::forms::radio::tree_changed(&mut cx.world.document.borrow_mut(), node, false);
     for id in &removed {
         crate::html::custom_elements::disconnected(cx, *id);
@@ -505,6 +508,9 @@ fn changed(
             old,
             new,
         );
+    }
+    if namespace.is_none() && matches!(local, "form" | "id") {
+        crate::html::forms::prune_past_names(cx);
     }
     crate::html::custom_elements::attribute_changed(cx, element, namespace, local, old, new);
     let is_address = || {

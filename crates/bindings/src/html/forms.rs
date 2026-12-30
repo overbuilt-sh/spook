@@ -66,6 +66,10 @@ fn is_member(document: &Document, form: NodeId, node: NodeId) -> bool {
         && !document.element(node).is_some_and(|e| e.is_html("input") && e.input_type() == "image")
 }
 
+fn is_form_image(document: &Document, form: NodeId, node: NodeId) -> bool {
+    document.element(node).is_some_and(|e| e.is_html("img")) && implicit_owner(document, node) == Some(form)
+}
+
 /// What `form.elements` has.
 pub fn listed(document: &Document, form: NodeId) -> Vec<NodeId> {
     document.descendants(document.root_of(form)).filter(|n| is_member(document, form, *n)).collect()
@@ -1462,6 +1466,27 @@ fn context(vm: &mut Vm, object: ObjectId) -> Option<(Cx<'_>, NodeId)> {
     Some((cx, node))
 }
 
+// Forget aliases at the owner change, even if the control returns before
+// the next lookup. Renaming a control alone leaves its aliases intact.
+pub(crate) fn prune_past_names(cx: &Cx) {
+    let mut maps = cx.world.form_past_names.borrow_mut();
+    if maps.is_empty() {
+        return;
+    }
+    let document = cx.world.document.borrow();
+    maps.retain(|form, names| {
+        names.retain(|_, node| {
+            let current = if document.element(*node).is_some_and(|e| e.is_html("img")) {
+                implicit_owner(&document, *node)
+            } else {
+                owner(&document, *node)
+            };
+            current == Some(*form)
+        });
+        !names.is_empty()
+    });
+}
+
 /// `form[0]` and `form.name`
 pub struct FormObject;
 
@@ -1477,35 +1502,45 @@ impl HostClass for FormObject {
             let node = listed(&cx.world.document.borrow(), form).get(index as usize).copied();
             return node.map(|n| Ok((cx.wrap(n)?, SHOWN))).transpose();
         }
-        if name.is_empty() {
+        if name.is_empty() || cx.vm.has_ordinary_own_property(object, key) {
             return Ok(None);
         }
-        let named: Vec<NodeId> = {
+        let (named, images) = {
             let document = cx.world.document.borrow();
             // Even reading form.matches or form.submit comes through here.
-            // Only a collection of multiple matches needs tree order, and
-            // namedItem below supplies it from the live collection.
+            // Only multiple matches need tree order, supplied by the live list.
             let candidates = document.named_in_any_order(document.root_of(form), &name);
             let mut found: Vec<_> =
                 candidates.iter().copied().filter(|n| is_member(&document, form, *n)).collect();
-            if found.is_empty() {
-                found = candidates
-                    .into_iter()
-                    .filter(|n| document.element(*n).is_some_and(|e| e.is_html("img")))
-                    .filter(|n| implicit_owner(&document, *n) == Some(form))
-                    .collect();
+            let images = found.is_empty();
+            if images {
+                found = candidates.into_iter().filter(|n| is_form_image(&document, form, *n)).collect();
             }
-            found
+            (found, images)
         };
         let value = match named[..] {
-            [] => return Ok(None),
-            [one] => cx.wrap(one)?,
+            [] => {
+                let maps = cx.world.form_past_names.borrow();
+                let Some(&node) = maps.get(&form).and_then(|names| names.get(&name)) else {
+                    return Ok(None);
+                };
+                drop(maps);
+                cx.wrap(node)?
+            }
+            [one] => {
+                cx.world.form_past_names.borrow_mut().entry(form).or_default().insert(name, one);
+                cx.wrap(one)?
+            }
             _ => {
-                let elements = elements(&mut cx)?;
-                let method = cx.vm.key("namedItem");
-                let method = cx.vm.get_value(elements, method)?;
-                let name = cx.vm.new_string(&name);
-                cx.vm.call(method, elements, &[name])?
+                // A retained list keeps its original category even when a
+                // subsequent lookup would now prefer controls over images.
+                let belongs = if images { is_form_image } else { is_member };
+                collection::live_in_tree(&mut cx, "RadioNodeList", form, move |document, node| {
+                    document.element(node).is_some_and(|e| {
+                        (e.attr("id") == Some(name.as_str()) || e.attr("name") == Some(name.as_str()))
+                            && belongs(document, form, node)
+                    })
+                })?
             }
         };
         Ok(Some((value, Flags::CONFIGURABLE)))
@@ -1520,8 +1555,41 @@ impl HostClass for FormObject {
 
     fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
         let Some((cx, form)) = context(vm, object) else { return Ok(Vec::new()) };
-        let count = listed(&cx.world.document.borrow(), form).len();
-        Ok((0..count as u32).map(PropertyKey::Index).collect())
+        let document = cx.world.document.borrow();
+        let maps = cx.world.form_past_names.borrow();
+        // Group aliases by target, preserving insertion order within each group.
+        let mut past = spook_js::FastMap::<NodeId, Vec<&str>>::default();
+        if let Some(entries) = maps.get(&form) {
+            for (name, node) in entries {
+                past.entry(*node).or_default().push(name);
+            }
+        }
+        let mut keys = Vec::new();
+        let mut names = indexmap::IndexSet::<&str>::new();
+        for node in document.descendants(document.root_of(form)) {
+            let Some(element) = document.element(node) else { continue };
+            let listed = is_member(&document, form, node);
+            if listed {
+                keys.push(PropertyKey::Index(keys.len() as u32));
+            }
+            if listed || is_form_image(&document, form, node) {
+                names.extend([element.attr("id"), element.attr("name")].into_iter().flatten());
+            }
+            if let Some(aliases) = past.remove(&node) {
+                names.extend(aliases);
+            }
+        }
+        // Numeric keys use only the indexed getter. Ordinary own properties
+        // are appended separately by the VM and hide matching named properties.
+        for name in names {
+            if !name.is_empty()
+                && let key @ PropertyKey::Atom(_) = cx.vm.key(name)
+                && !cx.vm.has_ordinary_own_property(object, key)
+            {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
     }
 }
 

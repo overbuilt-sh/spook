@@ -121,6 +121,7 @@ pub struct World {
     /// What stands for pages in other tabs.
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<FastMap<NodeId, Rc<DocumentInfo>>>,
+    pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
     wrappers: RefCell<Wrappers>,
     /// Those made since the last collection. Collections of new objects keep
     /// all of them, so that they need not look through whole documents.
@@ -299,6 +300,7 @@ impl World {
             nothing: Rc::new(()),
             windows: RefCell::default(),
             documents: RefCell::default(),
+            form_past_names: RefCell::default(),
             wrappers: RefCell::default(),
             new_wrappers: RefCell::default(),
             is_partial: Cell::default(),
@@ -838,6 +840,7 @@ impl World {
             self.documents.borrow_mut().remove(root);
         }
         *doomed = unused;
+        self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);
@@ -1191,7 +1194,7 @@ impl World {
         if self.document.borrow().has_animations() {
             crate::svg::smil::update(self);
         }
-        if !self.frames.borrow().is_empty() {
+        if !self.frames.borrow().is_empty() || self.players.wants_video_frame() {
             self.task(vm, crate::html::timers::run_frames);
         }
         if self.players.has_lazy() {
@@ -1276,7 +1279,9 @@ impl World {
             has_new |= !has_begun && !rendering::is_blocked(self, &window);
             has_any |= has_begun;
         }
-        has_new || has_any && !self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now())
+        has_new
+            || has_any && (!self.frames.borrow().is_empty() || self.players.wants_video_frame())
+            || self.smil.is_due(self.precise_now())
     }
 
     /// How long the animations of SVG can wait for a frame, unless they want

@@ -32,9 +32,118 @@ fn named_form_properties_follow_tree_order_and_ownership() {
          c.name='area'; console.log(typeof form.matches,form.area===c);
          a.name='street'; console.log(form.address===b,form.street===a);
          b.setAttribute('form','g'); console.log(form.address===icon,other.address===b);
-         icon.remove(); console.log(form.address,form.matches(':valid'));",
+         icon.remove(); c.remove(); console.log(form.address,form.matches(':valid'));",
     );
-    assert_eq!(log, "2 a b\n2 b a\ntrue function true\nfunction true\ntrue true\ntrue true\nundefined true");
+    assert_eq!(log, "2 a b\n2 b a\ntrue function true\nobject true\ntrue true\ntrue true\nundefined true");
+}
+
+#[test]
+fn form_past_names_follow_single_lookups_and_expire_on_owner_change() {
+    let mut page = page("<form id=f><input name=email id=first><input name=other></form><form id=g></form>");
+    let log = page.run(
+        "const form = document.forms[0], a = form.email, b = form[1];
+         console.log(form.first === a);
+         a.name = 'new'; a.id = 'changed'; b.name = 'email';
+         console.log(form.first === a, form.other, form.email === b);
+         b.name = 'new';
+         console.log(form.email === b, form.elements.namedItem('email'), form.new.length);
+         a.name = 'x'; b.name = 'y';
+         console.log(form.new);
+         b.setAttribute('form', 'g'); b.removeAttribute('form');
+         a.remove(); form.append(a);
+         console.log(form.first, form.email);",
+    );
+    assert_eq!(log, "true\ntrue undefined true\ntrue null 2\nundefined\nundefined undefined");
+}
+
+#[test]
+fn form_names_interleave_images_controls_and_aliases_in_tree_order() {
+    let mut page = page(
+        "<input form=f id=outside name=shared><form id=f>\
+         <img id=logo name=shared><input name=one id=two>\
+         <input type=image id=skip><input name=submit id=''><input name=0></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0], keys = () => Object.getOwnPropertyNames(form).join(',');
+         console.log(keys());
+         const field = form.one;
+         console.log(form.two === field);
+         field.id = 'current'; field.name = 'email';
+         console.log(keys());
+         form.prepend(field);
+         console.log(keys());
+         console.log(Object.keys(form).join(','));",
+    );
+    assert_eq!(
+        log,
+        "0,1,2,3,outside,shared,logo,two,one,submit\ntrue\n\
+         0,1,2,3,outside,shared,logo,current,email,one,two,submit\n\
+         0,1,2,3,outside,shared,current,email,logo,submit\n0,1,2,3"
+    );
+}
+
+#[test]
+fn form_own_keys_do_not_create_aliases_or_duplicate_expandos() {
+    let mut page = page("<form><input name=before><input name=after></form>");
+    let log = page.run(
+        "const form = document.forms[0], keys = () => Reflect.ownKeys(form).join(',');
+         form.note = 42;
+         console.log(keys());
+         form[0].name = 'note';
+         console.log(keys(), form.note);
+         delete form.note;
+         console.log(keys(), form.note === form[0]);
+         form[0].name = 'after';
+         console.log(keys());
+         form[0].remove();
+         console.log(keys());",
+    );
+    assert_eq!(log, "0,1,before,after,note\n0,1,after,note 42\n0,1,note,after true\n0,1,after,note\n0,after");
+}
+
+#[test]
+fn named_form_images_stay_live_when_controls_take_precedence() {
+    let mut page = page(
+        "<form><img id=photo name=photo><img name=photo><input type=image name=photo></form>\
+         <form><img name=photo></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0], images = form.photo;
+         const first = images[0], second = images[1];
+         console.log(images instanceof RadioNodeList, images.length, images.value === '');
+         form.append(first);
+         console.log(images[0] === second, images[1] === first);
+         const field = document.createElement('input');
+         field.name = 'photo'; form.append(field);
+         console.log(form.photo === field, images.length);
+         document.forms[1].append(first);
+         field.remove();
+         console.log(form.photo === second, images.length);
+         second.name = 'icon';
+         console.log(images.length, form.photo === second);",
+    );
+    assert_eq!(log, "true 2 true\ntrue true\ntrue 2\ntrue 1\n0 true");
+}
+
+#[test]
+fn grouped_form_lookup_ignores_script_named_item_and_tracks_external_controls() {
+    let mut page = page(
+        "<input form=f name=plan type=radio value=a checked>\
+         <form id=f><input name=plan type=radio value=b><img name=plan></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0];
+         Object.defineProperty(form.elements, 'namedItem', {get() { throw Error('unexpected read') }});
+         const group = form.plan;
+         console.log(group instanceof RadioNodeList, group.length, group.value);
+         group.value = 'b';
+         console.log(group.value, group[1].checked);
+         group[0].removeAttribute('form');
+         console.log(group.length, form.plan === group[0]);
+         group[0].type = 'image';
+         console.log(group.length, form.plan.localName);",
+    );
+    assert_eq!(log, "true 2 a\nb true\n1 true\n0 img");
 }
 
 #[test]

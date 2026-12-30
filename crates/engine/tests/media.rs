@@ -140,6 +140,64 @@ const EVENTS: &str = "const film = document.querySelector('video'), log = [];
         });";
 
 #[test]
+fn video_callbacks_follow_pictures_and_can_cancel_during_dispatch() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = r#"
+        const v = document.querySelector('video'), log = [];
+        const first = new Promise(resolve => {
+            const id = v.requestVideoFrameCallback((now, data) => {
+                v.cancelVideoFrameCallback(cancel);
+                log.push(data.width, data.height, data.presentedFrames > 0,
+                         data.presentationTime <= now, data.expectedDisplayTime >= data.presentationTime);
+                requestAnimationFrame(stamp => {
+                    log.push(stamp === now);
+                    resolve(data);
+                });
+            });
+            const cancel = v.requestVideoFrameCallback(() => log.push('cancelled'));
+            log.push(id !== cancel);
+        });
+        v.src = 'vp9.webm';
+        const a = await first;
+        const next = new Promise(resolve => v.requestVideoFrameCallback((now, data) => {
+            log.push(data.mediaTime > a.mediaTime, data.presentedFrames > a.presentedFrames);
+            resolve();
+        }));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        log.push('paused');
+        v.currentTime = 1.1;
+        await next;
+        return log.join();
+    "#;
+    assert_eq!(run(&mut page, script), "true,64,48,true,true,true,true,paused,true,true");
+}
+
+#[test]
+fn video_callbacks_registered_during_playback_wait_for_the_next_picture() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = r#"
+        const v = document.querySelector('video');
+        const frames = [];
+        const done = new Promise(resolve => {
+            function collect(now, data) {
+                frames.push(data);
+                if (frames.length < 3) v.requestVideoFrameCallback(collect);
+                else resolve();
+            }
+            v.requestVideoFrameCallback(collect);
+        });
+        v.src = 'vp9.webm';
+        await v.play();
+        await done;
+        v.pause();
+        return frames.every((frame, i) => !i ||
+            (frame.mediaTime > frames[i-1].mediaTime &&
+             frame.presentedFrames > frames[i-1].presentedFrames));
+    "#;
+    assert_eq!(run(&mut page, script), "true");
+}
+
+#[test]
 fn films_play_to_the_end() {
     for name in ["vp9.webm", "vp8.webm"] {
         let mut page = load(serve("<style>body { margin: 0 } video { display: block }</style><video>"), None);
