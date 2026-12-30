@@ -50,6 +50,58 @@ fn angles_retain_their_dimension_in_calculated_values() {
 }
 
 #[test]
+fn angle_factors_cancel_across_products_and_quotients() {
+    let html = "<div id=t></div>";
+    for (expression, pixels) in [
+        ("3px * 60deg / 30deg", 6.0),
+        ("0.5turn * 4px / 100grad", 8.0),
+        ("6px / 2rad * 3rad", 9.0),
+        ("calc(2px * 3rad + 4px * 2rad) / 2rad", 7.0),
+        ("12px / (4rad * 3rad) * 2rad * 2rad", 4.0),
+        ("max(3px * 2rad, 4px * 1rad) / 2rad", 3.0),
+        ("round(5px * 3rad, 2px * 2rad) / 2rad", 8.0),
+    ] {
+        let style = style_of(&format!("#t {{ line-height: calc({expression}) }}"), html);
+        assert_eq!(style.line_height, LineHeight::Px(pixels), "{expression}");
+    }
+
+    let style = style_of(
+        "#t { font-size: 10px; width: calc((50% - 1em) * (1 / 2rad) * 3rad);
+              font-weight: calc(100 * (4rad * 3rad) / (2rad * 1rad));
+              opacity: calc(25% * 1turn / 200grad);
+              transform: rotate(calc(2rad * 3rad / 4rad)) }",
+        html,
+    );
+    assert_eq!(style.width.resolve(100.0), Some(60.0));
+    assert_eq!(style.width.resolve(200.0), Some(135.0));
+    assert_eq!(style.font_weight, 600);
+    assert_eq!(style.opacity, 0.5);
+    assert_eq!(style.transform, style_of("#t { transform: rotate(1.5rad) }", html).transform);
+}
+
+#[test]
+fn angle_products_reject_incompatible_sums_and_results() {
+    for (property, invalid) in [
+        ("line-height", "calc(0px * 1deg)"),
+        ("line-height", "calc(10px / 2grad)"),
+        ("line-height", "calc(1px * 2deg / 3s)"),
+        ("width", "calc(1px * 2foo / 1foo)"),
+        ("width", "calc(1px * 2rad * 3px / 1rad)"),
+        ("width", "calc((3px * 2rad + 4px) / 2rad)"),
+        ("width", "calc(min(3px * 2rad, 4px) / 2rad)"),
+        ("width", "calc(round(5px * 3rad, 2px) / 2rad)"),
+        ("margin-left", "calc(3px * 2deg)auto"),
+        ("font-weight", "calc(100 * 2deg * 1rad / 1turn)"),
+        ("font-weight", "calc(100 / 1turn)"),
+        ("font-weight", "calc(100 * sin(2rad * 3rad))"),
+        ("opacity", "calc(50% * 0deg)"),
+        ("transform", "rotate(calc(90deg / 1deg))"),
+    ] {
+        assert_eq!(value_text(property, invalid), None, "{property}: {invalid}");
+    }
+}
+
+#[test]
 fn positions_alone_do_not_transform_a_box() {
     let html = "<div id=t></div>";
     let initial = style_of("", html);
