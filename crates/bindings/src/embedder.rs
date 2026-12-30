@@ -243,6 +243,15 @@ pub struct NewTab {
     pub url: Option<Url>,
 }
 
+/// How a document has the text that an address names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sight {
+    Missing,
+    /// This has it, but something around that hides it until it is looked for.
+    Hidden(NodeId),
+    Shown,
+}
+
 /// Answers requests for `blob:` addresses.
 pub type BlobLoader = Arc<dyn Fn(&Request) -> Result<Response, String> + Send + Sync>;
 
@@ -1015,6 +1024,12 @@ pub trait Embedder {
     }
 
     fn restore_traversal_scroll(&self, _id: &str) {}
+
+    /// Shows the text that the directives of an address name, unless something
+    /// has scrolled before.
+    fn go_to_text(&self, _directives: &str) -> Sight {
+        Sight::Missing
+    }
 
     /// Whether nothing else has scrolled since the document was to go to a
     /// fragment.

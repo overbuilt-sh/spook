@@ -34,8 +34,8 @@ use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
-    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, State, World, may_traverse, next_serial,
-    open, reactivated_with_bounds, shown, speculation, traversed,
+    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, World, may_traverse,
+    next_serial, open, reactivated_with_bounds, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -981,14 +981,14 @@ impl Page {
                     self.shown.goal = Some(Goal::Text(text, fallback));
                     return;
                 }
-                let (opener, opened) = self.tabs.known();
-                if view.scrolls.get() == 0
-                    && !(opener.is_none() && opened.is_empty() && view.show_text(&text))
-                    && let Some(name) = fallback
-                {
-                    view.show_fragment(&name, Behavior::Instant);
+                if view.scrolls.get() == 0 {
+                    let (opener, opened) = self.tabs.known();
+                    let is_found = opener.is_none() && opened.is_empty() && self.shown.show_text(&text);
+                    if !is_found && let Some(name) = fallback {
+                        self.shown.show_fragment(&name, Behavior::Instant, true);
+                    }
                 }
-                view.fragment_pending.set(false);
+                self.shown.view.fragment_pending.set(false);
             }
             // Nobody has seen where a new page starts.
             Some(Goal::Fragment(name)) => {
@@ -2279,6 +2279,17 @@ impl Shown {
         measure(Stage::Script, || spook_bindings::reveal(vm, world, node))
     }
 
+    /// Scrolls to the text that an address names, after opening what hides it.
+    /// Returns whether there is any.
+    fn show_text(&mut self, text: &Search) -> bool {
+        let sight = self.view.show_text(text);
+        if let Sight::Hidden(node) = sight {
+            self.reveal(node);
+            self.view.show_text(text);
+        }
+        sight != Sight::Missing
+    }
+
     /// Scrolls to what a fragment names, after opening what hides it. If a
     /// listener stops that, this only goes there `anyway`.
     fn show_fragment(&mut self, name: &str, behavior: Behavior, anyway: bool) -> bool {
@@ -2333,11 +2344,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
 // Split before decoding: an escaped delimiter belongs to the anchor or phrase.
 fn take_directive(url: &mut Url) -> Option<Search> {
     let (_, directives) = url.fragment()?.split_once(":~:")?;
-    let text = if directives.len() <= 16384 {
-        directives.split('&').find_map(|part| Search::directive(part.strip_prefix("text=")?))
-    } else {
-        None
-    };
+    let text = Search::directives(directives);
     loader::strip_directive(url);
     text
 }

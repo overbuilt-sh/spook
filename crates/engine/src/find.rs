@@ -3,7 +3,8 @@
 use crate::geometry::{Around, Placed};
 use crate::scroll::{Link, Tree};
 use spook_css::Color;
-use spook_css::{Display, WritingMode};
+use spook_css::{ComputedStyle, Display, StyleMap, WritingMode};
+use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_layout::{Fragment, FragmentContent};
 use spook_text::{Fonts, TextShaper};
 use std::collections::HashMap;
@@ -41,6 +42,14 @@ pub(crate) struct Context {
 }
 
 impl Search {
+    /// The first text that the directives of an address name.
+    pub fn directives(all: &str) -> Option<Self> {
+        if all.len() > 16384 {
+            return None;
+        }
+        all.split('&').find_map(|part| Self::directive(part.strip_prefix("text=")?))
+    }
+
     /// Parse separators while they are still distinct from escaped punctuation.
     pub fn directive(value: &str) -> Option<Self> {
         if value.len() > 4096 {
@@ -131,6 +140,8 @@ pub struct Finds {
     pub matched: HashMap<*const Fragment, Range<usize>>,
     /// The first piece of each find, in the order of the text.
     pub places: Vec<Placed>,
+    /// The text of those that only show once something around them opens.
+    pub hidden: HashMap<usize, NodeId>,
     /// By the address of the text.
     marks: HashMap<*const Fragment, Vec<Mark>>,
 }
@@ -201,7 +212,9 @@ impl Folded {
 
 /// A piece of text in a line.
 struct Run<'a> {
+    /// The text itself, or the box that hides it.
     fragment: &'a Fragment,
+    hidden: Option<NodeId>,
     text: &'a str,
     /// Where it starts in the text of its block.
     start: usize,
@@ -211,6 +224,8 @@ struct Run<'a> {
 
 struct Finder<'a> {
     remaining: usize,
+    document: &'a Document,
+    styles: &'a StyleMap,
     movers: &'a Tree,
     fonts: &'a Fonts,
     search: &'a Search,
@@ -221,10 +236,20 @@ struct Finder<'a> {
     finds: Finds,
 }
 
-pub fn find(root: &Fragment, movers: &Tree, fonts: &Fonts, search: &Search) -> Finds {
+/// What there is to search.
+pub struct Place<'a> {
+    pub document: &'a Document,
+    pub styles: &'a StyleMap,
+    pub root: &'a Fragment,
+    pub movers: &'a Tree,
+}
+
+pub fn find(place: &Place, fonts: &Fonts, search: &Search) -> Finds {
+    let Place { document, styles, root, movers } = *place;
     let (runs, folded, finds) = Default::default();
     let remaining = if search.directive.is_some() { 1024 * 1024 } else { usize::MAX };
-    let mut finder = Finder { movers, fonts, search, runs, folded, end: 0, finds, remaining };
+    let mut finder =
+        Finder { document, styles, movers, fonts, search, runs, folded, end: 0, finds, remaining };
     finder.walk(root, Around::default());
     if finder.remaining != 0 {
         finder.finish_block();
@@ -234,9 +259,24 @@ pub fn find(root: &Fragment, movers: &Tree, fonts: &Fonts, search: &Search) -> F
 
 /// Whether words go on from what is around a box into it.
 fn is_in_line(fragment: &Fragment) -> bool {
-    let style = &fragment.style;
-    let is_text = matches!(fragment.content, FragmentContent::Text { .. });
-    is_text || style.display == Display::Inline && !style.is_item && !style.position.leaves_flow()
+    matches!(fragment.content, FragmentContent::Text { .. }) || flows_in_line(&fragment.style)
+}
+
+fn flows_in_line(style: &ComputedStyle) -> bool {
+    matches!(style.display, Display::Inline | Display::Contents)
+        && !style.is_item
+        && !style.position.leaves_flow()
+}
+
+/// Whether an element shows something else than the text in it.
+fn is_replaced(element: &Element) -> bool {
+    const NAMES: [&str; 8] = ["audio", "canvas", "iframe", "meter", "object", "progress", "select", "video"];
+    element.is_text_control()
+        || match element.namespace {
+            Namespace::Html => NAMES.contains(&element.name.as_str()),
+            Namespace::Svg => true,
+            _ => false,
+        }
 }
 
 /// Whether lines may break between any two of these without a space.
@@ -266,7 +306,7 @@ impl<'a> Finder<'a> {
                         return;
                     }
                 }
-                self.add(Run { fragment, text, start: self.end, around, link });
+                self.add(Run { fragment, hidden: None, text, start: self.end, around, link });
             }
             return;
         }
@@ -274,6 +314,9 @@ impl<'a> Finder<'a> {
         let is_apart = !is_in_line(fragment);
         if is_apart {
             self.block_edge();
+        }
+        if fragment.style.skips_content() {
+            self.walk_hidden(fragment, around, link);
         }
         for child in &fragment.children {
             self.walk(child, around);
@@ -284,6 +327,76 @@ impl<'a> Finder<'a> {
         if is_apart {
             self.block_edge();
         }
+    }
+
+    /// Goes through what a box hides until somebody looks for it. As that has no
+    /// layout, all of it counts as being where the box is.
+    fn walk_hidden(&mut self, fragment: &'a Fragment, around: Around, link: Link) {
+        let (document, styles) = (self.document, self.styles);
+        let Some(outer) = fragment.node else { return };
+        let Some(style) = styles.get(&outer) else { return };
+        // The box in a `<details>` hides all but the summary.
+        let is_part = !style.skips_content();
+        if is_part && style.details_content().is_none() || document.element(outer).is_none_or(is_replaced) {
+            return;
+        }
+        // Nothing stands for the end of a block.
+        let mut work: Vec<Option<NodeId>> = Vec::new();
+        work.extend(self.content(outer, style, is_part).into_iter().rev().map(Some));
+        while let Some(next) = work.pop() {
+            let Some(node) = next else {
+                self.block_edge();
+                continue;
+            };
+            let text = document.text(node);
+            if self.search.directive.is_some() {
+                self.remaining = self.remaining.saturating_sub(16 + text.map_or(0, str::len));
+                if self.remaining == 0 {
+                    return;
+                }
+            }
+            if let Some(text) = text {
+                let around_it = document.flat_parent(node).and_then(|parent| styles.get(&parent));
+                if around_it.is_some_and(|style| style.visible) {
+                    self.folded.add(text, self.end);
+                    self.runs.push(Run { fragment, hidden: Some(node), text, start: self.end, around, link });
+                    self.end += text.len();
+                }
+                continue;
+            }
+            let Some(element) = document.element(node) else { continue };
+            let Some(style) = styles.get(&node).filter(|style| style.display != Display::None) else {
+                continue;
+            };
+            if element.is_html("br") {
+                self.folded.space(self.end..self.end);
+                continue;
+            }
+            if !flows_in_line(style) {
+                self.block_edge();
+                work.push(None);
+            }
+            if !is_replaced(element) {
+                work.extend(self.content(node, style, false).into_iter().rev().map(Some));
+            }
+        }
+    }
+
+    /// What is in an element, without what stays hidden if somebody looks for
+    /// it. `is_part` leaves out the summary of a `<details>`.
+    fn content(&self, node: NodeId, style: &ComputedStyle, is_part: bool) -> Vec<NodeId> {
+        let Some(element) = self.document.element(node) else { return Vec::new() };
+        if !is_part && style.skips_content() && !element.is_until_found() {
+            return Vec::new();
+        }
+        let can_open = element.attr("open").is_none()
+            && style.details_content().is_some_and(|content| content.display != Display::None);
+        let shows_rest = can_open || !style.is_folded();
+        let is_wanted = |child: &NodeId| match self.document.is_main_summary(*child) {
+            true => !is_part,
+            false => shows_rest,
+        };
+        self.document.flat_children(node).filter(is_wanted).collect()
     }
 
     fn block_edge(&mut self) {
@@ -320,6 +433,13 @@ impl<'a> Finder<'a> {
             for run in self.runs[first..].iter().take_while(|run| run.start < range.end) {
                 let inside = |at: usize| at.clamp(run.start, run.start + run.text.len()) - run.start;
                 let part = inside(range.start)..inside(range.end);
+                if let Some(node) = run.hidden {
+                    if place.is_none() {
+                        self.finds.hidden.insert(index, node);
+                        place = Some(run.around.place(run.fragment, [0.0; 2], run.link));
+                    }
+                    continue;
+                }
                 if self.search.directive.is_some() {
                     if self.finds.matched.len() == MAX_ARTICLE_MARKS {
                         // Still scroll to the start, without painting a partial range.
