@@ -83,6 +83,32 @@ fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, is_trusted: b
     cx.world.input.clicking.borrow_mut().retain(|n| *n != node);
 }
 
+/// Keep the original click path for the label's interactive-content rule.
+/// The label's control, in contrast, is resolved after listeners have run.
+/// <https://html.spec.whatwg.org/multipage/forms.html#the-label-element>
+pub fn click_target(cx: &Cx, path: &[(NodeId, bool)], bubbles: bool) -> Option<NodeId> {
+    let at = path.iter().position(|&(node, target)| (bubbles || target) && has_behavior(cx, node))?;
+    let node = path[at].0;
+    let document = cx.world.document.borrow();
+    if document.element(node)?.is_html("label") {
+        // Links, buttons and other descendants with activation behavior
+        // already win the search above. These are interactive without it.
+        for &(child, _) in &path[..at] {
+            let Some(element) = document.element(child) else { continue };
+            if element.namespace == spook_dom::Namespace::Html
+                && match element.name.as_str() {
+                    "details" | "embed" | "iframe" | "select" | "textarea" => true,
+                    "img" => element.attr("usemap").is_some(),
+                    _ => false,
+                }
+            {
+                return None;
+            }
+        }
+    }
+    Some(node)
+}
+
 pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
     let document = cx.world.document.borrow();
     let Some(element) = document.element(node) else { return false };
