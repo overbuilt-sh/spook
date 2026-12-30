@@ -1622,7 +1622,7 @@ fn content_limits_the_height_of_flex_items_in_columns() {
 fn percentages_need_a_definite_height_in_flex_columns() {
     let height = |css: &str| {
         let css = format!(
-            "#f{{display:flex;flex-direction:column}} #t{{height:50%}} i{{display:block;height:40px}} {css}"
+            "#f{{display:flex;flex-direction:column}} #t{{margin:0;height:50%}} i{{display:block;height:40px}} {css}"
         );
         boxes(&css, "<div id=f><div id=a><p id=t><i></i></div></div>", "t")[0][3]
     };
@@ -1631,7 +1631,7 @@ fn percentages_need_a_definite_height_in_flex_columns() {
     assert_eq!(height("#a{height:60px}"), 30.0);
     assert_eq!(height("#f{height:100px} #a{flex:1}"), 50.0);
     // What is in a column still fills it.
-    let css = "#f{display:flex;flex-direction:column;min-height:100px} #a{flex:1;display:flex}";
+    let css = "#f{display:flex;flex-direction:column;min-height:100px} #a{flex:1;display:flex} p{margin:0}";
     assert_eq!(boxes(css, "<div id=f><div id=a><p id=t></div></div>", "t")[0][3], 100.0);
 }
 
@@ -1724,7 +1724,7 @@ fn flex_lines_are_balanced() {
     let html = "<div id=f><p id=a></p><p></p><p></p><p id=d></p></div>";
     let own = |css: &str, id: &str| {
         let css = format!(
-            "#f{{display:flex;flex-wrap:balance;gap:10px;width:120px}} p{{width:30px;height:10px;flex:none}} {css}"
+            "#f{{display:flex;flex-wrap:balance;gap:10px;width:120px}} p{{margin:0;width:30px;height:10px;flex:none}} {css}"
         );
         boxes(&css, html, id)[0]
     };

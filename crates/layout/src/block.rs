@@ -6,6 +6,7 @@ use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
+use crate::flex_lines::balanced;
 use crate::floats::{Flow, Seen};
 use crate::fragment::Scrolling;
 use crate::inline::Extent;
