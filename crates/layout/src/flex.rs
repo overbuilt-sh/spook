@@ -789,6 +789,9 @@ fn resolve_lengths(items: &mut [Item], available: f32) {
         if sum < 1.0 && (initial * sum).abs() < remaining.abs() {
             remaining = initial * sum;
         }
+        // Sums of huge ones would be infinite.
+        let most = unfrozen().map(factor).fold(0.0, f32::max);
+        let factor = |item: &Item| if most > 1e30 { factor(item) / most } else { factor(item) };
         let total: f32 = unfrozen().map(factor).sum();
         // The sign must match the direction: growing never takes space away.
         let remaining = if growing { remaining.max(0.0) } else { remaining.min(0.0) };

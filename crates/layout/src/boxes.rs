@@ -592,7 +592,10 @@ impl Builder<'_> {
         };
         let content = if flex {
             let mut items = wrap_inlines(self.document, items, style);
-            items.sort_by_key(|item| item.style.flex.order);
+            // What is not an item is in the place of one without an order.
+            items.sort_by_key(
+                |item| if item.style.position.leaves_flow() { 0 } else { item.style.flex.order },
+            );
             match style.display {
                 display if display.is_grid() => BoxContent::Grid(items),
                 _ => BoxContent::Flex(items),
