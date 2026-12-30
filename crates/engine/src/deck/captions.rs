@@ -335,9 +335,9 @@ impl Row {
         while let Some((run, color)) = backgrounds.next() {
             let (top, height) = if run.annotation { (y - step * 0.5, step * 0.5) } else { (y, step) };
             let mut end = run.x + run.shaped.width;
-            while let Some((next, _)) = backgrounds.next_if(|(next, fill)| {
-                *fill == color && next.annotation == run.annotation && next.x == end
-            }) {
+            while let Some((next, _)) = backgrounds
+                .next_if(|(next, fill)| *fill == color && next.annotation == run.annotation && next.x == end)
+            {
                 end = next.x + next.shaped.width;
             }
             let rect = [x + run.x, top, end - run.x, height];
