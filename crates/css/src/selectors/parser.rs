@@ -224,13 +224,15 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
                     }
-                } else if let Some(element) = parse_pseudo_element(cursor, highlight)? {
+                } else if let Some(element) =
+                    parse_pseudo_element(cursor, highlight, &mut compound.cue_class)?
+                {
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. }))
                         || compound.pseudo_element.replace(element).is_some()
                     {
                         return None;
                     }
-                    if element == PseudoElement::Highlight {
+                    if element == PseudoElement::Highlight || compound.cue_class.is_some() {
                         return Some(compound);
                     }
                 } else {
@@ -369,6 +371,7 @@ fn parse_one_compound(cursor: Cursor, place: Place) -> Option<SelectorList> {
 fn parse_pseudo_element(
     cursor: &mut Cursor,
     highlight: &mut Option<Rc<str>>,
+    cue_class: &mut Option<Rc<str>>,
 ) -> Option<Option<PseudoElement>> {
     let mut ahead = *cursor;
     let double = ahead.eat(&Token::Colon);
@@ -408,7 +411,18 @@ fn parse_pseudo_element(
                     *highlight = Some(name.into());
                     PseudoElement::Highlight
                 }
-                "cue" => PseudoElement::Other,
+                "cue" => {
+                    body.trim();
+                    if body.eat(&Token::Delim('.'))
+                        && let Some(Token::Ident(class)) = body.next()
+                        && body.is_empty()
+                    {
+                        *cue_class = Some(class.as_str().into());
+                        PseudoElement::Cue
+                    } else {
+                        PseudoElement::Other
+                    }
+                }
                 _ => return None,
             }
         }

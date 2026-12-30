@@ -166,7 +166,7 @@ pub enum PseudoElement {
     ViewPair(u16),
     ViewOld(u16),
     ViewNew(u16),
-    /// Valid, but not supported yet: `::cue(selector)` and so on.
+    /// Valid, but not supported yet, including more complex cue selectors.
     Other,
 }
 
@@ -183,6 +183,8 @@ pub struct Compound {
     /// Only in the subject of a selector.
     pub reach: Option<Box<Reach>>,
     pub pseudo_element: Option<PseudoElement>,
+    /// A WebVTT class is matched against cue tags, never the host element.
+    pub cue_class: Option<Rc<str>>,
 }
 
 /// Elements of another tree, which the rest of a compound leads to.

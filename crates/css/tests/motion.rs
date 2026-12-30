@@ -264,6 +264,46 @@ fn effects_can_be_added_up() {
 }
 
 #[test]
+fn cue_classes_cascade_per_property_within_the_selected_video() {
+    let css = "video.live::cue(.Hero) { color: lime; font-weight: bold }
+        video::cue(.quiet) { color: red; font-style: italic; text-decoration: underline }
+        ::cue(.Hero) { color: blue; background: yellow }
+        video::cue(.hero) { color: black !important }";
+    let page = Page::new(css, "<video class=live></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    assert!(parts.cue.is_none());
+    let classes = &parts.cue_classes;
+    let combined = classes.resolve(&[vec!["Hero".into(), "quiet".into()]]);
+    assert_eq!(combined.color, Some(Color::rgb(0, 255, 0)));
+    assert_eq!(combined.background, Some(Color::rgb(255, 255, 0)));
+    assert_eq!(combined.weight, Some(700));
+    assert_eq!(combined.slant, Some(spook_css::FontStyle::Italic));
+    assert_eq!(combined.underline, Some(true));
+    assert_eq!(combined, classes.resolve(&[vec!["quiet".into(), "Hero".into()]]));
+    let child = classes.resolve(&[vec!["Hero".into()], vec!["quiet".into()]]);
+    assert_eq!(child.color, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(child.weight, Some(700));
+    assert_eq!(classes.resolve(&[vec!["HERO".into()]]), Default::default());
+    let other = Page::new(css, "<video></video>");
+    let video = other.styles.map().get(&other.node("video")).unwrap();
+    let hero = video.parts.as_ref().unwrap().cue_classes.resolve(&[vec!["Hero".into()]]);
+    assert_eq!(hero.color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(hero.weight, None);
+}
+
+#[test]
+fn bounded_cue_class_rules_do_not_spill_into_the_base_style() {
+    let css: String = (0..40).map(|i| format!("::cue(.c{i}) {{ color: red }}")).collect();
+    let page = Page::new(&css, "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    let matches = (0..40).filter(|i| parts.cue_classes.resolve(&[vec![format!("c{i}")]]).color.is_some());
+    assert_eq!(matches.count(), 32);
+    assert!(parts.cue.is_none());
+}
+
+#[test]
 fn cue_typography_uses_its_own_defaults_and_decoration() {
     use spook_css::FontStyle;
     use spook_css::decoration::{LineStyle, Thickness};

@@ -619,6 +619,52 @@ fn pictures_of_films_are_drawn() {
 }
 
 #[test]
+fn scoped_cue_classes_follow_live_video_and_cue_edits() {
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        video { display: block; width: 128px }
+        video::cue { color: transparent; background: transparent }
+        video.live::cue(.hot) { color: lime; font-weight: bold; text-decoration: underline }
+        video.live::cue(.cold) { background: blue; font-style: italic }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        const t = v.addTextTrack('captions');
+        window.c = new VTTCue(0, 1, '<c.hot><i>Hi</i></c><c.cold>Hi</c>');
+        c.size = 50; t.addCue(c); t.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0)); return t.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let paint = |page: &mut Page, change: &str| {
+        let edit = format!("{change}; await new Promise(done => setTimeout(done, 0));
+            return document.elementFromPoint(64, 88) === v");
+        assert_eq!(run(page, &edit), "true");
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        let mut seen = [false; 2];
+        for y in 0..96 {
+            for x in 0..128 {
+                let i = (y * 200 + x) * 4;
+                if pixels[i + 1] > 64 || pixels[i + 2] > 64 {
+                    assert!((32..96).contains(&x));
+                    seen[0] |= pixels[i + 1] > 64;
+                    seen[1] |= pixels[i + 2] > 64;
+                }
+            }
+        }
+        seen
+    };
+    assert_eq!(paint(&mut page, "v.className = ''"), [false, false]);
+    assert_eq!(paint(&mut page, "v.className = 'live'"), [true, true]);
+    assert_eq!(paint(&mut page, "c.text = '<c.Hot>Hi</c><c.cold>Hi</c>'"), [false, true]);
+    assert_eq!(paint(&mut page, "c.text = '<c.hot>Hi</c>Hi'"), [true, false]);
+    let replace = "document.querySelector('style').textContent +=
+        'video.live::cue(.hot) { color: blue !important }'";
+    assert_eq!(paint(&mut page, replace), [false, true]);
+    assert_eq!(paint(&mut page, "v.className = ''"), [false, false]);
+}
+
+#[test]
 fn live_cue_styles_repaint_inside_the_same_caption_box() {
     const PAGE: &str = "<style>
         body { margin: 0 }

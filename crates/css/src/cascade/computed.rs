@@ -292,6 +292,43 @@ pub struct TableStyle {
     pub hide_empty: bool,
 }
 
+/// Sparse overrides on a WebVTT tag. Unspecified properties keep the
+/// surrounding cue's style, including emphasis from the cue text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CueStyle {
+    pub color: Option<Color>,
+    pub background: Option<Color>,
+    pub weight: Option<u16>,
+    pub slant: Option<FontStyle>,
+    pub underline: Option<bool>,
+}
+
+type CueRules = Rc<[(Rc<str>, CueStyle)]>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CueClasses(pub(super) Option<CueRules>);
+
+impl CueClasses {
+    pub fn resolve(&self, groups: &[Vec<String>]) -> CueStyle {
+        let mut result = CueStyle::default();
+        let Some(rules) = &self.0 else { return result };
+        // Weakest declarations first within each tag; children inherit the
+        // result before applying their own declarations.
+        for group in groups {
+            for (name, value) in rules.iter() {
+                if group.iter().any(|class| class.as_str() == name.as_ref()) {
+                    result.color = value.color.or(result.color);
+                    result.background = value.background.or(result.background);
+                    result.weight = value.weight.or(result.weight);
+                    result.slant = value.slant.or(result.slant);
+                    result.underline = value.underline.or(result.underline);
+                }
+            }
+        }
+        result
+    }
+}
+
 /// The styles of pseudo-elements that some rule mentions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parts {
@@ -305,6 +342,7 @@ pub struct Parts {
     pub cue: Option<Rc<ComputedStyle>>,
     /// Without an explicit size, WebVTT sizes text relative to the video.
     pub cue_sized: bool,
+    pub cue_classes: CueClasses,
 }
 
 /// A line around a box that takes up no space.
@@ -811,7 +849,8 @@ impl ComputedStyle {
         // An explicit size may equal the inherited font size while replacing
         // a different video-relative size in the caption painter.
         let sized = |s: &Self| s.parts.as_ref().is_some_and(|parts| parts.cue_sized);
-        if sized(self) != sized(other) {
+        let classes = |s: &Self| s.parts.as_ref().map(|p| p.cue_classes.clone()).unwrap_or_default();
+        if sized(self) != sized(other) || classes(self) != classes(other) {
             return None;
         }
         let mut turned = Vec::new();

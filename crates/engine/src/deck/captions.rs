@@ -3,7 +3,7 @@
 
 use super::Area;
 use spook_css::decoration::{LineStyle, TextDecoration, Thickness};
-use spook_css::{Color, ComputedStyle, FontFamily, FontRequest, FontStyle};
+use spook_css::{Color, ComputedStyle, CueClasses, CueStyle, FontFamily, FontRequest, FontStyle};
 use spook_graphics::{DisplayItem, Radii};
 use spook_html::webvtt::{self, CaptionStyle, MAX_CAPTION_ROWS, Settings};
 use spook_text::{FontMetrics, Fonts, ShapedText, TextShaper};
@@ -38,6 +38,7 @@ struct Geometry {
 
 struct Lines {
     font: FontRequest,
+    classes: CueClasses,
     geometry: Geometry,
     boxes: Vec<CueBox>,
 }
@@ -52,6 +53,7 @@ struct Run {
     shaped: Arc<ShapedText>,
     bytes: usize,
     style: CaptionStyle,
+    scoped: CueStyle,
     underline: Option<[f32; 2]>,
 }
 
@@ -60,12 +62,18 @@ struct Row {
     width: f32,
 }
 
-fn styled_font(base: &FontRequest, style: CaptionStyle) -> FontRequest {
+fn styled_font(base: &FontRequest, style: CaptionStyle, scoped: CueStyle) -> FontRequest {
     FontRequest {
-        weight: if style.bold { base.weight.max(700) } else { base.weight },
-        style: if style.italic { FontStyle::Italic } else { base.style },
+        weight: scoped.weight.unwrap_or_else(|| if style.bold { base.weight.max(700) } else { base.weight }),
+        style: scoped.slant.unwrap_or(if style.italic { FontStyle::Italic } else { base.style }),
         ..base.clone()
     }
+}
+
+#[derive(Clone, Copy)]
+struct Styled<'a> {
+    cue: &'a webvtt::Caption,
+    spans: &'a [CueStyle],
 }
 
 struct Ink<'a> {
@@ -124,7 +132,7 @@ impl Row {
     fn shape(
         fonts: &Fonts,
         base: &FontRequest,
-        cue: &webvtt::Caption,
+        Styled { cue, spans }: Styled<'_>,
         start: usize,
         ends: &[usize],
     ) -> Self {
@@ -133,15 +141,16 @@ impl Row {
         let mut runs = Vec::new();
         let mut width = 0.0;
         let mut from = 0;
-        let mut append = |to: usize, style: CaptionStyle| {
+        let mut append = |to: usize, style: CaptionStyle, scoped: CueStyle| {
             if to <= from {
                 return;
             }
-            let font = styled_font(base, style);
+            let font = styled_font(base, style, scoped);
             let shaped = fonts.shape(&font, &text[from..to]);
-            let underline = style.underline.then(|| fonts.metrics(&font).underline);
+            let under = scoped.underline.unwrap_or(style.underline);
+            let underline = under.then(|| fonts.metrics(&font).underline);
             width += shaped.width;
-            runs.push(Run { shaped, bytes: to - from, style, underline });
+            runs.push(Run { shaped, bytes: to - from, style, scoped, underline });
             from = to;
         };
         let boundary = |at: usize| {
@@ -151,16 +160,18 @@ impl Row {
             let i = ends.partition_point(|&end| end < at - start);
             ends.get(i).copied().unwrap_or(len)
         };
-        for span in &cue.spans {
+        let plain = CaptionStyle::default();
+        let bare = CueStyle::default();
+        for (span, &scoped) in cue.spans.iter().zip(spans) {
             if span.range.start >= start + len {
                 break;
             }
-            if span.range.end > start {
-                append(boundary(span.range.start), CaptionStyle::default());
-                append(boundary(span.range.end), span.style);
+            if span.range.end > start && (span.style != plain || scoped != bare) {
+                append(boundary(span.range.start), plain, bare);
+                append(boundary(span.range.end), span.style, scoped);
             }
         }
-        append(len, CaptionStyle::default());
+        append(len, plain, bare);
         Self { runs, width }
     }
 
@@ -173,7 +184,7 @@ impl Row {
                 break;
             }
             if prefix.len() < run.bytes {
-                let font = styled_font(base, run.style);
+                let font = styled_font(base, run.style, run.scoped);
                 return width + fonts.shape(&font, prefix).width;
             }
             width += run.shaped.width;
@@ -185,13 +196,17 @@ impl Row {
     fn draw(&self, area: Area, baseline: f32, ink: &Ink, items: &mut Vec<DisplayItem>) {
         let [mut left, top, _, height] = area;
         let bottom = top + height;
-        let color = ink.color;
-        if color.a == 0 {
-            ink.decorate(area, baseline, items);
-            return;
-        }
         let underlined = ink.decoration.is_some_and(|d| d.lines.under);
         for run in &self.runs {
+            if let Some(color) = run.scoped.background.filter(|c| c.a != 0) {
+                let rect = [left, top, run.shaped.width, height];
+                items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
+            }
+            let color = run.scoped.color.unwrap_or(ink.color);
+            if color.a == 0 {
+                left += run.shaped.width;
+                continue;
+            }
             items.push(DisplayItem::Text {
                 shaped: run.shaped.clone(),
                 origin: [left, baseline],
@@ -314,6 +329,7 @@ impl Lines {
         geometry: Geometry,
         fonts: &Fonts,
         cues: &[webvtt::Caption],
+        classes: &CueClasses,
         previous: Option<(&[webvtt::Caption], &Lines)>,
     ) -> Self {
         let Geometry { width, height, step, bar } = geometry;
@@ -336,7 +352,7 @@ impl Lines {
                 break;
             }
             let span = Span::new(&cue.settings, &cue.text, width);
-            let rows = Self::wrap(&font, span.width, fonts, cue, remaining.min(capacity));
+            let rows = Self::wrap(&font, span.width, fonts, cue, remaining.min(capacity), classes);
             remaining -= rows.len();
             let placed = previous.and_then(|(earlier, old)| {
                 let index = earlier.iter().position(|known| known == cue)?;
@@ -355,7 +371,7 @@ impl Lines {
                 used.extend(layout.placed);
             }
         }
-        Self { font, geometry, boxes }
+        Self { font, geometry, classes: classes.clone(), boxes }
     }
 
     /// Only complete boxes may enter placement. A rejected cue leaves the
@@ -366,11 +382,15 @@ impl Lines {
         fonts: &Fonts,
         cue: &webvtt::Caption,
         limit: usize,
+        classes: &CueClasses,
     ) -> Vec<Row> {
         let mut rows = Vec::new();
         if width <= 0.0 || limit == 0 {
             return rows;
         }
+        // Resolve each bounded span once, outside width probes and balancing.
+        let spans: Vec<_> = cue.spans.iter().map(|span| classes.resolve(&span.classes)).collect();
+        let styled = Styled { cue, spans: &spans };
         let mut offset = 0;
         for line in cue.text.split_inclusive('\n') {
             let line_end = offset + line.trim_ascii_end().len();
@@ -395,7 +415,7 @@ impl Lines {
                 let ends: Vec<_> = rest.grapheme_indices(true).take(256).map(|(i, g)| i + g.len()).collect();
                 let last = *ends.last().unwrap();
                 let start = line_end - rest.len();
-                let full = Row::shape(fonts, font, cue, start, &ends);
+                let full = Row::shape(fonts, font, styled, start, &ends);
                 let end = if full.width <= width && last == rest.len() {
                     last
                 } else {
@@ -421,7 +441,7 @@ impl Lines {
                     full
                 } else {
                     let count = ends.partition_point(|&boundary| boundary <= end);
-                    Row::shape(fonts, font, cue, start, &ends[..count])
+                    Row::shape(fonts, font, styled, start, &ends[..count])
                 };
                 if row.width > width {
                     return Vec::new();
@@ -432,7 +452,7 @@ impl Lines {
             let paragraph = &mut rows[first..];
             if paragraph.len() == 2 && line.len() <= 256 {
                 let start = line_end - line.len();
-                Self::balance(font, fonts, cue, start, line, &breaks, paragraph);
+                Self::balance(font, fonts, styled, start, line, &breaks, paragraph);
             }
             for row in paragraph {
                 if row.runs.len() > 1 {
@@ -451,7 +471,7 @@ impl Lines {
     fn balance(
         font: &FontRequest,
         fonts: &Fonts,
-        cue: &webvtt::Caption,
+        cue: Styled<'_>,
         start: usize,
         line: &str,
         breaks: &[usize],
@@ -529,6 +549,7 @@ impl Caption {
         let default = (height * 0.05).max(12.0 * style.scale).min(height * 0.6);
         let parts = style.parts.as_deref();
         let cue = parts.and_then(|p| p.cue.as_deref());
+        let classes = parts.map(|p| p.cue_classes.clone()).unwrap_or_default();
         let size = parts.filter(|p| p.cue_sized).and(cue).map_or(default, |c| c.font_size);
         if size <= 0.0 || size > height {
             self.layout.take();
@@ -561,7 +582,7 @@ impl Caption {
         let geometry = Geometry { width, height, step, bar };
         let mut cache = self.layout.borrow_mut();
         let hidden = self.pending_controls.take();
-        if cache.as_ref().is_none_or(|l| l.geometry != geometry || l.font != font) {
+        if cache.as_ref().is_none_or(|l| l.geometry != geometry || l.font != font || l.classes != classes) {
             let previous = self.previous.take();
             let prior = previous.as_ref().map_or(self.cues.as_slice(), |old| old.cues.as_slice());
             let saved = previous.as_ref().and_then(|old| old.layout.as_ref()).or(cache.as_ref());
@@ -569,12 +590,14 @@ impl Caption {
             let old = if saved.is_none() && (previous.is_some() || hidden) {
                 let controls = hidden || previous.as_ref().is_some_and(|old| old.controls);
                 let bar = if controls { super::HEIGHT * style.scale } else { 0.0 };
-                reconstructed = Lines::new(font.clone(), Geometry { bar, ..geometry }, fonts, prior, None);
+                let old_area = Geometry { bar, ..geometry };
+                reconstructed = Lines::new(font.clone(), old_area, fonts, prior, &classes, None);
                 Some(&reconstructed)
             } else {
                 saved
             };
-            let lines = Lines::new(font, geometry, fonts, &self.cues, old.map(|lines| (prior, lines)));
+            let saved = old.map(|lines| (prior, lines));
+            let lines = Lines::new(font, geometry, fonts, &self.cues, &classes, saved);
             *cache = Some(lines);
         }
         let mut clipped = false;
@@ -633,7 +656,7 @@ mod tests {
             let runs = &lines.boxes[0].rows[0].runs;
             runs.iter()
                 .map(|run| {
-                    let font = styled_font(&lines.font, run.style);
+                    let font = styled_font(&lines.font, run.style, run.scoped);
                     (font.weight, font.style)
                 })
                 .collect::<Vec<_>>()
@@ -651,7 +674,7 @@ mod tests {
         let fonts = Fonts::new();
         let font = ComputedStyle::default().font();
         let cue = webvtt::Caption::parse("A<u>B</u>C", Settings::default());
-        let rows = Lines::wrap(&font, 200.0, &fonts, &cue, 1);
+        let rows = Lines::wrap(&font, 200.0, &fonts, &cue, 1, &CueClasses::default());
         let row = &rows[0];
         let area = [10.0, 5.0, row.width, 20.0];
         let mut d = TextDecoration::default();
@@ -681,9 +704,9 @@ mod tests {
         let fonts = Fonts::new();
         let font = ComputedStyle::default().font();
         let cue = webvtt::Caption::parse("a<b><i><u>Hi</u></i></b>z", Settings::default());
-        let emphasis = styled_font(&font, cue.spans[0].style);
+        let emphasis = styled_font(&font, cue.spans[0].style, CueStyle::default());
         assert_eq!((emphasis.weight, emphasis.style), (700, FontStyle::Italic));
-        let rows = Lines::wrap(&font, 1000.0, &fonts, &cue, MAX_CAPTION_ROWS);
+        let rows = Lines::wrap(&font, 1000.0, &fonts, &cue, MAX_CAPTION_ROWS, &CueClasses::default());
         let row = &rows[0];
         assert_eq!(row.runs.len(), 3);
         let start = fonts.shape(&font, "a").width;
@@ -708,7 +731,7 @@ mod tests {
         let cue = webvtt::Caption::parse("  <u>e</u>&#x301;X\r\n  <u>Y</u>", Settings::default());
         let widths = ["e\u{301}", "X", "Y"].map(|s| fonts.shape(&font, s).width);
         let width = widths.into_iter().fold(0.0, f32::max);
-        let rows = Lines::wrap(&font, width, &fonts, &cue, 3);
+        let rows = Lines::wrap(&font, width, &fonts, &cue, 3, &CueClasses::default());
         assert_eq!(rows.len(), 3);
         assert_eq!(&*rows[0].runs[0].shaped.text, "e\u{301}");
         assert!(rows[0].runs[0].underline.is_some());
@@ -723,11 +746,12 @@ mod tests {
         let font = ComputedStyle::default().font();
         let cue = |text: &str| webvtt::Caption::parse(text, Settings::default());
         let width = fonts.shape(&font, "WW").width;
-        let wrap = |text: &str| Lines::wrap(&font, width, &fonts, &cue(text), MAX_CAPTION_ROWS);
+        let classes = CueClasses::default();
+        let wrap = |text: &str| Lines::wrap(&font, width, &fonts, &cue(text), MAX_CAPTION_ROWS, &classes);
         assert_eq!(wrap(&"W\n".repeat(MAX_CAPTION_ROWS)).len(), MAX_CAPTION_ROWS);
         assert!(wrap(&"W\n".repeat(MAX_CAPTION_ROWS + 1)).is_empty());
         assert!(wrap(&"W".repeat(300)).is_empty());
-        assert!(Lines::wrap(&font, width / 4.0, &fonts, &cue("W"), 1).is_empty());
+        assert!(Lines::wrap(&font, width / 4.0, &fonts, &cue("W"), 1, &classes).is_empty());
         let spaced = wrap("W\n\nW");
         assert_eq!(spaced.len(), 3);
         assert!(spaced[1].runs.is_empty());
@@ -742,7 +766,7 @@ mod tests {
         let half = Settings { size: 50.0, ..Settings::default() };
         let cues = [webvtt::Caption::parse(text, half), webvtt::Caption::parse(text, Settings::default())];
         let geometry = Geometry { width, height: 20.0, step: 20.0, bar: 0.0 };
-        let layout = Lines::new(font, geometry, &fonts, &cues, None);
+        let layout = Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), None);
         assert!(layout.boxes[0].rows.is_empty());
         assert_eq!(layout.boxes[1].rows.len(), 1);
     }
@@ -770,7 +794,7 @@ mod tests {
         let wrap = |text: &str, measure: &str| {
             let cue = webvtt::Caption::parse(text, Settings::default());
             let width = fonts.shape(&font, measure).width + 0.1;
-            Lines::wrap(&font, width, &fonts, &cue, MAX_CAPTION_ROWS)
+            Lines::wrap(&font, width, &fonts, &cue, MAX_CAPTION_ROWS, &CueClasses::default())
         };
         let rows = wrap("go go go go", "go go go");
         assert_eq!(rows.len(), 2);

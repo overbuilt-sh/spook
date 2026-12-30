@@ -239,6 +239,25 @@ fn caption_styles_follow_cue_nesting_and_decoded_byte_ranges() {
 }
 
 #[test]
+fn caption_classes_follow_nested_tags_and_remain_bounded() {
+    use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
+    let source = "<c.Hero.hot>A<i.soft>é&amp;</i>B</c><v Jane.Doe>C</v>";
+    let cue = Caption::parse(source, Default::default());
+    assert_eq!(cue.text, "Aé&BC");
+    assert_eq!(cue.spans.len(), 3);
+    assert_eq!(cue.spans[0].classes[0], ["Hero", "hot"]);
+    assert_eq!(cue.spans[1].classes[1], ["soft"]);
+    assert!(cue.spans[1].style.italic);
+    assert_eq!(&cue.text[cue.spans[1].range.clone()], "é&");
+    assert_eq!(cue.spans[2].classes, cue.spans[0].classes);
+    let data = "<c.a.b.c.d.e.f.g.h.i.j>X</c>Y".repeat(MAX_CAPTION_SPANS + 1);
+    let cue = Caption::parse(&data, Default::default());
+    assert_eq!(cue.text, "XY".repeat(MAX_CAPTION_SPANS + 1));
+    assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
+    assert_eq!(cue.spans[0].classes[0].len(), 8);
+}
+
+#[test]
 fn caption_pre_line_collapses_spaces_without_losing_style_offsets() {
     let text = "A\t  <b>  B</b>\r&#10;\n<i>C&nbsp; D</i>";
     let cue = spook_html::webvtt::Caption::parse(text, Default::default());

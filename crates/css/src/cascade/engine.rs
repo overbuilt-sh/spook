@@ -8,7 +8,7 @@ use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
-use super::computed::Parts;
+use super::computed::{CueClasses, CueStyle, Parts};
 use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
@@ -967,6 +967,8 @@ impl StyleEngine {
         std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
 
         let cue_defaults = std::cell::OnceCell::new();
+        type ClassRules<'a> = (&'a Rc<str>, Vec<(Key, &'a Declaration)>);
+        let mut classes: Vec<ClassRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
@@ -977,7 +979,20 @@ impl StyleEngine {
                     continue;
                 }
             }
-            if let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part)) {
+            if let Some(name) = &subject.cue_class {
+                // Bound the number of additional cascades per video, including
+                // selectors that do not occur in the current timeline sample.
+                let index = classes.iter().position(|(known, _)| *known == name);
+                let index = match index {
+                    Some(i) => i,
+                    None if classes.len() < 32 => {
+                        classes.push((name, Vec::new()));
+                        classes.len() - 1
+                    }
+                    None => continue,
+                };
+                self.declarations(*rule, &mut classes[index].1);
+            } else if let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part)) {
                 self.declarations(*rule, &mut parts[part]);
             }
         }
@@ -1031,6 +1046,57 @@ impl StyleEngine {
                 base.get_or_insert_with(|| style.clone()).parts = Parts::of(bases, cue_sized);
             }
             style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(|s| Parts::of(s, cue_sized));
+        }
+        if !classes.is_empty() {
+            let parent = style.parts.as_ref().and_then(|p| p.cue.as_deref()).unwrap_or(&style);
+            let mut rules = Vec::new();
+            for (name, mut matched) in classes {
+                matched.retain(|(_, d)| {
+                    matches!(
+                        d.property,
+                        Longhand::Color
+                            | Longhand::BackgroundColor
+                            | Longhand::FontWeight
+                            | Longhand::FontStyle
+                            | Longhand::DecorationLine
+                            | Longhand::Custom
+                    )
+                });
+                if matched.is_empty() {
+                    continue;
+                }
+                let part = Some(PseudoElement::Cue);
+                let (computed, _) = compute(&mut matched, Some(&style), parent, root, &[], part);
+                // Keep the winning key per property, so class order in the
+                // cue text never determines which declaration wins.
+                for property in [
+                    Longhand::Color,
+                    Longhand::BackgroundColor,
+                    Longhand::FontWeight,
+                    Longhand::FontStyle,
+                    Longhand::DecorationLine,
+                ] {
+                    let Some((key, _)) = matched.iter().rev().find(|(_, d)| d.property == property) else {
+                        continue;
+                    };
+                    let mut value = CueStyle::default();
+                    match property {
+                        Longhand::Color => value.color = Some(computed.color),
+                        Longhand::BackgroundColor => value.background = Some(computed.background_color),
+                        Longhand::FontWeight => value.weight = Some(computed.font_weight),
+                        Longhand::FontStyle => value.slant = Some(computed.font_style),
+                        _ => value.underline = Some(computed.own_decoration().is_some_and(|d| d.lines.under)),
+                    }
+                    rules.push((*key, (name.clone(), value)));
+                }
+            }
+            rules.sort_by_key(|(key, _)| *key);
+            if !rules.is_empty() {
+                let classes = CueClasses(Some(rules.into_iter().map(|(_, rule)| rule).collect()));
+                for target in std::iter::once(&mut style).chain(&mut base) {
+                    Rc::make_mut(target.parts.get_or_insert_default()).cue_classes = classes.clone();
+                }
+            }
         }
         for style in std::iter::once(&mut style).chain(&mut base) {
             style.asks_attributes = asks_attributes.get();
@@ -1209,7 +1275,17 @@ impl Parts {
     /// In the order of [`PARTS`].
     fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()], cue_sized: bool) -> Option<Rc<Self>> {
         let [before, after, marker, first_letter, placeholder, backdrop, cue] = styles;
-        let parts = Self { before, after, marker, first_letter, placeholder, backdrop, cue, cue_sized };
+        let parts = Self {
+            before,
+            after,
+            marker,
+            first_letter,
+            placeholder,
+            backdrop,
+            cue,
+            cue_sized,
+            cue_classes: CueClasses::default(),
+        };
         (parts != Self::default()).then(|| parts.into())
     }
 
