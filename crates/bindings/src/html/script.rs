@@ -79,6 +79,8 @@ pub struct Scripts {
     parser: RefCell<Option<AnyParser>>,
     /// Where the rest of the document comes from, if it is not all there.
     pub feed: RefCell<Option<Feed>>,
+    /// Network events for this child document, independent of a later navigation.
+    pub frame_load: Cell<Option<u64>>,
     /// The version of the document at the last time that the parser waited.
     noticed: Cell<u64>,
     /// Set while the document is parsed, also while scripts run in between.
@@ -290,7 +292,10 @@ impl Scripts {
     }
 
     /// Runs nothing more, as the document is gone.
-    pub fn stop(&self) {
+    pub fn stop(&self, world: &World) {
+        if let Some(id) = self.frame_load.take() {
+            world.cancel(id);
+        }
         // The parser may be what runs at the moment.
         if let Ok(mut parser) = self.parser.try_borrow_mut() {
             *parser = None;
@@ -924,13 +929,17 @@ pub fn abort_parser(cx: &mut Cx) {
         return;
     }
     scripts.aborted.set(true);
-    scripts.stop();
+    scripts.stop(&cx.world);
     if !cx.world.open_windows().iter().any(|other| other.scripts.is_parsing()) {
         cx.world.document.borrow_mut().note_created(false);
     }
     let document = window.document.get();
     set_ready(cx, document, ReadyState::Interactive);
     set_ready(cx, document, ReadyState::Complete);
+    // There will be no iframe load event to wake a waiting parent.
+    if window.navigable.container.is_some() {
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+    }
 }
 
 /// Runs the parser until it has to wait for something.
@@ -1087,6 +1096,7 @@ fn read_more(cx: &mut Cx) -> bool {
     };
     if is_complete {
         scripts.feed.take();
+        scripts.frame_load.set(None);
     }
     if text.is_empty() && !is_complete {
         // This is shown until more comes, so its policies have to count.

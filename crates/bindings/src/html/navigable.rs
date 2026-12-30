@@ -34,6 +34,9 @@ use std::sync::Arc;
 use std::time::Instant;
 use url::Url;
 
+mod frame;
+pub(crate) use frame::FrameStream;
+
 /// How many windows a page may have at once.
 const MAX_WINDOWS: usize = 256;
 /// How deep they may be inside of each other.
@@ -501,6 +504,9 @@ pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) {
     }
     for child in cx.world.children(navigable) {
         stop(cx, &child);
+        if let Some(window) = child.window().filter(|w| w.scripts.frame_load.get().is_some()) {
+            cx.in_realm(window.realm, script::abort_parser);
+        }
     }
 }
 
@@ -589,6 +595,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
 struct Source {
     origin: Origin,
     markup: Markup,
+    feed: Option<(u64, super::feed::Feed)>,
     /// Only successful HTML responses can be revisited with form edits.
     can_restore_edits: bool,
 }
@@ -608,7 +615,7 @@ impl Source {
             client: None,
             load: None,
         };
-        Self { origin, markup, can_restore_edits: false }
+        Self { origin, markup, feed: None, can_restore_edits: false }
     }
 
     fn with(mut self, coming: Coming) -> Self {
@@ -620,7 +627,7 @@ impl Source {
 /// Puts a new document into a window, in place of the one that is there.
 /// `creator` gives its origin to those that have none of their own.
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
-    let Source { mut origin, markup, can_restore_edits } = source;
+    let Source { mut origin, markup, feed, can_restore_edits } = source;
     let is_xml = files::is_xml(&origin.content_type);
     let old = navigable.window();
     let is_first = old.is_none();
@@ -685,7 +692,13 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     } else if is_xml {
         Some(AnyParser::Xml(Box::new(spook_html::XmlParser::new(&markup.text, document))))
     } else {
-        Some(AnyParser::Html(Box::new(spook_html::Parser::new(&markup.text, document, options))))
+        let mut parser = spook_html::Parser::new(&markup.text, document, options);
+        if let Some((id, feed)) = feed {
+            parser.keep_open();
+            window.scripts.frame_load.set(Some(id));
+            window.scripts.feed.replace(Some(feed));
+        }
+        Some(AnyParser::Html(Box::new(parser)))
     };
     match parser {
         Some(parser) => {
@@ -948,13 +961,18 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     request.controller = reserved.clone().map_or(Control::Nobody, |reserved| Control::By(reserved));
     let known = Rc::new(Cell::new(None));
     let expected = known.clone();
-    let arrived = move |cx: &mut Cx, result: Result<Response, String>| {
+    let arrived = move |cx: &mut Cx, result: Result<Response, String>, mut stream: Option<&mut FrameStream>| {
         let mut navigable = answered;
         // Files that cannot be shown are not a part of the page.
         let is_shown = |response: &Response| !response.is_ok() || files::is_shown(&response.mime_type());
-        if let Some((window, load)) = asks.filter(|_| result.as_ref().is_ok_and(is_shown) || result.is_err())
-        {
-            window.timeline.heard(load.end(&result));
+        let asks = asks.filter(|_| result.as_ref().is_ok_and(is_shown) || result.is_err());
+        if let Some((window, load)) = asks {
+            let load = load.end(&result);
+            if let Some(stream) = stream.as_deref_mut() {
+                stream.report_at_end(&window, load);
+            } else {
+                window.timeline.heard(load);
+            }
         }
         // It may have been stopped by now.
         if navigable.is_closed.get() || navigable.navigation.get() != expected.get() {
@@ -996,24 +1014,45 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             response.url.set_fragment(fragment.as_deref());
         }
         let around = encoding_around(cx, &navigable, &response.url, &policies);
-        let markup = markup::read_inside(&response, around);
+        let mut feed = None;
+        let markup = match stream {
+            Some(stream) => {
+                let load = Navigated::new(&asked, started, &response);
+                let (markup, input) = stream.begin(&response, around, load.clone());
+                feed = Some((stream.id, input, load));
+                markup
+            }
+            None => markup::read_inside(&response, around),
+        };
         let mut new = Source::from(response.url.clone(), markup, policies).with(coming);
         new.can_restore_edits = response.is_ok() && new.origin.content_type == "text/html";
         new.origin.referrer = referrer;
         new.origin.client = reserved;
         new.origin.last_modified = response.header("last-modified").map(str::to_owned);
         new.origin.refresh = response.header("refresh").map(str::to_owned);
-        if matches!(response.url.scheme(), "http" | "https") {
+        if let Some((id, input, load)) = feed {
+            new.feed = Some((id, input));
+            new.origin.load = Some(load.into());
+        } else if matches!(response.url.scheme(), "http" | "https") {
             let load = Navigated::new(&asked, started, &response);
             load.ended(response.body.len());
             new.origin.load = Some(load.into());
         }
         show(cx, &navigable, new, None);
     };
+    if navigable.container.is_some()
+        && matches!(request.url.scheme(), "http" | "https")
+        && let Some(loader) = cx.world.embedder.frame_loader()
+    {
+        let id = frame::start(cx, loader, request, arrived);
+        known.set(Some(id));
+        navigable.navigation.set(Some(id));
+        return;
+    }
     let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
         // It takes the way of other news, so that what came before is told before.
         let tell = jobs::expect(cx, Vec::new(), |cx, _, result| {
-            cx.world.clone().queue_for(None, Vec::new(), move |cx, _| arrived(cx, result));
+            cx.world.clone().queue_for(None, Vec::new(), move |cx, _| arrived(cx, result, None));
         });
         tell(result);
     });

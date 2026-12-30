@@ -2827,6 +2827,10 @@ impl View {
 }
 
 impl Embedder for View {
+    fn frame_loader(&self) -> Option<Arc<dyn Loader>> {
+        Some(self.loader())
+    }
+
     fn loader(&self) -> Arc<dyn Loader> {
         background(self.network.clone(), self.signal.clone())
     }

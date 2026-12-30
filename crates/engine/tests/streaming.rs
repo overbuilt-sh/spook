@@ -47,6 +47,7 @@ fn serve_as(kind: &'static str, headers: &'static str) -> Server {
                     |text: &str| _ = stream.write_all(text.as_bytes()).and_then(|()| stream.flush());
                 let end = "Connection: close\r\n\r\n";
                 match path.as_str() {
+                    "/redirect" => send(&format!("HTTP/1.1 302 Found\r\nLocation: /\r\n{end}")),
                     "/" => {
                         send(&format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{headers}{end}"));
                         let parts: &Receiver<&str> = &parts.lock().unwrap();
@@ -95,6 +96,151 @@ fn wait_for(page: &mut Page, is_done: impl Fn(&mut Page) -> bool) {
     });
     let state = "document.readyState + ' ' + document.documentElement.outerHTML";
     assert!(done, "this did not happen in time: {:?}", page.evaluate(state));
+}
+
+fn with_frame(server: &Server, src: &str, attributes: &str) -> Page {
+    let mut page = Page::new(200.0, 200.0);
+    let html = format!(
+        "<body><script>window.loads = 0; window.finished = false;
+         onload = () => finished = true;
+         window.f = document.createElement('iframe');
+         f.onload = () => loads++;
+         {attributes}
+         f.src = '{src}'; document.body.append(f)</script>"
+    );
+    page.load_html(&html, Some(server.url.join("parent").unwrap()));
+    page
+}
+
+#[test]
+fn a_redirected_frame_exposes_text_before_load_and_extends_the_same_node() {
+    let server = serve("");
+    let mut page = with_frame(&server, "/redirect#here", "");
+    server
+        .page
+        .send("<script>parent.child = document</script><body><div id=here>first")
+        .unwrap();
+    wait_for(&mut page, |page| run(page, "child.getElementById('here').textContent") == "first");
+    let state = "[loads, finished, child.readyState, child.location.pathname, child.location.hash].join()";
+    assert_eq!(run(&mut page, state), "0,false,loading,/,#here");
+    let timing = "performance.getEntriesByType('resource').filter(e => e.initiatorType === 'iframe')";
+    assert_eq!(run(&mut page, &format!("{timing}.length")), "0");
+    page.evaluate(
+        "window.target = child.getElementById('here'); window.first = target.firstChild;
+         window.changes = [];
+         new MutationObserver(rs => changes.push(...rs)).observe(target,
+            {childList:true, subtree:true, characterData:true, characterDataOldValue:true}); 0",
+    )
+    .unwrap();
+    server.page.send(" second</div>").unwrap();
+    wait_for(&mut page, |page| run(page, "first.data") == "first second");
+    assert_eq!(run(&mut page, state), "0,false,loading,/,#here");
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, state) == "1,true,complete,/,#here");
+    assert_eq!(run(&mut page, "target.childNodes.length + ':' + (target.firstChild === first)"), "1:true");
+    assert_eq!(run(&mut page, "changes.map(r => r.type + ':' + r.oldValue).join()"), "characterData:first");
+    assert_eq!(run(&mut page, &format!("{timing}.length")), "1");
+}
+
+#[test]
+fn a_plain_frame_inherits_encoding_and_never_parses_the_response_as_tags() {
+    let server = serve_as("text/plain", "");
+    let mut page = with_frame(&server, "/", "");
+    server.page.send("café &<scr").unwrap();
+    let text = "f.contentDocument.querySelector('pre').firstChild";
+    wait_for(&mut page, |page| run(page, &format!("{text}.data")) == "café &<scr");
+    assert_eq!(run(&mut page, "f.contentDocument.contentType + ':' + loads"), "text/plain:0");
+    page.evaluate(&format!(
+        "window.first = {text}; window.changes = [];
+         new MutationObserver(rs => changes.push(...rs)).observe(first.parentNode,
+            {{childList:true, subtree:true, characterData:true, characterDataOldValue:true}}); 0"
+    ))
+    .unwrap();
+    server.page.send("ipt>parent.ran = true</script>").unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "loads") == "1");
+    assert_eq!(run(&mut page, "first.data"), "café &<script>parent.ran = true</script>");
+    assert_eq!(run(&mut page, &format!("{text} === first && !first.nextSibling && !self.ran")), "true");
+    let records = "changes.map(r => r.type + ':' + r.oldValue).join()";
+    assert_eq!(run(&mut page, records), "characterData:café &<scr");
+}
+
+#[test]
+fn stopping_a_frame_keeps_the_prefix_and_releases_the_parent() {
+    let server = serve("");
+    let mut page = with_frame(&server, "/", "");
+    server.page.send("<body><p>before").unwrap();
+    wait_for(&mut page, |page| run(page, "f.contentDocument.body.textContent") == "before");
+    page.evaluate("window.kept = f.contentDocument; f.contentWindow.stop(); 0").unwrap();
+    wait_for(&mut page, |page| run(page, "finished && kept.readyState") == "complete");
+    server.page.send(" after<script>parent.ran = true</script>").unwrap();
+    server.page.send("").unwrap();
+    page.evaluate("setTimeout(() => window.tick = true, 0)").unwrap();
+    wait_for(&mut page, |page| run(page, "self.tick") == "true");
+    assert_eq!(run(&mut page, "[kept.body.textContent, !!self.ran, loads].join()"), "before,false,0");
+}
+
+#[test]
+fn replacing_a_frame_while_waiting_for_the_charset_discards_the_navigation() {
+    let server = serve_as("text/html", "");
+    let mut page = with_frame(&server, "/", "");
+    server.page.send("<meta char").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    page.evaluate("f.srcdoc = '<body>replacement'; 0").unwrap();
+    wait_for(&mut page, |page| run(page, "finished && loads") == "1");
+    server.page.send("set=utf-8><script>parent.ran = true</script>").unwrap();
+    server.page.send("").unwrap();
+    assert_eq!(run(&mut page, "f.contentDocument.body.textContent"), "replacement");
+    assert_eq!(run(&mut page, "!!self.ran"), "false");
+}
+
+#[test]
+fn replacing_a_streaming_child_drops_its_parser_and_late_events() {
+    let server = serve("");
+    let mut page = with_frame(&server, "/", "");
+    server.page.send("<body>old").unwrap();
+    wait_for(&mut page, |page| run(page, "f.contentDocument.body.textContent") == "old");
+    page.evaluate("window.oldDoc = f.contentDocument; f.srcdoc = '<body>new'; 0").unwrap();
+    wait_for(&mut page, |page| run(page, "f.contentDocument.body.textContent") == "new");
+    server.page.send(" late<script>parent.ran = true</script>").unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "finished && loads") == "1");
+    assert_eq!(run(&mut page, "[oldDoc.body.textContent, !!self.ran].join()"), "old,false");
+}
+
+#[test]
+fn a_disallowed_frame_cannot_run_a_script_from_the_first_chunk() {
+    for header in ["Content-Security-Policy: frame-ancestors 'none'\r\n", "X-Frame-Options: DENY\r\n"] {
+        let server = serve(header);
+        let mut page = with_frame(&server, "/", "");
+        server.page.send("<script>parent.ran = true</script>").unwrap();
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "finished && loads") == "1");
+        assert_eq!(run(&mut page, "!!self.ran"), "false");
+    }
+}
+
+#[test]
+fn a_streamed_child_obeys_script_policy_and_sandbox_origin() {
+    let server = serve("Content-Security-Policy: script-src 'none'\r\n");
+    let mut page = with_frame(&server, "/", "");
+    server.page.send("<script>parent.ran = true</script><body>visible").unwrap();
+    wait_for(&mut page, |page| run(page, "f.contentDocument.body.textContent") == "visible");
+    assert_eq!(run(&mut page, "!!self.ran"), "false");
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "loads") == "1");
+
+    let server = serve("");
+    let mut page = with_frame(
+        &server,
+        "/",
+        "f.sandbox = 'allow-scripts'; onmessage = e => window.heard = e.origin + ':' + e.data;",
+    );
+    server.page.send("<script>parent.postMessage('early', '*')</script>").unwrap();
+    wait_for(&mut page, |page| run(page, "self.heard") == "null:early");
+    assert_eq!(run(&mut page, "f.contentDocument === null && loads === 0"), "true");
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "loads") == "1");
 }
 
 #[test]
