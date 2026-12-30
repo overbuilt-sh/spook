@@ -102,13 +102,13 @@ impl Collection {
             // Charge empty cues too, so large overlapping lists stay bounded.
             *remaining -= length.max(1);
             let data = String::from_utf16_lossy(&text.units().take(length).collect::<Vec<_>>());
-            let text = webvtt::caption_text(&data);
             let mut settings = cue.settings();
             if settings.snap_to_lines && settings.line.is_none() {
                 settings.line = Some(auto_line);
             }
-            if settings.size > 0.0 && !text.trim_ascii().is_empty() {
-                out.push(webvtt::Caption { text, settings });
+            let caption = webvtt::Caption::parse(&data, settings);
+            if caption.settings.size > 0.0 && !caption.text.trim_ascii().is_empty() {
+                out.push(caption);
             }
         }
     }
