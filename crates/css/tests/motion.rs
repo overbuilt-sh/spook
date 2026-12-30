@@ -539,10 +539,9 @@ fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
 #[test]
 fn embedded_style_cascade_priority_with_multiple_blocks_and_page_layers() {
     use spook_css::CueClasses;
-    for (page_rule, priority) in [
-        ("::cue { color: red }", ""),
-        ("@layer { ::cue { color: red !important } }", "!important"),
-    ] {
+    for (page_rule, priority) in
+        [("::cue { color: red }", ""), ("@layer { ::cue { color: red !important } }", "!important")]
+    {
         let reset = "::cue { opacity: 1; background: black; font: 9px Ahem, sans-serif }";
         let css = format!("{reset} {page_rule}");
         let page = Page::new(&css, "<video></video>");

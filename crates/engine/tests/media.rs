@@ -984,10 +984,9 @@ fn embedded_style_cascade_priority_and_layer_match_green_document_reference() {
     assert!(reference.as_chunks::<4>().0.iter().any(|p| p[0] < 5 && (62..=66).contains(&p[1]) && p[2] < 5));
     // Track opacity is stored as an 8-bit alpha. Allow the pinned test's
     // one-level rounding tolerance against the floating-point page value.
-    for (name, css) in [
-        ("priority", "::cue { color:red }"),
-        ("important", "@layer { ::cue { color:red !important } }"),
-    ] {
+    for (name, css) in
+        [("priority", "::cue { color:red }"), ("important", "@layer { ::cue { color:red !important } }")]
+    {
         let actual = render(name, css);
         assert!(actual.iter().zip(&reference).all(|(a, b)| a.abs_diff(*b) <= 1), "{name}");
     }
