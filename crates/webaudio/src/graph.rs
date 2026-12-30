@@ -625,7 +625,7 @@ impl Graph {
     fn write(&mut self, id: NodeId) {
         let Some(mut node) = self.nodes[id].take() else { return };
         self.mix_inputs(id, &mut node);
-        let mut io = Io {
+        let io = Io {
             frame: self.frame,
             rate: f64::from(self.rate),
             frames: self.quantum,
@@ -636,7 +636,7 @@ impl Graph {
             interpretation: node.interpretation,
         };
         if let Processor::Delay(delay, _) = &mut node.processor {
-            delay.write(&mut io);
+            delay.write(&io);
         }
         self.is_busy |= node.inputs[0].is_active;
         self.count_blocks(&mut node);

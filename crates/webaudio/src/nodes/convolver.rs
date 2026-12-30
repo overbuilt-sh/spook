@@ -249,8 +249,8 @@ impl Convolver {
         let made = if count == 1 && self.channels == 1 { 1 } else { 2 };
         let output = &mut io.outputs[0];
         output.silence(made);
-        for channel in 0..2 {
-            let ready = &mut self.outputs[channel][self.at..self.at + io.frames];
+        for (channel, ready) in self.outputs.iter_mut().enumerate() {
+            let ready = &mut ready[self.at..self.at + io.frames];
             if channel < made {
                 let samples = output.channel_mut(channel).iter_mut().zip(ready.iter());
                 samples.for_each(|(out, sample)| *out = *sample as f32);
