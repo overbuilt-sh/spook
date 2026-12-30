@@ -4149,6 +4149,7 @@ dependencies = [
  "spook-text",
  "spook-wasm",
  "spook-webgl",
+ "unicode-segmentation",
  "url",
  "wast",
 ]

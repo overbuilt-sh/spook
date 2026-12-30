@@ -1674,7 +1674,7 @@ pub const TEXT_AREA: Interface = html(
         Attr("value", forms::text_value, forms::set_text_value),
         Get("textLength", |cx| {
             let node = cx.this_node()?;
-            let value = cx.world.document.borrow().control_value(node);
+            let value = forms::value(&cx.world.document.borrow(), node);
             Ok(f64::from(crate::dom::text::length(&value)).into())
         }),
         LABELS,

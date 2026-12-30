@@ -138,7 +138,7 @@ fn set_elements(cx: &mut Cx, node: NodeId, attribute: &str, elements: Option<Vec
     cx.world.linked.given.borrow_mut().insert((node, attribute.to_owned()), elements);
 }
 
-fn unsigned(text: Option<&str>) -> Option<u32> {
+pub(super) fn unsigned(text: Option<&str>) -> Option<u32> {
     text.and_then(parse_integer).filter(|n| (0..=2_147_483_647).contains(n)).map(|n| n as u32)
 }
 

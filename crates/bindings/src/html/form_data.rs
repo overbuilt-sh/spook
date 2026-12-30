@@ -11,6 +11,7 @@ use spook_encoding::Encoding;
 use spook_js::{JsResult, Tracer, Value};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone)]
 pub enum Entry {
@@ -235,7 +236,12 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding)
                 entries.push((name, Entry::Text(charset.name().to_owned())));
             }
             _ => {
-                let value = forms::value(&document, node);
+                let mut value = forms::value(&document, node);
+                if kind == "textarea"
+                    && element.attr("wrap").is_some_and(|wrap| wrap.eq_ignore_ascii_case("hard"))
+                {
+                    value = wrap_textarea(value, element.attr("cols"));
+                }
                 let direction =
                     element.attr("dirname").filter(|d| !d.is_empty() && element.is_text_control());
                 entries.push((name, Entry::Text(value)));
@@ -244,6 +250,30 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding)
         }
     }
     entries
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-elements.html#textarea-wrapping-transformation>
+/// Count visible characters in the LF-normalized value without splitting a
+/// combining sequence or a joined emoji, even in a one-column textarea.
+fn wrap_textarea(value: String, cols: Option<&str>) -> String {
+    let width = super::reflect::unsigned(cols).filter(|n| *n > 0).unwrap_or(20) as usize;
+    if value.len() <= width {
+        return value;
+    }
+    let mut wrapped = String::with_capacity(value.len());
+    let mut column = 0;
+    for cluster in value.graphemes(true) {
+        if cluster == "\n" {
+            column = 0;
+        } else if column == width {
+            wrapped.push('\n');
+            column = 1;
+        } else {
+            column += 1;
+        }
+        wrapped.push_str(cluster);
+    }
+    wrapped
 }
 
 /// Entries as text only, files by their name.
