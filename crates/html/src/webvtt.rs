@@ -13,22 +13,96 @@ use spook_dom::{Attribute, Document, NodeData, NodeId};
 pub struct Caption {
     pub text: String,
     pub settings: Settings,
+    /// Sorted, non-overlapping byte ranges in the decoded text. Gaps are plain.
+    pub spans: Vec<CaptionSpan>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptionStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CaptionSpan {
+    pub range: std::ops::Range<usize>,
+    pub style: CaptionStyle,
 }
 
 /// Shared budget across all showing tracks in a single video.
 pub const MAX_CAPTION_ROWS: usize = 16;
 
-/// Plain caption ink, without allocating DOM nodes in the playing document.
-/// As in the cue tokenizer, a literal '<' starts a tag even at EOF; a '<'
-/// produced by a character reference stays text.
-pub fn caption_text(mut input: &str) -> String {
-    let mut text = String::new();
-    loop {
-        let (data, tag) = input.split_once('<').unwrap_or((input, ""));
-        text.push_str(&decode(data, false));
-        let Some((_, rest)) = tag.split_once('>') else { return text };
-        input = rest;
+/// After this many styled spans per cue, keep displaying the remaining text plain.
+pub const MAX_CAPTION_SPANS: usize = 32;
+
+fn mapped_tag<'a>(name: &'a str, top: Option<&str>) -> Option<&'a str> {
+    match name {
+        "c" | "v" | "lang" => Some("span"),
+        "i" | "b" | "u" | "ruby" => Some(name),
+        "rt" if top == Some("ruby") => Some("rt"),
+        _ => None,
     }
+}
+
+fn close<T>(open: &mut Vec<(&str, T)>, end: &str) {
+    let top = open.last().map(|&(name, _)| name);
+    if top == Some("rt") && end == "ruby" {
+        open.pop();
+        open.pop();
+    } else if top == Some(end) {
+        open.pop();
+    }
+}
+
+impl Caption {
+    /// Keep the cue parser's nesting rules without allocating nodes in the
+    /// playing document. Decode only data, so escaped tags stay literal.
+    pub fn parse(mut input: &str, settings: Settings) -> Self {
+        let mut cue = Self { text: String::new(), settings, spans: Vec::new() };
+        let mut open: Vec<(&str, CaptionStyle)> = Vec::new();
+        loop {
+            let (data, tag) = input.split_once('<').unwrap_or((input, ""));
+            let style = open.last().map(|&(_, style)| style).unwrap_or_default();
+            let start = cue.text.len();
+            if data.contains('&') {
+                cue.text.push_str(&decode(data, false));
+            } else {
+                cue.text.push_str(data);
+            }
+            if start < cue.text.len() && style != CaptionStyle::default() {
+                if let Some(last) = cue.spans.last_mut()
+                    && last.range.end == start
+                    && last.style == style
+                {
+                    last.range.end = cue.text.len();
+                } else if cue.spans.len() < MAX_CAPTION_SPANS {
+                    cue.spans.push(CaptionSpan { range: start..cue.text.len(), style });
+                }
+            }
+            let Some((tag, rest)) = tag.split_once('>') else { return cue };
+            input = rest;
+            if let Some(end) = tag.strip_prefix('/') {
+                close(&mut open, end);
+            } else if open.len() < MAX_DEPTH {
+                let name = tag.split(['.', '\t', '\n', '\x0c', ' ']).next().unwrap_or_default();
+                if mapped_tag(name, open.last().map(|&(name, _)| name)).is_some() {
+                    let mut nested = style;
+                    match name {
+                        "b" => nested.bold = true,
+                        "i" => nested.italic = true,
+                        "u" => nested.underline = true,
+                        _ => {}
+                    }
+                    open.push((name, nested));
+                }
+            }
+        }
+    }
+}
+
+pub fn caption_text(input: &str) -> String {
+    Caption::parse(input, Settings::default()).text
 }
 
 /// Makes a fresh fragment in `owner`. Only the elements and attributes in the
@@ -52,12 +126,7 @@ pub fn parse_cue_text(document: &mut Document, owner: NodeId, mut input: &str) -
         input = rest;
         let top = open.last().map(|&(name, _)| name);
         if let Some(end) = tag.strip_prefix('/') {
-            if top == Some("rt") && end == "ruby" {
-                open.pop();
-                open.pop();
-            } else if top == Some(end) {
-                open.pop();
-            }
+            close(&mut open, end);
         } else if tag.as_bytes().first().is_some_and(u8::is_ascii_digit) {
             if let Some(data) = timestamp(tag) {
                 let target = "timestamp".to_owned();
@@ -73,12 +142,7 @@ pub fn parse_cue_text(document: &mut Document, owner: NodeId, mut input: &str) -
             let (head, annotation) = tag.split_once(['\t', '\n', '\x0c', ' ']).unwrap_or((tag, ""));
             let mut parts = head.split('.');
             let name = parts.next().unwrap_or_default();
-            let html = match name {
-                "c" | "v" | "lang" => "span",
-                "i" | "b" | "u" | "ruby" => name,
-                "rt" if top == Some("ruby") => "rt",
-                _ => continue,
-            };
+            let Some(html) = mapped_tag(name, top) else { continue };
             let mut attributes = Vec::new();
             let classes = spaced(parts);
             if !classes.is_empty() {

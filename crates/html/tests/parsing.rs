@@ -205,7 +205,51 @@ fn webvtt_uses_cue_names_and_only_closes_the_current_tag() {
 #[test]
 fn caption_ink_decodes_only_cue_data() {
     let text = "<v A &amp; B><lang fr><b>été</b>\n<00:01.250>&lt;i&gt; &#x1f30d;</lang></v><unfinished";
-    assert_eq!(spook_html::webvtt::caption_text(text), "été\n<i> 🌍");
+    let cue = spook_html::webvtt::Caption::parse(text, Default::default());
+    assert_eq!(cue.text, "été\n<i> 🌍");
+    assert_eq!(cue.spans.len(), 1);
+    assert_eq!(&cue.text[cue.spans[0].range.clone()], "été");
+    assert!(cue.spans[0].style.bold);
+}
+
+#[test]
+fn caption_styles_follow_cue_nesting_and_decoded_byte_ranges() {
+    use spook_html::webvtt::Caption;
+    let source = "<v Jane><b.loud>é&amp;<i>A<u>日</u>C</i><00:01.000> D</b></v>&lt;u&gt;";
+    let cue = Caption::parse(source, Default::default());
+    assert_eq!(cue.text, "é&A日C D<u>");
+    let runs: Vec<_> = cue
+        .spans
+        .iter()
+        .map(|span| {
+            let style = span.style;
+            (&cue.text[span.range.clone()], style.bold, style.italic, style.underline)
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("é&", true, false, false),
+            ("A", true, true, false),
+            ("日", true, true, true),
+            ("C", true, true, false),
+            (" D", true, false, false),
+        ]
+    );
+}
+
+#[test]
+fn caption_styles_ignore_mismatched_closers_and_bound_fragmentation() {
+    use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
+    let cue = Caption::parse("<b>A<i>B</b>C</i>D</b>e", Default::default());
+    assert_eq!(cue.spans.len(), 3);
+    assert_eq!(&cue.text[cue.spans[1].range.clone()], "BC");
+    assert!(cue.spans[1].style.bold && cue.spans[1].style.italic);
+    assert_eq!(cue.spans[2].range, 3..4);
+    let count = MAX_CAPTION_SPANS + 10;
+    let cue = Caption::parse(&"<u>x</u>y".repeat(count), Default::default());
+    assert_eq!(cue.text, "xy".repeat(count));
+    assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
 }
 
 #[test]

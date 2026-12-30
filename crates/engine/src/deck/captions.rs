@@ -4,7 +4,7 @@
 use super::Area;
 use spook_css::{Color, ComputedStyle, FontFamily, FontRequest, FontStyle};
 use spook_graphics::{DisplayItem, Radii};
-use spook_html::webvtt::{self, MAX_CAPTION_ROWS, Settings};
+use spook_html::webvtt::{self, CaptionStyle, MAX_CAPTION_ROWS, Settings};
 use spook_text::{Fonts, ShapedText, TextShaper};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -24,7 +24,111 @@ struct Lines {
 
 struct CueBox {
     span: Span,
-    rows: Vec<Arc<ShapedText>>,
+    rows: Vec<Row>,
+}
+
+struct Run {
+    shaped: Arc<ShapedText>,
+    bytes: usize,
+    style: CaptionStyle,
+    underline: Option<[f32; 2]>,
+}
+
+struct Row {
+    runs: Vec<Run>,
+    width: f32,
+}
+
+fn styled_font(base: &FontRequest, style: CaptionStyle) -> FontRequest {
+    FontRequest {
+        weight: if style.bold { 700 } else { base.weight },
+        style: if style.italic { FontStyle::Italic } else { base.style },
+        ..base.clone()
+    }
+}
+
+impl Row {
+    /// `start` is in the decoded cue; grapheme ends are relative to this row.
+    /// Keep a cluster together using the style of its first code point.
+    fn shape(
+        fonts: &Fonts,
+        base: &FontRequest,
+        cue: &webvtt::Caption,
+        start: usize,
+        ends: &[usize],
+    ) -> Self {
+        let len = *ends.last().unwrap();
+        let text = &cue.text[start..start + len];
+        let mut runs = Vec::new();
+        let mut width = 0.0;
+        let mut from = 0;
+        let mut append = |to: usize, style: CaptionStyle| {
+            if to <= from {
+                return;
+            }
+            let font = styled_font(base, style);
+            let shaped = fonts.shape(&font, &text[from..to]);
+            let underline = style.underline.then(|| fonts.metrics(&font).underline);
+            width += shaped.width;
+            runs.push(Run { shaped, bytes: to - from, style, underline });
+            from = to;
+        };
+        let boundary = |at: usize| {
+            if at <= start {
+                return 0;
+            }
+            let i = ends.partition_point(|&end| end < at - start);
+            ends.get(i).copied().unwrap_or(len)
+        };
+        for span in &cue.spans {
+            if span.range.start >= start + len {
+                break;
+            }
+            if span.range.end > start {
+                append(boundary(span.range.start), CaptionStyle::default());
+                append(boundary(span.range.end), span.style);
+            }
+        }
+        append(len, CaptionStyle::default());
+        Self { runs, width }
+    }
+
+    /// Width probes reuse whole runs. Only the run cut by the proposed break
+    /// needs shaping again, since its final glyphs can change at a line end.
+    fn prefix_width(&self, fonts: &Fonts, base: &FontRequest, mut prefix: &str) -> f32 {
+        let mut width = 0.0;
+        for run in &self.runs {
+            if prefix.is_empty() {
+                break;
+            }
+            if prefix.len() < run.bytes {
+                let font = styled_font(base, run.style);
+                return width + fonts.shape(&font, prefix).width;
+            }
+            width += run.shaped.width;
+            prefix = &prefix[run.bytes..];
+        }
+        width
+    }
+
+    fn draw(&self, [mut left, baseline]: [f32; 2], size: f32, bottom: f32, items: &mut Vec<DisplayItem>) {
+        for run in &self.runs {
+            items.push(DisplayItem::Text {
+                shaped: run.shaped.clone(),
+                origin: [left, baseline],
+                size,
+                color: Color::WHITE,
+                blur: None,
+            });
+            if let Some([offset, thickness]) = run.underline {
+                let thickness = thickness.max(1.0);
+                let y = (baseline + offset.max(1.0)).round().min(bottom - thickness);
+                let rect = [left, y, run.shaped.width, thickness];
+                items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: Color::WHITE });
+            }
+            left += run.shaped.width;
+        }
+    }
 }
 
 /// Horizontal coordinates are relative to the video, even for RTL text.
@@ -120,38 +224,64 @@ impl Lines {
                 break;
             }
             let span = Span::new(&cue.settings, &cue.text, width);
-            let rows = Self::wrap(&font, span.width, fonts, &cue.text, remaining);
+            let rows = Self::wrap(&font, span.width, fonts, cue, remaining);
             remaining -= rows.len();
             boxes.push(CueBox { span, rows });
         }
         Self { font, width, boxes }
     }
 
-    fn wrap(font: &FontRequest, width: f32, fonts: &Fonts, text: &str, limit: usize) -> Vec<Arc<ShapedText>> {
+    fn wrap(
+        font: &FontRequest,
+        width: f32,
+        fonts: &Fonts,
+        cue: &webvtt::Caption,
+        limit: usize,
+    ) -> Vec<Row> {
         let mut rows = Vec::new();
         if width <= 0.0 {
             return rows;
         }
-        for line in text.lines() {
-            let mut rest = line.trim_ascii();
+        let mut offset = 0;
+        for line in cue.text.split_inclusive('\n') {
+            let trimmed = line.trim_ascii_end();
+            let line_end = offset + trimmed.len();
+            offset += line.len();
+            let mut rest = trimmed.trim_ascii_start();
             while !rest.is_empty() && rows.len() < limit {
                 // Prefer a space, falling back to a whole grapheme for long
                 // words and scripts without spaces. Bound each shaping probe.
                 let ends: Vec<_> = rest.grapheme_indices(true).take(256).map(|(i, g)| i + g.len()).collect();
                 let last = *ends.last().unwrap();
-                let full = fonts.shape(font, &rest[..last]);
+                let start = line_end - rest.len();
+                let full = Row::shape(fonts, font, cue, start, &ends);
                 let end = if full.width <= width {
                     last
                 } else {
-                    let fits = ends.partition_point(|&end| fonts.shape(font, &rest[..end]).width <= width);
+                    let fits =
+                        ends.partition_point(|&end| full.prefix_width(fonts, font, &rest[..end]) <= width);
                     let limit = ends[fits.saturating_sub(1)];
                     if rest[limit..].starts_with(char::is_whitespace) {
                         limit
                     } else {
-                        rest[..limit].rfind([' ', '\t']).unwrap_or(limit)
+                        ends[..fits]
+                            .iter()
+                            .rev()
+                            .copied()
+                            .find(|&i| rest[i..].starts_with([' ', '\t']))
+                            .unwrap_or(limit)
                     }
                 };
-                rows.push(if end == last { full } else { fonts.shape(font, &rest[..end]) });
+                let mut row = if end == last {
+                    full
+                } else {
+                    let count = ends.partition_point(|&boundary| boundary <= end);
+                    Row::shape(fonts, font, cue, start, &ends[..count])
+                };
+                if row.runs.len() > 1 && spook_dom::first_strong(rest[..end].chars()) == Some(true) {
+                    row.runs.reverse();
+                }
+                rows.push(row);
                 rest = rest[end..].trim_ascii_start();
             }
             if rows.len() == limit {
@@ -216,19 +346,13 @@ impl Caption {
             let mut top = y + rect[1];
             let clip = [x + span.left, top, span.width, h];
             items.push(DisplayItem::PushClip { rect: clip, radii: Radii::default() });
-            for shaped in &layout.rows[..count] {
-                let left = clip[0] + (span.width - shaped.width) * span.align;
-                let rect = [left - size * 0.25, top, shaped.width + size * 0.5, step];
+            for row in &layout.rows[..count] {
+                let left = clip[0] + (span.width - row.width) * span.align;
+                let rect = [left - size * 0.25, top, row.width + size * 0.5, step];
                 let color = Color { r: 0, g: 0, b: 0, a: 204 };
                 items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
                 let baseline = top + (step + metrics.ascent - metrics.descent) * 0.5;
-                items.push(DisplayItem::Text {
-                    shaped: shaped.clone(),
-                    origin: [left, baseline.round()],
-                    size,
-                    color: Color::WHITE,
-                    blur: None,
-                });
+                row.draw([left, baseline.round()], size, top + step, items);
                 top += step;
             }
             items.push(DisplayItem::Pop);
@@ -240,6 +364,42 @@ impl Caption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_fonts_measure_the_same_runs_that_receive_ink() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let cue = webvtt::Caption::parse("a<b><i><u>Hi</u></i></b>z", Settings::default());
+        let emphasis = styled_font(&font, cue.spans[0].style);
+        assert_eq!((emphasis.weight, emphasis.style), (700, FontStyle::Italic));
+        let rows = Lines::wrap(&font, 1000.0, &fonts, &cue, MAX_CAPTION_ROWS);
+        let row = &rows[0];
+        assert_eq!(row.runs.len(), 3);
+        let start = fonts.shape(&font, "a").width;
+        let middle = fonts.shape(&emphasis, "Hi").width;
+        assert_eq!(row.width, start + middle + fonts.shape(&font, "z").width);
+        assert_eq!(row.prefix_width(&fonts, &font, "aH"), start + fonts.shape(&emphasis, "H").width);
+        let mut items = Vec::new();
+        row.draw([0.0, 20.0], font.size, 25.0, &mut items);
+        assert_eq!(items.len(), 4);
+        let DisplayItem::Rect { rect, color, .. } = &items[2] else { panic!("missing underline") };
+        assert_eq!((rect[0], rect[2], *color), (start, middle, Color::WHITE));
+        assert!(rect[1] >= 20.0 && rect[1] + rect[3] <= 25.0);
+    }
+
+    #[test]
+    fn style_changes_inside_a_grapheme_and_across_lines_keep_row_offsets() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let cue = webvtt::Caption::parse("  <u>e</u>&#x301;X\r\n  <u>YZ</u>", Settings::default());
+        let rows = Lines::wrap(&font, 0.01, &fonts, &cue, 3);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(&*rows[0].runs[0].shaped.text, "e\u{301}");
+        assert!(rows[0].runs[0].underline.is_some());
+        assert!(rows[1].runs[0].underline.is_none());
+        assert_eq!(&*rows[2].runs[0].shaped.text, "Y");
+        assert!(rows[2].runs[0].underline.is_some());
+    }
 
     #[test]
     fn position_anchor_limits_size_independently_of_text_alignment() {

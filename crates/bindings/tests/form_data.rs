@@ -255,6 +255,57 @@ fn form_data_filename_overloads_preserve_files_and_stamp_new_blobs() {
 }
 
 #[test]
+fn request_submit_rechecks_overrides_after_handlers_without_rebuilding_entries() {
+    for control in ["button type=submit", "input type=submit", "input type=image"] {
+        for event in ["submit", "formdata"] {
+            let mut page = Page::new(
+                &format!(
+                    "<form id=f method=post action=/save><input name=q value=one></form>\
+                     <{control} id=send form=f name=mode value=publish \
+                     formaction=/publish formmethod=get formenctype=text/plain>"
+                ),
+                &[],
+            );
+            let log = page.run(&format!(
+                "f.onsubmit = e => console.log(e.submitter === send);
+                 f.addEventListener('{event}', () => {{ send.type = 'button'; send.name = ''; }});
+                 f.requestSubmit(send);"
+            ));
+            assert_eq!(log, "true");
+            let navigations = page.host.navigations.take();
+            let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+            assert_eq!(request.url.path(), "/save");
+            assert_eq!(request.method, "POST");
+            let expected = match (event, control) {
+                ("submit", _) => "q=one",
+                (_, "input type=image") => "q=one&mode.x=0&mode.y=0",
+                _ => "q=one&mode=publish",
+            };
+            assert_eq!(request.body.as_deref(), Some(expected.as_bytes()));
+        }
+    }
+}
+
+#[test]
+fn request_submit_uses_live_action_and_an_empty_action_ignores_base_href() {
+    for (action, expected) in [("send", "/api/send"), ("", "/dir/page.html")] {
+        let mut page = Page::new(
+            "<base href=/api/><form id=f action=/fallback method=post>\
+             <button id=go formaction=old name=q value=yes>Go</button></form>",
+            &[],
+        );
+        page.run(&format!(
+            "f.onformdata = () => {{ go.formAction = '{action}'; go.formMethod = 'get'; }};
+             f.requestSubmit(go);"
+        ));
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.url.path(), expected);
+        assert_eq!(request.url.query(), Some("q=yes"));
+    }
+}
+
+#[test]
 fn form_data_rejects_invalid_submitters_before_running_listeners() {
     let mut page = Page::new(
         "<button id=outside form=f name=action value=save></button>\
