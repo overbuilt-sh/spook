@@ -35,12 +35,21 @@ struct Step {
 /// The steps of a document.
 #[derive(Default)]
 pub struct History {
+    revision: Cell<u64>,
     done: RefCell<Vec<Step>>,
     undone: RefCell<Vec<Step>>,
     last: Cell<Option<Instant>>,
 }
 
 impl History {
+    pub fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
+    fn changed(&self) {
+        self.revision.set(self.revision.get().wrapping_add(1));
+    }
+
     /// Removed nodes are still needed.
     pub fn trace(&self, world: &World, tracer: &mut Tracer) {
         for step in self.done.borrow().iter().chain(self.undone.borrow().iter()) {
@@ -64,9 +73,66 @@ impl History {
     }
 
     /// Takes the last step back, or does it again.
-    pub fn replay(&self, cx: &mut Cx, document: NodeId, forward: bool) -> bool {
+    pub fn replay(&self, cx: &mut Cx, document: NodeId, forward: bool, boundary: NodeId) -> bool {
         let (from, to) = if forward { (&self.undone, &self.done) } else { (&self.done, &self.undone) };
+        // Check the whole step before popping it. A listener may have moved
+        // edited text away from the caret without changing the history.
+        // Detached fragments can be restored by earlier changes in this step.
+        {
+            let steps = from.borrow();
+            let Some(step) = steps.last() else { return false };
+            let tree = cx.world.document.borrow();
+            let link = matches!(step.kind, "insertLink" | "unlink");
+            let list = matches!(step.kind, "insertOrderedList" | "insertUnorderedList");
+            if (link || list || step.kind.starts_with("format"))
+                && super::nodes::takes_only_text(&tree, boundary)
+            {
+                return false;
+            }
+            let protected =
+                |node| tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(boundary);
+            for change in &step.changes {
+                let node = match change {
+                    Change::Inserted { node, parent, .. } | Change::Removed { node, parent, .. } => {
+                        // A trailing caret break can be locked independently
+                        // of its parent and the text it accompanies.
+                        if step.kind == "insertFromPaste"
+                            && tree.is_connected(*node)
+                            && tree.element(*node).is_some_and(|e| e.is_html("br"))
+                            && protected(*node)
+                        {
+                            return false;
+                        }
+                        // Block joins and list conversions move entire subtrees.
+                        // A nested inline can become locked after the edit.
+                        if (list || step.kind.starts_with("delete"))
+                            && tree.is_connected(*node)
+                            && (protected(*node)
+                                || tree.descendants(*node).any(|n| tree.element(n).is_some() && protected(n)))
+                        {
+                            return false;
+                        }
+                        // A wrapper can acquire protected children after the edit.
+                        if link
+                            && tree.is_connected(*node)
+                            && !super::commands::link_allowed(&tree, boundary, *node)
+                        {
+                            return false;
+                        }
+                        *parent
+                    }
+                    Change::Text { node, .. } => *node,
+                    Change::Attribute { element, .. } => *element,
+                };
+                if tree.is_connected(node)
+                    && (protected(node) || link && !super::commands::link_allowed(&tree, boundary, node))
+                {
+                    return false;
+                }
+            }
+        }
         let Some(step) = from.borrow_mut().pop() else { return false };
+        self.changed();
         self.last.set(None);
         if forward {
             step.changes.iter().for_each(|change| change.replay(cx, true));
@@ -76,7 +142,12 @@ impl History {
         let (start, end) = step.selected[usize::from(forward)];
         let is_there = {
             let tree = cx.world.document.borrow();
-            let fits = |(node, offset)| tree.is_connected(node) && offset <= range::length(&tree, node);
+            let fits = |(node, offset)| {
+                tree.is_connected(node)
+                    && !tree.is_inert(node)
+                    && super::nodes::outer_host(&tree, node) == Some(boundary)
+                    && offset <= range::length(&tree, node)
+            };
             fits(start) && fits(end)
         };
         if is_there {
@@ -87,12 +158,15 @@ impl History {
     }
 
     pub fn clear(&self) {
+        self.changed();
         self.done.borrow_mut().clear();
         self.undone.borrow_mut().clear();
     }
 
     /// Remembers a step, as part of the last one if both are the same typing.
     fn add(&self, step: Step) {
+        // Even coalescing typing changes the pending undo without growing the stack.
+        self.changed();
         self.undone.borrow_mut().clear();
         let is_fast = self.last.replace(Some(Instant::now())).is_some_and(|last| last.elapsed() < PAUSE);
         let mut done = self.done.borrow_mut();

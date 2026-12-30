@@ -114,7 +114,7 @@ fn is_enabled(window: &Rc<Window>) -> bool {
     is_active(window) && !window.navigable.is_initial.get() && window.origin.is_tuple()
 }
 
-fn is_active(window: &Rc<Window>) -> bool {
+pub(crate) fn is_active(window: &Rc<Window>) -> bool {
     !window.is_closed.get()
         && !window.navigable.is_closed.get()
         && window.navigable.window().is_some_and(|shown| Rc::ptr_eq(&shown, window))

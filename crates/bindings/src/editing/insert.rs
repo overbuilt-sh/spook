@@ -250,22 +250,27 @@ impl Editor<'_, '_> {
         };
         // The last one of a block does not make another line.
         let is_last = is_last(self, node, offset);
-        let text = if self.is_text(node) {
+        let (text, caret) = if self.is_text(node) {
             self.replace_text(node, offset, offset, "\n");
-            self.place((node, offset + 1), (node, offset + 1));
-            node
+            (node, offset + 1)
         } else {
             let text = self.create_text("\n");
             self.insert_here(text);
-            self.place((text, 1), (text, 1));
-            text
+            (text, 1)
         };
-        if is_last
-            && self.next(text).is_none()
-            && let Some(parent) = self.parent(text)
-        {
+        self.place((text, caret), (text, caret));
+        // In a plaintext editor a preserved newline can end the line before
+        // a block or an empty inline sibling. Keep the caret's placeholder
+        // beside the newline, and reuse an existing trailing break.
+        let next = self.next(text);
+        let needs_break = if next.is_some() && self.is_plain_text(text) {
+            caret == self.length(text) && self.ends_line(text)
+        } else {
+            is_last && next.is_none()
+        };
+        if needs_break && let Some(parent) = self.parent(text) {
             let line_break = self.create("br");
-            self.append(line_break, parent);
+            self.insert(line_break, parent, next);
         }
     }
 

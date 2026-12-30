@@ -4284,6 +4284,7 @@ dependencies = [
  "spook-text",
  "tokio",
  "tokio-rustls",
+ "unicode-linebreak",
  "unicode-segmentation",
 ]
 
