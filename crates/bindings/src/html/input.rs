@@ -1915,7 +1915,7 @@ fn change_with_key(
     // Number and email editors already snapshot their raw values above.
     let insertion = (inserting && before_edit.is_none()).then(|| {
         let document = cx.world.document.borrow();
-        (document.element(node).map(Element::input_type), forms::editing_value(&document, node))
+        forms::editing_value(&document, node)
     });
     if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
         return;
@@ -1944,14 +1944,12 @@ fn change_with_key(
     let moved = {
         let mut document = cx.world.document.borrow_mut();
         let old = forms::editing_value(&document, node);
-        // A nested edit or a switch to another editor supersedes this insertion.
-        if insertion.is_some_and(|(ty, value)| {
-            ty != document.element(node).map(Element::input_type) || value != old
-        }) {
-            return;
-        }
         let owner = document.owner(node);
         let Some(element) = document.element_mut(node) else { return };
+        // A nested edit or a switch to another editor supersedes this insertion.
+        if insertion.is_some_and(|value| value != old || element.input_type() != original_type) {
+            return;
+        }
         let number = element.is_number_input();
         if (number || element.is_email_input()) != before_edit.is_some()
             || before_edit.is_some_and(|(multiple, root, text)| {
@@ -2033,6 +2031,7 @@ fn change_with_key(
         cx.world.input.anchor.set(Some(extra.selection.0));
         if keep {
             let step = undo::Step {
+                revision: 0,
                 node,
                 owner,
                 text: old,

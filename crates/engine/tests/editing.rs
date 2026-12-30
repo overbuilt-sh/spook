@@ -2999,6 +2999,57 @@ fn reset_restarts_change_tracking_at_the_default() {
 }
 
 #[test]
+fn nested_history_commands_apply_only_one_step() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for redo in [false, true] {
+            let mut page = load(field);
+            run(&mut page, "q.focus()");
+            for text in ["a", "b"] {
+                page.paste(&Clip::from(text.to_owned()));
+            }
+            if redo {
+                run(&mut page, "document.execCommand('undo'); document.execCommand('undo')");
+            }
+            run(
+                &mut page,
+                "let events = [];
+                 q.oninput = e => events.push(e.inputType);
+                 q.onbeforeinput = e => {
+                     q.onbeforeinput = null;
+                     document.execCommand(e.inputType === 'historyUndo' ? 'undo' : 'redo');
+                 }",
+            );
+            let modifiers = Modifiers { shift: redo, ..COMMAND };
+            press(&mut page, "z", modifiers);
+            let kind = if redo { "historyRedo" } else { "historyUndo" };
+            assert_eq!(run(&mut page, "[q.value,events].join()"), format!("a,{kind}"));
+            press(&mut page, "z", modifiers);
+            assert_eq!(run(&mut page, "q.value"), if redo { "ab" } else { "" });
+        }
+    }
+}
+
+#[test]
+fn nested_typing_during_undo_keeps_the_new_edit() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(field);
+        run(&mut page, "q.focus()");
+        write(&mut page, "a");
+        run(
+            &mut page,
+            "let events = [];
+             q.oninput = e => events.push(e.inputType);
+             q.onbeforeinput = () => {
+                 q.onbeforeinput = null;
+                 document.execCommand('insertText', false, '😀');
+             }",
+        );
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "[q.value,q.selectionStart,events].join()"), "a😀,3,insertText");
+    }
+}
+
+#[test]
 fn field_history_respects_cancellation_and_script_changes() {
     let mut page = load(&format!("<form><input id=q value=script></form>{SCRIPT}"));
     run(&mut page, "q.focus(); q.select()");
