@@ -839,7 +839,7 @@ impl State for Selection {
 impl Selection {
     /// Replacing a range and moving the selection are separate operations. In
     /// particular, collapse() must replace even an identical script-held Range.
-    fn replace(&self, cx: &Cx, range: Value, backwards: bool, control: Option<NodeId>) {
+    fn replace(&self, cx: &Cx, range: Value, backwards: bool, control: Option<NodeId>) -> bool {
         let old = cx.state_of::<RangeState>(self.range.replace(range));
         let old_backwards = self.backwards.replace(backwards);
         let old_control = self.control.replace(control);
@@ -849,7 +849,7 @@ impl Selection {
         // A field paints its own selection and notifies its own listeners.
         if control.is_some() {
             cx.view_of(self.document).set_selection(None);
-            return;
+            return false;
         }
         let live = cx.state_of::<RangeState>(range).map(|r| r.live.clone());
         if let Some(live) = &live {
@@ -863,6 +863,7 @@ impl Selection {
         if moved {
             document_changed(&cx.world, self.document);
         }
+        moved
     }
 }
 
@@ -951,17 +952,31 @@ pub fn has_selected_control(cx: &mut Cx) -> bool {
 
 /// Selects from one point to another, in whatever order they are.
 pub fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
+    set_points(cx, anchor, focus)?;
+    Ok(Value::Undefined)
+}
+
+fn set_points(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult<bool> {
     let selection = cx.state::<Selection>()?;
-    let (inside, backwards) = {
+    let backwards = {
         let document = cx.world.document.borrow();
-        (
-            document.shadow_including_root(focus.0) == selection.document,
-            compare_composed(&document, focus, anchor) == Ordering::Less,
-        )
+        if document.shadow_including_root(focus.0) != selection.document
+            || anchor.0 != focus.0 && document.shadow_including_root(anchor.0) != selection.document
+        {
+            return Ok(false);
+        }
+        compare_composed(&document, focus, anchor) == Ordering::Less
     };
-    if inside {
-        let range = if backwards { create(cx, focus, anchor)? } else { create(cx, anchor, focus)? };
-        selection.replace(cx, range, backwards, None);
+    let range = if backwards { create(cx, focus, anchor)? } else { create(cx, anchor, focus)? };
+    Ok(selection.replace(cx, range, backwards, None))
+}
+
+/// A page can put the caret in an editor without first calling focus().
+/// Let blur and focus listeners see the new range and replace it themselves.
+/// Internal caret updates (e.g. during focus or an edit) never request focus.
+fn script_select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
+    if set_points(cx, anchor, focus)? {
+        crate::html::focus::for_selection(cx, anchor.0, focus.0);
     }
     Ok(Value::Undefined)
 }
@@ -1073,7 +1088,7 @@ fn collapse(cx: &mut Cx) -> JsResult {
     let Some(node) = cx.nullable_node(0)? else { return clear(cx) };
     let offset = cx.ulong(1)?;
     check_point(cx, node, offset)?;
-    select(cx, (node, offset), (node, offset))
+    script_select(cx, (node, offset), (node, offset))
 }
 
 pub fn clear(cx: &mut Cx) -> JsResult {
@@ -1173,8 +1188,8 @@ pub const SELECTION: Interface = interface("Selection").members(&[
         let selection = cx.state::<Selection>()?;
         let inside =
             cx.world.document.borrow().shadow_including_root(live.start.get().0) == selection.document;
-        if inside && selected(cx)?.is_none() {
-            selection.replace(cx, range, false, None);
+        if inside && selected(cx)?.is_none() && selection.replace(cx, range, false, None) {
+            crate::html::focus::for_selection(cx, live.start.get().0, live.end.get().0);
         }
         Ok(Value::Undefined)
     }),
@@ -1192,11 +1207,11 @@ pub const SELECTION: Interface = interface("Selection").members(&[
     Method("collapse", 1, collapse),
     Method("setPosition", 1, collapse),
     Method("collapseToStart", 0, |cx| match selected(cx)? {
-        Some(range) => select(cx, range.start.get(), range.start.get()),
+        Some(range) => script_select(cx, range.start.get(), range.start.get()),
         None => cx.throw("InvalidStateError", "Nothing is selected"),
     }),
     Method("collapseToEnd", 0, |cx| match selected(cx)? {
-        Some(range) => select(cx, range.end.get(), range.end.get()),
+        Some(range) => script_select(cx, range.end.get(), range.end.get()),
         None => cx.throw("InvalidStateError", "Nothing is selected"),
     }),
     Method("extend", 1, |cx| {
@@ -1209,19 +1224,19 @@ pub const SELECTION: Interface = interface("Selection").members(&[
             return cx.throw("InvalidStateError", "Nothing is selected");
         };
         check_point(cx, node, offset)?;
-        select(cx, anchor, (node, offset))
+        script_select(cx, anchor, (node, offset))
     }),
     Method("setBaseAndExtent", 4, |cx| {
         let (anchor, from, focus, to) = (cx.node(0)?, cx.ulong(1)?, cx.node(2)?, cx.ulong(3)?);
         check_point(cx, anchor, from)?;
         check_point(cx, focus, to)?;
-        select(cx, (anchor, from), (focus, to))
+        script_select(cx, (anchor, from), (focus, to))
     }),
     Method("selectAllChildren", 1, |cx| {
         let node = cx.node(0)?;
         check_point(cx, node, 0)?;
         let count = cx.world.document.borrow().children(node).count() as u32;
-        select(cx, (node, 0), (node, count))
+        script_select(cx, (node, 0), (node, count))
     }),
     Method("modify", 0, modify),
     Method("deleteFromDocument", 0, |cx| {

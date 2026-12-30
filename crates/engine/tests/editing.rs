@@ -2832,6 +2832,125 @@ fn text_after_a_link_is_not_part_of_it() {
 }
 
 #[test]
+fn script_carets_focus_the_editor_before_the_next_key() {
+    let mut page = load(
+        "<button id=tool>Format</button><div contenteditable id=a>one</div>\
+         <div id=b contenteditable=plaintext-only>two</div>\
+         <div id=c contenteditable><b id=leaf contenteditable>abc</b>\
+         <div contenteditable=false><div id=d contenteditable>xyz</div></div></div>",
+    );
+    run(
+        &mut page,
+        "tool.focus();const s=getSelection(), log=[];
+         const current=()=>[document.activeElement.id,s.anchorOffset,s.focusOffset].join();
+         tool.onblur=()=>log.push('blur'+s.focusOffset);a.onfocus=()=>log.push('focus'+s.focusOffset);
+         s.collapse(a.firstChild,1)",
+    );
+    assert_eq!(run(&mut page, "current()+'|'+log.join()"), "a,1,1|blur1,focus1");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "a.textContent"), "oKne");
+    assert_eq!(run(&mut page, "s.setPosition(b.firstChild,2);current()"), "b,2,2");
+    write(&mut page, "L");
+    assert_eq!(run(&mut page, "b.textContent"), "twLo");
+    assert_eq!(run(&mut page, "s.collapse(d.firstChild,1);current()"), "d,1,1");
+    assert_eq!(run(&mut page, "s.collapse(leaf.firstChild,2);current()"), "c,2,2");
+    assert_eq!(run(&mut page, "s.collapse(d.firstChild,2);current()"), "d,2,2");
+    write(&mut page, "X");
+    assert_eq!(run(&mut page, "d.textContent"), "xyXz");
+}
+
+#[test]
+fn editor_focus_listeners_can_replace_the_new_selection_or_redirect_input() {
+    let mut page = load(
+        "<button id=tool>Format</button><div contenteditable id=a>one</div>\
+         <div contenteditable id=b>two</div><input id=q>",
+    );
+    run(&mut page, "tool.focus();const s=getSelection();a.onfocus=()=>s.collapse(a.firstChild,2)");
+    run(&mut page, "s.collapse(a.firstChild,1)");
+    write(&mut page, "Y");
+    assert_eq!(run(&mut page, "a.textContent"), "onYe");
+    run(&mut page, "tool.focus();a.onfocus=()=>s.collapse(b.firstChild,1);s.collapse(a.firstChild,0)");
+    write(&mut page, "Z");
+    assert_eq!(run(&mut page, "document.activeElement.id+':'+b.textContent"), "b:tZwo");
+    run(&mut page, "a.onfocus=()=>q.focus();s.setPosition(a.firstChild,2)");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "[document.activeElement.id,a.textContent,q.value].join()"), "q,onYe,K");
+    run(&mut page, "a.onfocus=null;q.onblur=()=>s.collapse(b.firstChild,2);s.collapse(a,0)");
+    assert_eq!(run(&mut page, "document.activeElement.id+':'+s.focusOffset"), "b:2");
+}
+
+#[test]
+fn script_ranges_keep_their_identity_direction_and_editor() {
+    let mut page = load(
+        "<button id=tool>Format</button><div contenteditable id=a>one</div>\
+         <div contenteditable id=b>two</div>",
+    );
+    let state = "[document.activeElement.id,s.anchorOffset,s.focusOffset].join()";
+    run(
+        &mut page,
+        "tool.focus();const s=getSelection(), r=new Range();r.selectNodeContents(a);s.addRange(r)",
+    );
+    assert_eq!(run(&mut page, "s.getRangeAt(0)===r && document.activeElement===a"), "true");
+    run(&mut page, "s.setBaseAndExtent(b.firstChild,2,a.firstChild,1)");
+    assert_eq!(run(&mut page, state), "b,2,1");
+    run(&mut page, "tool.focus();s.collapseToStart()");
+    assert_eq!(run(&mut page, state), "a,1,1");
+    run(&mut page, "tool.focus();s.extend(a.firstChild,3)");
+    assert_eq!(run(&mut page, state), "a,1,3");
+    run(&mut page, "tool.focus();s.collapseToEnd()");
+    assert_eq!(run(&mut page, state), "a,3,3");
+    run(&mut page, "tool.focus();s.selectAllChildren(b)");
+    assert_eq!(run(&mut page, state), "b,0,1");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "a.textContent+'|'+b.textContent"), "one|K");
+}
+
+#[test]
+fn unchanged_or_unavailable_carets_leave_toolbar_focus_alone() {
+    let mut page = load(
+        "<button id=tool>Format</button><div contenteditable id=a>abc<b hidden id=h>hide</b>\
+         <i inert id=locked>no</i><b id=fixed contenteditable=false>fixed</b></div>\
+         <div id=plain>ordinary</div><iframe id=f srcdoc='<div contenteditable>draft</div>'></iframe>",
+    );
+    run(
+        &mut page,
+        "const s=getSelection();s.collapse(a.firstChild,1);tool.focus();const old=s.getRangeAt(0)",
+    );
+    run(&mut page, "s.collapse(a.firstChild,1)");
+    assert_eq!(run(&mut page, "s.getRangeAt(0)!==old && document.activeElement===tool"), "true");
+    for node in ["h", "locked", "fixed", "plain"] {
+        let set = format!("s.collapse({node}.firstChild,1);document.activeElement.id");
+        assert_eq!(run(&mut page, &set), "tool", "{node}");
+    }
+    run(
+        &mut page,
+        "const doc=f.contentDocument, inner=doc.body.firstChild, child=doc.getSelection();
+         child.collapse(inner.firstChild,1)",
+    );
+    assert_eq!(run(&mut page, "document.activeElement.id+':'+child.focusOffset"), "tool:1");
+    run(&mut page, "child.setBaseAndExtent(a.firstChild,0,inner.firstChild,3)");
+    assert_eq!(run(&mut page, "document.activeElement.id+':'+child.focusOffset"), "tool:1");
+    run(&mut page, "f.contentWindow.focus();child.collapse(inner.firstChild,2)");
+    assert_eq!(run(&mut page, "doc.activeElement===inner && document.activeElement===f"), "true");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "inner.textContent"), "drKaft");
+}
+
+#[test]
+fn moving_the_caret_in_a_shadow_editor_retargets_its_focus() {
+    let mut page = load("<button id=tool>Format</button><div id=component></div>");
+    run(
+        &mut page,
+        "tool.focus();const root=component.attachShadow({mode:'closed'});
+         root.innerHTML='<div contenteditable>abc</div>';const editor=root.firstChild;
+         getSelection().collapse(editor.firstChild,1)",
+    );
+    assert_eq!(run(&mut page, "document.activeElement===component && root.activeElement===editor"), "true");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "editor.textContent"), "aKbc");
+}
+
+#[test]
 fn whole_documents_can_be_edited_in_frames() {
     let mut page =
         load("<iframe id=f srcdoc='<!doctype html><body onkeydown=\"n = event.key\">ab'></iframe>");

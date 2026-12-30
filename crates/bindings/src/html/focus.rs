@@ -290,9 +290,48 @@ pub fn focus_window(cx: &mut Cx, navigable: &Rc<Navigable>) {
     }
 }
 
+/// A script selection can cross editors. Its anchor takes priority over
+/// its other end, and only the active document can acquire keyboard input.
+pub fn for_selection(cx: &mut Cx, anchor: NodeId, end: NodeId) {
+    let focused = cx.world.document.borrow().interaction().focused;
+    let editor = {
+        let tree = cx.world.document.borrow();
+        let in_editor = |node| {
+            let mut host = crate::editing::host_of(&tree, node)?;
+            // A nested contenteditable is part of the surrounding editor
+            // unless there is a non-editable boundary between them.
+            while let Some(outer) = tree.parent(host).and_then(|n| crate::editing::host_of(&tree, n)) {
+                host = outer;
+            }
+            let element = if tree.element(node).is_some() { node } else { tree.parent_element(node)? };
+            Some((host, element))
+        };
+        std::iter::once(anchor).chain((anchor != end).then_some(end)).find_map(in_editor)
+    };
+    let Some((host, element)) = editor else { return };
+    if focused == Some(host)
+        || window_with(&cx.world, focused).document.get() != cx.world.document.borrow().owner(host)
+        || cx.world.document.borrow().is_inert(element)
+        || !is_focusable(cx, host)
+        || element != host && !is_visible(cx, element)
+    {
+        return;
+    }
+    update(cx, Some(host), true, Caret::Selected);
+}
+
+pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
+    update(cx, new, visible, Caret::Initialize);
+}
+
+enum Caret {
+    Initialize,
+    Selected,
+}
+
 /// Moves the focus:
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focus-update-steps>
-pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
+fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     let before = cx.world.document.borrow().interaction();
     let old = before.focused;
     if old == new {
@@ -376,7 +415,9 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
         if let Some(window) = cx.world.window_for(node) {
             window.navigation.focus_moved();
         }
-        crate::editing::typing::enter(cx, node);
+        if matches!(caret, Caret::Initialize) {
+            crate::editing::typing::enter(cx, node);
+        }
     }
     service_workers::focus_moved(&cx.world);
     tell(cx, &windows[1], "focus");
