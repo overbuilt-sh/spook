@@ -1086,6 +1086,24 @@ fn inline_lane_styles_serialize_and_blockify() {
 }
 
 #[test]
+fn inline_grid_limits_exported_baselines_to_scrolling_item_edges() {
+    let html = "<p id=t>x<span><i><b></b></i></span></p>";
+    for source in ["first", "last"] {
+        let height = |overflow: &str| {
+            let css = format!(
+                "span{{display:inline-grid;height:40px;baseline-source:{source}}}\
+                 i{{overflow:{overflow}}}b{{display:inline-block;width:10px;height:100px}}"
+            );
+            boxes(&css, html, "t")[0][3]
+        };
+        for overflow in ["auto", "hidden", "scroll"] {
+            assert_eq!(height(overflow), 45.0, "{source} {overflow}");
+        }
+        assert!(height("visible") > 100.0);
+    }
+}
+
+#[test]
 fn grid_last_baselines_share_descent_at_the_end_of_each_row() {
     let css = "grid-template-columns:repeat(2,100px);grid-auto-rows:60px;align-items:last baseline;\
                line-height:20px} #t0{padding-bottom:10px} #t3{margin-bottom:5px}";

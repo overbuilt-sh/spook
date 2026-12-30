@@ -606,20 +606,22 @@ impl Layout<'_> {
                 let row = || Row { children: Vec::new(), top, bottom: end, is_spanned: true };
                 groups.entry(start).or_insert_with(row).children.push(item.index);
             }
+            let rect = laid.fragment.rect;
+            let export = |baseline: Option<f32>| {
+                let scrolls = item.node.style.overflow_y.scrolls();
+                rect.y + crate::align::clamp_baseline(baseline.unwrap_or(rect.height), rect.height, scrolls)
+            };
             if Some(item.place[0].start) == first_row {
                 // The first row decides, and in it those aligned by baseline.
                 let aligned = item.align == Align::Baseline;
-                let at = laid.first_baseline.map(|b| b + laid.fragment.rect.y);
-                let at = at.unwrap_or(laid.fragment.rect.y + laid.fragment.rect.height);
                 if first.is_none_or(|(known, _)| aligned && !known) {
-                    first = Some((aligned, at));
+                    first = Some((aligned, export(laid.first_baseline)));
                 }
             }
             if Some(item.place[0].end) == last_row
                 && last.is_none_or(|(aligned, _)| !aligned || item.last_baseline)
             {
-                let rect = laid.fragment.rect;
-                last = Some((item.last_baseline, rect.y + laid.last_baseline.unwrap_or(rect.height)));
+                last = Some((item.last_baseline, export(laid.last_baseline)));
             }
             let mut fragment = laid.fragment;
             fragment.relate(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
