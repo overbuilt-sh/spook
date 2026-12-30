@@ -147,6 +147,19 @@ fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
 
 fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
     let Some(kind) = writable_kind(cx, node) else { return };
+    if kind == "number"
+        && let Assist::StepRange { increase } = action
+    {
+        // Use the spinner's editing transaction, including cancelable
+        // beforeinput, undo history and the change baseline for blur.
+        take_focus(cx, node);
+        if writable_kind(cx, node) == Some(kind)
+            && cx.world.document.borrow().interaction().focused == Some(node)
+        {
+            input::step_number(cx, node, *increase);
+        }
+        return;
+    }
     let (before, value) = {
         let document = cx.world.document.borrow();
         let before = forms::value(&document, node);
@@ -164,21 +177,32 @@ fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
             }
             next
         } else if let Assist::SetValue(value) = action {
-            *value
+            let element = document.element(node).unwrap();
+            let bound = |name| element.attr(name).and_then(spook_dom::forms::number::parse);
+            let min = bound("min").unwrap_or(f64::MIN);
+            let max = bound("max").unwrap_or(f64::MAX);
+            if min > max || !value.is_finite() {
+                return;
+            }
+            value.clamp(min, max)
         } else {
             return;
         };
         (before, value)
     };
-    if !value.is_finite() || value.to_string() == before {
+    let written = value.to_string();
+    if !value.is_finite() || written == before {
         return;
     }
-    forms::set_value(cx, node, &value.to_string());
+    forms::set_value(cx, node, &written);
     let focus = cx.world.input.focus_revision.get();
     activation::fire_input(cx, node);
     if writable_kind(cx, node) == Some(kind)
         && cx.world.input.focus_revision.get() == focus
-        && forms::value(&cx.world.document.borrow(), node) != before
+        && {
+            let current = forms::value(&cx.world.document.borrow(), node);
+            if kind == "number" { current == written } else { current != before }
+        }
     {
         events::fire_at(cx, node, "change", true, false);
     }

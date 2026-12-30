@@ -202,6 +202,67 @@ fn accessible_slider_ignores_locked_writes_and_rechecks_input_callbacks() {
 }
 
 #[test]
+fn spin_button_uses_the_live_editor_grid_and_commits_each_step_once() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<input id=q type=number min=.1 max=.85 step=.2 value=.42>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let spin = tree.nodes().find(|node| node.role == Role::SpinButton).unwrap();
+    let id = spin.id;
+    assert_eq!(
+        spin.range,
+        Some(Range { now: Some(0.42), min: Some(0.1), max: Some(0.85), increment: Some(0.2) })
+    );
+    let up = Assist::StepRange { increase: true };
+    let down = Assist::StepRange { increase: false };
+    let setup = "let log=[]; q.oninput=()=>log.push('i'+q.value); q.onchange=()=>log.push('c'+q.value);
+                 q.addEventListener('beforeinput',e=>e.preventDefault(),{once:true})";
+    page.evaluate(setup).unwrap();
+    page.assist(id, &up);
+    assert_eq!(page.evaluate("log.length").unwrap(), "0");
+    for action in [&up, &up, &up, &down] {
+        page.assist(id, action);
+    }
+    assert_eq!(page.evaluate("q.blur(); log.join()").unwrap(), "i0.5,c0.5,i0.7,c0.7,i0.5,c0.5");
+    page.evaluate("log=[]; q.step='any'; q.max='3'; q.onchange=()=>{log.push('c');q.max='1.6'}").unwrap();
+    page.assist(id, &up);
+    page.assist(id, &up);
+    assert_eq!(page.evaluate("log.join()").unwrap(), "i1.5,c,i1.6,c");
+    follow(&mut page, &mut tree);
+    assert_eq!(tree.get(id).unwrap().range.unwrap().increment, Some(1.0));
+}
+
+#[test]
+fn spin_button_rechecks_locks_bounds_and_listener_replacements() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<input id=q type=number readonly min=2 max=8 value=4>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let spin = tree.nodes().find(|node| node.role == Role::SpinButton).unwrap();
+    assert!(spin.states.has(State::ReadOnly));
+    let up = Assist::StepRange { increase: true };
+    for setup in [
+        "q.readOnly=true",
+        "q.readOnly=false; q.disabled=true",
+        "q.disabled=false; q.min='9'",
+        "q.min='2'; q.setAttribute('aria-readonly','true')",
+    ] {
+        page.evaluate(setup).unwrap();
+        page.assist(spin.id, &up);
+        page.assist(spin.id, &Assist::SetValue(99.0));
+        assert_eq!(page.evaluate("q.value").unwrap(), "4");
+    }
+    page.evaluate("q.removeAttribute('aria-readonly')").unwrap();
+    page.assist(spin.id, &Assist::SetValue(99.0));
+    assert_eq!(page.evaluate("q.value").unwrap(), "8");
+    page.evaluate("let changes=0; q.onchange=()=>changes++; q.oninput=()=>q.value='3'").unwrap();
+    page.assist(spin.id, &Assist::StepRange { increase: false });
+    assert_eq!(page.evaluate("[q.value,changes].join()").unwrap(), "3,0");
+}
+
+#[test]
 fn assistive_value_changes_reveal_validation_feedback() {
     for (kind, role) in [("range", Role::Slider), ("number", Role::SpinButton)] {
         let mut page = Page::new(300.0, 200.0);
