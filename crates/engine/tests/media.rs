@@ -1757,6 +1757,43 @@ fn overlapping_file_regions_reanchor_on_resize_and_reveal_the_surviving_track() 
 }
 
 #[test]
+fn paused_control_toggles_keep_region_and_ordinary_captions_visible() {
+    const PAGE: &str = "<style>body { margin:0; background:black }
+        video { display:block; width:400px; height:300px }
+        ::cue { color:transparent; background:transparent; font:20px/1 monospace }
+        ::cue(.region) { background-color:lime }
+        ::cue(.plain) { background-color:red }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    page.resize(400.0, 300.0);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        const t = v.addTextTrack('captions'), r = new VTTRegion();
+        r.lines = 1; r.width = 100; r.regionAnchorY = r.viewportAnchorY = 100;
+        const a = new VTTCue(0, 2, '<c.region>MMMM</c>'); a.region = r;
+        t.addCue(a); t.addCue(new VTTCue(0, 2, '<c.plain>MMMM</c>'));
+        t.mode = 'showing'; await new Promise(done => setTimeout(done, 0));
+        return [v.paused, t.activeCues.length]";
+    assert_eq!(run(&mut page, setup), "true,2");
+    let mut pixels = vec![0; 400 * 300 * 4];
+    for controls in [true, false, true, false] {
+        let script = format!(
+            "v.controls = {controls}; await new Promise(done => setTimeout(done, 0));
+             return [v.paused, v.textTracks[0].activeCues.length]"
+        );
+        assert_eq!(run(&mut page, &script), "true,2");
+        page.render(&mut pixels, 400, 300, 1.0);
+        let end = if controls { 260 } else { 300 };
+        for y in 0..300 {
+            let i = (y * 400 + 200) * 4;
+            let [red, green] = [pixels[i], pixels[i + 1]];
+            assert_eq!(green > 200 && red < 30, (end - 18..end).contains(&y), "green at {y}");
+            assert_eq!(red > 200 && green < 30, (220..240).contains(&y), "red at {y}");
+        }
+    }
+}
+
+#[test]
 fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
     const PAGE: &str = "<style>
         body { margin: 0 }

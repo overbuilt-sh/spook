@@ -89,7 +89,9 @@ impl Geometry {
         // Only the bottom-aligned rows can paint. Bound their window after
         // anchoring, independently of the number of other regions.
         let slots = (region.lines as usize).min(MAX_CAPTION_ROWS);
-        let start = (bottom - h).max(end - f64::from(self.step) * slots as f64);
+        // Move both edges above the controls. Keeping the authored top while
+        // raising only the bottom can erase a region shorter than the bar.
+        let start = end - h.min(f64::from(self.step) * slots as f64);
         [x as f32, start as f32, w as f32, (end - start).max(0.0) as f32]
     }
 
@@ -1419,6 +1421,33 @@ mod tests {
         assert_eq!(new.boxes[0].visible().unwrap()[1], 80.0);
         assert_eq!(new.boxes[1].placed.unwrap()[1], 100.0);
         assert!((new.boxes[1].visible().unwrap()[1] - 112.8).abs() < 0.001);
+    }
+
+    #[test]
+    fn short_regions_keep_their_clip_and_move_ordinary_cues_clear_of_controls() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let mut region = webvtt::Caption::parse("A", Settings::default());
+        region.region = Some(webvtt::CaptionRegion {
+            identity: 1,
+            width: 50.0,
+            lines: 1,
+            region_anchor: [50.0, 100.0],
+            viewport_anchor: [0.0, 100.0],
+        });
+        let cues = [unstyled(region), unstyled(webvtt::Caption::parse("B", Settings::default()))];
+        let classes = CueClasses::default();
+        let mut prior = None;
+        for bar in [0.0, 40.0, 0.0, 40.0] {
+            let geometry = Geometry { width: 400.0, height: 300.0, step: 20.0, bar };
+            let previous = prior.as_ref().map(|lines| (cues.as_slice(), lines));
+            let lines = Lines::new(font.clone(), geometry, &fonts, &cues, &classes, VIEW, previous);
+            let end = geometry.height - bar;
+            assert_eq!(lines.boxes[0].visible(), Some([0.0, end - 18.0, 100.0, 18.0]));
+            let [_, y, _, h] = lines.boxes[1].visible().unwrap();
+            assert!(y >= 0.0 && y + h <= end - 18.0);
+            prior = Some(lines);
+        }
     }
 
     #[test]
