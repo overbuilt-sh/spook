@@ -2843,6 +2843,34 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn carousel_groups_paint_as_siblings_and_keep_markers_out_of_slide_geometry() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:flex; width:100px; height:20px; gap:5px; background:blue}
+        section {height:40px; background:white}
+        section::scroll-marker {content:""; width:20px; height:20px; background:red}
+        #two::scroll-marker {background:lime}
+        </style><main id=panel><section></section><section id=two></section></main>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(pixel(&mut page, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 22, 10), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 35, 10), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("panel.offsetTop + ',' + two.getClientRects().length").unwrap(), "20,1");
+    page.evaluate("panel.scrollTop=40").unwrap();
+    assert_eq!(pixel(&mut page, 35, 10), [0, 255, 0, 255]);
+    page.evaluate("panel.style.scrollMarkerGroup='after links'").unwrap();
+    assert_eq!(page.evaluate("panel.offsetTop").unwrap(), "0");
+    assert_eq!(pixel(&mut page, 35, 50), [0, 255, 0, 255]);
+    page.evaluate("two.remove()").unwrap();
+    assert_eq!(pixel(&mut page, 35, 50), [0, 0, 255, 255]);
+}
+
+#[test]
 fn scroll_marker_group_computes_specified_keywords_in_canonical_order() {
     let mut page = Page::new(700.0, 600.0);
     page.load_html("<main id=host><div id=slide></div></main>", None);

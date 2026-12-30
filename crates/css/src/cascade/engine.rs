@@ -822,6 +822,9 @@ impl StyleEngine {
                 if part == PseudoElement::Backdrop {
                     style.lift();
                 }
+                if part == PseudoElement::ScrollMarkerGroup {
+                    style.contain_marker_group();
+                }
                 return;
             }
             super::mathml::settle(style, element);

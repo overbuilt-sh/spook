@@ -695,7 +695,17 @@ impl Builder<'_> {
                     if let Some(text) = document.text(child) {
                         self.text(text, (id, Some(child)), style, items);
                     } else if let Some(style) = self.styles.get(&child) {
+                        let group = style.scroll.marker_group;
+                        let generates = group.enabled()
+                            && !matches!(style.display, Display::None | Display::Contents | Display::Inline)
+                            && (style.overflow_x.scrolls() || style.overflow_y.scrolls());
+                        if generates && group.after != Some(true) {
+                            self.marker_group(child, style, open, items);
+                        }
                         self.child(Source::Element(child), style, open, items);
+                        if generates && group.after == Some(true) {
+                            self.marker_group(child, style, open, items);
+                        }
                     }
                 }
                 if let Some(style) = part(|parts| &parts.after) {
@@ -724,6 +734,83 @@ impl Builder<'_> {
         if style.display == Display::Inline {
             let inside = items.split_off(first);
             items.extend(table::wrap_parts(document, inside, style, true));
+        }
+    }
+
+    /// Collect markers from the scroller's flat subtree, before flex/grid
+    /// ordering. A nested scroller can have a marker, but owns its descendants.
+    #[inline(never)]
+    fn marker_group(
+        &mut self,
+        host: NodeId,
+        scroller: &Rc<ComputedStyle>,
+        open: &mut OpenBoxes,
+        items: &mut Vec<Item>,
+    ) {
+        if self.counters.depth() > MAX_DEPTH {
+            return;
+        }
+        let own = scroller.parts.as_ref().and_then(|p| p.scroll_marker_group.clone());
+        let own = own.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(scroller)));
+        if own.display == Display::None {
+            return;
+        }
+        let group = change(&own, |style| {
+            style.is_part = true;
+            style.contain_marker_group();
+            style.is_item = scroller.is_item && !style.position.leaves_flow();
+            if style.is_item {
+                style.display = style.display.blockify();
+            }
+        });
+        let flex = holds_items(group.display);
+        let inline = group.display == Display::Inline;
+        let letter = self.letter.take();
+        let around = self.counters.descend(group.containment(false).style);
+        let mut children = Vec::new();
+        let mut nested = Vec::new();
+        if inline {
+            add(items, InlineItem::Open { node: host, style: group.clone(), start: true });
+            open.push((host, group.clone()));
+        }
+        let mut pending: Vec<_> = self.document.flat_children(host).collect();
+        pending.reverse();
+        while let Some(id) = pending.pop() {
+            let Some(style) = self.styles.get(&id) else { continue };
+            if style.display == Display::None {
+                continue;
+            }
+            if let Some(marker) = style.parts.as_ref().and_then(|p| p.scroll_marker.as_ref())
+                && marker.generated.content.is_some()
+                && marker.display != Display::None
+            {
+                let marker = change(marker, |style| {
+                    style.is_item = flex && !style.position.leaves_flow();
+                    if style.is_item {
+                        style.float = Float::None;
+                        style.display = style.display.blockify();
+                    }
+                });
+                if inline || group.display == Display::Contents {
+                    self.child(Source::Generated(id), &marker, open, items);
+                } else {
+                    self.child(Source::Generated(id), &marker, &mut nested, &mut children);
+                }
+            }
+            if !style.skips_content() && !style.overflow_x.scrolls() && !style.overflow_y.scrolls() {
+                let from = pending.len();
+                pending.extend(self.document.flat_children(id));
+                pending[from..].reverse();
+            }
+        }
+        self.counters.ascend(around);
+        self.letter = letter;
+        if inline {
+            open.pop();
+            add(items, InlineItem::Close { end: true });
+        } else if group.display != Display::Contents {
+            let node = self.filled(Source::Generated(host), &group, children, flex, (None, None), None);
+            place(node.into(), &group, (open, self.rtl), items);
         }
     }
 
