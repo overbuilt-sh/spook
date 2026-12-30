@@ -124,6 +124,17 @@ const MAX_LOADS: usize = 1000;
 type Key = (Url, Option<String>, Option<Credentials>, Destination, ReferrerPolicy, [String; 2], bool);
 
 type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
+pub(crate) type OnSize = Box<dyn FnOnce([u32; 2]) + Send>;
+
+fn image_prefix(request: &Request, report: OnSize) -> spook_net::Prefix {
+    let origin = request.url.origin();
+    let inspect = move |response: &Response| {
+        if let Some(size) = crate::images::partial_size(response, &origin) {
+            report(size);
+        }
+    };
+    (13, Box::new(inspect))
+}
 
 /// Loads things for one document, on any thread.
 #[derive(Clone)]
@@ -160,11 +171,15 @@ struct Early {
     /// Those of the request alone, as nobody asked for it yet.
     policies: Arc<Policies>,
     state: EarlyState,
+    /// The parser and the network can arrive in either order. Keep only
+    /// validated dimensions, never another copy of the response body.
+    size: Option<[u32; 2]>,
+    on_size: Option<OnSize>,
 }
 
 enum EarlyState {
     /// With who asked in the meantime.
-    Loading(Option<Done>, #[expect(dead_code, reason = "dropping it stops the request")] Loading),
+    Loading(Option<Done>, Option<Loading>),
     Ready(Box<Result<Response, Error>>),
     /// Someone has it. Whoever asks next sends a request of their own.
     Taken {
@@ -310,77 +325,26 @@ impl Network {
         request: Request,
         done: impl FnOnce(Result<Response, Error>) + Send + 'static,
     ) -> Option<Loading> {
+        self.observe_and_tell(request, None, done)
+    }
+
+    pub fn observe_and_tell(
+        &self,
+        request: Request,
+        header: Option<OnSize>,
+        done: impl FnOnce(Result<Response, Error>) + Send + 'static,
+    ) -> Option<Loading> {
         let load = Load::start(&request);
         // What style sheets of others load is not for the page to know.
         let is_own =
             load.initiator != "css" || request.referrer.as_ref().is_none_or(|from| self.is_own(from));
         let loads = self.loads.clone();
-        self.load(request, move |result| {
+        self.load_observed(request, header, move |result| {
             if is_own {
                 tell(&loads, load.end(&result));
             }
             done(result);
         })
-    }
-
-    /// Observe a GIF's logical screen in the same buffer that goes to the
-    /// decoder. Keep preloads and non-local responses on the ordinary path.
-    pub fn load_gif(
-        &self,
-        request: Request,
-        header: impl FnOnce([u32; 2]) + Send + 'static,
-        done: impl FnOnce(Result<Response, Error>) + Send + 'static,
-    ) -> Option<Loading> {
-        if !matches!(request.url.scheme(), "http" | "https")
-            || !self.is_own(&request.url)
-            || lock(&self.early).contains_key(&self.key(&request))
-        {
-            return self.load_and_tell(request, done);
-        }
-        let load = Load::start(&request);
-        let origin = request.url.origin();
-        let loads = self.loads.clone();
-        let mut finish = Some(move |result: Result<Response, Error>| {
-            tell(&loads, load.end(&result));
-            done(result);
-        });
-        let mut header = Some(header);
-        let mut response = None;
-        Some(self.stream(request, move |event| match event {
-            Event::Start(head) => {
-                if head.kind != spook_net::ResponseKind::Basic
-                    || head.url.origin() != origin
-                    || head.redirected
-                    || head.status != 200
-                    || head.mime_type() != "image/gif"
-                {
-                    header = None;
-                }
-                response = Some(head);
-            }
-            Event::Data(bytes) => {
-                let Some(answer) = response.as_mut() else { return };
-                if bytes.len() as u64 > spook_net::MAX_BODY.saturating_sub(answer.body.len() as u64) {
-                    response = None;
-                    if let Some(finish) = finish.take() {
-                        finish(Err(Error::TooLarge));
-                    }
-                    return;
-                }
-                answer.body.extend_from_slice(&bytes);
-                if answer.body.len() >= 13
-                    && let Some(report) = header.take()
-                    && let Some(size) = Bitmap::gif_size(&answer.body)
-                {
-                    report(size);
-                }
-            }
-            Event::End(result) => {
-                if let Some(finish) = finish.take() {
-                    finish(result.and_then(|()| response.take().map(|head| *head).ok_or(Error::TooLarge)));
-                }
-            }
-        }))
     }
 
     /// The same, blocking until it is complete.
@@ -417,6 +381,15 @@ impl Network {
         request: Request,
         done: impl FnOnce(Result<Response, Error>) + Send + 'static,
     ) -> Option<Loading> {
+        self.load_observed(request, None, done)
+    }
+
+    fn load_observed(
+        &self,
+        request: Request,
+        header: Option<OnSize>,
+        done: impl FnOnce(Result<Response, Error>) + Send + 'static,
+    ) -> Option<Loading> {
         if request.url.scheme() == "blob" {
             // Scripts may take back what they made right after this.
             let blobs = lock(&self.blobs).clone();
@@ -428,13 +401,20 @@ impl Network {
         let is_plain = request.method == "GET" && request.headers.is_empty();
         if is_plain && request.cache == CacheMode::Default {
             let mut all = lock(&self.early);
-            if let Some(Early { policies, state }) = all.get_mut(&self.key(&request)) {
+            if let Some(Early { policies, state, size, on_size }) = all.get_mut(&self.key(&request)) {
                 // What was not allowed is known only now to matter.
                 let own = request.policies.as_ref().unwrap_or(&self.policies).clone();
                 let (early, cause) = (policies.clone(), request.cause.clone());
                 let hear = move || own.hear(&early, &cause);
                 match state {
                     EarlyState::Loading(waiting @ None, _) => {
+                        if let Some(report) = header {
+                            if let Some(size) = size.take() {
+                                report(size);
+                            } else {
+                                *on_size = Some(report);
+                            }
+                        }
                         *waiting = Some(Box::new(move |result| {
                             hear();
                             done(result);
@@ -455,7 +435,14 @@ impl Network {
             }
         }
         let is_kept = request.keepalive;
-        let loading = self.outside.load(self.complete(request), Box::new(done));
+        let request = self.complete(request);
+        let loading = match header {
+            Some(report) => {
+                let prefix = image_prefix(&request, report);
+                self.outside.load_with_prefix(request, prefix, Box::new(done))
+            }
+            None => self.outside.load(request, Box::new(done)),
+        };
         if is_kept {
             loading.detach();
             return None;
@@ -530,6 +517,14 @@ impl Network {
         if early.contains_key(&key) {
             return;
         }
+        // A transport may report the prefix or complete synchronously.
+        // Reserve the key before starting it and never hold the map lock
+        // across the call into the transport.
+        early.insert(
+            key.clone(),
+            Early { policies, state: EarlyState::Loading(None, None), size: None, on_size: None },
+        );
+        drop(early);
         // This must not keep alive what would stop it.
         let (all, own) = (Arc::downgrade(&self.early), key.clone());
         // Pages know of what they ask for like this even if nothing uses it.
@@ -543,7 +538,9 @@ impl Network {
             }
             let Some(all) = all.upgrade() else { return };
             let mut all = lock(&all);
-            let Some(Early { state, .. }) = all.get_mut(&own) else { return };
+            let Some(Early { state, on_size, size, .. }) = all.get_mut(&own) else { return };
+            *on_size = None;
+            *size = None;
             let taken = EarlyState::Taken { has_worked: result.is_ok() };
             match std::mem::replace(state, taken) {
                 EarlyState::Loading(Some(done), _) => {
@@ -555,8 +552,33 @@ impl Network {
                 _ => *state = EarlyState::Ready(result.into()),
             }
         };
-        let loading = self.outside.load(self.complete(request), Box::new(done));
-        early.insert(key, Early { policies, state: EarlyState::Loading(None, loading) });
+        let request = self.complete(request);
+        let loading = if request.destination == Destination::Image
+            && request.integrity.is_empty()
+            && matches!(request.url.scheme(), "http" | "https")
+            && self.is_own(&request.url)
+        {
+            let (all, own) = (Arc::downgrade(&self.early), key.clone());
+            let report = move |dimensions| {
+                let Some(all) = all.upgrade() else { return };
+                let mut all = lock(&all);
+                let Some(entry) = all.get_mut(&own) else { return };
+                if let Some(report) = entry.on_size.take() {
+                    drop(all);
+                    report(dimensions);
+                } else {
+                    entry.size = Some(dimensions);
+                }
+            };
+            let prefix = image_prefix(&request, Box::new(report));
+            self.outside.load_with_prefix(request, prefix, Box::new(done))
+        } else {
+            self.outside.load(request, Box::new(done))
+        };
+        let mut early = lock(&self.early);
+        if let Some(Early { state: EarlyState::Loading(_, handle), .. }) = early.get_mut(&key) {
+            *handle = Some(loading);
+        }
     }
 
     /// Whether something that started early arrived, or `None` if it is on its
