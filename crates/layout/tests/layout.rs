@@ -2692,6 +2692,21 @@ fn orphans_and_widows_matter_less_than_avoided_breaks() {
 }
 
 #[test]
+fn floats_stay_below_earlier_ones_in_other_columns() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:3;width:300px}} #a{{height:50px}} #b,#c{{float:left;width:100%;break-inside:avoid}}\
+         #b{{height:70px}} #c{{height:30px}} #t{{display:flow-root;height:50px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=b></div><div id=c></div><div id=t></div></div>";
+    assert_eq!(boxes(&css, body, "c"), [[100.0, 70.0, 100.0, 30.0]]);
+    // What is below both can go where they would have been.
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 50.0, 100.0, 50.0]]);
+    // Even if there is room for it, a float is never above an earlier one.
+    let css = format!("{css} #b,#c{{width:50%}}");
+    assert_eq!(boxes(&css, body, "c"), [[150.0, 0.0, 50.0, 30.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

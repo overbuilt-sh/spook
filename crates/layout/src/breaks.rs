@@ -456,6 +456,8 @@ struct FloatEnd {
     new: f32,
     /// Where it would start, if it went to another column.
     left: Option<f32>,
+    /// Where it starts.
+    top: f32,
     side: Float,
 }
 
@@ -1247,6 +1249,7 @@ impl<'a> Planner<'a> {
                 if let Some(start) = self.below_floats(child, child.rect.y - margin) {
                     y = y.max(start + margin);
                 }
+                y = self.below_earlier_floats(y, margin);
             }
             let before = (above > 0).then_some(Before { top, bottom: y });
             let is_forced = !is_aside(child) && (self.rules.is_forced)(child.style.breaks.before);
@@ -1262,17 +1265,37 @@ impl<'a> Planner<'a> {
             self.reach(fragment, child, y - top, &inner, 0.0, &mut reach);
             if child.style.float != Float::None {
                 let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
-                self.note_float(fragment, child, y + child.rect.height + growth, None);
+                self.note_float(fragment, child, (y, y + child.rect.height + growth), None);
             }
             plan.moves[index] = (y - top - child.rect.y, inner);
         }
         reach
     }
 
-    fn note_float(&mut self, parent: &Fragment, float: &Fragment, bottom: f32, left: Option<f32>) {
+    /// Where a float goes that would start at `y`, this far below its margin.
+    /// None starts above an earlier one:
+    /// <https://drafts.csswg.org/css2/#float-position>
+    fn below_earlier_floats(&self, y: f32, margin: f32) -> f32 {
+        self.floats.iter().map(|float| float.top + margin).fold(y, f32::max)
+    }
+
+    fn note_float(
+        &mut self,
+        parent: &Fragment,
+        float: &Fragment,
+        (top, bottom): (f32, f32),
+        left: Option<f32>,
+    ) {
+        let above = float.style.margin.top.resolve(parent.rect.width).unwrap_or(0.0);
         let below = float.style.margin.bottom.resolve(parent.rect.width).unwrap_or(0.0);
         let old = self.origin + float.rect.y + float.rect.height + below;
-        self.floats.push(FloatEnd { old, new: bottom + below, left, side: float.style.float });
+        self.floats.push(FloatEnd {
+            old,
+            new: bottom + below,
+            left,
+            top: top - above,
+            side: float.style.float,
+        });
     }
 
     /// Takes note of where a child ends, if that can make its parent higher.
@@ -1336,6 +1359,7 @@ impl<'a> Planner<'a> {
             }
             let is_float = child.style.float != Float::None;
             let mut y = top + child.rect.y + shift;
+            let mut chained = None;
             if is_float || goes_below(child) {
                 let above = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
                 let above = if is_float { above } else { 0.0 };
@@ -1343,6 +1367,12 @@ impl<'a> Planner<'a> {
                     y = if start < y { start + above } else { y.max(start + above) };
                     // Unlike margins, this does not end with the column.
                     before = before.map(|before| Before { bottom: before.bottom.max(y - above), ..before });
+                }
+                if is_float {
+                    let end = child.rect.y - above + self.origin;
+                    let floats = self.floats.iter().filter(|float| (float.old - end).abs() < 0.5);
+                    chained = floats.filter_map(|float| float.left).reduce(f32::min);
+                    y = self.below_earlier_floats(y, above);
                 }
             }
             if before.is_none() && !is_float && self.floats.is_empty() {
@@ -1426,8 +1456,9 @@ impl<'a> Planner<'a> {
             let moved = y - top - child.rect.y;
             plan.moves[index] = (moved, inner);
             if is_float {
-                let left = (y > start + SLACK).then_some(start);
-                self.note_float(fragment, child, y + child.rect.height + growth - over, left);
+                // If only the one above went to another column, so did this.
+                let left = (y > start + SLACK).then_some(start).or(chained);
+                self.note_float(fragment, child, (y, y + child.rect.height + growth - over), left);
                 if before.is_none() {
                     let next =
                         order[at + 1..].iter().map(|index| &children[*index]).find(|next| goes_on(next));
