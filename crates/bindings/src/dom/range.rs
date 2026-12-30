@@ -1093,9 +1093,8 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
         }
         tree.append(fragment, copy);
     }
-    if !wrappers.is_empty() {
-        crate::html::clipboard::clean(&mut cx.world.document.borrow_mut(), fragment);
-    }
+    let base = cx.world.base_url(start.0);
+    crate::html::clipboard::prepare_copy(&mut cx.world.document.borrow_mut(), fragment, &base);
     let document = cx.world.document.borrow();
     Some(spook_html::serialize_children(&document, fragment, &|_| false))
 }
