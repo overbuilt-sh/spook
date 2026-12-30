@@ -775,17 +775,53 @@ impl Editor<'_, '_> {
         if self.block_of(end.0) != Some(p) {
             return false;
         }
+        let nodes = self.children(fragment);
+        let inline = |n: &NodeId| self.is_allowed_in_name(*n, "p");
+        if nodes.iter().all(inline) {
+            return false;
+        }
+        let runs: Vec<_> = nodes.chunk_by(|a, b| inline(a) == inline(b)).collect();
         let mut blocks = Vec::new();
-        for node in self.children(fragment) {
-            if self.is(node, HEADINGS) || self.is(node, &["pre", "blockquote", "table", "ol", "ul", "li"]) {
-                blocks.push(node);
-            } else if !self.is_text(node) || !self.text(node).trim_ascii().is_empty() {
-                return false;
+        let mut leading = None;
+        let mut trailing = None;
+        // Group the detached roots before editing. Ignore indentation between
+        // blocks, but retain spaces adjacent to inline markup within a run.
+        for run in runs {
+            if self.is_allowed_in_name(run[0], "p") {
+                if run.iter().all(|n| self.is_text(*n) && self.text(*n).trim_ascii().is_empty()) {
+                    continue;
+                }
+                if blocks.is_empty() {
+                    leading = Some(run);
+                } else if run.last() == nodes.last() {
+                    trailing = Some(run);
+                } else {
+                    let paragraph = self.create("p");
+                    for &node in run {
+                        self.cx.world.document.borrow_mut().append(paragraph, node);
+                    }
+                    blocks.push(paragraph);
+                }
+            } else {
+                blocks.extend_from_slice(run);
             }
         }
-        if !blocks.is_empty() && blocks.iter().all(|n| self.is(*n, &["li"])) {
-            let ordered = blocks.iter().any(|n| self.attribute(*n, "value").is_some());
-            blocks = vec![self.wrap_pasted_items(&blocks, ordered)];
+        // Wrap consecutive bare items together, including across indentation.
+        if blocks.iter().any(|n| self.is(*n, &["li"])) {
+            let roots = std::mem::take(&mut blocks);
+            let mut remaining = roots.as_slice();
+            while let Some((&node, rest)) = remaining.split_first() {
+                if self.is(node, &["li"]) {
+                    let count = remaining.iter().take_while(|n| self.is(**n, &["li"])).count();
+                    let (items, tail) = remaining.split_at(count);
+                    let ordered = items.iter().any(|n| self.attribute(*n, "value").is_some());
+                    blocks.push(self.wrap_pasted_items(items, ordered));
+                    remaining = tail;
+                } else {
+                    blocks.push(node);
+                    remaining = rest;
+                }
+            }
         }
         let Some(&last) = blocks.last() else { return false };
         let Some(parent) = self.parent(p) else { return true };
@@ -815,6 +851,7 @@ impl Editor<'_, '_> {
             [only] => self.is_collapsed_prop(*only) || self.is_text(*only) && self.length(*only) == 0,
             _ => false,
         };
+        let previous = self.previous(p);
         let before = if empty {
             let next = self.next(p);
             self.remove(p);
@@ -830,11 +867,40 @@ impl Editor<'_, '_> {
             let (_, offset) = self.split_up_to(at, parent);
             self.child(parent, offset)
         };
+        if let Some(run) = leading {
+            let left = if !empty && before != Some(p) {
+                p
+            } else if !empty && self.previous(p) != previous {
+                self.previous(p).unwrap()
+            } else {
+                let left = self.create("p");
+                self.insert(left, parent, before);
+                left
+            };
+            for &node in run {
+                mutation::remove(self.cx, node, true);
+                self.append(node, left);
+            }
+        }
         for block in blocks {
             mutation::remove(self.cx, block, true);
             self.insert(block, parent, before);
         }
-        if before == Some(p) {
+        if let Some(run) = trailing {
+            let right = if before == Some(p) {
+                p
+            } else {
+                let right = self.create("p");
+                self.insert(right, parent, before);
+                right
+            };
+            let suffix = self.child(right, 0);
+            for &node in run {
+                mutation::remove(self.cx, node, true);
+                self.insert(node, right, suffix);
+            }
+            self.caret_after(*run.last().unwrap());
+        } else if before == Some(p) {
             let inner = self.first_inside(p);
             self.place((inner, 0), (inner, 0));
         } else {
