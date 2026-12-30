@@ -1226,26 +1226,28 @@ impl HostClass for FormObject {
             let node = listed(&cx.world.document.borrow(), form).get(index as usize).copied();
             return node.map(|n| Ok((cx.wrap(n)?, SHOWN))).transpose();
         }
+        if name.is_empty() {
+            return Ok(None);
+        }
         let named: Vec<NodeId> = {
             let document = cx.world.document.borrow();
-            let has_name = |n: &NodeId| {
-                document
-                    .element(*n)
-                    .is_some_and(|e| e.attr("id") == Some(&name) || e.attr("name") == Some(&name))
-            };
-            let mut found: Vec<NodeId> = listed(&document, form).into_iter().filter(has_name).collect();
+            // Even reading form.matches or form.submit comes through here.
+            // Only a collection of multiple matches needs tree order, and
+            // namedItem below supplies it from the live collection.
+            let candidates = document.named_in_any_order(document.root_of(form), &name);
+            let mut found: Vec<_> =
+                candidates.iter().copied().filter(|n| is_member(&document, form, *n)).collect();
             if found.is_empty() {
-                let is_image = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("img"));
-                found = document
-                    .descendants(document.root_of(form))
-                    .filter(|n| is_image(n) && has_name(n) && implicit_owner(&document, *n) == Some(form))
+                found = candidates
+                    .into_iter()
+                    .filter(|n| document.element(*n).is_some_and(|e| e.is_html("img")))
+                    .filter(|n| implicit_owner(&document, *n) == Some(form))
                     .collect();
             }
             found
         };
         let value = match named[..] {
             [] => return Ok(None),
-            _ if name.is_empty() => return Ok(None),
             [one] => cx.wrap(one)?,
             _ => {
                 let elements = elements(&mut cx)?;

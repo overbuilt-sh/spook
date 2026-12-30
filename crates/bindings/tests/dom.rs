@@ -15,6 +15,29 @@ fn check(body: &str, cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn named_form_properties_follow_tree_order_and_ownership() {
+    let mut page = Page::new(
+        "<input form=f id=a type=hidden name=address>\
+         <form id=f><img name=address id=icon><input id=b name=address>\
+         <input id=c name=matches><input id=d name=submit form=g></form>\
+         <form id=g></form><div id=host></div>",
+        &[],
+    );
+    let log = page.run(
+        "const form = document.forms[0], other = document.forms[1];
+         host.attachShadow({mode:'open'}).innerHTML='<input name=address form=f>';
+         const order=()=>console.log(form.address.length,form.address[0].id,form.address[1].id);
+         order(); form.append(a); order();
+         console.log(form.matches===c, typeof form.submit, other.submit===d);
+         c.name='area'; console.log(typeof form.matches,form.area===c);
+         a.name='street'; console.log(form.address===b,form.street===a);
+         b.setAttribute('form','g'); console.log(form.address===icon,other.address===b);
+         icon.remove(); console.log(form.address,form.matches(':valid'));",
+    );
+    assert_eq!(log, "2 a b\n2 b a\ntrue function true\nfunction true\ntrue true\ntrue true\nundefined true");
+}
+
+#[test]
 fn move_before_validates_before_changing_the_tree() {
     let mut page = page("");
     let log = page.run(
