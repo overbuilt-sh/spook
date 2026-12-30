@@ -275,6 +275,7 @@ pub enum SvgColor {
     None,
     Current,
     Color(Color),
+    System(Color),
     /// Made from the current color.
     Mixed(Rc<[Token]>),
     /// The result of that.
@@ -287,7 +288,7 @@ pub enum SvgColor {
 impl SvgColor {
     pub fn resolve(&self, current: Color) -> Option<Color> {
         match self {
-            Self::Color(color) | Self::Derived(color) => Some(*color),
+            Self::Color(color) | Self::System(color) | Self::Derived(color) => Some(*color),
             Self::Current => Some(current),
             _ => None,
         }

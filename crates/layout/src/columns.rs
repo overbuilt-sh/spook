@@ -705,7 +705,22 @@ impl Layout<'_> {
             for (column, piece) in own_pieces {
                 let x = columns.start(column, *width, style.rtl);
                 filled.include_baselines(&piece, top);
-                filled.children.extend(piece.children.into_vec().into_iter().map(|mut child| {
+                let mut children = piece.children.into_vec();
+                let count = children.len();
+                if style.parts.as_ref().is_some_and(|p| p.column_marker.is_some())
+                    && let Some(first) = children.first_mut()
+                {
+                    // Columns are flattened here. Retain their boundaries even
+                    // when a single element is fragmented across several.
+                    let rect = Rect {
+                        x: -first.rect.x,
+                        y: -piece.rect.y - first.rect.y,
+                        width: columns.width,
+                        height: row_height,
+                    };
+                    first.scrolling.get_or_insert_with(Default::default).column = Some((rect, count));
+                }
+                filled.children.extend(children.into_iter().map(|mut child| {
                     child.shift([x, top + piece.rect.y]);
                     child
                 }));

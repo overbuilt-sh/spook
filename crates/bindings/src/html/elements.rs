@@ -204,7 +204,32 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             },
             |cx| set_word(cx, "draggable", ["false", "true"]),
         ),
-        Attr("spellcheck", |_| Ok(Value::TRUE), |cx| set_word(cx, "spellcheck", ["false", "true"])),
+        Attr("spellcheck", spellcheck, |cx| set_word(cx, "spellcheck", ["false", "true"])),
+        Attr("autocorrect", autocorrect, |cx| set_word(cx, "autocorrect", ["off", "on"])),
+        Attr(
+            "writingSuggestions",
+            |cx| {
+                let mut node = cx.this_node()?;
+                let enabled = {
+                    let document = cx.world.document.borrow();
+                    loop {
+                        let Some(element) = document.element(node) else { break true };
+                        // Only a missing attribute inherits; even invalid values enable suggestions.
+                        if let Some(value) = element.attr("writingsuggestions") {
+                            break !value.eq_ignore_ascii_case("false");
+                        }
+                        let Some(parent) = document.parent(node) else { break true };
+                        node = parent;
+                    }
+                };
+                cx.new_string(if enabled { "true" } else { "false" })
+            },
+            |cx| {
+                let (node, value) = (cx.this_node()?, cx.string(0)?);
+                mutation::set_attr(cx, node, "writingsuggestions", &value);
+                Ok(Value::Undefined)
+            },
+        ),
         Reflect(
             "autocapitalize",
             "autocapitalize",
@@ -276,6 +301,48 @@ pub fn is_editable(document: &Document, node: NodeId) -> bool {
         .chain(document.ancestors(node))
         .find_map(|n| document.element(n)?.attr("contenteditable"));
     set.is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+}
+
+/// <https://html.spec.whatwg.org/multipage/interaction.html#autocorrection>
+fn autocorrect(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let document = cx.world.document.borrow();
+    let element = document.element(node).unwrap();
+    if element.is_html("input") && matches!(element.input_type(), "password" | "email" | "url") {
+        return Ok(Value::FALSE);
+    }
+    let value = element.attr("autocorrect").or_else(|| {
+        if matches!(element.name.as_str(), "button" | "fieldset" | "input" | "output" | "select" | "textarea")
+        {
+            document.element(forms::owner(&document, node)?)?.attr("autocorrect")
+        } else {
+            None
+        }
+    });
+    Ok(value.is_none_or(|v| !v.eq_ignore_ascii_case("off")).into())
+}
+
+/// The reflected preference is separate from eligibility for checking text.
+/// <https://html.spec.whatwg.org/multipage/interaction.html#dom-spellcheck>
+fn spellcheck(cx: &mut Cx) -> JsResult {
+    let mut node = cx.this_node()?;
+    let document = cx.world.document.borrow();
+    while let Some(element) = document.element(node) {
+        match element.attr("spellcheck") {
+            Some(v) if v.is_empty() || v.eq_ignore_ascii_case("true") => return Ok(Value::TRUE),
+            Some(v) if v.eq_ignore_ascii_case("false") => return Ok(Value::FALSE),
+            _ => {}
+        }
+        if element.is_html("input") {
+            return Ok(matches!(element.input_type(), "text" | "search").into());
+        }
+        if element.is_html("textarea") || document.is_editing_host(node) {
+            return Ok(Value::TRUE);
+        }
+        let Some(parent) = document.parent(node) else { break };
+        node = parent;
+    }
+    Ok(Value::TRUE)
 }
 
 fn set_word(cx: &mut Cx, attribute: &str, words: [&str; 2]) -> JsResult {
@@ -650,11 +717,20 @@ fn image_size(cx: &mut Cx, axis: usize) -> JsResult {
 
 fn natural_size(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
-    let is_there = matches!(picture(cx)?, Some(crate::embedder::Picture::Loaded(..)));
-    let source = super::loads::image_source(cx, node).filter(|_| is_there);
-    let size = source.and_then(|source| {
-        let view = cx.view_of(node);
-        view.picture_size(&source, super::loads::density(cx, node))
+    let state = picture(cx)?;
+    let size = cx.world.window_for(node).and_then(|window| {
+        if window.loads.is_planned(node) {
+            return None;
+        }
+        let source = super::loads::image_source(cx, node)?;
+        let density = super::loads::density(cx, node);
+        match state {
+            Some(crate::embedder::Picture::Loaded(..)) => window.view.picture_size(&source, density),
+            Some(crate::embedder::Picture::Loading) => {
+                window.view.partial_picture_size(node, &source, density)
+            }
+            _ => None,
+        }
     });
     Ok(size.map_or(0.0, |size| size[axis]).into())
 }
@@ -915,8 +991,8 @@ pub const BASE: Interface = html(
             |cx| {
                 let node = cx.this_node()?;
                 let href = mutation::attr(cx, node, "href").unwrap_or_default();
-                let document = cx.world.info(node).url.borrow().clone();
-                let url = document.join(&href);
+                let fallback = cx.world.info(node).fallback_base();
+                let url = cx.world.resolve_against(node, &fallback, &href);
                 cx.new_string(url.as_ref().map_or(&href, |url| url.as_str()))
             },
             |cx| super::reflect::set(cx, "href", Url),
@@ -1498,11 +1574,7 @@ pub const FORM: Interface = html(
             Ok(Value::Undefined)
         }),
         Method("requestSubmit", 0, forms::request_submit),
-        Method("reset", 0, |cx| {
-            let node = cx.this_node()?;
-            forms::reset(cx, node, forms::Reset::Method);
-            Ok(Value::Undefined)
-        }),
+        Method("reset", 0, forms::reset_method),
         Method("checkValidity", 0, |cx| {
             let node = cx.this_node()?;
             Ok(forms::check_form(cx, node, false).into())

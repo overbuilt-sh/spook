@@ -202,6 +202,10 @@ pub fn cancel_frame(cx: &mut Cx) -> JsResult {
 /// Runs what waits for the next frame:
 /// <https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#run-the-animation-frame-callbacks>
 pub fn run_frames(cx: &mut Cx) {
+    // An animation callback requested by a video callback belongs to this frame.
+    if cx.world.wants_video_frame() {
+        super::media::run_video_frames(cx);
+    }
     let (mut frames, waiting): (Vec<_>, Vec<_>) =
         cx.world.frames.take().into_iter().partition(|(_, callback)| {
             let window = cx.vm.realm_of(*callback).map(|realm| cx.world.window_of(realm));

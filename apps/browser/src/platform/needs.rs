@@ -15,7 +15,8 @@ const SETTINGS: &str = "org.freedesktop.portal.Settings";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 
 /// Desktops only answer after a while, and windows cannot wait for that.
-static LAST: Mutex<Needs> = Mutex::new(Needs { less_motion: false, more_contrast: false });
+static LAST: Mutex<Needs> =
+    Mutex::new(Needs { less_motion: false, more_contrast: false, forced_colors: false });
 
 pub fn needs() -> Needs {
     *LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -65,5 +66,6 @@ fn read(session: &Connection) -> Needs {
     Needs {
         less_motion: is_one("reduced-motion").or_else(|| moves().map(|moves| !moves)).unwrap_or(false),
         more_contrast: is_one("contrast").unwrap_or(false),
+        forced_colors: false,
     }
 }

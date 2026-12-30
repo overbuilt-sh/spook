@@ -10,7 +10,7 @@ use super::script::{AnyParser, ReadyState};
 use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
 use super::tabs::{self, Errand, Tab};
-use super::{location, policy, script, trusted_types, user_activation};
+use super::{history, location, policy, script, trusted_types, user_activation};
 use crate::dom::{events, mutation};
 use crate::embedder::{
     CacheMode, Destination, Kind, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response,
@@ -276,6 +276,11 @@ fn show_blank(cx: &mut Cx, navigable: &Rc<Navigable>, creator: &Rc<Window>) {
     }
     show(cx, navigable, Source::from(blank, Markup::default(), policies), Some(creator));
     navigable.is_initial.set(true);
+    // Opening the initial blank document enables entries later, but does
+    // not activate a document. Lazy and eager Navigation reads must agree.
+    if let Some(window) = navigable.window() {
+        window.navigation.activation.take();
+    }
 }
 
 /// The opener policy of the page that a window is in, if both are of the same
@@ -348,6 +353,22 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
     let Some(parent) = cx.world.window_for(node) else { return };
     let source = mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty());
     let url = source.and_then(|src| cx.world.resolve(node, &src));
+    // Shared iframe/frame attribute processing updates the initial document
+    // before lazy loading or firing load. Keep its inherited origin and base.
+    if is_new
+        && let Some(blank) = url.as_ref()
+        && &blank[..url::Position::AfterPath] == "about:blank"
+        && markup_of(cx, node).is_none()
+    {
+        if (blank.query().is_some() || blank.fragment().is_some())
+            && let Some(window) = navigable.window()
+        {
+            cx.in_realm(window.realm, |cx| {
+                history::update(cx, blank.clone(), &Kind::Replace, None, None, false);
+            });
+        }
+        return loaded(cx, navigable, navigable.is_leaving());
+    }
     let load = FrameLoad { is_new, url, policy: referrer_policy(cx, node) };
     if loads::put_off(cx, node, Lazy::Frame(load.clone())) {
         return cancel(cx, navigable);
@@ -481,6 +502,7 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     if navigable.is_closed.replace(true) {
         return;
     }
+    session::discard_frame(cx, navigable);
     navigable.entries.forget_edits();
     if let Some(window) = navigable.window() {
         navigation::gone(cx, &window);
@@ -496,18 +518,37 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
 
 /// Gives up going elsewhere, here and in what is inside:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#nav-stop>
-pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) {
-    cancel(cx, navigable);
-    if let Some(window) = navigable.window() {
-        window.scripts.restore.set(None);
-        navigation::abort(cx, &window, None);
+/// Returns whether the caller can continue cleanup on the same stream.
+pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
+    let window = navigable.window();
+    let stream = window.as_ref().map(|w| w.scripts.rewrites.get());
+    let current = || {
+        window.as_ref().is_none_or(|w| navigation::is_active(w) && Some(w.scripts.rewrites.get()) == stream)
+    };
+    let can_stop = window.as_ref().is_none_or(|window| navigation::can_stop(window));
+    if can_stop {
+        cancel(cx, navigable);
     }
-    for child in cx.world.children(navigable) {
-        stop(cx, &child);
-        if let Some(window) = child.window().filter(|w| w.scripts.frame_load.get().is_some()) {
-            cx.in_realm(window.realm, script::abort_parser);
+    if let Some(window) = &window {
+        window.scripts.restore.set(None);
+        if can_stop {
+            navigation::abort_while(cx, window, current);
         }
     }
+    if !current() {
+        return false;
+    }
+    for child in cx.world.children(navigable) {
+        if stop(cx, &child)
+            && let Some(window) = child.window().filter(|w| w.scripts.frame_load.get().is_some())
+        {
+            cx.in_realm(window.realm, script::abort_parser);
+        }
+        if !current() {
+            return false;
+        }
+    }
+    true
 }
 
 fn cancel(cx: &mut Cx, navigable: &Navigable) {
@@ -533,6 +574,9 @@ pub fn plan(
     values: Vec<Value>,
     navigate: impl FnOnce(&mut Cx, &Rc<Navigable>) + 'static,
 ) {
+    // A new plan supersedes this form's previous task even if the target
+    // changed. A submission that never reaches this step leaves it intact.
+    forget_plans(cx, form);
     let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
     navigable.planned.set(plan);
     forget_lazy(cx, &navigable);
@@ -547,8 +591,7 @@ pub fn plan(
     });
 }
 
-/// A form does not navigate anything after all.
-pub fn forget_plans(cx: &Cx, form: NodeId) {
+fn forget_plans(cx: &Cx, form: NodeId) {
     for navigable in cx.world.navigables.borrow().iter() {
         if navigable.planned.get().is_some_and(|(_, of)| of == form) {
             navigable.planned.set(None);

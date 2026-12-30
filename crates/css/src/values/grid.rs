@@ -218,6 +218,7 @@ pub struct GridStyle {
     /// Axes bound to a finite range of the parent during layout.
     pub inherited_tracks: [bool; 2],
     pub lane_direction: LaneDirection,
+    pub lane_dense: bool,
     pub fit_tolerance: FitTolerance,
     pub columns: Template<LengthPercentage>,
     pub rows: Template<LengthPercentage>,

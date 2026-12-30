@@ -15,8 +15,17 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// Parts of texts in UTF-16 units, and what is behind them.
-pub type Highlights = HashMap<NodeId, (Range<u32>, Color)>;
+#[derive(Debug)]
+pub struct Highlight {
+    pub ranges: Vec<Range<u32>>,
+    pub background: Color,
+    pub ink: Option<Color>,
+    pub selection: bool,
+}
+
+/// Highlight layers in paint order, with sorted, disjoint UTF-16 ranges
+/// per text node. The user's selection comes after the named highlights.
+pub type Highlights = HashMap<NodeId, Vec<Highlight>>;
 
 /// What only the page around it knows.
 pub trait Host {

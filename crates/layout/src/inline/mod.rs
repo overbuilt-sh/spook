@@ -4,6 +4,7 @@
 //! chunks that cannot be split, and lines are filled with whole chunks.
 
 mod decoration;
+pub use decoration::highlight_underline;
 mod order;
 mod text;
 pub mod transform;

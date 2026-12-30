@@ -98,7 +98,7 @@ button, input, select, textarea, meter, progress { appearance: auto }
 button { overflow: visible }
 input[type="color" i] { width: 130px }
 input[type="range" i] {
-  inline-size: 130px; block-size: 16px; min-height: 0; padding: 0; margin: 2px; border: none;
+  min-height: 0; padding: 0; margin: 2px; border: none;
   border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default;
   overflow: visible
 }

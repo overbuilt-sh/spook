@@ -17,9 +17,9 @@ pub mod typed;
 mod values;
 
 pub use cascade::{
-    AnchorUse, Changes, ComputedStyle, CounterStyles, Edges, Effect, Effects, FontRequest, FontUnits,
-    Keyframe, Mixed, Moving, Needs, Outline, Owned, PARTS, PageStyle, Parts, StyleEngine, StyleInput,
-    StyleMap, Styles, TableStyle, ViewGroup, Viewport, tree_at,
+    AnchorUse, Changes, ComputedStyle, CounterStyles, CueClasses, CueStyle, Edges, Effect, Effects,
+    FontRequest, FontUnits, Keyframe, Mixed, Moving, Needs, Outline, Owned, PARTS, PageStyle, Parts,
+    StyleEngine, StyleInput, StyleMap, Styles, TableStyle, ViewGroup, Viewport, tree_at,
 };
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
@@ -33,7 +33,7 @@ pub use selectors::{
     PseudoElement, SelectorList, Specificity, Tree as SelectorTree, named_view_pseudo, parse_selector_list,
     valid_view_type,
 };
-pub use source_set::{SourceChoice, choose_source};
+pub use source_set::{SourceChoice, choose_source, choose_source_with_width};
 pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
 };
@@ -45,9 +45,9 @@ pub use typed::{
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,
     Float, FontFamily, FontStyle, FontUnit, Language, LengthPercentage, LineHeight, ListStyle, Longhand,
-    MouseCursor, Overflow, PointerEvents, Position, ReadingFlow, Size, TextAlign, TextStyle, UnicodeBidi,
-    UserSelect, VerticalAlign, WhiteSpace, WritingMode, align, anchor, background, border_image, clamp,
-    color_space, columns, container, content, decoration, easing, emphasis, filter, font, grid, image,
-    inline, link, longhands, math, mix, motion, names, page, path, position_try, registered, scheme, scroll,
-    shape, svg, text, transform, writing,
+    MarkerMode, MouseCursor, Overflow, PointerEvents, Position, ReadingFlow, ScrollMarkerGroup, Size,
+    TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign, WhiteSpace, WritingMode, align, anchor,
+    background, border_image, clamp, color_space, columns, container, content, decoration, easing, emphasis,
+    filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page, path, position_try,
+    registered, scheme, scroll, shape, svg, text, transform, writing,
 };

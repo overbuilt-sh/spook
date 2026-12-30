@@ -46,17 +46,28 @@ pub enum Act {
 pub fn show(world: &World) -> bool {
     let mut goes_on = false;
     for (node, media) in world.players.all() {
-        let Some(window) = world.window_for(node) else { continue };
-        let is_film = {
-            let document = world.document.borrow();
-            let element = document.element(node).filter(|element| element.attr("controls").is_some());
-            element.map(|element| element.is_html("video"))
-        };
-        let look = is_film.map(|is_film| Look { is_film, ..media.look() });
-        goes_on |= look.is_some_and(|look| look.is_playing);
-        window.view.show_controls(node, look);
+        goes_on |= show_one(world, node, &media);
     }
     goes_on
+}
+
+fn show_one(world: &World, node: NodeId, media: &Media) -> bool {
+    let Some(window) = world.window_for(node) else { return false };
+    let is_film = {
+        let document = world.document.borrow();
+        let element = document.element(node).filter(|element| element.attr("controls").is_some());
+        element.map(|element| element.is_html("video"))
+    };
+    let look = is_film.map(|is_film| Look { is_film, ..media.look() });
+    window.view.show_controls(node, look);
+    look.is_some_and(|look| look.is_playing)
+}
+
+/// A resize or paint can follow script before the next periodic update.
+pub(crate) fn changed(world: &World, node: NodeId) {
+    if let Some(media) = world.players.of(node) {
+        show_one(world, node, &media);
+    }
 }
 
 /// Does what a user wants.
