@@ -11,9 +11,9 @@ use crate::{Error, Load, Place, Request, Response, Url};
 use spook_policy::Space;
 
 pub type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
-/// Inspect the response once at least this many body bytes have arrived.
+/// Inspect once when the accumulated body has enough bytes for its format.
 /// The callback borrows the ordinary load buffer and must not block.
-pub type Prefix = (usize, Box<dyn FnOnce(&Response) + Send>);
+pub type Prefix = (fn(&[u8]) -> bool, Box<dyn FnOnce(&Response) + Send>);
 pub type Tell = Box<dyn FnMut(Event) + Send>;
 /// Hears of each connection of a stream once that is over.
 pub type Ended = Box<dyn Fn(Load) + Send>;

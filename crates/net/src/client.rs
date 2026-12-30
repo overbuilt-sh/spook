@@ -262,7 +262,7 @@ impl Client {
                 return Err(Error::TooLarge);
             }
             response.body.extend_from_slice(&bytes);
-            if prefix.as_ref().is_some_and(|(min, _)| response.body.len() >= *min)
+            if prefix.as_ref().is_some_and(|(ready, _)| ready(&response.body))
                 && let Some((_, inspect)) = prefix.take()
             {
                 inspect(&response);
