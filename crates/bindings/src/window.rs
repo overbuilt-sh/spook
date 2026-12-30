@@ -514,6 +514,9 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     window.timeline.began(name, origin.load);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     session::enter(cx, &window, origin.coming);
+    if kept.is_some() {
+        navigation::taken_over(cx, &window);
+    }
     if let Some(refresh) = origin.refresh {
         refresh::plan(cx, document, &refresh);
     }
@@ -557,10 +560,7 @@ struct Inside {
 fn replace(vm: &mut Vm, world: &Rc<World>, parts: Parts, old: &Window) -> Rc<Window> {
     // These are about the document.
     old.platform.cache.borrow_mut().retain(|(name, _)| {
-        !matches!(
-            *name,
-            "activation" | "activeViewTransition" | "customElements" | "history" | "navigation" | "status"
-        )
+        !matches!(*name, "activation" | "activeViewTransition" | "customElements" | "history" | "status")
     });
     let inside = Inside {
         global: old.global,

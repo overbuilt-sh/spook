@@ -849,6 +849,29 @@ fn the_same_address_replaces_the_entry_only_for_a_source_of_the_same_origin() {
 }
 
 #[test]
+fn navigation_and_its_listeners_outlive_the_empty_document_of_a_frame() {
+    let markup = "<iframe name=own src=child.html></iframe>
+        <a target=own href='child.html#link'>go</a><a target=own href=other.html>go</a>
+        <script>
+            var seen = [], nav = frames[0].navigation, empty = [nav.currentEntry, nav.activation].join();
+            nav.onnavigate = e => seen.push(e.navigationType, e.destination.sameDocument);
+            nav.addEventListener('currententrychange', () => seen.push('change'));
+        </script>";
+    let mut page = Page::new(markup, &[("child.html", "<body>child"), ("other.html", "<body>other")]);
+    // Loading the first document is not heard.
+    let state = "[empty, seen.length, nav === frames[0].navigation, nav.entries().length,
+        nav.currentEntry.url, nav.activation.entry === nav.currentEntry].join()";
+    assert_eq!(page.eval(state), ",,0,true,1,https://example.org/dir/child.html,true");
+    page.run("document.links[0].click()");
+    assert_eq!(page.eval("seen.join()"), "push,true,change");
+    // Only the empty document shares its window with the next one.
+    page.run("seen.length = 0; document.links[1].click()");
+    assert_eq!(page.eval("[seen.join(), nav === frames[0].navigation].join()"), "push,false,false");
+    page.run("seen.length = 0; frames[0].location.hash = 'more'");
+    assert_eq!(page.eval("seen.length"), "0");
+}
+
+#[test]
 fn a_form_without_a_body_stays_in_the_document_when_only_the_fragment_is_new() {
     let markup = "<iframe name=own src='child.html?q=1'></iframe>
         <form target=own action='child.html#part'><input name=q value=1></form>";
