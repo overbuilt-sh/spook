@@ -42,6 +42,7 @@ impl Entry {
 
 #[derive(Default)]
 pub(super) struct Collection {
+    styles: spook_css::CueClasses,
     ordered: Vec<Entry>,
     next: u64,
     active: Option<Active>,
@@ -67,6 +68,7 @@ impl Collection {
     pub(super) fn trace(&self, tracer: &mut Tracer) {
         // The active entries are always a subset of these.
         self.ordered.iter().for_each(|entry| tracer.value(entry.object));
+        tracer.add_bytes(self.styles.rule_bytes());
         let active = self.active.as_ref().map_or(0, |set| set.entries.capacity());
         tracer.add_bytes((self.ordered.capacity() + active) * size_of::<Entry>());
         tracer.add_bytes(self.ends.as_ref().map_or(0, |ends| ends.capacity() * size_of::<usize>()));
@@ -87,7 +89,7 @@ impl Collection {
 
     pub(super) fn append_captions(
         &self,
-        out: &mut Vec<webvtt::Caption>,
+        out: &mut Vec<(webvtt::Caption, spook_css::CueClasses)>,
         remaining: &mut usize,
         auto_line: f64,
         time: f64,
@@ -125,12 +127,13 @@ impl Collection {
                 if let Some(at) = wake {
                     *next = Some(next.map_or(at, |old| old.min(at)));
                 }
-                out.push(caption);
+                out.push((caption, self.styles.clone()));
             }
         }
     }
 
     pub(super) fn clear_file(&mut self) {
+        self.styles = Default::default();
         self.changed();
         self.ordered.retain(|entry| {
             if entry.from_file {
@@ -308,8 +311,11 @@ pub(super) fn load(cx: &mut Cx, track: &Track, owner: Value, file: webvtt::File)
         order += 1;
     }
     cx.vm.give_way()?;
+    let styles = spook_css::CueClasses::from_webvtt(&file.styles);
+    cx.vm.add_external_bytes(styles.rule_bytes());
     let mut cues = track.cues.borrow_mut();
     cues.changed();
+    cues.styles = styles;
     cues.next = order;
     cues.ordered.extend(entries);
     // Files can be in reverse order. Inserting each entry separately could

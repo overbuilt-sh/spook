@@ -271,6 +271,12 @@ pub(super) type Key = (u8, u32, bool, u32, Specificity, u32, usize);
 
 const UNLAYERED: u32 = u32::MAX / 2;
 
+pub(super) fn track_key(important: bool, specificity: Specificity) -> Key {
+    // File sheets follow document sheets. Stable sorting preserves their
+    // internal declaration order when all other cascade keys tie.
+    key(Origin::Author, important, 0, false, UNLAYERED, specificity, usize::MAX)
+}
+
 fn key(
     origin: Origin,
     important: bool,
@@ -972,6 +978,7 @@ impl StyleEngine {
         std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
 
         let cue_defaults = std::cell::OnceCell::new();
+        let mut rules = Vec::new();
         type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
         let mut classes: Vec<CueRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
@@ -1036,6 +1043,15 @@ impl StyleEngine {
                         )
                     });
                     cue_sized = matched.iter().any(|(_, d)| d.property == Longhand::FontSize);
+                    // Preserve the document winners' priority for later
+                    // comparison with each track. Their values are already
+                    // on the computed cue, so they need no paint override.
+                    for property in super::cue::PROPERTIES {
+                        let keys = matched.iter().filter(|(_, d)| d.property == property).map(|m| m.0);
+                        if let Some(key) = keys.max() {
+                            rules.push((key, None, property, CueStyle::default()));
+                        }
+                    }
                     if !matched.is_empty() {
                         // Cascade the defaults so transparent and currentColor
                         // remain distinct from an absent declaration.
@@ -1080,9 +1096,8 @@ impl StyleEngine {
             }
             style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(|s| Parts::of(s, cue_sized));
         }
-        if !classes.is_empty() {
+        if !classes.is_empty() || !rules.is_empty() {
             let parent = style.parts.as_ref().and_then(|p| p.cue.as_deref()).unwrap_or(&style);
-            let mut rules = Vec::new();
             for (name, mut matched) in classes {
                 matched.retain(|(_, d)| {
                     matches!(
@@ -1101,13 +1116,7 @@ impl StyleEngine {
                 let part = Some(PseudoElement::Cue);
                 let (computed, _) = compute(&mut matched, Some(&style), parent, root, &[], part);
                 // Class, voice and language rules compete in the same cascade.
-                for property in [
-                    Longhand::Color,
-                    Longhand::BackgroundColor,
-                    Longhand::FontWeight,
-                    Longhand::FontStyle,
-                    Longhand::DecorationLine,
-                ] {
+                for property in super::cue::PROPERTIES {
                     let Some((key, _)) = matched.iter().rev().find(|(_, d)| d.property == property) else {
                         continue;
                     };
@@ -1119,12 +1128,12 @@ impl StyleEngine {
                         Longhand::FontStyle => value.slant = Some(computed.font_style),
                         _ => value.underline = Some(computed.own_decoration().is_some_and(|d| d.lines.under)),
                     }
-                    rules.push((*key, (name.clone(), value)));
+                    rules.push((*key, Some(name.clone()), property, value));
                 }
             }
-            rules.sort_by_key(|(key, _)| *key);
+            rules.sort_by_key(|rule| rule.0);
             if !rules.is_empty() {
-                let classes = CueClasses(Some(rules.into_iter().map(|(_, rule)| rule).collect()));
+                let classes = CueClasses(Some(rules.into()));
                 for target in std::iter::once(&mut style).chain(&mut base) {
                     Rc::make_mut(target.parts.get_or_insert_default()).cue_classes = classes.clone();
                 }

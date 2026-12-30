@@ -32,7 +32,7 @@ pub struct Decks {
 }
 
 impl Decks {
-    pub fn set_captions(&mut self, node: NodeId, cues: Vec<spook_html::webvtt::Caption>) -> bool {
+    pub fn set_captions(&mut self, node: NodeId, cues: Vec<captions::TrackCue>) -> bool {
         if cues.is_empty() {
             return self.captions.remove(&node).is_some();
         }

@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub const MAX_FILE_BYTES: usize = 4 << 20;
 const MAX_CUES: usize = 16_384;
 const MAX_REGIONS: usize = 256;
+const MAX_STYLE_BLOCKS: usize = 16;
+const MAX_STYLE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FileError {
@@ -19,6 +21,9 @@ pub enum FileError {
 pub struct File {
     pub cues: Vec<Cue>,
     pub regions: Vec<Region>,
+    /// Complete pre-cue sheets in source order. Never concatenate blocks:
+    /// an unterminated CSS construct must not consume the following sheet.
+    pub styles: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -241,6 +246,7 @@ pub fn parse_file(bytes: &[u8]) -> Result<File, FileError> {
     while lines.next_if(body).is_some() {}
     let mut file = File::default();
     let mut regions = HashMap::new();
+    let mut style_bytes = MAX_STYLE_BYTES;
     while let Some(first) = lines.next() {
         if first.is_empty() {
             continue;
@@ -253,7 +259,28 @@ pub fn parse_file(bytes: &[u8]) -> Result<File, FileError> {
             // NOTE, STYLE, REGION, or a block without timings.
             // A definition starts on the second nonempty line. The arrow
             // case above takes precedence: REGION can also be a cue id.
-            if first.trim_ascii_end() == "REGION" && file.cues.is_empty() && lines.peek().is_some_and(body) {
+            if first.trim_ascii_end() == "STYLE" && file.cues.is_empty() {
+                let mut sheet = String::new();
+                let mut fits = file.styles.len() < MAX_STYLE_BLOCKS;
+                while let Some(line) = lines.next_if(body) {
+                    let bytes = line.len() + usize::from(!sheet.is_empty());
+                    if !fits || bytes > style_bytes {
+                        fits = false;
+                        continue;
+                    }
+                    style_bytes -= bytes;
+                    if !sheet.is_empty() {
+                        sheet.push('\n');
+                    }
+                    sheet.push_str(line);
+                }
+                if fits && !sheet.is_empty() {
+                    file.styles.push(sheet);
+                }
+            } else if first.trim_ascii_end() == "REGION"
+                && file.cues.is_empty()
+                && lines.peek().is_some_and(body)
+            {
                 if file.regions.len() >= MAX_REGIONS {
                     return Err(FileError::TooLarge);
                 }

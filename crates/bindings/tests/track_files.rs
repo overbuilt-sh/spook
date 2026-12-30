@@ -91,6 +91,22 @@ fn automatic_selection_notifies_once_and_switches_default_files() {
 }
 
 #[test]
+fn embedded_styles_never_load_resources_or_enter_document_css() {
+    let source = "WEBVTT\n\nSTYLE\n@import 'other.css';\n\
+        @font-face { font-family: remote; src: url(other.woff) }\n\
+        body { color: red }\n::cue { background: url(other.png); color: green }\n\n\
+        00:00.000 --> 00:01.000\nHello";
+    let mut page = Page::new(VIDEO, &[("one.vtt", source)]);
+    let script = "const node = document.querySelector('track');
+        const before = getComputedStyle(document.body).color;
+        node.onload = () => console.log(node.track.cues[0].text, document.styleSheets.length,
+            getComputedStyle(document.body).color === before);
+        node.track.mode = 'showing'";
+    assert_eq!(page.run(script), "Hello 0 true");
+    assert_eq!(page.host.seen.borrow().len(), 1);
+}
+
+#[test]
 fn file_region_settings_resolve_to_shared_mutable_objects() {
     let source = "WEBVTT\n\nREGION\nid:r width:10%\n\n\
         REGION\nid:r width:65.5% lines:4 scroll:up\nregionanchor:10%,75% viewportanchor:20%,90%\n\n\

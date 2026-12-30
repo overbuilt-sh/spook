@@ -14,7 +14,7 @@ use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
 use spook_animation::{Animations, Handle, Target};
 use spook_css::font::FontFace;
-use spook_css::{ComputedStyle, Declaration};
+use spook_css::{ComputedStyle, CueClasses, Declaration};
 use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
@@ -1123,7 +1123,7 @@ pub trait Embedder {
     fn show_film(&self, _node: NodeId, _film: Option<(spook_media::Screen, [u32; 2])>) {}
 
     /// Active video cue boxes in track order. An empty list clears the overlay.
-    fn show_captions(&self, _node: NodeId, _cues: Vec<spook_html::webvtt::Caption>) {}
+    fn show_captions(&self, _node: NodeId, _cues: Vec<(spook_html::webvtt::Caption, CueClasses)>) {}
 
     /// Says what the controls of a `<video>` or `<audio>` show, if it has any.
     fn show_controls(&self, _node: NodeId, _look: Option<crate::media_controls::Look>) {}
