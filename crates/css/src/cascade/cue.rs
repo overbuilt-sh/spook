@@ -113,6 +113,11 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle, Shadows)> {
                 (Longhand::TextWrapMode, Value::Flag(wraps)) => style.wraps = Some(wraps),
                 (Longhand::Color, Value::Color(c)) => style.color = Some(c),
                 (Longhand::BackgroundColor, Value::Color(c)) => style.background = Some(c),
+                // A valid background shorthand without a color resets it.
+                // None would instead let an earlier background show through.
+                (Longhand::BackgroundColor, Value::Initial | Value::Unset) => {
+                    style.background = Some(crate::Color::TRANSPARENT)
+                }
                 (Longhand::FontWeight, Value::FontWeight(w)) => style.weight = Some(w),
                 (Longhand::FontStyle, Value::FontStyle(s)) => style.slant = Some(s),
                 (Longhand::DecorationLine, Value::DecorationLines(lines)) => {

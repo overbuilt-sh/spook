@@ -537,6 +537,45 @@ fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
 }
 
 #[test]
+fn embedded_style_cascade_priority_with_multiple_blocks_and_page_layers() {
+    use spook_css::CueClasses;
+    for (page_rule, priority) in [
+        ("::cue { color: red }", ""),
+        ("@layer { ::cue { color: red !important } }", "!important"),
+    ] {
+        let reset = "::cue { opacity: 1; background: black; font: 9px Ahem, sans-serif }";
+        let css = format!("{reset} {page_rule}");
+        let page = Page::new(&css, "<video></video>");
+        let video = page.styles.map().get(&page.node("video")).unwrap();
+        let parts = video.parts.as_ref().unwrap();
+        let track = CueClasses::from_webvtt(&[
+            format!("::cue {{ opacity: .5; }}\n::cue {{ color: green {priority}; }}"),
+            "::cue {\n    background: green;\n}".into(),
+        ]);
+        let root = parts.cue_classes.with_track(&track).root_style();
+        let green = Some(Color::rgb(0, 128, 0));
+        assert_eq!((root.color, root.background, root.opacity), (green, green, Some(128)));
+        assert_eq!(parts.cue.as_ref().unwrap().color, Color::rgb(255, 0, 0));
+        assert!(parts.cue_line_height);
+    }
+}
+
+#[test]
+fn embedded_background_resets_compete_with_longhands_without_accepting_urls() {
+    let background = |body: &str| {
+        let sheet = format!("::cue {{ background-color: green; {body} }}");
+        spook_css::CueClasses::from_webvtt(&[sheet]).root_style().background
+    };
+    for body in ["background: none", "background: no-repeat", "background-color: unset"] {
+        assert_eq!(background(body), Some(Color::TRANSPARENT));
+    }
+    for body in ["background: url(remote)", "background: bogus", "background: red green"] {
+        assert_eq!(background(body), Some(Color::rgb(0, 128, 0)));
+    }
+    assert_eq!(background("background: none !important; background-color: red"), Some(Color::TRANSPARENT));
+}
+
+#[test]
 fn track_layers_reopen_page_layers_and_reverse_for_important() {
     let page = Page::new(
         "@layer first, last;
@@ -555,7 +594,8 @@ fn track_layers_reopen_page_layers_and_reverse_for_important() {
     let green = Some(Color::rgb(0, 128, 0));
     let red = Some(Color::rgb(255, 0, 0));
     let root = merged.root_style();
-    assert_eq!((root.color, root.background), (green, None));
+    // The embedded important background wins before comparing page layers.
+    assert_eq!((root.color, root.background), (green, green));
     let hot = merged.resolve(&[vec!["hot".into()]]);
     assert_eq!((hot.color, hot.background), (red, green));
     let same = spook_css::CueClasses::from_webvtt(&[
