@@ -24,6 +24,8 @@ pub(super) struct Transition {
     /// What shows until the new state is there.
     held: Option<Snapshot>,
     is_active: bool,
+    /// Whether something of another site is in any of the pictures.
+    has_foreign: bool,
     /// Whether a new element has no box any more, so that this cannot go on.
     is_lost: bool,
     named: Vec<Captured>,
@@ -260,6 +262,8 @@ impl View {
         let Some(found) = self.named_elements(&frame, root) else { return false };
         let (list, background) = (&frame.painting.list, frame.painting.background);
         let list = if self.has_embedded() { self.drawing() } else { list.clone() };
+        let is_mark = |item: &DisplayItem| matches!(item, DisplayItem::Embedded(..));
+        let mut has_foreign = list.items.iter().any(is_mark);
         let mut rasterizer = Rasterizer::new(self.fonts.glyphs());
         let size = [viewport.width, viewport.height];
         let scene = spook_graphics::Scene::new(list, background, self.page_scroll());
@@ -273,7 +277,8 @@ impl View {
         for Found { node, name, classes, size, matrix, place } in found {
             let is_whole = node == root && !is_clear && nodes.len() == 1;
             let items = self.with_documents(self.alone(&frame, root, node, &|node| nodes.contains(&node)));
-            let is_foreign = items.iter().any(|item| matches!(item, DisplayItem::Embedded(..)));
+            let is_foreign = items.iter().any(is_mark);
+            has_foreign |= is_foreign;
             let picture = if is_whole {
                 Some(held.clone())
             } else {
@@ -284,8 +289,16 @@ impl View {
             named.push(Captured { index: 0, name, classes, old, new: None });
         }
         let held = (!is_clear).then_some(held);
-        let transition =
-            Transition { root, viewport, held, is_active: false, is_lost: false, named, parts: Vec::new() };
+        let transition = Transition {
+            root,
+            viewport,
+            held,
+            is_active: false,
+            has_foreign,
+            is_lost: false,
+            named,
+            parts: Vec::new(),
+        };
         self.transition.set(Some(Box::new(transition)));
         self.surface_changed();
         true
@@ -461,6 +474,17 @@ impl View {
             hits.find(point, [0.0; 2], there, |live| live.get().transform, |_, _, _, _| Some(transition.root))
         };
         self.with_transition(is_hit)?
+    }
+
+    #[cfg(test)]
+    pub fn keeps_pictures(&self) -> bool {
+        self.with_transition(|_| ()).is_some()
+    }
+
+    /// Whether pictures of a transition show something of another site, which
+    /// nothing in them tells any more.
+    pub(super) fn keeps_foreign(&self) -> bool {
+        self.with_transition(|transition| transition.has_foreign).unwrap_or(false)
     }
 
     /// The elements that only show in the tree above the page.
@@ -649,6 +673,7 @@ impl View {
                 DisplayItem::PushEffects(_) if has_foreign => {
                     items.push(DisplayItem::PushBlend(BlendMode::Normal));
                 }
+                DisplayItem::Backdrop { groups, .. } if has_foreign && !groups.is_empty() => {}
                 item => items.push(item.clone()),
             }
         }

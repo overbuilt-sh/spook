@@ -721,7 +721,8 @@ impl View {
         // Filters could mislead about what other sites show, or measure it, so
         // these are drawn in between two filtered parts.
         let is_filter = |item: &DisplayItem| matches!(item, DisplayItem::PushEffects(_));
-        let first = open.iter().position(is_filter).filter(|_| self.is_foreign(node, child));
+        let is_foreign = self.is_foreign(node, child) || child.keeps_foreign();
+        let first = open.iter().position(is_filter).filter(|_| is_foreign);
         let filtered = first.map(|first| open.split_off(first));
         if let Some(filtered) = &filtered {
             items.extend(filtered.iter().map(|_| DisplayItem::Pop));
@@ -748,7 +749,7 @@ impl View {
             items.extend_from_slice(&filtered);
             open.extend(filtered);
         }
-        if width > 0.0 && height > 0.0 && self.is_foreign(node, child) {
+        if width > 0.0 && height > 0.0 && is_foreign {
             items.push(DisplayItem::Embedded(node.to_bits(), [x, y, width, height]));
         }
     }

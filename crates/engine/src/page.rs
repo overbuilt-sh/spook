@@ -2181,6 +2181,24 @@ fn view_transition_uses_css_animations() {
     assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
 }
 
+#[test]
+fn ended_transitions_keep_no_pictures() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html("<style>html { background:red }</style><iframe></iframe>", None);
+    let view = page.shown.view.clone();
+    let mut pixels = [0; 24 * 24 * 4];
+    for is_shown in [false, true] {
+        assert!(view.capture_transition());
+        assert!(page.render(&mut pixels, 24, 24, 1.0));
+        let list = Arc::downgrade(&view.drawing());
+        assert!(!is_shown || view.activate_transition());
+        view.end_transition();
+        assert!(!view.keeps_pictures());
+        assert!(page.render(&mut pixels, 24, 24, 1.0));
+        assert!(list.upgrade().is_none());
+    }
+}
+
 impl Shown {
     /// What scripts wait for, here and in workers.
     fn rest(&self) -> Rest {

@@ -491,3 +491,71 @@ fn classes_and_types_choose_groups() {
     assert_eq!(page.evaluate("part('group', 'a').backgroundColor").unwrap(), "rgb(255, 0, 0)");
     assert_eq!(page.evaluate("part('group', 'a').color").unwrap(), "rgb(0, 0, 255)");
 }
+
+#[test]
+fn paused_transitions_let_the_page_rest() {
+    let mut page = started(
+        "#a { view-transition-name: a; width: 8px; height: 8px; background: red }",
+        "<div id=a></div>",
+        "a.style.width = '16px'",
+    );
+    page.run_until(Duration::from_secs(2), &mut |page| {
+        color_at(page, 4, 4);
+        page.is_at_rest()
+    });
+    assert!(page.is_at_rest());
+    assert_eq!(page.evaluate("document.activeViewTransition === t").unwrap(), "true");
+}
+
+#[test]
+fn frames_have_transitions_of_their_own() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } iframe { border: 0; width: 12px; height: 12px; display: block }
+         </style><iframe id=f srcdoc='<style>html { background: red }
+         ::view-transition-group(root) { animation-play-state: paused }
+         ::view-transition-old(root) { animation: none }
+         ::view-transition-new(root) { animation: none; opacity: 0 }</style>'></iframe>
+         <script>state = ''; onload = () => {
+             const inner = f.contentDocument;
+             t = inner.startViewTransition(() => { inner.documentElement.style.background = 'blue' });
+             t.waitUntil(new Promise(() => {}));
+             t.ready.then(() => state = 'ready', e => state = e.name)
+         }</script>",
+        None,
+    );
+    wait_for(&mut page, "state === 'ready'");
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+    assert_eq!(color_at(&mut page, 18, 18), WHITE);
+    page.evaluate("t.skipTransition()").unwrap();
+    assert_eq!(color_at(&mut page, 4, 4), BLUE);
+}
+
+/// A filter could say something about what the other site shows.
+#[test]
+fn filters_leave_pictures_of_other_sites_alone() {
+    for (sandbox, expected) in [("", [0, 255, 255]), ("sandbox", RED)] {
+        for (old, new) in [(1, 0), (0, 1)] {
+            let mut page = Page::new(24.0, 24.0);
+            page.load_html(
+                &format!(
+                    "<!doctype html><style>html {{ view-transition-name: none }} body {{ margin: 0 }}
+                     iframe {{ display: block; border: 0; width: 12px; height: 12px; view-transition-name: f }}
+                     ::view-transition-group(f) {{ animation-play-state: paused }}
+                     ::view-transition-image-pair(f) {{ filter: invert(1) }}
+                     ::view-transition-old(f) {{ animation: none; opacity: {old} }}
+                     ::view-transition-new(f) {{ animation: none; opacity: {new} }}</style>
+                     <iframe {sandbox} srcdoc='<style>html {{ background: red }}</style>'></iframe>
+                     <script>state = ''; onload = () => {{
+                         t = document.startViewTransition();
+                         t.waitUntil(new Promise(() => {{}}));
+                         t.ready.then(() => state = 'ready', e => state = e.name)
+                     }}</script>"
+                ),
+                None,
+            );
+            wait_for(&mut page, "state === 'ready'");
+            assert_eq!(color_at(&mut page, 4, 4), expected, "{sandbox} {old} {new}");
+        }
+    }
+}
