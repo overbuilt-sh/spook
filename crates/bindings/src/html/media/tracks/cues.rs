@@ -353,13 +353,21 @@ pub(super) fn retime(cx: &Cx, cue: &Cue) {
     }
 }
 
+fn remove_entry(cx: &mut Cx, track: &Track, object: Value) {
+    let removed = track.cues.borrow_mut().take(object);
+    if track.mode.get() == "showing" && removed.is_some_and(|entry| entry.active) {
+        timeline::redraw(cx, track);
+    } else {
+        timeline::changed(cx, track);
+    }
+}
+
 pub(super) fn add(cx: &mut Cx) -> JsResult {
     let object = cx.arg(0);
     let Some(cue) = cx.state_of::<Cue>(object) else { return cx.type_error("Expected a TextTrackCue") };
     let track = cx.state::<Track>()?;
     if let Some(old) = cx.state_of::<Track>(cue.track.get()) {
-        old.cues.borrow_mut().take(object);
-        timeline::changed(cx, &old);
+        remove_entry(cx, &old, object);
     }
     cue.track.set(cx.this);
     let mut cues = track.cues.borrow_mut();
@@ -378,9 +386,8 @@ pub(super) fn remove(cx: &mut Cx) -> JsResult {
     if cue.track.get() != cx.this {
         return cx.throw("NotFoundError", "The cue does not belong to this track");
     }
-    track.cues.borrow_mut().take(object);
+    remove_entry(cx, &track, object);
     cue.track.set(Value::Null);
-    timeline::changed(cx, &track);
     Ok(Value::Undefined)
 }
 
