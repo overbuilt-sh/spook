@@ -112,6 +112,108 @@ fn with_frame(server: &Server, src: &str, attributes: &str) -> Page {
     page
 }
 
+const SMALL_IMAGE: &str =
+    "data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/>";
+const LARGE_IMAGE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
+
+fn responsive_page(server: &Server, markup: &str) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<!doctype html>{markup}<script>
+         const log = [];
+         photo.onload = photo.onerror = e => log.push(e.type + ':' + photo.naturalWidth);
+         const decode = name => photo.decode().then(
+             () => log.push(name + ':ok'), e => log.push(name + ':' + e.name));
+         </script>"
+    );
+    page.load_html(&html, Some(server.url.join("feed").unwrap()));
+    page
+}
+
+#[test]
+fn resizing_back_to_the_displayed_image_discards_the_pending_load_event() {
+    for markup in [
+        format!(
+            "<picture><source media='(min-width:300px)' srcset='/'>
+             <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+        ),
+        format!("<img id=photo sizes='100vw' srcset=\"{SMALL_IMAGE} 200w, / 400w\">"),
+    ] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, &markup);
+        page.wait();
+        assert_eq!(run(&mut page, "log.length"), "1");
+        page.resize(400.0, 100.0);
+        wait_for(&mut page, |_| server.has_seen("/"));
+        page.poll();
+        run(&mut page, "log.length = 0; decode('shown')");
+        wait_for(&mut page, |page| run(page, "log.join()") == "shown:ok");
+        let shown = run(&mut page, "photo.currentSrc");
+        page.resize(200.0, 100.0);
+        page.poll();
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+        assert_eq!(run(&mut page, "log.join()"), "shown:ok");
+    }
+}
+
+#[test]
+fn changing_source_media_during_decode_only_completes_the_matching_picture() {
+    let server = serve_as("image/svg+xml", "");
+    let markup = format!(
+        "<picture><source id=offer media='(min-width:100px)' srcset='/'>
+         <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+    );
+    let mut page = responsive_page(&server, &markup);
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('old'); offer.media = '(min-width:500px)'; decode('new'); 0").unwrap();
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+    assert_eq!(run(&mut page, "photo.naturalHeight"), "10");
+}
+
+#[test]
+fn a_picture_can_gain_its_first_matching_source_after_resize() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture><source media='(min-width:300px)' srcset='/'><img id=photo></picture>",
+    );
+    page.wait();
+    run(&mut page, "log.length = 0");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/"));
+    run(&mut page, "decode('first')");
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "first:ok,load:40");
+}
+
+#[test]
+fn resizing_without_a_loaded_fallback_reports_failure_and_rejects_the_old_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(&server, "<img id=photo sizes='100vw' srcset='/ 200w, /broken 400w'>");
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.poll();
+    page.evaluate("decode('old'); 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/broken"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "error:0,old:EncodingError");
+    assert_eq!(run(&mut page, "[photo.complete,photo.naturalWidth].join()"), "true,0");
+    page.resize(200.0, 100.0);
+    run(&mut page, "decode('retry')");
+    page.wait();
+    assert_eq!(run(&mut page, "log.slice(2).sort().join()"), "load:40,retry:ok");
+}
+
 #[test]
 fn a_foreign_named_anchor_does_not_consume_a_pending_fragment() {
     for action in ["none", "host", "script"] {

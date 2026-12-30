@@ -279,8 +279,20 @@ pub fn screen_changed(cx: &mut Cx) {
             && !window.loads.is_planned(image)
             && let Some(source) = source_of(cx, image, &next)
         {
-            window.loads.wait(image, What::Next(source));
+            // Only a loaded fallback can mask a replacement failure. When
+            // the old request was still loading, the new one owns its load
+            // delay and must report an error if it fails.
+            if image_source(cx, image).as_ref() == Some(&source) {
+                window.loads.wait(image, What::Picture(source, !is_lazy(cx, image)));
+            } else {
+                window.loads.wait(image, What::Next(source));
+            }
         }
+    }
+    // Observe a changed current request before another resize can select
+    // the original URL again. A retained, displayed fallback is still valid.
+    if !window.loads.decoding.borrow().is_empty() {
+        decoded(cx);
     }
 }
 
@@ -585,6 +597,11 @@ pub fn progress(cx: &mut Cx) {
     let mut done = Vec::new();
     for (node, what) in waiting {
         let result = match &what {
+            What::Picture(source, _)
+                if has_choice(cx, node) && image_source(cx, node).as_ref() != Some(source) =>
+            {
+                continue;
+            }
             What::Picture(source, _) => match cx.view().picture(source) {
                 Picture::Loading => None,
                 Picture::Failed => Some(false),
@@ -592,8 +609,10 @@ pub fn progress(cx: &mut Cx) {
             },
             What::Next(source) => match cx.view().picture(source) {
                 Picture::Loading => None,
-                // It keeps the one that it has.
+                // A resize back to the displayed source doesn't start a
+                // request. Don't deliver the abandoned candidate's event.
                 Picture::Failed => continue,
+                Picture::Loaded(..) if image_source(cx, node).as_ref() != Some(source) => continue,
                 Picture::Loaded(..) => Some(true),
             },
             What::Planned(..) => None,
