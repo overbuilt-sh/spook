@@ -271,7 +271,9 @@ pub fn offers_moved(cx: &mut Cx, parent: NodeId, nodes: &[NodeId], next: Option<
                     offers_changed(cx, parent, start);
                 }
             }
-            "img" => image_changed(cx, *node),
+            // An image can keep its own srcset when leaving or entering a
+            // picture. Reconcile the selected request before replacing it.
+            "img" => src_changed(cx, *node),
             _ => {}
         }
     }
@@ -475,10 +477,14 @@ fn plan_image(cx: &mut Cx, node: NodeId, resumed: bool) {
     window.loads.forget(node);
     let current = Rc::new(());
     let previous = window.loads.started.borrow_mut().insert(node, current.clone());
-    // What is there already shows at once.
-    if !has_choice(cx, node)
-        && let Some(source) = image_source(cx, node)
-        && cx.view_of(node).has_picture(&source)
+    if refuses(cx, node) {
+        window.loads.wait(node, What::Refused);
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+        return;
+    }
+    let source = image_source(cx, node);
+    if let Some(available) = &source
+        && window.view.has_picture(available)
     {
         // Reassigning an available image queues a fresh load event, but
         // does not break a decode of that same request. Never revive an
@@ -486,23 +492,21 @@ fn plan_image(cx: &mut Cx, node: NodeId, resumed: bool) {
         if let Some(previous) = previous {
             for waiting in window.loads.decoding.borrow_mut().iter_mut() {
                 if waiting.node == node
-                    && waiting.source == source
+                    && &waiting.source == available
                     && waiting.selection.as_ref().is_some_and(|old| Rc::ptr_eq(old, &previous))
                 {
                     waiting.selection = Some(current.clone());
                 }
             }
         }
-        let cause = super::policy::cause(cx, None);
-        return ask(cx, node, source, cause, !is_lazy(cx, node));
-    }
-    if refuses(cx, node) {
-        window.loads.wait(node, What::Refused);
-        cx.world.embedder.wake_after(std::time::Duration::ZERO);
-        return;
+        // Responsive choices still need the selection checkpoint: another
+        // microtask can change the source list or the measured auto width.
+        if !has_choice(cx, node) {
+            let cause = super::policy::cause(cx, None);
+            return ask(cx, node, available.clone(), cause, !is_lazy(cx, node));
+        }
     }
     // Whether that is a valid address shows later.
-    let source = image_source(cx, node);
     if source.is_none() {
         cx.view_of(node).discard_picture_size(node);
     }

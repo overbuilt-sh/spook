@@ -1016,6 +1016,103 @@ fn matching_media_and_type_edits_keep_the_displayed_picture_until_resize_replace
 }
 
 #[test]
+fn detached_responsive_microtasks_keep_decodes_for_the_same_pending_request() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture id=art><source type='image/unsupported' srcset='/ignored'>
+         <img id=photo srcset='/pixel.gif 1x'></picture>",
+    );
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate(
+        "const img = photo;
+         const watch = name => img.decode().then(() => log.push(name), e => log.push(name + ':' + e.name));
+         watch('before');
+         queueMicrotask(() => {
+             img.remove();
+             watch('detached');
+             img.srcset = './pixel.gif 2x';
+             queueMicrotask(() => {
+                 art.append(img);
+                 watch('after');
+                 log.push(img.naturalWidth);
+             });
+         }); 0",
+    )
+    .unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "log.join()"), "20");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "20,load:20,before,detached,after");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+}
+
+#[test]
+fn a_detached_cached_decode_survives_equivalent_source_list_edits() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture id=art><source id=offer srcset='/pixel.gif 1x'><img id=photo></picture>",
+    );
+    server.page.send(GIF_SCREEN).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    page.evaluate(
+        "const picture = art, candidate = offer, img = photo;
+         log.length = 0;
+         picture.remove();
+         img.decode().then(() => log.push('first'), e => log.push(e.name));
+         queueMicrotask(() => {
+             candidate.srcset = './pixel.gif 2x';
+             img.decode().then(() => log.push('second'), e => log.push(e.name));
+             queueMicrotask(() => document.body.append(picture));
+         }); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,first,second");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+}
+
+#[test]
+fn detached_source_round_trip_rejects_each_superseded_decode_once() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<picture id=art><source id=offer srcset='/pixel.gif'>
+             <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+        ),
+    );
+    server.page.send(GIF_SCREEN).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
+    page.evaluate(
+        "const picture = art, candidate = offer, img = photo;
+         log.length = 0;
+         const watch = name => img.decode().then(() => log.push(name), e => log.push(name + ':' + e.name));
+         watch('old');
+         queueMicrotask(() => {
+             picture.remove();
+             candidate.media = '(min-width: 900px)';
+             watch('middle');
+             queueMicrotask(() => {
+                 candidate.media = 'all';
+                 document.body.append(picture);
+                 watch('current');
+             });
+         }); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,old:EncodingError,middle:EncodingError,current");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+}
+
+#[test]
 fn reordering_a_pending_source_past_an_ignored_offer_preserves_its_decode() {
     for method in ["insertBefore", "moveBefore"] {
         let server = serve_as("image/gif", "");
