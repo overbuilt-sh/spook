@@ -273,9 +273,11 @@ pub(super) type Key = (u8, u32, bool, u32, Specificity, u32, usize);
 pub(super) const UNLAYERED: u32 = u32::MAX / 2;
 
 pub(super) fn track_key(important: bool, specificity: Specificity, layer: u32) -> Key {
-    // File sheets follow document sheets. Stable sorting preserves their
-    // internal declaration order when all other cascade keys tie.
-    key(Origin::Author, important, 0, false, layer, specificity, usize::MAX)
+    // Normal STYLE blocks follow the document at equal priority. Important
+    // declarations belong to the inner track context, ahead of document
+    // layers but still subject to reversed layer order within the track.
+    let depth = if important { u32::MAX } else { 0 };
+    key(Origin::Author, important, depth, false, layer, specificity, usize::MAX)
 }
 
 fn key(

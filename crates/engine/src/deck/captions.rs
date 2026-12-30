@@ -1017,7 +1017,11 @@ impl Caption {
         let step = match parts.filter(|p| p.cue_line_height).and(cue).map(|c| c.line_height) {
             Some(LineHeight::Px(px)) => px,
             Some(LineHeight::Number(n)) => n * size,
-            _ => (metrics.ascent + metrics.descent).max(1.25 * size),
+            // A font shorthand without a slash resets line-height to normal.
+            // Use the inline layout metrics, reserving the video default for
+            // cues with no author line-height declaration.
+            Some(LineHeight::Normal) => metrics.ascent + metrics.descent + metrics.line_gap,
+            None => (metrics.ascent + metrics.descent).max(1.25 * size),
         };
         // Placement divides by the row advance and must always make progress.
         if !step.is_finite() || step <= 0.0 || !(height / step).is_finite() {
@@ -1264,7 +1268,7 @@ mod tests {
             }"
         .into()]);
         let caption = Caption::new(vec![(cue, rules)]);
-        let draw = |height, line_height, step| {
+        let draw = |height, line_height| {
             let mut root = ComputedStyle::default();
             root.font_family = [FontFamily::Monospace].into();
             root.font_size = 14.0;
@@ -1282,6 +1286,14 @@ mod tests {
             caption.draw([0.0, 0.0, 320.0, 240.0], film, 0.0, &style, &fonts, &mut Vec::new());
             let cache = caption.layout.borrow();
             let lines = cache.as_ref().unwrap();
+            let step = match line_height {
+                LineHeight::Normal => {
+                    let metrics = fonts.metrics(&lines.font);
+                    metrics.ascent + metrics.descent + metrics.line_gap
+                }
+                LineHeight::Number(n) => n * 14.0,
+                LineHeight::Px(px) => px,
+            };
             assert_eq!(lines.geometry.step, step);
             assert_eq!(lines.boxes[0].placed.unwrap()[3], step);
             let runs = &lines.boxes[0].rows[0].runs;
@@ -1292,10 +1304,11 @@ mod tests {
             assert_eq!(runs[0].shaped.width, fonts.shape(&first, "A").width);
             styled_font(&lines.font, runs[1].style, runs[1].scoped).weight
         };
-        assert_eq!(draw(500.0, LineHeight::Number(2.0), 28.0), 700);
-        assert_eq!(draw(300.0, LineHeight::Number(2.0), 28.0), 400);
-        assert_eq!(draw(300.0, LineHeight::Px(22.0), 22.0), 400);
-        assert_eq!(draw(500.0, LineHeight::Px(22.0), 22.0), 700);
+        assert_eq!(draw(500.0, LineHeight::Number(2.0)), 700);
+        assert_eq!(draw(300.0, LineHeight::Number(2.0)), 400);
+        assert_eq!(draw(300.0, LineHeight::Px(22.0)), 400);
+        assert_eq!(draw(500.0, LineHeight::Px(22.0)), 700);
+        assert_eq!(draw(500.0, LineHeight::Normal), 700);
     }
 
     #[test]

@@ -60,10 +60,14 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
                     | "/placed.vtt"
                     | "/region.vtt"
                     | "/styled.vtt"
+                    | "/priority.vtt"
+                    | "/important.vtt"
+                    | "/reference.vtt"
                     | "/plain.vtt"
                     | "/media.vtt"
                     | "/tags.vtt"
             ) {
+                let priority;
                 let body = if path == "/tags.vtt" {
                     "WEBVTT\n\nSTYLE\n\
                      @media (max-height: 400px) { ::cue(b) { background: lime } }\n\n\
@@ -75,6 +79,21 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
                      @media only screen and (max-height: 400px) { ::cue { background: green } }\n}\n\
                      @media only screen and (max-height: 100px) { ::cue { background: red } }\n\
                      00:00.000 --> 00:05.000\nThis <i>is</i> a <b>test</b> subtitle"
+                } else if matches!(path, "/priority.vtt" | "/important.vtt" | "/reference.vtt") {
+                    let rules = match path {
+                        "/priority.vtt" => "STYLE\n::cue { opacity: .5 }\n::cue { color: green }\n\n",
+                        "/important.vtt" => {
+                            "STYLE\n::cue { opacity: .5 }\n::cue { color: green !important }\n\n"
+                        }
+                        _ => "",
+                    };
+                    let second = if rules.is_empty() { "" } else { "STYLE\n::cue { background: green }\n\n" };
+                    priority = format!(
+                        "WEBVTT\n\nNOTE\nTwo style blocks\n\n{rules}{second}\
+                         00:00.000 --> 00:05.000\n<v One>This <i>is</i> a <b>test</b> subtitle\n\n\
+                         00:00.000 --> 00:05.000\n<v Two>Here <i>is</i> a <b>second</b> subtitle"
+                    );
+                    priority.as_str()
                 } else if path == "/styled.vtt" {
                     "WEBVTT\n\nSTYLE\n::cue { color: green }\n\n\
                      00:00.000 --> 00:01.000\nA <i>first</i> <b>cue</b>"
@@ -933,6 +952,45 @@ fn embedded_style_media_queries_follow_frame_resize_with_a_fixed_video() {
     assert!(text > 0);
     assert!(green(300) > text);
     assert_eq!(green(500), text);
+}
+
+#[test]
+fn embedded_style_cascade_priority_and_layer_match_green_document_reference() {
+    let mut page = load(
+        serve(
+            "<style>body { margin:0 } video { display:block; width:320px; height:180px }
+             ::cue { background:black; color:green; opacity:1; font:9px monospace }</style>
+             <style id=author></style><video src=vp9.webm><track></video>",
+        ),
+        None,
+    );
+    page.resize(320.0, 180.0);
+    let setup = "window.v = document.querySelector('video'); window.t = v.querySelector('track');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        return true";
+    assert_eq!(run(&mut page, setup), "true");
+    let mut render = |name: &str, css: &str| {
+        let edit = format!(
+            "document.getElementById('author').textContent = '{css}';
+             await new Promise(done => {{ t.onload = done; t.src = '{name}.vtt'; t.track.mode = 'showing' }});
+             await new Promise(done => setTimeout(done, 0)); return t.track.activeCues.length"
+        );
+        assert_eq!(run(&mut page, &edit), "2");
+        let mut pixels = vec![0; 320 * 180 * 4];
+        page.render(&mut pixels, 320, 180, 1.0);
+        pixels
+    };
+    let reference = render("reference", "::cue { color:green; background:green; opacity:.5 }");
+    assert!(reference.as_chunks::<4>().0.iter().any(|p| p[0] < 5 && (62..=66).contains(&p[1]) && p[2] < 5));
+    // Track opacity is stored as an 8-bit alpha. Allow the pinned test's
+    // one-level rounding tolerance against the floating-point page value.
+    for (name, css) in [
+        ("priority", "::cue { color:red }"),
+        ("important", "@layer { ::cue { color:red !important } }"),
+    ] {
+        let actual = render(name, css);
+        assert!(actual.iter().zip(&reference).all(|(a, b)| a.abs_diff(*b) <= 1), "{name}");
+    }
 }
 
 #[test]
