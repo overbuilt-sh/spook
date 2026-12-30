@@ -46,6 +46,8 @@ pub const NEAR: f64 = 1250.0;
 #[derive(Default)]
 pub struct Loads {
     waiting: RefCell<Vec<(NodeId, What)>>,
+    /// Detached targets still need their listeners while earlier events run.
+    dispatching: RefCell<Vec<NodeId>>,
     /// Each outstanding track selection or response holds a copy. This also
     /// covers tasks for local resources that never enter the network queue.
     tracks: Rc<()>,
@@ -75,7 +77,13 @@ impl Loads {
         let (decoding, lazy) = (self.decoding.borrow(), self.lazy.borrow());
         let lazy = lazy.iter().filter(|(_, what, _)| !matches!(what, Lazy::Image));
         let nodes = decoding.iter().map(|waiting| waiting.node).chain(lazy.map(|(node, ..)| *node));
-        self.waiting.borrow().iter().map(|(node, _)| *node).chain(nodes).collect()
+        self.waiting
+            .borrow()
+            .iter()
+            .map(|(node, _)| *node)
+            .chain(nodes)
+            .chain(self.dispatching.borrow().iter().copied())
+            .collect()
     }
 
     /// Keep the original deferral and load history until the node itself is gone.
@@ -428,8 +436,12 @@ fn request_image(cx: &mut Cx, node: NodeId) {
     if source.is_some() || mutation::attr(cx, node, "src").is_some() {
         let Ok(target) = cx.wrap(node) else { return };
         window.loads.wait(node, What::Planned(super::policy::cause(cx, None), !is_lazy(cx, node)));
-        queue_microtask(cx, vec![target], |cx, values| {
-            if let Some(node) = cx.node_of(values[0]) {
+        // Adoption or replacement can queue another selection before this
+        // checkpoint. Only its own microtask may consume the new plan.
+        queue_microtask(cx, vec![target], move |cx, values| {
+            if let Some(node) = cx.node_of(values[0])
+                && selection(cx, node).is_some_and(|now| Rc::ptr_eq(&now, &current))
+            {
                 start_picture(cx, node);
             }
         });
@@ -687,17 +699,27 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// Never fall back to the caller's view for an inactive document.
+fn active_image_window(cx: &Cx, node: NodeId) -> Option<Rc<Window>> {
+    let window = cx.world.window_for(node)?;
+    (window.document.get() == cx.world.info_document(node)
+        && !window.navigable.is_gone()
+        && super::navigation::is_active(&window))
+        .then_some(window)
+}
+
 /// `image.decode()`
 pub fn decode(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    let window = loads_of(cx, node);
-    if window.loads.is_planned(node) {
-        prepare_auto(cx, node);
-    }
     let promise = cx.vm.new_host_promise();
-    let is_shown = cx.world.window_for(node).is_some_and(|window| !window.navigable.is_gone());
-    match image_source(cx, node).filter(|_| is_shown) {
-        Some(source) => {
+    let request = active_image_window(cx, node).and_then(|window| {
+        if window.loads.is_planned(node) {
+            prepare_auto(cx, node);
+        }
+        image_source(cx, node).map(|source| (window, source))
+    });
+    match request {
+        Some((window, source)) => {
             let selection = selection(cx, node);
             window.loads.decoding.borrow_mut().push(Decoding { node, selection, source, promise });
             cx.world.embedder.wake_after(std::time::Duration::ZERO);
@@ -714,9 +736,10 @@ pub fn decode(cx: &mut Cx) -> JsResult {
 
 /// Nothing is decoded for a window anymore.
 pub fn give_up(cx: &mut Cx, window: &Window) {
-    for waiting in window.loads.decoding.take() {
+    for waiting in window.loads.decoding.borrow().iter() {
         settle(cx, waiting.promise, false);
     }
+    window.loads.decoding.borrow_mut().clear();
 }
 
 fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
@@ -730,35 +753,52 @@ fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
 /// Tells those who wait for a picture, unless it still loads.
 fn decoded(cx: &mut Cx) {
     let window = cx.window();
-    for waiting in window.loads.decoding.take() {
-        if superseded(cx, waiting.node, &waiting.selection) {
+    // Creating an exception can collect garbage. Leave promises and detached
+    // nodes in the traced list until every settlement has been queued.
+    let mut keep = Vec::new();
+    for waiting in window.loads.decoding.borrow().iter() {
+        if active_image_window(cx, waiting.node).is_none_or(|owner| !Rc::ptr_eq(&owner, &window))
+            || superseded(cx, waiting.node, &waiting.selection)
+            // A resize can change a deferred source without changing any attributes.
+            || image_source(cx, waiting.node).as_ref() != Some(&waiting.source)
+        {
             settle(cx, waiting.promise, false);
-            continue;
-        }
-        // A resize can change a deferred source without changing any attributes.
-        if image_source(cx, waiting.node).as_ref() != Some(&waiting.source) {
-            settle(cx, waiting.promise, false);
+            keep.push(false);
             continue;
         }
         // A handler can queue another cached load for the next batch.
         // A resize can also check decodes before progress delivers it.
         let pending = window.loads.is_planned(waiting.node)
             || window.loads.waiting.borrow().iter().any(|(id, what)| {
-                *id == waiting.node && matches!(what, What::Picture(request, _) if *request == waiting.source)
+                *id == waiting.node
+                    && matches!(what, What::Picture(request, _) | What::Next(request)
+                        if *request == waiting.source)
             });
-        let state = if pending { Picture::Loading } else { cx.view().picture(&waiting.source) };
-        match state {
-            Picture::Loading => window.loads.decoding.borrow_mut().push(waiting),
-            _ => settle(cx, waiting.promise, state != Picture::Failed),
+        let state = if pending { Picture::Loading } else { window.view.picture(&waiting.source) };
+        keep.push(state == Picture::Loading);
+        if state != Picture::Loading {
+            settle(cx, waiting.promise, state != Picture::Failed);
         }
     }
+    let mut keep = keep.into_iter();
+    window.loads.decoding.borrow_mut().retain(|_| keep.next().unwrap());
 }
 
 /// Sends the events of what finished loading.
 pub fn progress(cx: &mut Cx) {
-    let planned = cx.window().loads.nodes();
+    let window = cx.window();
+    // GC roots also include decodes whose images have since been adopted.
+    // Only start requests planned by this window.
+    let planned: Vec<_> = window
+        .loads
+        .waiting
+        .borrow()
+        .iter()
+        .filter_map(|(node, what)| matches!(what, What::Planned(..)).then_some(*node))
+        .collect();
     planned.into_iter().for_each(|node| start_picture(cx, node));
-    let waiting = cx.window().loads.waiting.take();
+    let waiting = window.loads.waiting.take();
+    window.loads.dispatching.borrow_mut().extend(waiting.iter().map(|(node, _)| *node));
     let mut done = Vec::new();
     for (node, what) in waiting {
         let result = match &what {
@@ -809,11 +849,15 @@ pub fn progress(cx: &mut Cx) {
     }
     for (node, ok, previous) in done {
         // An earlier handler in this batch may have changed the selection.
-        if superseded(cx, node, &previous) {
+        if previous.is_some()
+            && (active_image_window(cx, node).is_none_or(|owner| !Rc::ptr_eq(&owner, &window))
+                || superseded(cx, node, &previous))
+        {
             continue;
         }
         events::fire_at(cx, node, if ok { "load" } else { "error" }, false, false);
     }
+    window.loads.dispatching.borrow_mut().clear();
     // Event listeners run microtask checkpoints. A listener on the first
     // cached image must not flush successful decodes for the rest of the
     // batch before it can replace their requests.
