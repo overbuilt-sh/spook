@@ -102,9 +102,8 @@ impl Editor<'_, '_> {
     /// Returns those that had some.
     fn normalize_items(&mut self, boundary: Option<NodeId>) -> Vec<NodeId> {
         let (start, end) = self.ends();
-        let ancestors = |node| {
-            self.inclusive_ancestors(node).into_iter().take_while(move |n| Some(*n) != boundary)
-        };
+        let ancestors =
+            |node| self.inclusive_ancestors(node).into_iter().take_while(move |n| Some(*n) != boundary);
         let mut items: Vec<_> = ancestors(start.0).collect();
         for node in ancestors(end.0) {
             if !items.contains(&node) {

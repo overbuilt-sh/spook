@@ -4641,6 +4641,27 @@ fn formatting_history_survives_a_temporary_plaintext_switch() {
 }
 
 #[test]
+fn inline_commands_style_editable_text_between_locked_islands() {
+    let mut page = load(
+        "<div id=q contenteditable><span contenteditable=false>A</span>middle<span contenteditable=false>B</span></div>",
+    );
+    run(
+        &mut page,
+        "q.focus();getSelection().selectAllChildren(q);
+        const a=q.firstChild,b=q.lastChild,original=q.innerHTML",
+    );
+    assert_eq!(run(&mut page, "document.execCommand('bold')"), "true");
+    assert_eq!(
+        run(
+            &mut page,
+            "[q.firstChild===a,q.lastChild===b,q.querySelector('b').textContent,a.innerHTML,b.innerHTML].join()"
+        ),
+        "true,true,middle,A,B"
+    );
+    assert_eq!(run(&mut page, "document.execCommand('undo') && q.innerHTML===original"), "true");
+}
+
+#[test]
 fn formatting_commands_reject_locked_and_independent_editor_ranges() {
     for selection in [
         "s.setBaseAndExtent(q.firstChild,1,locked.firstChild,2)",
