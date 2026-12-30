@@ -202,10 +202,54 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-insertlinebreak-command>
     pub fn insert_line_break(&mut self) {
+        let (start, end) = self.ends();
         self.delete_selection(KEEPING);
+        if self.is_typed && start == end && !self.is_plain_text(start.0) {
+            self.leave_terminal_link();
+        }
         let looks = self.record_overrides();
         self.break_line();
         self.restore_overrides(&looks);
+    }
+
+    // At the end of a link the next line should not extend its href. Keep
+    // explicit emphasis inside the link, but leave the link's own style behind.
+    fn leave_terminal_link(&mut self) {
+        let ((node, offset), _) = self.ends();
+        if offset == 0 || offset != self.length(node) || self.keeps_lines(node) {
+            return;
+        }
+        let Some(link) = self.link_around(node) else { return };
+        if !self.is_editable(link) || self.attribute(link, "href").is_none() || !self.is_inline(link) {
+            return;
+        }
+        let Some(parent) = self.parent(link).filter(|p| self.in_same_host(node, *p) && self.takes(*p, "br"))
+        else {
+            return;
+        };
+        let mut wrappers = Vec::new();
+        let mut current = node;
+        while current != link {
+            if self.next(current).is_some() || !self.is_inline(current) {
+                return;
+            }
+            if self.is(current, &["b", "strong", "i", "em", "u", "s", "span", "font", "sub", "sup"]) {
+                wrappers.push(current);
+            }
+            let Some(outer) = self.parent(current) else { return };
+            current = outer;
+        }
+        let mut container = parent;
+        let mut before = self.next(link);
+        self.caret_after(link);
+        for wrapper in wrappers.into_iter().rev() {
+            let Some(copy) = mutation::clone(self.cx, wrapper, wrapper, false) else { break };
+            self.set_attribute(copy, "id", None);
+            self.insert(copy, container, before);
+            self.place((copy, 0), (copy, 0));
+            container = copy;
+            before = None;
+        }
     }
 
     fn break_line(&mut self) {
@@ -228,6 +272,26 @@ impl Editor<'_, '_> {
         let line_break = self.create("br");
         self.insert_here(line_break);
         self.caret_after(line_break);
+        // A trailing placeholder outside the emphasis is not a sibling of
+        // the next typed text. Bring it to the caret so typing consumes it.
+        let next = self.tree().next_outside(line_break);
+        if self.is_typed
+            && let Some(br) = next
+            && self.next(line_break).is_none()
+            && !self.is_plain_text(line_break)
+            && self.is_collapsed_break(br)
+            && self.is_editable(br)
+            && !self.tree().is_inert(br)
+            && self.in_same_host(line_break, br)
+            && self.block_of(line_break) == self.block_of(br)
+            && let Some(parent) = self.parent(line_break)
+            && self.is_inline(parent)
+            && self.link_around(parent).is_none()
+        {
+            self.carry(br, parent, None);
+            self.caret_after(line_break);
+            return;
+        }
         if self.is_collapsed_break(line_break) || self.ends_inline_host(line_break) {
             let (at, _) = self.ends();
             let another = self.create("br");

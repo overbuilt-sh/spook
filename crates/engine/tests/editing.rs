@@ -3860,6 +3860,60 @@ fn plaintext_blank_lines_in_the_middle_do_not_need_a_placeholder() {
 }
 
 #[test]
+fn shift_enter_leaves_the_terminal_link_but_keeps_emphasis_through_history() {
+    let mut page = load(
+        "<div id=q contenteditable><a href='x' style='color:red'><em id=t>abc</em></a></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), text=t.firstChild, original=q.innerHTML, link=q.firstChild;
+         s.collapse(text,3); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+    );
+    let original = run(&mut page, "original");
+    let broken = format!("{original}<em><br><br></em>");
+    press(&mut page, "Enter", SHIFT);
+    assert_eq!(run(&mut page, "q.innerHTML"), broken);
+    assert_eq!(run(&mut page, "edits.join()"), "insertLineBreak");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), original);
+    assert_eq!(run(&mut page, "[s.anchorNode===text,s.anchorOffset].join()"), "true,3");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), broken);
+    assert_eq!(run(&mut page, "[s.anchorNode===q.lastChild,s.anchorOffset].join()"), "true,1");
+    write(&mut page, "x");
+    assert_eq!(run(&mut page, "q.innerHTML"), format!("{original}<em><br>x</em>"));
+}
+
+#[test]
+fn shift_enter_reuses_an_outer_placeholder_without_losing_its_identity() {
+    let mut page = load("<div id=q contenteditable><strong>abc</strong><br></div>");
+    run(
+        &mut page,
+        "q.focus(); const spare=q.lastChild; getSelection().collapse(q.firstChild.firstChild,3)",
+    );
+    press(&mut page, "Enter", SHIFT);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<strong>abc<br><br></strong>");
+    run(&mut page, "spare.contentEditable='false'");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "spare.parentNode===q.firstChild"), "true");
+    run(&mut page, "spare.removeAttribute('contenteditable')");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<strong>abc</strong><br>");
+    assert_eq!(run(&mut page, "q.lastChild===spare"), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    write(&mut page, "x");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<strong>abc<br>x</strong>");
+}
+
+#[test]
+fn shift_enter_inside_link_text_keeps_both_halves_linked() {
+    let mut page = load("<div id=q contenteditable><a href='x'><i>abcd</i></a></div>");
+    run(&mut page, "q.focus(); getSelection().collapse(q.querySelector('i').firstChild,2)");
+    press(&mut page, "Enter", SHIFT);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<a href=\"x\"><i>ab<br>cd</i></a>");
+}
+
+#[test]
 fn line_breaks_have_lines() {
     let mut page = load("<div id=e contenteditable>a<br><br>b</div>");
     page.click(100.0, 45.0);
