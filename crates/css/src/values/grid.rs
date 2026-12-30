@@ -5,8 +5,9 @@ use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
-/// Tracks and lines per axis. The spec lets us limit them.
-pub const MAX_TRACKS: usize = 1000;
+/// Tracks and lines per axis. The spec lets us limit them, but not to less:
+/// <https://drafts.csswg.org/css-grid/#overlarge-grids>
+pub const MAX_TRACKS: usize = 10_000;
 
 /// How wide or high a track may get. `L` is a length, as written or computed.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +79,9 @@ impl<L: Clone> Section<L> {
 
     /// Adds tracks at the end. Where the two meet is one line.
     pub fn append(&mut self, other: &Self) {
+        if self.tracks.len() >= MAX_TRACKS {
+            return;
+        }
         self.name(&other.names[0]);
         for (track, names) in other.tracks.iter().zip(&other.names[1..]) {
             self.push(track.clone());

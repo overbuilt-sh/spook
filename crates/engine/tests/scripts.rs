@@ -2454,3 +2454,19 @@ fn calculated_grid_tracks_are_not_negative() {
                 [getComputedStyle(g).gridAutoRows,getComputedStyle(g).gridTemplateColumns].join('|')";
     assert_eq!(page.evaluate(read).unwrap(), "0px minmax(0px, max-content)|fit-content(0px)");
 }
+
+#[test]
+fn grids_have_room_for_ten_thousand_lines() {
+    const GRID: &str = "<div id=g style='display:grid;position:absolute;grid:repeat(9999,1px)/repeat(9999,1px)'>\
+        <div id=a></div><div id=b></div></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    let size = "[getComputedStyle(g).width,getComputedStyle(g).height].join()";
+    assert_eq!(page.evaluate(size).unwrap(), "9999px,9999px");
+    page.evaluate(
+        "g.style.grid='none';g.style.gridAutoRows=g.style.gridAutoColumns='1px';\
+                   a.style.gridRowEnd=a.style.gridColumnEnd='10000';\
+                   b.style.gridRowStart=b.style.gridColumnStart='-10000'",
+    )
+    .unwrap();
+    assert_eq!(page.evaluate(size).unwrap(), "19998px,19998px");
+}
