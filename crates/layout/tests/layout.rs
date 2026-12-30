@@ -327,11 +327,11 @@ fn lines_in_both_directions_are_cut_off_where_they_are_seen_to_end() {
                bdo{direction:rtl;unicode-bidi:bidi-override} .r{direction:rtl}";
     // 123456 FE…
     let html = "<p>123456 <bdo>ABCDEF</bdo>";
-    assert_eq!(words(css, html), ["123456 ", "EF", "…"]);
+    assert_eq!(shown_words(css, html), ["123456 ", "EF", "…"]);
     assert_eq!(texts(css, html), [[0.0, 0.0, 70.0, 20.0], [70.0, 0.0, 20.0, 20.0], [90.0, 0.0, 10.0, 20.0]]);
     // …56 FEDCBA
     let html = "<p class=r><bdo>ABCDEF</bdo> 123456";
-    let (seen, places) = (words(css, html), texts(css, html));
+    let (seen, places) = (shown_words(css, html), texts(css, html));
     let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()];
     assert_eq!(place("…"), [0.0, 0.0, 10.0, 20.0]);
     assert_eq!(place("56"), [10.0, 0.0, 20.0, 20.0]);
@@ -339,19 +339,19 @@ fn lines_in_both_directions_are_cut_off_where_they_are_seen_to_end() {
     // The mark is not part of a box on the line that is higher than others.
     let html = "<p>aaaa<b style=vertical-align:10px>bbbbbbbbbb</b>";
     let places = texts(css, html);
-    assert_eq!(words(css, html), ["aaaa", "bbbbb", "…"]);
+    assert_eq!(shown_words(css, html), ["aaaa", "bbbbb", "…"]);
     assert_eq!((places[2][1], places[1][1]), (places[0][1], places[0][1] - 10.0));
     // It has a direction of its own.
     let css = format!("{css} p{{text-overflow:'\u{5d0}\u{5d1} 12'}}");
     let html = "<p>aaaaaaaaaaaaa";
-    let (seen, places) = (words(&css, html), texts(&css, html));
+    let (seen, places) = (shown_words(&css, html), texts(&css, html));
     assert_eq!(seen[0], "aaaaa");
     let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()][0];
     assert_eq!((place("12"), place("\u{5d0}\u{5d1}")), (50.0, 80.0));
 }
 
 /// The text that shows, in the same order as [`texts`].
-fn words(css: &str, body: &str) -> Vec<String> {
+fn shown_words(css: &str, body: &str) -> Vec<String> {
     fn walk(fragment: &Fragment, out: &mut Vec<String>) {
         if let FragmentContent::Text { text, .. } = &fragment.content
             && fragment.rect.width > 0.0

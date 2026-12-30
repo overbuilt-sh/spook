@@ -1629,11 +1629,11 @@ fn overflow_is_known_from_its_parts() {
 
 #[test]
 fn text_that_ends_in_an_ellipsis_keeps_its_size() {
-    let html = "<style>div{width:60px;white-space:nowrap;overflow:hidden}</style>
+    const PAGE: &str = "<style>div{width:60px;white-space:nowrap;overflow:hidden}</style>
         <div id=a><span>This is a long text</span></div>
         <div id=b style='text-overflow:ellipsis'><span>This is a long text</span></div>
         <div id=c style='text-overflow:ellipsis'><span>a</span></div>";
-    let mut page = load(serve(&[("/", HTML, html)]));
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
     let read = "[a.scrollWidth>60, a.scrollWidth===b.scrollWidth, c.scrollWidth,
                  a.firstChild.offsetWidth===b.firstChild.offsetWidth].join()";
     assert_eq!(page.evaluate(read).unwrap(), "true,true,60,true");
