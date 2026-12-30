@@ -41,6 +41,28 @@ const PROGRESS: Duration = Duration::from_millis(350);
 /// How many bytes a file can have in memory.
 const MAX_FILE: u64 = 150 << 20;
 
+enum PlaySettlement {
+    Playing(Vec<Value>),
+    Paused(Vec<Value>),
+}
+
+impl PlaySettlement {
+    fn promises(&self) -> &[Value] {
+        match self {
+            Self::Playing(values) | Self::Paused(values) => values,
+        }
+    }
+
+    fn settle(&self, cx: &mut Cx) {
+        match self {
+            Self::Playing(values) => {
+                values.iter().for_each(|promise| resolve(cx, *promise, Value::Undefined));
+            }
+            Self::Paused(values) => reject_all(cx, values, "AbortError", "It was paused"),
+        }
+    }
+}
+
 /// An element with something to play, or that was asked about that.
 pub struct Media {
     pub(super) node: NodeId,
@@ -77,6 +99,7 @@ pub struct Media {
     played: RefCell<Vec<[f64; 2]>>,
     played_from: Cell<Option<f64>>,
     promises: RefCell<Vec<Value>>,
+    settlements: RefCell<VecDeque<Rc<PlaySettlement>>>,
     next_callback: Cell<u32>,
     callbacks: RefCell<VecDeque<(u32, Value)>>,
     last_frame: Cell<u64>,
@@ -161,6 +184,9 @@ impl Players {
                 tracer.object(media.object);
             }
             media.promises.borrow().iter().for_each(|promise| tracer.value(*promise));
+            for batch in media.settlements.borrow().iter() {
+                batch.promises().iter().for_each(|promise| tracer.value(*promise));
+            }
             // Partial collections skip DOM traversal, including old wrappers
             // that acquired a new callback since the last full collection.
             if tracer.is_partial() {
@@ -479,6 +505,7 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         played: RefCell::default(),
         played_from: Cell::new(None),
         promises: RefCell::default(),
+        settlements: RefCell::default(),
         next_callback: Cell::new(0),
         callbacks: RefCell::default(),
         last_frame: Cell::new(0),
@@ -672,6 +699,14 @@ pub fn fire_soon(cx: &Cx, media: &Rc<Media>, name: &'static str) {
 
 /// <https://html.spec.whatwg.org/multipage/media.html#media-element-load-algorithm>
 pub fn load(cx: &mut Cx, media: &Rc<Media>) {
+    // Finish outcomes already decided by play/pause in task order before
+    // aborting requests that are still waiting for data. Keep later batches
+    // traced while allocating exceptions for the current one.
+    loop {
+        let Some(batch) = media.settlements.borrow_mut().pop_front() else { break };
+        cx.hold(batch.promises());
+        batch.settle(cx);
+    }
     let network = media.network.get();
     timeline::reset(cx, media);
     media.initial_tracks.borrow_mut().clear();
@@ -1517,20 +1552,42 @@ fn start(cx: &mut Cx, media: &Rc<Media>) {
     fetch_on(cx, media);
 }
 
+fn queue_settlement(cx: &Cx, media: &Rc<Media>, outcome: PlaySettlement, notify: bool) {
+    let batch = Rc::new(outcome);
+    let queued = Rc::downgrade(&batch);
+    media.settlements.borrow_mut().push_back(batch);
+    let run = media.run.get();
+    later(cx, media, move |cx, media| {
+        // A load may already have settled this task and queued a replay.
+        // Never consume the replacement's promises from an obsolete task.
+        let Some(batch) = queued.upgrade() else { return };
+        let mut queue = media.settlements.borrow_mut();
+        let Some(index) = queue.iter().position(|item| Rc::ptr_eq(item, &batch)) else { return };
+        queue.remove(index);
+        drop(queue);
+        cx.hold(batch.promises());
+        if notify && media.run.get() == run {
+            match batch.as_ref() {
+                PlaySettlement::Playing(_) => fire(cx, media, "playing"),
+                PlaySettlement::Paused(_) => {
+                    fire(cx, media, "timeupdate");
+                    if media.run.get() == run {
+                        fire(cx, media, "pause");
+                    }
+                }
+            }
+        }
+        batch.settle(cx);
+    });
+}
+
 /// Tells soon that it plays. Those who asked until now are answered with that,
 /// even if it is paused again before.
 fn tell_soon(cx: &Cx, media: &Rc<Media>) {
     let promises = media.promises.take();
     let is_new = media.played_from.get().is_none();
     media.note_played(true);
-    let (window, media) = (cx.world.window_of(media.realm), media.clone());
-    let run = media.run.get();
-    cx.world.queue_for(Some(&window), promises, move |cx, promises| {
-        promises.iter().for_each(|promise| resolve(cx, *promise, Value::Undefined));
-        if is_new && media.run.get() == run {
-            fire(cx, &media, "playing");
-        }
-    });
+    queue_settlement(cx, media, PlaySettlement::Playing(promises), is_new);
 }
 
 /// <https://html.spec.whatwg.org/multipage/media.html#internal-pause-steps>
@@ -1546,18 +1603,7 @@ pub fn pause(cx: &mut Cx, media: &Rc<Media>) {
     // Sample the frozen clock so played.end() agrees with currentTime.
     media.note_played(false);
     timeline::schedule(cx, media);
-    let promises = media.promises.take();
-    let (window, own) = (cx.world.window_of(media.realm), media.clone());
-    let run = media.run.get();
-    cx.world.queue_for(Some(&window), promises, move |cx, promises| {
-        if own.run.get() == run {
-            fire(cx, &own, "timeupdate");
-            if own.run.get() == run {
-                fire(cx, &own, "pause");
-            }
-        }
-        reject_all(cx, promises, "AbortError", "It was paused");
-    });
+    queue_settlement(cx, media, PlaySettlement::Paused(media.promises.take()), true);
     hear_it(cx, media);
 }
 

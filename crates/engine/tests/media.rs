@@ -225,6 +225,51 @@ const EVENTS: &str = "const film = document.querySelector('video'), log = [];
         });";
 
 #[test]
+fn load_settles_paused_play_batches_before_pending_replay() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = "const v = document.querySelector('video'), log = [];
+        const play = id => v.play().then(() => log.push(id), e => log.push(id + ':' + e.name));
+        v.src = 'vp9.webm';
+        v.onpause = () => log.push('stale-pause');
+        play('a'); play('b'); v.pause();
+        play('c'); v.pause();
+        play('d'); v.load();
+        await Promise.resolve();
+        log.push('checkpoint');
+        await play('replay');
+        return [...log, v.paused]";
+    assert_eq!(
+        run(&mut page, script),
+        "a:AbortError,b:AbortError,c:AbortError,d:AbortError,checkpoint,replay,false"
+    );
+}
+
+#[test]
+fn replacing_src_preserves_queued_success_and_roots_replay_through_allocations() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = "const v = document.querySelector('video'), log = [];
+        v.src = 'vp9.webm';
+        await new Promise(done => v.oncanplaythrough = done);
+        const play = id => v.play().then(() => log.push(id), e => log.push(id + ':' + e.name));
+        v.onplaying = () => log.push('playing');
+        play('ready');
+        v.src = 'vp8.webm';
+        play('paused'); v.pause();
+        play('pending');
+        for (let i = 0; i < 100000; ++i) globalThis.latest = {i};
+        v.src = 'vp9.webm';
+        const replay = play('replay');
+        await Promise.resolve();
+        log.push('checkpoint');
+        await replay;
+        return log";
+    assert_eq!(
+        run(&mut page, script),
+        "ready,paused:AbortError,pending:AbortError,checkpoint,playing,replay"
+    );
+}
+
+#[test]
 fn video_callback_survives_allocation_pressure_before_loading() {
     let mut page = load(serve("<video muted></video>"), None);
     page.evaluate("const v = document.querySelector('video'); let delivered = false;").unwrap();
