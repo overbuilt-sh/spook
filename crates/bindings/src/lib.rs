@@ -81,7 +81,7 @@ pub use window::{
     Origin, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds, shown,
     traversed,
 };
-pub use world::World;
+pub use world::{World, resolve_in};
 
 use std::sync::LazyLock;
 use webidl::Interface;

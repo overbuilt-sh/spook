@@ -645,6 +645,24 @@ fn a_long_head_can_still_tell_its_encoding() {
     assert_eq!(found.evaluate("seen.sort().join()").as_deref(), Ok("/KOI8-R,/lateUTF-8"));
 }
 
+#[test]
+fn addresses_in_attributes_are_in_the_encoding_of_the_document() {
+    let url = serve(&[
+        (
+            "/",
+            "text/html; charset=windows-1252",
+            "<link rel=stylesheet href='style?&#xFF;'><body><b>text</b>",
+        ),
+        ("/style?%FF", "text/css", "b { color: rgb(1, 2, 3); background: url('?\\ff') }"),
+    ]);
+    let mut page = load(url);
+    let color = page.evaluate("getComputedStyle(document.querySelector('b')).color");
+    assert_eq!(color.as_deref(), Ok("rgb(1, 2, 3)"));
+    // Only what is in the style sheet itself is in UTF-8.
+    let image = page.evaluate("getComputedStyle(document.querySelector('b')).backgroundImage").unwrap();
+    assert!(image.ends_with("?%C3%BF\")"), "{image}");
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]

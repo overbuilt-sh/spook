@@ -2,7 +2,7 @@
 //! scripts still run or wait: <https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing>
 
 use crate::link_header;
-use crate::loader::resolve;
+use crate::loader::resolve_in;
 use crate::network::Network;
 use crate::responsive;
 use crate::sheets;
@@ -10,6 +10,7 @@ use spook_bindings::{
     Connect, PictureSource, credentials, is_for_image, nonce_of, preload_request, read_meta,
 };
 use spook_dom::{Document, Element, NodeId};
+use spook_encoding::Encoding;
 use spook_html::{Options, Parser, Step};
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Credentials, Mode, Priority, Request, Response, Url};
@@ -27,6 +28,7 @@ pub struct Lookahead {
     client: Option<Url>,
     base: Option<Url>,
     has_base: bool,
+    encoding: Encoding,
     /// What the document allows itself as far as it was read. The page finds
     /// out by itself, but what is not allowed should not be sent either.
     policies: Arc<Policies>,
@@ -38,7 +40,7 @@ pub struct Lookahead {
 }
 
 impl Lookahead {
-    pub fn new(client: Option<Url>, network: Network) -> Self {
+    pub fn new(client: Option<Url>, encoding: Encoding, network: Network) -> Self {
         let document = Document::new();
         // What is in a `<noscript>` is text, and not something to load.
         let options = Options { shadow_roots: true, scripting: true };
@@ -52,6 +54,7 @@ impl Lookahead {
             base: client.clone(),
             client,
             has_base: false,
+            encoding,
             policies,
             network,
             mark: 0,
@@ -60,10 +63,15 @@ impl Lookahead {
         }
     }
 
-    pub fn of_xml(document: Document, client: Option<Url>, network: Network) -> Self {
-        let mut ahead = Self { document, parser: None, ..Self::new(client, network) };
+    pub fn of_xml(document: Document, client: Option<Url>, encoding: Encoding, network: Network) -> Self {
+        let mut ahead = Self { document, parser: None, ..Self::new(client, encoding, network) };
         ahead.look();
         ahead
+    }
+
+    /// Sets the encoding of a document that has only now told it.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.encoding = encoding;
     }
 
     /// Looks at what a response names before its content does:
@@ -138,7 +146,7 @@ impl Lookahead {
         match element.name.as_str() {
             "base" if !self.has_base => {
                 if let Some(href) = element.attr("href") {
-                    self.base = resolve(self.client.as_ref(), href).or(self.base.take());
+                    self.base = resolve_in(self.encoding, self.client.as_ref(), href).or(self.base.take());
                     self.has_base = true;
                 }
             }
@@ -245,7 +253,8 @@ impl Lookahead {
     }
 
     fn resolve(&self, address: &str) -> Option<Url> {
-        resolve(self.base.as_ref(), address).filter(|url| matches!(url.scheme(), "http" | "https"))
+        resolve_in(self.encoding, self.base.as_ref(), address)
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
     }
 
     fn start(&self, request: Request) {

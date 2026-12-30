@@ -1486,7 +1486,7 @@ impl Page {
         if let Some(scripts) = &self.shown.scripts {
             return scripts.world.resolve(view.root, &href);
         }
-        loader::resolve(view.base().as_ref(), &href)
+        loader::resolve_in(view.encoding, view.base().as_ref(), &href)
     }
 
     /// The first answer for the element at a point or one around it.
