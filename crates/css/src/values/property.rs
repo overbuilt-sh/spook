@@ -237,6 +237,7 @@ pub enum Longhand {
     ContainIntrinsicHeight,
     WillChange,
     PointerEvents,
+    Interactivity,
     UserSelect,
     Appearance,
     FieldSizing,
@@ -1191,6 +1192,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "transition" => MotionPart::TRANSITION.map(Longhand::Motion).to_vec(),
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
+        "interactivity" => vec![Longhand::Interactivity],
         "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
         "appearance" | "-webkit-appearance" | "-moz-appearance" => vec![Longhand::Appearance],
@@ -1427,6 +1429,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
         Longhand::ColorScheme => Value::ColorScheme(ColorScheme::parse(&mut cursor)?),
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
+        Longhand::Interactivity => Value::Flag(keyword(&mut cursor, &[("auto", false), ("inert", true)])?),
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
         // Only whether controls look like the system's.
         Longhand::FieldSizing => flag(&mut cursor, "content", "fixed")?,

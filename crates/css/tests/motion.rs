@@ -264,6 +264,40 @@ fn effects_can_be_added_up() {
 }
 
 #[test]
+fn cue_and_marker_cascades_stay_independent_on_restyle() {
+    let mut page = Page::new(
+        "video { font-size:16px }
+         video::cue { color:blue }
+         video.sized::cue { font-size:16px }
+         video::scroll-marker { content:'slide'; color:red }
+         video::scroll-marker:target-current { color:lime }
+         video::column::scroll-marker { content:'column'; color:orange }
+         video::column::scroll-marker:target-current { color:purple; font-size:23px }",
+        "<video></video>",
+    );
+    let id = page.node("video");
+    let initial = page.styles.map().get(&id).unwrap().clone();
+    let parts = initial.parts.as_ref().unwrap();
+    assert!(!parts.cue_sized);
+    assert_eq!(parts.cue.as_ref().unwrap().color, Color::rgb(0, 0, 255));
+    assert_eq!(parts.scroll_marker.as_ref().unwrap().color, Color::rgb(255, 0, 0));
+    assert_eq!(parts.column_marker.as_ref().unwrap().color, Color::rgb(255, 165, 0));
+    assert_eq!(parts.current_column_marker.as_ref().unwrap().color, Color::rgb(128, 0, 128));
+    page.document.element_mut(id).unwrap().attributes.push(Attribute::new("class", "sized"));
+    page.update();
+    let sized = page.styles.map().get(&id).unwrap().clone();
+    assert!(initial.turned_parts(&sized).is_none());
+    assert!(page.styles.select_markers(vec![id], vec![]));
+    page.update();
+    let parts = page.styles.map().get(&id).unwrap().parts.as_ref().unwrap();
+    assert!(parts.cue_sized);
+    let cue = parts.cue.as_ref().unwrap();
+    assert_eq!((cue.color, cue.font_size), (Color::rgb(0, 0, 255), 16.0));
+    assert_eq!(parts.scroll_marker.as_ref().unwrap().color, Color::rgb(0, 255, 0));
+    assert_eq!(parts.current_column_marker.as_ref().unwrap().font_size, 23.0);
+}
+
+#[test]
 fn cue_typography_uses_its_own_defaults_and_decoration() {
     use spook_css::FontStyle;
     use spook_css::decoration::{LineStyle, Thickness};
