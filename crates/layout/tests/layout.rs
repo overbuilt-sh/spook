@@ -2475,6 +2475,19 @@ fn pieces_with_overflow_are_from_a_taller_box() {
 }
 
 #[test]
+fn every_cell_of_a_row_can_ask_for_a_break() {
+    let css = format!(
+        "{COLUMNS} #a,#c{{height:20px}} #f{{display:table}} u,b{{display:table-cell;height:20px;width:20px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><u></u><b id=t></b><u></u></div><div id=c></div></div>";
+    let first = |rule: &str, id: &str| boxes(&format!("{css}{rule}"), body, id)[0][..2].to_vec();
+    assert_eq!(first("", "t"), [20.0, 20.0]);
+    assert_eq!(first("b{break-before:column}", "t"), [120.0, 0.0]);
+    assert_eq!(first("b{break-after:column}", "t"), [20.0, 20.0]);
+    assert_eq!(first("b{break-after:column}", "c"), [100.0, 0.0]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

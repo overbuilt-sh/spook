@@ -519,6 +519,9 @@ fn before_any(mut fragment: &Fragment, is: fn(Break) -> bool) -> bool {
         }
         let groups = fragment.breaking.as_deref().map(|breaking| &breaking.groups);
         let before = |index: &usize| before_any(&fragment.children[*index], is);
+        if fragment.style.display == Display::Row {
+            return in_flow(fragment).any(|cell| before_any(cell, is));
+        }
         match groups {
             Some(Groups::Rows(rows)) => {
                 return rows.first().is_some_and(|row| row.children.iter().any(before));
@@ -539,6 +542,9 @@ fn after_any(mut fragment: &Fragment, is: fn(Break) -> bool) -> bool {
         }
         let groups = fragment.breaking.as_deref().map(|breaking| &breaking.groups);
         let after = |index: &usize| after_any(&fragment.children[*index], is);
+        if fragment.style.display == Display::Row {
+            return in_flow(fragment).any(|cell| after_any(cell, is));
+        }
         match groups {
             Some(Groups::Rows(rows)) => {
                 return rows.last().is_some_and(|row| row.children.iter().any(after));
