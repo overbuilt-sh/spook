@@ -2873,7 +2873,11 @@ fn a_caret_deletion_tells_the_page_of_the_mention_that_it_takes() {
             if locks {
                 assert_eq!(run(&mut page, "q.textContent"), "a@xb", "{key}: {html}");
             } else {
-                assert_eq!(run(&mut page, "[told,q.textContent].join()"), format!("{reported},ab"), "{key}: {html}");
+                assert_eq!(
+                    run(&mut page, "[told,q.textContent].join()"),
+                    format!("{reported},ab"),
+                    "{key}: {html}"
+                );
             }
         }
     }
