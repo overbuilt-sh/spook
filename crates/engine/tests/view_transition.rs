@@ -559,3 +559,14 @@ fn filters_leave_pictures_of_other_sites_alone() {
         }
     }
 }
+
+#[test]
+fn view_transition_names_are_read_alike() {
+    let result = run("const style = document.documentElement.style;
+         for (const name of ['maTch-element', 'NONE', 'Card']) {
+             style.viewTransitionName = name;
+             log.push(getComputedStyle(document.documentElement).viewTransitionName);
+         }
+         log.push('done')");
+    assert_eq!(result, "match-element,none,Card,done");
+}
