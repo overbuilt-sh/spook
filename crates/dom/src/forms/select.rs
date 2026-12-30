@@ -272,6 +272,26 @@ pub(crate) fn removing(document: &Document, root: NodeId) -> Option<NodeId> {
     reset.then_some(select)
 }
 
+/// All the children will leave as one change. Do not pick a replacement
+/// from rows that are themselves about to leave: that would change their
+/// selectedness if the page reused them. A group may have surviving siblings.
+pub fn clearing_children(document: &mut Document, parent: NodeId) -> Option<NodeId> {
+    if !document.has_options || document.single_selections.is_empty() {
+        return None;
+    }
+    let element = document.element(parent)?;
+    if element.is_html("select") {
+        document.single_selections.remove(&parent);
+        return None;
+    }
+    if boundary(element) {
+        return None;
+    }
+    let select = removing(document, parent)?;
+    document.single_selections.remove(&select);
+    Some(select)
+}
+
 pub(crate) fn inserted(document: &mut Document, root: NodeId) {
     let Some(select) = affected(document, root) else { return };
     if document.element(root).is_some_and(|e| e.is_html("option")) {
