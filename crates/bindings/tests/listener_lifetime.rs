@@ -4,25 +4,6 @@ mod common;
 use common::Page;
 
 #[test]
-fn new_callbacks_on_an_old_video_survive_allocation_pressure() {
-    let mut page = Page::new("", &[]);
-    page.run("const video = document.createElement('video');");
-    page.vm.collect_garbage();
-    page.run(
-        "const pending = (() => {
-             const callback = () => 'still pending';
-             video.requestVideoFrameCallback(callback);
-             return new WeakRef(callback);
-         })();",
-    );
-    let log = page.run(
-        "for (let i = 0; i < 100000; i++) globalThis.latest = {i};
-         console.log(pending.deref()());",
-    );
-    assert_eq!(log, "still pending");
-}
-
-#[test]
 fn pending_video_callbacks_live_only_with_their_owner() {
     let mut page = Page::new("", &[]);
     let log = page.run(

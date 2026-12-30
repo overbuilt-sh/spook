@@ -144,6 +144,21 @@ const EVENTS: &str = "const film = document.querySelector('video'), log = [];
         });";
 
 #[test]
+fn video_callback_survives_allocation_pressure_before_loading() {
+    let mut page = load(serve("<video muted></video>"), None);
+    page.evaluate("const v = document.querySelector('video'); let delivered = false;").unwrap();
+    page.evaluate("v.requestVideoFrameCallback(() => delivered = true);").unwrap();
+    // Only the element owns the callback. Even a WeakRef would retain it
+    // during a young collection.
+    page.evaluate("for (let i = 0; i < 100000; i++) globalThis.latest = {i};").unwrap();
+    let script = "v.src = 'vp9.webm';
+        await new Promise(resolve => v.onloadeddata = resolve);
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return delivered;";
+    assert_eq!(run(&mut page, script), "true");
+}
+
+#[test]
 fn video_sources_recheck_the_frame_viewport_only_on_reload() {
     let mut page = load(serve("<iframe width=300 srcdoc='<video muted></video>'></iframe>"), None);
     let script = r#"
