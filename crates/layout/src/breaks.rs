@@ -1072,6 +1072,13 @@ impl<'a> Planner<'a> {
         let follower = if last.bottom - last.top + follower > self.most() { 0.0 } else { follower };
         let has_rows = fragment.breaking.as_ref().is_some_and(|breaking| breaking.has_rows);
         let [orphans, widows] = if has_rows { [1, 1] } else { together(&fragment.style) };
+        if orphans + widows <= count {
+            // Columns should be high enough for these, if they can.
+            let group = lines[orphans - 1].bottom - lines[0].top;
+            if group <= self.most() + SLACK {
+                self.tallest = self.tallest.max(group);
+            }
+        }
         let mut shifts = Vec::with_capacity(count);
         let (mut shift, mut first, mut index) = (0.0, 0, 0);
         while index < count {

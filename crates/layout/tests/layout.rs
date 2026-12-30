@@ -2520,6 +2520,15 @@ fn flex_items_as_high_as_their_content_grow_at_breaks() {
 }
 
 #[test]
+fn balanced_columns_are_high_enough_for_orphans() {
+    let css = "#m{columns:3;column-gap:0;width:300px;orphans:3;widows:1}\
+               b,i{display:inline-block;width:100%;height:20px;vertical-align:top} b{height:100px}";
+    let body = "<div id=m><b></b><i></i><i></i><b></b><i></i><i></i><b id=t></b></div>";
+    assert_eq!(boxes(css, body, "m")[0][3], 140.0);
+    assert_eq!(boxes(css, body, "t")[0][..2], [200.0, 0.0]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
