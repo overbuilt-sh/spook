@@ -26,6 +26,9 @@ use std::rc::Rc;
 /// While the subtree is detached, discard parser associations crossing the
 /// cut in either direction. A form and its controls can travel together.
 pub fn detached(document: &mut Document, node: NodeId, parent: NodeId) {
+    if document.first_child(node).is_some() && !document.may_split_parser_form(node) {
+        return;
+    }
     let mut reset = Vec::new();
     let mut has_form = false;
     for id in std::iter::once(node).chain(document.descendants(node)) {

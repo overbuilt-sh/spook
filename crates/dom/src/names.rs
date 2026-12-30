@@ -132,6 +132,24 @@ impl Document {
         })
     }
 
+    /// After unlinking a subtree, only parser associations with one end
+    /// inside and the other outside need resetting. For a few links it is
+    /// cheaper to check their roots than to visit every node in the subtree.
+    /// Many links or a stale candidate can fall back to the tree walk.
+    pub fn may_split_parser_form(&self, subtree: NodeId) -> bool {
+        self.with_names(|names| {
+            let mut count = 0;
+            names.by_parser.iter().any(|(&form, controls)| {
+                count += controls.len();
+                if count > FEW {
+                    return true;
+                }
+                let inside = self.root_of(form) == subtree;
+                controls.iter().any(|&id| (self.root_of(id) == subtree) != inside)
+            })
+        })
+    }
+
     /// Possible references from outside the form, in no particular order.
     pub fn external_form_controls(&self, form: NodeId) -> Vec<NodeId> {
         let name = self.element(form).and_then(|e| e.attr("id"));
@@ -191,6 +209,34 @@ impl Document {
 mod tests {
     use super::*;
     use crate::Attribute;
+
+    #[test]
+    fn parser_links_are_checked_across_the_cut_in_both_directions() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let table = doc.create_element("table", vec![]);
+        let form = doc.create_element("form", vec![]);
+        let cell = doc.create_element("td", vec![]);
+        let field = doc.create_element("input", vec![]);
+        doc.append(root, table);
+        doc.append(table, form);
+        doc.append(table, cell);
+        doc.append(cell, field);
+        doc.detach(table);
+        assert!(!doc.may_split_parser_form(table));
+        doc.element_mut(field).unwrap().extra_mut().form = Some(form);
+        assert!(!doc.may_split_parser_form(table));
+        let mut copy = doc.copy();
+        doc.detach(cell);
+        assert!(doc.may_split_parser_form(cell));
+        copy.detach(form);
+        assert!(copy.may_split_parser_form(form));
+        doc.remove(field);
+        let other = doc.create_element("span", vec![]);
+        assert_eq!(other.index(), field.index());
+        doc.append(cell, other);
+        assert!(!doc.may_split_parser_form(cell));
+    }
 
     #[test]
     fn radio_candidates_follow_changes_copies_and_reused_slots() {

@@ -5,6 +5,62 @@ use common::Page;
 use spook_bindings::Navigation;
 
 #[test]
+fn parser_owned_fields_follow_a_whole_table_but_not_a_separate_row() {
+    // The parser closes the form element before creating the rows, but
+    // associates the controls in the cells with it nonetheless.
+    for extra in [0, 40] {
+        let mut page = Page::new(
+            &format!(
+                "<table id=items><form id=order><tr id=row><td>\
+                 <input name=part value=axle><input type=radio name=ship value=air checked>\
+                 <select name=size><option>S<option selected>M</select>\
+                 <textarea name=note>blue</textarea><button name=action value=save>Save</button>\
+                 </td></tr></table></form><form id=next></form><form>{}</form>\
+                 <section id=summary><p>Subtotal</p></section><div id=slot></div>",
+                "<input>".repeat(extra)
+            ),
+            &[],
+        );
+        let log = page.run(
+            "const first=order.elements, second=next.elements, save=first[4];
+             const read=form=>new URLSearchParams(new FormData(form, save)).toString();
+             const report=form=>console.log(first.length,second.length,save.matches(':default'),read(form));
+             slot.append(summary); report(order);
+             next.append(items); report(order);
+             next.moveBefore(row,null); report(next);
+             items.querySelector('tbody').append(row); report(next);
+             document.body.append(items);
+             console.log(first.length,second.length,save.form===null);",
+        );
+        let data = "part=axle&ship=air&size=M&note=blue&action=save";
+        assert_eq!(
+            log,
+            format!("5 0 true {data}\n5 0 true {data}\n0 5 true {data}\n0 5 true {data}\n0 0 true"),
+            "{extra} unrelated inputs"
+        );
+    }
+}
+
+#[test]
+fn moving_a_wrapper_can_cut_links_to_fields_outside_it() {
+    let mut page = Page::new(
+        "<section id=box><table><form id=f></table></section>\
+         <div id=fields><input id=city name=city value=Oslo></div></form>\
+         <form id=destination></form>",
+        &[],
+    );
+    let log = page.run(
+        "const list=f.elements;
+         console.log(city.form===f,list.length);
+         document.body.append(box);
+         console.log(city.form===null,list.length);
+         destination.append(fields);
+         console.log(city.form===destination,new FormData(destination).get('city'));",
+    );
+    assert_eq!(log, "true 1\ntrue 0\ntrue Oslo");
+}
+
+#[test]
 fn textarea_wrap_reflects_the_spelling_but_only_hard_wraps_entries() {
     let mut page = Page::new(
         "<form id=f><textarea id=t name=note cols=2>abcd</textarea>\
