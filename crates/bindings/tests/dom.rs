@@ -102,6 +102,51 @@ fn form_own_keys_do_not_create_aliases_or_duplicate_expandos() {
 }
 
 #[test]
+fn named_form_images_stay_live_when_controls_take_precedence() {
+    let mut page = page(
+        "<form><img id=photo name=photo><img name=photo><input type=image name=photo></form>\
+         <form><img name=photo></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0], images = form.photo;
+         const first = images[0], second = images[1];
+         console.log(images instanceof RadioNodeList, images.length, images.value === '');
+         form.append(first);
+         console.log(images[0] === second, images[1] === first);
+         const field = document.createElement('input');
+         field.name = 'photo'; form.append(field);
+         console.log(form.photo === field, images.length);
+         document.forms[1].append(first);
+         field.remove();
+         console.log(form.photo === second, images.length);
+         second.name = 'icon';
+         console.log(images.length, form.photo === second);",
+    );
+    assert_eq!(log, "true 2 true\ntrue true\ntrue 2\ntrue 1\n0 true");
+}
+
+#[test]
+fn grouped_form_lookup_ignores_script_named_item_and_tracks_external_controls() {
+    let mut page = page(
+        "<input form=f name=plan type=radio value=a checked>\
+         <form id=f><input name=plan type=radio value=b><img name=plan></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0];
+         Object.defineProperty(form.elements, 'namedItem', {get() { throw Error('unexpected read') }});
+         const group = form.plan;
+         console.log(group instanceof RadioNodeList, group.length, group.value);
+         group.value = 'b';
+         console.log(group.value, group[1].checked);
+         group[0].removeAttribute('form');
+         console.log(group.length, form.plan === group[0]);
+         group[0].type = 'image';
+         console.log(group.length, form.plan.localName);",
+    );
+    assert_eq!(log, "true 2 a\nb true\n1 true\n0 img");
+}
+
+#[test]
 fn move_before_validates_before_changing_the_tree() {
     let mut page = page("");
     let log = page.run(

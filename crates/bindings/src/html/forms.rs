@@ -66,6 +66,10 @@ fn is_member(document: &Document, form: NodeId, node: NodeId) -> bool {
         && !document.element(node).is_some_and(|e| e.is_html("input") && e.input_type() == "image")
 }
 
+fn is_form_image(document: &Document, form: NodeId, node: NodeId) -> bool {
+    document.element(node).is_some_and(|e| e.is_html("img")) && implicit_owner(document, node) == Some(form)
+}
+
 /// What `form.elements` has.
 pub fn listed(document: &Document, form: NodeId) -> Vec<NodeId> {
     document.descendants(document.root_of(form)).filter(|n| is_member(document, form, *n)).collect()
@@ -1501,22 +1505,18 @@ impl HostClass for FormObject {
         if name.is_empty() || cx.vm.has_ordinary_own_property(object, key) {
             return Ok(None);
         }
-        let named: Vec<NodeId> = {
+        let (named, images) = {
             let document = cx.world.document.borrow();
             // Even reading form.matches or form.submit comes through here.
-            // Only a collection of multiple matches needs tree order, and
-            // namedItem below supplies it from the live collection.
+            // Only multiple matches need tree order, supplied by the live list.
             let candidates = document.named_in_any_order(document.root_of(form), &name);
             let mut found: Vec<_> =
                 candidates.iter().copied().filter(|n| is_member(&document, form, *n)).collect();
-            if found.is_empty() {
-                found = candidates
-                    .into_iter()
-                    .filter(|n| document.element(*n).is_some_and(|e| e.is_html("img")))
-                    .filter(|n| implicit_owner(&document, *n) == Some(form))
-                    .collect();
+            let images = found.is_empty();
+            if images {
+                found = candidates.into_iter().filter(|n| is_form_image(&document, form, *n)).collect();
             }
-            found
+            (found, images)
         };
         let value = match named[..] {
             [] => {
@@ -1532,11 +1532,15 @@ impl HostClass for FormObject {
                 cx.wrap(one)?
             }
             _ => {
-                let elements = elements(&mut cx)?;
-                let method = cx.vm.key("namedItem");
-                let method = cx.vm.get_value(elements, method)?;
-                let name = cx.vm.new_string(&name);
-                cx.vm.call(method, elements, &[name])?
+                // A retained list keeps its original category even when a
+                // subsequent lookup would now prefer controls over images.
+                let belongs = if images { is_form_image } else { is_member };
+                collection::live_in_tree(&mut cx, "RadioNodeList", form, move |document, node| {
+                    document.element(node).is_some_and(|e| {
+                        (e.attr("id") == Some(name.as_str()) || e.attr("name") == Some(name.as_str()))
+                            && belongs(document, form, node)
+                    })
+                })?
             }
         };
         Ok(Some((value, Flags::CONFIGURABLE)))
@@ -1568,7 +1572,7 @@ impl HostClass for FormObject {
             if listed {
                 keys.push(PropertyKey::Index(keys.len() as u32));
             }
-            if listed || (element.is_html("img") && implicit_owner(&document, node) == Some(form)) {
+            if listed || is_form_image(&document, form, node) {
                 names.extend([element.attr("id"), element.attr("name")].into_iter().flatten());
             }
             if let Some(aliases) = past.remove(&node) {
