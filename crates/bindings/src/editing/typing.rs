@@ -226,9 +226,11 @@ fn edit(
     }
     // Scripts may have changed anything.
     let original = host;
-    let Some(host) = host_around(cx, document) else { return false };
-    // The clipboard already contains the original host's selection.
-    if kind == "deleteByCut" && host != original {
+    // The transfer belongs to the editor that received beforeinput.
+    let paste = kind == "insertFromPaste";
+    let current = if paste { host_in_use(cx) } else { host_around(cx, document) };
+    let Some(host) = current else { return false };
+    if (paste || kind == "deleteByCut") && host != original {
         return false;
     }
     if input.is_composing && (host != original || !can_compose(cx, host, ends)) {
@@ -499,11 +501,19 @@ pub fn cut(cx: &mut Cx, document: NodeId) -> bool {
 /// Pastes something for the user: texts by their types.
 pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     let document = input::window_in_use(cx).document.get();
+    let original = host_in_use(cx);
+    let allow_html = original.is_some_and(|host| !is_plain(cx, host));
     let transfer = data_transfer::new(cx, false, items);
     cx.hold(&[transfer]);
     let goes_on = clipboard_event(cx, document, "paste", transfer);
     data_transfer::close(cx, transfer);
     if !goes_on {
+        return;
+    }
+    // A paste listener can move the selection within the host, but must
+    // not forward a second clipboard-bearing event to another editor.
+    let current = host_in_use(cx);
+    if current != original {
         return;
     }
     let find = |kind: &str| items.iter().find(|(known, _)| known == kind).map(|(_, text)| text.as_str());
@@ -512,15 +522,15 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
         input::type_in(cx, node, input::Typed::Pasted(text));
         return;
     }
-    let Some(host) = host_in_use(cx) else { return };
-    let markup = find("text/html").filter(|_| !is_plain(cx, host)).map(str::to_owned);
+    let Some(host) = current else { return };
+    let markup = find("text/html").filter(|_| allow_html && !is_plain(cx, host));
     let transfer = data_transfer::new(cx, false, items);
     cx.hold(&[transfer]);
     // Unlike that of clipboard events, this one can still be read later.
     let input = Input { transfer, ..Input::default() };
     edit(cx, host, "insertFromPaste", input, |editor| match markup {
-        Some(markup) => editor.paste_html(&markup),
-        None => editor.paste_text(text),
+        Some(markup) if !is_plain(editor.cx, host) => editor.paste_html(markup),
+        _ => editor.paste_text(text),
     });
 }
 

@@ -3664,6 +3664,70 @@ fn selecting_a_date_segment_again_reclaims_the_clipboard() {
 }
 
 #[test]
+fn rich_paste_stops_at_cancellation_or_a_change_of_editor() {
+    for (event, before) in [("paste", 0), ("beforeinput", 1)] {
+        for action in [
+            "e.preventDefault()",
+            "other.focus(); s.selectAllChildren(other)",
+            "field.focus(); field.select()",
+        ] {
+            let mut page = load(
+                "<div id=q contenteditable>draft</div><div id=other contenteditable>stay</div>
+                 <input id=field value=keep>",
+            );
+            let setup = format!(
+                "q.focus(); const s=getSelection(); s.selectAllChildren(q);
+                 let saved, seen=0, edits=0;
+                 q.onpaste=e=>{{ saved=e.clipboardData }};
+                 document.addEventListener('beforeinput',()=>seen++,true);
+                 document.addEventListener('input',()=>edits++);
+                 q.addEventListener('{event}',e=>{{ {action} }})"
+            );
+            run(&mut page, &setup);
+            page.paste(&Clip { text: "private".into(), html: Some("<b>private</b>".into()) });
+            let state = "[q.textContent,other.textContent,field.value,seen,edits,
+                          saved.types.length,saved.getData('text/plain')].join('|')";
+            assert_eq!(
+                run(&mut page, state),
+                format!("draft|stay|keep|{before}|0|0|"),
+                "{event}: {action}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rich_paste_follows_a_selection_change_inside_the_same_editor() {
+    for event in ["paste", "beforeinput"] {
+        let mut page = load("<div id=q contenteditable>abcd</div>");
+        let setup = format!(
+            "q.focus(); const s=getSelection(); s.collapse(q.firstChild,0);
+             let edits=[]; q.oninput=e=>edits.push(e.inputType);
+             q.addEventListener('{event}',()=>s.setBaseAndExtent(q.firstChild,1,q.firstChild,3))"
+        );
+        run(&mut page, &setup);
+        page.paste(&Clip { text: "plain".into(), html: Some("<b onclick='bad()'>rich</b>".into()) });
+        assert_eq!(run(&mut page, "q.innerHTML+'|'+edits"), "a<b>rich</b>d|insertFromPaste", "{event}");
+    }
+}
+
+#[test]
+fn paste_requires_rich_editing_throughout_dispatch() {
+    for event in ["paste", "beforeinput"] {
+        for (initial, next) in [("true", "plaintext-only"), ("plaintext-only", "true")] {
+            let mut page = load(&format!("<div id=q contenteditable={initial}>ab</div>"));
+            let setup = format!(
+                "q.focus(); getSelection().collapse(q.firstChild,1);
+                 q.addEventListener('{event}',()=>q.contentEditable='{next}')"
+            );
+            run(&mut page, &setup);
+            page.paste(&Clip { text: "plain".into(), html: Some("<b>rich</b>".into()) });
+            assert_eq!(run(&mut page, "q.innerHTML"), "aplainb", "{event}: {initial}");
+        }
+    }
+}
+
+#[test]
 fn text_and_markup_are_pasted() {
     let mut page = load(&format!("<div id=e contenteditable>ab</div>{SCRIPT}"));
     page.click(13.0, 15.0);
