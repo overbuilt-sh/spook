@@ -1,0 +1,277 @@
+//! Out-of-band text tracks. The network tests in spook-engine also exercise
+//! the policy checks and redirects that this in-memory embedder does not do.
+
+mod common;
+
+use common::{Page, STRESS};
+use spook_net::policies::Destination;
+use spook_net::{Credentials, Mode, Redirect, Response, ResponseKind};
+
+const VIDEO: &str = "<video><track src=one.vtt></video>";
+const ONE: &str = "WEBVTT\n\nlater\n00:03.000 --> 00:04.000 line:20%,end align:right\nB\n\n\
+    earlier\n00:00.500 --> 00:01.500\n<v Bob><b>A</b></v>";
+const TWO: &str = "WEBVTT\n\ninvalid\nbad --> 01:01.000\nbad\n\n00:01.000 --> 00:02.000\nC";
+
+/// Run a turn, including its microtasks, without answering requests yet.
+fn turn(page: &mut Page, script: &str) {
+    page.world.clone().task(&mut page.vm, |cx| {
+        assert!(cx.vm.run_script(script, "test.js").is_ok());
+    });
+}
+
+#[test]
+fn enabled_tracks_publish_to_the_same_live_list_before_load() {
+    let mut page = Page::new(VIDEO, &[("one.vtt", ONE), ("two.vtt", TWO)]);
+    assert!(page.host.seen.borrow().is_empty());
+    let script = "const node = document.querySelector('track'), t = node.track;
+        console.log(node.readyState === node.NONE, t.mode, t.cues);
+        t.mode = 'hidden';
+        const list = t.cues, extra = new VTTCue(2, 3, 'added');
+        t.addCue(extra);
+        node.onerror = () => console.log('error');
+        node.onload = e => {
+            const a = list.getCueById('earlier'), b = list[2];
+            console.log(e.type, e.target === node, e.bubbles, node.readyState === node.LOADED,
+                t === node.parentNode.textTracks[0], list === t.cues, list.length);
+            console.log(a === list[0], a instanceof VTTCue, a.track === t, a.startTime,
+                a.getCueAsHTML().textContent, list[1] === extra, b.id, b.line, b.snapToLines, b.align);
+            globalThis.first = a;
+        };
+        queueMicrotask(() => console.log(node.readyState === node.LOADING, list.length));
+        console.log('sync')";
+    assert_eq!(
+        page.run(script),
+        "true disabled null\nsync\ntrue 1\nload true false true true true 3\n\
+         true true true 0.5 A true later 20 false right"
+    );
+    let replace = "const moved = node.parentNode.addTextTrack('metadata'); moved.addCue(list[2]);
+        node.onload = () => console.log(list === t.cues, list.length, list[0].text, list[1] === extra);
+        node.src = 'two.vtt';
+        console.log(first.track, list.length, moved.cues[0].track === moved)";
+    assert_eq!(page.run(replace), "null 1 true\ntrue 2 C true");
+    assert_eq!(page.run("t.mode = 'disabled'; t.mode = 'showing'; console.log(t.cues === list)"), "true");
+    assert_eq!(page.host.seen.borrow().len(), 2);
+}
+
+#[test]
+fn document_load_waits_for_default_tracks_and_queued_errors() {
+    let html = "<script>onload = () => console.log('window', ...Array.from(
+        document.querySelectorAll('track'), node => node.readyState))</script>
+        <video><track default src=one.vtt onload=\"console.log('captions')\">
+        <track default kind=metadata src='' onerror=\"console.log('metadata')\"></video>";
+    let log = Page::new(html, &[("one.vtt", ONE)]).log();
+    let mut events: Vec<_> = log.lines().collect();
+    assert_eq!(events.pop(), Some("window 2 3"));
+    events.sort_unstable();
+    assert_eq!(events, ["captions", "metadata"]);
+}
+
+#[test]
+fn defaults_respect_explicit_choices_and_metadata_is_hidden() {
+    let html = "<audio><track default src=one.vtt><track default kind=captions src=two.vtt>\
+        <track kind=metadata default src=two.vtt></audio>";
+    let mut page = Page::new(html, &[("one.vtt", ONE), ("two.vtt", TWO)]);
+    let report = "const audio = document.querySelector('audio'), [a, b, c] = audio.children;
+        const show = () => console.log([...audio.textTracks].map(t => t.mode).join(),
+            a.readyState, b.readyState, c.readyState); show()";
+    assert_eq!(page.run(report), "showing,disabled,hidden 2 0 2");
+    assert_eq!(page.run("a.track.mode = 'disabled'"), "");
+    assert_eq!(page.run("show()"), "disabled,showing,hidden 2 2 2");
+    let change = "b.track.mode = 'hidden'; b.default = false; a.default = false; a.default = true";
+    assert_eq!(page.run(change), "");
+    assert_eq!(page.run("show()"), "disabled,hidden,hidden 2 2 2");
+    assert_eq!(page.host.seen.borrow().len(), 3);
+}
+
+#[test]
+fn errors_are_asynchronous_and_a_new_source_can_recover() {
+    let mut page = Page::new(VIDEO, &[("bad.vtt", "<html>not captions"), ("two.vtt", TWO)]);
+    let script = "const node = document.querySelector('track'), t = node.track;
+        const urls = ['bad.vtt', '', 'two.vtt'];
+        node.onerror = e => {
+            console.log(e.type, e.bubbles, node.readyState === node.ERROR, t.cues.length);
+            node.src = urls.shift();
+        };
+        node.onload = () => console.log(node.readyState, t.cues.length, t.cues[0].text);
+        t.mode = 'showing'; console.log('enabled')";
+    assert_eq!(
+        page.run(script),
+        "enabled\nerror false true 0\nerror false true 0\nerror false true 0\n2 1 C"
+    );
+    assert_eq!(page.host.seen.borrow().len(), 3);
+}
+
+#[test]
+fn cancellation_survives_late_answers_and_reinsertion() {
+    let mut page = Page::new(VIDEO, &[("two.vtt", TWO)]);
+    let setup = "const node = document.querySelector('track'), media = node.parentNode, t = node.track;
+        t.mode = 'hidden';
+        node.onload = () => console.log('load', t.cues[0].text);
+        node.onerror = () => console.log('error')";
+    turn(&mut page, setup);
+    let (old, request) = page.host.requests.borrow()[0].clone();
+    turn(&mut page, "node.src = 'two.vtt'");
+    assert_eq!(page.host.requests.borrow().len(), 1);
+    assert_ne!(page.host.requests.borrow()[0].0, old);
+    let stale = Response::found(request.url, "text/vtt", ONE.as_bytes().to_vec());
+    page.world.respond(&mut page.vm, old, Ok(stale));
+    turn(&mut page, "t.mode = 'disabled'; console.log(node.readyState, t.cues)");
+    assert!(page.host.requests.borrow().is_empty());
+    turn(&mut page, "t.mode = 'showing'");
+    assert_eq!(page.host.requests.borrow().len(), 1);
+    turn(&mut page, "node.remove(); console.log(node.readyState, t.cues.length)");
+    assert!(page.host.requests.borrow().is_empty());
+    turn(&mut page, "media.append(node)");
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.log(), "0 null\n0 0\nload C");
+}
+
+#[test]
+fn requests_use_the_parent_media_cors_settings_and_document() {
+    let mut page = Page::new(VIDEO, &[]);
+    turn(&mut page, "const video = document.querySelector('video'); video.textTracks[0].mode = 'hidden'");
+    turn(&mut page, "video.crossOrigin = 'anonymous'");
+    turn(&mut page, "video.crossOrigin = 'use-credentials'");
+    assert_eq!(page.host.requests.borrow().len(), 1);
+    let seen = page.host.seen.borrow();
+    assert_eq!(seen.len(), 3);
+    for request in seen.iter() {
+        assert_eq!(request.destination, Destination::Track);
+        assert_eq!(request.redirect, Redirect::Follow);
+        assert!(request.policies.is_some() && request.place.is_some());
+        assert_eq!(request.client.as_ref().unwrap().as_str(), "https://example.org/dir/page.html");
+        assert_eq!(request.url.as_str(), "https://example.org/dir/one.vtt");
+    }
+    assert_eq!((seen[0].mode, seen[0].credentials), (Mode::SameOrigin, Credentials::Include));
+    assert_eq!((seen[1].mode, seen[1].credentials), (Mode::Cors, Credentials::SameOrigin));
+    assert_eq!((seen[2].mode, seen[2].credentials), (Mode::Cors, Credentials::Include));
+}
+
+#[test]
+fn only_html_attributes_choose_the_source_and_credentials() {
+    let mut page = Page::new("", &[("one.vtt", ONE)]);
+    let script = "const video = document.createElement('video');
+        const a = document.createElement('track'), b = document.createElement('track');
+        video.setAttributeNS('urn:other', 'crossorigin', 'use-credentials');
+        a.setAttributeNS('urn:other', 'default', ''); a.src = 'other.vtt';
+        b.setAttributeNS('urn:other', 'src', 'other.vtt');
+        b.setAttributeNS('urn:other', 'kind', 'metadata'); b.default = true;
+        video.append(a, b)";
+    assert_eq!(page.run(script), "");
+    assert!(page.host.seen.borrow().is_empty());
+    let check = "console.log(a.track.mode, b.track.mode, b.track.kind, b.readyState);
+        b.onload = () => console.log(b.track.cues.length); b.src = 'one.vtt'";
+    assert_eq!(page.run(check), "disabled showing subtitles 0\n2");
+    let seen = page.host.seen.borrow();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].mode, Mode::SameOrigin);
+}
+
+#[test]
+fn adopting_a_media_tree_restarts_in_the_new_window() {
+    let html = "<iframe src=child/page.html></iframe><video><track src=one.vtt></video>";
+    let mut page = Page::new(html, &[("child/page.html", "<body>"), ("child/one.vtt", TWO)]);
+    turn(&mut page, "const video = document.querySelector('video'); video.textTracks[0].mode = 'hidden'");
+    assert_eq!(page.host.requests.borrow().len(), 1);
+    let adopt = "const frame = document.querySelector('iframe'), doc = frame.contentDocument;
+        const el = video.firstChild;
+        el.onload = () => {
+            const cue = el.track.cues[0];
+            console.log(cue.text, cue instanceof frame.contentWindow.VTTCue,
+                cue.getCueAsHTML().ownerDocument === doc);
+        };
+        doc.body.append(video)";
+    turn(&mut page, adopt);
+    assert_eq!(page.host.requests.borrow().len(), 1);
+    assert_eq!(page.host.requests.borrow()[0].1.url.path(), "/dir/child/one.vtt");
+    page.settle();
+    assert_eq!(page.log(), "C true true");
+}
+
+#[test]
+fn pending_blobs_keep_a_detached_tree_alive_and_ignore_old_results() {
+    STRESS.set(1);
+    let mut page = Page::new("", &[]);
+    let script = r#"
+        (() => {
+            const node = document.createElement('track');
+            const url = text => URL.createObjectURL(new Blob(['WEBVTT\n\n' + text], {type:'text/vtt'}));
+            const first = url('00:00.000 --> 00:01.000\nold');
+            const next = url('REGION\nid:r width:60%\n\n00:00.000 --> 00:01.000 region:r\nnew\n\n' +
+                '00:01.000 --> 00:02.000 region:r\nlast');
+            node.default = true; node.src = first;
+            node.onload = () => {
+                console.log('loaded', node.track.cues.length);
+                globalThis.saved = node.track.cues;
+                URL.revokeObjectURL(next);
+            };
+            node.onerror = () => console.log('failed');
+            document.createElement('video').append(node);
+            queueMicrotask(() => { node.src = next; URL.revokeObjectURL(first) });
+        })()
+    "#;
+    turn(&mut page, script);
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.log(), "loaded 2");
+    page.vm.collect_garbage();
+    let check = "console.log(saved[0].text, saved[0].track.cues === saved, saved[0].region.id,
+        saved[0].region === saved[1].region, saved[1].region.width); saved = null";
+    assert_eq!(page.run(check), "new true r true 60");
+    for _ in 0..3 {
+        page.vm.collect_garbage();
+    }
+    assert!(page.world.document.borrow().loose_roots().count() <= 1);
+}
+
+#[test]
+fn revocation_keeps_already_opened_tracks_but_prevents_new_ones() {
+    let mut page = Page::new("", &[]);
+    let script = r#"
+        const url = URL.createObjectURL(new Blob(['WEBVTT\n\n00:00.000 --> 00:02.000\nhi']));
+        function openTrack() {
+            const node = document.createElement('track');
+            node.src = url; node.track.mode = 'hidden';
+            node.onload = () => console.log(node.track.cues[0].text);
+            node.onerror = () => console.log('gone');
+            document.createElement('video').append(node);
+        }
+        openTrack(); openTrack();
+        queueMicrotask(() => { URL.revokeObjectURL(url); openTrack() });
+    "#;
+    assert_eq!(page.run(script), "hi\nhi\ngone");
+}
+
+#[test]
+fn a_sandboxed_track_cannot_read_a_parent_blob() {
+    let child = "<script>onmessage = e => {
+        const audio = document.createElement('audio'), t = document.createElement('track');
+        audio.crossOrigin = 'anonymous'; t.src = e.data; t.default = true;
+        t.onerror = t.onload = e => parent.postMessage([e.type, t.track.cues.length].join(), '*');
+        audio.append(t);
+    }</script>";
+    let html = r#"<iframe sandbox=allow-scripts src=child.html></iframe><script>
+        const url = URL.createObjectURL(new Blob(['WEBVTT\n\n00:00.000 --> 00:01.000\nprivate']));
+        onmessage = e => console.log(e.data);
+        onload = () => frames[0].postMessage(url, '*');
+    </script>"#;
+    assert_eq!(Page::new(html, &[("child.html", child)]).log(), "error,0");
+}
+
+#[test]
+fn opaque_answers_and_oversized_blobs_publish_nothing() {
+    let mut page = Page::new(VIDEO, &[]);
+    let script = "const node = document.querySelector('track');
+        node.onerror = () => console.log('error', node.readyState, node.track.cues.length);
+        node.track.mode = 'hidden'";
+    turn(&mut page, script);
+    let (id, request) = page.host.requests.borrow_mut().pop().unwrap();
+    let mut response = Response::found(request.url, "text/vtt", ONE.as_bytes().to_vec());
+    response.kind = ResponseKind::Opaque;
+    page.world.respond(&mut page.vm, id, Ok(response));
+    assert_eq!(page.log(), "error 3 0");
+    let large = r#"const blob = new Blob(['WEBVTT\n\n', new Uint8Array(4 << 20)], {type:'text/vtt'});
+        node.src = URL.createObjectURL(blob)"#;
+    assert_eq!(page.run(large), "error 3 0");
+}

@@ -9,7 +9,7 @@ mod foreign;
 mod serialize;
 mod tokenizer;
 mod tree_builder;
-mod webvtt;
+pub mod webvtt;
 mod xml;
 
 pub use encoding::{decode_xml, encoding};

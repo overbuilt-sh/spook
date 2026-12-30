@@ -1,8 +1,11 @@
-//! WebVTT cue text and its DOM representation:
+//! WebVTT files, cue text and its DOM representation:
 //! <https://w3c.github.io/webvtt/#webvtt-cue-text-parsing-rules>
+
+mod file;
 
 use crate::character_references::decode;
 use crate::tree_builder::MAX_DEPTH;
+pub use file::{Cue, File, FileError, MAX_FILE_BYTES, Region, Settings, parse_file};
 use spook_dom::{Attribute, Document, NodeData, NodeId};
 
 /// Makes a fresh fragment in `owner`. Only the elements and attributes in the
@@ -84,6 +87,11 @@ fn spaced<'a>(words: impl Iterator<Item = &'a str>) -> String {
 /// Collect a complete WebVTT timestamp and serialize it with hours. Keep the
 /// digits as text so that long hours cannot overflow or lose milliseconds.
 fn timestamp(tag: &str) -> Option<String> {
+    let (hours, minutes, seconds, millis) = clock_parts(tag)?;
+    Some(format!("{hours:0>2}:{minutes}:{seconds}.{millis}"))
+}
+
+fn clock_parts(tag: &str) -> Option<(&str, &str, &str, &str)> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     let pair = |part: &str| part.len() == 2 && digits(part) && part < "60";
     let (clock, millis) = tag.split_once('.')?;
@@ -92,6 +100,5 @@ fn timestamp(tag: &str) -> Option<String> {
     if !digits(hours) || !pair(minutes) || !pair(seconds) || millis.len() != 3 || !digits(millis) {
         return None;
     }
-    let hours = hours.trim_start_matches('0');
-    Some(format!("{hours:0>2}:{minutes}:{seconds}.{millis}"))
+    Some((hours.trim_start_matches('0'), minutes, seconds, millis))
 }
