@@ -148,7 +148,7 @@ impl StyleEngine {
         };
         DEFAULTS.with(|sheet| {
             let both = PAIR.with(|[isolated, out, into]| match kind {
-                _ if !(group.old && group.new) => Rc::default(),
+                _ if group.movement.is_none() => Rc::default(),
                 "view-transition-image-pair" => isolated.clone(),
                 "view-transition-old" => out.clone(),
                 "view-transition-new" => into.clone(),

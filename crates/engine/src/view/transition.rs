@@ -330,6 +330,7 @@ impl View {
             None => None,
         };
         let mut group = ViewGroup::new(captured.index, &captured.name, &captured.classes);
+        group.alone = transition.named.len() == 1;
         group.place_boxes(captured.old.as_ref().map(|old| &old.place), new.as_ref());
         let units = |font: &_, unit| self.fonts.unit(font, unit);
         let parts = styles.view_group(&self.document.borrow(), &group, &units, animated)?;
@@ -437,18 +438,18 @@ impl View {
     }
 
     pub(super) fn transition_style(&self, node: NodeId, pseudo: &str) -> Option<Rc<ComputedStyle>> {
-        let is_there = |transition: &mut Transition| transition.is_active && transition.root == node;
-        if self.with_transition(is_there) != Some(true) {
+        let is_root = {
+            let document = self.document.borrow();
+            document.children(self.root).find(|id| document.element(*id).is_some()) == Some(node)
+        };
+        if !is_root {
             return None;
         }
         if pseudo == "view-transition" {
             return self.layer_style(true);
         }
         let (kind, name) = spook_css::named_view_pseudo(&format!("::{pseudo}"))?;
-        let laid = self.laid();
-        self.with_transition(|transition| {
-            let captured = transition.named.iter().find(|captured| *captured.name == *name)?;
-            let index = captured.index;
+        let pick = |index: u16, parts: Parts| {
             let part = match kind.as_str() {
                 "view-transition-group" => PseudoElement::ViewGroup(index),
                 "view-transition-image-pair" => PseudoElement::ViewPair(index),
@@ -456,9 +457,23 @@ impl View {
                 "view-transition-new" => PseudoElement::ViewNew(index),
                 _ => return None,
             };
-            let (_, parts) = self.group_parts(&laid, transition, captured, true)?;
             parts.into_iter().find(|(other, _)| *other == part).map(|(_, style)| style)
-        })?
+        };
+        let laid = self.laid();
+        let shown = self.with_transition(|transition| {
+            let captured = transition.named.iter().find(|captured| *captured.name == *name);
+            let captured = captured.filter(|_| transition.is_active)?;
+            let (_, parts) = self.group_parts(&laid, transition, captured, true)?;
+            pick(captured.index, parts)
+        });
+        // Rules can be about it even if it is not there.
+        shown.flatten().or_else(|| {
+            let mut group = ViewGroup::new(0, &name, &[]);
+            group.alone = false;
+            let units = |font: &_, unit| self.fonts.unit(font, unit);
+            let styles = self.styles.borrow();
+            pick(0, styles.view_group(&self.document.borrow(), &group, &units, false)?)
+        })
     }
 
     /// What to draw, and the color behind that. It is the page, unless a view
