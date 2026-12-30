@@ -730,7 +730,7 @@ impl Styles {
     /// How selected text in an element looks if the page says so: the color
     /// behind it and its own. What an element does not say is as around it.
     pub fn selection(&self, document: &Document, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
-        let [background, ink] = self.highlight_colors(document, node, None, units, false)?;
+        let ([background, ink], _) = self.highlight_colors(document, node, None, units, false)?;
         let own = self.map.get(&node)?.color;
         Some([background.unwrap_or(Color::TRANSPARENT), ink.unwrap_or(own)])
     }
@@ -743,6 +743,17 @@ impl Styles {
         name: &str,
         units: FontUnits,
     ) -> Option<[Option<Color>; 2]> {
+        self.highlight_paint(document, node, name, units).map(|(colors, _)| colors)
+    }
+
+    /// Keep decoration-only highlights even when both colors are absent.
+    pub fn highlight_paint(
+        &self,
+        document: &Document,
+        node: NodeId,
+        name: &str,
+        units: FontUnits,
+    ) -> Option<([Option<Color>; 2], Option<crate::decoration::TextDecoration>)> {
         self.highlight_colors(document, node, Some(name), units, false)
     }
 
@@ -755,7 +766,7 @@ impl Styles {
         name: Option<&str>,
         units: FontUnits,
     ) -> Option<[Option<Color>; 2]> {
-        self.highlight_colors(document, node, name, units, true)
+        self.highlight_colors(document, node, name, units, true).map(|(colors, _)| colors)
     }
 
     fn highlight_colors(
@@ -765,7 +776,7 @@ impl Styles {
         name: Option<&str>,
         units: FontUnits,
         svg: bool,
-    ) -> Option<[Option<Color>; 2]> {
+    ) -> Option<([Option<Color>; 2], Option<crate::decoration::TextDecoration>)> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let top = self.top.and_then(|top| self.map.get(&top));
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
@@ -783,17 +794,19 @@ impl Styles {
             samples: None,
         };
         let mut found = [None; 2];
+        let mut decoration = None;
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
-            let own =
+            let (own, line) =
                 engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name, svg);
             found = [found[0].or(own[0]), found[1].or(own[1])];
-            if found.iter().all(Option::is_some) {
+            decoration = decoration.or(line);
+            if found.iter().all(Option::is_some) && (svg || name.is_none() || decoration.is_some()) {
                 break;
             }
         }
-        (found != [None; 2]).then_some(found)
+        (found != [None; 2] || decoration.is_some()).then_some((found, decoration))
     }
 
     /// The style of an element, or of a part of it, with some more
