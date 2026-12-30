@@ -44,7 +44,7 @@ pub struct Api {
     /// Whether what was agreed on is about to be shown.
     refused: RefCell<Option<String>>,
     /// How the document came here, and from where.
-    activation: RefCell<Option<(&'static str, Option<Entry>)>>,
+    activation: RefCell<Option<(&'static str, Option<Entry>, Entry)>>,
 }
 
 impl Api {
@@ -66,12 +66,12 @@ impl Api {
     }
 
     /// A document got its entry in place of another one.
-    pub fn began(&self, kind: &Kind, from: Option<Entry>) {
-        *self.activation.borrow_mut() = Some((name_of(kind), from));
+    pub fn began(&self, kind: &Kind, from: Option<Entry>, entry: Entry) {
+        *self.activation.borrow_mut() = Some((name_of(kind), from, entry));
     }
 
     pub(super) fn was_traversal(&self) -> bool {
-        matches!(&*self.activation.borrow(), Some(("traverse", _)))
+        matches!(&*self.activation.borrow(), Some(("traverse", ..)))
     }
 }
 
@@ -84,13 +84,17 @@ pub struct Cause {
 }
 
 /// The window that a `navigation` is of. Functions of other windows use it too.
-struct Owner(Weak<Window>);
+struct Owner {
+    window: Weak<Window>,
+    activation: Value,
+}
 
 impl State for Owner {
     fn trace(&self, tracer: &mut Tracer) {
         // A retained Navigation still parses URLs against its own document
         // after detachment, before checking whether the document is active.
-        if let Some(window) = self.0.upgrade() {
+        tracer.value(self.activation);
+        if let Some(window) = self.window.upgrade() {
             tracer.object(window.global);
         }
     }
@@ -104,8 +108,15 @@ pub fn of_window(cx: &mut Cx) -> JsResult {
 fn object(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
     let outer = std::mem::replace(&mut cx.this, window.this.into());
     let owner = Rc::downgrade(window);
-    let object =
-        cx.in_realm(window.realm, |cx| cx.cached("navigation", |cx| cx.create("Navigation", Owner(owner))));
+    let object = cx.in_realm(window.realm, |cx| {
+        cx.cached("navigation", |cx| {
+            // Keep the original wrappers reachable from Navigation even after
+            // a nested commit unlinks them from the live entry list.
+            let activation = ongoing::activation(cx, window)?;
+            cx.hold(&[activation]);
+            cx.create("Navigation", Owner { window: owner, activation })
+        })
+    });
     cx.this = outer;
     object
 }
@@ -146,7 +157,7 @@ fn visible<'a>(window: &Window, all: &'a [Entry], at: usize) -> (&'a [Entry], us
 }
 
 fn own(cx: &mut Cx) -> JsResult<Rc<Window>> {
-    match cx.state::<Owner>()?.0.upgrade() {
+    match cx.state::<Owner>()?.window.upgrade() {
         Some(window) => Ok(window),
         None => cx.throw("InvalidStateError", "The window is gone"),
     }
@@ -208,7 +219,10 @@ pub const NAVIGATION: Interface = interface("Navigation").extends("EventTarget")
     }),
     Get("activation", |cx| {
         let window = own(cx)?;
-        ongoing::activation(cx, &window)
+        if !is_enabled(&window) {
+            return Ok(Value::Null);
+        }
+        Ok(cx.state::<Owner>()?.activation)
     }),
     Get("canGoBack", |cx| {
         let window = own(cx)?;

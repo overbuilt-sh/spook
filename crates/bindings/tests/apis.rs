@@ -64,6 +64,59 @@ fn restored_history_state_is_traced_by_the_history_and_then_the_retained_event()
 }
 
 #[test]
+fn reentrant_branch_disposes_in_order_and_preserves_the_activation_wrapper() {
+    use spook_bindings::{Past, traversed};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "const log = [], original = new WeakRef(navigation.currentEntry);
+         navigation.updateCurrentEntry({state:{n:7}});
+         navigation.currentEntry.ondispose = e => log.push('original',e.target === original.deref());
+         history.pushState(1,'','#one');
+         history.pushState(2,'','#two');
+         navigation.currentEntry.ondispose = e => log.push('two',e.target.index);
+         navigation.entries()[1].ondispose = e => {
+             log.push('one',e.target.index);
+             navigation.currentEntry.ondispose = () => log.push('branch');
+             history.replaceState(4,'','#last');
+         }",
+    );
+    let entries = page.world.main().entries.all.borrow().clone();
+    let past = Past { step: entries[0].step, from: Some(entries[2].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    page.settle();
+    page.run(
+        "navigation.oncurrententrychange = e => {
+             log.push(e.navigationType);
+             if (e.from === original.deref()) history.pushState(3,'','#branch');
+         };
+         history.replaceState(0,'','#start')",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("log.join()"), "replace,push,one,-1,replace,branch,two,-1,original,true");
+    page.run("const activated = navigation.activation.entry");
+    assert_eq!(
+        page.eval(
+            "[activated === original.deref(),activated.index,activated.getState().n,
+              navigation.entries().length,location.hash].join()"
+        ),
+        "true,-1,7,2,#last"
+    );
+}
+
+#[test]
+fn first_navigation_access_after_replacement_keeps_the_activation_url() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run("const initial = location.href; history.replaceState(1,'','#later')");
+    page.vm.collect_garbage();
+    page.run("const a = navigation.activation.entry");
+    let state = "[a.url===initial,a.index,a===navigation.currentEntry,navigation.entries().length].join()";
+    assert_eq!(page.eval(state), "true,-1,false,1");
+}
+
+#[test]
 fn reactivation_refreshes_entries_before_pageshow_and_roots_pending_disposal() {
     use spook_bindings::{Past, reactivated};
 

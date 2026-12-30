@@ -543,7 +543,23 @@ pub const ACTIVATION: Interface = interface("NavigationActivation").members(&[
 
 pub fn activation(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
     let known = window.navigation.activation.borrow().clone();
-    let (Some((kind, from)), Some(entry)) = (known, current(cx, window)) else { return Ok(Value::Null) };
-    let from = from.map_or(Value::Null, |from| wrap(cx, window, &from));
-    cx.cached("activation", |cx| cx.create("NavigationActivation", Activation { from, entry, kind }))
+    let Some((kind, from, entry)) = known else { return Ok(Value::Null) };
+    if !super::is_enabled(window) || entry.origin != window.origin {
+        return Ok(Value::Null);
+    }
+    // History may have changed before the first read of window.navigation.
+    // A discarded entry belongs only to the activation, never the live list.
+    let (visible, _) = super::known(window);
+    let snapshot = |cx: &mut Cx, entry: Entry| {
+        if let Some(live) = visible.iter().find(|live| live.id == entry.id && live.origin == window.origin) {
+            Ok(wrap(cx, window, live))
+        } else {
+            cx.create("NavigationHistoryEntry", super::entry::HistoryEntry::new(window, entry))
+        }
+    };
+    let entry = snapshot(cx, entry)?;
+    cx.hold(&[entry]);
+    let from = from.map(|entry| snapshot(cx, entry)).transpose()?.unwrap_or(Value::Null);
+    cx.hold(&[from]);
+    cx.create("NavigationActivation", Activation { from, entry, kind })
 }
