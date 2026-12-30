@@ -321,12 +321,25 @@ impl Row {
             }
         };
         let visible = self.runs.iter().filter(|r| r.scoped.visible != Some(false));
-        for run in visible.clone() {
-            if let Some(color) = run.scoped.background.filter(|c| c.a != 0) {
-                let (top, height, _, _) = geometry(run);
-                let rect = [x + run.x, top, run.shaped.width, height];
-                items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
+        // A shaping break inside a span is not a painted edge. Join only
+        // contiguous fragments of the same row and ruby level.
+        let mut backgrounds = visible
+            .clone()
+            .filter_map(|run| {
+                let color = run.scoped.background.filter(|c| c.a != 0)?;
+                Some((run, color))
+            })
+            .peekable();
+        while let Some((run, color)) = backgrounds.next() {
+            let (top, height, _, _) = geometry(run);
+            let mut end = run.x + run.shaped.width;
+            while let Some((next, _)) = backgrounds.next_if(|(next, fill)| {
+                *fill == color && next.annotation == run.annotation && next.x == end
+            }) {
+                end = next.x + next.shaped.width;
             }
+            let rect = [x + run.x, top, end - run.x, height];
+            items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
         }
         // Paint each layer across all runs before any foreground glyphs.
         // Reuse shaping and bound both the number and radius of blur passes.
@@ -557,6 +570,27 @@ impl Span {
 
 fn whitespace(root: CueStyle) -> WhiteSpace {
     WhiteSpace { spaces: root.spaces.unwrap_or(Spaces::PreserveBreaks), wraps: root.wraps.unwrap_or(true) }
+}
+
+// Inline backgrounds stack rather than inherit. Flatten each fragment once,
+// retaining alpha for the separate cue background and group opacity.
+fn span_background(parent: Option<Color>, child: Option<Color>) -> Option<Color> {
+    let (Some(back), Some(front)) = (parent, child) else { return child.or(parent) };
+    if front.a == 0 {
+        return Some(back);
+    }
+    if back.a == 255 {
+        return Some(front.over(back));
+    }
+    let a = u32::from(front.a) * 255;
+    let b = u32::from(back.a) * (255 - u32::from(front.a));
+    let mix = |x, y| ((u32::from(x) * a + u32::from(y) * b + (a + b) / 2) / (a + b)) as u8;
+    Some(Color {
+        r: mix(front.r, back.r),
+        g: mix(front.g, back.g),
+        b: mix(front.b, back.b),
+        a: ((a + b + 127) / 255) as u8,
+    })
 }
 
 /// Transform decoded data only after the track and document cascade. Map
@@ -806,10 +840,9 @@ impl Lines {
                 let past = if index + 1 == span.scopes.len() { span.past } else { None };
                 let voice = scope.voice.as_deref();
                 // A visible child cannot resurrect a hidden ancestor's background.
-                if style.visible == Some(false) {
-                    style.background = None;
-                }
+                let parent = style.background.take().filter(|_| style.visible != Some(false));
                 style = classes.apply_tag(style, scope.tag, language, &scope.classes, voice, past);
+                style.background = span_background(parent, style.background);
             }
             style
         };
