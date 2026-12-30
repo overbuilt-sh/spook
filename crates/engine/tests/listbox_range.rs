@@ -34,6 +34,43 @@ fn extend(page: &mut Page, name: &str, expected: &str) {
 }
 
 #[test]
+fn typeahead_starts_at_the_active_end_when_a_listener_removes_the_anchor() {
+    let mut page = listbox();
+    page.key_pressed(&Key { key: "b".into(), ..Key::default() });
+    assert_eq!(page.evaluate("state()").unwrap(), "b|b|ic");
+    extend(&mut page, "End", "bcde|bcde|ic");
+    page.evaluate(
+        "q.addEventListener('keydown', () => {
+             q.querySelector('[value=b]').remove();
+             row.label = 'Apricot';
+             q.lastElementChild.label = 'Apple';
+         }, {once:true})",
+    )
+    .unwrap();
+    // Starting after E wraps to A. Starting after the first selection C
+    // would incorrectly choose the newly relabeled D.
+    page.key_pressed(&Key { key: "a".into(), ..Key::default() });
+    assert_eq!(page.evaluate("state()").unwrap(), "a|a|ic");
+    extend(&mut page, "ArrowDown", "ac|ac|ic");
+}
+
+#[test]
+fn typeahead_anchor_survives_moving_the_active_end_to_another_list() {
+    let mut page = listbox();
+    page.key_pressed(&Key { key: "d".into(), ..Key::default() });
+    assert_eq!(page.evaluate("state()").unwrap(), "d|d|ic");
+    extend(&mut page, "Home", "abcd|abcd|ic");
+    page.evaluate(
+        "const other = document.createElement('select');
+         document.body.append(other);
+         other.append(q.options[0])",
+    )
+    .unwrap();
+    extend(&mut page, "End", "de|de|ic");
+    extend(&mut page, "ArrowUp", "d|d|ic");
+}
+
+#[test]
 fn disabled_anchor_survives_insertions_and_reversals() {
     let mut page = listbox();
     extend(&mut page, "ArrowDown", "cd|cd|ic");

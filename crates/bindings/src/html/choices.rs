@@ -246,8 +246,12 @@ pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
     };
     let options = document.options(select);
     let selected = document.selected_options(select);
-    let span = state.span.get().filter(|(a, b)| multiple && selected.contains(a) && selected.contains(b));
-    let current = span.map(|(_, end)| end).or_else(|| selected.first().copied());
+    // A listener can move either endpoint out of this list. Typeahead still
+    // starts at a surviving active end, and Shift still uses a surviving anchor.
+    let span = state.span.get().filter(|_| multiple);
+    let anchor = span.map(|(a, _)| a).filter(|a| selected.contains(a));
+    let end = span.map(|(_, b)| b).filter(|b| selected.contains(b));
+    let current = end.or_else(|| selected.first().copied());
     let at = current.and_then(|node| options.iter().position(|n| *n == node));
     let view = cx.view_of(select);
     let shown = |n| visible(&document, &*view, select, n);
@@ -293,7 +297,7 @@ pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
     };
     drop(document);
     if let Some(next) = next {
-        let anchor = span.map(|(a, _)| a).or(current).unwrap_or(next);
+        let anchor = anchor.or(current).unwrap_or(next);
         choose(cx, select, next, if extend { Change::Extend(anchor) } else { Change::Replace });
         let reveal = {
             let document = cx.world.document.borrow();
