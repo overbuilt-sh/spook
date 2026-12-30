@@ -4236,6 +4236,75 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn wrapped_link_paste_splits_the_old_link_and_restores_backward_selection() {
+    let mut page = load(
+        "<div id=q contenteditable><p><u><a href='/old'><em>abcd</em></a></u></p></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), t=q.querySelector('em').firstChild, original=q.innerHTML;
+         s.setBaseAndExtent(t,3,t,1); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+    );
+    let html = "<strong><a href='https://new.example/path' onclick='bad()'>X</a></strong>";
+    page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+    let expected = "<p><u><a href=\"/old\"><em>a</em></a>\
+                    <strong><a href=\"https://new.example/path\">X</a></strong>\
+                    <a href=\"/old\"><em>d</em></a></u></p>";
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+    assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+    let caret = "s.isCollapsed && s.anchorNode===q.querySelector('u') && s.anchorOffset===2";
+    assert_eq!(run(&mut page, caret), "true");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    let selection = "s.anchorNode===t && s.anchorOffset===3 && s.focusNode===t && s.focusOffset===1";
+    assert_eq!(run(&mut page, selection), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+    assert_eq!(run(&mut page, caret), "true");
+}
+
+#[test]
+fn pasted_anchors_stay_separate_at_link_edges_and_across_two_links() {
+    let left = "<a href=\"/left\">ab</a>";
+    let right = "<a href=\"/right\">cd</a>";
+    let clean = "<a><b>X</b></a>";
+    for (selection, expected) in [
+        ("s.collapse(x,0)", format!("{clean}{left}-{right}")),
+        ("s.collapse(x,2)", format!("{left}{clean}-{right}")),
+        (
+            "s.setBaseAndExtent(x,1,y,1)",
+            format!("<a href=\"/left\">a</a>{clean}<a href=\"/right\">d</a>"),
+        ),
+    ] {
+        let mut page = load(&format!("<div id=q contenteditable>{left}-{right}</div>"));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), x=q.firstChild.firstChild, y=q.lastChild.firstChild,
+             original=q.innerHTML",
+        );
+        run(&mut page, selection);
+        let html = "<a href='javascript:bad()'><b>X</b></a>";
+        page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{selection}");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    }
+}
+
+#[test]
+fn link_paste_rechecks_locked_descendants_before_replacing_text() {
+    let mut page = load("<div id=q contenteditable><a href='/old'>abc<span id=t>fixed</span></a></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), x=q.firstChild.firstChild; s.setBaseAndExtent(x,1,x,2);
+         let edits=0; q.oninput=()=>edits++; q.onbeforeinput=()=>{t.contentEditable='false'}",
+    );
+    page.paste(&Clip { text: "ignored".into(), html: Some("<a href='/new'>X</a>".into()) });
+    let state = "[q.textContent,t.parentNode===q.firstChild,String(s),edits].join()";
+    assert_eq!(run(&mut page, state), "abcfixed,true,b,0");
+}
+
+#[test]
 fn rich_block_replacement_preserves_both_paragraphs_and_selection_history() {
     for backward in [false, true] {
         let mut page = load(
