@@ -93,6 +93,7 @@ struct Row {
     runs: Vec<Run>,
     width: f32,
     ruby: bool,
+    rtl: bool,
 }
 
 fn styled_font(base: &FontRequest, style: CaptionStyle, scoped: CueStyle) -> FontRequest {
@@ -260,7 +261,7 @@ impl Row {
             }
         }
         append(len, plain, bare);
-        Self { runs, width, ruby: paired }
+        Self { runs, width, ruby: paired, rtl: false }
     }
 
     /// Width probes reuse whole runs. Only the run cut by the proposed break
@@ -325,17 +326,30 @@ impl Row {
 struct Span {
     left: f32,
     width: f32,
-    align: f32,
+    align: &'static str,
 }
 
 impl Span {
-    fn new(settings: &Settings, text: &str, width: f32) -> Self {
-        let rtl = spook_dom::first_strong(text.chars()).unwrap_or(false);
-        let align = match (settings.align, rtl) {
+    fn alignment(align: &str, rtl: bool) -> f32 {
+        match (align, rtl) {
             ("left", _) | ("start", false) | ("end", true) => 0.0,
             ("right", _) | ("end", false) | ("start", true) => 1.0,
             _ => 0.5,
-        };
+        }
+    }
+
+    fn offset(self, row: &Row) -> f32 {
+        (self.width - row.width) * Self::alignment(self.align, row.rtl)
+    }
+
+    #[cfg(test)]
+    fn new(settings: &Settings, text: &str, width: f32) -> Self {
+        let cue = webvtt::Caption::parse(text, Settings::default());
+        Self::anchored(settings, cue.rtl[0], width)
+    }
+
+    fn anchored(settings: &Settings, rtl: bool, width: f32) -> Self {
+        let align = settings.align;
         let auto = match settings.align {
             "left" => 0.0,
             "right" => 100.0,
@@ -346,7 +360,7 @@ impl Span {
             "line-left" => 0.0,
             "line-right" => 1.0,
             "center" => 0.5,
-            _ => f64::from(align),
+            _ => f64::from(Self::alignment(align, rtl)),
         };
         let maximum = if anchor == 0.0 {
             1.0 - position
@@ -472,7 +486,7 @@ impl Lines {
                 break;
             }
             let region_clip = cue.region.map(|region| geometry.region(region));
-            let mut span = Span::new(&cue.settings, &cue.text, region_clip.map_or(width, |r| r[2]));
+            let mut span = Span::anchored(&cue.settings, cue.rtl[0], region_clip.map_or(width, |r| r[2]));
             if let Some([x, _, w, h]) = region_clip {
                 if cue.settings.position.is_none() {
                     span.left = 0.0;
@@ -505,6 +519,7 @@ impl Lines {
                             && known.region.is_none()
                             && known.identity == cue.identity
                             && known.settings == cue.settings
+                            && known.rtl[0] == cue.rtl[0]
                             && known.text == cue.text
                 })?;
                 let rect = old.boxes.get(index)?.placed?;
@@ -617,9 +632,9 @@ impl Lines {
             }
         }
         let styled = Styled { cue, base, spans: &spans, ruby: &ruby };
-        let mut remaining = limit;
+        let mut remaining = limit.min(MAX_CAPTION_ROWS);
         let mut offset = 0;
-        for line in cue.text.split_inclusive('\n') {
+        for (index, line) in cue.text.split_inclusive('\n').enumerate() {
             let line_end = offset + line.trim_ascii_end().len();
             offset += line.len();
             let line = line.trim_ascii();
@@ -628,7 +643,7 @@ impl Lines {
                     return Vec::new();
                 }
                 remaining -= 1;
-                rows.push(Row { runs: Vec::new(), width: 0.0, ruby: false });
+                rows.push(Row { runs: Vec::new(), width: 0.0, ruby: false, rtl: false });
                 continue;
             }
             let first = rows.len();
@@ -696,15 +711,15 @@ impl Lines {
                 let start = line_end - line.len();
                 Self::balance(font, fonts, styled, start, line, &breaks, paragraph);
             }
+            // CSS plaintext resolves hard lines independently. Soft wraps
+            // share the paragraph direction, even if they start with digits.
             for row in paragraph {
-                if row.runs.len() > 1 {
-                    let chars = row.runs.iter().flat_map(|run| run.shaped.text.chars());
-                    if spook_dom::first_strong(chars) == Some(true) {
-                        for run in &mut row.runs {
-                            run.x = row.width - (run.x + run.shaped.width);
-                        }
-                        row.runs.reverse();
+                row.rtl = cue.rtl[index];
+                if row.rtl && row.runs.len() > 1 {
+                    for run in &mut row.runs {
+                        run.x = row.width - (run.x + run.shaped.width);
                     }
+                    row.runs.reverse();
                 }
             }
         }
@@ -884,7 +899,7 @@ impl Caption {
                     top += step;
                     continue;
                 }
-                let left = clip[0] + (span.width - row.width) * span.align;
+                let left = clip[0] + span.offset(row);
                 // Reserve two grid slots for ruby. Center the half-size
                 // annotation and full-size base together within those slots.
                 let height = if row.ruby { step * 2.0 } else { step };
@@ -1372,23 +1387,89 @@ mod tests {
     #[test]
     fn position_anchor_limits_size_independently_of_text_alignment() {
         let mut s = Settings { position: Some(25.0), align: "right", ..Settings::default() };
-        assert_eq!(Span::new(&s, "A", 200.0), Span { left: 0.0, width: 50.0, align: 1.0 });
+        assert_eq!(Span::new(&s, "A", 200.0), Span { left: 0.0, width: 50.0, align: "right" });
         s.position_align = "center";
-        assert_eq!(Span::new(&s, "A", 200.0), Span { left: 0.0, width: 100.0, align: 1.0 });
+        assert_eq!(Span::new(&s, "A", 200.0), Span { left: 0.0, width: 100.0, align: "right" });
         s.position_align = "line-left";
         s.size = 50.0;
-        assert_eq!(Span::new(&s, "A", 200.0), Span { left: 50.0, width: 100.0, align: 1.0 });
+        assert_eq!(Span::new(&s, "A", 200.0), Span { left: 50.0, width: 100.0, align: "right" });
         s.size = 0.0;
         assert_eq!(Span::new(&s, "A", 200.0).width, 0.0);
     }
 
     #[test]
+    fn ruby_readings_do_not_anchor_the_box_or_reverse_logical_alignment() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let source = "<ruby>1<rt>abc</ruby>שלום\n<ruby>2<rt>שלום</ruby>abc";
+        let cue = webvtt::Caption::parse(source, Settings::default());
+        let rows = Lines::wrap(&font, 400.0, &fonts, &cue, 4, &CueClasses::default());
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].rtl && !rows[1].rtl);
+        assert_eq!(&*rows[0].runs[0].shaped.text, "שלום");
+        assert_eq!(&*rows[1].runs[0].shaped.text, "2");
+        let mut s = Settings { size: 25.0, align: "start", ..Settings::default() };
+        let start = Span::new(&s, source, 1600.0);
+        assert_eq!(start.left, 400.0);
+        assert_eq!(start.offset(&rows[0]), start.width - rows[0].width);
+        assert_eq!(start.offset(&rows[1]), 0.0);
+        s.align = "end";
+        let end = Span::new(&s, source, 1600.0);
+        assert_eq!(end.left, 800.0);
+        assert_eq!(end.offset(&rows[0]), 0.0);
+        assert_eq!(end.offset(&rows[1]), end.width - rows[1].width);
+        s.position_align = "line-right";
+        assert_eq!(Span::new(&s, source, 1600.0).left, 400.0);
+        for align in ["left", "right", "center"] {
+            s.align = align;
+            let span = Span::new(&s, source, 1600.0);
+            for row in &rows {
+                assert_eq!(span.offset(row), (span.width - row.width) * Span::alignment(align, false));
+            }
+        }
+    }
+
+    #[test]
+    fn moving_the_ruby_boundary_reanchors_an_otherwise_identical_cue() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let geometry = Geometry { width: 800.0, height: 200.0, step: 20.0, bar: 0.0 };
+        let classes = CueClasses::default();
+        let sample = |source| {
+            let settings = Settings { size: 25.0, align: "start", ..Settings::default() };
+            let mut cue = webvtt::Caption::parse(source, settings);
+            cue.identity = Some((1, 0));
+            [unstyled(cue)]
+        };
+        let before = sample("<ruby>1A<rt>B</ruby>א");
+        let after = sample("<ruby>1<rt>AB</ruby>א");
+        assert_eq!(before[0].0.text, after[0].0.text);
+        let old = Lines::new(font.clone(), geometry, &fonts, &before, &classes, VIEW, None);
+        let new = Lines::new(font, geometry, &fonts, &after, &classes, VIEW, Some((&before, &old)));
+        assert_eq!(old.boxes[0].placed.unwrap()[0], 400.0);
+        assert_eq!(new.boxes[0].placed.unwrap()[0], 200.0);
+    }
+
+    #[test]
+    fn soft_wraps_keep_the_direction_of_their_hard_line() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let cue = webvtt::Caption::parse("א ABC\nA", Settings::default());
+        let width = fonts.shape(&font, "ABC").width.max(fonts.shape(&font, "א").width) + 0.1;
+        let rows = Lines::wrap(&font, width, &fonts, &cue, 5, &CueClasses::default());
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].rtl && rows[1].rtl && !rows[2].rtl);
+        let settings = Settings { align: "start", size: 25.0, ..Settings::default() };
+        assert_eq!(Span::new(&settings, "123\nשלום", 100.0).left, 50.0);
+    }
+
+    #[test]
     fn logical_alignment_uses_the_first_strong_character() {
         let mut s = Settings { align: "start", size: 25.0, ..Settings::default() };
-        assert_eq!(Span::new(&s, "1. שלום", 100.0), Span { left: 25.0, width: 25.0, align: 1.0 });
-        assert_eq!(Span::new(&s, "1. Hello", 100.0), Span { left: 50.0, width: 25.0, align: 0.0 });
+        assert_eq!(Span::new(&s, "1. שלום", 100.0).left, 25.0);
+        assert_eq!(Span::new(&s, "1. Hello", 100.0).left, 50.0);
         s.align = "end";
-        assert_eq!(Span::new(&s, "مرحبا", 100.0).align, 0.0);
+        assert_eq!(Span::new(&s, "مرحبا", 100.0).left, 50.0);
     }
 
     #[test]

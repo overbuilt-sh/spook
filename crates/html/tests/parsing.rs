@@ -297,6 +297,23 @@ fn caption_styles_follow_cue_nesting_and_decoded_byte_ranges() {
 }
 
 #[test]
+fn cue_direction_skips_ruby_descendants_and_isolates_across_tags() {
+    use spook_html::webvtt::Caption;
+    let source = "<ruby>1<rt><i>abc</i></ruby>שלום\r\n\
+        <ruby>2<rt>שלום</ruby>abc\n\
+        <ruby>3<rt>שלום</ruby>\n\
+        \u{2067}<b>abc</b>\u{2068}abc\u{2069}\u{2069}مرحبا\n\
+        \u{2066}שלום\n&#x200F;abc\n&#x200E;שלום";
+    let cue = Caption::parse(source, Default::default());
+    assert_eq!(&cue.rtl[..7], &[true, false, false, true, false, true, false]);
+    // Even if the span budget is exhausted, the reading must stay out
+    // of direction detection. An invalid, standalone rt is ordinary text.
+    let source = format!("{}<ruby>0<rt>abc</ruby>שלום", "<b>1</b>2".repeat(40));
+    assert!(Caption::parse(&source, Default::default()).rtl[0]);
+    assert!(!Caption::parse("<rt>abc</rt>שלום", Default::default()).rtl[0]);
+}
+
+#[test]
 fn ruby_pairs_use_decoded_offsets_and_stay_within_the_span_budget() {
     use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
     let source = "X<ruby><b>字</b><rt>じ</rt>&amp;<rt>and</ruby>Y<ruby>A<rt>a";
