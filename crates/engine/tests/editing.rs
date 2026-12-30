@@ -3659,9 +3659,8 @@ fn numbered_list_paste_splits_paragraphs_without_empty_halves() {
         ("ab", "s.collapse(p.firstChild,2)", format!("<p>ab</p>{list}")),
         ("<br>", "s.collapse(p,0)", list.to_owned()),
     ] {
-        let mut page = load(&format!(
-            "<div id=q contenteditable><ul><li><p>{body}</p></li><li>tail</li></ul></div>"
-        ));
+        let mut page =
+            load(&format!("<div id=q contenteditable><ul><li><p>{body}</p></li><li>tail</li></ul></div>"));
         run(&mut page, "q.focus(); const p=q.querySelector('p'), s=getSelection(), original=q.innerHTML");
         run(&mut page, caret);
         page.paste(&Clip { text: "ignored".into(), html: Some(list.into()) });

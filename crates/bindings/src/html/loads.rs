@@ -394,9 +394,10 @@ pub fn src_changed(cx: &mut Cx, node: NodeId) {
         && let Some(source) = image_source(cx, node)
     {
         let loads = &window.loads;
-        let pending = loads.waiting.borrow().iter().any(|(id, what)| {
-            *id == node && matches!(what, What::Picture(request, _) if *request == source)
-        });
+        let pending =
+            loads.waiting.borrow().iter().any(|(id, what)| {
+                *id == node && matches!(what, What::Picture(request, _) if *request == source)
+            });
         if (pending && window.view.picture(&source) == Picture::Loading)
             || planned_decode(cx, loads, node, &source)
         {
