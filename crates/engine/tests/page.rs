@@ -2024,6 +2024,71 @@ fn scrolling_ends_where_boxes_want_to_be() {
     assert_eq!(page.evaluate("a.style.height = '70px'; scrollY").unwrap(), "70");
 }
 
+fn nested_snap_page() -> Page {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>
+         html, #port { scroll-snap-type:y mandatory } body { margin:0 }
+         section { height:200px; scroll-snap-align:start }
+         #port { height:100px; overflow:auto }
+         #port div { height:100px; scroll-snap-align:start }
+         </style>
+         <section><div id=port><div></div><div id=b></div><div id=c></div></div></section>
+         <section id=next></section><section id=last></section><script>1</script>",
+        None,
+    );
+    page.wait();
+    page
+}
+
+#[test]
+fn simultaneous_snap_scrolls_keep_document_and_element_queue_order() {
+    let mut page = nested_snap_page();
+    page.evaluate(
+        "const log = [];
+         for (const kind of ['scrollsnapchanging', 'scroll', 'scrollsnapchange', 'scrollend']) {
+             window.addEventListener(kind, e => {
+                 const name = e.target === document ? 'page' : e.target.id;
+                 log.push(name + ':' + kind + (e.snapTargetBlock ? ':' + e.snapTargetBlock.id : ''));
+             }, true);
+         }
+         port.scrollTop = 100; scrollTo(0,200); port.scrollTop = 200; 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(
+        page.evaluate("log.join()").unwrap(),
+        "port:scrollsnapchanging:c,page:scrollsnapchanging:next,port:scroll,page:scroll,\
+         port:scrollsnapchange:c,page:scrollsnapchange:next,port:scrollend,page:scrollend"
+    );
+}
+
+#[test]
+fn an_element_scrollend_can_redirect_a_pending_viewport_snap() {
+    let mut page = nested_snap_page();
+    page.evaluate(
+        "const log = [];
+         document.onscrollsnapchanging = e => log.push('aim:' + e.snapTargetBlock.id);
+         document.onscrollsnapchange = e => log.push('page:' + e.snapTargetBlock.id);
+         document.onscrollend = () => log.push('page-end:' + scrollY);
+         port.onscrollsnapchange = e => log.push('port:' + e.snapTargetBlock.id);
+         port.onscrollend = () => {
+             log.push('port-end:' + port.scrollTop);
+             scrollTo({top:200, behavior:'instant'});
+         };
+         scrollTo({top:400, behavior:'smooth'}); port.scrollTop = 100; 0",
+    )
+    .unwrap();
+    page.wait();
+    // A glide can be redirected before its first movement. If the original
+    // prediction was sent, it must never appear as a settled target.
+    let log = page.evaluate("log.join()").unwrap();
+    assert_eq!(
+        log.strip_prefix("aim:last,").unwrap_or(&log),
+        "port:b,port-end:100,aim:next,page:next,page-end:200"
+    );
+}
+
 #[test]
 fn snap_events_report_the_smooth_destination_once_before_scrollend() {
     let mut page = Page::new(240.0, 200.0);
