@@ -290,6 +290,8 @@ pub enum Value {
     Stretch,
     AspectRatio(AspectRatio),
     MaxContent,
+    /// `content`, for `flex-basis`.
+    ContentSize,
     FitContent,
     FitContentLimit(Length),
     Length(Length),
@@ -1686,9 +1688,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         )?,
         Longhand::FlexDirection => flex_direction(&mut cursor)?,
         Longhand::FlexWrap => flex_wrap(&mut cursor)?,
-        Longhand::FlexGrow | Longhand::FlexShrink => {
-            number(&mut cursor).filter(|n| *n >= 0.0).map(Value::Number)?
-        }
+        Longhand::FlexGrow | Longhand::FlexShrink => Value::Number(flex_factor(&mut cursor)?),
         Longhand::Order | Longhand::ReadingOrder => integer(&mut cursor)?,
         Longhand::ReadingFlow => Value::ReadingFlow(keyword(&mut cursor, super::ReadingFlow::NAMES)?),
         Longhand::ScrollMarkerGroup => {
@@ -2135,8 +2135,17 @@ fn flex_flow(mut cursor: Cursor) -> Parsed {
 
 fn flex_basis(cursor: &mut Cursor) -> Option<Value> {
     non_negative(cursor).or_else(|| {
-        keyword(cursor, &[("content", Value::MaxContent)]).or_else(|| size_keyword(cursor, "auto"))
+        keyword(cursor, &[("content", Value::ContentSize)]).or_else(|| size_keyword(cursor, "auto"))
     })
+}
+
+/// A number that is not negative. Calculations are never too small.
+fn flex_factor(cursor: &mut Cursor) -> Option<f32> {
+    let mut ahead = *cursor;
+    let is_plain = matches!(ahead.peek(), Some(Token::Number(_)));
+    let n = number(&mut ahead).filter(|n| !is_plain || *n >= 0.0)?;
+    *cursor = ahead;
+    Some(n.max(0.0))
 }
 
 /// <https://drafts.csswg.org/css-flexbox/#flex-property>
@@ -2156,10 +2165,10 @@ fn flex(mut cursor: Cursor) -> Parsed {
     while !cursor.is_empty() {
         // A bare zero is only a basis after both factors.
         if factors.is_none()
-            && let Some(grow) = number(&mut cursor)
+            && let Some(grow) = flex_factor(&mut cursor)
         {
             cursor.skip_whitespace();
-            factors = Some((grow, number(&mut cursor).unwrap_or(1.0)));
+            factors = Some((grow, flex_factor(&mut cursor).unwrap_or(1.0)));
         } else if basis.is_none()
             && let Some(value) = flex_basis(&mut cursor)
         {
@@ -2173,9 +2182,6 @@ fn flex(mut cursor: Cursor) -> Parsed {
         return None;
     }
     let (grow, shrink) = factors.unwrap_or((1.0, 1.0));
-    if grow < 0.0 || shrink < 0.0 {
-        return None;
-    }
     expand(grow, shrink, basis.unwrap_or(Value::Length(Length::Percent(0.0))))
 }
 

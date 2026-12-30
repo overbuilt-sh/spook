@@ -3,6 +3,7 @@
 
 mod border_image;
 mod filters;
+mod flexes;
 mod generated;
 mod gradients;
 mod grids;
@@ -408,6 +409,12 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             let parts = grids::split(&tokens);
             return Some(parts.and_then(|parts| grids::all(&parts)).unwrap_or(text));
         }
+        "flex" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            return Some(flexes::split(&text).map_or(text, |parts| parts.join(" ")));
+        }
+        "flex-flow" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            return Some(flexes::flow(flexes::split_flow(&text)));
+        }
         "text-emphasis" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
             let [mark, color] = emphasis_parts(Cursor::new(&tokens))?;
             return Some(match (mark.as_str(), color.as_str()) {
@@ -731,6 +738,7 @@ fn size(value: &Size, auto: &str) -> String {
         Size::MinContent => "min-content".to_owned(),
         Size::MaxContent => "max-content".to_owned(),
         Size::FitContent => "fit-content".to_owned(),
+        Size::Content => "content".to_owned(),
         Size::FitContentLimit(limit) => format!("fit-content({})", length(limit)),
         Size::Stretch => "stretch".to_owned(),
         Size::Fixed(fixed) => length(fixed),
@@ -1543,7 +1551,11 @@ impl ComputedStyle {
             }),
             "flex-grow" => number(flex.grow),
             "flex-shrink" => number(flex.shrink),
-            "flex-basis" => size(&flex.basis, "auto"),
+            "flex-basis" => limit(&flex.basis, "auto"),
+            "flex" => flexes::PARTS.map(|name| self.value_text(name).unwrap_or_default()).join(" "),
+            "flex-flow" => {
+                flexes::flow(flexes::FLOW_PARTS.map(|name| self.value_text(name).unwrap_or_default()))
+            }
             "order" => flex.order.to_string(),
             "reading-order" => flex.reading_order.to_string(),
             "scroll-marker-group" => self.scroll.marker_group.text(),
@@ -1809,6 +1821,34 @@ mod tests {
         for (value, text) in [("row dense", "dense"), ("dense column", "column dense"), ("row", "row")] {
             assert_eq!(value_text("grid-auto-flow", value).as_deref(), Some(text));
         }
+    }
+
+    #[test]
+    fn flex_shorthands_have_all_values_or_the_shortest_text() {
+        let texts = [
+            ("none", "0 0 auto"),
+            ("1", "1 1 0%"),
+            ("0px 0", "0 1 0px"),
+            ("1 2 0", "1 2 0px"),
+            ("Auto 3", "3 1 auto"),
+            ("content", "1 1 content"),
+            ("calc(-1) 2 calc(1px + 1px)", "calc(-1) 2 calc(2px)"),
+            ("inherit", "inherit"),
+        ];
+        for (value, text) in texts {
+            assert_eq!(value_text("flex", value).as_deref(), Some(text));
+        }
+        assert_eq!(value_text("flex", "-1"), None);
+        assert_eq!(value_text("flex", "1 -1"), None);
+        let flows = [("nowrap", "row"), ("wrap row", "wrap"), ("wrap column", "column wrap")];
+        for (value, text) in flows {
+            assert_eq!(value_text("flex-flow", value).as_deref(), Some(text));
+        }
+        let read = |css: &str, name: &str| find_sided(&declaration_texts(css), name).map(|d| d.value);
+        assert_eq!(read("flex: none", "flex-shrink").as_deref(), Some("0"));
+        assert_eq!(read("flex: none; flex-grow: 1.5", "flex").as_deref(), Some("1.5 0 auto"));
+        assert_eq!(read("flex-grow: 2", "flex"), None);
+        assert_eq!(read("flex-flow: wrap", "flex-direction").as_deref(), Some("row"));
     }
 
     #[test]

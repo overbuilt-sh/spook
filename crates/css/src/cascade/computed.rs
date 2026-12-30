@@ -1764,6 +1764,7 @@ impl ComputedStyle {
             Value::Length(length) => Size::Fixed(context.length(length, font_size)),
             Value::MinContent => Size::MinContent,
             Value::MaxContent => Size::MaxContent,
+            Value::ContentSize => Size::Content,
             Value::FitContent => Size::FitContent,
             Value::FitContentLimit(limit) => Size::FitContentLimit(context.length(limit, font_size)),
             Value::Stretch => Size::Stretch,

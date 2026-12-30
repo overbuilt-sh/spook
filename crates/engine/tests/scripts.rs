@@ -2536,3 +2536,15 @@ fn reversed_flex_lines_scroll_towards_the_far_ones() {
     assert_eq!(page.evaluate("`${a.scrollHeight} ${a.scrollTop}`").unwrap(), "200 0");
     assert_eq!(page.evaluate("a.scrollTop = -500; `${a.scrollTop < -100}`").unwrap(), "true");
 }
+
+#[test]
+fn flex_shorthands_have_computed_values() {
+    let mut page = load(serve(&[(
+        "/",
+        "text/html",
+        "<div id=a style='flex:2 calc(-1) calc(1px - 1em);flex-flow:column wrap'></div>\
+         <div id=b style='flex-basis:content'></div>",
+    )]));
+    let read = "let s = getComputedStyle(a); `${s.flex}|${s.flexFlow}|${getComputedStyle(b).flexBasis}`";
+    assert_eq!(page.evaluate(read).unwrap(), "2 0 0px|column wrap|content");
+}

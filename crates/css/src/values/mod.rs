@@ -289,6 +289,8 @@ pub enum Size {
     MaxContent,
     /// As wide as the content, up to the space there is.
     FitContent,
+    /// Only for `flex-basis`: what the content asks for, whatever the size is.
+    Content,
     /// Fit the margin box to the argument instead of the available space.
     FitContentLimit(LengthPercentage),
     /// All the space there is, margins included.

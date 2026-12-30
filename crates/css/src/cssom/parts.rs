@@ -1,7 +1,7 @@
 //! Shorthands for sides and the properties they stand for, as text:
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
-use super::{DeclarationText, SIDES, border_image, four, grids, layers, motion, two, value_text};
+use super::{DeclarationText, SIDES, border_image, flexes, four, grids, layers, motion, two, value_text};
 use crate::corners;
 use crate::values::columns::gaps;
 use crate::values::inline::write as inline;
@@ -72,6 +72,8 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "rule-color" => &["column-rule-color", "row-rule-color"],
         "rule-break" => &["column-rule-break", "row-rule-break"],
         "rule-visibility-items" => &["column-rule-visibility-items", "row-rule-visibility-items"],
+        "flex" => &flexes::PARTS,
+        "flex-flow" => &flexes::FLOW_PARTS,
         "grid" => &grids::PARTS,
         "grid-template" => &grids::TEMPLATE_PARTS,
         "grid-area" => &["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"],
@@ -497,6 +499,16 @@ impl DeclarationText {
             }
             return Some(self.with(&motion::part(&self.name, &self.value, name)?));
         }
+        if matches!(self.name.as_str(), "flex" | "flex-flow") {
+            let at = part_names(&self.name)?.iter().position(|part| part == name)?;
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            return Some(match self.name.as_str() {
+                "flex" => self.with(&flexes::split(&self.value)?[at]),
+                _ => self.with(&flexes::split_flow(&self.value)[at]),
+            });
+        }
         if matches!(self.name.as_str(), "grid" | "grid-template") {
             let is_inner = self.name == "grid" && name == "grid-template";
             let at = part_names(&self.name)?.iter().position(|part| part == name);
@@ -636,6 +648,8 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
                 None => return nothing,
             }
         }
+        "flex" => values.collect::<Vec<_>>().join(" "),
+        "flex-flow" => flexes::flow(<[String; 2]>::try_from(values.collect::<Vec<_>>()).ok()?),
         "text-box" | "text-emphasis" | "position-try" => {
             value_text(name, &values.collect::<Vec<_>>().join(" "))?
         }
