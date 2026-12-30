@@ -67,6 +67,8 @@ pub struct Window {
     /// The origins of the documents around it that it may know, from the inside out.
     pub ancestors: Vec<String>,
     pub is_closed: Cell<bool>,
+    /// Visible transitions whose listeners can still change autoplay eligibility.
+    pub pending_visibility: Cell<usize>,
     /// How often its scripts had to be stopped, as they took too long.
     pub stops: Cell<u32>,
     /// Whether it was told that its document goes away.
@@ -626,6 +628,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         address: parts.address,
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
+        pending_visibility: Cell::new(0),
         stops: Cell::new(0),
         is_leaving: Cell::new(false),
         serial: parts.serial,

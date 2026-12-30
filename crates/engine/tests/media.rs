@@ -2103,8 +2103,15 @@ fn visibility_restores_only_still_eligible_autoplay_without_activation() {
             v.oncanplaythrough = done; v.src = 'vp9.webm';
         })));
         videos[1].autoplay = videos[2].autoplay = true;
+        window.resumeLog = [];
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden) videos[1].autoplay = false;
+            if (!document.hidden) {
+                videos[1].autoplay = false;
+                videos[1].autoplay = true;
+                resumeLog.push(videos[1].paused);
+                videos[1].autoplay = false;
+                resumeLog.push(videos[1].autoplay);
+            }
         });
         return videos.map(v => v.paused)";
     assert_eq!(run(&mut page, script), "true,true,true");
@@ -2112,8 +2119,8 @@ fn visibility_restores_only_still_eligible_autoplay_without_activation() {
     let script = "const [first, removed, audible] = document.querySelectorAll('video');
         if (first.paused) await new Promise(done => first.onplay = done);
         const denied = await audible.play().catch(e => e.name);
-        return [first.paused, removed.paused, audible.paused, denied]";
-    assert_eq!(run(&mut page, script), "false,true,true,NotAllowedError");
+        return [first.paused, removed.paused, audible.paused, denied, ...resumeLog]";
+    assert_eq!(run(&mut page, script), "false,true,true,NotAllowedError,true,false");
     assert!(mixer.is_silent());
 }
 
