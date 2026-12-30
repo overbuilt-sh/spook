@@ -257,9 +257,12 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
     let mut after_space = true;
     let mut in_word = false;
     for (item_index, item) in items.iter().enumerate() {
-        let start = text.len();
+        let mut start = text.len();
         match item {
             InlineItem::Text { text: original, node, style, origin } => {
+                let mut control_style = None;
+                let run =
+                    |range, style| Event::Text { range, node: *node, style, origin: origin.map(|o| o.node) };
                 let (source, prefix) = match trimmed.as_ref().and_then(|all| all[item_index].as_ref()) {
                     Some((text, prefix)) => (text.as_str(), *prefix),
                     None => (original.as_str(), 0),
@@ -312,11 +315,27 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                         // CSS Text requires visible glyphs for controls other
                         // than tab and segment breaks. C1 has no picture block.
                         '\0'..'\t' | '\u{b}'..' ' | '\u{7f}'..='\u{9f}' => {
+                            let before = text.len();
                             text.push(match c {
                                 '\u{7f}' => '\u{2421}',
                                 '\u{80}'..='\u{9f}' => '\u{fffd}',
                                 _ => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
                             });
+                            // The source character is still a control. Leave
+                            // real control pictures and replacement characters
+                            // in the surrounding, potentially emphasized run.
+                            if style.text.emphasis_style.mark().is_some() {
+                                let plain = control_style.get_or_insert_with(|| {
+                                    let mut copy = (**style).clone();
+                                    copy.text.emphasis_style = Default::default();
+                                    std::rc::Rc::new(copy)
+                                });
+                                if start < before {
+                                    events.push(run(start..before, style.clone()));
+                                }
+                                events.push(run(before..text.len(), plain.clone()));
+                                start = text.len();
+                            }
                             line_break = None;
                             last_space = None;
                             (after_space, in_word) = (false, false);
@@ -368,8 +387,7 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                     }
                 }
                 if text.len() > start {
-                    let (range, style, origin) = (start..text.len(), style.clone(), origin.map(|o| o.node));
-                    events.push(Event::Text { range, node: *node, style, origin });
+                    events.push(run(start..text.len(), style.clone()));
                 }
             }
             InlineItem::LineBreak { node, style } => {

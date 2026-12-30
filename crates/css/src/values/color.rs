@@ -219,6 +219,10 @@ fn component(cursor: &mut Cursor) -> Option<Component> {
                 return Some(Component::Number(f64::from(number)));
             }
             *cursor = start;
+            if let Some(angle) = calc::parse_angle(cursor) {
+                return Some(Component::Angle(f64::from(angle).to_degrees()));
+            }
+            *cursor = start;
             return Some(Component::Percent(f64::from(calc::share(cursor)? * 100.0)));
         }
     };

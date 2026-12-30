@@ -210,8 +210,7 @@ pub fn angle(cursor: &mut Cursor) -> Option<f32> {
     let angle = match cursor.peek()? {
         Token::Number(n) if *n == 0.0 => 0.0,
         Token::Dimension(n, unit) => calc::angle(*n, unit)?,
-        // Math functions already turn angles into numbers.
-        _ => return calc::parse_number(cursor),
+        _ => return calc::parse_angle(cursor),
     };
     cursor.next();
     Some(angle)
