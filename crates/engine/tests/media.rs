@@ -536,6 +536,74 @@ fn cue_events_on_seeks_skip_intermediate_cues_and_do_not_pause() {
 }
 
 #[test]
+fn active_cues_do_not_follow_the_player_clock_ahead_of_a_seek_sample() {
+    let script = "const active = track.activeCues;
+        const old = add(track, 0, .5, 'old'), dest = add(track, 1, 2, 'dest');
+        add(track, .5, 1, 'skip');
+        await next(track, 'cuechange'); log.length = 0;
+        const snapshot = label => log.push(label, active[0].text, active.length);
+        old.onexit = () => snapshot('exit');
+        dest.onenter = () => snapshot('enter');
+        track.oncuechange = () => snapshot('change');
+        film.onseeked = () => snapshot('seeked');
+        film.currentTime = .75;
+        snapshot('pending');
+        const done = seek(1.25);
+        snapshot('replaced');
+        await done;
+        return [...log, active === track.activeCues]";
+    assert_eq!(
+        cue_script(script),
+        "pending,old,1,replaced,old,1,exit,dest,1,enter,dest,1,change,dest,1,seeked,dest,1,true"
+    );
+}
+
+#[test]
+fn disabled_track_reenabled_during_seek_waits_for_the_new_sample() {
+    let script = "const active = track.activeCues;
+        add(track, 0, 1, 'old'); add(track, 1, 2, 'new');
+        await next(track, 'cuechange'); log.length = 0;
+        track.oncuechange = () => log.push('change', active.length, active[0].text);
+        const done = seek(1.25);
+        track.mode = 'disabled';
+        log.push(track.activeCues === null, active.length);
+        track.mode = 'hidden';
+        log.push(track.activeCues === active, active.length);
+        await done;
+        return [...log, 'seeked', active[0].text]";
+    assert_eq!(cue_script(script), "true,0,true,0,+new,change,1,new,seeked,new");
+}
+
+#[test]
+fn removing_the_only_pending_cue_keeps_its_affected_track_in_document_order() {
+    let script = "const first = element.track, disabled = film.addTextTrack('metadata');
+        first.mode = 'hidden';
+        const active = first.activeCues, retained = disabled.activeCues;
+        const victim = add(first, .2, 1, 'removed');
+        victim.id = 'victim';
+        add(disabled, .3, 1, 'disabled');
+        const trigger = add(track, .1, 1, 'trigger');
+        trigger.onenter = () => {
+            log.push('enter', active.getCueById('victim') === victim, retained.length);
+            first.removeCue(victim);
+            disabled.mode = 'disabled';
+            log.push(active.length, victim.track === null, retained.length, disabled.activeCues === null);
+        };
+        first.oncuechange = () => log.push('first', first.activeCues === active, active.length);
+        element.oncuechange = () => log.push('element', active.length);
+        track.oncuechange = () => log.push('track', track.activeCues.length);
+        disabled.oncuechange = () => log.push('disabled-change');
+        film.onseeked = () => log.push('seeked');
+        await seek(.5);
+        await seek(1.25);
+        return log";
+    assert_eq!(
+        cue_script(script),
+        "enter,true,1,0,true,0,true,first,true,0,element,0,track,1,seeked,-trigger,track,0,seeked"
+    );
+}
+
+#[test]
 fn enabling_a_paused_track_notifies_the_list_before_cue_events() {
     let script = "await seek(.5);
         const list = film.textTracks, t = element.track;

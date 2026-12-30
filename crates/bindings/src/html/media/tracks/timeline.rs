@@ -195,7 +195,7 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
         next = next.min(boundary);
         pause |= pauses;
         if events.len() != before {
-            affected.push(Rc::new(Target { object, generation: cues.generation, heard: Cell::new(false) }));
+            affected.push(Rc::new(Target { object, generation: cues.generation }));
         }
     }
     media.cues.repaint.set(false);
@@ -274,7 +274,6 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
 struct Target {
     object: Value,
     generation: u64,
-    heard: Cell<bool>,
 }
 
 impl Target {
@@ -311,14 +310,16 @@ fn queue(cx: &Cx, media: &Rc<Media>, batch: Vec<Event>) {
             if let Some((key, boundary)) = cue {
                 let object = track.cues.borrow().target(key);
                 if let Some(object) = object {
-                    target.heard.set(true);
                     let name = match boundary {
                         Boundary::Enter => "enter",
                         Boundary::Exit => "exit",
                     };
                     events::fire(cx, object, name, false, false);
                 }
-            } else if target.heard.get() {
+            } else {
+                // HTML records affected tracks when preparing events. An
+                // earlier listener can remove this track's last pending cue
+                // without undoing its already queued track notification.
                 events::fire(cx, target.object, "cuechange", false, false);
                 if let From::Element(element) = track.from
                     && current(cx)
