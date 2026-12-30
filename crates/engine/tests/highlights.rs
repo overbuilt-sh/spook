@@ -113,6 +113,57 @@ fn transformed_svg_combining_marks_share_one_highlight_after_live_edits() {
 }
 
 #[test]
+fn underline_longhands_inherit_separately_and_none_stops_the_parent_line() {
+    let mut page = load(
+        "<style>p{color:blue}p::highlight(note){text-decoration:underline red 2px}
+         .override::highlight(note){text-decoration-color:lime}
+         .reset::highlight(note){text-decoration-color:currentColor}
+         .off::highlight(note){text-decoration-line:none}</style>\
+         <p id=word>M<span class=override>M</span><span class=reset>M</span><span class=off>M</span></p>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const r = new Range(); r.selectNodeContents(word);
+         CSS.highlights.set('note',new Highlight(r))",
+    )
+    .unwrap();
+    let y = (16..30).find(|&y| row::<4>(&mut page, y)[0] == RED).unwrap();
+    assert_eq!(row::<4>(&mut page, y), [RED, GREEN, BLUE, WHITE]);
+    page.evaluate("word.querySelector('.override').className='off'").unwrap();
+    assert_eq!(row::<4>(&mut page, y), [RED, WHITE, BLUE, WHITE]);
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert!(draw(&mut page) == plain);
+}
+
+#[test]
+fn wrapped_underline_current_color_tracks_only_lower_priority_ink() {
+    let mut page = load(
+        "<style>p{width:42px;color:blue}
+         ::highlight(ink){color:red}
+         ::highlight(line){text-decoration:underline currentColor 2px}
+         ::highlight(top){text-decoration:underline lime 2px}</style><p id=word>MMM MMM</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         const ink = new Highlight(span(2,5)), line = new Highlight(span(1,6));
+         CSS.highlights.set('ink',ink); CSS.highlights.set('line',line)",
+    )
+    .unwrap();
+    let y = (16..30).find(|&y| row::<3>(&mut page, y) == [WHITE, BLUE, RED]).unwrap();
+    assert_eq!(row::<3>(&mut page, y + 30), [RED, BLUE, WHITE]);
+    page.evaluate("ink.priority=2").unwrap();
+    assert_eq!(row::<3>(&mut page, y), [WHITE, BLUE, BLUE]);
+    assert_eq!(row::<3>(&mut page, y + 30), [BLUE, BLUE, WHITE]);
+    page.evaluate("CSS.highlights.set('top',new Highlight(span(2,5)))").unwrap();
+    assert_eq!(row::<3>(&mut page, y), [WHITE, BLUE, GREEN]);
+    assert_eq!(row::<3>(&mut page, y + 30), [GREEN, BLUE, WHITE]);
+    page.evaluate("line.priority=3").unwrap();
+    assert_eq!(row::<3>(&mut page, y), [WHITE, BLUE, RED]);
+    assert_eq!(row::<3>(&mut page, y + 30), [RED, BLUE, WHITE]);
+}
+
+#[test]
 fn decoration_only_highlight_underlines_the_live_range_without_recoloring_text() {
     let mut page = load(
         "<style>::highlight(note){text-decoration:underline red;text-decoration-thickness:2px}</style>\
@@ -126,7 +177,7 @@ fn decoration_only_highlight_underlines_the_live_range_without_recoloring_text()
     .unwrap();
     let marked = draw(&mut page);
     let mut rows = Vec::new();
-    for (y, pixels) in marked.chunks_exact(WIDTH as usize * 4).enumerate() {
+    for (y, pixels) in marked.as_chunks::<{ WIDTH as usize * 4 }>().0.iter().enumerate() {
         if pixels[18 * 4..19 * 4] == RED {
             rows.push(y as u32);
         }
@@ -136,8 +187,8 @@ fn decoration_only_highlight_underlines_the_live_range_without_recoloring_text()
     for y in rows {
         assert_eq!(row::<4>(&mut page, y), [WHITE, RED, RED, WHITE]);
     }
-    for (old, new) in plain.chunks_exact(4).zip(marked.chunks_exact(4)) {
-        if old != WHITE {
+    for (old, new) in plain.as_chunks::<4>().0.iter().zip(marked.as_chunks::<4>().0) {
+        if *old != WHITE {
             assert_eq!(new, old);
         }
     }
@@ -379,8 +430,8 @@ fn rotated_svg_highlight_ink_respects_layer_priority_and_selection() {
     let inks = |page: &mut Page| {
         let pixels = draw(page);
         let mut found = [None; 4];
-        for (i, old) in before.chunks_exact(4).enumerate() {
-            if old != BLUE {
+        for (i, old) in before.as_chunks::<4>().0.iter().enumerate() {
+            if *old != BLUE {
                 continue;
             }
             let letter = (i / WIDTH as usize - 10) / 12;
@@ -423,16 +474,16 @@ fn transparent_svg_highlight_replaces_only_the_covered_gradient_glyph() {
     .unwrap();
     let after = draw(&mut page);
     let mut painted = [false; 3];
-    for (i, old) in before.chunks_exact(4).enumerate() {
+    for (i, old) in before.as_chunks::<4>().0.iter().enumerate() {
         let x = i % WIDTH as usize;
-        let new = &after[4 * i..4 * i + 4];
-        if old != WHITE {
+        let new = after.as_chunks::<4>().0[i];
+        if *old != WHITE {
             painted[(x - 10) / 12] = true;
         }
         if (22..34).contains(&x) {
             assert_eq!(new, WHITE);
         } else {
-            assert_eq!(new, old);
+            assert_eq!(new, *old);
         }
     }
     assert_eq!(painted, [true; 3]);

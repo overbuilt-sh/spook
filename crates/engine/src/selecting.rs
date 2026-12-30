@@ -127,6 +127,7 @@ pub struct Mark {
     /// The color of the text, if it is another one.
     pub ink: Option<Color>,
     pub underline: Option<spook_layout::TextLine>,
+    pub underline_follows_ink: bool,
 }
 
 /// What is selected in a layout, by the address of the text.
@@ -285,7 +286,7 @@ impl Run {
         // Not so far that it looks as if other lines were selected.
         let height = self.sides()[1];
         let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
-        Mark { from, to, beyond, background, ink, underline: None }
+        Mark { from, to, beyond, background, ink, underline: None, underline_follows_ink: false }
     }
 
     /// The end of a letter that is nearest to a place on the line, and the
@@ -1338,6 +1339,9 @@ impl View {
                             };
                             let mut mark = run.mark_at(extent, background, ink);
                             mark.underline = underline;
+                            mark.underline_follows_ink = underline.is_some()
+                                && ink.is_none()
+                                && decoration.as_ref().is_some_and(|line| line.color.is_none());
                             selected.custom.entry(run.address).or_default().push(mark);
                         }
                     };
