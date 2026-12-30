@@ -71,6 +71,11 @@ fn press(cx: &mut Cx, node: NodeId) {
 }
 
 fn write(cx: &mut Cx, node: NodeId, text: &str) {
+    let date = cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "date");
+    if date {
+        input::date::replace(cx, node, text);
+        return;
+    }
     take_focus(cx, node);
     let end = {
         let mut document = cx.world.document.borrow_mut();
@@ -80,6 +85,10 @@ fn write(cx: &mut Cx, node: NodeId, text: &str) {
             let end = crate::dom::text::length(&forms::editing_value(&document, node));
             let field = document.element_mut(node).filter(|element| element.is_text_control());
             let Some(field) = field else { return };
+            if field.input_type() == "date" {
+                // Focus handlers may have replaced the text editor.
+                return;
+            }
             field.extra_mut().selection = (0, end);
             Some(end)
         }
@@ -120,7 +129,7 @@ fn select(cx: &mut Cx, [from, to]: [Point; 2]) {
     range::with_selection(cx, root, |cx| _ = range::select(cx, from, to));
 }
 
-fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
+pub(super) fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
     let document = cx.world.document.borrow();
     let element = document.element(node)?;
     let kind = element.input_type();
@@ -132,13 +141,13 @@ fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
         }
     });
     if !element.is_html("input")
-        || !matches!(kind, "number" | "range")
+        || !matches!(kind, "number" | "range" | "date")
         || !document.is_connected(node)
         || document.is_disabled(node)
         || document.is_inert(node)
         || disabled == Some(true)
         || element.attr("aria-readonly").is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
-        || kind == "number" && element.attr("readonly").is_some()
+        || kind != "range" && element.attr("readonly").is_some()
     {
         return None;
     }
@@ -147,6 +156,9 @@ fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
 
 fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
     let Some(kind) = writable_kind(cx, node) else { return };
+    if kind == "date" {
+        return;
+    }
     if kind == "number"
         && let Assist::StepRange { increase } = action
     {

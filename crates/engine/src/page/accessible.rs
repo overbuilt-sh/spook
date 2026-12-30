@@ -12,6 +12,7 @@ use spook_accessibility::{
 use spook_bindings::{
     Assist, Embedder, World, assist, default_of, editing_value, labeled_control, linked_elements, takes_focus,
 };
+use spook_dom::forms::date::DateEdit;
 use spook_dom::{Document, Namespace, NodeId};
 use spook_net::Url;
 use std::rc::{Rc, Weak};
@@ -68,6 +69,9 @@ impl Host for Surroundings<'_> {
     }
 
     fn value(&self, node: NodeId) -> String {
+        if let Some(date) = self.document.element(node).and_then(DateEdit::get) {
+            return date.shown();
+        }
         editing_value(self.document, node)
     }
 
@@ -116,6 +120,10 @@ impl Host for Surroundings<'_> {
         let field =
             focused.and_then(|node| self.document.element(node)).filter(|field| field.is_text_control());
         if let (Some(node), Some(field)) = (focused, field) {
+            if let Some(date) = DateEdit::get(field) {
+                let (start, end) = date.selection(date.shown().len());
+                return Some([(node, start as u32), (node, end as u32)]);
+            }
             let (start, end) = field.extra.as_ref().map_or((0, 0), |extra| extra.selection);
             return Some([(node, start), (node, end.max(start))]);
         }
@@ -272,7 +280,11 @@ impl Page {
             }
             if document.element(node)?.is_text_control() {
                 let is_secret = known.states.has(State::Protected);
-                let source = if is_secret { known.value.clone() } else { editing_value(&document, node) };
+                let source = if is_secret || document.element(node).and_then(DateEdit::get).is_some() {
+                    known.value.clone()
+                } else {
+                    editing_value(&document, node)
+                };
                 return Some((node, source_of(&known.value, &source, spot.at)));
             }
             // Nothing is in it yet.
