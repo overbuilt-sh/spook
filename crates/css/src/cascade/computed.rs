@@ -1403,6 +1403,13 @@ impl ComputedStyle {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    /// The UA size containment of ::scroll-marker-group keeps the size of
+    /// its contents from feeding back into the scroller's layout.
+    pub fn contain_marker_group(&mut self) {
+        self.contain.width = true;
+        self.contain.height = true;
+    }
+
     /// What the box keeps to itself. `replaced` is whether it shows a picture
     /// or the like.
     pub fn containment(&self, replaced: bool) -> Containment {

@@ -53,7 +53,7 @@ impl Group {
             }
         }
         let mut active = *targets.first()?;
-        if style.mode != MarkerMode::Links {
+        if style.mode == MarkerMode::Tabs {
             if let Some((owner, target)) = cx.world.input.marker.get()
                 && owner == node
                 && targets.contains(&target)
@@ -98,7 +98,7 @@ pub(in crate::html) fn enter(cx: &Cx, node: NodeId, backwards: bool) {
     if !cx.view_of(node).is_scroll_region(node) {
         return;
     }
-    let target = if backwards && group.style.mode == MarkerMode::Links {
+    let target = if backwards && group.style.mode != MarkerMode::Tabs {
         *group.targets.last().unwrap()
     } else {
         group.active
@@ -117,7 +117,7 @@ pub(in crate::html) fn press(cx: &mut Cx, focused: Option<NodeId>, key: &Key) ->
     }
     let Some(group) = Group::of(cx, node) else { return false };
     let Some(at) = group.targets.iter().position(|&n| n == target) else { return false };
-    let links = group.style.mode == MarkerMode::Links;
+    let links = group.style.mode != MarkerMode::Tabs;
     let count = group.targets.len();
     let next = match key.key.as_str() {
         "Tab" if links => {
@@ -139,6 +139,27 @@ pub(in crate::html) fn press(cx: &mut Cx, focused: Option<NodeId>, key: &Key) ->
         }
         _ => return false,
     };
+    activate(cx, node, next, links);
+    true
+}
+
+pub(in crate::html) fn click(cx: &mut Cx, node: NodeId, target: NodeId) {
+    // Click handlers may have removed a marker or changed its group.
+    let Some(group) = Group::of(cx, node) else { return };
+    if !group.targets.contains(&target) {
+        return;
+    }
+    let links = group.style.mode != MarkerMode::Tabs;
+    if !links {
+        super::set(cx, Some(node), false);
+        if cx.world.document.borrow().interaction().focused != Some(node) {
+            return;
+        }
+    }
+    activate(cx, node, target, links);
+}
+
+fn activate(cx: &mut Cx, node: NodeId, next: NodeId, links: bool) {
     cx.view_of(node).scroll_into_view(next, [Alignment::Start; 2], Behavior::Auto);
     if links {
         super::set(cx, None, false);
@@ -148,5 +169,4 @@ pub(in crate::html) fn press(cx: &mut Cx, focused: Option<NodeId>, key: &Key) ->
     } else {
         cx.world.input.marker.set(Some((node, next)));
     }
-    true
 }

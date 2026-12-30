@@ -49,6 +49,7 @@ pub struct Mouse {
 struct Click {
     time: Instant,
     target: NodeId,
+    marker: Option<NodeId>,
     mouse: Mouse,
     count: u32,
 }
@@ -425,6 +426,12 @@ fn button_bit(button: u8) -> u16 {
     [1, 4, 2].get(usize::from(button)).copied().unwrap_or(0)
 }
 
+fn marker_at(cx: &Cx, target: NodeId, mouse: Mouse) -> Option<NodeId> {
+    let window = cx.world.window_for(target)?;
+    let [x, y] = place_of(cx, &window);
+    cx.view_of(target).marker_at(target, mouse.x - x, mouse.y - y)
+}
+
 /// `offset` is where in the text of a control the mouse is, if it is over one.
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
@@ -448,7 +455,8 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         input.pressed.borrow_mut().retain(|click| click.mouse.button != mouse.button);
         let Some(target) = target else { return true };
         let count = previous.filter(|c| c.continues(target, mouse)).map_or(1, |c| c.count + 1);
-        let click = Click { time: Instant::now(), target, mouse, count };
+        let marker = if mouse.button == 0 { marker_at(cx, target, mouse) } else { None };
+        let click = Click { time: Instant::now(), target, marker, mouse, count };
         input.last_click.set(Some(click));
         input.pressed.borrow_mut().push(click);
         if mouse.button == 0 {
@@ -470,7 +478,7 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             && !is_blocked(cx, target)
             && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())]);
         input.selecting.set(None);
-        if goes_on && mouse.button == 0 {
+        if goes_on && mouse.button == 0 && marker.is_none() {
             press(cx, target, mouse, count, offset);
             if offset.is_none() && input.slider.get().is_none() {
                 start_selecting(cx, target, mouse, count);
@@ -832,6 +840,11 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             at.map(|at| pressed.remove(at))
         };
         let count = press.map_or(1, |click| click.count);
+        let marker = press.and_then(|click| {
+            let origin = click.marker?;
+            (under == Some(click.target) && marker_at(cx, click.target, mouse) == Some(origin))
+                .then_some((click.target, origin))
+        });
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
         if let Some(target) = target {
@@ -872,8 +885,11 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 let Modifiers { shift, control, meta, .. } = mouse.modifiers;
                 let is_apart = if cfg!(target_os = "macos") { meta } else { control };
                 input.beside.set((is_apart || shift).then_some(shift));
-                send(cx, clicked, "click", mouse, &button);
+                let allowed = send(cx, clicked, "click", mouse, &button);
                 input.beside.set(None);
+                if allowed && let Some((host, target)) = marker.filter(|(host, _)| *host == clicked) {
+                    focus::markers::click(cx, host, target);
+                }
                 if count == 2 && cx.world.document.borrow().is_connected(clicked) {
                     send(cx, clicked, "dblclick", mouse, &button);
                 }

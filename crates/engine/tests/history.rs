@@ -548,6 +548,81 @@ fn a_sandbox_does_not_move_what_is_around_it() {
 }
 
 #[test]
+fn fragment_commits_fire_popstate_synchronously_and_hashchange_later() {
+    let mut page = load("/app");
+    let script = "onpopstate = e => log.push('pop' + location.hash + ':' +
+            (e.isTrusted && e.state === null && history.state === null));
+        onhashchange = e => log.push(new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash);
+        history.replaceState({route:1}, '');
+        location.hash = '#one';
+        location.hash = '#two';
+        location.hash = '#two';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop#one:true,pop#two:true");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop#one:true,pop#two:true,>#one,#one>#two");
+}
+
+#[test]
+fn clicking_the_same_fragment_replaces_and_fires_only_popstate() {
+    let mut page = load("/app");
+    let script = "const link = document.createElement('a');
+        link.href = '#foo'; link.textContent = 'foo'; document.body.append(link);
+        onpopstate = () => log.push('pop');
+        onhashchange = e => log.push(new URL(e.newURL).hash);
+        link.click();
+        const count = history.length;
+        link.click();
+        log.push(count === history.length);
+        location.hash = '#bar';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop,pop,true,pop");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop,pop,true,pop,#foo,#bar");
+}
+
+#[test]
+fn popstate_handlers_can_rewrite_state_without_changing_the_pending_hashchange() {
+    let mut page = load("/app");
+    let script = "onhashchange = e => log.push(new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash);
+        onpopstate = e => {
+            log.push('pop' + location.hash);
+            if (location.hash === '#one') location.hash = '#two';
+            else {
+                history.pushState({route:3}, '', '#three');
+                history.replaceState({route:4}, '', '#four');
+                log.push(e.state === null, history.state.route);
+            }
+        };
+        location.hash = '#one';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop#one,pop#two,true,4");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop#one,pop#two,true,4,#one>#two,>#one");
+}
+
+#[test]
+fn traversal_uses_the_native_history_state_even_when_the_getter_is_shadowed() {
+    let mut page = load("/app");
+    page.evaluate(
+        "const source = {route:1};
+         history.replaceState(source, '', '#one');
+         const first = history.state;
+         history.pushState({route:2}, '', '#two');
+         Object.defineProperty(history, 'state', {configurable:true, get(){log.push('getter'); return 0}});
+         onpopstate = e => {
+             delete history.state;
+             log.push(e.state.route, e.state === history.state, e.state !== first, first !== source);
+         };
+         onhashchange = () => log.push('hash'); 0",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "1,true,true,true,hash");
+}
+
+#[test]
 fn listeners_navigate_themselves() {
     let mut page = load("/top");
     let script = "navigation.onnavigate = event => {

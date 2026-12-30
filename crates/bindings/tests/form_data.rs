@@ -135,6 +135,78 @@ fn textarea_wrap_keeps_combining_characters_and_joined_emoji_together() {
 }
 
 #[test]
+fn textarea_dirname_follows_the_live_value_without_changing_edits_or_selection() {
+    let mut page = Page::new(
+        "<form id=f dir=ltr></form><div dir=rtl>\
+         <textarea form=f id=t name=note dirname=flow wrap=hard cols=2 dir=auto></textarea></div>",
+        &[],
+    );
+    let log = page.run(
+        r"const read = () => new FormData(f);
+          t.value = '🙂1אבג\r\nab';
+          t.setSelectionRange(2, 4, 'backward');
+          const data = read();
+          console.log(data.get('note') === '🙂1\nאב\nג\nab', data.get('flow'));
+          console.log(t.value === '🙂1אבג\nab', t.selectionStart, t.selectionEnd, t.selectionDirection);
+          t.value = '123 Latin ثم';
+          console.log(read().get('flow'), data.get('flow'));
+          t.removeAttribute('dir');
+          console.log(read().get('flow'));
+          t.dir = 'ltr';
+          console.log(read().get('flow'));
+          t.dirName = '';
+          console.log(read().has('flow'), read().has(''));",
+    );
+    assert_eq!(log, "true rtl\ntrue 2 4 backward\nltr rtl\nrtl\nltr\nfalse false");
+}
+
+#[test]
+fn textarea_dirname_follows_the_wrapped_entry_in_native_submission() {
+    for method in ["get", "post"] {
+        let mut page = Page::new(
+            "<form id=f><textarea id=t name=note dirname=flow dir=auto wrap=hard cols=2></textarea>\
+             <input name=end value=yes></form>",
+            &[],
+        );
+        let log = page.run(&format!(
+            r"t.value = 'אבג\r\nZ';
+              f.method = '{method}';
+              f.onformdata = e => console.log(e.formData.get('note') === 'אב\nג\nZ',
+                                              e.formData.get('flow'));
+              f.submit();"
+        ));
+        assert_eq!(log, "true rtl");
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        let encoded = "note=%D7%90%D7%91%0D%0A%D7%92%0D%0AZ&flow=rtl&end=yes";
+        if method == "get" {
+            assert_eq!(request.url.query(), Some(encoded));
+        } else {
+            assert_eq!(request.body.as_deref(), Some(encoded.as_bytes()));
+        }
+    }
+}
+
+#[test]
+fn dirname_uses_eligible_input_states_and_only_the_selected_submitter() {
+    let mut page = Page::new(
+        "<form id=f dir=rtl><input name=num type=number dirname=ignored>\
+         <input name=tel type=tel dirname=phone>\
+         <input name=h type=hidden dir=auto value=مرحبا dirname=flow>\
+         <input id=send name=send type=submit dir=auto value=שלח dirname=flow></form>",
+        &[],
+    );
+    let log = page.run(
+        "const data = new FormData(f);
+         console.log(data.has('ignored'), data.get('phone'), data.getAll('flow').join(','));
+         console.log(new FormData(f, send).getAll('flow').join(','));
+         send.value = 'Send';
+         console.log(new FormData(f, send).getAll('flow').join(','));",
+    );
+    assert_eq!(log, "false ltr rtl\nrtl,rtl\nrtl,ltr");
+}
+
+#[test]
 fn textarea_wrap_precedes_formdata_and_native_line_ending_conversion() {
     for (method, submit) in [("get", "submit"), ("post", "requestSubmit")] {
         let mut page =

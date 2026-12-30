@@ -971,6 +971,11 @@ pub trait Embedder {
         self.element_at(x, y)
     }
 
+    /// Originating element of a generated marker hit on this scroller.
+    fn marker_at(&self, _host: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
+        None
+    }
+
     /// The computed or used value of a property, serialized.
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
 

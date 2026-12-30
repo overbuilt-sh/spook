@@ -2843,6 +2843,61 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn carousel_marker_click_respects_cancellation_and_scrolls_the_originating_slide() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:flex; height:20px; gap:5px}
+        section {height:40px}
+        section::scroll-marker {content:""; width:20px; height:20px; background:green}
+        </style><main id=panel><section></section><section></section><section></section></main>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("panel.addEventListener('click', e=>e.preventDefault(), {once:true})").unwrap();
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+    page.click(22.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+    page.click(60.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "80");
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+}
+
+#[test]
+fn carousel_groups_paint_as_siblings_and_keep_markers_out_of_slide_geometry() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:flex; width:100px; height:20px; gap:5px; background:blue}
+        section {height:40px; background:white}
+        section::scroll-marker {content:""; width:20px; height:20px; background:red}
+        #two::scroll-marker {background:lime}
+        </style><main id=panel><section></section><section id=two></section></main>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(pixel(&mut page, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 22, 10), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 35, 10), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("panel.offsetTop + ',' + two.getClientRects().length").unwrap(), "20,1");
+    page.evaluate("panel.scrollTop=40").unwrap();
+    assert_eq!(pixel(&mut page, 35, 10), [0, 255, 0, 255]);
+    page.evaluate("panel.style.scrollMarkerGroup='after links'").unwrap();
+    assert_eq!(page.evaluate("panel.offsetTop").unwrap(), "0");
+    assert_eq!(pixel(&mut page, 35, 50), [0, 255, 0, 255]);
+    page.evaluate("two.remove()").unwrap();
+    assert_eq!(pixel(&mut page, 35, 50), [0, 0, 255, 255]);
+}
+
+#[test]
 fn scroll_marker_group_computes_specified_keywords_in_canonical_order() {
     let mut page = Page::new(700.0, 600.0);
     page.load_html("<main id=host><div id=slide></div></main>", None);
@@ -2901,14 +2956,16 @@ fn carousel_marker_group_follows_live_placement_around_grid_order() {
     page.wait();
     assert_eq!(page.evaluate("getComputedStyle(a,'::scroll-marker').content").unwrap(), "\"*\"");
     page.evaluate("start.focus()").unwrap();
-    for expected in ["panel", "c", "a", "b", "end"] {
+    // The default mode is links. All three markers expose the same DOM
+    // focus anchor, followed by the slides in grid reading order.
+    for expected in ["panel", "panel", "panel", "c", "a", "b", "end"] {
         assert_eq!(carousel_key(&mut page, "Tab", false), expected);
     }
-    for expected in ["b", "a", "c", "panel", "start"] {
+    for expected in ["b", "a", "c", "panel", "panel", "panel", "start"] {
         assert_eq!(carousel_key(&mut page, "Tab", true), expected);
     }
     page.evaluate("panel.style.scrollMarkerGroup='after'").unwrap();
-    for expected in ["c", "a", "b", "panel", "end"] {
+    for expected in ["c", "a", "b", "panel", "panel", "panel", "end"] {
         assert_eq!(carousel_key(&mut page, "Tab", false), expected);
     }
     page.evaluate("panel.className='off'").unwrap();

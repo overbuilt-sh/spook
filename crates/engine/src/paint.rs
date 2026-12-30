@@ -1318,7 +1318,8 @@ impl<'a> Painter<'a, '_> {
         let can_hit = |node: &NodeId| style.pointer_events != PointerEvents::None || is_svg(node);
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();
-            self.hits.add(area, radii, node, around.flow, self.space);
+            let owner = style.generated.marker_owner;
+            self.hits.add(area, radii, owner.unwrap_or(node), owner.map(|_| node), around.flow, self.space);
         }
         match &fragment.content {
             FragmentContent::Box if let Some(cut) = &fragment.cut => {
