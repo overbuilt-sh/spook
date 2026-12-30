@@ -2,6 +2,7 @@
 //! <https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model>
 
 use super::feed::Feed;
+use super::filled::{Filled, fill_in};
 use super::policy;
 use super::rendering;
 use super::trusted_types;
@@ -85,6 +86,10 @@ pub struct Scripts {
     pub parsed_at: Cell<(u32, u32)>,
     /// Set after `document.open()`.
     pub opened: Cell<bool>,
+    /// Whether this child document came from a response that can be loaded again.
+    pub(super) can_restore_edits: Cell<bool>,
+    /// Controls from a previous visit, only for this load of a child document.
+    pub(super) restore: Cell<Option<Vec<Filled>>>,
     pub current: Cell<Option<NodeId>>,
     blocking: RefCell<Option<Rc<Script>>>,
     deferred: RefCell<VecDeque<Rc<Script>>>,
@@ -280,6 +285,7 @@ impl Scripts {
             *parser = None;
         }
         self.feed.take();
+        self.restore.set(None);
         self.parsing.set(false);
         self.opened.set(false);
         self.blocking.take();
@@ -306,6 +312,16 @@ impl Scripts {
 
     pub fn is_parsing(&self) -> bool {
         self.parsing.get()
+    }
+
+    /// Give controls created by load handlers one last chance. Nothing left
+    /// over may reach a later document or overwrite subsequent edits.
+    fn fill_in(&self, world: &World, document: NodeId, is_complete: bool) {
+        let Some(mut controls) = self.restore.take() else { return };
+        fill_in(&mut world.document.borrow_mut(), document, &mut controls);
+        if !is_complete && !controls.is_empty() {
+            self.restore.set(Some(controls));
+        }
     }
 }
 
@@ -1082,6 +1098,7 @@ fn finish(cx: &mut Cx) {
         return;
     }
     svg_loaded(cx, document);
+    scripts.fill_in(&world, document, false);
     window.timeline.reached(performance::Step::Complete, window.now());
     set_ready(cx, document, ReadyState::Complete);
     crate::svg::smil::start(&cx.world, document);
@@ -1091,6 +1108,7 @@ fn finish(cx: &mut Cx) {
     let load = events::create(cx, "Event", "load", [false; 3], &[]);
     events::dispatch_as(cx, window.this.into(), load, true);
     window.timeline.reached(performance::Step::LoadEnd, window.now());
+    scripts.fill_in(&world, document, true);
     performance::loaded(cx);
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
