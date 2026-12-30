@@ -61,20 +61,26 @@ impl State {
     fn prefix(&self, key: &str) -> Option<(String, bool)> {
         let mut search = self.search.borrow_mut();
         let now = Instant::now();
-        let old = search.as_ref().filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(1));
+        let old = search.as_mut().filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(1));
         if key == " " && old.is_none() {
             return None;
         }
-        let mut prefix = key.to_lowercase();
-        let extend = old.is_some_and(|(_, word)| *word != prefix);
-        if let Some((_, word)) = old.filter(|_| extend) {
-            if word.len() >= 1024 {
-                return None;
-            }
-            prefix.insert_str(0, word);
+        let letter = key.to_lowercase();
+        // "aa" cycles through A options, but the next "r" must search for
+        // "aar", not "ar". Keep the typed word separate from the cycle key.
+        let Some((at, word)) = old else {
+            *search = Some((now, letter.clone()));
+            return Some((letter, false));
+        };
+        let cycling = word.trim_start_matches(letter.as_str()).is_empty();
+        if word.len() >= 1024 && !cycling {
+            return None;
         }
-        *search = Some((now, prefix.clone()));
-        Some((prefix, extend))
+        *at = now;
+        if word.len() < 1024 {
+            word.push_str(&letter);
+        }
+        if cycling { Some((letter, false)) } else { Some((word.clone(), true)) }
     }
 }
 
@@ -240,8 +246,12 @@ pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
     };
     let options = document.options(select);
     let selected = document.selected_options(select);
-    let span = state.span.get().filter(|(a, b)| multiple && selected.contains(a) && selected.contains(b));
-    let current = span.map(|(_, end)| end).or_else(|| selected.first().copied());
+    // A listener can move either endpoint out of this list. Typeahead still
+    // starts at a surviving active end, and Shift still uses a surviving anchor.
+    let span = state.span.get().filter(|_| multiple);
+    let anchor = span.map(|(a, _)| a).filter(|a| selected.contains(a));
+    let end = span.map(|(_, b)| b).filter(|b| selected.contains(b));
+    let current = end.or_else(|| selected.first().copied());
     let at = current.and_then(|node| options.iter().position(|n| *n == node));
     let view = cx.view_of(select);
     let shown = |n| visible(&document, &*view, select, n);
@@ -287,7 +297,7 @@ pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
     };
     drop(document);
     if let Some(next) = next {
-        let anchor = span.map(|(a, _)| a).or(current).unwrap_or(next);
+        let anchor = anchor.or(current).unwrap_or(next);
         choose(cx, select, next, if extend { Change::Extend(anchor) } else { Change::Replace });
         let reveal = {
             let document = cx.world.document.borrow();
@@ -317,17 +327,26 @@ fn choose(cx: &mut Cx, select: NodeId, option: NodeId, change: Change) {
             let options = document.options(select);
             let Some(a) = options.iter().position(|n| *n == anchor) else { return };
             let Some(b) = options.iter().position(|n| *n == option) else { return };
-            options[a.min(b)..=a.max(b)]
-                .iter()
-                .copied()
-                .filter(|&n| !document.is_disabled(n) && visible(&document, &*view, select, n))
+            let range = a.min(b)..=a.max(b);
+            // Unavailable options keep their selection even when the range
+            // contracts. In particular, a newly disabled anchor stays put.
+            options
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    let inside = range.contains(&index);
+                    if (!inside && !document.is_selected(row))
+                        || document.is_disabled(row)
+                        || !visible(&document, &*view, select, row)
+                    {
+                        return None;
+                    }
+                    Some((row, inside))
+                })
                 .collect::<Vec<_>>()
         };
-        for &other in &old {
-            forms::set_selected(cx, other, false);
-        }
-        for row in rows {
-            forms::set_selected(cx, row, true);
+        for (row, selected) in rows {
+            forms::set_selected(cx, row, selected);
         }
     } else {
         if is_multiple {

@@ -145,6 +145,63 @@ pub fn supported(name: &str) -> bool {
     Command::find(name).is_some()
 }
 
+// Formatting can wrap a whole subtree. Checking only the common ancestor
+// misses locked descendants and independent editors behind those boundaries.
+pub(super) fn formatting_host(cx: &mut Cx, document: NodeId) -> Option<NodeId> {
+    formatting_selection(cx, document, false)
+}
+
+fn formatting_selection(cx: &mut Cx, document: NodeId, skip_locked: bool) -> Option<NodeId> {
+    let (start, end) = selected(cx, document)?;
+    let tree = cx.world.document.borrow();
+    let host = super::nodes::outer_host(&tree, start.0)?;
+    if tree.is_inert(start.0) || super::nodes::takes_only_text(&tree, host) {
+        return None;
+    }
+    if start.0 != end.0 && (tree.is_inert(end.0) || super::nodes::outer_host(&tree, end.0) != Some(host)) {
+        return None;
+    }
+    if start != end {
+        let range = range::LiveRange::new(start, end);
+        for node in range::contained(&tree, &range) {
+            if tree.element(node).is_none() {
+                continue;
+            }
+            // Inline formatting and alignment visit editable nodes individually.
+            // A locked island can be skipped, but never enter a different editor.
+            let owner = super::nodes::outer_host(&tree, node);
+            if tree.is_inert(node) || (owner != Some(host) && !(skip_locked && owner.is_none())) {
+                return None;
+            }
+        }
+    }
+    Some(host)
+}
+
+// Link commands can retarget or unwrap an entire anchor even when only
+// part of its text is selected. Check the unselected parts as well.
+fn can_edit_links(cx: &mut Cx, document: NodeId) -> bool {
+    let Some(host) = formatting_host(cx, document) else { return false };
+    let Some((start, end)) = selected(cx, document) else { return false };
+    let tree = cx.world.document.borrow();
+    for endpoint in [start.0, end.0] {
+        for node in std::iter::once(endpoint).chain(tree.ancestors(endpoint)) {
+            if !link_allowed(&tree, host, node) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn link_allowed(tree: &Document, host: NodeId, node: NodeId) -> bool {
+    if !tree.element(node).is_some_and(|e| e.is_html("a")) {
+        return true;
+    }
+    let editable = |n| !tree.is_inert(n) && super::nodes::outer_host(tree, n) == Some(host);
+    node != host && editable(node) && tree.descendants(node).all(|n| tree.element(n).is_none() || editable(n))
+}
+
 fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
     match command {
         Command::Copy => clipboard::can_write(cx),
@@ -158,6 +215,15 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
             cx.world.window_for(document).is_some_and(|window| !window.editing.history.is_empty(forward))
         }
         _ if command.is_general() => true,
+        Command::Look(Look::Link | Look::Unlink) => can_edit_links(cx, document),
+        Command::List(_) | Command::Indent | Command::Outdent => {
+            formatting_host(cx, document).is_some()
+                && Editor::new(cx, document).is_some_and(|editor| editor.can_toggle_list())
+        }
+        Command::Look(_) | Command::RemoveFormat | Command::Justify(_) => {
+            formatting_selection(cx, document, true).is_some()
+        }
+        Command::FormatBlock => formatting_host(cx, document).is_some(),
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
             command.is_plain() || !super::nodes::takes_only_text(&cx.world.document.borrow(), host)
@@ -214,7 +280,10 @@ pub fn execute(cx: &mut Cx, document: NodeId, name: &str, value: &str) -> bool {
     let host = host_around(cx, document);
     let Some(mut editor) = Editor::new(cx, document) else { return false };
     let is_done = editor.run(command, value);
-    let is_changed = editor.end(kind, host);
+    // Unlink has no inputType, but history must distinguish it from other
+    // commands with an empty inputType when checking the affected anchors.
+    let history_kind = if command == Command::Look(Look::Unlink) { "unlink" } else { kind };
+    let is_changed = editor.end(history_kind, host);
     if is_changed && let Some(host) = host {
         let data = data_of(command, value);
         let outer = state.is_telling.replace(true);
@@ -340,7 +409,16 @@ impl Editor<'_, '_> {
     pub fn paste_html(&mut self, markup: &str) {
         let fragment = self.parse(markup);
         clipboard::clean(&mut self.cx.world.document.borrow_mut(), fragment);
-        self.insert_fragment(fragment);
+        let (start, end) = self.ends();
+        if start != end
+            && (formatting_host(self.cx, self.document).is_none()
+                || !self.can_delete_across_blocks(start, end))
+        {
+            return;
+        }
+        if !self.paste_paragraph_blocks(fragment) && !self.paste_list_items(fragment) {
+            self.insert_fragment(fragment);
+        }
     }
 
     fn parse(&mut self, markup: &str) -> NodeId {
