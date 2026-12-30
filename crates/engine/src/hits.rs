@@ -24,7 +24,7 @@ struct Area {
     radii: Option<Box<Radii>>,
     node: NodeId,
     /// For a marker, `node` is the originating element exposed to the DOM.
-    marker_owner: Option<(NodeId, Option<usize>)>,
+    marker_owner: Option<MarkerHit>,
     link: Option<u32>,
     space: Option<u32>,
 }
@@ -105,13 +105,27 @@ fn contains_rounded([x, y, width, height]: Rect, radii: &Radii, point: [f32; 2])
     is_in_corners([width, height], *radii, [point[0] - x, point[1] - y])
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum MarkerHit {
+    Group(NodeId),
+    Marker(NodeId, Option<usize>),
+}
+
+impl MarkerHit {
+    pub fn host(self) -> NodeId {
+        match self {
+            Self::Group(host) | Self::Marker(host, _) => host,
+        }
+    }
+}
+
 impl HitMap {
     pub fn add(
         &mut self,
         rect: Rect,
         radii: Radii,
         node: NodeId,
-        marker_owner: Option<(NodeId, Option<usize>)>,
+        marker_owner: Option<MarkerHit>,
         link: Option<u32>,
         space: Option<u32>,
     ) {
@@ -177,7 +191,7 @@ impl HitMap {
         scroll: [f32; 2],
         shifts: impl Fn(u32, &Shift) -> [f32; 2],
         turn: impl Fn(&Live) -> [f32; 6],
-        resolve: impl Fn(NodeId, [f32; 2], Option<u32>, Option<(NodeId, Option<usize>)>) -> Option<T>,
+        resolve: impl Fn(NodeId, [f32; 2], Option<u32>, Option<MarkerHit>) -> Option<T>,
     ) -> Option<T> {
         // How far each link and those around it move things.
         let mut moved: Vec<[f32; 2]> = Vec::with_capacity(self.links.len());

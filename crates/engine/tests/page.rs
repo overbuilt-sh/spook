@@ -3266,6 +3266,111 @@ fn overflowing_column_group_reveals_each_keyboard_target_at_the_deck_scroll_limi
     }
 }
 
+fn wheel_markers(extra: &str, height: f32) -> Page {
+    let mut page = Page::new(200.0, height);
+    page.load_html(
+        &format!(r#"<!doctype html><style>
+        body {{margin:0}}
+        #outer {{width:160px; height:90px; overflow:auto}}
+        main {{width:100px; height:40px; overflow:auto; scroll-marker-group:before tabs}}
+        main::scroll-marker-group {{display:flex; width:40px; height:20px; overflow:auto}}
+        section {{height:40px}}
+        section::scroll-marker {{content:""; flex:none; width:20px; height:20px; background:red}}
+        #third::scroll-marker {{background:lime}}
+        #last::scroll-marker {{background:blue}}
+        {extra}
+        </style><div id=outer><main id=deck><section></section><section></section>
+        <section id=third></section><section></section><section id=last></section></main>
+        <div style="height:400px"></div></div>"#),
+        None,
+    );
+    page.wait();
+    page
+}
+
+#[test]
+fn column_marker_wheel_does_not_scroll_the_host_under_the_same_node() {
+    let mut page = keyboard_columns("tabs", "
+        main::scroll-marker-group {width:40px; overflow:auto}
+        main::column::scroll-marker, .mixed #second::scroll-marker {flex:none}");
+    assert!(page.wheel_turned(10.0, 10.0, [40.0, 0.0], Modifiers::default()));
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "120");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "c");
+}
+
+#[test]
+fn marker_wheel_clamps_signed_deltas_and_clicks_the_shifted_marker() {
+    let mut page = wheel_markers("", 100.0);
+    let turn = |p: &mut Page, dx| p.wheel_turned(10.0, 10.0, [dx, 0.0], Modifiers::default());
+    assert!(turn(&mut page, 13.0));
+    assert_eq!(pixel(&mut page, 26, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 28, 10), [0, 255, 0, 255]);
+    assert!(turn(&mut page, 500.0));
+    assert_eq!(pixel(&mut page, 30, 10), [0, 0, 255, 255]);
+    assert!(!turn(&mut page, 1.0));
+    assert!(turn(&mut page, -20.0));
+    page.evaluate("outer.style.width = '150px'").unwrap();
+    assert_eq!(pixel(&mut page, 10, 10), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "0");
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "80");
+}
+
+#[test]
+fn vertical_group_chains_at_the_boundary_to_its_outer_box() {
+    for (policy, chains) in [("auto", true), ("contain", false)] {
+        let mut page = wheel_markers(&format!(
+            "main::scroll-marker-group {{flex-direction:column; height:40px; overscroll-behavior-y:{policy}}}"
+        ), 100.0);
+        // The first turn is over the empty half of the group.
+        assert!(wheel(&mut page, 30.0, 10.0, 300.0));
+        assert_eq!(pixel(&mut page, 10, 30), [0, 0, 255, 255]);
+        assert_eq!(page.evaluate("outer.scrollTop").unwrap(), "0");
+        assert_eq!(wheel(&mut page, 10.0, 10.0, 7.0), chains);
+        assert_eq!(page.evaluate("outer.scrollTop").unwrap(), if chains { "7" } else { "0" });
+        assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "0");
+        assert!(wheel(&mut page, 10.0, 10.0, -500.0));
+        assert_eq!(page.evaluate("outer.scrollTop").unwrap(), if chains { "7" } else { "0" });
+    }
+}
+
+#[test]
+fn canceled_marker_wheel_and_diagonal_axes_are_independent() {
+    let mut page = wheel_markers("", 100.0);
+    page.evaluate("deck.onwheel = e => e.preventDefault()").unwrap();
+    let turn = |p: &mut Page| p.wheel_turned(10.0, 10.0, [20.0, 5.0], Modifiers::default());
+    assert!(!turn(&mut page));
+    assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
+    page.evaluate("deck.onwheel = null").unwrap();
+    assert!(turn(&mut page));
+    assert_eq!(pixel(&mut page, 30, 10), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("[outer.scrollTop,deck.scrollTop].join()").unwrap(), "5,0");
+}
+
+#[test]
+fn marker_gesture_scrolls_ahead_without_mutating_the_page() {
+    let mut page = wheel_markers("", 200.0);
+    let mut scene = page.scene(1.0);
+    let mut ahead = page.ahead().unwrap();
+    let at = std::time::Instant::now();
+    ahead.wheel_started(at);
+    page.wheel_started_at(at);
+    for y in [10.0, 50.0] {
+        let by = [20.0, 0.0];
+        let original = page.scene(1.0);
+        let before = picture_of(&page, &original);
+        assert!(ahead.wheel_turned(10.0, y, by, at));
+        ahead.apply(&mut scene);
+        let now = page.scene(1.0);
+        assert!(before == picture_of(&page, &now));
+        assert!(page.wheel_turned_at(10.0, y, by, Modifiers::default(), at));
+        let now = page.scene(1.0);
+        assert!(picture_of(&page, &scene) == picture_of(&page, &now));
+    }
+}
+
 fn overflowing_markers() -> Page {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
