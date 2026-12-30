@@ -9,7 +9,6 @@ pub(crate) use condition::{Condition, eat_word};
 pub use container::{Container, ContainerQueries};
 pub use import::{Import, imports};
 pub use media::MediaQueryList;
-pub(crate) use parser::is_supported;
 pub(crate) use parser::{
     CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, PageDeclarations, PageRule,
     PositionTryRule, PropertyRule, resolve_addresses,
@@ -18,5 +17,6 @@ pub use parser::{
     Stylesheet, parse_counter_styles, parse_declarations, parse_font_face, parse_stylesheet,
     parse_stylesheet_at, scope_parts, scope_selectors, supports,
 };
+pub(crate) use parser::{is_supported, layer_name, read_declaration};
 pub(crate) use tokenizer::tokenize_bounded;
 pub use tokenizer::{Cursor, Token, tokenize, tokenize_with_starts};

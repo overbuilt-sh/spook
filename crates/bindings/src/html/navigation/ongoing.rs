@@ -218,8 +218,7 @@ fn commit(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
         }
     } else {
         let (url, own) = (ongoing.url.borrow().clone(), ongoing.own.borrow().clone());
-        // What `history` stores stays, unless it is what asked.
-        let classic = ongoing.classic.clone().or_else(|| window.navigable.entries.current()?.state);
+        let classic = ongoing.classic.clone();
         cx.in_realm(window.realm, |cx| history::update(cx, url, &kind, classic, own, false));
     }
     committed(cx, window, ongoing);
