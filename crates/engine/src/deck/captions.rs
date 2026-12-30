@@ -395,7 +395,8 @@ impl Lines {
             let mut style = base;
             for scope in &span.scopes {
                 language = scope.language.as_deref().unwrap_or(language);
-                style = classes.apply(style, language, &scope.classes);
+                // Children inherit the resolved ink, not the voice attribute.
+                style = classes.apply_node(style, language, &scope.classes, scope.voice.as_deref());
             }
             style
         };

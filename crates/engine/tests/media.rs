@@ -784,6 +784,34 @@ fn cue_channels(page: &mut Page, edit: &str) -> [bool; 2] {
 }
 
 #[test]
+fn voice_styles_follow_live_speaker_and_selector_edits_inside_the_cue_clip() {
+    const PAGE: &str = r#"<style>
+        body { margin: 0 }
+        video { display: block; width: 128px }
+        video::cue { color: transparent; background: transparent }
+        video.live::cue(v[voice="A & B"]) { color: lime; font-weight: bold; text-decoration: underline }
+        video.live::cue(v[voice=Bob]) { color: transparent; background: blue }
+        </style><video class=live src=vp9.webm></video>"#;
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        const t = v.addTextTrack('captions');
+        window.c = new VTTCue(0, 1, '<v A &amp; B><i>Hi</i></v>Hi');
+        c.size = 50; t.addCue(c); t.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0)); return t.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    assert_eq!(cue_channels(&mut page, ""), [true, false]);
+    let nested = "c.text = '<v A &amp; B><v Bob>Hi</v><c.child>Hi</c></v>'";
+    assert_eq!(cue_channels(&mut page, nested), [true, true]);
+    assert_eq!(cue_channels(&mut page, "c.text = '<v Bob>Hi</v>Hi'"), [false, true]);
+    assert_eq!(cue_channels(&mut page, "c.text = '<v bob>Hi</v>Hi'"), [false, false]);
+    let edit = "document.querySelector('style').textContent +=
+        'video.live::cue(v[voice=bob]) { color: lime }'";
+    assert_eq!(cue_channels(&mut page, edit), [true, false]);
+    assert_eq!(cue_channels(&mut page, "v.className = ''"), [false, false]);
+}
+
+#[test]
 fn cue_language_follows_the_track_nested_markup_and_live_edits() {
     const PAGE: &str = "<style>
         body { margin: 0 }

@@ -64,6 +64,12 @@ pub struct Aim {
 }
 
 impl Snaps {
+    /// Column markers share a node, so resolve the individual box before
+    /// normal snap collection merges fragments by node.
+    pub fn marker(group: &ComputedStyle, port: Rect, range: [[f32; 2]; 2], area: Area) -> [Option<f32>; 2] {
+        Self::new(group, port, range, vec![area]).map_or([None; 2], |s| s.stops[0].at)
+    }
+
     /// Returns `None` if the box does not care.
     pub fn new(style: &ComputedStyle, port: Rect, range: [[f32; 2]; 2], areas: Vec<Area>) -> Option<Self> {
         let kind = style.scroll.snap_type.filter(|_| !areas.is_empty())?;

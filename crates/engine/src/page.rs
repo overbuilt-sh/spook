@@ -138,7 +138,7 @@ type Stamp = (u64, crate::view::Stamp);
 type Looks = Vec<(Option<NodeId>, usize, bool, u8)>;
 
 /// Something that scrolls: a node's box in a document, or the document.
-type Target = (Rc<View>, Option<NodeId>);
+type Target = (Rc<View>, crate::scroll::WheelTarget);
 
 struct Dragged {
     view: Rc<View>,
@@ -1642,16 +1642,18 @@ impl Page {
         }
         self.shown.goal = None;
         let (inside, x, y) = self.shown.view.view_at(x, y);
-        let node = inside.hit(x, y);
+        let hit = inside.hit_detail(x, y);
+        let node = hit.map(|(node, ..)| node);
+        let group = hit.and_then(|(_, _, marker)| marker.map(|m| m.host()));
         let (by, mut gesture) = Gesture::turn(self.gesture.take(), by, at);
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
             // What scrolled first keeps the gesture, even at its end.
             let held = gesture.as_ref().and_then(|gesture| gesture.targets[axis].clone());
-            let Some((view, target)) = held.or_else(|| inside.find_scroller(node, axis, by)) else {
+            let Some((view, target)) = held.or_else(|| inside.wheel_target(node, group, axis, by)) else {
                 continue;
             };
-            moved |= view.scroll_axis(target, axis, by);
+            moved |= view.wheel_axis(target, axis, by);
             if let Some(gesture) = &mut gesture {
                 gesture.targets[axis] = Some((view, target));
             }

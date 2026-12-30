@@ -312,12 +312,25 @@ pub struct CueClasses(pub(super) Option<CueRules>);
 
 impl CueClasses {
     /// Apply matching declarations to one node, after inheriting from its parent.
-    pub fn apply(&self, mut result: CueStyle, language: &str, classes: &[String]) -> CueStyle {
+    pub fn apply(&self, result: CueStyle, language: &str, classes: &[String]) -> CueStyle {
+        self.apply_node(result, language, classes, None)
+    }
+
+    pub fn apply_node(
+        &self,
+        mut result: CueStyle,
+        language: &str,
+        classes: &[String],
+        voice: Option<&str>,
+    ) -> CueStyle {
         let Some(rules) = &self.0 else { return result };
         for (selector, value) in rules.iter() {
             let matches = match selector {
                 CueSelector::Class(name) => classes.iter().any(|class| class.as_str() == name.as_ref()),
                 CueSelector::Language(ranges) => ranges.iter().any(|range| speaks(language, range)),
+                CueSelector::Voice { name, ignore_case } => voice.is_some_and(|speaker| {
+                    if *ignore_case { speaker.eq_ignore_ascii_case(name) } else { speaker == name.as_ref() }
+                }),
             };
             if matches {
                 result.color = value.color.or(result.color);

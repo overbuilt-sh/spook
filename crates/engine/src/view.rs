@@ -29,7 +29,7 @@ use crate::paint::{self, Painting};
 use crate::playing::{Playing, holds_movers};
 use crate::prefetch::Prefetched;
 use crate::responsive::{self, Choices, Screen};
-use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
+use crate::scroll::{Gesture, Link, Offsets, Tree, WheelTarget, clamp};
 use crate::selecting::Shown;
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::snaps::{Aim, Snaps};
@@ -1312,6 +1312,11 @@ impl View {
             }
         };
         let laid = Laid::new(document, tree, viewport);
+        if !laid.is_print {
+            let old = self.laid.borrow();
+            let previous = old.as_ref().map_or(&laid.movers, |old| &old.movers);
+            laid.movers.reveal_markers(self.styles.borrow().map(), previous);
+        }
         if let Some(old) = &*self.laid.borrow() {
             laid.follow(old);
         }
@@ -1795,7 +1800,7 @@ impl View {
         self.hit_detail(x, y).map(|(node, point, _)| (node, point))
     }
 
-    fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<(NodeId, Option<usize>)>)> {
+    pub(crate) fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<crate::hits::MarkerHit>)> {
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
@@ -1805,7 +1810,7 @@ impl View {
             then.unwrap_or_else(|| live.get().transform)
         };
         frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
-            if document.is_inert(node) || marker.is_some_and(|(host, _)| document.is_inert(host)) {
+            if document.is_inert(node) || marker.is_some_and(|hit| document.is_inert(hit.host())) {
                 return None;
             }
             if marker.is_some()
@@ -2241,13 +2246,14 @@ impl View {
     }
 
     /// What scrolls a picture of this document without the document.
-    pub fn ahead(&self, gesture: Option<Gesture<Option<NodeId>>>, blocked: HashSet<NodeId>) -> Ahead {
+    pub fn ahead(&self, gesture: Option<Gesture<WheelTarget>>, blocked: HashSet<NodeId>) -> Ahead {
         let frame = self.frame();
         Ahead {
             hits: frame.painting.hits.clone(),
             movers: frame.laid.movers.clone(),
             overflow: frame.laid.tree.overflow,
             offsets: self.offsets.borrow().clone(),
+            groups: frame.laid.movers.group_offsets(),
             scroll: self.scroll.get(),
             embedded: self.children.borrow().iter().filter_map(|(node, _)| *node).collect(),
             blocked: blocked.into(),
@@ -2291,7 +2297,68 @@ impl View {
     /// <https://drafts.csswg.org/css-overscroll-1/#scroll-chaining-and-boundary-default-actions>
     pub fn find_scroller(
         self: &Rc<Self>,
+        node: Option<NodeId>,
+        axis: usize,
+        by: f32,
+    ) -> Option<(Rc<Self>, Option<NodeId>)> {
+        self.find_from(node, None, axis, by)
+    }
+
+    pub fn wheel_target(
+        self: &Rc<Self>,
+        node: Option<NodeId>,
+        group: Option<NodeId>,
+        axis: usize,
+        by: f32,
+    ) -> Option<(Rc<Self>, WheelTarget)> {
+        let mut start = None;
+        if let Some(host) = group {
+            let laid = self.laid();
+            let tree = &laid.movers;
+            match tree.group_wheel(host, axis, by, None) {
+                Ok(target) => return Some((self.clone(), target)),
+                Err(Overscroll::Auto) => {}
+                Err(_) => return None,
+            }
+            start = Some(match tree.group(host) {
+                Some((i, _)) => tree.movers[i as usize].around.mover,
+                None => laid.place(&self.document.borrow(), host)?.link.mover,
+            });
+        }
+        self.find_from(node, start, axis, by).map(|(view, node)| (view, WheelTarget::Box(node)))
+    }
+
+    pub fn wheel_axis(&self, target: WheelTarget, axis: usize, by: f32) -> bool {
+        let host = match target {
+            WheelTarget::Box(node) => return self.scroll_axis(node, axis, by),
+            WheelTarget::Group(host) => host,
+        };
+        let laid = self.laid();
+        let tree = &laid.movers;
+        let Some((index, scroller)) = tree.group(host) else { return false };
+        if !scroller.overflow[axis].is_user_scrollable() {
+            return false;
+        }
+        let shift = &tree.movers[index as usize].shift;
+        let mut at = shift.get();
+        let [low, high] = scroller.range[axis];
+        let next = -(-at[axis] + by).clamp(low, high);
+        if next == at[axis] {
+            return false;
+        }
+        at[axis] = next;
+        shift.set(at);
+        tree.place(self.scroll.get(), &mut self.offsets.borrow_mut());
+        // Invalidate the scene without dispatching a scroll event on the host.
+        self.scrolls.set(self.scrolls.get() + 1);
+        self.signal.wake();
+        true
+    }
+
+    fn find_from(
+        self: &Rc<Self>,
         mut node: Option<NodeId>,
+        mut start: Option<Option<u32>>,
         axis: usize,
         by: f32,
     ) -> Option<(Rc<Self>, Option<NodeId>)> {
@@ -2301,7 +2368,9 @@ impl View {
             let movers = &laid.movers;
             let around = |node: &NodeId| Some(laid.place(&view.document.borrow(), *node)?.link.mover);
             let own = |node: &NodeId| movers.of_node(*node).map(|(index, _)| Some(index));
-            let next = node.as_ref().and_then(|node| own(node).or_else(|| around(node))).flatten();
+            let next = start.take().unwrap_or_else(|| {
+                node.as_ref().and_then(|node| own(node).or_else(|| around(node))).flatten()
+            });
             match movers.find_scroller(next, axis, by, |node| view.offset(Some(node))) {
                 Ok(node) => return Some((view.clone(), Some(node))),
                 Err(Overscroll::Auto) => {}
@@ -3712,7 +3781,8 @@ impl Embedder for View {
         let parts = style.parts.as_ref()?;
         parts.scroll_marker.as_ref().or(parts.column_marker.as_ref())?;
         let (node, _, owner) = self.hit_detail(x as f32, y as f32)?;
-        owner.filter(|_| node == target)
+        let crate::hits::MarkerHit::Marker(host, column) = owner? else { return None };
+        (node == target).then_some((host, column))
     }
 
     fn current_marker(&self, targets: &[NodeId]) -> Option<NodeId> {

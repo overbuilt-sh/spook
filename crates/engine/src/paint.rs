@@ -1320,7 +1320,12 @@ impl<'a> Painter<'a, '_> {
         };
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();
-            let marker = style.generated.marker_owner.map(|host| (host, style.generated.marker_column));
+            use crate::hits::MarkerHit;
+            let marker = if style.generated.is_marker_group {
+                Some(MarkerHit::Group(node))
+            } else {
+                style.generated.marker_owner.map(|host| MarkerHit::Marker(host, style.generated.marker_column))
+            };
             self.hits.add(area, radii, node, marker, around.flow, self.space);
         }
         match &fragment.content {

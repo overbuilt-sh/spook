@@ -1100,7 +1100,7 @@ impl StyleEngine {
                 }
                 let part = Some(PseudoElement::Cue);
                 let (computed, _) = compute(&mut matched, Some(&style), parent, root, &[], part);
-                // Class and language rules compete in the same cascade.
+                // Class, voice and language rules compete in the same cascade.
                 for property in [
                     Longhand::Color,
                     Longhand::BackgroundColor,

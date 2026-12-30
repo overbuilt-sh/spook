@@ -224,7 +224,8 @@ fn caption_ink_decodes_only_cue_data() {
     let cue = spook_html::webvtt::Caption::parse(text, Default::default());
     assert_eq!(cue.text, "été\n<i> 🌍");
     assert_eq!(cue.spans.len(), 2);
-    assert_eq!(cue.spans[1].scopes[0].language.as_deref(), Some("fr"));
+    assert_eq!(cue.spans[1].scopes[0].voice.as_deref(), Some("A & B"));
+    assert_eq!(cue.spans[1].scopes[1].language.as_deref(), Some("fr"));
     assert_eq!(&cue.text[cue.spans[0].range.clone()], "été");
     assert!(cue.spans[0].style.bold);
 }
@@ -261,7 +262,9 @@ fn caption_classes_follow_nested_tags_and_remain_bounded() {
     let source = "<c.Hero.hot>A<i.soft>é&amp;</i>B</c><v Jane.Doe>C</v>";
     let cue = Caption::parse(source, Default::default());
     assert_eq!(cue.text, "Aé&BC");
-    assert_eq!(cue.spans.len(), 3);
+    assert_eq!(cue.spans.len(), 4);
+    assert_eq!(cue.spans[3].scopes[0].voice.as_deref(), Some("Jane.Doe"));
+    assert!(cue.spans[3].scopes[0].classes.is_empty());
     assert_eq!(cue.spans[0].scopes[0].classes, ["Hero", "hot"]);
     assert_eq!(cue.spans[1].scopes[1].classes, ["soft"]);
     assert!(cue.spans[1].style.italic);
@@ -272,6 +275,45 @@ fn caption_classes_follow_nested_tags_and_remain_bounded() {
     assert_eq!(cue.text, "XY".repeat(MAX_CAPTION_SPANS + 1));
     assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
     assert_eq!(cue.spans[0].scopes[0].classes.len(), 8);
+}
+
+#[test]
+fn caption_voices_match_dom_annotations_and_restore_the_outer_speaker() {
+    use spook_html::webvtt::Caption;
+    let source = "<v.lead  Zoë\t &amp;  Kai >A<v Bob><i>é</i></v>B</v>C";
+    let cue = Caption::parse(source, Default::default());
+    assert_eq!(cue.text, "AéBC");
+    assert_eq!(cue.spans.len(), 3);
+    let outer = &cue.spans[0].scopes[0];
+    assert_eq!(outer.classes, ["lead"]);
+    assert_eq!(outer.voice.as_deref(), Some("Zoë & Kai"));
+    assert!(cue.spans[1].style.italic);
+    assert_eq!(cue.spans[1].scopes[1].voice.as_deref(), Some("Bob"));
+    assert_eq!(cue.spans[2].scopes, cue.spans[0].scopes);
+    assert_eq!(cue.spans[2].range, 3..4);
+    let mut doc = Document::new();
+    let owner = doc.root();
+    let fragment = parse_cue_text(&mut doc, owner, source);
+    let first = doc.descendants(fragment).find_map(|id| doc.element(id)).unwrap();
+    assert_eq!(first.attr("title"), outer.voice.as_deref());
+}
+
+#[test]
+fn voice_limits_keep_inner_scopes_and_never_truncate_a_name_into_a_match() {
+    use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
+    let deep = format!("{}<v Inner>X", "<v Outer>".repeat(16));
+    let cue = Caption::parse(&deep, Default::default());
+    assert_eq!(cue.spans[0].scopes.len(), 8);
+    assert_eq!(cue.spans[0].scopes[7].voice.as_deref(), Some("Inner"));
+    let source = format!("<v {}>A</v><v {}>B</v>", "a".repeat(255), "a".repeat(256));
+    let cue = Caption::parse(&source, Default::default());
+    assert_eq!(cue.text, "AB");
+    assert_eq!(cue.spans.len(), 1);
+    assert_eq!(cue.spans[0].range, 0..1);
+    let many = "<v A>X</v>Y".repeat(MAX_CAPTION_SPANS + 1);
+    let cue = Caption::parse(&many, Default::default());
+    assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
+    assert_eq!(cue.text, "XY".repeat(MAX_CAPTION_SPANS + 1));
 }
 
 #[test]

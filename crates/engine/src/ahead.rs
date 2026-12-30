@@ -1,7 +1,7 @@
 //! Scrolling a picture of a page while the page itself is busy.
 
 use crate::hits::HitMap;
-use crate::scroll::{Gesture, Offsets, Tree, clamp};
+use crate::scroll::{Gesture, Offsets, Tree, WheelTarget, clamp};
 use spook_css::Overflow;
 use spook_css::scroll::Overscroll;
 use spook_dom::NodeId;
@@ -18,13 +18,14 @@ pub struct Ahead {
     pub(crate) movers: Arc<Tree>,
     pub(crate) overflow: [Overflow; 2],
     pub(crate) offsets: Offsets,
+    pub(crate) groups: Offsets,
     pub(crate) scroll: [f32; 2],
     /// Other documents in this one, which scroll on their own.
     pub(crate) embedded: Vec<NodeId>,
     /// Where scripts may keep the wheel from scrolling, so that only the page
     /// knows whether it does.
     pub(crate) blocked: Arc<HashSet<NodeId>>,
-    pub(crate) gesture: Option<Gesture<Option<NodeId>>>,
+    pub(crate) gesture: Option<Gesture<WheelTarget>>,
 }
 
 impl Ahead {
@@ -37,18 +38,23 @@ impl Ahead {
     /// moved.
     pub fn wheel_turned(&mut self, x: f32, y: f32, by: [f32; 2], at: Instant) -> bool {
         let (hits, movers) = (&self.hits, &self.movers);
-        let shifts = movers.shifts(self.scroll, &mut self.offsets);
+        let shifts = movers.shifts_with_groups(self.scroll, &mut self.offsets, Some(&self.groups));
         let hit = hits.find(
             [x, y],
             self.scroll,
             |mover, _| shifts[mover as usize],
             |live| live.get().transform,
-            |node, _, link, _| Some((node, link)),
+            |node, _, link, marker| Some((node, link, marker.map(|m| m.host()))),
         );
-        if hit.is_some_and(|(node, _)| self.embedded.contains(&node) || self.blocked.contains(&node)) {
+        if hit.is_some_and(|(node, ..)| self.embedded.contains(&node) || self.blocked.contains(&node)) {
             return false;
         }
-        let around = hit.and_then(|(node, link)| match movers.of_node(node) {
+        let group = hit.and_then(|(_, _, group)| group);
+        let around = hit.and_then(|(node, link, group)| match movers.of_node(node) {
+            _ if group.is_some() => match group.and_then(|host| movers.group(host)) {
+                Some((i, _)) => movers.movers[i as usize].around.mover,
+                None => hits.mover(link),
+            },
             Some((index, _)) => Some(index),
             None => hits.mover(link),
         });
@@ -56,13 +62,26 @@ impl Ahead {
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
             let held = gesture.as_ref().and_then(|gesture| gesture.targets[axis]);
-            let Some(target) = held.or_else(|| self.find_scroller(around, axis, by)) else { continue };
+            let Some(target) = held.or_else(|| {
+                if let Some(host) = group {
+                    match movers.group_wheel(host, axis, by, Some(&self.groups)) {
+                        Ok(target) => return Some(target),
+                        Err(Overscroll::Auto) => {}
+                        Err(_) => return None,
+                    }
+                }
+                self.find_scroller(around, axis, by).map(WheelTarget::Box)
+            }) else { continue };
             let (range, offset) = match target {
-                Some(node) => {
+                WheelTarget::Group(host) => {
+                    let Some((_, scroller)) = movers.group(host) else { continue };
+                    (scroller.range, self.groups.entry(host).or_default())
+                }
+                WheelTarget::Box(Some(node)) => {
                     let Some((_, scroller)) = self.movers.of_node(node) else { continue };
                     (scroller.range, self.offsets.entry(node).or_default())
                 }
-                None => (self.movers.range, &mut self.scroll),
+                WheelTarget::Box(None) => (self.movers.range, &mut self.scroll),
             };
             let before = *offset;
             offset[axis] += by;
@@ -94,7 +113,7 @@ impl Ahead {
 
     /// Moves what is in a scene of the same page to where it should be by now.
     pub fn apply(&mut self, scene: &mut Scene) {
-        let shifts = self.movers.shifts(self.scroll, &mut self.offsets);
+        let shifts = self.movers.shifts_with_groups(self.scroll, &mut self.offsets, Some(&self.groups));
         for (mover, shift) in self.movers.movers.iter().zip(shifts) {
             scene.moment.set_shift(&mover.shift, shift);
         }
