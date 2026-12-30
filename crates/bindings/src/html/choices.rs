@@ -61,20 +61,26 @@ impl State {
     fn prefix(&self, key: &str) -> Option<(String, bool)> {
         let mut search = self.search.borrow_mut();
         let now = Instant::now();
-        let old = search.as_ref().filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(1));
+        let old = search.as_mut().filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(1));
         if key == " " && old.is_none() {
             return None;
         }
-        let mut prefix = key.to_lowercase();
-        let extend = old.is_some_and(|(_, word)| *word != prefix);
-        if let Some((_, word)) = old.filter(|_| extend) {
-            if word.len() >= 1024 {
-                return None;
-            }
-            prefix.insert_str(0, word);
+        let letter = key.to_lowercase();
+        // "aa" cycles through A options, but the next "r" must search for
+        // "aar", not "ar". Keep the typed word separate from the cycle key.
+        let Some((at, word)) = old else {
+            *search = Some((now, letter.clone()));
+            return Some((letter, false));
+        };
+        let cycling = word.trim_start_matches(letter.as_str()).is_empty();
+        if word.len() >= 1024 && !cycling {
+            return None;
         }
-        *search = Some((now, prefix.clone()));
-        Some((prefix, extend))
+        *at = now;
+        if word.len() < 1024 {
+            word.push_str(&letter);
+        }
+        if cycling { Some((letter, false)) } else { Some((word.clone(), true)) }
     }
 }
 

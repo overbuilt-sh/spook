@@ -120,6 +120,63 @@ fn dropdown_search_uses_labels_cycles_and_forgets_the_previous_field() {
 }
 
 #[test]
+fn select_typeahead_keeps_repeated_initials_when_a_word_continues() {
+    for attrs in ["", "size=4", "multiple size=4"] {
+        let mut page = load(&format!(
+            "<select id=q {attrs}><option selected>Start<option>Alpha<option>Arizona
+             <option label=Aarhus>Denmark</select>"
+        ));
+        run(
+            &mut page,
+            "const log = []; q.oninput = () => log.push('i'); q.onchange = () => log.push('c');
+             const state = () => [q.value,log.splice(0).join('')].join(); q.focus()",
+        );
+        for (letter, expected) in [
+            ("A", "Alpha,ic"),
+            ("a", "Arizona,ic"),
+            ("r", "Denmark,ic"),
+            ("h", "Denmark,"),
+        ] {
+            write(&mut page, letter);
+            assert_eq!(run(&mut page, "state()"), expected, "{attrs}: {letter}");
+        }
+    }
+}
+
+#[test]
+fn select_typeahead_cycles_over_live_options_without_consuming_shortcuts() {
+    let mut page = load(
+        "<select id=q><option>Start<option>Alpha<optgroup id=group disabled label=Cities>
+         <option id=city value=city>Boston</optgroup><option>Arizona<option>Aachen</select>",
+    );
+    run(
+        &mut page,
+        "const log = []; q.onchange = () => log.push(q.value);
+         q.onkeydown = e => {
+             if (e.key === 'r') {
+                 group.disabled = false;
+                 city.label = 'Aarhus';
+             }
+         };
+         q.focus()",
+    );
+    write(&mut page, "aa");
+    for modifiers in [
+        Modifiers { control: true, ..Modifiers::default() },
+        Modifiers { meta: true, ..Modifiers::default() },
+        Modifiers { alt: true, ..Modifiers::default() },
+    ] {
+        press(&mut page, "x", modifiers);
+    }
+    write(&mut page, "r");
+    assert_eq!(run(&mut page, "log.join()"), "Alpha,Arizona,city");
+    keys(&mut page, "Home");
+    run(&mut page, "group.disabled = true; log.length = 0");
+    write(&mut page, "aaaa");
+    assert_eq!(run(&mut page, "log.join()"), "Alpha,Arizona,Aachen,Alpha");
+}
+
+#[test]
 fn listbox_paging_and_scripted_choices_reset_the_search() {
     for attrs in ["", "size=4", "multiple size=4"] {
         let mut page = choices(attrs);
