@@ -1458,10 +1458,9 @@ mod tests {
         assert!(matches!(items[2], DisplayItem::PushOpacity(_)));
         let DisplayItem::Text { origin, shaped, blur: None, .. } = &items[5] else { panic!() };
         assert_eq!(&*shaped.text, "x");
-        for (i, dx, dy, radius, expected) in [
-            (3, 0.0, 2.0, 16.0, Color::rgb(255, 0, 0)),
-            (4, 1.0, 0.0, 0.0, Color::rgb(0, 255, 0)),
-        ] {
+        for (i, dx, dy, radius, expected) in
+            [(3, 0.0, 2.0, 16.0, Color::rgb(255, 0, 0)), (4, 1.0, 0.0, 0.0, Color::rgb(0, 255, 0))]
+        {
             let DisplayItem::Text { origin: at, color, blur, .. } = &items[i] else { panic!() };
             assert_eq!(*at, [origin[0] + dx, origin[1] + dy]);
             assert_eq!((*color, *blur), (expected, Some(radius)));

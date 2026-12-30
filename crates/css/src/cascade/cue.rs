@@ -4,9 +4,9 @@
 use super::computed::{CueClasses, CueStyle};
 use super::engine::{Key, UNLAYERED, rank, track_key};
 use crate::Viewport;
+use crate::background::{Shadow, ShadowValue};
 use crate::selectors::{CueSelector, PseudoElement, parse_selectors};
 use crate::syntax::{Cursor, MediaQueryList, Token, layer_name, read_declaration, tokenize_bounded};
-use crate::background::{Shadow, ShadowValue};
 use crate::values::{Declaration, Length, Longhand, Value};
 use std::rc::Rc;
 
@@ -352,9 +352,12 @@ impl CueClasses {
     /// None leaves the computed document value in force. An empty list
     /// explicitly clears it. Resolve em against the full-size cue face.
     pub fn track_shadows(&self, size: f32) -> Option<Vec<Shadow>> {
-        let rule = self.0.as_ref()?.iter().rev().find(|r| {
-            r.1.is_none() && r.2 == Longhand::TextShadow && r.4.is_none()
-        })?;
+        let rule = self
+            .0
+            .as_ref()?
+            .iter()
+            .rev()
+            .find(|r| r.1.is_none() && r.2 == Longhand::TextShadow && r.4.is_none())?;
         let mut result = Vec::new();
         for entry in rule.5.as_deref()? {
             let [x, y, blur, _] = entry.lengths.each_ref().map(|l| match l {
