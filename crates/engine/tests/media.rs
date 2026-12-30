@@ -2140,6 +2140,54 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
 }
 
 #[test]
+fn multiline_shadows_cross_rows_but_stop_at_video_edges_and_controls() {
+    const PAGE: &str = "<style>body { margin:8px; background:#555 }
+        video { display:block; width:128px; height:96px }
+        ::cue { font:20px/1 monospace; white-space:pre; color:lime; background:red;
+            text-shadow:0 20px blue, 0 -20px blue, -8px 0 4px red, 8px 0 4px red }
+        ::cue(.clear) { color:transparent; background-color:red }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.t = v.addTextTrack('captions');
+        const line = 'MMMMMMMMMMMMMMMM';
+        const c = new VTTCue(0, 2, line + '\\n<c.clear>' + line + '</c>');
+        c.align = 'left'; t.addCue(c); return v.paused";
+    assert_eq!(run(&mut page, setup), "true");
+    let render = |page: &mut Page, script: &str| {
+        page.evaluate(script).unwrap();
+        let mut pixels = vec![0; 144 * 112 * 4];
+        page.render(&mut pixels, 144, 112, 1.0);
+        pixels
+    };
+    for (controls, bottom) in [(false, 104), (true, 64)] {
+        let hide = format!(
+            "t.mode = 'hidden'; v.controls = {controls};
+             await new Promise(done => setTimeout(done, 0)); return t.mode"
+        );
+        assert_eq!(run(&mut page, &hide), "hidden");
+        let plain = render(&mut page, "");
+        let painted = render(&mut page, "t.mode = 'showing'");
+        let mut green = false;
+        let mut blue = false;
+        for (i, (p, old)) in painted.chunks_exact(4).zip(plain.chunks_exact(4)).enumerate() {
+            let (x, y) = (i % 144, i / 144);
+            if !(8..136).contains(&x) || !(bottom - 40..bottom).contains(&y) {
+                assert_eq!(p, old, "outside cue at {x},{y}, controls={controls}");
+            } else if y < bottom - 20 {
+                // The second line's upward shadow must stay behind the first line.
+                green |= p[1] > 200;
+            } else {
+                // The first line's downward shadow must cover the second background.
+                blue |= p[2] > 200;
+            }
+        }
+        assert!(green && blue, "controls={controls}, green={green}, blue={blue}");
+    }
+}
+
+#[test]
 fn multiline_span_backgrounds_preserve_ancestor_color_and_clip_each_row() {
     const PAGE: &str = "<style>body { margin:0; background:black }
         video { display:block; width:128px }
