@@ -142,9 +142,19 @@ impl Settings {
         let mut cue = Self::default();
         for setting in s.split_ascii_whitespace() {
             let Some((name, value)) = setting.split_once(':') else { continue };
+            if value.is_empty() {
+                continue;
+            }
             match name {
-                "region" => cue.region = regions.get(value).copied().or(cue.region),
-                "vertical" => cue.vertical = keyword(value, &["rl", "lr"]).unwrap_or(cue.vertical),
+                // WebVTT §6.3 processes settings in order. An empty token is
+                // ignored, but an unknown identifier explicitly clears the link.
+                "region" => cue.region = regions.get(value).copied(),
+                "vertical" => {
+                    cue.vertical = keyword(value, &["rl", "lr"]).unwrap_or(cue.vertical);
+                    if !cue.vertical.is_empty() {
+                        cue.region = None;
+                    }
+                }
                 "line" => {
                     let (line, align) = value.split_once(',').unwrap_or((value, "start"));
                     let Some(align) = keyword(align, &["start", "center", "end"]) else { continue };
@@ -154,6 +164,7 @@ impl Settings {
                         cue.snap_to_lines = snap;
                         cue.line = number;
                         cue.line_align = align;
+                        cue.region = None;
                     }
                 }
                 "position" => {
@@ -171,16 +182,19 @@ impl Settings {
                         cue.position_align = align;
                     }
                 }
-                "size" => cue.size = percentage(value).unwrap_or(cue.size),
+                "size" => {
+                    let Some(size) = percentage(value) else { continue };
+                    cue.size = size;
+                    if size != 100.0 {
+                        cue.region = None;
+                    }
+                }
                 "align" => {
                     let align = keyword(value, &["start", "center", "end", "left", "right"]);
                     cue.align = align.unwrap_or(cue.align);
                 }
                 _ => {}
             }
-        }
-        if !cue.vertical.is_empty() || cue.line.is_some() || cue.size != 100.0 {
-            cue.region = None;
         }
         cue
     }
@@ -237,18 +251,25 @@ pub fn parse_file(bytes: &[u8]) -> Result<File, FileError> {
             (first, line)
         } else {
             // NOTE, STYLE, REGION, or a block without timings.
-            if first.trim_end_matches([' ', '\t']) == "REGION" && file.cues.is_empty() {
+            // A definition starts on the second nonempty line. The arrow
+            // case above takes precedence: REGION can also be a cue id.
+            if first.trim_ascii_end() == "REGION"
+                && file.cues.is_empty()
+                && lines.peek().is_some_and(body)
+            {
+                if file.regions.len() >= MAX_REGIONS {
+                    return Err(FileError::TooLarge);
+                }
                 let mut region = Region::default();
                 while let Some(line) = lines.next_if(body) {
                     region.read(line);
                 }
+                // Keep anonymous definitions in file order, but only named
+                // regions are addressable. The last duplicate wins.
                 if !region.id.is_empty() {
-                    if file.regions.len() >= MAX_REGIONS {
-                        return Err(FileError::TooLarge);
-                    }
                     regions.insert(region.id.clone(), file.regions.len());
-                    file.regions.push(region);
                 }
+                file.regions.push(region);
             } else {
                 while lines.next_if(body).is_some() {}
             }
