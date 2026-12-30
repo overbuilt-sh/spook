@@ -1810,6 +1810,40 @@ fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
 }
 
 #[test]
+fn paused_region_swaps_only_redraw_the_current_track() {
+    const PAGE: &str = "<style>body { margin: 0; background: black }
+        video { display: block; width: 128px } video::cue { color: lime }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.pair = [v.addTextTrack('captions'), v.addTextTrack('captions')];
+        window.regions = Array.from({length: 8}, () => new VTTRegion());
+        for (const t of pair) t.addCue(new VTTCue(0, 2, 'Hi'));
+        window.swap = i => {
+            const t = pair[i % 2], r = regions[i % 8];
+            pair[1 - i % 2].mode = 'hidden';
+            r.lines = 1; t.cues[0].region = r; t.mode = 'showing';
+        };
+        return v.getVideoPlaybackQuality().totalVideoFrames";
+    let before = run(&mut page, setup);
+    let mut pixels = vec![0; 128 * 96 * 4];
+    let mut painted = |page: &mut Page| {
+        page.render(&mut pixels, 128, 96, 1.0);
+        pixels.chunks_exact(4).any(|p| p[1] > 64)
+    };
+    for i in 0..32 {
+        page.evaluate(&format!("swap({i})")).unwrap();
+        assert!(painted(&mut page));
+        page.evaluate(&format!("regions[{}].lines = 2", (i + 7) % 8)).unwrap();
+        assert!(painted(&mut page));
+        page.evaluate(&format!("regions[{}].lines = 0", i % 8)).unwrap();
+        assert!(!painted(&mut page));
+    }
+    assert_eq!(page.evaluate("v.getVideoPlaybackQuality().totalVideoFrames").unwrap(), before);
+}
+
+#[test]
 fn timestamp_styles_follow_playback_seeks_and_edits_without_cue_events() {
     const PAGE: &str = "<style>
         body { margin: 0 }
