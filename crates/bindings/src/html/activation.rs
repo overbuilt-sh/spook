@@ -266,8 +266,8 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
             if !is_inside && !cx.world.document.borrow().is_disabled(control) {
                 let assisted = is_user
                     && cx.state_of::<events::Event>(event).is_some_and(|e| e.assistive_label.get());
-                if assisted && matches!(input_type(cx, control), "checkbox" | "radio") {
-                    if !super::assist::focus_checkable(cx, control)
+                if assisted && super::assist::button_kind(&cx.world.document.borrow(), control).is_some() {
+                    if !super::assist::focus_button(cx, control)
                         || forms::labeled(&cx.world.document.borrow(), node) != Some(control)
                     {
                         return;
