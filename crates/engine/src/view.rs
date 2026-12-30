@@ -182,6 +182,8 @@ pub struct View {
     pub scroll: Cell<[f32; 2]>,
     /// Includes explicit requests that clamp to the current offset, unlike `scrolls`.
     pub viewport_requests: Cell<u64>,
+    pub traversal_scroll: Cell<[f32; 2]>,
+    pub deferred_traversal: Cell<bool>,
     /// A fragment may wait for parser input, including across a script turn.
     pub fragment_pending: Cell<bool>,
     /// How far the boxes in the page are scrolled.
@@ -430,6 +432,8 @@ impl View {
             scale: Cell::new(scale),
             scroll: Cell::default(),
             viewport_requests: Cell::default(),
+            traversal_scroll: Cell::default(),
+            deferred_traversal: Cell::default(),
             fragment_pending: Cell::new(true),
             offsets: RefCell::default(),
             remembered: RefCell::default(),
@@ -3396,6 +3400,26 @@ impl Embedder for View {
 
     fn set_address(&self, url: &Url) {
         self.set_url(url.clone());
+    }
+
+    fn defer_traversal_scroll(&self) {
+        self.deferred_traversal.set(true);
+    }
+
+    fn restore_traversal_scroll(&self, id: &str) {
+        if !self.is_current_entry(id) || !self.deferred_traversal.get() {
+            return;
+        }
+        let target = self.traversal_scroll.get();
+        self.set_scroll(target);
+        // Success listeners see the restored offset immediately. A clamped
+        // target still uses the page's bounded retry after delayed layout.
+        if self.page_scroll() != target {
+            self.navigate(Navigation::RestoreScroll {
+                id: id.to_owned(),
+                request: self.viewport_requests.get(),
+            });
+        }
     }
 
     fn scroll_to_fragment(&self, fragment: &str) {

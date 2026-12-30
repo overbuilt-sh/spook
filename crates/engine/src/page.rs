@@ -594,6 +594,8 @@ impl Page {
         self.shown.view.set_url(url.clone());
         self.shown.update();
         let request = self.shown.view.viewport_requests.get();
+        self.shown.view.traversal_scroll.set(scroll);
+        self.shown.view.deferred_traversal.set(false);
         if !is_same && !place.manual_scroll.get() {
             self.shown.view.begin_box_restore();
         }
@@ -610,6 +612,7 @@ impl Page {
             // The view sees even a same-URL replacement during popstate
             // before follow() receives the new entry and its restoration mode.
             if !place.manual_scroll.get()
+                && !self.shown.view.deferred_traversal.get()
                 && self.shown.view.is_current_entry(&place.id)
                 && self.shown.view.viewport_requests.get() == request
             {
@@ -837,9 +840,11 @@ impl Page {
                         entry.place.own = Some(own.clone());
                     }
                 }
-                Wanted::RestoreScroll => {
-                    if let Some(entry) =
-                        self.history.get(self.current).filter(|e| !e.place.manual_scroll.get())
+                Wanted::RestoreScroll { id, request } => {
+                    if let Some(entry) = self.history.get(self.current)
+                        && entry.place.id == id
+                        && self.shown.view.is_current_entry(&id)
+                        && self.shown.view.viewport_requests.get() == request
                     {
                         self.restore_position(entry.scroll, Some(Instant::now() + SCROLL_GRACE));
                     }

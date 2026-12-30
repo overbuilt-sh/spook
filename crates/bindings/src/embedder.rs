@@ -212,7 +212,10 @@ pub enum Navigation {
         own: State,
     },
     /// Scrolls to where the current entry was.
-    RestoreScroll,
+    RestoreScroll {
+        id: String,
+        request: u64,
+    },
 }
 
 /// What scripts can ask, while everything on the page waits.
@@ -966,6 +969,11 @@ pub trait Embedder {
 
     /// Shows what a fragment names.
     fn scroll_to_fragment(&self, _: &str) {}
+
+    /// The intercept handler controls when traversal restores the viewport.
+    fn defer_traversal_scroll(&self) {}
+
+    fn restore_traversal_scroll(&self, _id: &str) {}
 
     /// Finish a same-document fragment after popstate. A handler may already
     /// have selected a different scroll position or focus target.

@@ -5,7 +5,7 @@ use super::{Going, current, is_active, name_of, object, wrap};
 use crate::dom::abort as signals;
 use crate::dom::events::{self, Event};
 use crate::dom::exception::DomException;
-use crate::embedder::{Entry, Kind, Navigation, State as Stored};
+use crate::embedder::{Entry, Kind, State as Stored};
 use crate::html::{focus, history, session};
 use crate::streams::{new_promise, promise_of, react, reject, resolve, set_handled};
 use crate::webidl::Member::Get;
@@ -75,8 +75,10 @@ impl Ongoing {
         // document. Only traversal restores a saved scroll position.
         if !matches!(*self.kind.borrow(), Kind::Traverse(_)) {
             window.view.scroll_to_fragment(self.url.borrow().fragment().unwrap_or(""));
-        } else if Rc::ptr_eq(&window.navigable, &cx.world.main()) {
-            window.view.navigate(Navigation::RestoreScroll);
+        } else if Rc::ptr_eq(&window.navigable, &cx.world.main())
+            && let Some(entry) = &self.entry
+        {
+            window.view.restore_traversal_scroll(&entry.id);
         }
     }
 }
@@ -265,6 +267,7 @@ pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
     let ongoing = window.navigation.ongoing.borrow().clone();
     if let Some(ongoing) = ongoing.filter(|ongoing| ongoing.entry.is_some()) {
         if ongoing.stage.get() == Stage::Intercepted {
+            window.view.defer_traversal_scroll();
             ongoing.stage.set(Stage::Committed);
         }
         committed(cx, window, &ongoing);
