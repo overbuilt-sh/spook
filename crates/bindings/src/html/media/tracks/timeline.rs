@@ -172,9 +172,8 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     }
     // Time, track order, cue order, then enter before exit for the same cue.
     events.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
-    let cues = events
-        .into_iter()
-        .map(|(_, index, key, boundary)| (affected[index].clone(), Some((key, boundary))));
+    let cues =
+        events.into_iter().map(|(_, index, key, boundary)| (affected[index].clone(), Some((key, boundary))));
     let changes = affected.iter().map(|target| (target.clone(), None));
     let mut pending = cues.chain(changes).peekable();
     while pending.peek().is_some() {

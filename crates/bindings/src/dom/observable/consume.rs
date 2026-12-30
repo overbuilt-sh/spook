@@ -62,7 +62,8 @@ pub(super) fn start(cx: &mut Cx, kind: Kind) -> JsResult {
     };
     let promise = cx.vm.new_host_promise();
     cx.hold(&[promise.into()]);
-    let state = Consumer { kind, promise, callback, result: Cell::new(result), dependency: Cell::new(dependency) };
+    let state =
+        Consumer { kind, promise, callback, result: Cell::new(result), dependency: Cell::new(dependency) };
     let consumer = cx.vm.new_host_object(None, 0, Some(Rc::new(state)), None);
     subscribe(cx, cx.this, Observer::Consumer(consumer.into()), signal)?;
     Ok(promise.into())
