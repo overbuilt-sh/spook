@@ -1656,6 +1656,7 @@ impl ComputedStyle {
     /// <https://drafts.csswg.org/css-position/#stacking-context>
     pub fn is_stacking_context(&self) -> bool {
         self.opacity < 1.0
+            || self.generated.view_name.is_some()
             || self.isolated
             || self.clip_path.is_some()
             || self.mask.as_ref().is_some_and(|mask| mask.is_visible())
@@ -1676,6 +1677,7 @@ impl ComputedStyle {
     /// <https://drafts.fxtf.org/filter-effects-2/#BackdropRoot>
     pub fn is_backdrop_root(&self) -> bool {
         self.opacity < 1.0
+            || self.generated.view_name.is_some() && !self.is_root
             || self.clip_path.is_some()
             || self.mask.as_ref().is_some_and(|mask| mask.is_visible())
             || self.blend_mode != BlendMode::Normal
