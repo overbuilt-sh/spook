@@ -145,6 +145,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
     // Update positions as for removal and insertion, without disconnecting
     // the subtree or running scripts between the two tree edits.
     crate::html::focus::moving(cx, node);
+    crate::html::media::moving(cx, node, parent);
     super::range::removing(&cx.world, node, old);
     super::traversal::removing(cx, node);
     super::shadow::slots_moved(cx, node);

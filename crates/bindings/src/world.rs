@@ -1127,7 +1127,14 @@ impl World {
                     next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
                 let timeout = vm.next_timeout().map(|end| end.saturating_duration_since(Instant::now()));
                 let idle = self.idle.next(self).map(|wait| Duration::from_secs_f64(wait / 1000.0));
-                return timer.into_iter().chain(timeout).chain(idle).chain(self.scheduler.next(self)).min();
+                let stall = self.players.check_stalls(self);
+                return timer
+                    .into_iter()
+                    .chain(timeout)
+                    .chain(idle)
+                    .chain(stall)
+                    .chain(self.scheduler.next(self))
+                    .min();
             }
             if is_enough() {
                 return Some(Duration::ZERO);
