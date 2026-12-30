@@ -513,24 +513,37 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
 
 /// Gives up going elsewhere, here and in what is inside:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#nav-stop>
-pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) {
+/// Returns whether the caller can continue cleanup on the same stream.
+pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
     let window = navigable.window();
+    let stream = window.as_ref().map(|w| w.scripts.rewrites.get());
+    let current = || {
+        window.as_ref().is_none_or(|w| navigation::is_active(w) && Some(w.scripts.rewrites.get()) == stream)
+    };
     let can_stop = window.as_ref().is_none_or(|window| navigation::can_stop(window));
     if can_stop {
         cancel(cx, navigable);
     }
-    if let Some(window) = window {
+    if let Some(window) = &window {
         window.scripts.restore.set(None);
         if can_stop {
-            navigation::abort_all(cx, &window);
+            navigation::abort_while(cx, window, current);
         }
+    }
+    if !current() {
+        return false;
     }
     for child in cx.world.children(navigable) {
-        stop(cx, &child);
-        if let Some(window) = child.window().filter(|w| w.scripts.frame_load.get().is_some()) {
+        if stop(cx, &child)
+            && let Some(window) = child.window().filter(|w| w.scripts.frame_load.get().is_some())
+        {
             cx.in_realm(window.realm, script::abort_parser);
         }
+        if !current() {
+            return false;
+        }
     }
+    true
 }
 
 fn cancel(cx: &mut Cx, navigable: &Navigable) {
