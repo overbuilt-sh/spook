@@ -366,8 +366,6 @@ pub struct Scrolling {
     /// A point where the content ends that is in the flow, with margins and
     /// padding, from the corner of the box.
     pub end: [f32; 2],
-    /// The grid area that a `sticky` box stays in, from its own corner.
-    pub area: Option<Rect>,
     /// Set for boxes that are placed next to another one.
     pub anchored: Option<Anchored>,
     /// What the path is in that the box goes along.

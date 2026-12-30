@@ -461,7 +461,6 @@ pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
         let [x, y] = scrolling.end;
         let end = Rect { x, y, width: 0.0, height: 0.0 }.turned(own, writing, page);
         scrolling.end = [end.x, end.y];
-        scrolling.area = scrolling.area.map(|area| area.turned(own, writing, page));
         if let Some((column, _)) = &mut scrolling.column {
             *column = column.turned(own, writing, page);
         }

@@ -635,10 +635,6 @@ impl Layout<'_> {
             }
             let mut fragment = laid.fragment;
             fragment.relate(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
-            if item.node.style.position == Position::Sticky {
-                let Rect { x, y, .. } = fragment.rect;
-                fragment.scrolling.get_or_insert_default().area = Some(area.translate(-x, -y));
-            }
             fragments.push((item.index, fragment));
         }
         contents.first_baseline = first.map(|(_, baseline)| baseline);
