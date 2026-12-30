@@ -206,8 +206,9 @@ pub enum Navigation {
         steps: Vec<u64>,
         current: u64,
     },
-    /// What `navigation` stores with the current entry.
+    /// The entry selected before serializing the Navigation API state.
     Note {
+        id: String,
         own: State,
     },
     /// Scrolls to where the current entry was.

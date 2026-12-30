@@ -29,7 +29,11 @@ impl HistoryEntry {
         let window = self.window.upgrade().filter(is_active)?;
         let own = self.entry.borrow().clone();
         let known = window.navigable.entries.all.borrow().iter().find(|entry| entry.id == own.id).cloned();
-        Some((window, known.unwrap_or(own)))
+        let entry = known.unwrap_or(own);
+        if entry.origin != window.origin {
+            return None;
+        }
+        Some((window, entry))
     }
 
     fn index(&self) -> i32 {
