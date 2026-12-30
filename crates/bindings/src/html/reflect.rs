@@ -20,31 +20,7 @@ pub fn parse_integer(text: &str) -> Option<i64> {
     Some(if negative { -number } else { number })
 }
 
-/// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-floating-point-number-values>
-pub fn parse_float(text: &str) -> Option<f64> {
-    let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    let mut end = 0;
-    let mut seen = (false, false);
-    for (at, c) in text.char_indices() {
-        let before = text[..at].chars().next_back();
-        let fits = match c {
-            '0'..='9' => {
-                seen.0 = true;
-                true
-            }
-            '+' | '-' => matches!(before, None | Some('e' | 'E')),
-            '.' => !text[..at].contains(['.', 'e', 'E']),
-            'e' | 'E' => seen.0 && !std::mem::replace(&mut seen.1, true),
-            _ => false,
-        };
-        if !fits {
-            break;
-        }
-        end = at + 1;
-    }
-    // An exponent without digits does not count.
-    (1..=end).rev().find_map(|end| text[..end].parse().ok()).filter(|n: &f64| n.is_finite())
-}
+pub use spook_dom::forms::number::parse_start as parse_float;
 
 /// The elements that scripts gave for attributes which name elements, by the
 /// element and the attribute.

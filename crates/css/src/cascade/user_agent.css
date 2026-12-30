@@ -77,6 +77,10 @@ input[dir="auto" i], textarea[dir="auto" i], pre[dir="auto" i] { unicode-bidi: p
 img, iframe, object, embed, video, canvas { display: inline-block }
 iframe { border: 2px inset }
 img, iframe, video, canvas { overflow: clip; overflow-clip-margin: content-box }
+progress, meter {
+  display: inline-block; box-sizing: border-box; inline-size: 10em; block-size: 1em; vertical-align: -.2em
+}
+meter { inline-size: 5em }
 nobr { white-space: nowrap }
 hr { border: 1px solid gray; margin-block: .5em; color: gray }
 

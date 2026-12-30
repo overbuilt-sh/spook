@@ -35,8 +35,8 @@ use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyl
 use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
-    FontUnit, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
-    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
+    FontUnit, Gauge, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
+    Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
     VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
@@ -163,6 +163,7 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    pub gauge: Gauge,
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
     pub display: Display,
@@ -519,6 +520,7 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: false,
+            gauge: Gauge::None,
             field_sizing_content: false,
             interpolate_size: false,
             decorations: None,
@@ -957,6 +959,9 @@ impl ComputedStyle {
         like.opacity = other.opacity;
         like.z_index = other.z_index;
         like.cursor = other.cursor;
+        if like.gauge != Gauge::None && other.gauge != Gauge::None {
+            like.gauge = other.gauge;
+        }
         like.pointer_events = other.pointer_events;
         like.user_select = other.user_select;
         like.used_user_select = other.used_user_select;

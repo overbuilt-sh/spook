@@ -44,10 +44,10 @@ pub use typed::{
 };
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, Distribute, FlexStyle,
-    FlexWrap, Float, FontFamily, FontStyle, FontUnit, Language, LengthPercentage, LineHeight, ListStyle,
-    Longhand, MarkerMode, MouseCursor, Overflow, PointerEvents, Position, ReadingFlow, ScrollMarkerGroup,
-    Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign, WhiteSpace, WritingMode, align,
-    anchor, background, border_image, clamp, color_space, columns, container, content, decoration, easing,
-    emphasis, filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page, path,
-    position_try, registered, scheme, scroll, shape, svg, text, transform, writing,
+    FlexWrap, Float, FontFamily, FontStyle, FontUnit, Gauge, Language, LengthPercentage, LineHeight,
+    ListStyle, Longhand, MarkerMode, MouseCursor, Overflow, PointerEvents, Position, ReadingFlow,
+    ScrollMarkerGroup, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign, WhiteSpace,
+    WritingMode, align, anchor, background, border_image, clamp, color_space, columns, container, content,
+    decoration, easing, emphasis, filter, font, grid, image, inline, link, longhands, math, mix, motion,
+    names, page, path, position_try, registered, scheme, scroll, shape, svg, text, transform, writing,
 };

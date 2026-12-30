@@ -460,6 +460,46 @@ fn range_slider_stretches_to_grid_tracks_including_zero() {
 }
 
 #[test]
+fn progress_and_meter_show_their_value_and_follow_the_page() {
+    let mut page = load(
+        "<style>progress,meter{display:block;width:100px;height:20px}</style>
+         <progress id=p value=.5>half</progress><meter id=m value=.25>a quarter</meter>",
+    );
+    assert_eq!(page.element_rect("p"), Some([0.0, 0.0, 100.0, 20.0]));
+    let pixel = |image: &[u8], x: u32, y: u32| -> [u8; 3] {
+        image[((y * WIDTH + x) * 4) as usize..][..3].try_into().unwrap()
+    };
+    let first = drawn(&mut page);
+    let (accent, rail) = (pixel(&first, 20, 10), pixel(&first, 80, 10));
+    assert!(accent[2] > accent[0] && rail != [255; 3] && rail != accent);
+    // Native bars are thinner than their box.
+    assert_eq!(pixel(&first, 20, 2), [255; 3]);
+    assert!(pixel(&first, 15, 30)[1] > 100 && pixel(&first, 15, 30)[0] < 50);
+    assert_eq!(pixel(&first, 40, 30), rail);
+    run(&mut page, "p.value=1; m.setAttribute('value', '.5')");
+    let moved = drawn(&mut page);
+    assert_eq!((pixel(&moved, 80, 10), pixel(&moved, 40, 30)), (accent, pixel(&first, 15, 30)));
+    run(&mut page, "p.value=.5; p.dir='rtl'");
+    let turned = drawn(&mut page);
+    assert_eq!((pixel(&turned, 20, 10), pixel(&turned, 80, 10)), (rail, accent));
+    // Any background or border of the page takes the native look away.
+    run(&mut page, "p.dir='ltr'; p.style.backgroundColor=getComputedStyle(p).backgroundColor");
+    let plain = drawn(&mut page);
+    assert_eq!((pixel(&plain, 20, 2), pixel(&plain, 80, 2)), (accent, rail));
+    assert_eq!(run(&mut page, "getComputedStyle(p).appearance"), "auto");
+    run(&mut page, "p.removeAttribute('style'); p.style.appearance='none'");
+    assert_eq!(drawn(&mut page), plain);
+    run(&mut page, "p.style.backgroundColor='#334455'");
+    assert_eq!(pixel(&drawn(&mut page), 80, 10), [51, 68, 85]);
+    // The usual size, also of lines that run down.
+    let mut page = load(
+        "<style>body{font-size:20px}</style><progress id=p style='writing-mode:vertical-rl'></progress><meter id=m></meter>",
+    );
+    let size = "[p.offsetWidth,p.offsetHeight,m.offsetWidth,m.offsetHeight].join()";
+    assert_eq!(run(&mut page, size), "20,200,100,20");
+}
+
+#[test]
 fn range_slider_native_paint_moves_with_the_value_and_respects_appearance() {
     let mut page = load("<input type=range id=q style='display:block'>");
     assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 130.0, 16.0]));

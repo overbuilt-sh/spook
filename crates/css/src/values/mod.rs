@@ -570,6 +570,18 @@ impl UserSelect {
     }
 }
 
+/// How a `<progress>` or `<meter>` looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gauge {
+    /// For everything else.
+    #[default]
+    None,
+    /// Like the system's.
+    Native,
+    /// A flat bar that goes with the background and border of a page.
+    Plain,
+}
+
 /// What the mouse pointer looks like.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MouseCursor {

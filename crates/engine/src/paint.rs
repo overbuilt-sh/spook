@@ -24,7 +24,8 @@ use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    BorderStyle, Color, ComputedStyle, PARTS, PointerEvents, Position, PseudoElement, Viewport, WritingMode,
+    BorderStyle, Color, ComputedStyle, Gauge, PARTS, PointerEvents, Position, PseudoElement, Viewport,
+    WritingMode,
 };
 use spook_dom::{Document, NodeId};
 use spook_graphics::{
@@ -1320,7 +1321,7 @@ impl<'a> Painter<'a, '_> {
                 self.list.items.push(DisplayItem::Rect { rect, radii, color });
             }
         }
-        if fragment.style.appearance {
+        if fragment.style.appearance || fragment.style.gauge != Gauge::None {
             self.note_odd();
             self.use_link(around.flow);
             controls::draw(self.document, node, rect, fragment, &mut self.list.items);

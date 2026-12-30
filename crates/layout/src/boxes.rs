@@ -16,8 +16,8 @@ use spook_css::math::italic;
 use spook_css::text::{TextIndent, TextTransform};
 use spook_css::writing::Combine;
 use spook_css::{
-    Color, ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position,
-    Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
+    Color, ComputedStyle, CounterStyles, Display, Edges, Float, Gauge, LengthPercentage, Overflow, Parts,
+    Position, Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
 use spook_dom::{Document, Element, Namespace, NodeId};
 use std::cell::Cell;
@@ -519,6 +519,9 @@ impl Builder<'_> {
             flex = false;
         } else if let (Source::Element(_), Some(text)) = (source, self.stand_in(id, style)) {
             items.push(text);
+            flex = false;
+        } else if style.gauge != Gauge::None {
+            // What is inside is for browsers that do not know the element.
             flex = false;
         } else if !style.skips_content() {
             let around = (self.collapses, self.rtl);

@@ -31,7 +31,7 @@ use crate::values::anchor::{AnchorPart, Depths};
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
-use crate::values::{Color, Declaration, Language, Longhand, UserSelect, Value};
+use crate::values::{Color, Declaration, Gauge, Language, Longhand, UserSelect, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -850,9 +850,11 @@ impl StyleEngine {
         // Round corners are part of the native look of controls, which goes away
         // with a border or background from the page:
         // <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
-        if ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name))
-            && matched.iter().any(|(key, d)| matches!(key.0, 1 | 2) && *key != weakest && is_own_look(d))
-        {
+        let is_gauge = ["meter", "progress"].iter().any(|name| element.is_html(name));
+        let is_restyled = (is_gauge
+            || ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name)))
+            && matched.iter().any(|(key, d)| matches!(key.0, 1 | 2) && *key != weakest && is_own_look(d));
+        if is_restyled && !is_gauge {
             matched.retain(|(key, d)| key.0 != 0 || !matches!(d.property, Longhand::BorderRadius(_)));
         }
         // Animations come after everything but what is important.
@@ -881,6 +883,9 @@ impl StyleEngine {
                 return;
             }
             super::mathml::settle(style, element);
+            if is_gauge {
+                style.gauge = if style.appearance && !is_restyled { Gauge::Native } else { Gauge::Plain };
+            }
             style.in_editor = in_editor;
             if in_editor {
                 style.used_user_select = UserSelect::Contain;
