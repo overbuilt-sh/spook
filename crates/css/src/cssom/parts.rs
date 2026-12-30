@@ -72,6 +72,7 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "text-box" => &["text-box-trim", "text-box-edge"],
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
         "marker" => &["marker-start", "marker-mid", "marker-end"],
+        "background-position" => &["background-position-x", "background-position-y"],
         "mask" => &layers::MASK_PARTS,
         "border-image" => &border_image::PARTS,
         "border-radius" => &CORNERS,
@@ -101,6 +102,17 @@ fn leaves(name: &str) -> Vec<String> {
 /// Removes a property, and all that it stands for. What is left of a shorthand
 /// that sets more takes its place.
 pub fn remove_declaration(list: &mut Vec<DeclarationText>, name: &str) {
+    if name == "background" {
+        list.retain(|d| d.name != name && !is_background_part(&d.name));
+        return;
+    }
+    let position = is_background_position(name);
+    if position
+        && let Some(at) = list.iter().position(|d| d.name == "background")
+        && let Some(parts) = list[at].split_background()
+    {
+        list.splice(at..=at, parts);
+    }
     let removed = leaves(name);
     let rest = |d: DeclarationText| {
         let own = leaves(&d.name);
@@ -112,7 +124,32 @@ pub fn remove_declaration(list: &mut Vec<DeclarationText>, name: &str) {
             .filter(|part| !part.value.is_empty())
             .collect()
     };
-    *list = std::mem::take(list).into_iter().flat_map(rest).collect();
+    let remaining = std::mem::take(list).into_iter().flat_map(rest);
+    if !position {
+        *list = remaining.collect();
+        return;
+    }
+    // A surviving axis may also have been supplied separately. Keep the
+    // winning declaration once so the next edit reaches that declaration.
+    for d in remaining {
+        if is_background_part(&d.name)
+            && let Some(old) = list.iter_mut().find(|known| known.name == d.name)
+        {
+            if d.important || !old.important {
+                *old = d;
+            }
+        } else {
+            list.push(d);
+        }
+    }
+}
+
+fn is_background_position(name: &str) -> bool {
+    matches!(name, "background-position" | "background-position-x" | "background-position-y")
+}
+
+fn is_background_part(name: &str) -> bool {
+    is_background_position(name) || layers::BACKGROUND.contains(&name)
 }
 
 /// The shorthand for sides that sets a property, and which of its sides it is.
@@ -294,6 +331,16 @@ pub fn is_line(name: &str) -> bool {
 }
 
 impl DeclarationText {
+    fn split_background(&self) -> Option<Vec<Self>> {
+        let values = if WIDE_KEYWORDS.contains(&self.value.as_str()) {
+            std::array::from_fn(|_| self.value.clone())
+        } else {
+            layers::split_background(&self.value)?
+        };
+        let part = |(name, value): (&str, String)| Self { name: name.to_owned(), value, ..*self };
+        Some(layers::BACKGROUND.into_iter().zip(values).map(part).collect())
+    }
+
     /// Whether the value can be taken apart as text.
     fn is_plain(&self) -> bool {
         !self.value.contains("var(") && !WIDE_KEYWORDS.contains(&self.value.as_str())
@@ -314,9 +361,33 @@ impl DeclarationText {
         Self { value: value.to_owned(), ..self.clone() }
     }
 
-    /// The value of a property that this sets as well, if it is a border or a
-    /// shorthand for sides.
+    /// Whether a new declaration supersedes a different property. This
+    /// does not need to parse a new background again for each old field.
+    pub fn replaces(&self, name: &str) -> bool {
+        match self.name.as_str() {
+            "background" => is_background_part(name),
+            "background-position" => matches!(name, "background-position-x" | "background-position-y"),
+            _ => self.value_of(name).is_some(),
+        }
+    }
+
+    /// The value of a property that this shorthand also sets.
     pub fn value_of(&self, name: &str) -> Option<Self> {
+        if matches!(self.name.as_str(), "background" | "background-position") {
+            if !is_background_position(name) || self.name == name {
+                return None;
+            }
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            let axis = |value: &str| layers::position_axis(value, name == "background-position-x");
+            let value = match (self.name.as_str(), name) {
+                ("background", "background-position") => layers::background_positions(&self.value)?,
+                ("background", _) => axis(&layers::background_positions(&self.value)?)?,
+                _ => axis(&self.value)?,
+            };
+            return Some(Self { value, name: self.name.clone(), important: self.important });
+        }
         if self.name.contains("rule")
             && let Some(parts) = part_names(&self.name)
         {
@@ -440,12 +511,24 @@ impl DeclarationText {
 pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
     let direct = |name: &str| {
         let set = |d: &DeclarationText| if d.name == name { Some(d.clone()) } else { d.value_of(name) };
-        list.iter().enumerate().rev().find_map(|(at, d)| Some((at, set(d)?)))
+        let find = |(at, d)| Some((at, set(d)?));
+        let mut items = list.iter().enumerate().rev();
+        if is_background_position(name)
+            && let Some(important) = items.clone().filter(|(_, d)| d.important).find_map(find)
+        {
+            return Some(important);
+        }
+        items.find_map(find)
     };
     let whole = direct(name);
     let Some(names) = part_names(name) else { return whole.map(|(_, whole)| whole) };
     // Parts that are set later change what the whole is.
     let is_changed = |at: usize| {
+        if name == "background-position" {
+            return list.iter().enumerate().any(|(index, d)| {
+                names.contains(&d.name) && (d.important, index) > (list[at].important, at)
+            });
+        }
         list[at + 1..].iter().any(|d| {
             names.contains(&d.name)
                 || name.contains("rule")
@@ -460,6 +543,11 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     let nothing = whole.map(|(_, whole)| DeclarationText { important: false, ..whole.with("") });
     let sides: Option<Vec<_>> = names.iter().map(|side| direct(side).map(|(_, side)| side)).collect();
     let Some(sides) = sides else { return nothing };
+    if name == "background-position"
+        && sides.iter().any(|d| d.value.is_empty() || d.value.contains("var("))
+    {
+        return None;
+    }
     let first = sides.first()?.clone();
     let agree = sides.iter().all(|side| side.important == first.important && side.is_plain());
     if !agree {
@@ -491,6 +579,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         },
         "border-radius" => join_corners(&values.collect::<Vec<_>>().try_into().ok()?),
         "border-image" => border_image::join(&values.collect::<Vec<_>>().try_into().ok()?),
+        "background-position" => layers::join_positions(values.collect::<Vec<_>>().try_into().ok()?)?,
         "mask" => match layers::mask(&values.collect::<Vec<_>>()) {
             Some(mask) => mask,
             None => return nothing,
@@ -504,6 +593,40 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
 mod tests {
     use super::*;
     use crate::declaration_texts;
+
+    #[test]
+    fn background_positions_keep_layers_when_an_axis_changes() {
+        let (pair, x, y) = ("background-position", "background-position-x", "background-position-y");
+        let mut list = declaration_texts(
+            "background: linear-gradient(red, blue) top right 2em / cover no-repeat padding-box content-box,
+                         none center bottom min(10%, 2em) / 10px 20px local red !important",
+        );
+        let read = |list: &[DeclarationText], name| find_sided(list, name).unwrap().value;
+        assert_eq!(read(&list, pair), "right 2em top, center bottom min(10%, 2em)");
+        assert_eq!(read(&list, x), "right 2em, center");
+        assert_eq!(read(&list, y), "top, bottom min(10%, 2em)");
+        remove_declaration(&mut list, x);
+        assert!(find_sided(&list, x).is_none());
+        assert!(find_sided(&list, pair).is_none());
+        assert!(list.iter().all(|d| d.important));
+        assert_eq!(read(&list, y), "top, bottom min(10%, 2em)");
+        assert_eq!(read(&list, "background-size"), "cover, 10px 20px");
+        assert_eq!(read(&list, "background-attachment"), "scroll, local");
+        assert_eq!(read(&list, "background-origin"), "padding-box, padding-box");
+        assert_eq!(read(&list, "background-clip"), "content-box, border-box");
+        assert_eq!(read(&list, "background-color"), "red");
+        assert_eq!(read(&list, "background-image"), "linear-gradient(red, blue), none");
+        list.extend(declaration_texts("background-position-x: right 0, 10% !important"));
+        assert_eq!(read(&list, pair), "right 0px top, left 10% bottom min(10%, 2em)");
+        remove_declaration(&mut list, pair);
+        assert!(find_sided(&list, y).is_none());
+        assert_eq!(read(&list, "background-repeat"), "no-repeat, repeat");
+        assert_eq!(read(&declaration_texts("background: red"), pair), "0% 0%");
+        assert_eq!(read(&declaration_texts("background: inherit"), pair), "inherit");
+        let mixed =
+            declaration_texts("background-position-x: left; background-position-y: bottom !important");
+        assert!(find_sided(&mixed, pair).is_none());
+    }
 
     #[test]
     fn sides_and_shorthands_know_each_other() {

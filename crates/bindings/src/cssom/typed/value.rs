@@ -240,7 +240,8 @@ fn reify_one(cx: &mut Cx, property: &str, text: &str) -> JsResult {
     }
     // Level 1 has no position interface. Keep both coordinates together
     // and associated with the property, including each layer in a list.
-    if is_position_property(property) && text.contains(' ') || is_shorthand(property) {
+    let opaque = if is_position_property(property) { text.contains(' ') } else { is_shorthand(property) };
+    if opaque {
         return new_opaque(cx, text, Some(property));
     }
     if let Some(ident) = spook_css::single_ident(text) {

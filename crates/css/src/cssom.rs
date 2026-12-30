@@ -335,8 +335,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         anchor::order_functions(&mut tokens);
     }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
-    if is_position_property(own) {
-        return layers::positions(&tokens);
+    let axis = matches!(own, "background-position-x" | "background-position-y");
+    if axis || is_position_property(own) {
+        return layers::positions(&tokens, axis);
     }
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
     if takes_length(name)

@@ -133,6 +133,26 @@ fn background_layers_and_object_positions_transfer_between_elements() {
 }
 
 #[test]
+fn background_position_requires_matching_axis_lists() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html("<!doctype html><div style='background: top right 10px / cover red'></div>", None);
+    page.wait();
+    let script = "const el = document.querySelector('div'), inline = el.attributeStyleMap;
+        const computed = el.computedStyleMap();
+        const pair = 'background-position', x = pair + '-x', y = pair + '-y';
+        inline.set(x, '25%', 'right 10px');
+        [inline.has(pair), computed.getAll(pair).length, getComputedStyle(el).backgroundPosition,
+         computed.getAll(x).join(' / '), computed.get(y)].join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "false|0||25% / calc(100% - 10px)|0%");
+    let script = "inline.set(y, 'bottom 4px', CSS.percent(50));
+        [inline.getAll(pair).join(' / '), computed.getAll(pair).join(' / ')].join('|')";
+    assert_eq!(
+        page.evaluate(script).unwrap(),
+        "left 25% bottom 4px / right 10px top 50%|25% calc(100% - 4px) / calc(100% - 10px) 50%"
+    );
+}
+
+#[test]
 fn computed_coordinates_preserve_size_dependent_math_after_round_trips() {
     let mut page = Page::new(400.0, 200.0);
     page.load_html(

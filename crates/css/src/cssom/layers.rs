@@ -4,7 +4,9 @@ use super::sums::coordinates;
 use super::{image, length, list, two, value_text, write_tokens};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::LengthPercentage;
-use crate::values::background::{BackgroundSize, BackgroundStyle, BoxArea, Composite, MaskMode, Repeat};
+use crate::values::background::{
+    BackgroundSize, BackgroundStyle, BoxArea, Composite, LayerTokens, MaskMode, Repeat, layer_tokens,
+};
 
 /// The longhands of `mask`, in the order that they are kept in here.
 pub const MASK_PARTS: [&str; 8] = [
@@ -69,7 +71,7 @@ pub fn each(value: &str, write: impl Fn(&[&str]) -> Option<String>) -> Option<St
 /// Serialize validated positions directly from the normalized tokens.
 /// A function is one component even when it contains commas or is followed
 /// immediately by the next coordinate.
-pub fn positions(tokens: &[Token]) -> Option<String> {
+pub fn positions(tokens: &[Token], axis: bool) -> Option<String> {
     if let [Token::Ident(word)] = tokens
         && (crate::values::WIDE_KEYWORDS.contains(&word.as_str()) || matches!(&**word, "auto" | "normal"))
     {
@@ -97,7 +99,102 @@ pub fn positions(tokens: &[Token]) -> Option<String> {
         if !out.is_empty() {
             out.push_str(", ");
         }
-        out.push_str(&position(&parts.each_ref().map(String::as_str)[..count])?);
+        if axis {
+            out.push_str(&parts[..count].join(" "));
+        } else {
+            out.push_str(&position(&parts.each_ref().map(String::as_str)[..count])?);
+        }
+    }
+    Some(out)
+}
+
+/// Specified positions are already horizontal first, with both axes present.
+pub fn position_axis(value: &str, horizontal: bool) -> Option<String> {
+    each(value, |words| {
+        let split = match *words {
+            [_, _] | [_, "top" | "bottom", _] => 1,
+            [_, _, _] | [_, _, _, _] => 2,
+            _ => return None,
+        };
+        let (x, y) = words.split_at(split);
+        let axis = if horizontal { x } else { y };
+        Some(axis.join(" "))
+    })
+}
+
+fn layer_positions(layers: &[LayerTokens]) -> Option<String> {
+    let mut out = String::new();
+    for layer in layers {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        if layer.position.is_empty() {
+            out.push_str("0% 0%");
+        } else {
+            out.push_str(&positions(layer.position, false)?);
+        }
+    }
+    Some(out)
+}
+
+pub fn background_positions(value: &str) -> Option<String> {
+    layer_positions(&layer_tokens(&tokenize(value))?)
+}
+
+/// A position can be removed from a background without losing its size,
+/// images, clip, or the color on the last layer.
+pub const BACKGROUND: [&str; 8] = [
+    "background-position",
+    "background-image",
+    "background-size",
+    "background-repeat",
+    "background-attachment",
+    "background-origin",
+    "background-clip",
+    "background-color",
+];
+
+pub fn split_background(value: &str) -> Option<[String; 8]> {
+    let tokens = tokenize(value);
+    let layers = layer_tokens(&tokens)?;
+    let text = |tokens: &[Token], initial: &str| {
+        if tokens.is_empty() { initial.to_owned() } else { write_tokens(tokens) }
+    };
+    Some([
+        layer_positions(&layers)?,
+        list(&layers, |layer| text(layer.image, "none")),
+        list(&layers, |layer| text(layer.size, "auto")),
+        list(&layers, |layer| text(layer.repeat, "repeat")),
+        list(&layers, |layer| text(layer.attachment, "scroll")),
+        list(&layers, |layer| text(layer.origin, "padding-box")),
+        list(&layers, |layer| text(layer.clip, "border-box")),
+        text(layers.last()?.color, "transparent"),
+    ])
+}
+
+/// If one axis has both an edge and a distance, a bare distance on the
+/// other needs an explicit edge to keep its meaning in the shorthand.
+pub fn join_positions([x, y]: [String; 2]) -> Option<String> {
+    let (x, y) = (items(&x), items(&y));
+    if x.len() != y.len() {
+        return None;
+    }
+    let mut out = String::new();
+    for (x, y) in x.iter().zip(&y) {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        let across = x.starts_with("left ") || x.starts_with("right ");
+        let down = y.starts_with("top ") || y.starts_with("bottom ");
+        if down && !across && !matches!(x.as_str(), "left" | "right" | "center") {
+            out.push_str("left ");
+        }
+        out.push_str(x);
+        out.push(' ');
+        if across && !down && !matches!(y.as_str(), "top" | "bottom" | "center") {
+            out.push_str("top ");
+        }
+        out.push_str(y);
     }
     Some(out)
 }
@@ -266,6 +363,8 @@ pub fn computed(style: &BackgroundStyle, part: &str) -> Option<String> {
         "image" => list(&style.images, image),
         "position-x" => coordinates(style.x.iter().map(|x| [x]))?,
         "position-y" => coordinates(style.y.iter().map(|y| [y]))?,
+        // No shorthand can reproduce two lists of different lengths.
+        "position" if style.x.len() != style.y.len() => return None,
         "position" => coordinates(style.x.iter().zip(&style.y).map(|(x, y)| [x, y]))?,
         "size" => list(&style.sizes, |size| match size {
             BackgroundSize::Cover => "cover".to_owned(),
