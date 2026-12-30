@@ -4112,6 +4112,58 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn copied_code_keeps_tabs_blank_lines_and_escaped_text_in_rich_and_plain_destinations() {
+    for editable in ["", "contenteditable"] {
+        let mut source = load(&format!(
+            "<div {editable}><pre id=src onclick='bad()'><code id=t>before\tif x &lt; y:\n\n\
+             \t  x &amp; y  after</code></pre></div>"
+        ));
+        run(
+            &mut source,
+            "const s=getSelection(), text=t.firstChild, original=src.outerHTML;
+             s.setBaseAndExtent(text,text.length-5,text,6)",
+        );
+        let clip = source.copy(false).unwrap();
+        let snippet = "\tif x < y:\n\n\t  x & y  ";
+        assert_eq!(clip.text, snippet);
+        let html = "<pre><code>\tif x &lt; y:\n\n\t  x &amp; y  </code></pre>";
+        assert_eq!(clip.html.as_deref(), Some(html));
+        assert_eq!(run(&mut source, "src.outerHTML===original"), "true");
+        let mut dest = load("<div id=q contenteditable></div><textarea id=plain></textarea>");
+        run(&mut dest, "q.focus(); getSelection().collapse(q,0)");
+        dest.paste(&clip);
+        assert_eq!(run(&mut dest, "q.innerHTML"), html);
+        press(&mut dest, "z", COMMAND);
+        assert_eq!(run(&mut dest, "q.innerHTML"), "");
+        press(&mut dest, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut dest, "q.textContent"), snippet);
+        run(&mut dest, "plain.focus()");
+        dest.paste(&clip);
+        assert_eq!(run(&mut dest, "plain.value"), snippet);
+    }
+}
+
+#[test]
+fn preformatted_copy_preserves_exactly_the_selected_leading_newlines() {
+    for code in [true, false] {
+        let markup = if code { "<code>x\n\n\tabc</code>" } else { "x\n\n\tabc" };
+        let mut source = load(&format!("<pre id=q contenteditable>{markup}</pre>"));
+        run(
+            &mut source,
+            "q.focus(); const t=q.querySelector('code')||q, n=t.firstChild;
+             getSelection().setBaseAndExtent(n,1,n,n.length)",
+        );
+        let clip = source.copy(false).unwrap();
+        let mut dest = load("<div id=q contenteditable></div>");
+        run(&mut dest, "q.focus(); getSelection().collapse(q,0)");
+        dest.paste(&clip);
+        assert_eq!(run(&mut dest, "q.firstChild.localName"), "pre");
+        assert_eq!(run(&mut dest, "q.textContent"), "\n\n\tabc");
+        assert_eq!(run(&mut source, "q.textContent"), "x\n\n\tabc");
+    }
+}
+
+#[test]
 fn partial_ordered_copy_pastes_with_the_source_ordinal_and_later_value_resets() {
     let mut source = load(
         "<div id=q contenteditable><ol id=list start=4 type=A data-private=omit>\

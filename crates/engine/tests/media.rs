@@ -775,6 +775,56 @@ fn paused_loop_seek_to_end_completes_at_the_start() {
 }
 
 #[test]
+fn paused_seek_to_duration_reports_end_without_playing_the_gap() {
+    let script = "film.onpause = () => log.push('pause');
+        film.onended = () => log.push('ended', film.paused, film.ended);
+        const ended = next(film, 'ended');
+        await seek(film.duration); await ended;
+        film.loop = true;
+        log.push(film.ended, film.currentTime === film.duration);
+        film.loop = false;
+        log.push(film.ended);
+        await seek(.5);
+        return [...log, film.ended, film.played.length]";
+    assert_eq!(cue_script(script), "ended,true,true,false,true,true,false,0");
+}
+
+#[test]
+fn enabling_loop_in_terminal_timeupdate_preserves_the_unplayed_gap() {
+    let script = "await seek(1.5);
+        film.ontimeupdate = () => {
+            if (film.ended) {
+                film.loop = true;
+                log.push('loop', film.ended);
+            }
+        };
+        const boundary = Promise.race([next(film, 'seeked'), next(film, 'ended')]);
+        await film.play();
+        const event = await boundary;
+        log.push(event.type, film.paused);
+        if (film.paused) return log;
+        film.loop = false;
+        await next(film, 'timeupdate');
+        film.pause();
+        const ranges = film.played;
+        return [...log, ranges.length, ranges.start(0), ranges.end(0) === film.currentTime,
+                ranges.start(1), ranges.end(1) === film.duration, film.ended]";
+    assert_eq!(cue_script(script), "loop,false,seeked,false,2,0,true,1.5,true,false");
+}
+
+#[test]
+fn enabling_loop_in_terminal_pause_rewinds_without_resuming() {
+    let script = "await seek(1.5);
+        film.onpause = () => { log.push('pause', film.ended); film.loop = true };
+        const boundary = Promise.race([next(film, 'seeked'), next(film, 'ended')]);
+        await film.play();
+        const event = await boundary;
+        return [...log, event.type, film.paused, film.ended, film.currentTime,
+                film.played.length, film.played.start(0), film.played.end(0) === film.duration]";
+    assert_eq!(cue_script(script), "pause,true,seeked,true,false,0,1,1.5,true");
+}
+
+#[test]
 fn terminal_pause_on_exit_rewinds_a_loop_without_resuming_or_ending() {
     let script = "const whole = add(track, 0, film.duration, 'whole');
         whole.pauseOnExit = true;

@@ -1128,16 +1128,24 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
         let common = common_ancestor(&tree, &range);
         let host = crate::editing::host_of(&tree, start.0);
         let mut wrappers = Vec::new();
-        if let Some(host) = host
-            && Some(host) == crate::editing::host_of(&tree, end.0)
-            && !crate::editing::takes_only_text(&tree, host)
+        if host == crate::editing::host_of(&tree, end.0)
+            && !host.is_some_and(|node| crate::editing::takes_only_text(&tree, node))
         {
+            let mut preformatted = false;
             for node in std::iter::once(common).chain(tree.ancestors(common)) {
-                if node == host || tree.is_inert(node) {
+                if tree.is_inert(node) {
                     break;
                 }
                 let Some(element) = tree.element(node) else { continue };
-                if !element.is_html(&element.name)
+                // A pre can itself be the editing host. Keep its whitespace
+                // context, but never continue into the surrounding page.
+                if element.is_html("pre") {
+                    wrappers.push(node);
+                    preformatted = true;
+                    break;
+                }
+                if Some(node) == host
+                    || !element.is_html(&element.name)
                     || !matches!(
                         element.name.as_str(),
                         "a" | "b"
@@ -1162,6 +1170,10 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
                     break;
                 }
                 wrappers.push(node);
+            }
+            // Static code examples also need their pre and inline markup.
+            if host.is_none() && !preformatted {
+                wrappers.clear();
             }
         }
         (wrappers, table_context(&tree, common), list_context(&tree, common, start))
