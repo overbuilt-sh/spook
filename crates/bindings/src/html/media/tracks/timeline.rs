@@ -2,6 +2,7 @@
 
 use super::super::playing::{self, Media};
 use super::cues::{Boundary, Key};
+use super::vtt::Cue;
 use super::{From, Track, Tracks, loading};
 use crate::dom::events;
 use crate::webidl::Cx;
@@ -9,7 +10,7 @@ use spook_dom::NodeId;
 use spook_js::Value;
 use spook_media::{Ready, SECOND};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// Enough for both boundaries of every cue of a maximum-sized file in a
 /// single sample. Script-created lists and the number of tracks are unbounded.
@@ -170,13 +171,13 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
         }
         let mut cues = track.cues.borrow_mut();
         let before = events.len();
-        let add = |key: Key, boundary: Boundary| {
+        let add = |key: Key, boundary: Boundary, cue: &Rc<Cue>| {
             if events.len() < MAX_EVENTS {
                 let at = match boundary {
                     Boundary::Enter => key.0,
                     Boundary::Exit => key.0.max(-key.1),
                 };
-                events.push((at, affected.len(), key, boundary));
+                events.push(((at, affected.len(), key, boundary), Rc::downgrade(cue)));
             }
         };
         let enabled = track.mode.get() == "showing";
@@ -257,9 +258,10 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
         playing::pause(cx, media);
     }
     // Time, track order, cue order, then enter before exit for the same cue.
-    events.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
-    let cues =
-        events.into_iter().map(|(_, index, key, boundary)| (affected[index].clone(), Some((key, boundary))));
+    events.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let cues = events.into_iter().map(|((_, index, key, boundary), cue)| {
+        (affected[index].clone(), Some((cue, key.2, boundary)))
+    });
     let changes = affected.iter().map(|target| (target.clone(), None));
     let mut pending = cues.chain(changes).peekable();
     while pending.peek().is_some() {
@@ -286,7 +288,9 @@ impl Target {
     }
 }
 
-type Event = (Rc<Target>, Option<(Key, Boundary)>);
+// The track roots its current members. A queued event must not keep a
+// removed cue alive or follow it into a different insertion.
+type Event = (Rc<Target>, Option<(Weak<Cue>, u64, Boundary)>);
 
 fn queue(cx: &Cx, media: &Rc<Media>, batch: Vec<Event>) {
     let window = cx.world.window_of(media.realm.get());
@@ -307,8 +311,9 @@ fn queue(cx: &Cx, media: &Rc<Media>, batch: Vec<Event>) {
                 return;
             }
             let Some(track) = target.track(cx, &media) else { continue };
-            if let Some((key, boundary)) = cue {
-                let object = track.cues.borrow().target(key);
+            if let Some((cue, order, boundary)) = cue {
+                let Some(cue) = cue.upgrade() else { continue };
+                let object = track.cues.borrow().target(&cue, order);
                 if let Some(object) = object {
                     let name = match boundary {
                         Boundary::Enter => "enter",
