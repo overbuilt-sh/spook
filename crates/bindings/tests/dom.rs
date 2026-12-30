@@ -2230,10 +2230,7 @@ fn selectedcontent_updates_at_once_for_choices_and_later_for_removals_and_moves(
              return Promise.resolve();
          }).then(() => { say(); console.log(seen.join()) });",
     );
-    assert_eq!(
-        result,
-        "one,two,three,one,three,two,-,one,0,seven,1,seven,two,1,two,elsewhere"
-    );
+    assert_eq!(result, "one,two,three,one,three,two,-,one,0,seven,1,seven,two,1,two,elsewhere");
 }
 
 #[test]
