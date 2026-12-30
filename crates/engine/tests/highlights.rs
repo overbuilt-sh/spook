@@ -921,8 +921,8 @@ fn own_lines_take_the_ink_of_the_top_layer_that_has_one() {
     for (action, colors) in [
         ("", [BLUE, RED, GREEN, BLUE]),
         ("a.priority = 1", [BLUE, RED, RED, BLUE]),
-        // The color of the element, so its lines keep theirs.
-        ("CSS.highlights.set('current',current)", [BLUE, BLUE, RED, BLUE]),
+        // The color of the layer below, which its lines keep as well.
+        ("CSS.highlights.set('current',current)", [BLUE, RED, RED, BLUE]),
         ("CSS.highlights.delete('current')", [BLUE, RED, RED, BLUE]),
         // Without a color, selected text looks as if it had no highlight.
         ("getSelection().setBaseAndExtent(t,2,t,4)", [BLUE, RED, BLUE, BLUE]),
