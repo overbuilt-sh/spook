@@ -1327,7 +1327,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     };
     let line_end = |at: u32| {
         let offset = crate::dom::text::byte(&text, at);
-        text[offset..].find('\n').map_or(length(&text), |n| at + length(&text[offset..offset + n]))
+        text[offset..].find('\n').map_or_else(|| length(&text), |n| length(&text[..offset + n]))
     };
     let collapse = start != end && !modifiers.shift && !is_command;
     let target = match key.key.as_str() {
@@ -1345,7 +1345,13 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         _ => None,
     };
     if let Some(at) = target {
-        let anchor = if modifiers.shift { anchor } else { at };
+        let anchor = if !modifiers.shift {
+            at
+        } else if start == end {
+            steps::caret(&text, anchor)
+        } else {
+            anchor
+        };
         cx.world.input.anchor.set(Some(anchor));
         forms::select(cx, node, anchor.min(at), anchor.max(at));
         return true;
@@ -1383,7 +1389,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
             let (from, to) = if start != end {
                 (start, end)
             } else if modifiers.meta && !forward {
-                (line_start(start), start)
+                (line_start(start), steps::caret(&text, start))
             } else {
                 let (at, other) = steps::travel(&text, start, forward, by_word);
                 (at.min(other), at.max(other))
@@ -1640,6 +1646,15 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         {
             return;
         }
+        // The script can put the caret inside a character. Keep explicit
+        // selections and the exact range of an ongoing composition intact.
+        let continuing = is_composing && element.extra.as_ref().is_some_and(|e| e.composing.is_some());
+        let (start, end) = if start == end && !continuing {
+            let at = steps::caret(&old, start);
+            (at, at)
+        } else {
+            (start, end)
+        };
         // Letters that become one in the end may take more room until then.
         let is_limited = !number && (!is_composing || cx.world.input.is_final.get());
         let limit = element.attr("maxlength").filter(|_| is_limited).and_then(super::reflect::parse_integer);
@@ -1647,7 +1662,12 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
             if element.name == "input" { new.replace(['\n', '\r'], "") } else { new.replace("\r\n", "\n") };
         if let Some(limit) = limit.and_then(|l| u32::try_from(l).ok()) {
             let room = limit.saturating_sub(length(&old) - (end - start).min(length(&old)));
-            new = crate::dom::text::slice(&new, 0, room);
+            // A length in UTF-16 units must not split a surrogate pair.
+            let bytes = crate::dom::text::byte(&new, room);
+            if bytes == 0 && !new.is_empty() && !is_composing {
+                return;
+            }
+            new.truncate(bytes);
         }
         let caret = start + length(&new);
         let text = crate::dom::text::replace(&old, start, end - start, &new);
@@ -1660,7 +1680,6 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let extra = element.extra_mut();
         let before = extra.selection;
         let anchor = cx.world.input.anchor.get().filter(|a| *a == before.1).unwrap_or(before.0);
-        let continuing = is_composing && extra.composing.is_some();
         extra.value = Some(text);
         extra.user_edited = true;
         extra.selection = (caret, caret);

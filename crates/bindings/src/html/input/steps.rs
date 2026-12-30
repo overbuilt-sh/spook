@@ -19,6 +19,10 @@ fn edge(text: &str, at: u32) -> (usize, u32) {
     (end, length(&text[..end]))
 }
 
+pub(super) fn caret(text: &str, at: u32) -> u32 {
+    edge(text, at).1
+}
+
 fn kind(letter: &str) -> (bool, bool) {
     let c = letter.chars().next().unwrap_or_default();
     (c.is_alphanumeric() || c == '_', c.is_whitespace())
