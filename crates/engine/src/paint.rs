@@ -1425,6 +1425,8 @@ impl<'a> Painter<'a, '_> {
             use crate::hits::MarkerHit;
             let marker = if style.generated.is_marker_group {
                 Some(MarkerHit::Group(node))
+            } else if style.generated.is_default_summary {
+                Some(MarkerHit::Summary)
             } else {
                 style
                     .generated

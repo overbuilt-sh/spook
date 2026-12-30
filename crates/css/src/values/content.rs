@@ -49,6 +49,8 @@ pub struct GeneratedStyle {
     /// scroller separately from the originating element of the hit.
     pub marker_owner: Option<spook_dom::NodeId>,
     pub marker_column: Option<usize>,
+    /// Set on the summary that a `<details>` without one has, for hits.
+    pub is_default_summary: bool,
     pub view_name: Option<Rc<str>>,
     pub view_classes: Option<Rc<[Rc<str>]>>,
     /// `None` is `normal` or `none`.

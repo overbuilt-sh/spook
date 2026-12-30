@@ -10,14 +10,14 @@ use crate::reuse::{Boxes, Made};
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
 use crate::{Input, Origin, Picture, Pictures};
-use spook_css::content::ContentItem;
+use spook_css::content::{Content, ContentItem};
 use spook_css::image::Image;
 use spook_css::math::italic;
 use spook_css::text::{TextIndent, TextTransform};
 use spook_css::writing::Combine;
 use spook_css::{
-    Color, ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position,
-    Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
+    Color, ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, ListStyle, Overflow, Parts,
+    Position, Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
 use spook_dom::{Document, Element, Namespace, NodeId};
 use std::cell::Cell;
@@ -375,12 +375,14 @@ enum Source {
     Element(NodeId),
     /// The `content` property of a pseudo-element of this element.
     Generated(NodeId),
+    /// All in this `<details>` but its summary.
+    Details(NodeId),
 }
 
 impl Source {
     fn node(self) -> NodeId {
         match self {
-            Self::Element(node) | Self::Generated(node) => node,
+            Self::Element(node) | Self::Generated(node) | Self::Details(node) => node,
         }
     }
 }
@@ -469,7 +471,7 @@ impl Builder<'_> {
         self.is_volatile |= style.writing.is_vertical() != self.writing.is_vertical();
         let adjusted = match source {
             Source::Element(id) => self.adjusted.iter().find(|(node, _)| *node == id),
-            Source::Generated(_) => None,
+            Source::Generated(_) | Source::Details(_) => None,
         };
         let style = &adjusted.map_or(style, |(_, style)| style).turned(self.writing);
         if style.writing == self.writing {
@@ -678,7 +680,9 @@ impl Builder<'_> {
         let first = items.len();
         let around = self.counters.descend(style.containment(false).style);
         match source {
-            Source::Element(id) => {
+            Source::Element(id) | Source::Details(id) => {
+                let is_content = matches!(source, Source::Details(_));
+                let content = style.details_content();
                 let is_adjusted = self.adjusted.iter().any(|(node, _)| *node == id);
                 let part = |pick: fn(&Parts) -> &Option<Rc<ComputedStyle>>| {
                     let part = style.parts.as_ref().and_then(|parts| pick(parts).clone())?;
@@ -692,6 +696,10 @@ impl Builder<'_> {
                     self.child(Source::Generated(id), &style, open, items);
                 }
                 for child in document.flat_children(id) {
+                    // The rest of a `<details>` has a box of its own.
+                    if (is_content || content.is_some()) && document.is_main_summary(child) == is_content {
+                        continue;
+                    }
                     if let Some(text) = document.text(child) {
                         self.text(text, (id, Some(child)), style, items);
                     } else if let Some(style) = self.styles.get(&child) {
@@ -708,6 +716,9 @@ impl Builder<'_> {
                         }
                     }
                 }
+                if let Some(content) = content {
+                    self.details(id, (style, content), open, items);
+                }
                 if let Some(style) = part(|parts| &parts.after) {
                     self.child(Source::Generated(id), &style, open, items);
                 }
@@ -715,14 +726,16 @@ impl Builder<'_> {
                 let is_empty = |item: &Item| {
                     matches!(item, Item::Inline(InlineItem::OutOfFlow(_) | InlineItem::Float(_)))
                 };
-                if matches!(
-                    style.display,
-                    Display::Block
-                        | Display::FlowRoot
-                        | Display::InlineBlock
-                        | Display::ListItem
-                        | Display::Cell
-                ) && document.is_editing_host(id)
+                if !is_content
+                    && matches!(
+                        style.display,
+                        Display::Block
+                            | Display::FlowRoot
+                            | Display::InlineBlock
+                            | Display::ListItem
+                            | Display::Cell
+                    )
+                    && document.is_editing_host(id)
                     && items[first..].iter().all(is_empty)
                 {
                     add(items, InlineItem::LineBreak { node: id, style: style.clone() });
@@ -735,6 +748,24 @@ impl Builder<'_> {
             let inside = items.split_off(first);
             items.extend(table::wrap_parts(document, inside, style, true));
         }
+    }
+
+    /// Adds what is in a `<details>` after its summary, and something in place
+    /// of a summary that is missing. The styles are those of both boxes:
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#the-details-and-summary-elements>
+    #[inline(never)]
+    fn details(
+        &mut self,
+        id: NodeId,
+        (style, content): (&Rc<ComputedStyle>, &Rc<ComputedStyle>),
+        open: &mut OpenBoxes,
+        items: &mut Vec<Item>,
+    ) {
+        if self.document.main_summary(id).is_none() {
+            let is_open = self.document.element(id).is_some_and(|element| element.attr("open").is_some());
+            self.child(Source::Generated(id), &default_summary(style, is_open), open, items);
+        }
+        self.child(Source::Details(id), content, open, items);
     }
 
     /// Collect markers from the scroller's flat subtree, before flex/grid
@@ -864,7 +895,7 @@ impl Builder<'_> {
         }
         let id = source.node();
         let element = self.document.element(id).filter(|_| matches!(source, Source::Element(_)));
-        let generates = element.is_some() || style.generated.content.is_some();
+        let generates = !matches!(source, Source::Generated(_)) || style.generated.content.is_some();
         if style.display == Display::None || !generates || self.counters.depth() > MAX_DEPTH {
             return;
         }
@@ -1079,6 +1110,29 @@ impl Builder<'_> {
         });
         Some(Marker { style, content: content.collect() })
     }
+}
+
+/// How the summary looks that a `<details>` in this style has by default.
+fn default_summary(details: &Rc<ComputedStyle>, is_open: bool) -> Rc<ComputedStyle> {
+    let mut style = ComputedStyle::inheriting(details);
+    style.is_part = true;
+    style.is_item = holds_items(details.display);
+    style.display = Display::ListItem;
+    style.unicode_bidi = UnicodeBidi::Isolate;
+    style.list_inside = true;
+    let triangle = if is_open { "disclosure-open" } else { "disclosure-closed" };
+    style.list_style = ListStyle::Named(triangle.into());
+    let mut marker = ComputedStyle::inheriting(&style);
+    marker.unicode_bidi = UnicodeBidi::Isolate;
+    Rc::make_mut(&mut marker.generated).is_default_summary = true;
+    style.parts = Some(Parts { marker: Some(marker.into()), ..Parts::default() }.into());
+    let generated = Rc::make_mut(&mut style.generated);
+    generated.is_default_summary = true;
+    let still: (Rc<str>, i32) = ("list-item".into(), 0);
+    generated.increment = Some([still].into());
+    let items = vec![ContentItem::Text("Details".into())];
+    generated.content = Some(Content { items, alternative: None }.into());
+    style.into()
 }
 
 fn is_atomic(display: Display) -> bool {

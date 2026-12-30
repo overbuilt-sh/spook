@@ -6168,3 +6168,49 @@ fn blocks_in_inline_boxes_fill_the_line() {
         assert_eq!(page.evaluate(script).as_deref(), Ok("200"), "{script}");
     }
 }
+
+#[test]
+fn details_have_a_box_around_all_but_their_summary() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0;font-size:10px;line-height:20px} ::details-content{background:#0f0}\
+                #a::details-content::before{content:'x';display:block;height:10px;background:#00f}</style>\
+                <details id=a open>text<summary id=s>a</summary><p id=p style='margin:0'>b</p></details>\
+                <details id=b><summary>a</summary><p id=q>b</p></details>";
+    page.load_html(html, None);
+    // The summary comes first, wherever it is.
+    assert_eq!(page.evaluate("s.getBoundingClientRect().top").as_deref(), Ok("0"));
+    assert_eq!(pixel(&mut page, 150, 10), [255, 255, 255, 255]);
+    assert_eq!(pixel(&mut page, 150, 25), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 150, 40), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("[p.offsetTop, a.offsetHeight].join()").as_deref(), Ok("50,70"));
+    // A closed one has no room for the rest.
+    assert_eq!(page.evaluate("[b.offsetHeight, q.offsetHeight].join()").as_deref(), Ok("20,0"));
+    let look = "[a, b].map(d => getComputedStyle(d, '::details-content').contentVisibility).join()";
+    assert_eq!(page.evaluate(look).as_deref(), Ok("visible,hidden"));
+    page.evaluate("b.open = true").unwrap();
+    assert_eq!(page.evaluate("q.offsetHeight").as_deref(), Ok("20"));
+    let changes = "s.remove(); a.append(s); a.prepend(document.createElement('summary'));\
+                   getComputedStyle(s).display";
+    assert_eq!(page.evaluate(changes).as_deref(), Ok("block"));
+}
+
+#[test]
+fn details_without_a_summary_open_from_the_one_they_show() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0;font-size:10px;line-height:20px}</style>\
+                <details id=a><p id=p style='margin:0'>b</p></details>";
+    page.load_html(html, None);
+    let state = "[a.open, a.offsetHeight].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,20"));
+    page.click(3.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    // Only what stands in for the summary is one.
+    page.click(100.0, 30.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    page.evaluate("a.onclick = event => event.preventDefault()").unwrap();
+    page.click(100.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    page.evaluate("a.onclick = null").unwrap();
+    page.click(100.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,20"));
+}
