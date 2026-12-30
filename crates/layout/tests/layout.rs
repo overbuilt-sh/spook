@@ -1665,6 +1665,18 @@ fn tables_do_not_shrink_below_their_content() {
 }
 
 #[test]
+fn natural_widths_of_flex_containers_count_automatic_minimums() {
+    let width = |css: &str| {
+        let html = "<div id=f><div id=a>aaaa</div><div id=b>b</div></div>";
+        boxes(&format!("#f{{display:inline-flex}} {css}"), html, "f")[0][2]
+    };
+    assert_eq!(width("#a{flex:0 0 0px}"), 50.0);
+    assert_eq!(width("#a{flex:0 0 0px;min-width:0}"), 10.0);
+    assert_eq!(width("#a{flex:0 0 0px;width:20px}"), 30.0);
+    assert_eq!(width("#f{flex-wrap:wrap} #b{margin-left:-30px}"), 40.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

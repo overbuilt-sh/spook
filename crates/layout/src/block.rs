@@ -1306,8 +1306,14 @@ impl Layout<'_> {
                 } else {
                     let items = || items.iter().filter(|item| !item.style.position.leaves_flow());
                     let gaps = flex.column_gap.resolve(0.0) * items().count().saturating_sub(1) as f32;
-                    items().map(|item| self.flex_contribution(item, &node.style, intrinsic)).sum::<f32>()
-                        + gaps
+                    let sum: f32 =
+                        items().map(|item| self.flex_contribution(item, &node.style, intrinsic)).sum();
+                    // Negative margins do not make lines narrower than an item.
+                    let least = match flex.wrap {
+                        FlexWrap::NoWrap => 0.0,
+                        _ => self.intrinsic(node, Intrinsic::Min),
+                    };
+                    (sum + gaps).max(least)
                 }
             }
         };

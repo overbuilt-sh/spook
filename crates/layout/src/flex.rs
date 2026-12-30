@@ -726,7 +726,13 @@ impl Layout<'_> {
         });
         // The basis is a limit in whichever direction the item cannot flex.
         let own = if flex.grow == 0.0 { own.min(basis) } else { own };
-        if flex.shrink == 0.0 { own.max(basis) } else { own }
+        let own = if flex.shrink == 0.0 { own.max(basis) } else { own };
+        if node.style.min_width != Size::Auto || node.style.overflow_x.scrolls() {
+            return own;
+        }
+        // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
+        let content = self.outer_width(node, Intrinsic::Min, |_| self.intrinsic(node, Intrinsic::Min));
+        own.max(content.min(self.contribution(node, Intrinsic::Min, fills)))
     }
 }
 
