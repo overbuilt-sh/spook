@@ -189,7 +189,7 @@ pub fn moved(cx: &mut Cx, url: Url) -> (Url, Url) {
     let window = cx.window();
     let document = window.document.get();
     let old = cx.world.info(document).url.replace(url.clone());
-    set_target(cx, &url);
+    set_target(cx, document, &url);
     (old, url)
 }
 
@@ -250,12 +250,12 @@ pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId>
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#scrolling-to-a-fragment>
-fn set_target(cx: &Cx, url: &Url) {
-    let root = cx.window().document.get();
+pub(super) fn set_target(cx: &Cx, root: NodeId, url: &Url) -> bool {
     let mut document = cx.world.document.borrow_mut();
     let target = indicated(&document, root, url);
     let interaction = Interaction { target, ..document.interaction() };
     document.set_interaction(interaction);
+    target.is_some()
 }
 
 /// Has the keyboard go on from there, which is what links that skip something
