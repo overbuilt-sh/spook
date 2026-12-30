@@ -2510,6 +2510,27 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
 }
 
 #[test]
+fn keyboard_deletion_reports_consumed_paragraph_placeholders() {
+    for key in ["Backspace", "Delete"] {
+        for (tail, offset) in [("<br>", 1), ("<br>text", 0), ("<br><br>", 0)] {
+            let mut page = load(&format!("<div contenteditable id=q><p>abc</p><p>{tail}</p></div>"));
+            run(&mut page, "q.focus(); const a=q.firstChild.firstChild,b=q.lastChild;
+                getSelection().setBaseAndExtent(a,3,b,0); let seen;
+                q.onbeforeinput=e=>{e.preventDefault();const [r]=e.getTargetRanges();
+                seen=[r.startContainer===a,r.startOffset,r.endContainer===b,r.endOffset].join()}");
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "seen"), format!("true,3,true,{offset}"), "{key}: {tail}");
+            assert_eq!(run(&mut page, "getSelection().focusOffset"), "0");
+            if offset == 1 {
+                run(&mut page, "q.onbeforeinput=null");
+                keys(&mut page, key);
+                assert_eq!(run(&mut page, "q.innerHTML"), "<p>abc</p>");
+            }
+        }
+    }
+}
+
+#[test]
 fn beforeinput_includes_only_collapsed_spaces_around_a_selected_rule() {
     let mut page = load("<div id=q contenteditable>😀x  <hr>  y</div>");
     run(&mut page, "q.focus();let seen; q.onbeforeinput=e=>{e.preventDefault();
