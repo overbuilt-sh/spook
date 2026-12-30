@@ -317,10 +317,10 @@ fn article_traversal_restores_only_the_active_entry_viewport_and_panel() {
         if replace {
             // No scroll request: only the entry change can cancel both offsets.
             page.evaluate(
-                "onpopstate=()=>{
+                "addEventListener('popstate',()=>{
                      history.replaceState(2,'');
                      history.scrollRestoration='manual';
-                 }; 0",
+                 }, {once:true}); 0",
             )
             .unwrap();
         }
