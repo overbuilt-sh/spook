@@ -532,7 +532,7 @@ impl Layout<'_> {
                 }
                 let style = &node.style;
                 let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
-                if !auto(&style.height) || node.replaced.is_some() {
+                if !auto(&style.height) {
                     return content;
                 }
                 let inset = inset(style, columns.length(&grid.items[index].place[1]));
@@ -540,7 +540,8 @@ impl Layout<'_> {
                 if let Some(min) = content_size(&style.min_height, None, vertical, style) {
                     return min + vertical + around;
                 }
-                if style.overflow_y.scrolls() || !needs_content(&tracks, &spans[index]) {
+                let scrolls = style.overflow_y.scrolls() && node.replaced.is_none();
+                if scrolls || !needs_content(&tracks, &spans[index]) {
                     return vertical + around;
                 }
                 content.min(fixed_limit(&tracks, &spans[index], known).max(vertical + around))
@@ -802,8 +803,14 @@ impl Layout<'_> {
                 Demand::Least => {
                     let style = &node.style;
                     let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
-                    if !auto(&style.width) || !auto(&style.min_width) || node.replaced.is_some() {
-                        let set = !auto(&style.width) || node.replaced.is_some();
+                    let is_picture = node.replaced.is_some();
+                    // These follow the width of the area, however narrow:
+                    // https://drafts.csswg.org/css-sizing-3/#compressible-replaced-elements
+                    if is_picture && (style.width.has_percentage() || style.max_width.has_percentage()) {
+                        return self.outer_intrinsic(node, Intrinsic::Min);
+                    }
+                    if !auto(&style.width) || !auto(&style.min_width) {
+                        let set = !auto(&style.width);
                         return self.outer_width(node, Intrinsic::Min, |inset| match set {
                             true => content_size(&style.width, None, inset, style)
                                 .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
@@ -811,7 +818,8 @@ impl Layout<'_> {
                         });
                     }
                     let nothing = self.outer_width(node, Intrinsic::Min, |_| 0.0);
-                    if style.overflow_x.scrolls() || !needs_content(&tracks, &spans[index]) {
+                    let scrolls = style.overflow_x.scrolls() && !is_picture;
+                    if scrolls || !needs_content(&tracks, &spans[index]) {
                         return nothing;
                     }
                     let content = self.contribution(node, Intrinsic::Min, fills);

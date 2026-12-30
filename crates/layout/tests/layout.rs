@@ -2527,6 +2527,28 @@ fn percentages_of_a_row_decide_about_the_width_of_items() {
 }
 
 #[test]
+fn pictures_only_hold_tracks_open_as_far_as_those_ask() {
+    let areas = |grid: &str, item: &str| {
+        let css = format!("#g{{display:inline-grid;{grid}}} img{{{item}}}");
+        boxes(&css, "<div id=g><img></div>", "g")[0][2..].to_vec()
+    };
+    assert_eq!(areas("grid:auto / auto", ""), [40.0, 20.0]);
+    // A track that ends at a fixed size is no larger than that.
+    assert_eq!(areas("grid:minmax(auto,0) / minmax(auto,0)", ""), [0.0, 0.0]);
+    assert_eq!(areas("grid:minmax(auto,5px) / minmax(auto,30px)", ""), [30.0, 5.0]);
+    assert_eq!(areas("grid:auto / minmax(auto,30px)", "width:35px"), [35.0, 17.5]);
+    // Pictures that follow the width of their track do not make it wider.
+    let size = |item: &str| {
+        let css = format!("#g{{display:grid;width:30px}} #t{{{item}}}");
+        boxes(&css, "<div id=g><img id=t></div>", "t")[0][2..].to_vec()
+    };
+    assert_eq!(size("width:200%"), [60.0, 30.0]);
+    assert_eq!(size("width:200%;height:100%"), [60.0, 30.0]);
+    assert_eq!(size("max-width:100%"), [30.0, 15.0]);
+    assert_eq!(size("width:80px;max-width:100%"), [30.0, 15.0]);
+}
+
+#[test]
 fn stretched_boxes_in_grids_follow_their_ratio() {
     let size = |item: &str| {
         let css = format!("#g{{display:grid;grid:60px / 100px}} #t{{aspect-ratio:1/2;{item}}}");
