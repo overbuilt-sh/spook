@@ -329,7 +329,9 @@ fn start(cx: &mut Cx, media: NodeId, node: NodeId, object: Value, resource: &Res
     let mode = request.mode;
     let id = cx.world.request_for(Some(&window), request, vec![object], false, move |cx, values, result| {
         let response = result.ok().filter(|response| readable(cx, response, mode));
-        done(cx, values, response);
+        // A fast network completion can overtake the queued addtrack event.
+        // Keep the load guard until the media task rechecks the generation.
+        cx.queue(values.to_vec(), move |cx, values| done(cx, values, response));
     });
     resource.request.set(Some(id));
 }
