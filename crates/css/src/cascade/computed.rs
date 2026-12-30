@@ -1839,19 +1839,15 @@ impl ComputedStyle {
                 let at = at.each_ref().map(|l| context.length(l, font_size));
                 match property {
                     Longhand::ObjectPosition => self.object_position = Some(at.into()),
-                    Longhand::OffsetAnchor => self.origins_mut().anchor = OffsetPosition::At(at),
-                    Longhand::OffsetPosition => self.origins_mut().offset = OffsetPosition::At(at),
-                    Longhand::PerspectiveOrigin => self.origins_mut().perspective = at,
+                    Longhand::OffsetAnchor => self.edit_origins(|o| o.anchor = OffsetPosition::At(at)),
+                    Longhand::OffsetPosition => self.edit_origins(|o| o.offset = OffsetPosition::At(at)),
+                    Longhand::PerspectiveOrigin => self.edit_origins(|o| o.perspective = at),
                     _ => debug_assert!(false, "{property:?} cannot be a position"),
                 }
             }
-            (Longhand::OffsetAnchor, Value::Auto) => {
-                if let Some(origins) = &mut self.origins {
-                    Rc::make_mut(origins).anchor = OffsetPosition::Auto;
-                }
-            }
-            (Longhand::OffsetPosition, Value::Auto) => self.origins_mut().offset = OffsetPosition::Auto,
-            (Longhand::OffsetDistance, _) => self.origins_mut().distance = length(),
+            (Longhand::OffsetAnchor, Value::Auto) => self.edit_origins(|o| o.anchor = OffsetPosition::Auto),
+            (Longhand::OffsetPosition, Value::Auto) => self.edit_origins(|o| o.offset = OffsetPosition::Auto),
+            (Longhand::OffsetDistance, _) => self.edit_origins(|o| o.distance = length()),
             (Longhand::ColumnCount, Value::Number(n)) => self.columns_mut().count = Some(*n as u32),
             (Longhand::ColumnCount, _) => self.columns_mut().count = None,
             (Longhand::ColumnWidth, value) => {
@@ -2179,8 +2175,18 @@ impl ComputedStyle {
         self.origins.as_deref().map_or_else(|| Cow::Owned(Origins::default()), Cow::Borrowed)
     }
 
-    pub(super) fn origins_mut(&mut self) -> &mut Origins {
-        Rc::make_mut(self.origins.get_or_insert_default())
+    /// Resets and animations that return to the initial values should
+    /// compare equal to a style that never set these properties.
+    pub(super) fn edit_origins<T>(&mut self, edit: impl FnOnce(&mut Origins) -> T) -> T {
+        let mut initial = Origins::default();
+        let own = self.origins.as_mut().map(Rc::make_mut).unwrap_or(&mut initial);
+        let result = edit(own);
+        if *own == Origins::default() {
+            self.origins = None;
+        } else if self.origins.is_none() {
+            self.origins = Some(initial.into());
+        }
+        result
     }
 
     /// The perspective origin in the element's reference box, in layout pixels.
@@ -2391,16 +2397,12 @@ impl ComputedStyle {
             | Longhand::PerspectiveOrigin => {
                 if self.origins.is_some() || from.origins.is_some() {
                     let from = from.origins();
-                    let to = self.origins_mut();
-                    match property {
+                    self.edit_origins(|to| match property {
                         Longhand::OffsetAnchor => to.anchor.clone_from(&from.anchor),
                         Longhand::OffsetPosition => to.offset.clone_from(&from.offset),
                         Longhand::OffsetDistance => to.distance.clone_from(&from.distance),
                         _ => to.perspective.clone_from(&from.perspective),
-                    }
-                    if *to == Origins::default() {
-                        self.origins = None;
-                    }
+                    });
                 }
             }
             Longhand::BoxShadow => self.shadows = from.shadows.clone(),

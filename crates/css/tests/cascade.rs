@@ -43,6 +43,30 @@ fn positions_alone_do_not_transform_a_box() {
 }
 
 #[test]
+fn explicit_and_animated_initial_positions_compare_equal() {
+    let style = |css: &str| style_of(&format!("#t {{ {css} }}"), "<div id=t></div>");
+    let initial = style("");
+    let explicit =
+        style("offset-anchor: auto; offset-position: normal; offset-distance: 0; perspective-origin: center");
+    let from = style("offset-distance: -10px; perspective-origin: top left");
+    let to = style("offset-distance: 10px; perspective-origin: bottom right");
+    let mut middle = (*from).clone();
+    for name in ["offset-distance", "perspective-origin"] {
+        let property = longhands(name).unwrap()[0];
+        assert!(explicit.agrees(&initial, property));
+        assert!(initial.agrees(&explicit, property));
+        middle.mix(property, &from, &to, mix::How::Between(0.5));
+    }
+    assert!(middle.agrees(&initial, Longhand::PerspectiveOrigin));
+    assert!(middle.agrees(&initial, Longhand::OffsetDistance));
+    let mut reset = (*to).clone();
+    reset.copy(Longhand::PerspectiveOrigin, &initial);
+    assert_eq!(reset.value_text("offset-distance").as_deref(), Some("10px"));
+    reset.copy(Longhand::OffsetDistance, &initial);
+    assert!(reset.agrees(&initial, Longhand::OffsetDistance));
+}
+
+#[test]
 fn white_space_and_wrapping() {
     let style = |css: &str| style_of(&format!("#t{{{css}}}"), "<div id=t>");
     let text = |css: &str, name: &str| style(css).value_text(name).unwrap();
