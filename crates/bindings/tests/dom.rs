@@ -695,6 +695,75 @@ fn customized_creation_assigns_each_prefix_after_the_constructor_returns() {
 }
 
 #[test]
+fn upgrade_candidates_follow_live_shadow_order_and_exclude_templates_and_removed_nodes() {
+    let mut page = page(
+        "<x-card id=first></x-card><section id=mount><template shadowrootmode=closed>\
+         <x-card id=shadow></x-card></template><x-card id=light></x-card></section>\
+         <template id=inert><x-card id=hidden></x-card></template><x-card id=gone></x-card>",
+    );
+    let log = page.run(
+        "const seen=[],removed=gone;
+         removed.remove();
+         document.body.append(first);
+         customElements.define('x-card',class extends HTMLElement {
+           constructor(){super();seen.push(this.id)}
+         });
+         console.log(seen.join());
+         document.body.prepend(removed);
+         document.body.append(inert.content);
+         console.log(seen.join());",
+    );
+    assert_eq!(log, "shadow,light,first\nshadow,light,first,gone,hidden");
+}
+
+#[test]
+fn upgrade_candidates_use_the_current_document_and_the_original_creation_name() {
+    let mut page = page("<iframe id=frame></iframe><div is=x-panel id=here></div>");
+    let log = page.run(
+        "customElements.define('x-seed',class extends HTMLElement {});
+         const w=frame.contentWindow, other=w.document,seen=[];
+         const there=other.createElement('div',{is:'x-panel'});there.id='there';
+         document.body.append(there);
+         other.body.append(here);
+         there.setAttribute('is','x-other');
+         const wrong=document.createElement('span',{is:'x-panel'});document.body.append(wrong);
+         customElements.define('x-panel',class extends HTMLDivElement {
+           constructor(){super();seen.push('main:'+this.id)}
+         },{extends:'div'});
+         w.customElements.define('x-panel',class extends w.HTMLDivElement {
+           constructor(){super();seen.push('frame:'+this.id)}
+         },{extends:'div'});
+         console.log(seen.join());",
+    );
+    assert_eq!(log, "main:there,frame:here");
+}
+
+#[test]
+fn upgrade_candidates_do_not_keep_discarded_custom_elements_alive() {
+    let mut page = page("<x-card id=old></x-card>");
+    let old = {
+        let doc = page.world.document.borrow();
+        doc.element_by_id(doc.root(), "old").unwrap()
+    };
+    page.run(
+        "customElements.define('x-seed',class extends HTMLElement {});
+         document.getElementById('old').remove();
+         for(let i=0;i<100;i++) document.createElement('x-card');",
+    );
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    assert!(!page.world.document.borrow().contains(old));
+    let log = page.run(
+        "document.body.innerHTML='<x-card id=live></x-card>';
+         customElements.define('x-card',class extends HTMLElement {
+           constructor(){super();console.log(this.id)}
+         });",
+    );
+    assert_eq!(log, "live");
+}
+
+#[test]
 fn upgrade_callbacks_wait_for_the_constructor_during_direct_property_writes() {
     let mut page = page("<x-row></x-row><x-item id=item></x-item><select id=choices></select>");
     let log = page.run(

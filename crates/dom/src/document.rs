@@ -3,7 +3,7 @@ use crate::flat::Slots;
 use crate::names::Names;
 use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug)]
@@ -49,6 +49,33 @@ struct Definition {
     disable_shadow: bool,
 }
 
+/// Creation names never follow edits to the `is` attribute. Keep handles
+/// across detachment and adoption, and forget them when the arena frees them.
+#[derive(Debug, Default)]
+struct Candidates(HashMap<Box<str>, BTreeSet<NodeId>>);
+
+impl Candidates {
+    fn add(&mut self, id: NodeId, data: &NodeData) {
+        let NodeData::Element(element) = data else { return };
+        let Some(name) = element.custom_name() else { return };
+        match self.0.get_mut(name) {
+            Some(nodes) => _ = nodes.insert(id),
+            None => _ = self.0.insert(name.into(), BTreeSet::from([id])),
+        }
+    }
+
+    fn remove(&mut self, id: NodeId, data: &NodeData) {
+        let NodeData::Element(element) = data else { return };
+        let Some(name) = element.custom_name() else { return };
+        if let Some(nodes) = self.0.get_mut(name) {
+            nodes.remove(&id);
+            if nodes.is_empty() {
+                self.0.remove(name);
+            }
+        }
+    }
+}
+
 /// A tree of nodes, and any that are not in it at the moment. Other documents
 /// that share scripts with this one live in here too, each below a document
 /// node of its own.
@@ -80,6 +107,7 @@ pub struct Document {
     /// The elements that were made since someone wanted to know.
     created: Option<Vec<NodeId>>,
     definitions: HashMap<NodeId, Arc<HashMap<String, Definition>>>,
+    candidates: Option<Candidates>,
     pub(crate) names: Mutex<Names>,
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
@@ -120,6 +148,7 @@ impl Document {
             journals: Journals::default(),
             created: None,
             definitions: HashMap::new(),
+            candidates: None,
             names: Mutex::default(),
             has_radios: false,
             has_options: false,
@@ -162,6 +191,7 @@ impl Document {
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             single_selections: self.single_selections.clone(),
             definitions: self.definitions.clone(),
+            candidates: None,
             created: None,
             ..*self
         }
@@ -344,6 +374,11 @@ impl Document {
         if is_shadow_root {
             self.shadow_roots.push(id);
         }
+        if let Some(candidates) = &mut self.candidates
+            && let Some(node) = &self.slots[id.index()].node
+        {
+            candidates.add(id, &node.data);
+        }
         id
     }
 
@@ -454,6 +489,56 @@ impl Document {
     pub fn register_element(&mut self, document: NodeId, name: &str, local: &str, disable_shadow: bool) {
         let map = self.definitions.entry(document).or_default();
         Arc::make_mut(map).insert(name.to_owned(), Definition { local: local.to_owned(), disable_shadow });
+    }
+
+    /// Matching elements in shadow-including tree order at definition time.
+    /// Pages without definitions and copies made for layout need no index.
+    pub fn upgrade_candidates(&mut self, document: NodeId, name: &str, local: &str) -> Vec<NodeId> {
+        if self.candidates.is_none() {
+            let mut candidates = Candidates::default();
+            for (index, slot) in self.slots.iter().enumerate() {
+                if let Some(node) = &slot.node {
+                    let id = NodeId { index: index as u32, generation: slot.generation };
+                    candidates.add(id, &node.data);
+                }
+            }
+            self.candidates = Some(candidates);
+        }
+        let Some(nodes) = self.candidates.as_ref().and_then(|c| c.0.get(name)) else {
+            return Vec::new();
+        };
+        let matches = |&id: &NodeId| {
+            self.owner(id) == document
+                && self.element(id).is_some_and(|e| e.name == local && e.custom_name() == Some(name))
+        };
+        let mut found = Vec::new();
+        for id in nodes.iter().copied().filter(matches) {
+            if self.shadow_including_root(id) != document {
+                continue;
+            }
+            found.push(id);
+            // For a large group, walking the tree once beats ranking siblings
+            // separately for each candidate in a long list.
+            if found.len() > 8 {
+                let mut all = self.shadow_including_descendants(document);
+                all.retain(matches);
+                return all;
+            }
+        }
+        if found.len() > 1 {
+            found.sort_by_cached_key(|&id| {
+                let mut path = Vec::new();
+                let mut node = id;
+                while let Some(parent) = self.parent(node).or_else(|| self.host(node)) {
+                    // The shadow root precedes all of the host's light children.
+                    path.push(if self.host(node).is_some() { 0 } else { self.index_of(node) + 1 });
+                    node = parent;
+                }
+                path.reverse();
+                path
+            });
+        }
+        found
     }
 
     fn definition(&self, owner: NodeId, element: &Element) -> Option<&Definition> {
@@ -921,6 +1006,11 @@ impl Document {
                 self.definitions.remove(&id);
             }
             let slot = &mut self.slots[id.index as usize];
+            if let Some(candidates) = &mut self.candidates
+                && let Some(node) = &slot.node
+            {
+                candidates.remove(id, &node.data);
+            }
             slot.node = None;
             slot.generation = slot.generation.wrapping_add(1);
             self.free.push(id.index);

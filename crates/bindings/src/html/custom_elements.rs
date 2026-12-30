@@ -244,7 +244,8 @@ fn define(cx: &mut Cx) -> JsResult {
         &definition.local,
         definition.disabled.iter().any(|feature| feature == "shadow"),
     );
-    for node in elements_called(cx, document, &definition.local) {
+    let candidates = cx.world.document.borrow_mut().upgrade_candidates(document, &name, &definition.local);
+    for node in candidates {
         try_upgrade(cx, node);
     }
     let waiting = own.waiting.borrow_mut().remove(&name);
@@ -329,13 +330,6 @@ pub fn upgrade_all(cx: &mut Cx, nodes: &[NodeId]) {
     for node in nodes {
         try_upgrade(cx, *node);
     }
-}
-
-fn elements_called(cx: &Cx, root: NodeId, name: &str) -> Vec<NodeId> {
-    let document = cx.world.document.borrow();
-    let mut all = document.shadow_including_descendants(root);
-    all.retain(|node| document.element(*node).is_some_and(|e| e.name == name));
-    all
 }
 
 fn try_upgrade(cx: &mut Cx, node: NodeId) {

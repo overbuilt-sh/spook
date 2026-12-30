@@ -35,6 +35,64 @@ fn stale_handles_do_not_resolve_after_slot_reuse() {
 }
 
 #[test]
+fn upgrade_candidates_track_copies_owner_changes_and_reused_slots() {
+    use spook_dom::{DocumentKind, NodeData};
+
+    let mut doc = Document::new();
+    let root = doc.root();
+    let other = doc.create(NodeData::Document(DocumentKind::default()));
+    let first = doc.create_element("x-card", vec![]);
+    let moved = doc.create_element("x-card", vec![]);
+    doc.append(root, first);
+    doc.append(root, moved);
+    assert_eq!(doc.upgrade_candidates(root, "x-card", "x-card"), [first, moved]);
+    let mut copy = doc.copy();
+    doc.detach(moved);
+    assert_eq!(doc.upgrade_candidates(root, "x-card", "x-card"), [first]);
+    doc.append(other, moved);
+    assert!(doc.upgrade_candidates(other, "x-card", "x-card").is_empty());
+    doc.set_owner(moved, other);
+    assert_eq!(doc.upgrade_candidates(other, "x-card", "x-card"), [moved]);
+    doc.remove(first);
+    let new = doc.create_element("div", vec![Attribute::new("is", "x-card")]);
+    assert_eq!(new.index(), first.index());
+    doc.append(root, new);
+    doc.element_mut(new).unwrap().attributes.clear();
+    assert!(doc.upgrade_candidates(root, "x-card", "x-card").is_empty());
+    assert_eq!(doc.upgrade_candidates(root, "x-card", "div"), [new]);
+    assert_eq!(copy.upgrade_candidates(root, "x-card", "x-card"), [first, moved]);
+    assert!(copy.upgrade_candidates(root, "x-card", "div").is_empty());
+}
+
+#[test]
+fn upgrade_candidates_rank_hosts_and_nested_shadow_trees_before_light_children() {
+    use spook_dom::{NodeData, ShadowOptions};
+
+    let mut doc = Document::new();
+    let root = doc.root();
+    let [light, deep, nested, host, last] = [(); 5].map(|_| doc.create_element("x-card", vec![]));
+    doc.append(root, last);
+    doc.insert_before(root, host, Some(last));
+    doc.append(host, light);
+    for (host, child) in [(host, nested), (nested, deep)] {
+        let shadow = doc.create(NodeData::ShadowRoot { host, options: ShadowOptions::default() });
+        doc.element_mut(host).unwrap().extra_mut().shadow_root = Some(shadow);
+        doc.append(shadow, child);
+    }
+    let mut expected = vec![host, nested, deep, light, last];
+    assert_eq!(doc.upgrade_candidates(root, "x-card", "x-card"), expected);
+    for _ in 0..32 {
+        let node = doc.create_element("x-card", vec![]);
+        doc.insert_before(root, node, Some(host));
+        expected.insert(expected.len() - 5, node);
+    }
+    assert_eq!(doc.upgrade_candidates(root, "x-card", "x-card"), expected);
+    doc.remove(host);
+    expected.drain(32..36);
+    assert_eq!(doc.upgrade_candidates(root, "x-card", "x-card"), expected);
+}
+
+#[test]
 fn insert_moves_and_keeps_links_consistent() {
     let mut doc = Document::new();
     let root = doc.root();
