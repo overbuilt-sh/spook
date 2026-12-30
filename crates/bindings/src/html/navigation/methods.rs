@@ -15,7 +15,9 @@ use std::rc::Rc;
 /// An object with two promises that are both rejected.
 fn failed(cx: &mut Cx, error: Error) -> JsResult {
     let Error::Exception(error) = error else { return Err(error) };
+    cx.hold(&[error]);
     let result = cx.vm.new_object();
+    cx.hold(&[result.into()]);
     for name in ["committed", "finished"] {
         let promise = promise_of(cx, Err(Error::Exception(error)));
         cx.put(result, name, promise);
@@ -30,6 +32,7 @@ fn refuse(cx: &mut Cx, name: &str, message: &str) -> JsResult {
 
 /// Copies the state that a script wants to keep with an entry.
 fn store(cx: &mut Cx, value: Value) -> JsResult<Stored> {
+    cx.hold(&[value]);
     structured_clone::store_for_storage(cx, value).map(Stored::new)
 }
 
@@ -83,12 +86,14 @@ pub fn navigate(cx: &mut Cx) -> JsResult {
     let window = own(cx)?;
     let address = cx.string(0)?;
     let options = cx.dict(1)?;
-    let history = cx.member_string(options, "history")?.unwrap_or_else(|| "auto".to_owned());
+    // Web IDL converts inherited members first, then each own member in
+    // lexical order. A bad enum stops conversion before the state getter.
     let info = info(cx, options)?;
-    let state = cx.member(options, "state")?;
+    let history = cx.member_string(options, "history")?.unwrap_or_else(|| "auto".to_owned());
     if !matches!(history.as_str(), "auto" | "push" | "replace") {
         return cx.type_error("There is no such way to change the history");
     }
+    let state = cx.member(options, "state")?;
     let document = window.document.get();
     let Some(url) = cx.world.resolve_utf8(document, &address) else {
         return refuse(cx, "SyntaxError", &format!("'{address}' is not a valid address"));
@@ -139,12 +144,18 @@ pub fn reload(cx: &mut Cx) -> JsResult {
     let options = cx.dict(0)?;
     let info = info(cx, options)?;
     let state = match cx.member(options, "state")?.map(|state| store(cx, state)).transpose() {
-        Ok(state) => state.or_else(|| window.navigable.entries.current().and_then(|entry| entry.own)),
+        Ok(state) => state,
         Err(error) => return failed(cx, error),
     };
     if let Some(reason) = objection(&window) {
         return refuse(cx, "InvalidStateError", reason);
     }
+    let state = state.or_else(|| {
+        if !is_enabled(&window) {
+            return None;
+        }
+        window.navigable.entries.current().filter(|entry| entry.origin == window.origin)?.own
+    });
     let tracker = Tracker::new(cx, &window, info);
     *window.navigation.upcoming.borrow_mut() = Some(tracker.clone());
     cx.in_realm(window.realm, |cx| location::reload_with(cx, state));
