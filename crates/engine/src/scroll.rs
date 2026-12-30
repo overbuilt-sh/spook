@@ -192,6 +192,8 @@ pub struct Sticky {
     /// What it never leaves. Set if that is all that a box scrolls.
     inside: Rect,
     fills: Option<u32>,
+    /// First mover inside the table grid. Earlier movers shift the grid too.
+    table_start: Option<u32>,
     /// How far from the edges it wants to be at least.
     insets: Edges<Option<f32>>,
 }
@@ -240,8 +242,8 @@ struct Around {
     content: Rect,
     /// Set if that is all that a box scrolls.
     fills: Option<u32>,
-    /// That of a table for its parts.
-    table: Option<Rect>,
+    /// The table grid and the first mover belonging to its contents.
+    table: Option<(Rect, u32)>,
     linear: [f32; 4],
 }
 
@@ -369,7 +371,7 @@ impl Tree {
                 height: (port.height - top - bottom).max(0.0),
             };
             if style.display.is_table() || !style.display.is_table_part() {
-                around.table = style.display.is_table().then_some(port);
+                around.table = style.display.is_table().then_some((port, self.movers.len() as u32));
             }
         }
 
@@ -486,7 +488,12 @@ impl Tree {
         let style = &fragment.style;
         let port = self.port(self.scroller_around(link.mover));
         let width = around.content.width;
-        let margin = style.margin.map(|margin| margin.resolve(width).unwrap_or(0.0));
+        // Margins do not apply to internal table boxes (CSS 2 §8.3).
+        let margin = if style.display.is_table_part() && style.display != Display::Caption {
+            Edges::all(0.0)
+        } else {
+            style.margin.map(|margin| margin.resolve(width).unwrap_or(0.0))
+        };
         let Edges { top, right, bottom, left } = &style.inset;
         let insets = Edges {
             top: top.resolve(port.height),
@@ -495,12 +502,14 @@ impl Tree {
             left: left.resolve(port.width),
         };
         let (mut inside, mut fills) = (around.content, around.fills);
+        let mut table_start = None;
         if let Some(area) = fragment.scrolling.as_ref().and_then(|scrolling| scrolling.area) {
             (inside, fills) = (area.translate(rect.x, rect.y), None);
-        } else if let Some(table) = around.table.filter(|_| style.display.is_table_part()) {
+        } else if let Some((table, first)) = around.table.filter(|_| style.display.is_table_part()) {
             (inside, fills) = (table, None);
+            table_start = Some(first);
         }
-        Sticky { rect, margin, inside, fills, insets }
+        Sticky { rect, margin, inside, fills, table_start, insets }
     }
 
     /// The box that scrolls the content of a mover, itself included.
@@ -691,15 +700,23 @@ impl Tree {
         };
         // Others around it may have moved it already.
         let mut moved = [0.0; 2];
+        let mut within_table = [0.0; 2];
         let mut next = link.mover;
         while next != scroller
             && let Some(index) = next
         {
             let by = shifts[index as usize];
             moved = [moved[0] + by[0], moved[1] + by[1]];
+            if sticky.table_start.is_some_and(|first| index >= first) {
+                within_table = moved;
+            }
             next = self.movers[index as usize].around.mover;
         }
         let Sticky { rect, margin, inside, insets, .. } = sticky;
+        // Rows, row groups and cells share the table's containing block.
+        // Account for movement already supplied by enclosing tracks when
+        // limiting the extra shift. Movement of the table itself cancels out.
+        let inside = inside.translate(-within_table[0], -within_table[1]);
         let axis = |start: f32, size: f32, area: [f32; 2], view: [f32; 2], margins: [f32; 2], wanted| {
             let [before, after]: [Option<f32>; 2] = wanted;
             let least = (area[0] - (start - margins[0])).min(0.0);
