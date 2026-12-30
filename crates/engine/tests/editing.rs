@@ -3447,6 +3447,82 @@ fn nested_paste_undo_supersedes_keyboard_deletion_and_preserves_redo() {
 }
 
 #[test]
+fn indent_and_outdent_move_adjacent_items_together_and_preserve_existing_children() {
+    for tag in ["ol", "ul"] {
+        let mut page = load(&format!(
+            "<div id=q contenteditable><{tag}><li>A<{tag}><li>old</li></{tag}></li>\
+             <li><b>B</b></li><li>C</li><li>D</li></{tag}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const original=q.innerHTML, list=q.firstChild, b=list.children[1], c=list.children[2];
+             getSelection().setBaseAndExtent(c.firstChild,1,b.firstChild.firstChild,0)",
+        );
+        let nested = format!(
+            "<{tag}><li>A<{tag}><li>old</li><li><b>B</b></li><li>C</li></{tag}></li><li>D</li></{tag}>"
+        );
+        assert_eq!(run(&mut page, "document.execCommand('indent')"), "true");
+        assert_eq!(run(&mut page, "q.innerHTML"), nested);
+        assert_eq!(run(&mut page, "document.execCommand('outdent')"), "true");
+        assert_eq!(run(&mut page, "q.innerHTML===original && b.nextSibling===c"), "true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), nested);
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        let redo = Modifiers { shift: true, ..COMMAND };
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), nested);
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    }
+}
+
+#[test]
+fn outdent_preserves_the_order_of_unselected_following_items() {
+    let mut page = load(
+        "<div id=q contenteditable><ul><li>A<ol><li>B</li><li>C</li><li>D</li></ol></li>\
+         <li>E</li></ul></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const inner=q.querySelector('ol'); getSelection().setBaseAndExtent(inner,0,inner,2);
+         document.execCommand('outdent')",
+    );
+    assert_eq!(
+        run(&mut page, "q.innerHTML"),
+        "<ul><li>A</li><li>B</li><li>C<ol><li>D</li></ol></li><li>E</li></ul>"
+    );
+}
+
+#[test]
+fn adjacent_item_commands_and_replay_recheck_locked_descendants() {
+    let mut page = load(
+        "<div id=q contenteditable><ul><li>A</li><li>B</li><li>C<span id=t>tail</span></li></ul></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const list=q.firstChild, original=q.innerHTML;
+         getSelection().setBaseAndExtent(list.children[1].firstChild,0,list.lastChild.firstChild,1);
+         const lock=()=>t.contentEditable='false', unlock=()=>t.removeAttribute('contenteditable');
+         let edits=0; q.oninput=()=>edits++; lock()",
+    );
+    assert_eq!(run(&mut page, "document.execCommand('indent')"), "false");
+    assert_eq!(run(&mut page, "unlock(); q.innerHTML===original && edits===0"), "true");
+    run(&mut page, "document.execCommand('indent'); const nested=q.innerHTML; lock()");
+    assert_eq!(run(&mut page, "document.execCommand('outdent')"), "false");
+    for redo in [false, true] {
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        run(&mut page, "lock()");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "edits"), if redo { "2" } else { "1" });
+        run(&mut page, "unlock()");
+        press(&mut page, "z", modifiers);
+        let check = if redo { "q.innerHTML===nested" } else { "q.innerHTML===original" };
+        assert_eq!(run(&mut page, check), "true");
+    }
+}
+
+#[test]
 fn enter_after_styled_nested_text_splits_then_exits_one_level() {
     for (outer, inner) in [("ol", "ul"), ("ul", "ol")] {
         let mut page = load(&format!(

@@ -83,7 +83,10 @@ impl History {
             let Some(step) = steps.last() else { return false };
             let tree = cx.world.document.borrow();
             let link = matches!(step.kind, "insertLink" | "unlink");
-            let list = matches!(step.kind, "insertOrderedList" | "insertUnorderedList");
+            let list = matches!(
+                step.kind,
+                "insertOrderedList" | "insertUnorderedList" | "formatIndent" | "formatOutdent"
+            );
             if (link || list || step.kind.starts_with("format"))
                 && super::nodes::takes_only_text(&tree, boundary)
             {
