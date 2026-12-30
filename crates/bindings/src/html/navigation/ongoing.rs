@@ -657,6 +657,51 @@ pub const ACTIVATION: Interface = interface("NavigationActivation").members(&[
     }),
 ]);
 
+/// Tells a document that another one takes its place, and which, if it may know:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#fire-the-pageswap-event>
+pub fn swap(cx: &mut Cx, window: &Rc<Window>, to: Option<(Url, Kind)>) {
+    window.is_leaving.set(true);
+    if !crate::window::listens(cx, window, "pageswap") {
+        return;
+    }
+    cx.in_realm(window.realm, |cx| {
+        let activation = to.map(|(url, kind)| upcoming(cx, window, url, &kind));
+        let activation = activation.and_then(Result::ok).unwrap_or(Value::Null);
+        cx.hold(&[activation]);
+        let fields = [("activation", activation)];
+        let event = events::create(cx, "PageSwapEvent", "pageswap", [false; 3], &fields);
+        events::dispatch_as(cx, window.this.into(), event, true);
+    });
+}
+
+/// How the next document comes here, for the one that is still there.
+fn upcoming(cx: &mut Cx, window: &Rc<Window>, url: Url, kind: &Kind) -> JsResult {
+    let (Some(from), Some(old)) = (current(cx, window), window.navigable.entries.current()) else {
+        return Ok(Value::Null);
+    };
+    cx.hold(&[from]);
+    let entry = match kind {
+        Kind::Reload => from,
+        Kind::Traverse(id) => {
+            let is_meant = |entry: &&Entry| entry.id == *id && entry.origin == window.origin;
+            let entry = window.navigable.entries.all.borrow().iter().find(is_meant).cloned();
+            let Some(entry) = entry else { return Ok(Value::Null) };
+            wrap(cx, window, &entry)
+        }
+        Kind::New | Kind::Replace => {
+            let mut entry = Entry::new(url, session::next_serial());
+            entry.origin = window.origin.clone();
+            if *kind == Kind::Replace {
+                entry.key = old.key;
+            }
+            cx.create("NavigationHistoryEntry", super::entry::HistoryEntry::new(window, entry))?
+        }
+    };
+    cx.hold(&[entry]);
+    let activation = Activation { from: from.into(), entry: entry.into(), kind: name_of(kind).into() };
+    cx.create("NavigationActivation", activation)
+}
+
 pub fn activation(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
     let known = window.navigation.activation.borrow().clone();
     let Some((kind, from, entry)) = known else { return Ok(Value::Null) };

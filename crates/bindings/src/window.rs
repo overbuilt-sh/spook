@@ -4,7 +4,7 @@ use crate::animations::Objects;
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::{events, range};
-use crate::embedder::{Dialog, Embedder, Entry, Past, Policies, Request, State};
+use crate::embedder::{Dialog, Embedder, Entry, Kind, Past, Policies, Request, State};
 use crate::fetch;
 use crate::fetch::blob::Owner;
 use crate::fetch::streaming;
@@ -716,20 +716,52 @@ pub fn may_traverse(vm: &mut Vm, world: &Rc<World>, entry: &Entry) -> bool {
     world.task(vm, |cx| session::may_traverse(cx, entry))
 }
 
-/// The document is left, or comes back as it was.
-pub fn shown(vm: &mut Vm, world: &Rc<World>, is_shown: bool) {
-    world.task(vm, |cx| page_transition(cx, is_shown));
+/// The document is left for one at an address, or for what it may not know. It
+/// may come back as it was.
+pub fn left(vm: &mut Vm, world: &Rc<World>, to: Option<(Url, Kind)>) {
+    world.task(vm, |cx| {
+        let window = cx.window();
+        let to = to.filter(|(url, _)| url.origin() == window.origin);
+        navigation::swap(cx, &window, to);
+        page_transition(cx, false);
+    });
 }
 
+/// Tells the page and all of its frames.
 pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
-    let window = cx.window();
     let kind = if is_shown { "pageshow" } else { "pagehide" };
-    let values = [("persisted", Value::TRUE)];
-    let event = crate::dom::events::create(cx, "PageTransitionEvent", kind, [false; 3], &values);
-    window.is_leaving.set(!is_shown);
-    crate::dom::events::dispatch_as(cx, window.this.into(), event, true);
-    // It may come back.
-    window.is_leaving.set(false);
+    let windows = windows_in(cx, &cx.world.main());
+    for window in &windows {
+        window.is_leaving.set(!is_shown);
+        if is_shown {
+            window.rendering.returned();
+        }
+    }
+    for window in &windows {
+        // Nobody has seen the first document of a frame.
+        if window.is_closed.get() || window.navigable.is_initial.get() && !window.navigable.is_top() {
+            continue;
+        }
+        cx.in_realm(window.realm, |cx| {
+            let values = [("persisted", Value::TRUE)];
+            let event = events::create(cx, "PageTransitionEvent", kind, [false; 3], &values);
+            events::dispatch_as(cx, window.this.into(), event, true);
+        });
+    }
+    // They may come back.
+    windows.iter().for_each(|window| window.is_leaving.set(false));
+}
+
+/// Tells a document that it is about to be seen:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#reveal>
+pub fn reveal(vm: &mut Vm, world: &Rc<World>, window: &Rc<Window>) {
+    if !listens(&Cx::new(vm, world), window, "pagereveal") {
+        return;
+    }
+    world.run_for(vm, Some(&Rc::downgrade(window)), &[], |cx| {
+        let event = events::create(cx, "PageRevealEvent", "pagereveal", [false; 3], &[]);
+        events::dispatch_as(cx, cx.window().this.into(), event, true);
+    });
 }
 
 /// Tells a page and its frames that it is about to be printed, or was:
@@ -763,7 +795,24 @@ pub fn may_object(vm: &mut Vm, world: &Rc<World>) -> bool {
 }
 
 fn wants_to_know(cx: &Cx, window: &Window) -> bool {
-    cx.listeners(window.this.into()).iter().any(|listener| *listener.kind == *"beforeunload")
+    listens(cx, window, "beforeunload")
+}
+
+pub fn listens(cx: &Cx, window: &Window, kind: &str) -> bool {
+    cx.listeners(window.this.into()).iter().any(|listener| *listener.kind == *kind)
+}
+
+/// The windows of a frame or page and of all that is in it, from the outside.
+fn windows_in(cx: &Cx, navigable: &Rc<Navigable>) -> Vec<Rc<Window>> {
+    let mut inside: Vec<_> = {
+        let all = cx.world.navigables.borrow();
+        let is_inside = |other: &&Rc<Navigable>| {
+            Rc::ptr_eq(other, navigable) || other.around().any(|around| Rc::ptr_eq(&around, navigable))
+        };
+        all.iter().filter(is_inside).cloned().collect()
+    };
+    inside.sort_by_key(|navigable| navigable.around().count());
+    inside.iter().filter_map(|navigable| navigable.window()).collect()
 }
 
 /// Tells a window that it may be left. Returns whether that has to wait for
@@ -786,15 +835,7 @@ fn object(cx: &mut Cx, window: &Rc<Window>) -> bool {
 /// Whether a frame or an opened window, with all that is in it, can go away.
 /// The user is asked if that loses something.
 pub fn may_leave(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
-    let mut inside: Vec<_> = {
-        let all = cx.world.navigables.borrow();
-        let is_inside = |other: &&Rc<Navigable>| {
-            Rc::ptr_eq(other, navigable) || other.around().any(|around| Rc::ptr_eq(&around, navigable))
-        };
-        all.iter().filter(is_inside).cloned().collect()
-    };
-    inside.sort_by_key(|navigable| navigable.around().count());
-    let windows: Vec<_> = inside.iter().filter_map(|navigable| navigable.window()).collect();
+    let windows = windows_in(cx, navigable);
     windows.iter().for_each(|window| window.is_asked.set(true));
     let mut needs_answer = false;
     for window in &windows {

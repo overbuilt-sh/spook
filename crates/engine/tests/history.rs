@@ -2250,6 +2250,33 @@ fn cached_page_restores_state_before_pageshow_and_keeps_disposed_entries() {
     assert_eq!(page.evaluate("log.join('|')").unwrap(), ["true,3,true,4,-1,2"; 3].join("|"));
 }
 
+#[test]
+fn frames_of_a_cached_page_hear_that_it_left_and_came_back() {
+    let site = serve(|path| {
+        let frame = if path == "/start" { "<iframe id=f src=/inner></iframe>" } else { "" };
+        html(path, frame)
+    });
+    let mut page = at(site.join("/start").unwrap());
+    expect(&mut page, "f.contentDocument.title", "/inner");
+    page.wait();
+    page.evaluate(
+        "for (const [name, w] of [['page', window], ['frame', f.contentWindow]])
+             for (const kind of ['pageswap', 'pagehide', 'pageshow', 'pagereveal'])
+                 w.addEventListener(kind, e => log.push([name, kind, e.persisted].join(' '))); 0",
+    )
+    .unwrap();
+    page.navigate(site.join("/away").unwrap());
+    page.wait();
+    page.go_back();
+    page.wait();
+    expect(
+        &mut page,
+        "log.join()",
+        "page pageswap ,page pagehide true,frame pagehide true,page pageshow true,frame pageshow true,\
+         page pagereveal ,frame pagereveal ",
+    );
+}
+
 fn static_history_site() -> Url {
     serve(|path| {
         let body = format!("<!doctype html><title>{path}</title><body>static");

@@ -298,6 +298,15 @@ pub const HASH_CHANGE_EVENT: Interface =
 pub const POP_STATE_EVENT: Interface =
     event("PopStateEvent", &[Field("state", Any), Field("hasUAVisualTransition", Bool)]);
 
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-pageswapevent-interface>
+///
+/// No view transition goes from one document to another yet.
+pub const PAGE_SWAP_EVENT: Interface =
+    event("PageSwapEvent", &[Field("activation", Object), Field("viewTransition", Object)]);
+
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-pagerevealevent-interface>
+pub const PAGE_REVEAL_EVENT: Interface = event("PageRevealEvent", &[Field("viewTransition", Object)]);
+
 pub const PAGE_TRANSITION_EVENT: Interface = event("PageTransitionEvent", &[Field("persisted", Bool)]);
 
 /// <https://w3c.github.io/webappsec-csp/#violation-events>

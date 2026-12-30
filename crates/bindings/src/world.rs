@@ -1228,6 +1228,11 @@ impl World {
         if windows.is_empty() {
             return;
         }
+        for window in &windows {
+            if window.rendering.reveal() && !self.is_worker() {
+                crate::window::reveal(vm, self, window);
+            }
+        }
         for window in windows.iter().filter(|window| window.autofocus.is_waiting()) {
             self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
         }
@@ -1341,7 +1346,7 @@ impl World {
         let (mut has_new, mut has_any) = (false, false);
         for window in self.open_windows() {
             let has_begun = window.rendering.has_begun();
-            has_new |= !has_begun && !rendering::is_blocked(self, &window);
+            has_new |= !has_begun && !rendering::is_blocked(self, &window) || window.rendering.wants_reveal();
             has_any |= window.rendering.has_frames();
         }
         has_new

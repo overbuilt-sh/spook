@@ -618,12 +618,12 @@ fn forget_plans(cx: &Cx, form: NodeId) {
 ///
 /// Returns when its scripts were told, and when they were done with that.
 fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
-    // Nobody has seen the first document of a window.
-    let is_initial = window.navigable.is_initial.get();
+    // Most of the time, nobody has seen the first document of a window.
+    let is_unknown = window.navigable.is_initial.get() && cx.listeners(window.this.into()).is_empty();
     let mut before = Instant::now();
     window.is_leaving.set(true);
     cx.in_realm(window.realm, |cx| {
-        if is_initial {
+        if is_unknown {
             return;
         }
         let fields = [("persisted", Value::FALSE)];
@@ -693,6 +693,17 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     if let Some(old) = &old {
         if !navigable.is_initial.get() {
             saved = navigable.entries.snapshot(cx, old, &origin.coming.kind);
+        }
+        let is_own = match creator.filter(|_| origin.url.scheme() == "about") {
+            Some(creator) => creator.origin == old.origin,
+            None => origin.url.origin() == old.origin,
+        };
+        let is_direct = origin.load.as_ref().is_none_or(|load| load.is_direct);
+        let to = (is_own && is_direct).then(|| (origin.url.clone(), origin.coming.kind.clone()));
+        navigation::swap(cx, old, to);
+        if navigable.is_closed.get() {
+            cx.world.clone().close_realm(cx.vm, old);
+            return;
         }
         let (before, after) = leave(cx, old);
         left = (!navigable.is_initial.get()).then(|| (before, after, old.origin.clone()));

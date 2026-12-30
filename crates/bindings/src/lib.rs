@@ -79,7 +79,7 @@ pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
 pub use webidl::Cx;
 pub use window::{
-    Origin, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds, shown,
+    Origin, left, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds,
     traversed,
 };
 pub use world::{World, resolve_in};
@@ -113,6 +113,8 @@ const MAIN: &[&Interface] = &[
     &dom::ui_events::HASH_CHANGE_EVENT,
     &dom::ui_events::POP_STATE_EVENT,
     &dom::ui_events::PAGE_TRANSITION_EVENT,
+    &dom::ui_events::PAGE_SWAP_EVENT,
+    &dom::ui_events::PAGE_REVEAL_EVENT,
     &dom::ui_events::SECURITY_POLICY_VIOLATION_EVENT,
     &html::trusted_types::HTML,
     &html::trusted_types::SCRIPT,

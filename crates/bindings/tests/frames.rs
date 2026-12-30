@@ -124,6 +124,38 @@ fn frames_hear_that_they_may_be_left() {
 }
 
 #[test]
+fn documents_hear_what_takes_their_place_and_when_they_are_seen() {
+    let mut page = Page::new(
+        "<iframe id=a src=a.html></iframe>",
+        &[
+            (
+                "a.html",
+                "<script>const say = parent.console.log;
+                 onpagereveal = e => say(e instanceof PageRevealEvent, e.viewTransition);
+                 requestAnimationFrame(() => say('frame'));
+                 onpageswap = e => {
+                     const { activation: { from, entry, navigationType }, viewTransition } = e;
+                     say(e instanceof PageSwapEvent, from === navigation.currentEntry, entry.url.slice(-7),
+                         entry.sameDocument, entry.index, navigationType, viewTransition);
+                 };
+                 onpagehide = () => say('hidden')</script>",
+            ),
+            ("b.html", ""),
+        ],
+    );
+    assert_eq!(page.log(), "true null\nframe");
+    let log = page.run("a.contentWindow.location = 'b.html'");
+    assert_eq!(log, "true true /b.html false -1 push null\nhidden");
+    let log = page.run(
+        "const first = document.body.appendChild(document.createElement('iframe'));
+         for (const kind of ['pageswap', 'pagehide'])
+             first.contentWindow['on' + kind] = e => console.log(kind, e.activation);
+         first.srcdoc = 'text'",
+    );
+    assert_eq!(log, "pageswap null\npagehide undefined");
+}
+
+#[test]
 fn adopted_controls_keep_their_original_event_constructors() {
     let mut page = Page::new("<iframe id=a></iframe><iframe id=b></iframe>", &[]);
     let log = page.run(
