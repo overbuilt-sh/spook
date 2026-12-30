@@ -2097,6 +2097,19 @@ fn authored_cue_geometry_and_live_edits_move_only_the_overlay() {
     };
     let [_, _, right, bottom] = bounds(&mut page);
     assert!(right < 32 && bottom < 24);
+    // Render directly after script, without pumping timers or media tasks.
+    let frames = "v.getVideoPlaybackQuality().totalVideoFrames";
+    let before = page.evaluate(frames).unwrap();
+    page.evaluate("c.text = ''; c.text = 'MMMM'").unwrap();
+    assert!(bounds(&mut page)[2] > right);
+    page.evaluate("c.line = 3; c.line = 5").unwrap();
+    assert!(bounds(&mut page)[1] > bottom);
+    page.evaluate("c.position = 50").unwrap();
+    assert!(bounds(&mut page)[0] >= 64);
+    page.evaluate("c.text = 'Hi'; c.position = 0; c.line = 0").unwrap();
+    assert_eq!(bounds(&mut page)[2..], [right, bottom]);
+    assert_eq!(page.evaluate(frames).unwrap(), before);
+    assert_eq!(page.evaluate("v.paused && v.currentTime === 0 && changes === 0").unwrap(), "true");
     edit(&mut page, "c.align = 'right'");
     let [left, _, right, _] = bounds(&mut page);
     assert!(left >= 32 && right < 64);

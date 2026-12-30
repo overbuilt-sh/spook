@@ -198,11 +198,11 @@ impl Cue {
         }
     }
 
-    fn redraw(&self, cx: &Cx) {
+    fn redraw(&self, cx: &mut Cx) {
         if let Some(track) = cx.state_of::<super::Track>(self.track.get())
             && track.mode.get() == "showing"
         {
-            super::timeline::changed(cx, &track);
+            super::timeline::redraw(cx, &track);
         }
     }
 
