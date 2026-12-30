@@ -240,7 +240,10 @@ fn reach(fragment: &Fragment, area: Rect, [x, y]: [f32; 2]) -> Rect {
     let padding = style.padding.map(|side| side.resolve(width));
     let mut all = [area.x, area.y, area.x + area.width, area.y + area.height];
     for child in &fragment.children {
-        if child.style.position.leaves_flow() || matches!(child.content, FragmentContent::OutOfFlow(_)) {
+        if child.style.position.leaves_flow()
+            || matches!(child.content, FragmentContent::OutOfFlow(_))
+            || fragment.is_legend(child)
+        {
             continue;
         }
         let rect = child.rect.translate(x, y);
@@ -377,6 +380,16 @@ impl Layout<'_> {
             (whole, split) = (Some(split[own].area()), &split[own + 1..]);
             is_part = true;
         }
+        // The room that a fieldset makes for its legend is like a border to all
+        // but the legend.
+        let mut beside = fragment.cut.as_deref().filter(|cut| cut.legend.is_some()).map(|cut| {
+            let mut beside = around;
+            if fragment.style.contains_absolute() {
+                let area = inside_of(fragment.rect, cut.whole.border).translate(x, y);
+                beside.contain((area, area), fragment, fragment.style.writing == around.writing);
+            }
+            beside
+        });
         if fragment.is_box() && fragment.style.contains_absolute() {
             let area = whole.unwrap_or_else(|| padding_box(fragment).translate(x, y));
             let is_asked = self.anchors.is_known() && fragment.scrolling.is_some();
@@ -386,6 +399,7 @@ impl Layout<'_> {
         let mut corner = [rect.x, rect.y];
         if fragment.style.writing != around.writing && !fragment.children.is_empty() {
             around = around.turned(rect, fragment.style.writing);
+            beside = beside.map(|beside| beside.turned(rect, fragment.style.writing));
             corner = [0.0; 2];
         }
         if fragment.children.summary().is_open {
@@ -413,8 +427,13 @@ impl Layout<'_> {
                 Self::find_split(&fragment.children, corner, fragment.style.rtl, &mut found);
             }
             let split = if is_part { split } else { &found };
+            let legend = fragment.legend().and_then(|legend| legend.node);
             fragment.children.edit(|children| {
-                children.iter_mut().for_each(|child| self.settle_in(child, corner, around, split));
+                for child in children {
+                    let is_legend = legend.is_some() && child.node == legend;
+                    let around = beside.filter(|_| is_legend).unwrap_or(around);
+                    self.settle_in(child, corner, around, split);
+                }
             });
         }
     }
@@ -724,7 +743,10 @@ impl Line<'_> {
 }
 
 fn padding_box(fragment: &Fragment) -> Rect {
-    let (rect, border) = (fragment.rect, fragment.border);
+    inside_of(fragment.rect, fragment.border)
+}
+
+fn inside_of(rect: Rect, border: Edges<f32>) -> Rect {
     Rect {
         x: rect.x + border.left,
         y: rect.y + border.top,

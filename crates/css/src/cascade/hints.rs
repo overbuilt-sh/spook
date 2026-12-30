@@ -4,16 +4,20 @@
 use crate::syntax::parse_declarations;
 use crate::values::{Declaration, Longhand};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
+use spook_encoding::Encoding;
+use std::borrow::Cow;
 use std::fmt::Write;
 
 /// The declarations that an element's attributes stand for.
 ///
 /// `container` is what shows the document in another one, if anything does.
+/// `encoding` is that of the document.
 pub fn hints(
     document: &Document,
     id: NodeId,
     element: &Element,
     container: Option<&Element>,
+    encoding: Encoding,
 ) -> Vec<Declaration> {
     if element.namespace == Namespace::Svg {
         let mut found = super::presentation::attributes(element, document.kind(id).mode == Mode::Quirks);
@@ -122,8 +126,11 @@ pub fn hints(
                 color(&mut css, "background-color", value)
             }
             // Quoted as a whole, so nothing in it can end the string.
-            "background" if tag == "body" || tag == "table" || is_cell => {
+            "background"
+                if is_cell || matches!(tag, "body" | "table" | "tr" | "thead" | "tbody" | "tfoot") =>
+            {
                 let address = value.replace(['"', '\\', '\n', '\r', '\u{c}'], "");
+                let address = with_query_in(encoding, &address);
                 write!(css, "background-image:url(\"{address}\");")
             }
             "text" if tag == "body" => color(&mut css, "color", value),
@@ -136,7 +143,8 @@ pub fn hints(
                 Some(size) => write!(css, "font-size:{size};"),
                 None => Ok(()),
             },
-            "align" => {
+            // The one of a legend is about where it goes, not the text in it.
+            "align" if tag != "legend" => {
                 let value = value.to_ascii_lowercase();
                 match (value.as_str(), tag) {
                     ("left" | "right", _) if is_image || tag == "table" => write!(css, "float:{value};"),
@@ -192,6 +200,48 @@ pub fn hints(
         }
     }
     if css.is_empty() { Vec::new() } else { parse_declarations(&css) }
+}
+
+/// An address as it means the same in a style sheet, where a query is always in
+/// UTF-8 and not in the document's encoding.
+fn with_query_in(encoding: Encoding, address: &str) -> Cow<'_, str> {
+    let (whole, fragment) = address.split_at(address.find('#').unwrap_or(address.len()));
+    let Some((path, query)) = whole.split_once('?') else { return address.into() };
+    // Only addresses of these kinds, or without one, are for old servers.
+    let is_old = path.split_once(':').is_none_or(|(kind, _)| {
+        ["http", "https", "ftp", "file"].iter().any(|old| kind.eq_ignore_ascii_case(old))
+            || kind.contains('/')
+    });
+    if encoding.for_output() == Encoding::Utf8 || !is_old {
+        return address.into();
+    }
+    let mut out = format!("{path}?");
+    for byte in spook_encoding::encode_query(encoding, query) {
+        match byte {
+            b'!' | b'$'..=b'&' | b'('..=b';' | b'=' | b'?'..=b'[' | b']'..=b'~' => out.push(byte.into()),
+            b'\\' => out.push_str("\\\\"),
+            _ => _ = write!(out, "%{byte:02X}"),
+        }
+    }
+    (out + fragment).into()
+}
+
+#[test]
+fn queries_of_addresses_are_in_the_encoding_of_the_document() {
+    let [cyrillic, japanese] =
+        ["windows-1251", "iso-2022-jp"].map(|name| Encoding::from_label(name).unwrap());
+    for (encoding, address, expected) in [
+        (Encoding::Utf8, "a?\u{ff}", "a?\u{ff}"),
+        (Encoding::Utf16Be, "a?\u{ff}", "a?\u{ff}"),
+        (Encoding::WINDOWS_1252, "\u{ff}?\u{ff}%20&b #\u{ff}", "\u{ff}?%FF%20&b%20#\u{ff}"),
+        (Encoding::WINDOWS_1252, "a#?\u{ff}", "a#?\u{ff}"),
+        (Encoding::WINDOWS_1252, "HTTP://a.example/?\u{ff}", "HTTP://a.example/?%FF"),
+        (Encoding::WINDOWS_1252, "blob:a?\u{ff}", "blob:a?\u{ff}"),
+        (cyrillic, "?\u{ff}", "?%26%23255%3B"),
+        (japanese, "?日", "?%1B$BF|%1B(B"),
+    ] {
+        assert_eq!(with_query_in(encoding, address), expected, "{address}");
+    }
 }
 
 /// The `border` attribute of a table. Anything that is not a number is `1`.

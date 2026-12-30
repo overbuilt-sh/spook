@@ -80,6 +80,21 @@ impl StyleMap {
         self.entry(*id).map(|entry| &entry.style)
     }
 
+    /// Whether something does not show because an element around it skips what
+    /// is in it, or is a closed `<details>`.
+    pub fn is_skipped(&self, document: &Document, node: NodeId) -> bool {
+        let mut inner = node;
+        while let Some(outer) = document.flat_parent(inner) {
+            let skips =
+                |style: &Rc<ComputedStyle>| style.skips_content() || style.folds_away(document, inner);
+            if self.get(&outer).is_some_and(skips) {
+                return true;
+            }
+            inner = outer;
+        }
+        false
+    }
+
     pub fn reading_candidates(&self) -> impl Iterator<Item = (NodeId, &Rc<ComputedStyle>)> {
         self.reading.iter().filter_map(|id| Some((*id, self.get(id)?)))
     }
@@ -197,6 +212,15 @@ fn is_part_of_picture(element: &Element) -> bool {
     matches!(element.name.as_str(), "source" | "track")
 }
 
+/// The style that a child inherits from. All in a `<details>` but its summary
+/// is in its `::details-content`.
+fn passed_on<'a>(document: &Document, parent: &'a Rc<ComputedStyle>, child: NodeId) -> &'a Rc<ComputedStyle> {
+    match parent.details_content() {
+        Some(content) if !document.is_main_summary(child) => content,
+        _ => parent,
+    }
+}
+
 /// The slots that show what is in an element.
 fn slots_of(document: &Document, id: NodeId) -> Vec<NodeId> {
     let Some(shadow) = document.shadow_root(id) else { return Vec::new() };
@@ -226,7 +250,9 @@ impl ComputedStyle {
             items.any(|item| matches!(item, ContentItem::Attribute(_)))
         };
         let parts = self.parts.iter().flat_map(|parts| [&parts.before, &parts.after, &parts.marker]);
-        shows(self) || parts.flatten().any(|part| shows(part))
+        shows(self)
+            || parts.flatten().any(|part| shows(part))
+            || self.details_content().is_some_and(|content| content.shows_attributes())
     }
 }
 
@@ -717,6 +743,7 @@ impl Styles {
         let initial = engine.outermost(viewport);
         let parent = document.flat_parent(node).filter(|parent| *parent != root);
         let parent = parent.map_or(Some(&initial), |parent| self.map.get(&parent))?;
+        let parent = passed_on(document, parent, node);
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
         Some(engine.compute((&context, &self.map), node, &matches.into(), parent, top.map(|top| &**top)).0)
     }
@@ -734,6 +761,7 @@ impl Styles {
         let entry = self.map.entry(node)?;
         let initial = engine.outermost(viewport);
         let parent = document.flat_parent(node).and_then(|parent| self.map.get(&parent)).unwrap_or(&initial);
+        let parent = passed_on(document, parent, node);
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
         let context = Context {
             document: &Tree::with(document, known),
@@ -1947,7 +1975,7 @@ impl Styles {
                 let parent = match document.flat_parent(id) {
                     Some(parent) if parent == root => &initial,
                     Some(parent) => match self.map.get(&parent) {
-                        Some(style) => style,
+                        Some(style) => passed_on(document, style, id),
                         None => continue,
                     },
                     None => continue,

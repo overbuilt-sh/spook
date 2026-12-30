@@ -616,6 +616,123 @@ fn old_encodings() {
     assert_eq!(load(url.join("plain").unwrap()).evaluate("document.charset").as_deref(), Ok("windows-1252"));
 }
 
+#[test]
+fn a_long_head_can_still_tell_its_encoding() {
+    let head = format!("<script>'<meta charset=big5>'</script>{}", " ".repeat(3000));
+    let page = |rest: &str| &*Box::leak(format!("{head}{rest}<body><a href='?\u{e9}'>").into_boxed_str());
+    let url = serve(Box::leak(Box::new([
+        ("/", "text/html", page("<meta charset=koi8-r>")),
+        ("/late", "text/html", page("</head><meta charset=koi8-r>")),
+    ])));
+    let mut found = load(url.clone());
+    assert_eq!(found.evaluate("document.characterSet").as_deref(), Ok("KOI8-R"));
+    let mut late = load(url.join("late").unwrap());
+    assert_eq!(late.evaluate("document.characterSet").as_deref(), Ok("windows-1252"));
+    // Without a page around, nothing else tells it but the default.
+    found
+        .evaluate(
+            "seen = [];
+             for (const path of ['/', '/late']) {
+                 const request = new XMLHttpRequest();
+                 request.open('GET', path);
+                 request.responseType = 'document';
+                 request.onload = () => seen.push(path + request.response.characterSet);
+                 request.send();
+             } 0",
+        )
+        .unwrap();
+    found.wait();
+    assert_eq!(found.evaluate("seen.sort().join()").as_deref(), Ok("/KOI8-R,/lateUTF-8"));
+}
+
+#[test]
+fn addresses_in_attributes_are_in_the_encoding_of_the_document() {
+    let url = serve(&[
+        (
+            "/",
+            "text/html; charset=windows-1252",
+            "<link rel=stylesheet href='style?&#xFF;'><body><b>text</b><table><tr background='?&#xFF;'>",
+        ),
+        ("/style?%FF", "text/css", "b { color: rgb(1, 2, 3); background: url('?\\ff') }"),
+    ]);
+    let mut page = load(url);
+    let color = page.evaluate("getComputedStyle(document.querySelector('b')).color");
+    assert_eq!(color.as_deref(), Ok("rgb(1, 2, 3)"));
+    // Only what is in the style sheet itself is in UTF-8.
+    for (name, end) in [("b", "?%C3%BF\")"), ("tr", "?%FF\")")] {
+        let script = format!("getComputedStyle(document.querySelector('{name}')).backgroundImage");
+        let image = page.evaluate(&script).unwrap();
+        assert!(image.ends_with(end), "{image}");
+    }
+}
+
+#[test]
+fn event_sources_are_in_the_encoding_of_the_document() {
+    let mut page = load(serve(&[("/", "text/html; charset=windows-1252", "<body>")]));
+    let script = "source = new EventSource('?\\xFF'); source.close(); new URL(source.url).search";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("?%FF"));
+}
+
+#[test]
+fn servers_hear_of_followed_links() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        const PAGE: &str = "<body><a href='#to' ping='/a?&#xFF; mailto:b\n/c'>link</a>";
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let lines: Vec<String> =
+                reader.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+            let header = |name: &str| {
+                let found = lines
+                    .iter()
+                    .find_map(|line| line.split_once(": ").filter(|(own, _)| own.eq_ignore_ascii_case(name)));
+                found.map_or("none", |(_, value)| value).to_owned()
+            };
+            let mut sent = String::new();
+            let length = header("content-length").parse().unwrap_or(0);
+            let _ = reader.by_ref().take(length).read_to_string(&mut sent);
+            if lines.first().is_some_and(|line| line.starts_with("POST ")) {
+                let [kind, to, from, referrer] =
+                    ["content-type", "ping-to", "ping-from", "referer"].map(header);
+                let _ = tell.send(format!("{} {kind} {to} {from} {referrer} {sent}", lines[0]));
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=windows-1252\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                PAGE.len()
+            );
+        }
+    });
+    let mut page = load(url.clone());
+    page.evaluate("document.querySelector('a').click()").unwrap();
+    page.wait();
+    let mut heard = [(); 2].map(|()| told.recv_timeout(Duration::from_secs(10)).unwrap());
+    heard.sort();
+    let expected = |path: &str| format!("POST {path} HTTP/1.1 text/ping {url}#to {url} none PING");
+    assert_eq!(heard, ["/a?%FF", "/c"].map(expected));
+    assert_eq!(page.evaluate("location.hash").as_deref(), Ok("#to"));
+}
+
+#[test]
+fn processing_instructions_have_their_style_sheets() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            "application/xhtml+xml",
+            "<?xml-stylesheet href='style.css'?><?other href='style.css'?>\
+             <html xmlns='http://www.w3.org/1999/xhtml'><body/></html>",
+        ),
+        ("/style.css", "text/css", "body { color: red } p { color: lime }"),
+    ]));
+    let script = "const [first, second] = document.childNodes;
+        [first.sheet.cssRules.length, first.sheet.ownerNode === first,
+         first.sheet === document.styleSheets[0], second.sheet].map(String).join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("2,true,true,null"));
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]

@@ -601,9 +601,9 @@ impl Texts {
             });
             return;
         }
-        around.go_inside(movers, fragment, link);
+        let inside = around.inside(movers, fragment, link);
         for child in fragment.children.iter().filter(|child| leads(child)) {
-            self.walk(child, movers, around, leads);
+            self.walk(child, movers, inside(child), leads);
         }
         if let Some(node) = fragment.node.filter(|_| self.runs.len() > first) {
             let own = first..self.runs.len();
@@ -1637,6 +1637,7 @@ impl View {
                 | Display::InlineGridLanes
                 | Display::InlineGridLanesPair => 0,
                 Display::InlineTable | Display::InlineMath | Display::Cell => 0,
+                _ if styles.map().is_skipped(document, node) => return None,
                 _ if is_paragraph => 2,
                 _ => 1,
             })

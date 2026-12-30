@@ -1,6 +1,7 @@
 //! <https://dom.spec.whatwg.org/#interface-characterdata>
 
 use super::{mutation, parent_node, text};
+use crate::cssom::sheets;
 use crate::webidl::Member::{Attr, Get, Method};
 use crate::webidl::{Cx, Interface, interface};
 use spook_dom::{NodeData, NodeId};
@@ -115,14 +116,18 @@ pub const COMMENT: Interface = interface("Comment").extends("CharacterData").con
 });
 
 pub const PROCESSING_INSTRUCTION: Interface =
-    interface("ProcessingInstruction").extends("CharacterData").members(&[Get("target", |cx| {
-        let node = cx.this_node()?;
-        let target = match cx.world.document.borrow().data(node) {
-            Some(NodeData::ProcessingInstruction { target, .. }) => target.clone(),
-            _ => String::new(),
-        };
-        cx.new_string(&target)
-    })]);
+    interface("ProcessingInstruction").extends("CharacterData").members(&[
+        Get("target", |cx| {
+            let node = cx.this_node()?;
+            let target = match cx.world.document.borrow().data(node) {
+                Some(NodeData::ProcessingInstruction { target, .. }) => target.clone(),
+                _ => String::new(),
+            };
+            cx.new_string(&target)
+        }),
+        // https://drafts.csswg.org/cssom/#the-linkstyle-interface
+        Get("sheet", sheets::of_element),
+    ]);
 
 /// <https://dom.spec.whatwg.org/#concept-text-split>
 pub fn split(cx: &mut Cx, node: NodeId, offset: u32) -> JsResult<NodeId> {

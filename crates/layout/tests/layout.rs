@@ -2225,6 +2225,198 @@ fn controls_with_one_line_center_their_text() {
 }
 
 #[test]
+fn fieldsets_and_buttons_are_never_tables_or_list_items() {
+    let css = "body{margin:0} fieldset,button{margin:0;border:0;padding:0;min-height:0;font:20px/20px a}";
+    let width = |name: &str, display: &str| {
+        let body = format!("<{name} id=a style='display:{display}'>abc</{name}>");
+        let found = boxes(css, &body, "a");
+        assert_eq!(found.len(), 1, "{name} {display}");
+        found[0][2]
+    };
+    for display in ["block", "table", "table-row", "table-cell", "table-column", "list-item", "flow-root"] {
+        assert_eq!(width("fieldset", display), 200.0, "{display}");
+        // Buttons are only as wide as what is in them.
+        assert_eq!(width("button", display), 30.0, "{display}");
+    }
+    for display in ["inline", "inline-block", "inline-table", "inline-flex", "inline-grid"] {
+        assert_eq!(width("fieldset", display), 30.0, "{display}");
+        assert_eq!(width("button", display), 30.0, "{display}");
+    }
+    assert_eq!(width("fieldset", "flex"), 200.0);
+    assert_eq!(width("button", "flex"), 30.0);
+    // Margins stay inside of a fieldset.
+    let body = "<fieldset id=a><p style='margin:10px 0'>x</fieldset>";
+    assert_eq!(boxes(css, body, "a"), [[0.0, 0.0, 200.0, 40.0]]);
+}
+
+/// A fieldset and what is in it, without the default margins and padding.
+const FIELDSET: &str = "body{margin:0;font:20px/20px a} fieldset{margin:0;padding:0;border:10px solid}
+    legend{padding:0} c{display:block;height:10px}";
+
+#[test]
+fn legends_are_centered_over_the_border_of_their_fieldset() {
+    let place = |body: &str, id: &str| boxes(FIELDSET, body, id)[0];
+    let tall = "<fieldset id=f><legend id=l>abc</legend><c id=c></c></fieldset>";
+    assert_eq!(place(tall, "l"), [10.0, 0.0, 30.0, 20.0]);
+    assert_eq!(place(tall, "c"), [10.0, 20.0, 180.0, 10.0]);
+    assert_eq!(place(tall, "f"), [0.0, 0.0, 200.0, 40.0]);
+    // The border keeps its size, and starts further down.
+    let (_, tree) = run(FIELDSET, tall);
+    let mut borders = Vec::new();
+    whole_boxes(tree.root.as_ref().unwrap(), &mut borders);
+    assert_eq!(borders, [([0.0, -5.0], 35.0, 10.0)]);
+    // A smaller one is in the middle of the border.
+    let small = "<fieldset id=f><legend id=l style='height:4px'></legend><c id=c></c></fieldset>";
+    assert_eq!(place(small, "l")[1], 3.0);
+    assert_eq!(place(small, "c")[1], 10.0);
+    // Margins move it down, and what is below.
+    let far = "<fieldset id=f><legend id=l style='margin:5px 0 7px 9px'>a</legend><c id=c></c></fieldset>";
+    assert_eq!(place(far, "l"), [19.0, 5.0, 10.0, 20.0]);
+    assert_eq!(place(far, "c")[1], 32.0);
+}
+
+/// Where the boxes with the borders start, how high they are, and their upper border.
+fn whole_boxes(fragment: &Fragment, out: &mut Vec<([f32; 2], f32, f32)>) {
+    if let Some(cut) = &fragment.cut {
+        out.push((cut.at, cut.whole.rect.height, cut.whole.border.top));
+    }
+    fragment.children.iter().for_each(|child| whole_boxes(child, out));
+}
+
+#[test]
+fn legends_go_where_their_margins_and_alignment_say() {
+    let left = |fieldset: &str, legend: &str| {
+        let body = format!("<fieldset {fieldset}><legend id=l {legend}>abc</legend></fieldset>");
+        boxes(FIELDSET, &body, "l")[0][0]
+    };
+    // There are 180 pixels for one that is 30 wide.
+    assert_eq!(left("", ""), 10.0);
+    assert_eq!(left("", "align=center"), 85.0);
+    assert_eq!(left("", "align=right"), 160.0);
+    assert_eq!(left("dir=rtl", ""), 160.0);
+    assert_eq!(left("dir=rtl", "align=left"), 10.0);
+    assert_eq!(left("", "style='margin:0 auto'"), 85.0);
+    assert_eq!(left("", "style='margin:0 5px 0 auto'"), 155.0);
+    assert_eq!(left("style='padding:0 20px'", ""), 30.0);
+    // How text is aligned is not about it, nor what a flex container does.
+    assert_eq!(left("style='text-align:-webkit-center'", ""), 10.0);
+    assert_eq!(left("style='display:flex;justify-content:center'", ""), 10.0);
+}
+
+#[test]
+fn only_the_first_legend_in_the_flow_is_over_the_border() {
+    let top = |body: &str| boxes(FIELDSET, &format!("<fieldset>{body}</fieldset>"), "l")[0][1];
+    assert_eq!(top("x<legend id=l>a</legend>"), 0.0);
+    assert_eq!(top("<legend>a</legend><legend id=l>b</legend>"), 20.0);
+    assert_eq!(top("<legend style='float:left'>a</legend><legend id=l>b</legend>"), 0.0);
+    assert_eq!(top("<legend style='position:absolute'>a</legend><legend id=l>b</legend>"), 0.0);
+    assert_eq!(top("<legend style='display:none'>a</legend><legend id=l>b</legend>"), 0.0);
+    assert_eq!(top("<i style='display:contents'><legend id=l>a</legend></i>"), 0.0);
+    assert_eq!(top("<div><legend id=l>a</legend></div>"), 10.0);
+    for display in ["inline", "table", "flex", "table-cell", "list-item"] {
+        let body = format!("<legend id=l style='display:{display}'>abc</legend>");
+        let found = boxes(FIELDSET, &format!("<fieldset>{body}</fieldset>"), "l");
+        assert_eq!(found[0], [10.0, 0.0, 30.0, 20.0], "{display}");
+    }
+}
+
+#[test]
+fn legends_take_their_room_from_the_height_of_the_fieldset() {
+    let height = |own: &str| {
+        let body = format!(
+            "<fieldset id=f style='{own}'><legend id=l style='height:80%'></legend>
+            <div id=c style='height:100%'></div></fieldset>"
+        );
+        ["f", "l", "c"].map(|id| boxes(FIELDSET, &body, id)[0][3])
+    };
+    // The legend is 70 pixels higher than the border.
+    assert_eq!(height("height:100px"), [120.0, 80.0, 30.0]);
+    assert_eq!(height("height:120px;box-sizing:border-box"), [120.0, 80.0, 30.0]);
+    let least = "<fieldset id=f style='height:5px'><legend style='height:50px'></legend></fieldset>";
+    assert_eq!(boxes(FIELDSET, least, "f")[0][3], 60.0);
+    let most = "<fieldset id=f style='max-height:60px'><legend style='height:50px'></legend>
+        <c style='height:90px'></c></fieldset>";
+    assert_eq!(boxes(FIELDSET, most, "f")[0][3], 80.0);
+}
+
+#[test]
+fn fieldsets_are_as_wide_as_their_legend() {
+    let width = |own: &str, body: &str| {
+        boxes(FIELDSET, &format!("<fieldset id=f style='{own}'>{body}</fieldset>"), "f")[0][2]
+    };
+    assert_eq!(width("float:left", "<legend>abcd efgh</legend>x"), 110.0);
+    assert_eq!(width("width:min-content", "<legend>abcd efgh</legend>x"), 60.0);
+    assert_eq!(width("float:left", "<legend>x</legend>abcd efgh"), 110.0);
+}
+
+#[test]
+fn legends_are_beside_the_first_lines_of_vertical_text() {
+    let css = format!(
+        "{FIELDSET} div{{writing-mode:vertical-rl;width:200px;height:100px}} c{{width:10px;height:auto}}"
+    );
+    let body = "<div><fieldset id=f><legend id=l>abc</legend><c id=c></c></fieldset></div>";
+    let [fieldset, legend, content] = ["f", "l", "c"].map(|id| boxes(&css, body, id)[0]);
+    assert_eq!(fieldset, [160.0, 0.0, 40.0, 100.0]);
+    assert_eq!(legend, [180.0, 10.0, 20.0, 30.0]);
+    assert_eq!(content, [170.0, 10.0, 10.0, 80.0]);
+}
+
+#[test]
+fn legends_stay_in_the_first_column() {
+    let css = format!("{FIELDSET} #m{{columns:2;column-gap:0;column-fill:auto;height:50px}}");
+    let body = "<div id=m><fieldset id=f><legend id=l>abc</legend><c></c><c></c><c id=c></c><c></c>
+        <c id=d></c></fieldset></div>";
+    assert_eq!(boxes(&css, body, "l"), [[10.0, 0.0, 30.0, 20.0]]);
+    assert_eq!(boxes(&css, body, "c"), [[10.0, 40.0, 80.0, 10.0]]);
+    assert_eq!(boxes(&css, body, "d"), [[110.0, 10.0, 80.0, 10.0]]);
+    // One that is too high goes on in the next.
+    let tall = "<div id=m><fieldset style='border:0'><legend id=l style='height:80px'>abc</legend>
+        <c id=c></c></fieldset></div>";
+    assert_eq!(boxes(&css, tall, "l"), [[0.0, 0.0, 30.0, 50.0], [100.0, 0.0, 30.0, 30.0]]);
+    assert_eq!(boxes(&css, tall, "c"), [[100.0, 30.0, 100.0, 10.0]]);
+    // It is still there if nothing is cut.
+    let whole = "<div id=m><fieldset><legend id=l>abc</legend><c id=c></c></fieldset></div>";
+    assert_eq!(boxes(&css, whole, "c"), [[10.0, 20.0, 80.0, 10.0]]);
+    let (_, tree) = run(&css, whole);
+    let mut borders = Vec::new();
+    whole_boxes(tree.root.as_ref().unwrap(), &mut borders);
+    assert_eq!(borders, [([0.0, -5.0], 35.0, 10.0)]);
+}
+
+#[test]
+fn boxes_in_a_legend_are_positioned_in_the_whole_fieldset() {
+    let css = format!("{FIELDSET} fieldset{{position:relative}} i{{position:absolute;inset:0}}");
+    let body = "<fieldset style='height:50px'><legend style='height:40px'>a<i id=l></i></legend><i id=c></i>";
+    // The border is 15 pixels down, and the legend takes 30 from the content.
+    assert_eq!(boxes(&css, body, "l"), [[10.0, 10.0, 180.0, 50.0]]);
+    assert_eq!(boxes(&css, body, "c"), [[10.0, 40.0, 180.0, 20.0]]);
+}
+
+#[test]
+fn buttons_that_scroll_line_up_with_their_text() {
+    let css = "body{margin:0} button{border:0;padding:0;height:60px;font:20px/20px a}";
+    let top = |own: &str| {
+        let all = texts(css, &format!("<div>x<button style='{own}'>y</button></div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    assert_eq!(top(""), 20.0);
+    assert_eq!(top("overflow:auto"), 20.0);
+    assert_eq!(top("overflow:hidden"), 20.0);
+}
+
+#[test]
+fn baselines_do_not_come_from_outside_of_what_scrolls() {
+    let css = "b{display:inline-block} b div{height:10px}";
+    let top = |own: &str| {
+        let all = texts(css, &format!("<div>x<b><p>a</p><div style='{own}'>b</div></b></div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    // The baseline of the last line is 15 pixels into a box that is only 10 high.
+    assert_eq!(top(""), 20.0);
+    assert_eq!(top("overflow:hidden"), 15.0);
+}
+
+#[test]
 fn field_sizing_follows_the_value_instead_of_columns_and_rows() {
     let css = "input,textarea{field-sizing:content;font:10px/10px a;border:0;padding:0}";
     let size = |html| boxes(css, html, "a")[0];

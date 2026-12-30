@@ -243,6 +243,15 @@ pub struct NewTab {
     pub url: Option<Url>,
 }
 
+/// How a document has the text that an address names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sight {
+    Missing,
+    /// This has it, but something around that hides it until it is looked for.
+    Hidden(NodeId),
+    Shown,
+}
+
 /// Answers requests for `blob:` addresses.
 pub type BlobLoader = Arc<dyn Fn(&Request) -> Result<Response, String> + Send + Sync>;
 
@@ -516,6 +525,10 @@ pub trait Embedder {
     /// Starts to load something that will be asked for in the same way later.
     fn preload(&self, _request: Request) {}
 
+    /// Starts to load what markup asks for that the parser cannot get to yet, as
+    /// it waits for a script. `None` says that the parser is done.
+    fn look_ahead(&self, _ahead: Option<spook_html::Ahead>) {}
+
     /// Whether that worked, or `None` while it is on its way.
     fn preload_state(&self, _request: &Request) -> Option<bool> {
         Some(false)
@@ -682,6 +695,9 @@ pub trait Embedder {
     /// Loads a font, or takes it from `data`.
     fn load_font(&self, _face: &std::rc::Rc<FontFace>, _data: Option<Vec<u8>>) {}
 
+    /// Lets a font of a worker be what was found for it, or nothing.
+    fn finish_font(&self, _face: &std::rc::Rc<FontFace>, _data: Option<spook_text::FontData>) {}
+
     fn font_state(&self, _face: &std::rc::Rc<FontFace>) -> FontState {
         FontState::Unloaded
     }
@@ -836,6 +852,12 @@ pub trait Embedder {
     /// The style used for positioning and clipping boxes in the current layout.
     fn layout_style(&self, _node: NodeId) -> Option<Rc<ComputedStyle>> {
         None
+    }
+
+    /// Whether something does not show because an element around it skips what
+    /// is in it, or is a closed `<details>`.
+    fn is_skipped(&self, _node: NodeId) -> bool {
+        false
     }
 
     /// The outermost part of the flat tree hiding an editing position,
@@ -1003,6 +1025,18 @@ pub trait Embedder {
 
     fn restore_traversal_scroll(&self, _id: &str) {}
 
+    /// Shows the text that the directives of an address name, unless something
+    /// has scrolled before.
+    fn go_to_text(&self, _directives: &str) -> Sight {
+        Sight::Missing
+    }
+
+    /// Whether nothing else has scrolled since the document was to go to a
+    /// fragment.
+    fn awaits_fragment(&self) -> bool {
+        true
+    }
+
     /// Finish a same-document fragment after popstate. A handler may already
     /// have selected a different scroll position or focus target.
     fn finish_fragment(&self, fragment: &str) -> bool {
@@ -1052,6 +1086,11 @@ pub trait Embedder {
     /// Scroller that owns a marker hit on this originating element.
     fn marker_owner_at(&self, _target: NodeId, _x: f64, _y: f64) -> Option<(NodeId, Option<usize>)> {
         None
+    }
+
+    /// Whether a point is on the summary that a `<details>` without one shows.
+    fn is_on_default_summary(&self, _details: NodeId, _x: f64, _y: f64) -> bool {
+        false
     }
 
     fn current_marker(&self, _targets: &[NodeId]) -> Option<NodeId> {

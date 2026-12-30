@@ -1,6 +1,7 @@
 //! Turning markup into nodes and back:
 //! <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html>
 
+use super::elements;
 use super::history;
 use super::policy;
 use super::script::{self, AnyParser};
@@ -70,6 +71,7 @@ fn parse_document(
         }
     }
     settle(cx, document, document);
+    elements::details_parsed(cx, document);
     selectedcontent::parsed(cx, document, true);
     document
 }

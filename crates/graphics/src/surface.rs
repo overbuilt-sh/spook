@@ -1,7 +1,7 @@
 //! A picture that is drawn on step by step, as by a `<canvas>`.
 
 use crate::rasterizer::path;
-use crate::shadow::blurred;
+use crate::shadow::{blurred, soften};
 use crate::trim::{stroked, trimmed};
 use crate::{LineCap, LineJoin};
 use spook_css::Color;
@@ -74,6 +74,13 @@ pub struct Shadow {
     pub blur: f32,
 }
 
+impl Shadow {
+    /// Whether it can be seen. One that is exactly behind its shape is not drawn, whatever its color.
+    fn shows(&self) -> bool {
+        self.color.a > 0 && (self.blur > 0.0 || self.offset != [0.0; 2])
+    }
+}
+
 /// Where drawing has an effect.
 #[derive(Clone)]
 pub struct Clip(Arc<Mask>);
@@ -82,7 +89,7 @@ pub struct Clip(Arc<Mask>);
 pub struct Blend(BlendMode);
 
 /// <https://drafts.fxtf.org/compositing/>
-const BLENDS: [(&str, BlendMode); 26] = [
+const BLENDS: [(&str, BlendMode); 27] = [
     ("source-over", BlendMode::SourceOver),
     ("source-in", BlendMode::SourceIn),
     ("source-out", BlendMode::SourceOut),
@@ -93,6 +100,7 @@ const BLENDS: [(&str, BlendMode); 26] = [
     ("destination-atop", BlendMode::DestinationAtop),
     ("lighter", BlendMode::Plus),
     ("copy", BlendMode::Source),
+    ("clear", BlendMode::Clear),
     ("xor", BlendMode::Xor),
     ("multiply", BlendMode::Multiply),
     ("screen", BlendMode::Screen),
@@ -203,11 +211,46 @@ impl Picture {
     }
 }
 
+/// Leaves out lines and curves that go nowhere, which have no caps or joins either:
+/// <https://html.spec.whatwg.org/multipage/canvas.html#trace-a-path>
+fn without_points(commands: &[OutlineCommand]) -> Vec<OutlineCommand> {
+    let mut out = Vec::with_capacity(commands.len());
+    let (mut start, mut last) = ([0.0; 2], [0.0; 2]);
+    // Whether a part of the path has started that has more than its first point.
+    let mut is_started = false;
+    for command in commands {
+        let to = match *command {
+            OutlineCommand::Move(to) => {
+                (start, last, is_started) = (to, to, false);
+                continue;
+            }
+            OutlineCommand::Close => {
+                if is_started {
+                    out.push(OutlineCommand::Close);
+                }
+                (last, is_started) = (start, false);
+                continue;
+            }
+            OutlineCommand::Line(to) if to == last => continue,
+            OutlineCommand::Quad(by, to) if by == last && to == last => continue,
+            OutlineCommand::Cubic(first, second, to) if [first, second, to] == [last; 3] => continue,
+            OutlineCommand::Line(to) | OutlineCommand::Quad(_, to) | OutlineCommand::Cubic(_, _, to) => to,
+        };
+        if !is_started {
+            out.push(OutlineCommand::Move(last));
+            is_started = true;
+        }
+        out.push(*command);
+        last = to;
+    }
+    out
+}
+
 /// The outline of a line along a path. The path is in pixels, and the line is
 /// drawn before `transform`.
 pub fn outline(commands: &[OutlineCommand], line: &Line, transform: Matrix) -> Option<Path> {
     let transform = matrix(transform);
-    let path = path(commands)?.transform(transform.invert()?)?;
+    let path = path(&without_points(commands))?.transform(transform.invert()?)?;
     let scale = (transform.sx * transform.sy - transform.kx * transform.ky).abs().sqrt().clamp(1e-3, 1e3);
     let dash = StrokeDash::new(line.dash.clone(), line.dash_offset);
     let dash = dash.as_ref().map(|dash| (dash, line.dash.iter().sum()));
@@ -230,9 +273,13 @@ pub fn outline(commands: &[OutlineCommand], line: &Line, transform: Matrix) -> O
     stroked(&path, &stroke, dash, scale)?.transform(transform)
 }
 
-/// Whether a point is inside of a path.
+/// Whether a point is inside of a path or on its edge.
 pub fn contains(path: &Path, even_odd: bool, [x, y]: [f32; 2]) -> bool {
-    // One pixel around the point, drawn large.
+    if !(x.is_finite() && y.is_finite()) {
+        return false;
+    }
+    // What is around the point, drawn large. An edge that goes through the point can fill the pixels on either
+    // side of it.
     const SIDE: u32 = 3;
     let Some(mut mask) = Mask::new(SIDE, SIDE) else { return false };
     let half = SIDE as f32 / 2.0;
@@ -240,7 +287,7 @@ pub fn contains(path: &Path, even_odd: bool, [x, y]: [f32; 2]) -> bool {
     let Some(path) = path.clone().transform(place) else { return false };
     let Some(path) = trimmed(&path, SIDE, SIDE) else { return false };
     mask.fill_path(&path, rule(even_odd), false, Transform::identity());
-    mask.data()[(SIDE * (SIDE / 2) + SIDE / 2) as usize] > 0
+    mask.data().iter().any(|cover| *cover > 0)
 }
 
 pub fn filled(commands: &[OutlineCommand]) -> Option<Path> {
@@ -360,33 +407,24 @@ impl Surface {
     /// Fills a path that is given in pixels.
     pub fn fill(&mut self, path: &Path, even_odd: bool, pen: &Pen) {
         let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
-        if let Some(shadow) = pen.shadow.filter(|shadow| shadow.color.a > 0) {
+        if let Some(shadow) = pen.shadow.filter(Shadow::shows) {
             draw_shadow(pixels, path, even_odd, pen, shadow);
         }
         let Some(path) = trimmed(path, self.width, self.height) else { return };
-        let copies;
-        let ink = match pen.ink {
-            Ink::Pattern { picture, repeats, transform } if *repeats != [true, true] => {
-                let place = matrix(*transform).post_concat(matrix(pen.transform));
-                let Some(copied) = spread(pixels, picture, *repeats, place, pen.smooth) else { return };
-                copies = copied;
-                Some(pattern(&copies, SpreadMode::Repeat, Transform::identity(), pen.alpha, false))
-            }
-            ink => shader(ink, matrix(pen.transform), pen.alpha, pen.smooth),
-        };
-        let Some(shader) = ink else { return };
         let clip = pen.clip.map(|clip| &*clip.0);
+        let here = Transform::identity();
         if pen.blend.is_global() {
             let Some(mut layer) = Pixmap::new(pixels.width(), pixels.height()) else { return };
-            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-            layer.fill_path(&path, &paint, rule(even_odd), Transform::identity(), None);
+            if fill_with_ink(&mut layer, &path, even_odd, pen, here, BlendMode::SourceOver, None).is_none() {
+                return;
+            }
             let paint = PixmapPaint { blend_mode: pen.blend.0, ..PixmapPaint::default() };
-            pixels.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), clip);
+            pixels.draw_pixmap(0, 0, layer.as_ref(), &paint, here, clip);
             return self.settle();
         }
-        let paint = Paint { shader, anti_alias: true, blend_mode: pen.blend.0, ..Paint::default() };
-        pixels.fill_path(&path, &paint, rule(even_odd), Transform::identity(), clip);
-        if pen.blend != Blend::OVER {
+        if fill_with_ink(pixels, &path, even_odd, pen, here, pen.blend.0, clip).is_some()
+            && pen.blend != Blend::OVER
+        {
             self.settle();
         }
     }
@@ -415,6 +453,7 @@ impl Surface {
             let column = i64::from(x) + (index % width as usize) as i64;
             let row = i64::from(y) + (index / width as usize) as i64;
             if let (Ok(column), Ok(row)) = (u32::try_from(column), u32::try_from(row))
+                && column < pixels.width()
                 && let Some(pixel) = pixels.pixel(column, row)
             {
                 let color = pixel.demultiply();
@@ -446,6 +485,32 @@ impl Surface {
     pub fn to_png(&self) -> Option<Vec<u8>> {
         self.pixels.as_ref()?.encode_png().ok()
     }
+}
+
+/// Fills a path with what a pen draws with. `shift` goes from the surface's pixels, in which the pen is
+/// placed, to those of `out`, in which the path is given. Returns `None` if the ink draws nothing.
+fn fill_with_ink(
+    out: &mut Pixmap,
+    path: &Path,
+    even_odd: bool,
+    pen: &Pen,
+    shift: Transform,
+    blend_mode: BlendMode,
+    clip: Option<&Mask>,
+) -> Option<()> {
+    let place = matrix(pen.transform).post_concat(shift);
+    let copies;
+    let shader = match pen.ink {
+        Ink::Pattern { picture, repeats, transform } if *repeats != [true, true] => {
+            let place = matrix(*transform).post_concat(place);
+            copies = spread([out.width(), out.height()], picture, *repeats, place, pen.smooth)?;
+            pattern(&copies, SpreadMode::Repeat, Transform::identity(), pen.alpha, false)
+        }
+        ink => shader(ink, place, pen.alpha, pen.smooth)?,
+    };
+    let paint = Paint { shader, anti_alias: true, blend_mode, ..Paint::default() };
+    out.fill_path(path, &paint, rule(even_odd), Transform::identity(), clip);
+    Some(())
 }
 
 fn pattern(picture: &Pixmap, edge: SpreadMode, place: Transform, alpha: f32, smooth: bool) -> Shader<'_> {
@@ -497,14 +562,14 @@ fn shader(ink: &Ink, transform: Transform, alpha: f32, smooth: bool) -> Option<S
 
 /// Copies of a picture in one direction or none, for a whole surface.
 fn spread(
-    surface: &Pixmap,
+    [width, height]: [u32; 2],
     picture: &Picture,
     repeats: [bool; 2],
     place: Transform,
     smooth: bool,
 ) -> Option<Pixmap> {
     const FAR: f32 = 1e5;
-    let mut out = Pixmap::new(surface.width(), surface.height())?;
+    let mut out = Pixmap::new(width, height)?;
     let side = |axis: usize| {
         let length = picture.size()[axis] as f32;
         if repeats[axis] { (-FAR, FAR) } else { (0.0, length) }
@@ -520,37 +585,56 @@ fn spread(
 
 /// <https://html.spec.whatwg.org/multipage/canvas.html#shadows>
 fn draw_shadow(pixels: &mut Pixmap, path: &Path, even_odd: bool, pen: &Pen, shadow: Shadow) {
-    let opacity = match pen.ink {
-        Ink::Color(color) => f32::from(color.a) / 255.0,
-        _ => 1.0,
-    };
     let deviation = (shadow.blur / 2.0).min(MAX_DEVIATION);
-    let place = Transform::from_translate(shadow.offset[0], shadow.offset[1]);
-    let Some(path) = path.clone().transform(place) else { return };
+    let offset = Transform::from_translate(shadow.offset[0], shadow.offset[1]);
+    let Some(path) = path.clone().transform(offset) else { return };
     let (bounds, reach) = (path.bounds(), 3.0 * deviation + 1.0);
     let clamp = |value: f32, limit: u32| value.clamp(0.0, limit as f32) as u32;
-    let left = clamp((bounds.left() - reach).floor(), pixels.width());
-    let top = clamp((bounds.top() - reach).floor(), pixels.height());
-    let right = clamp((bounds.right() + reach).ceil(), pixels.width());
-    let bottom = clamp((bounds.bottom() + reach).ceil(), pixels.height());
+    let (mut left, mut top) = (
+        clamp((bounds.left() - reach).floor(), pixels.width()),
+        clamp((bounds.top() - reach).floor(), pixels.height()),
+    );
+    let (mut right, mut bottom) = (
+        clamp((bounds.right() + reach).ceil(), pixels.width()),
+        clamp((bounds.bottom() + reach).ceil(), pixels.height()),
+    );
+    if pen.blend.is_global() {
+        // What is around the shadow changes too.
+        (left, top, right, bottom) = (0, 0, pixels.width(), pixels.height());
+    }
     if right <= left || bottom <= top {
         return;
     }
     let region = [left, top, right - left, bottom - top];
-    let Some(path) = trimmed(&path, pixels.width(), pixels.height()).map(Cow::into_owned) else { return };
-    let mask = if deviation > 0.0 {
-        blurred(&[(path, Transform::identity())], deviation, region, None)
-    } else {
-        Mask::new(region[2], region[3]).map(|mut mask| {
-            let shift = Transform::from_translate(-(left as f32), -(top as f32));
-            mask.fill_path(&path, rule(even_odd), true, shift);
-            mask
-        })
+    let path = trimmed(&path, pixels.width(), pixels.height()).map(Cow::into_owned);
+    let mut solid = color(shadow.color);
+    let mask = match (pen.ink, path) {
+        (_, None) => Mask::new(region[2], region[3]),
+        (Ink::Color(ink), Some(path)) => {
+            solid.apply_opacity(f32::from(ink.a) / 255.0 * pen.alpha);
+            if deviation > 0.0 && !even_odd {
+                blurred(&[(path, Transform::identity())], deviation, region, None)
+            } else {
+                shape_mask(region, deviation, |mask, shift| {
+                    mask.fill_path(&path, rule(even_odd), true, shift);
+                    Some(())
+                })
+            }
+        }
+        // Where the ink is transparent there is no shadow.
+        (_, Some(path)) => shape_mask(region, deviation, |mask, shift| {
+            let mut layer = Pixmap::new(mask.width(), mask.height())?;
+            let path = path.clone().transform(shift)?;
+            let shift = offset.post_concat(shift);
+            fill_with_ink(&mut layer, &path, even_odd, pen, shift, BlendMode::SourceOver, None)?;
+            for (value, pixel) in mask.data_mut().iter_mut().zip(layer.pixels()) {
+                *value = pixel.alpha();
+            }
+            Some(())
+        }),
     };
     let (Some(mask), Some(mut layer)) = (mask, Pixmap::new(region[2], region[3])) else { return };
     let mut paint = Paint { anti_alias: false, ..Paint::default() };
-    let mut solid = color(shadow.color);
-    solid.apply_opacity(opacity * pen.alpha);
     paint.set_color(solid);
     if let Some(all) = Rect::from_xywh(0.0, 0.0, region[2] as f32, region[3] as f32) {
         layer.fill_rect(all, &paint, Transform::identity(), Some(&mask));
@@ -558,6 +642,32 @@ fn draw_shadow(pixels: &mut Pixmap, path: &Path, even_odd: bool, pen: &Pen, shad
     let paint = PixmapPaint { blend_mode: pen.blend.0, ..PixmapPaint::default() };
     let clip = pen.clip.map(|clip| &*clip.0);
     pixels.draw_pixmap(left as i32, top as i32, layer.as_ref(), &paint, Transform::identity(), clip);
+}
+
+/// How much of a shadow is in each pixel of `[left, top, width, height]`. `draw` draws the shape into a mask,
+/// with the way there from the surface's pixels.
+fn shape_mask(
+    [left, top, width, height]: [u32; 4],
+    deviation: f32,
+    draw: impl FnOnce(&mut Mask, Transform) -> Option<()>,
+) -> Option<Mask> {
+    // What is just outside bleeds in.
+    let margin = if deviation > 0.0 { (deviation * 3.0).ceil() as u32 + 1 } else { 0 };
+    let mut large = Mask::new(width + 2 * margin, height + 2 * margin)?;
+    let side = margin as f32;
+    draw(&mut large, Transform::from_translate(side - left as f32, side - top as f32))?;
+    if margin == 0 {
+        return Some(large);
+    }
+    soften(&mut large, deviation);
+    let mut out = Mask::new(width, height)?;
+    let (across, width, margin) = (large.width() as usize, width as usize, margin as usize);
+    for (to, from) in
+        out.data_mut().chunks_exact_mut(width).zip(large.data().chunks_exact(across).skip(margin))
+    {
+        to.copy_from_slice(&from[margin..margin + width]);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -631,5 +741,76 @@ mod tests {
         let path = [OutlineCommand::Move([0.0, 5.0]), OutlineCommand::Line([20.0, 5.0])];
         let drawn = outline(&path, &line, IDENTITY).unwrap();
         assert!(contains(&drawn, false, [2.0, 6.0]) && !contains(&drawn, false, [7.0, 5.0]));
+        // Lines that go nowhere have no caps.
+        let line = Line { cap: LineCap::Round, dash: Vec::new(), ..line };
+        let at = [5.0, 5.0];
+        let point = [OutlineCommand::Move(at), OutlineCommand::Line(at), OutlineCommand::Close];
+        assert!(outline(&point, &line, IDENTITY).is_none());
+        let bend = [OutlineCommand::Move(at), OutlineCommand::Line(at), OutlineCommand::Line([9.0, 5.0])];
+        let drawn = outline(&bend, &line, IDENTITY).unwrap();
+        assert!(contains(&drawn, false, [4.0, 5.0]) && contains(&drawn, false, [8.0, 5.0]));
+    }
+
+    #[test]
+    fn edges_are_inside() {
+        let path = square(0.0, 20.0);
+        for at in [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [10.0, 20.0], [0.0, 10.0]] {
+            assert!(contains(&path, false, at) && contains(&path, true, at), "{at:?}");
+        }
+        for at in [[10.0, -0.01], [10.0, 20.01], [-0.01, 10.0], [20.01, 10.0], [f32::NAN, 10.0]] {
+            assert!(!contains(&path, false, at), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_beside_a_surface_is_transparent() {
+        let mut surface = Surface::new(10, 10);
+        surface.fill_pixels([0, 0, 10, 10], RED);
+        assert_eq!(surface.read(9, 4, 2, 1), [255, 0, 0, 255, 0, 0, 0, 0]);
+        surface.fill(
+            &square(0.0, 5.0),
+            false,
+            &Pen { blend: Blend::named("clear").unwrap(), ..pen(&Ink::Color(RED)) },
+        );
+        assert_eq!((surface.read(2, 2, 1, 1), surface.read(7, 7, 1, 1)), (vec![0; 4], vec![255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn shadows_follow_what_is_drawn() {
+        // A picture that shows only on its right half.
+        let bytes: Vec<u8> = (0..100).flat_map(|at| [255, 0, 0, if at % 10 < 5 { 0 } else { 128 }]).collect();
+        let picture = Picture::from_rgba(10, 10, &bytes).unwrap();
+        let shadow = Shadow { color: Color { r: 0, g: 0, b: 255, a: 255 }, offset: [0.0, 10.0], blur: 0.0 };
+        let ink = Ink::Color(Color::BLACK);
+        let mut surface = Surface::new(10, 20);
+        let side = [0.0, 0.0, 10.0, 10.0];
+        surface.draw(&picture, side, side, &Pen { shadow: Some(shadow), ..pen(&ink) });
+        assert_eq!(surface.read(2, 15, 1, 1), [0; 4]);
+        assert_eq!(surface.read(7, 15, 1, 1), [0, 0, 255, 128]);
+        // One that is blurred shows through the same half, and fades.
+        let mut surface = Surface::new(10, 20);
+        surface.draw(
+            &picture,
+            side,
+            side,
+            &Pen { shadow: Some(Shadow { blur: 2.0, ..shadow }), ..pen(&ink) },
+        );
+        let alpha = |x: i32| surface.read(x, 15, 1, 1)[3];
+        assert!(alpha(0) < alpha(4) && alpha(4) < alpha(7) && alpha(7) <= 128);
+    }
+
+    #[test]
+    fn shadows_that_are_hidden_are_not_drawn() {
+        let mut surface = Surface::new(10, 10);
+        let ink = Ink::Color(Color { r: 0, g: 255, b: 0, a: 255 });
+        let blend = Blend::named("destination-atop").unwrap();
+        let shadow = Some(Shadow { color: RED, offset: [0.0; 2], blur: 0.0 });
+        surface.fill(&square(0.0, 10.0), false, &Pen { blend, shadow, ..pen(&ink) });
+        assert_eq!(surface.read(5, 5, 1, 1), [0, 255, 0, 255]);
+        // Only what was drawn last stays of a copy.
+        let (blend, shadow) =
+            (Blend::named("copy").unwrap(), Shadow { color: RED, offset: [5.0, 0.0], blur: 0.0 });
+        surface.fill(&square(0.0, 3.0), false, &Pen { blend, shadow: Some(shadow), ..pen(&ink) });
+        assert_eq!((surface.read(1, 1, 1, 1), surface.read(6, 1, 1, 1)), (vec![0, 255, 0, 255], vec![0; 4]));
     }
 }

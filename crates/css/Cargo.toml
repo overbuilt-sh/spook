@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 spook-dom.workspace = true
+spook-encoding.workspace = true
 
 [dev-dependencies]
 spook-html.workspace = true

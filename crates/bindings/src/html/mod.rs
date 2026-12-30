@@ -54,6 +54,7 @@ pub mod reflect;
 pub mod refresh;
 pub mod rendering;
 pub mod reporting;
+pub mod reveal;
 pub mod scheduler;
 pub mod script;
 pub mod selectedcontent;

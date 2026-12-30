@@ -21,7 +21,8 @@ col { display: table-column }
 
 area, base, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
 source, track, audio:not([controls]),
-[hidden], input[type="hidden" i] { display: none }
+[hidden]:not([hidden="until-found" i]), input[type="hidden" i] { display: none }
+[hidden="until-found" i] { content-visibility: hidden }
 /* Some pages have it cover everything, as it only shows without scripts. */
 noscript { display: none !important }
 
@@ -79,6 +80,14 @@ iframe { border: 2px inset }
 img, iframe, video, canvas { overflow: clip; overflow-clip-margin: content-box }
 nobr { white-space: nowrap }
 hr { border: 1px solid gray; margin-block: .5em; color: gray }
+fieldset {
+  margin-inline: 2px; border: groove 2px ThreeDFace; padding-block: .35em .625em; padding-inline: .75em;
+  min-inline-size: min-content
+}
+legend { padding-inline: 2px }
+legend[align="left" i] { justify-self: left }
+legend[align="center" i] { justify-self: center }
+legend[align="right" i] { justify-self: right }
 
 button, input, select, textarea {
   display: inline-block; font-size: 13.333px; font-family: system-ui; font-weight: 400;
@@ -131,8 +140,13 @@ table[rules="rows" i] > tfoot > tr { border-block: 1px solid }
 
 fieldset, input, select, textarea { line-clamp: none !important }
 
-/* Pages that style the contents do not open it. */
-details:not([open]) > :not(summary:first-of-type) { display: none !important }
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-details-and-summary-elements */
+details > summary:first-of-type {
+  display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside
+}
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
+details::details-content { display: block; content-visibility: hidden }
+details[open]::details-content { content-visibility: visible }
 dialog:not([open]) { display: none }
 
 dialog {

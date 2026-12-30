@@ -855,6 +855,46 @@ fn draws_pictures_as_borders() {
     assert_eq!(pixel(&mut page, 22, 60), [0, 255, 0, 255]);
 }
 
+/// A page with a fieldset that has a legend over its red border.
+fn with_legend(fieldset: &str, height: u32) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<!doctype html><style>body,fieldset{{margin:0;padding:0}} fieldset{{border:20px solid red;{fieldset}}}
+         legend{{padding:0;width:40px;height:{height}px}} p{{margin:0;height:200px;background:blue}}</style>
+         <fieldset id=f><legend id=l></legend><p id=p></p></fieldset>"
+    );
+    page.load_html(&html, None);
+    page.wait();
+    page
+}
+
+#[test]
+fn borders_leave_room_for_a_legend() {
+    let mut page = with_legend("", 20);
+    assert_eq!(pixel(&mut page, 40, 10), [255; 4]);
+    for x in [10, 70, 190] {
+        assert_eq!(pixel(&mut page, x, 10), [255, 0, 0, 255], "{x}");
+    }
+    assert_eq!(pixel(&mut page, 40, 30), [0, 0, 255, 255]);
+    // The border goes through the middle of a higher one.
+    let mut page = with_legend("", 40);
+    assert_eq!(pixel(&mut page, 100, 5), [255; 4]);
+    assert_eq!(pixel(&mut page, 100, 15), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 40, 15), [255; 4]);
+    assert_eq!(pixel(&mut page, 100, 35), [255; 4]);
+    assert_eq!(pixel(&mut page, 40, 45), [0, 0, 255, 255]);
+}
+
+#[test]
+fn legends_stay_where_they_are_when_their_fieldset_scrolls() {
+    let mut page = with_legend("overflow:scroll;height:50px", 40);
+    page.evaluate("l.style.background = 'lime'; f.scrollTop = 30").unwrap();
+    assert_eq!(pixel(&mut page, 40, 10), [0, 255, 0, 255]);
+    let tops = "[f.scrollTop, l.getBoundingClientRect().top, p.getBoundingClientRect().top].join()";
+    assert_eq!(page.evaluate(tops).unwrap(), "30,0,10");
+    assert_eq!(page.evaluate("[f.scrollHeight, getComputedStyle(f).height].join()").unwrap(), "200,50px");
+}
+
 #[test]
 fn draws_shadows() {
     let mut page = styled("box-shadow:10px 10px red,inset 0 0 0 5px blue");
@@ -6218,4 +6258,66 @@ fn blocks_in_inline_boxes_fill_the_line() {
     for script in ["t.offsetWidth + ''", "around.style.color = 'red'; t.offsetWidth + ''"] {
         assert_eq!(page.evaluate(script).as_deref(), Ok("200"), "{script}");
     }
+}
+
+#[test]
+fn details_have_a_box_around_all_but_their_summary() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0;font-size:10px;line-height:20px} ::details-content{background:#0f0}\
+                #a::details-content::before{content:'x';display:block;height:10px;background:#00f}</style>\
+                <details id=a open>text<summary id=s>a</summary><p id=p style='margin:0'>b</p></details>\
+                <details id=b><summary>a</summary><p id=q>b</p></details>";
+    page.load_html(html, None);
+    // The summary comes first, wherever it is.
+    assert_eq!(page.evaluate("s.getBoundingClientRect().top").as_deref(), Ok("0"));
+    assert_eq!(pixel(&mut page, 150, 10), [255, 255, 255, 255]);
+    assert_eq!(pixel(&mut page, 150, 25), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 150, 40), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("[p.offsetTop, a.offsetHeight].join()").as_deref(), Ok("50,70"));
+    // A closed one has no room for the rest.
+    assert_eq!(page.evaluate("[b.offsetHeight, q.offsetHeight].join()").as_deref(), Ok("20,0"));
+    let look = "[a, b].map(d => getComputedStyle(d, '::details-content').contentVisibility).join()";
+    assert_eq!(page.evaluate(look).as_deref(), Ok("visible,hidden"));
+    page.evaluate("b.open = true").unwrap();
+    assert_eq!(page.evaluate("q.offsetHeight").as_deref(), Ok("20"));
+    let changes = "s.remove(); a.append(s); a.prepend(document.createElement('summary'));\
+                   getComputedStyle(s).display";
+    assert_eq!(page.evaluate(changes).as_deref(), Ok("block"));
+}
+
+#[test]
+fn details_without_a_summary_open_from_the_one_they_show() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0;font-size:10px;line-height:20px}</style>\
+                <details id=a><p id=p style='margin:0'>b</p></details>";
+    page.load_html(html, None);
+    let state = "[a.open, a.offsetHeight].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,20"));
+    page.click(3.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    // Only what stands in for the summary is one.
+    page.click(100.0, 30.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    page.evaluate("a.onclick = event => event.preventDefault()").unwrap();
+    page.click(100.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    page.evaluate("a.onclick = null").unwrap();
+    page.click(100.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,20"));
+}
+
+#[test]
+fn what_closed_details_and_until_found_elements_hide_is_not_there() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<!doctype html><details id=d><summary id=s>one</summary>two <button id=a>three</button></details>\
+                <div hidden=until-found><button id=b>four</button></div><button id=c>five</button>";
+    page.load_html(html, None);
+    let state = "[a, b, c].map(e => { document.activeElement.blur(); e.focus();\
+                 return [e.checkVisibility(), document.activeElement === e].join() }).join(' ')";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,false false,false true,true"));
+    assert_eq!(page.evaluate("d.innerText").as_deref(), Ok("one"));
+    assert_eq!(page.evaluate("s.checkVisibility()").as_deref(), Ok("true"));
+    page.evaluate("d.open = true; b.parentNode.hidden = false").unwrap();
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,true true,true true,true"));
+    assert_eq!(page.evaluate("d.innerText").as_deref(), Ok("one\ntwo three"));
 }

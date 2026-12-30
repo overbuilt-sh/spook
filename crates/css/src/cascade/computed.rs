@@ -41,6 +41,7 @@ use crate::values::{
     Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
     VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
+use spook_dom::{Document, NodeId};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -409,6 +410,8 @@ pub struct Parts {
     pub placeholder: Option<Rc<ComputedStyle>>,
     /// Only of something that is on top of the page.
     pub backdrop: Option<Rc<ComputedStyle>>,
+    /// Only of a `<details>`. Its own pseudo-elements are among its parts.
+    pub details_content: Option<Rc<ComputedStyle>>,
     pub scroll_marker: Option<Rc<ComputedStyle>>,
     pub scroll_marker_group: Option<Rc<ComputedStyle>>,
     pub column_marker: Option<Rc<ComputedStyle>>,
@@ -1002,7 +1005,9 @@ impl ComputedStyle {
             match (part(self, name), part(other, name)) {
                 (None, None) => {}
                 (Some(old), Some(new)) if Rc::ptr_eq(&old, &new) || old == new => {}
-                (Some(old), Some(new)) if old.is_only_turned(&new) => turned.push(Some(name)),
+                (Some(old), Some(new)) if old.parts == new.parts && old.is_only_turned(&new) => {
+                    turned.push(Some(name));
+                }
                 _ => return None,
             }
         }
@@ -1057,6 +1062,15 @@ impl ComputedStyle {
         self.blockifies == other.blockifies
             && legacy(self) == legacy(other)
             && Self::inheriting(self) == Self::inheriting(other)
+            && match (self.details_content(), other.details_content()) {
+                (Some(own), Some(other)) => Rc::ptr_eq(own, other) || own.passes_on_same(other),
+                (own, other) => own.is_none() && other.is_none(),
+            }
+    }
+
+    /// The style of what is around all in a `<details>` but its summary.
+    pub fn details_content(&self) -> Option<&Rc<Self>> {
+        self.parts.as_ref()?.details_content.as_ref()
     }
 
     /// The custom properties that are not the same in another style and may
@@ -1683,6 +1697,17 @@ impl ComputedStyle {
     /// Whether what is inside does not show at all.
     pub fn skips_content(&self) -> bool {
         self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
+    }
+
+    /// Whether this is a `<details>` that only shows its summary.
+    pub fn is_folded(&self) -> bool {
+        let is_hidden = |content: &Rc<Self>| content.display == Display::None || content.skips_content();
+        self.details_content().is_some_and(is_hidden)
+    }
+
+    /// Whether a child does not show because this is one.
+    pub fn folds_away(&self, document: &Document, child: NodeId) -> bool {
+        self.is_folded() && !document.is_main_summary(child)
     }
 
     /// Whether this is painted as a unit, with its own order of layers:

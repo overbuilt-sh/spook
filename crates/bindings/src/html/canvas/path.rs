@@ -11,6 +11,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Steps kept in one path. More are left out.
 const MAX_COMMANDS: usize = 1 << 20;
+/// How far away points can be. Those further out are put there, in the same direction for all that can be seen.
+const FAR: f64 = 1e30;
 
 pub type Point = [f64; 2];
 /// `[a, b, c, d, e, f]` as in `matrix()`.
@@ -203,7 +205,7 @@ impl Outline {
 }
 
 fn single([x, y]: Point) -> [f32; 2] {
-    [x as f32, y as f32]
+    [x, y].map(|n| n.clamp(-FAR, FAR) as f32)
 }
 
 /// Arguments that are numbers, or `None` if one of them is not finite, as
@@ -223,7 +225,19 @@ impl State for Path2D {}
 
 /// Adds to the path of this context or `Path2D`.
 fn extend<const N: usize>(cx: &mut Cx, f: impl FnOnce(&mut Outline, [f64; N], Matrix)) -> JsResult {
+    extend_round(cx, &[], f)
+}
+
+/// The same with radii at some places among the arguments, which must not be negative.
+fn extend_round<const N: usize>(
+    cx: &mut Cx,
+    radii: &[usize],
+    f: impl FnOnce(&mut Outline, [f64; N], Matrix),
+) -> JsResult {
     let Some(numbers) = numbers::<N>(cx)? else { return Ok(Value::Undefined) };
+    if radii.iter().any(|index| numbers[*index] < 0.0) {
+        return cx.throw("IndexSizeError", "The radius is negative");
+    }
     if let Some(path) = cx.state_of::<Path2D>(cx.this) {
         f(&mut path.0.borrow_mut(), numbers, IDENTITY);
     } else {
@@ -274,15 +288,6 @@ fn round_rect(cx: &mut Cx) -> JsResult {
     extend::<4>(cx, |path, rect, t| path.round_rect(rect, corners, t))
 }
 
-fn check_radii(cx: &mut Cx, radii: &[usize]) -> JsResult<()> {
-    for index in radii {
-        if cx.vm.to_number(cx.arg(*index))? < 0.0 {
-            return cx.throw("IndexSizeError", "The radius is negative");
-        }
-    }
-    Ok(())
-}
-
 pub const PATH: &[Member] = &[
     Method("closePath", 0, |cx| extend::<0>(cx, |path, _, _| path.close())),
     Method("moveTo", 2, |cx| extend::<2>(cx, |path, to, t| path.move_to(to, t))),
@@ -294,22 +299,19 @@ pub const PATH: &[Member] = &[
         extend::<6>(cx, |path, [a, b, c, d, x, y], t| path.cubic_to([[a, b], [c, d], [x, y]], t))
     }),
     Method("arcTo", 5, |cx| {
-        check_radii(cx, &[4])?;
-        extend::<5>(cx, |path, [a, b, x, y, radius], t| path.arc_to([a, b], [x, y], radius, t))
+        extend_round::<5>(cx, &[4], |path, [a, b, x, y, radius], t| path.arc_to([a, b], [x, y], radius, t))
     }),
     Method("rect", 4, |cx| extend::<4>(cx, |path, rect, t| path.rect(rect, t))),
     Method("roundRect", 4, round_rect),
     Method("arc", 5, |cx| {
-        check_radii(cx, &[2])?;
         let back = cx.bool(5);
-        extend::<5>(cx, |path, [x, y, radius, start, end], t| {
+        extend_round::<5>(cx, &[2], |path, [x, y, radius, start, end], t| {
             path.ellipse([x, y], [radius; 2], 0.0, [start, end], back, t);
         })
     }),
     Method("ellipse", 7, |cx| {
-        check_radii(cx, &[2, 3])?;
         let back = cx.bool(7);
-        extend::<7>(cx, |path, [x, y, across, down, turn, start, end], t| {
+        extend_round::<7>(cx, &[2, 3], |path, [x, y, across, down, turn, start, end], t| {
             path.ellipse([x, y], [across, down], turn, [start, end], back, t);
         })
     }),

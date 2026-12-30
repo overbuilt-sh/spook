@@ -10,11 +10,11 @@ use super::script::{AnyParser, ReadyState};
 use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
 use super::tabs::{self, Errand, Tab};
-use super::{history, location, policy, script, trusted_types, user_activation};
+use super::{history, location, policy, reveal, script, trusted_types, user_activation};
 use crate::dom::{events, mutation};
 use crate::embedder::{
     CacheMode, Destination, Kind, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response,
-    Revisit, State,
+    Revisit, Sight, State,
 };
 use crate::jobs;
 use crate::performance::Step;
@@ -55,6 +55,8 @@ pub struct Navigable {
     pub entries: Entries,
     /// The request for the next document.
     navigation: Cell<Option<u64>>,
+    /// What the address of that says about text to go to.
+    text: RefCell<Option<String>>,
     /// A submission that is about to start, and its form.
     planned: Cell<Option<(u64, NodeId)>>,
     /// Whether a form navigates it right now, in a task of its own. What needs
@@ -89,6 +91,11 @@ pub struct Trip {
     pub reason: Reason,
     /// What a form sends.
     pub form: Option<Rc<form_data::Entries>>,
+    /// Whether the address may name text to go to. Only the user may ask for
+    /// that, and only for a window that no other page knows, or pages could find
+    /// out what others say:
+    /// <https://wicg.github.io/scroll-to-text-fragment/#restricting-the-text-fragment>
+    pub finds_text: bool,
 }
 
 impl Trip {
@@ -137,6 +144,7 @@ impl Navigable {
             window: RefCell::default(),
             entries: Entries::default(),
             navigation: Cell::new(None),
+            text: RefCell::default(),
             planned: Cell::new(None),
             is_due: Cell::default(),
             is_late: Cell::new(false),
@@ -776,17 +784,24 @@ fn fill_blank(tree: &mut Document, document: NodeId) {
 ///
 /// One that was about to go elsewhere before that does not count.
 pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
-    let Some(container) = navigable.container else { return };
+    // The host scrolls the page itself.
+    if Rc::ptr_eq(navigable, &cx.world.main()) {
+        return;
+    }
     if let Some(window) = navigable.window() {
         let url = cx.world.info(window.document.get()).url.borrow().clone();
-        if let Some(fragment) = url.fragment() {
+        let text = if was_leaving { None } else { navigable.text.take() };
+        let has_text = text.is_some_and(|text| go_to_text(cx, &window, &text));
+        if !has_text && let Some(fragment) = url.fragment() {
             let manual = window.navigation.was_traversal()
                 && navigable.entries.current().is_some_and(|entry| entry.manual_scroll.get());
             if !manual {
+                location::reveal_target(cx, &window, fragment);
                 window.view.scroll_to_fragment(fragment);
             }
         }
     }
+    let Some(container) = navigable.container else { return };
     if let Some(around) = cx.world.window_for(container)
         && !navigable.is_closed.get()
         && !was_leaving
@@ -794,6 +809,17 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
         cx.in_realm(around.realm, |cx| events::fire_at(cx, container, "load", false, false));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
+}
+
+/// Scrolls to text that an address names, after opening what hides it. Returns
+/// whether there is any.
+fn go_to_text(cx: &mut Cx, window: &Window, directives: &str) -> bool {
+    let sight = window.view.go_to_text(directives);
+    if let Sight::Hidden(node) = sight {
+        cx.in_realm(window.realm, |cx| reveal::uncover(cx, node));
+        window.view.go_to_text(directives);
+    }
+    sight != Sight::Missing
 }
 
 /// Whether a window has something to do with another: it is a page, one inside
@@ -909,13 +935,14 @@ pub fn send_form(cx: &mut Cx, navigable: &Rc<Navigable>, request: Request, trip:
 pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: Trip) {
     request.place = navigable.parent.as_ref().and_then(|parent| parent.window()).map(|w| w.view.place());
     let source = cx.window();
+    let text = if trip.finds_text { location::take_directives(&mut request.url) } else { None };
     if let Some(tab) = &navigable.tab {
         if source.sandbox.is_open() || source.sandbox.allows(Sandbox::POPUPS_ESCAPE) {
             request.mode = Mode::Navigate;
             request.destination = Destination::Document;
             request.cause = policy::cause(cx, None);
             request.policies = Some(cx.world.info(source.document.get()).policies());
-            tab.send(Errand::Navigate { request, replace: trip.kind == Some(Kind::Replace) });
+            tab.send(Errand::Navigate { request, replace: trip.kind == Some(Kind::Replace), text });
         }
         return;
     }
@@ -964,6 +991,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     }
     cancel(cx, navigable);
     forget_lazy(cx, navigable);
+    navigable.text.replace(text);
     let coming = Coming { kind, own: trip.own, past: None };
     let is_markup = request.url.as_str() == "about:srcdoc";
     // Only the page around a frame can ask for the text that it has for it.
@@ -1330,7 +1358,7 @@ pub fn open_beside(cx: &mut Cx, url: Url, is_in_front: bool, policy: ReferrerPol
         NewTab { tab: tab.clone(), has_opener: false, is_in_front, is_wanted: true, url: Some(url.clone()) };
     cx.world.embedder.open_tab(new);
     let target = tabs::navigable(cx.vm, &cx.world.clone(), &tab);
-    navigate_with(cx, &target, url, Trip { referrer_policy: policy, ..Trip::default() });
+    navigate_with(cx, &target, url, Trip { referrer_policy: policy, finds_text: true, ..Trip::default() });
     true
 }
 
@@ -1379,11 +1407,18 @@ pub fn open(cx: &mut Cx) -> JsResult {
         })
     };
     let has_opener = !(has("noopener") || has("noreferrer"));
+    let is_by_user = cx.window().user.is_active();
     let Some((target, is_new)) = choose(cx, &name, has_opener, url.as_ref()) else { return Ok(Value::Null) };
     match url {
         Some(url) if !(is_new && url.as_str() == "about:blank") => {
             let policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
-            navigate_with(cx, &target, url, Trip { referrer_policy: policy, ..Trip::new(is_new) });
+            let finds_text = is_new && is_by_user && !has_opener;
+            navigate_with(
+                cx,
+                &target,
+                url,
+                Trip { referrer_policy: policy, finds_text, ..Trip::new(is_new) },
+            );
         }
         _ => {}
     }

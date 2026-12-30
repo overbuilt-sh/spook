@@ -94,13 +94,28 @@ impl Links {
         if let Some(scroller) = tree.scroller(fragment) {
             links.flow.mover = Some(scroller);
         }
+        links.held_by(fragment)
+    }
+
+    /// The same for one child, given what is `around` the box. The legend of a
+    /// fieldset does not scroll with the others.
+    pub fn of_child(self, around: Self, fragment: &Fragment, own: Link, child: &Fragment) -> Self {
+        if !fragment.is_legend(child) {
+            return self;
+        }
+        let around = if fragment.style.is_on_top { Self::default() } else { around };
+        Self { flow: own, ..around }.held_by(fragment)
+    }
+
+    /// Whatever moves the content of a box also moves what is positioned in it.
+    fn held_by(mut self, fragment: &Fragment) -> Self {
         if fragment.is_box() && fragment.style.contains_absolute() {
-            links.absolute = links.flow;
+            self.absolute = self.flow;
             if fragment.style.contains_fixed() {
-                links.fixed = links.flow;
+                self.fixed = self.flow;
             }
         }
-        links
+        self
     }
 }
 
@@ -444,7 +459,7 @@ impl Tree {
         }
 
         let inside = links.inside(self, fragment, own);
-        let mut content = NOTHING;
+        let (mut content, mut legend) = (NOTHING, NOTHING);
         let mut reach = Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING, snaps: Default::default() };
         let mut areas = Vec::new();
         let (absolute, fixed) = (style.contains_absolute(), style.contains_fixed());
@@ -459,7 +474,7 @@ impl Tree {
             };
             if ends.is_some_and(is_beyond) { NOTHING } else { shown }
         };
-        let is_simple = fragment.children.summary().is_simple;
+        let is_simple = fragment.children.summary().is_simple && fragment.legend().is_none();
         if is_simple {
             let [left, top, right, bottom] = fragment.children.summary().reach;
             content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
@@ -468,8 +483,13 @@ impl Tree {
             }
         }
         for child in fragment.children.iter().filter(|_| !is_simple) {
-            let inner = self.walk(document, child, [rect.x, rect.y], inside, around);
-            content = join(content, reachable(inner.flow));
+            let own_links = inside.of_child(links, fragment, own, child);
+            let inner = self.walk(document, child, [rect.x, rect.y], own_links, around);
+            if fragment.is_legend(child) {
+                legend = inner.flow;
+            } else {
+                content = join(content, reachable(inner.flow));
+            }
             let [flow, absolutes, fixeds] = inner.snaps;
             areas.extend(flow);
             if is_box && absolute { &mut areas } else { &mut reach.snaps[1] }.extend(absolutes);
@@ -505,6 +525,9 @@ impl Tree {
             }
         } else if !style.is_layout_contained() {
             shown = join(shown, content);
+        }
+        if !style.is_layout_contained() {
+            shown = join(shown, legend);
         }
         areas.extend(Area::new(fragment.node, &style.scroll, bounds(rect)));
         if let Some([a, b, c, d, e, f]) = transform {
@@ -1003,7 +1026,7 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
     for child in &fragment.children {
         let style = &child.style;
         let is_text = matches!(child.content, FragmentContent::Text { .. });
-        if is_text || style.position.leaves_flow() {
+        if is_text || style.position.leaves_flow() || fragment.is_legend(child) {
             continue;
         }
         // There is still a margin and the padding after what is in the flow.

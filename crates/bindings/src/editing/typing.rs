@@ -93,7 +93,9 @@ fn initial_caret(cx: &Cx, host: NodeId) -> Option<Point> {
     let mut next = tree.first_child(host);
     while let Some(node) = next.filter(|node| Some(*node) != end) {
         let parent = tree.parent(node)?;
-        if tree.has_shadow_trees() && tree.flat_parent(node).is_none() {
+        let is_folded = tree.element(parent).is_some_and(|e| e.is_html("details"))
+            && view.layout_style(parent).is_some_and(|style| style.folds_away(&tree, node));
+        if is_folded || tree.has_shadow_trees() && tree.flat_parent(node).is_none() {
             next = tree.next_outside(node);
             continue;
         }

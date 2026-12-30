@@ -8,7 +8,6 @@
 
 mod align;
 mod anchors;
-mod bidi;
 mod block;
 mod boxes;
 mod breaks;
@@ -35,16 +34,17 @@ mod table;
 mod turn;
 
 pub use anchors::{Known, Remembered, Scrolls, has_room};
-pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{
-    Anchored, Clip, Cut, Emphasis, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, Summary,
-    TextLine, TextLines,
+    Anchored, Clip, Cut, Emphasis, Fragment, FragmentContent, Fragments, Origin, OverBorder, Painted, Rect,
+    Summary, TextLine, TextLines,
 };
 pub use generated::{Part, Spoken, spoken};
 pub use inline::{highlight_lines, transform::push as push_transformed};
 pub use replaced::{Natural, svg_size};
 pub use reuse::{Boxes, Pending};
+use spook_text::bidi;
+pub use spook_text::bidi::{is_mixed, letter_levels, visual_order};
 pub use table::Segment;
 
 use spook_css::anchor::Flow;

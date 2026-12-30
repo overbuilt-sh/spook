@@ -186,6 +186,12 @@ impl<'a> Reader<'a> {
         self.source.styles.get(&node).is_some_and(|style| style.skips_content())
     }
 
+    /// Whether a child does not show because this is a closed `<details>`.
+    pub(crate) fn folds_away(&self, node: NodeId, child: NodeId) -> bool {
+        let Source { document, styles, .. } = self.source;
+        styles.get(&node).is_some_and(|style| style.folds_away(document, child))
+    }
+
     /// Whether something is not there for screen readers because of itself or
     /// what it is in.
     pub(crate) fn is_hidden(&self, node: NodeId) -> bool {
@@ -194,7 +200,8 @@ impl<'a> Reader<'a> {
         }
         let mut next = node;
         while let Some(around) = self.parent(next) {
-            if self.showing(around) == Showing::No || self.skips_content(around) {
+            let skips = self.skips_content(around) || self.folds_away(around, next);
+            if skips || self.showing(around) == Showing::No {
                 return true;
             }
             next = around;
@@ -216,7 +223,9 @@ impl<'a> Reader<'a> {
                     owners.push(node);
                 }
                 let first = next.len();
-                next.extend(document.flat_children(node).filter(|child| self.element(*child).is_some()));
+                let is_there =
+                    |child: &NodeId| self.element(*child).is_some() && !self.folds_away(node, *child);
+                next.extend(document.flat_children(node).filter(is_there));
                 next[first..].reverse();
             }
             for owner in owners {
@@ -227,7 +236,8 @@ impl<'a> Reader<'a> {
                     let is_around = std::iter::successors(Some(owner), around).any(|around| around == node);
                     // Something stays hidden wherever it is said to be.
                     let mut before = document.flat_ancestors(node).filter(|n| self.element(*n).is_some());
-                    let is_hidden = before.any(|around| self.has_no_box(around));
+                    let is_hidden = before.any(|around| self.has_no_box(around))
+                        || self.source.styles.is_skipped(document, node);
                     if !is_around && !found.owners.contains_key(&node) && !is_hidden {
                         found.owners.insert(node, owner);
                         found.owned.entry(owner).or_default().push(node);

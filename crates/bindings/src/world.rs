@@ -101,6 +101,15 @@ fn is_there(listener: &Weak<Listener>) -> bool {
     listener.upgrade().is_some_and(|listener| !listener.removed.get())
 }
 
+/// An address in a document of some encoding, which its query is in:
+/// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#encoding-parsing-a-url>
+pub fn resolve_in(encoding: Encoding, base: Option<&Url>, address: &str) -> Option<Url> {
+    let encode: &dyn Fn(&str) -> Cow<'_, [u8]> =
+        &|query| spook_encoding::encode_query(encoding, query).into();
+    let encode = (encoding.for_output() != Encoding::Utf8).then_some(encode);
+    Url::options().base_url(base).encoding_override(encode).parse(address).ok()
+}
+
 pub struct World {
     pub document: Rc<RefCell<Document>>,
     pub embedder: Rc<dyn Embedder>,
@@ -644,17 +653,7 @@ impl World {
     }
 
     pub(crate) fn resolve_against(&self, node: NodeId, base: &Url, address: &str) -> Option<Url> {
-        let encoding = self.info(node).encoding.get().for_output();
-        if encoding != Encoding::Utf8 {
-            let encode: &dyn Fn(&str) -> Cow<'_, [u8]> = &|query| {
-                let replace = &mut |c: char, out: &mut Vec<u8>| {
-                    out.extend(format!("%26%23{}%3B", u32::from(c)).bytes());
-                };
-                Cow::Owned(spook_encoding::encode(encoding, query, replace))
-            };
-            return Url::options().base_url(Some(base)).encoding_override(Some(encode)).parse(address).ok();
-        }
-        base.join(address).ok()
+        resolve_in(self.info(node).encoding.get(), Some(base), address)
     }
 
     /// An address for an interface that does not care about the document's

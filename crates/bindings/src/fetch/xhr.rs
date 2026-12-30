@@ -558,18 +558,19 @@ fn document(cx: &mut Cx, xhr: &Xhr) -> JsResult {
         return Ok(Value::Null);
     };
     let essence = essence_of(xhr);
-    let text = if is_xml(&essence) {
-        let declared = declared_encoding(xhr).map(Encoding::name);
-        spook_html::decode_xml(&bytes, declared).0
+    let declared = declared_encoding(xhr).map(Encoding::name);
+    let (text, encoding) = if is_xml(&essence) {
+        spook_html::decode_xml(&bytes, declared)
     } else if essence == "text/html" {
-        let declared = declared_encoding(xhr).map(Encoding::name);
-        spook_encoding::decode(&bytes, spook_html::encoding(&bytes, declared).unwrap_or_default())
+        let encoding = spook_html::encoding(&bytes, declared).unwrap_or_default();
+        (spook_encoding::decode(&bytes, encoding), encoding)
     } else {
         return Ok(Value::Null);
     };
     cx.cached("responseDocument", |cx| {
         let from = cx.window().document.get();
         let document = parsing::parse_for(cx, &text, &essence, essence == "text/html", from);
+        cx.world.info(document).encoding.set(encoding);
         let url = xhr.response.borrow().as_ref().map(|response| response.url.clone());
         if let Some(url) = url {
             *cx.world.info(document).url.borrow_mut() = url;

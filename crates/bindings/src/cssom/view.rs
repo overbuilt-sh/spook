@@ -333,6 +333,7 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
         let is_visible = !matches!(display.as_str(), "" | "none" | "contents")
             && around.iter().all(|n| style(cx, *n, "display") != "none")
             && !(checks_opacity && around.iter().any(|n| style(cx, *n, "opacity") == "0"))
+            && !cx.view_of(node).is_skipped(node)
             && !(checks_visibility && style(cx, node, "visibility") != "visible");
         Ok(is_visible.into())
     }),

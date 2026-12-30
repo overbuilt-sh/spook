@@ -236,9 +236,24 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                 } else if let Some(element) =
                     parse_pseudo_element(cursor, highlight, &mut compound.cue_selector)?
                 {
-                    if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. }))
-                        || compound.pseudo_element.replace(element).is_some()
-                    {
+                    if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. })) {
+                        return None;
+                    }
+                    if compound.pseudo_element == Some(PseudoElement::DetailsContent) {
+                        let nests = matches!(
+                            element,
+                            PseudoElement::Before
+                                | PseudoElement::After
+                                | PseudoElement::Marker
+                                | PseudoElement::FirstLetter
+                                | PseudoElement::Other
+                        );
+                        if !nests || compound.nested.replace(element).is_some() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if compound.pseudo_element.replace(element).is_some() {
                         return None;
                     }
                     if element == PseudoElement::Highlight || compound.cue_selector.is_some() {
@@ -404,15 +419,11 @@ fn parse_pseudo_element(
             "scroll-marker" if double => PseudoElement::ScrollMarker,
             "scroll-marker-group" if double => PseudoElement::ScrollMarkerGroup,
             "backdrop" if double => PseudoElement::Backdrop,
+            "details-content" if double => PseudoElement::DetailsContent,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
             "cue" if double => PseudoElement::Cue,
-            "backdrop"
-            | "file-selector-button"
-            | "target-text"
-            | "spelling-error"
-            | "grammar-error"
-            | "details-content"
+            "backdrop" | "file-selector-button" | "target-text" | "spelling-error" | "grammar-error"
                 if double =>
             {
                 PseudoElement::Other

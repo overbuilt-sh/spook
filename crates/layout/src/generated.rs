@@ -360,7 +360,13 @@ impl<'a> Counters<'a> {
             return Walk::Stop;
         }
         let document = self.document;
+        let content = style.details_content();
+        let is_apart = content
+            .is_some_and(|content| content.display == Display::None || content.containment(false).style);
         for child in document.flat_children(node) {
+            if is_apart && !document.is_main_summary(child) {
+                continue;
+            }
             match self.add_all(total, child) {
                 Walk::On => {}
                 Walk::Leave => return Walk::On,
@@ -484,8 +490,18 @@ impl Speaker<'_> {
         if let Some(before) = parts.and_then(|parts| parts.before.as_deref()) {
             self.part(node, Part::Before, before);
         }
-        for child in self.counters.document.flat_children(node) {
-            self.element(child);
+        let document = self.counters.document;
+        if let Some(content) = style.details_content() {
+            document.main_summary(node).into_iter().for_each(|summary| self.element(summary));
+            if content.display != Display::None && !content.skips_content() {
+                self.counters.enter(None, content);
+                let around = self.counters.descend(content.containment(false).style);
+                let rest = document.flat_children(node).filter(|child| !document.is_main_summary(*child));
+                rest.for_each(|child| self.element(child));
+                self.counters.ascend(around);
+            }
+        } else {
+            document.flat_children(node).for_each(|child| self.element(child));
         }
         if let Some(after) = parts.and_then(|parts| parts.after.as_deref()) {
             self.part(node, Part::After, after);
@@ -494,6 +510,10 @@ impl Speaker<'_> {
     }
 
     fn marker(&mut self, node: NodeId, item: &ComputedStyle) {
+        // Whether a `<details>` is open is told in another way.
+        if self.counters.document.is_main_summary(node) {
+            return;
+        }
         let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
         if let Some(own) = own.filter(|own| own.generated.content.is_some()) {
             self.content(node, Part::Marker, own);

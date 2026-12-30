@@ -1020,7 +1020,7 @@ impl Layout<'_> {
         }
         let mut laid = self.block(item.node, space);
         if let Some(height) = stretched {
-            laid.fragment.rect.height = height;
+            laid.fragment.set_height(height);
         }
         let rect = &mut laid.fragment.rect;
         let position = |[before, after]: [Option<f32>; 2], align: Align, room: f32, start: Option<Align>| {

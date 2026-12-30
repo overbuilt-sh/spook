@@ -33,6 +33,7 @@ use crate::values::position_try::Try;
 use crate::values::registered::Registration;
 use crate::values::{Color, Declaration, Language, Longhand, UserSelect, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
+use spook_encoding::Encoding;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -215,6 +216,8 @@ pub struct StyleEngine {
     properties: Vec<PropertyRule>,
     /// What scripts said about others, which is stronger.
     registrations: Vec<Rc<Registration>>,
+    /// That of the document, for addresses in its attributes.
+    encoding: Encoding,
     /// What is around the root element in a window of some size.
     outermost: RefCell<Option<(Viewport, Rc<ComputedStyle>)>>,
     /// Each with how strong its layer is.
@@ -399,6 +402,7 @@ impl StyleEngine {
             font_palettes: Vec::new(),
             properties: Vec::new(),
             registrations: Vec::new(),
+            encoding: Encoding::Utf8,
             outermost: RefCell::default(),
             pages: Vec::new(),
             keyframes: Vec::new(),
@@ -460,6 +464,11 @@ impl StyleEngine {
             .parts
             .iter()
             .any(|rule| matches!(part(rule), Some(PseudoElement::Selection | PseudoElement::Highlight)))
+    }
+
+    /// Sets the encoding of the document, before anything has a style.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.encoding = encoding;
     }
 
     /// Sets what scripts registered. The next style is the first to have it.
@@ -643,7 +652,13 @@ impl StyleEngine {
         let mut found = Matches::default();
         let mut add = |index: u32, depth: u32, proximity: u32| {
             let rule = &self.rules[index as usize];
-            if rule.selector.subject.pseudo_element == Some(PseudoElement::Cue) && !element.is_html("video") {
+            // These are only for one kind of element.
+            let is_other = match rule.selector.subject.pseudo_element {
+                Some(PseudoElement::Cue) => !element.is_html("video"),
+                Some(PseudoElement::DetailsContent) => !element.is_html("details"),
+                _ => false,
+            };
+            if is_other {
                 return;
             }
             let is_part = rule.selector.subject.pseudo_element.is_some();
@@ -801,7 +816,7 @@ impl StyleEngine {
         let Some(element) = document.element(id) else {
             return (ComputedStyle::inheriting(parent).into(), None);
         };
-        let hints = hints(document, id, element, container);
+        let hints = hints(document, id, element, container, self.encoding);
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
@@ -1024,6 +1039,8 @@ impl StyleEngine {
         type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
         let mut classes: Vec<CueRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
+        // Those of the pseudo-elements of `::details-content`.
+        let mut nested: Vec<(PseudoElement, Vec<(Key, &Declaration)>)> = Vec::new();
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
                 &self.rules[rule.0 as usize];
@@ -1050,6 +1067,14 @@ impl StyleEngine {
                     None => continue,
                 };
                 self.declarations(*rule, &mut classes[index].1);
+                continue;
+            }
+            if let Some(inner) = subject.nested {
+                let index = nested.iter().position(|(known, _)| *known == inner).unwrap_or_else(|| {
+                    nested.push((inner, Vec::new()));
+                    nested.len() - 1
+                });
+                self.declarations(*rule, &mut nested[index].1);
                 continue;
             }
             // Cascade the selected variant with all ordinary declarations too.
@@ -1144,6 +1169,29 @@ impl StyleEngine {
                     if *part == PseudoElement::Cue && !rules.iter().any(|r| r.2 == Longhand::TextShadow) {
                         result.text_shadows = None;
                     }
+                }
+                if *part == PseudoElement::DetailsContent && !nested.is_empty() {
+                    let mut inner = Parts::default();
+                    for (name, rules) in &mut nested {
+                        let has_content = rules.iter().any(|(_, d)| d.property == Longhand::Content);
+                        let place = match name {
+                            PseudoElement::Before if has_content => &mut inner.before,
+                            PseudoElement::After if has_content => &mut inner.after,
+                            PseudoElement::Marker => &mut inner.marker,
+                            PseudoElement::FirstLetter => &mut inner.first_letter,
+                            _ => continue,
+                        };
+                        // Nothing else has this name, so no effects are for it.
+                        let name = Some(PseudoElement::Other);
+                        let (mut own, _) = compute(rules, Some(&style), &computed, root, &[], name);
+                        settle(&mut own, name);
+                        *place = Some(Rc::new(own));
+                    }
+                    let inner = (inner != Parts::default()).then(|| Rc::new(inner));
+                    if let Some(own) = &mut own {
+                        own.parts.clone_from(&inner);
+                    }
+                    computed.parts = inner;
                 }
                 if *part == PseudoElement::Cue {
                     // Keep the document winners in the merged rule set for
@@ -1398,13 +1446,14 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 11] = [
+pub const PARTS: [PseudoElement; 12] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
     PseudoElement::FirstLetter,
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
+    PseudoElement::DetailsContent,
     PseudoElement::ScrollMarker,
     PseudoElement::ScrollMarkerGroup,
     PseudoElement::ColumnMarker,
@@ -1469,6 +1518,7 @@ impl Parts {
             first_letter,
             placeholder,
             backdrop,
+            details_content,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -1482,6 +1532,7 @@ impl Parts {
             first_letter,
             placeholder,
             backdrop,
+            details_content,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -1505,6 +1556,7 @@ impl Parts {
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
+            PseudoElement::DetailsContent => self.details_content.as_ref(),
             PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
             PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
             PseudoElement::ColumnMarker => self.column_marker.as_ref(),

@@ -22,6 +22,7 @@ use crate::glide::{Glide, STEP};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::laid::Laid;
 use crate::loader;
+use crate::lookahead::{Bases, Lookahead, Spent};
 use crate::motion::Motion;
 use crate::network::{Network, Session, Signal};
 use crate::page::NoticeOrder;
@@ -46,8 +47,8 @@ use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
     HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit,
     Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request,
-    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea,
-    SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
+    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, Sight,
+    StorageArea, SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -291,6 +292,8 @@ pub struct View {
     answers: Receiver<Answer>,
     navigations: RefCell<Vec<Navigation>>,
     pub prefetched: RefCell<Prefetched>,
+    /// Looks at what the parser cannot get to yet, and how much that asked for.
+    lookahead: RefCell<(Option<Lookahead>, Spent)>,
     messages: RefCell<Vec<Message>>,
     /// When there is something to do again.
     due: Cell<Option<Instant>>,
@@ -494,6 +497,7 @@ impl View {
             answers,
             navigations: RefCell::default(),
             prefetched: RefCell::default(),
+            lookahead: RefCell::default(),
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
@@ -774,7 +778,7 @@ impl View {
         let document = self.document.borrow();
         document
             .base(self.root)
-            .and_then(|href| loader::resolve(fallback.as_ref(), href))
+            .and_then(|href| loader::resolve_in(self.encoding, fallback.as_ref(), href))
             .filter(|url| {
                 !matches!(url.scheme(), "data" | "javascript") && self.network.policies.would_allow_base(url)
             })
@@ -858,7 +862,7 @@ impl View {
         let is_new = self.is_parsing.get() && self.sheets_seen.get() != document.version();
         if self.sheets_changed.take() || is_new {
             self.sheets_seen.set(document.version());
-            let base = loader::base(&document, self.root, self.url.borrow().as_ref());
+            let base = loader::base(&document, self.root, self.url.borrow().as_ref(), self.encoding);
             let viewport = || self.current_viewport();
             self.sheets.borrow_mut().update(&document, self.root, base.as_ref(), viewport);
         }
@@ -1563,10 +1567,22 @@ impl View {
     /// What is searched for, and where that is.
     fn finds(&self, tree: &LayoutTree, movers: &Tree) -> (Option<Search>, Option<Finds>) {
         let search = self.search.borrow().clone();
-        let root = tree.root.as_ref().filter(|_| search.is_some());
-        let finds =
-            search.as_ref().zip(root).map(|(search, root)| find::find(root, movers, &self.fonts, search));
+        let finds = search.as_ref().and_then(|search| self.find_in(tree, movers, search));
         (search, finds)
+    }
+
+    fn find_in(&self, tree: &LayoutTree, movers: &Tree, search: &Search) -> Option<Finds> {
+        let (document, styles) = (self.document.borrow(), self.styles.borrow());
+        let root = tree.root.as_ref()?;
+        let place = find::Place { document: &document, styles: styles.map(), root, movers };
+        Some(find::find(&place, &self.fonts, search))
+    }
+
+    /// The text of a find that has to be revealed before the user can see it.
+    pub fn hidden_find(&self, index: usize) -> Option<NodeId> {
+        let frame = self.frame();
+        let finds = frame.finds.as_ref()?;
+        finds.hidden.get(&index).copied()
     }
 
     /// Where the selection starts and ends, even if nothing is in it.
@@ -1678,11 +1694,13 @@ impl View {
     }
 
     /// Search just this document without changing the user's find session.
-    pub fn show_text(&self, search: &Search) -> bool {
+    pub fn show_text(&self, search: &Search) -> Sight {
         let frame = self.frame();
-        let Some(root) = frame.laid.tree.root.as_ref() else { return false };
-        let found = find::find(root, &frame.laid.movers, &self.fonts, search);
-        let Some(place) = found.places.first() else { return false };
+        let found = self.find_in(&frame.laid.tree, &frame.laid.movers, search).unwrap_or_default();
+        let Some(place) = found.places.first() else { return Sight::Missing };
+        if let Some(node) = found.hidden.get(&0) {
+            return Sight::Hidden(*node);
+        }
         if let Some(article) = Article::capture(&self.document.borrow(), &frame.laid, &found) {
             self.article.replace(Some(article));
             self.frame.take();
@@ -1691,7 +1709,7 @@ impl View {
         let rect = || frame.laid.on_window(place, self.scroll.get());
         let placement = Placement::Physical([Alignment::Center; 2]);
         self.bring(place.link, None, &rect, Edges::all(0.0), placement, Behavior::Instant);
-        true
+        Sight::Shown
     }
 
     pub fn clear_article(&self) {
@@ -1736,7 +1754,7 @@ impl View {
         detached: Option<&StyleMap>,
         run: impl FnOnce(&Scene, paint::Pictures) -> T,
     ) -> T {
-        let base = loader::base(document, self.root, self.url.borrow().as_ref());
+        let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding);
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, picture, element| {
             let (address, is_shared, is_document) = match picture {
@@ -1756,7 +1774,10 @@ impl View {
             if plain.is_empty() && element.is_none() {
                 return None;
             }
-            let url = loader::resolve(base.as_ref(), plain)?;
+            let url = match element {
+                Some(_) => loader::resolve_in(self.encoding, base.as_ref(), plain)?,
+                None => loader::resolve(base.as_ref(), plain)?,
+            };
             let mut source = match (element, &choice) {
                 (Some((_, element)), Some(choice)) => PictureSource::chosen(element, url, choice),
                 (Some((_, element)), None) => PictureSource::of(element, url),
@@ -1854,7 +1875,7 @@ impl View {
         images: &mut Images,
     ) -> Option<PictureChoice> {
         let source = |choice: &PictureChoice| {
-            let url = loader::resolve(base, link::split(&choice.address).0)?;
+            let url = loader::resolve_in(self.encoding, base, link::split(&choice.address).0)?;
             Some(PictureSource::chosen(document.element(node)?, url, choice))
         };
         self.choices.borrow_mut().of(document, node, self.screen(), images, source)
@@ -1900,7 +1921,9 @@ impl View {
             then.unwrap_or_else(|| live.get().transform)
         };
         frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
-            if document.is_inert(node) || marker.is_some_and(|hit| document.is_inert(hit.host())) {
+            if document.is_inert(node)
+                || marker.and_then(|hit| hit.host()).is_some_and(|host| document.is_inert(host))
+            {
                 return None;
             }
             if above.contains(&node)
@@ -2960,16 +2983,17 @@ impl View {
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
         let value = match property {
-            "width" | "height" if style.display == Display::Inline => return None,
+            // Buttons and the like are never just a part of a line.
+            "width" | "height" if style.display == Display::Inline && place.is_inline => return None,
             "width" if style.border_box => place.size[0],
             "height" if style.border_box => place.size[1],
             "width" => {
                 let around = resolve(&padding.left) + resolve(&padding.right);
-                place.size[0] - place.border.left - place.border.right - around
+                place.size[0] - place.border.left - place.border.right + place.title[0] - around
             }
             "height" => {
                 let around = resolve(&padding.top) + resolve(&padding.bottom);
-                place.size[1] - place.border.top - place.border.bottom - around
+                place.size[1] - place.border.top - place.border.bottom + place.title[1] - around
             }
             "padding-top" => resolve(&padding.top),
             "padding-right" => resolve(&padding.right),
@@ -3152,7 +3176,8 @@ impl View {
     /// The same value with addresses that make sense everywhere. Those that are
     /// only a fragment always mean the page itself.
     fn with_whole_addresses(&self, value: &str) -> String {
-        let base = loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref());
+        let base =
+            loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref(), self.encoding);
         let mut out = String::new();
         let mut rest = value;
         while let Some((before, after)) = rest.split_once("url(\"") {
@@ -3299,6 +3324,32 @@ impl Embedder for View {
 
     fn preload(&self, request: Request) {
         self.network.start_early(request);
+    }
+
+    fn look_ahead(&self, ahead: Option<spook_html::Ahead>) {
+        let Some(spook_html::Ahead { written, all, more, has_sets }) = ahead else {
+            self.lookahead.borrow_mut().0 = None;
+            return;
+        };
+        // Finding out how large a frame is can take a layout.
+        let screen = has_sets.then(|| self.screen());
+        let bases = Bases {
+            fallback: self.url.borrow().clone(),
+            now: self.base(),
+            is_final: self.document.borrow().base(self.root).is_some(),
+        };
+        let start = |parts| Lookahead::behind(parts, bases.clone(), self.encoding, self.network.clone());
+        let is_known = |source: &PictureSource| self.images.borrow().known(source).is_some();
+        let (stream, spent) = &mut *self.lookahead.borrow_mut();
+        if let Some(parts) = written {
+            start(parts).go_on("", screen, spent, &is_known);
+        }
+        if let Some(parts) = all {
+            *stream = Some(start(parts));
+        }
+        if let Some(stream) = stream {
+            stream.go_on(&more, screen, spent, &is_known);
+        }
     }
 
     fn preload_state(&self, request: &Request) -> Option<bool> {
@@ -3460,6 +3511,15 @@ impl Embedder for View {
 
     fn scroll_to_fragment(&self, fragment: &str) {
         self.show_fragment(fragment, Behavior::Auto);
+    }
+
+    fn go_to_text(&self, directives: &str) -> Sight {
+        let search = Search::directives(directives).filter(|_| self.scrolls.get() == 0);
+        search.map_or(Sight::Missing, |search| self.show_text(&search))
+    }
+
+    fn awaits_fragment(&self) -> bool {
+        self.fragment_pending.get()
     }
 
     fn finish_fragment(&self, fragment: &str) -> bool {
@@ -4121,6 +4181,11 @@ impl Embedder for View {
         (node == target).then_some((host, column))
     }
 
+    fn is_on_default_summary(&self, details: NodeId, x: f64, y: f64) -> bool {
+        let hit = self.hit_detail(x as f32, y as f32);
+        hit.is_some_and(|(node, _, part)| node == details && part == Some(crate::hits::MarkerHit::Summary))
+    }
+
     fn current_marker(&self, targets: &[NodeId]) -> Option<NodeId> {
         self.update_styles();
         let styles = self.styles.borrow();
@@ -4182,6 +4247,7 @@ impl Embedder for View {
                 "scroll-marker-group" => parts.and_then(|p| p.scroll_marker_group.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
+                "details-content" => parts.and_then(|p| p.details_content.clone()),
                 name if name.starts_with("view-transition") => {
                     let part = self.transition_style(node, name);
                     if property == "transform"
@@ -4264,6 +4330,11 @@ impl Embedder for View {
         self.style_of(node)
     }
 
+    fn is_skipped(&self, node: NodeId) -> bool {
+        self.update_styles();
+        self.styles.borrow().map().is_skipped(&self.document.borrow(), node)
+    }
+
     fn hidden_ancestor(&self, node: NodeId) -> Option<NodeId> {
         // Style is enough here. Looking up each ancestor's computed values
         // separately would repeat style and layout work on every key.
@@ -4274,11 +4345,13 @@ impl Embedder for View {
         let mut visible = false;
         let mut root = node;
         for outer in document.flat_ancestors(node) {
-            root = outer;
+            let inner = std::mem::replace(&mut root, outer);
             let Some(style) = styles.map().get(&outer) else { continue };
             visible |= style.visible;
             if !visible || style.display == Display::None || style.skips_content() {
                 hidden = Some(outer);
+            } else if inner != outer && style.folds_away(&document, inner) {
+                hidden = Some(inner);
             }
         }
         // An unassigned child or superseded slot fallback has a DOM
@@ -4380,7 +4453,7 @@ impl Embedder for View {
 
     fn picture_choice(&self, node: NodeId) -> Option<PictureChoice> {
         let document = self.document.borrow();
-        let base = loader::base(&document, self.root, self.url.borrow().as_ref());
+        let base = loader::base(&document, self.root, self.url.borrow().as_ref(), self.encoding);
         self.choice(&document, base.as_ref(), node, &mut self.images.borrow_mut())
     }
 

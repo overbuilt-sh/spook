@@ -213,6 +213,33 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
 }
 
 #[test]
+fn fieldsets_and_legends_have_a_default_style() {
+    let value = |html: &str, name: &str| style_of("", html).value_text(name).unwrap();
+    let fieldset = "<fieldset id=t style='font-size: 20px'></fieldset>";
+    for (name, expected) in [
+        ("margin-left", "2px"),
+        ("margin-top", "0px"),
+        ("border-top-style", "groove"),
+        ("border-top-width", "2px"),
+        ("padding-top", "7px"),
+        ("padding-right", "15px"),
+        ("padding-bottom", "12.5px"),
+        ("min-width", "min-content"),
+    ] {
+        assert_eq!(value(fieldset, name), expected, "{name}");
+    }
+    let turned = "<fieldset id=t style='writing-mode: vertical-rl'></fieldset>";
+    assert_eq!(value(turned, "min-height"), "min-content");
+    assert_eq!(value("<legend id=t></legend>", "padding-left"), "2px");
+    for (align, expected) in [("lEfT", "left"), ("center", "center"), ("right", "right"), ("justify", "auto")]
+    {
+        let legend = format!("<legend id=t align={align}></legend>");
+        assert_eq!(value(&legend, "justify-self"), expected, "{align}");
+        assert_eq!(value(&legend, "text-align"), "start", "{align}");
+    }
+}
+
+#[test]
 fn text_indent_takes_keywords_in_any_order() {
     for (given, written) in [
         ("10px", "10px"),
@@ -1319,4 +1346,50 @@ fn zoom() {
     is(b, "line-height", "15px");
     is(b, "border-top-width", "3px");
     is(c, "transform", "matrix(1, 0, 0, 1, 5, 0)");
+}
+
+#[test]
+fn all_but_the_first_summary_inherits_from_the_details_content() {
+    let css = "details { color: red } details::details-content { color: green }
+               div::details-content { color: green }";
+    let html = |t: &str| t.replace("T", "id=t");
+    for (body, expected) in [
+        ("<details><summary T>a</summary><p>b</p></details>", RED),
+        ("<details><summary>a</summary><p T>b</p></details>", GREEN),
+        ("<details><p T>b</p><summary>a</summary></details>", GREEN),
+        ("<details><summary>a</summary><summary T>b</summary></details>", GREEN),
+        ("<details><p><summary T>b</summary></p></details>", GREEN),
+    ] {
+        assert_eq!(style_of(css, &html(body)).color, expected, "{body}");
+    }
+    assert!(style_of(css, "<div id=t></div>").details_content().is_none());
+
+    let content = |html: &str, css: &str| style_of(css, html).details_content().unwrap().clone();
+    assert!(content("<details id=t>a</details>", "").skips_content());
+    assert!(!content("<details id=t open>a</details>", "").skips_content());
+    let shown = "::details-content { content-visibility: visible }";
+    assert!(!content("<details id=t>a</details>", shown).skips_content());
+
+    // It can have pseudo-elements of its own.
+    let css = "::details-content { color: green } ::details-content::before { content: 'x' }
+               ::details-content::after { color: red }";
+    let content = content("<details id=t>a</details>", css);
+    let parts = content.parts.clone().unwrap();
+    assert_eq!(parts.before.as_ref().map(|before| before.color), Some(GREEN));
+    assert!(parts.after.is_none());
+    for selector in ["::before::before", "::details-content::details-content", "::before::details-content"] {
+        assert!(parse_selector_list(selector).is_none(), "{selector}");
+    }
+}
+
+#[test]
+fn only_html_elements_are_hidden_by_an_attribute() {
+    let look = |html: &str| {
+        let style = style_of("", html);
+        (style.display, style.skips_content())
+    };
+    assert_eq!(look("<div id=t hidden>"), (Display::None, false));
+    assert_eq!(look("<div id=t hidden=no>"), (Display::None, false));
+    assert_eq!(look("<div id=t hidden=Until-Found>"), (Display::Block, true));
+    assert_ne!(look("<svg><rect id=t hidden></rect></svg>").0, Display::None);
 }

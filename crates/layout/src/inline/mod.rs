@@ -247,7 +247,10 @@ fn as_atomic(
             | Display::InlineGridLanesPair,
         ) => laid.first_baseline,
         (BaselineSource::Last, _) => laid.last_baseline,
-        _ => laid.last_baseline.filter(|_| !scrolls || node.style.display != Display::InlineBlock),
+        // Buttons line up with their text even if they scroll.
+        _ => laid
+            .last_baseline
+            .filter(|_| !scrolls || node.is_button || node.style.display != Display::InlineBlock),
     };
     let baseline = baseline.map(|b| clamp_baseline(b, laid.fragment.rect.height, scrolls));
     Atomic {

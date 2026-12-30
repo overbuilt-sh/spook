@@ -45,7 +45,7 @@ pub use embedder::{
     ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
-pub use embedder::{FontState, SnapChange};
+pub use embedder::{FontState, Sight, SnapChange};
 pub use html::assist::{Assist, assist};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
@@ -69,6 +69,7 @@ pub use html::policy::{nonce_of, read_meta};
 pub use html::reflect::linked as linked_elements;
 pub use html::rendering::blocks as blocks_rendering;
 pub use html::reporting::test as report_test;
+pub use html::reveal::{is_covered, show as reveal};
 pub use html::script::ReadyState;
 pub use html::session::{Coming, MAX_STEPS, next_serial};
 pub use html::storage::{SessionAreas, StorageArea};
@@ -82,7 +83,7 @@ pub use window::{
     Origin, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds, shown,
     traversed,
 };
-pub use world::World;
+pub use world::{World, resolve_in};
 
 use std::sync::LazyLock;
 use webidl::Interface;

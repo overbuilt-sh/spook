@@ -4,16 +4,21 @@ use super::ink::{self, Style};
 use super::path::{IDENTITY, Matrix, Outline, PATH, Path2D, Point, apply, multiply, numbers};
 use super::{Backing, Source, pixels, source_at};
 use crate::cssom::geometry;
+use crate::dom::document::root_element;
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_css::{Color, ComputedStyle, FontStyle, font_style};
+use spook_css::{Color, ComputedStyle, FontRequest, FontStyle, Language, font_style_with, value_text};
+use spook_dom::NodeId;
 use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Picture, Shadow};
 use spook_graphics::{DisplayItem, DisplayList, LineCap, LineJoin, Rasterizer, Surface, thick};
 use spook_js::{JsResult, Tracer, Value};
-use spook_text::{ColorGlyph, FaceId, Fonts, GlyphRun, Glyphs, OutlineCommand, ShapedText, TextShaper};
+use spook_text::{
+    Baselines, ColorGlyph, FaceId, Fonts, Glyph, GlyphRun, Glyphs, OutlineCommand, ShapedText, TextShaper,
+    bidi,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 
 /// States that `save()` keeps. More are not kept.
 const MAX_SAVED: usize = 4096;
@@ -31,7 +36,16 @@ pub struct Settings {
     alpha: f64,
     blend: Blend,
     shadow: Shadow,
-    font: Rc<ComputedStyle>,
+    font: Rc<Font>,
+    /// What text is drawn with, made of the font and what follows.
+    request: Rc<FontRequest>,
+    letter_spacing: Rc<str>,
+    word_spacing: Rc<str>,
+    kerning: &'static str,
+    stretch: &'static str,
+    caps: &'static str,
+    rendering: &'static str,
+    language: Rc<str>,
     align: &'static str,
     baseline: &'static str,
     direction: &'static str,
@@ -39,8 +53,29 @@ pub struct Settings {
     quality: &'static str,
 }
 
+/// What `font` was set to.
+struct Font {
+    text: String,
+    /// The size of the font around it, for sizes that are relative to that.
+    around: f32,
+    is_thin: bool,
+    style: ComputedStyle,
+}
+
+impl Font {
+    /// The style with other declarations on top, or `None` if the font is not valid.
+    fn styled(text: &str, others: &str, around: f32, is_thin: bool, fonts: &Fonts) -> Option<ComputedStyle> {
+        let mut style = font_style_with(text, others, around, &|font, unit| fonts.unit(font, unit))?;
+        style.set_thin(is_thin);
+        Some(style)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
+        let text = "10px sans-serif".to_owned();
+        let style = font_style_with(&text, "", 10.0, &|_, _| 0.0).unwrap_or_default();
+        let request = Rc::new(style.font());
         let line = Line {
             width: 1.0,
             cap: LineCap::Butt,
@@ -58,7 +93,15 @@ impl Default for Settings {
             alpha: 1.0,
             blend: Blend::OVER,
             shadow: Shadow { color: Color::TRANSPARENT, offset: [0.0; 2], blur: 0.0 },
-            font: Rc::new(font_style("10px sans-serif", &|_, _| 0.0).unwrap_or_default()),
+            font: Rc::new(Font { text, around: 10.0, is_thin: false, style }),
+            request,
+            letter_spacing: "0px".into(),
+            word_spacing: "0px".into(),
+            kerning: "auto",
+            stretch: "normal",
+            caps: "normal",
+            rendering: "auto",
+            language: "inherit".into(),
             align: "start",
             baseline: "alphabetic",
             direction: "inherit",
@@ -182,6 +225,28 @@ impl Settings {
             clip: self.clip.as_ref(),
             smooth: self.smooth,
         }
+    }
+
+    /// Finds out what text is drawn with, after any part of that has changed.
+    fn compose(&mut self, fonts: &Fonts) {
+        let words = [
+            ("letter-spacing", &*self.letter_spacing, "0px"),
+            ("word-spacing", &*self.word_spacing, "0px"),
+            ("font-kerning", self.kerning, "auto"),
+            ("font-stretch", self.stretch, "normal"),
+            ("font-variant-caps", self.caps, "normal"),
+        ];
+        let others: String = words
+            .iter()
+            .filter(|(_, word, default)| word != default)
+            .map(|(name, word, _)| format!("{name}: {word};"))
+            .collect();
+        let font = &self.font;
+        let style = match others.as_str() {
+            "" => None,
+            others => Font::styled(&font.text, others, font.around, font.is_thin, fonts),
+        };
+        self.request = Rc::new(style.as_ref().unwrap_or(&font.style).font());
     }
 
     /// The outline of a line along a path.
@@ -359,11 +424,142 @@ fn point_argument(cx: &mut Cx, skip: usize) -> JsResult<Point> {
 
 // Text.
 
+/// Whether the size in a `font` value depends on the font around it.
+fn is_relative(font: &str) -> bool {
+    const UNITS: [&str; 7] = ["em", "ex", "ch", "ic", "cap", "lh", "%"];
+    font.to_ascii_lowercase().split(|c: char| c.is_whitespace() || c == '/').any(|word| {
+        let is_number = word.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+'));
+        matches!(word, "larger" | "smaller")
+            || word.contains('(')
+            || is_number && !word.ends_with("rem") && UNITS.iter().any(|unit| word.ends_with(unit))
+    })
+}
+
+/// The element whose style a context goes by: its canvas, or the root of the document if it has none.
+fn styled_element(cx: &Cx, context: &Context) -> Option<NodeId> {
+    cx.node_of(context.canvas).or_else(|| {
+        let window = cx.window().document.get();
+        root_element(&cx.world.document.borrow(), window)
+    })
+}
+
+fn is_rtl(cx: &Cx, context: &Context) -> bool {
+    let direction = context.settings.borrow().direction;
+    if direction != "inherit" {
+        return direction == "rtl";
+    }
+    styled_element(cx, context).is_some_and(|node| {
+        cx.view_of(node).computed_value(node, None, "direction").is_some_and(|value| value == "rtl")
+    })
+}
+
+/// What text is drawn with now, in the language that it has.
+fn font_request(cx: &Cx, context: &Context) -> Rc<FontRequest> {
+    let settings = context.settings.borrow();
+    let language = if *settings.language == *"inherit" {
+        let node = styled_element(cx, context);
+        let document = cx.world.document.borrow();
+        let declared = |node: NodeId| document.element(node)?.declared_language();
+        let tag =
+            node.and_then(|node| std::iter::once(node).chain(document.ancestors(node)).find_map(declared));
+        tag.map(Language::new).unwrap_or_default()
+    } else {
+        Language::new(&settings.language)
+    };
+    if settings.request.language == language {
+        return settings.request.clone();
+    }
+    Rc::new(FontRequest { language, ..(*settings.request).clone() })
+}
+
+/// A text on one line, as parts that each run in one direction.
+struct LaidOut {
+    /// With how far from the left they start.
+    parts: Vec<(f32, Arc<ShapedText>)>,
+    width: f32,
+}
+
+fn lay_out(fonts: &Fonts, font: &FontRequest, text: &str, rtl: bool) -> LaidOut {
+    if !rtl && !bidi::is_mixed(text) {
+        let shaped = fonts.shape(font, text);
+        let width = shaped.width;
+        return LaidOut { parts: vec![(0.0, shaped)], width };
+    }
+    let levels = bidi::letter_levels(text.chars().map(|c| (c, None)), rtl);
+    // The level of each part, and where it ends.
+    let mut ends: Vec<(u8, usize)> = Vec::new();
+    for ((at, c), level) in text.char_indices().zip(levels) {
+        let end = at + c.len_utf8();
+        match ends.last_mut() {
+            Some((last, known)) if *last == level => *known = end,
+            _ => ends.push((level, end)),
+        }
+    }
+    let order = bidi::visual_order(&ends.iter().map(|(level, _)| *level).collect::<Vec<_>>());
+    let mut out = LaidOut { parts: Vec::with_capacity(ends.len()), width: 0.0 };
+    for index in order {
+        let (level, end) = ends[index];
+        let start = if index == 0 { 0 } else { ends[index - 1].1 };
+        let shaped = fonts.shape_in(font, &text[start..end], Some(level % 2 == 1));
+        let left = out.width;
+        out.width += shaped.width;
+        out.parts.push((left, shaped));
+    }
+    out
+}
+
+/// `letterSpacing` and `wordSpacing` are lengths in any unit, and nothing else.
+fn set_spacing(cx: &mut Cx, name: &str, set: fn(&mut Settings, Rc<str>)) -> JsResult {
+    let text = value_text(name, &cx.string(0)?);
+    let is_length = |text: &String| {
+        text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.')) && !text.ends_with('%')
+    };
+    if let Some(text) = text.filter(is_length) {
+        change_text(cx, |s| set(s, text.into()))?;
+    }
+    Ok(Value::Undefined)
+}
+
+/// Sets one of the known words, which text is drawn in the way of.
+fn set_text_word(cx: &mut Cx, words: &[&'static str], set: fn(&mut Settings, &'static str)) -> JsResult {
+    let word = cx.string(0)?;
+    if let Some(known) = words.iter().find(|known| **known == word) {
+        change_text(cx, |s| set(s, known))?;
+    }
+    Ok(Value::Undefined)
+}
+
+fn change_text(cx: &mut Cx, change: impl FnOnce(&mut Settings)) -> JsResult {
+    let fonts = cx.view().fonts();
+    settings(cx, |s| {
+        change(s);
+        s.compose(&fonts);
+    })
+}
+
+fn set_font(cx: &mut Cx) -> JsResult {
+    let (text, fonts) = (cx.string(0)?, cx.view().fonts());
+    let context = cx.state::<Context>()?;
+    let computed = |name: &str| {
+        let node = cx.node_of(context.canvas)?;
+        cx.view_of(node).computed_value(node, None, name)
+    };
+    let around = if is_relative(&text) { computed("font-size") } else { None };
+    let around = around.and_then(|size| size.strip_suffix("px")?.parse().ok()).unwrap_or(10.0);
+    let smoothing = if cfg!(target_os = "macos") { computed("-webkit-font-smoothing") } else { None };
+    let is_thin = smoothing.is_some_and(|word| matches!(word.as_str(), "antialiased" | "none"));
+    let Some(style) = Font::styled(&text, "", around, is_thin, &fonts) else { return Ok(Value::Undefined) };
+    change_text(cx, |s| s.font = Rc::new(Font { text, around, is_thin, style }))
+}
+
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>
 fn font_text(style: &ComputedStyle) -> String {
     let mut out = String::new();
     if style.font_style != FontStyle::Normal {
         out += "italic ";
+    }
+    if style.value_text("font-variant-caps").is_some_and(|caps| caps == "small-caps") {
+        out += "small-caps ";
     }
     if style.font_weight != 400 {
         out += &format!("{} ", style.font_weight);
@@ -372,14 +568,13 @@ fn font_text(style: &ComputedStyle) -> String {
     format!("{out}{}px {families}", style.font_size)
 }
 
-/// Text with every kind of space turned into a normal one.
+/// Text with every kind of space turned into a normal one, and without what has no width in any font.
 fn prepare(text: &str) -> String {
-    text.replace(['\t', '\n', '\x0c', '\r'], " ")
+    text.replace('\0', "").replace(['\t', '\n', '\x0c', '\r'], " ")
 }
 
 /// How far to the left of its anchor text starts, for its width.
-fn shift(settings: &Settings, width: f64) -> f64 {
-    let is_rtl = settings.direction == "rtl";
+fn shift(settings: &Settings, is_rtl: bool, width: f64) -> f64 {
     match settings.align {
         "center" => width / 2.0,
         "right" => width,
@@ -390,12 +585,13 @@ fn shift(settings: &Settings, width: f64) -> f64 {
 }
 
 /// How far the text's baseline is below its anchor.
-fn drop(settings: &Settings, ascent: f64, descent: f64) -> f64 {
+fn drop(settings: &Settings, ascent: f64, descent: f64, lines: &Baselines) -> f64 {
     match settings.baseline {
         "top" => ascent,
-        "hanging" => ascent * 0.8,
+        "hanging" => lines.hanging.into(),
         "middle" => (ascent - descent) / 2.0,
-        "ideographic" | "bottom" => -descent,
+        "ideographic" => lines.ideographic[1].into(),
+        "bottom" => -descent,
         _ => 0.0,
     }
 }
@@ -418,26 +614,30 @@ fn placed_text(cx: &mut Cx, style: fn(&Settings) -> &Style) -> JsResult<Option<P
         return Ok(None);
     }
     let (context, fonts) = (cx.state::<Context>()?, cx.view().fonts());
+    let (font, is_rtl) = (font_request(cx, &context), is_rtl(cx, &context));
     let settings = context.settings.borrow();
-    let font = settings.font.font();
-    let (shaped, metrics) = (fonts.shape(&font, &text), fonts.exact_metrics(&font));
-    let width = f64::from(shaped.width);
+    let (line, metrics) = (lay_out(&fonts, &font, &text, is_rtl), fonts.exact_metrics(&font));
+    let width = f64::from(line.width);
     let squeeze = limit.map_or(1.0, |limit| (limit / width).min(1.0));
-    let x = at[0] - shift(&settings, width * squeeze);
-    let y = at[1] + drop(&settings, metrics.ascent.into(), metrics.descent.into());
+    let x = at[0] - shift(&settings, is_rtl, width * squeeze);
+    let y = at[1] + drop(&settings, metrics.ascent.into(), metrics.descent.into(), &fonts.baselines(&font));
     let transform = multiply(settings.transform, [squeeze, 0.0, 0.0, 1.0, x, y]);
     let mut out = PlacedText { size: font.size, transform, ..PlacedText::default() };
     let glyphs = fonts.glyphs();
     let pixels = settings.transform[0].hypot(settings.transform[1]) as f32;
-    let is_thick = cfg!(target_os = "macos") && !shaped.is_thin;
-    for run in &shaped.runs {
+    let runs = line.parts.iter().flat_map(|(left, shaped)| {
+        let is_thick = cfg!(target_os = "macos") && !shaped.is_thin;
+        shaped.runs.iter().map(move |run| (*left, is_thick, run))
+    });
+    for (left, is_thick, run) in runs {
         let size = font.size * run.scale;
         let growth = if is_thick { thick::growth(style(&settings).color(), size * pixels) } else { 0.0 };
         let has_colors = glyphs.has_colors(run.face);
         let size = f64::from(size);
         for glyph in &run.glyphs {
+            let glyph = Glyph { x: left + glyph.x, ..*glyph };
             if has_colors && glyphs.color_glyph(run.face, glyph.id).is_some() {
-                out.colored.push(GlyphRun { glyphs: vec![*glyph], ..run.clone() });
+                out.colored.push(GlyphRun { glyphs: vec![glyph], ..run.clone() });
                 continue;
             }
             let place = multiply(transform, [size, 0.0, 0.0, size, glyph.x.into(), glyph.y.into()]);
@@ -533,25 +733,26 @@ fn ink_points(fonts: &Fonts, glyphs: &Glyphs, face: FaceId, glyph: u32) -> Vec<[
 }
 
 /// The values of `TextMetrics`, in the order of its members.
-struct Metrics([f64; 7]);
+struct Metrics([f64; 12]);
 impl State for Metrics {}
 
 fn measure_text(cx: &mut Cx) -> JsResult {
     let text = prepare(&cx.string(0)?);
     let (context, fonts) = (cx.state::<Context>()?, cx.view().fonts());
+    let (font, is_rtl) = (font_request(cx, &context), is_rtl(cx, &context));
     let settings = context.settings.borrow().clone();
-    let font = settings.font.font();
-    let (shaped, metrics) = (fonts.shape(&font, &text), fonts.exact_metrics(&font));
-    let (width, size) = (f64::from(shaped.width), f64::from(font.size));
+    let (line, metrics) = (lay_out(&fonts, &font, &text, is_rtl), fonts.exact_metrics(&font));
+    let (width, size) = (f64::from(line.width), f64::from(font.size));
     let (ascent, descent) = (f64::from(metrics.ascent), f64::from(metrics.descent));
     // How far ink reaches to the left, right, up and down.
     let mut reach = [f64::NEG_INFINITY; 4];
     let glyphs = fonts.glyphs();
-    for run in &shaped.runs {
+    let runs = line.parts.iter().flat_map(|(left, shaped)| shaped.runs.iter().map(move |run| (*left, run)));
+    for (left, run) in runs {
         for glyph in &run.glyphs {
             for to in ink_points(&fonts, &glyphs, run.face, glyph.id) {
                 let size = size * f64::from(run.scale);
-                let x = f64::from(glyph.x) + f64::from(to[0]) * size;
+                let x = f64::from(left + glyph.x) + f64::from(to[0]) * size;
                 let y = f64::from(glyph.y) + f64::from(to[1]) * size;
                 for (most, value) in reach.iter_mut().zip([-x, x, -y, y]) {
                     *most = most.max(value);
@@ -562,9 +763,26 @@ fn measure_text(cx: &mut Cx) -> JsResult {
     if reach[0] == f64::NEG_INFINITY {
         reach = [0.0; 4];
     }
-    let (shift, drop) = (shift(&settings, width), drop(&settings, ascent, descent));
+    let lines = fonts.baselines(&font);
+    let (shift, drop) = (shift(&settings, is_rtl, width), drop(&settings, ascent, descent, &lines));
     let [left, right, up, down] = reach;
-    let values = [width, left + shift, right - shift, ascent - drop, descent + drop, up - drop, down + drop];
+    // The em square is as far above and below the baseline as the font is, in proportion.
+    let tall = ascent + descent;
+    let em = if tall > 0.0 { [ascent, descent].map(|part| part * size / tall) } else { [size, 0.0] };
+    let values = [
+        width,
+        left + shift,
+        right - shift,
+        ascent - drop,
+        descent + drop,
+        up - drop,
+        down + drop,
+        em[0] - drop,
+        em[1] + drop,
+        f64::from(lines.hanging) - drop,
+        f64::from(lines.alphabetic) - drop,
+        f64::from(lines.ideographic[1]) - drop,
+    ];
     cx.create("TextMetrics", Metrics(values))
 }
 
@@ -580,6 +798,11 @@ pub const TEXT_METRICS: Interface = interface("TextMetrics").everywhere().member
     Get("fontBoundingBoxDescent", |cx| metric(cx, 4)),
     Get("actualBoundingBoxAscent", |cx| metric(cx, 5)),
     Get("actualBoundingBoxDescent", |cx| metric(cx, 6)),
+    Get("emHeightAscent", |cx| metric(cx, 7)),
+    Get("emHeightDescent", |cx| metric(cx, 8)),
+    Get("hangingBaseline", |cx| metric(cx, 9)),
+    Get("alphabeticBaseline", |cx| metric(cx, 10)),
+    Get("ideographicBaseline", |cx| metric(cx, 11)),
 ]);
 
 // Pictures.
@@ -648,6 +871,19 @@ fn draw_image(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
+const STRETCHES: [&str; 9] = [
+    "ultra-condensed",
+    "extra-condensed",
+    "condensed",
+    "semi-condensed",
+    "normal",
+    "semi-expanded",
+    "expanded",
+    "extra-expanded",
+    "ultra-expanded",
+];
+const VARIANT_CAPS: [&str; 7] =
+    ["normal", "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"];
 const CAPS: [(&str, LineCap); 3] =
     [("butt", LineCap::Butt), ("round", LineCap::Round), ("square", LineCap::Square)];
 const JOINS: [(&str, LineJoin); 3] =
@@ -935,23 +1171,71 @@ const MEMBERS: &[Member] = &[
         "font",
         |cx| {
             let font = setting(cx, |s| s.font.clone())?;
-            cx.new_string(&font_text(&font))
+            cx.new_string(&font_text(&font.style))
+        },
+        set_font,
+    ),
+    Attr(
+        "letterSpacing",
+        |cx| {
+            let text = setting(cx, |s| s.letter_spacing.clone())?;
+            cx.new_string(&text)
+        },
+        |cx| set_spacing(cx, "letter-spacing", |s, text| s.letter_spacing = text),
+    ),
+    Attr(
+        "wordSpacing",
+        |cx| {
+            let text = setting(cx, |s| s.word_spacing.clone())?;
+            cx.new_string(&text)
+        },
+        |cx| set_spacing(cx, "word-spacing", |s, text| s.word_spacing = text),
+    ),
+    Attr(
+        "fontKerning",
+        |cx| {
+            let word = setting(cx, |s| s.kerning)?;
+            cx.new_string(word)
+        },
+        |cx| set_text_word(cx, &["auto", "normal", "none"], |s, word| s.kerning = word),
+    ),
+    Attr(
+        "fontStretch",
+        |cx| {
+            let word = setting(cx, |s| s.stretch)?;
+            cx.new_string(word)
+        },
+        |cx| set_text_word(cx, &STRETCHES, |s, word| s.stretch = word),
+    ),
+    Attr(
+        "fontVariantCaps",
+        |cx| {
+            let word = setting(cx, |s| s.caps)?;
+            cx.new_string(word)
+        },
+        |cx| set_text_word(cx, &VARIANT_CAPS, |s, word| s.caps = word),
+    ),
+    Attr(
+        "textRendering",
+        |cx| {
+            let word = setting(cx, |s| s.rendering)?;
+            cx.new_string(word)
+        },
+        // All of these look the same here.
+        |cx| {
+            let words = ["auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision"];
+            set_word(cx, &words, |s, word| s.rendering = word)
+        },
+    ),
+    Attr(
+        "lang",
+        |cx| {
+            let text = setting(cx, |s| s.language.clone())?;
+            cx.new_string(&text)
         },
         |cx| {
-            let (text, fonts) = (cx.string(0)?, cx.view().fonts());
-            let mut font = font_style(&text, &|font, unit| fonts.unit(font, unit));
-            if let Some(font) = font.as_mut().filter(|_| cfg!(target_os = "macos")) {
-                let node = cx.state::<Context>()?.canvas;
-                let node = cx.node_of(node);
-                let smoothing = node
-                    .and_then(|node| cx.view_of(node).computed_value(node, None, "-webkit-font-smoothing"));
-                font.set_thin(smoothing.is_some_and(|word| matches!(word.as_str(), "antialiased" | "none")));
-            }
-            settings(cx, |s| {
-                if let Some(font) = font {
-                    s.font = Rc::new(font);
-                }
-            })
+            let text = cx.string(0)?;
+            settings(cx, |s| s.language = text.into())
         },
     ),
     Attr(
@@ -1004,7 +1288,44 @@ fn finite<const N: usize>(cx: &mut Cx) -> JsResult<[f32; N]> {
 
 const CANVAS: &[Member] = &[Get("canvas", |cx| Ok(cx.state::<Context>()?.canvas))];
 
-pub const CONTEXT: Interface = interface("CanvasRenderingContext2D").members(CANVAS).mixins(&[MEMBERS, PATH]);
+/// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-drawfocusifneeded>
+fn draw_focus(cx: &mut Cx) -> JsResult {
+    let path = cx.state_of::<Path2D>(cx.arg(0));
+    let node = cx.node(usize::from(path.is_some()))?;
+    let context = cx.state::<Context>()?;
+    let is_focused = {
+        let document = cx.world.document.borrow();
+        let canvas = cx.node_of(context.canvas);
+        document.interaction().focused == Some(node)
+            && canvas.is_some_and(|c| c != node && document.is_shadow_including_ancestor(c, node))
+    };
+    if !is_focused {
+        return Ok(Value::Undefined);
+    }
+    let settings = context.settings.borrow();
+    let path = match &path {
+        Some(path) => path.0.borrow().transformed(settings.transform),
+        None => context.path.borrow().clone(),
+    };
+    // The ring is as wide at any scale, and has neither shadows nor transparency.
+    let line = Line { width: 2.0, join: LineJoin::Round, ..Settings::default().line };
+    let identity = IDENTITY.map(|n| n as f32);
+    if let Some(ring) = surface::outline(&path.commands, &line, identity) {
+        let ink = Ink::Color(FOCUS_RING);
+        let pen =
+            Pen { transform: identity, alpha: 1.0, blend: Blend::OVER, shadow: None, ..settings.pen(&ink) };
+        context.surface().fill(&ring, false, &pen);
+        context.backing.changed(cx);
+    }
+    Ok(Value::Undefined)
+}
+
+const FOCUS_RING: Color = Color { r: 0, g: 95, b: 204, a: 255 };
+
+const FOCUS: &[Member] = &[Method("drawFocusIfNeeded", 1, draw_focus)];
+
+pub const CONTEXT: Interface =
+    interface("CanvasRenderingContext2D").members(CANVAS).mixins(&[MEMBERS, FOCUS, PATH]);
 
 pub const OFFSCREEN_CONTEXT: Interface =
     interface("OffscreenCanvasRenderingContext2D").everywhere().members(CANVAS).mixins(&[MEMBERS, PATH]);

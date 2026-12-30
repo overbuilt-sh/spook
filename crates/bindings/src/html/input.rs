@@ -455,6 +455,15 @@ fn marker_at(cx: &Cx, target: NodeId, mouse: Mouse) -> Option<(NodeId, Option<us
     cx.view_of(target).marker_owner_at(target, mouse.x - x, mouse.y - y)
 }
 
+/// Whether the mouse is on what a `<details>` without a `<summary>` shows in
+/// its place, which has no element to click.
+fn is_on_default_summary(cx: &Cx, target: NodeId, mouse: Mouse) -> bool {
+    let is_details = cx.world.document.borrow().element(target).is_some_and(|e| e.is_html("details"));
+    let Some(window) = cx.world.window_for(target).filter(|_| is_details) else { return false };
+    let [x, y] = place_of(cx, &window);
+    cx.view_of(target).is_on_default_summary(target, mouse.x - x, mouse.y - y)
+}
+
 /// `offset` is where in the text of a control the mouse is, if it is over one.
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
@@ -925,10 +934,15 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 let activation = marker.and_then(|((host, column), target)| {
                     Some((host, focus::markers::clicked_target(cx, host, target, column)?))
                 });
+                let toggles = pressed == Some(clicked) && is_on_default_summary(cx, clicked, mouse);
                 let allowed = send_mouse(cx, clicked, "click", mouse, &button, marker.is_some());
                 input.beside.set(None);
                 if allowed && let Some((host, target)) = activation {
                     focus::markers::click(cx, host, target);
+                }
+                // Listeners may have added a summary, which works by itself.
+                if allowed && toggles && cx.world.document.borrow().main_summary(clicked).is_none() {
+                    activation::toggle_details(cx, clicked);
                 }
                 if count == 2 && cx.world.document.borrow().is_connected(clicked) {
                     send(cx, clicked, "dblclick", mouse, &button);

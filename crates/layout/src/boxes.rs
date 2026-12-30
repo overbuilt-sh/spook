@@ -10,14 +10,14 @@ use crate::reuse::{Boxes, Made};
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
 use crate::{Input, Origin, Picture, Pictures};
-use spook_css::content::ContentItem;
+use spook_css::content::{Content, ContentItem};
 use spook_css::image::Image;
 use spook_css::math::italic;
 use spook_css::text::{TextIndent, TextTransform};
 use spook_css::writing::Combine;
 use spook_css::{
-    Color, ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position,
-    Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
+    Color, ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, ListStyle, Overflow, Parts,
+    Position, Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
 use spook_dom::{Document, Element, Namespace, NodeId};
 use std::cell::Cell;
@@ -38,11 +38,15 @@ pub struct BoxNode {
     pub picture: Option<Rc<str>>,
     /// The marker of a list item, if it hangs beside it.
     pub marker: Option<Marker>,
+    /// The legend that goes over the border of a fieldset.
+    pub legend: Option<Rc<Self>>,
     /// How many letters a text control has room for by itself, whatever is in
     /// it.
     pub columns: Option<u32>,
     /// Range controls have intrinsic dimensions but can stretch on either axis.
     pub is_slider: bool,
+    /// Buttons are never wider than what is in them by themselves.
+    pub is_button: bool,
     /// Whether the content is centered vertically.
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
@@ -227,6 +231,7 @@ pub fn build(
         body: body.map(|(body, _)| body),
         collapses: false,
         rtl: false,
+        legend: Legend::No,
     };
     if style.display == Display::None {
         return None;
@@ -262,6 +267,7 @@ pub fn build_margin(
         body: None,
         collapses: false,
         rtl: false,
+        legend: Legend::No,
     };
     let mut node = builder.container(Source::Generated(root), style);
     // It is no part of the element.
@@ -286,8 +292,10 @@ impl BoxNode {
             replaced: None,
             picture: None,
             marker: None,
+            legend: None,
             columns: None,
             is_slider: false,
+            is_button: false,
             is_centered: false,
             is_combined: false,
             is_piece: false,
@@ -310,8 +318,10 @@ impl BoxNode {
             replaced: self.replaced,
             picture: self.picture.clone(),
             marker: self.marker.clone(),
+            legend: self.legend.clone(),
             columns: self.columns,
             is_slider: self.is_slider,
+            is_button: self.is_button,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
             is_piece: self.is_piece,
@@ -369,6 +379,15 @@ struct Builder<'a> {
     collapses: bool,
     /// The direction of the block around.
     rtl: bool,
+    legend: Legend,
+}
+
+/// Whether the box that is being made shows a legend over its border.
+enum Legend {
+    No,
+    /// The first one that is found in it will be that.
+    Wanted,
+    Found(Rc<BoxNode>),
 }
 
 /// Where the content of a box comes from.
@@ -377,12 +396,14 @@ enum Source {
     Element(NodeId),
     /// The `content` property of a pseudo-element of this element.
     Generated(NodeId),
+    /// All in this `<details>` but its summary.
+    Details(NodeId),
 }
 
 impl Source {
     fn node(self) -> NodeId {
         match self {
-            Self::Element(node) | Self::Generated(node) => node,
+            Self::Element(node) | Self::Generated(node) | Self::Details(node) => node,
         }
     }
 }
@@ -471,7 +492,7 @@ impl Builder<'_> {
         self.is_volatile |= style.writing.is_vertical() != self.writing.is_vertical();
         let adjusted = match source {
             Source::Element(id) => self.adjusted.iter().find(|(node, _)| *node == id),
-            Source::Generated(_) => None,
+            Source::Generated(_) | Source::Details(_) => None,
         };
         let style = &adjusted.map_or(style, |(_, style)| style).turned(self.writing);
         if style.writing == self.writing {
@@ -512,6 +533,7 @@ impl Builder<'_> {
         if flex || has_letter {
             self.letter = own_letter;
         }
+        let mut legend = None;
         let marker =
             (style.display == Display::ListItem).then(|| self.marker(id, style, &mut items)).flatten();
         let (replaced, picture) = self.replaced(source, style).unzip();
@@ -526,13 +548,21 @@ impl Builder<'_> {
             if style.display.is_table() {
                 self.collapses = style.table.collapse;
             }
+            let is_fieldset = matches!(source, Source::Element(id) if self.document.element(id)
+                .is_some_and(|element| element.is_html("fieldset")));
+            let wanted = if is_fieldset { Legend::Wanted } else { Legend::No };
+            let outer = std::mem::replace(&mut self.legend, wanted);
             self.inside(source, style, &mut Vec::new(), &mut items);
+            if let Legend::Found(node) = std::mem::replace(&mut self.legend, outer) {
+                legend = Some(node);
+            }
             (self.collapses, self.rtl) = around;
         }
         if has_letter {
             self.letter = None;
         }
         let mut node = self.filled(source, style, items, flex, (replaced, picture.flatten()), marker);
+        node.legend = legend;
         if replaced.is_some() && !style.skips_content() {
             self.strangers(id, &mut node);
         }
@@ -609,12 +639,15 @@ impl Builder<'_> {
             replaced,
             picture,
             marker,
+            legend: None,
             columns: match source {
                 Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
             },
             is_slider: matches!(source, Source::Element(id) if self.document.element(id)
                 .is_some_and(|e| e.is_html("input") && e.input_type() == "range")),
+            is_button: matches!(source, Source::Element(id) if self.document.element(id)
+                .is_some_and(|e| e.is_html("button") || is_button_input(e))),
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
             is_piece: false,
@@ -680,7 +713,9 @@ impl Builder<'_> {
         let first = items.len();
         let around = self.counters.descend(style.containment(false).style);
         match source {
-            Source::Element(id) => {
+            Source::Element(id) | Source::Details(id) => {
+                let is_content = matches!(source, Source::Details(_));
+                let content = style.details_content();
                 let is_adjusted = self.adjusted.iter().any(|(node, _)| *node == id);
                 let part = |pick: fn(&Parts) -> &Option<Rc<ComputedStyle>>| {
                     let part = style.parts.as_ref().and_then(|parts| pick(parts).clone())?;
@@ -694,6 +729,10 @@ impl Builder<'_> {
                     self.child(Source::Generated(id), &style, open, items);
                 }
                 for child in document.flat_children(id) {
+                    // The rest of a `<details>` has a box of its own.
+                    if (is_content || content.is_some()) && document.is_main_summary(child) == is_content {
+                        continue;
+                    }
                     if let Some(text) = document.text(child) {
                         self.text(text, (id, Some(child)), style, items);
                     } else if let Some(style) = self.styles.get(&child) {
@@ -710,6 +749,9 @@ impl Builder<'_> {
                         }
                     }
                 }
+                if let Some(content) = content {
+                    self.details(id, (style, content), open, items);
+                }
                 if let Some(style) = part(|parts| &parts.after) {
                     self.child(Source::Generated(id), &style, open, items);
                 }
@@ -717,14 +759,16 @@ impl Builder<'_> {
                 let is_empty = |item: &Item| {
                     matches!(item, Item::Inline(InlineItem::OutOfFlow(_) | InlineItem::Float(_)))
                 };
-                if matches!(
-                    style.display,
-                    Display::Block
-                        | Display::FlowRoot
-                        | Display::InlineBlock
-                        | Display::ListItem
-                        | Display::Cell
-                ) && document.is_editing_host(id)
+                if !is_content
+                    && matches!(
+                        style.display,
+                        Display::Block
+                            | Display::FlowRoot
+                            | Display::InlineBlock
+                            | Display::ListItem
+                            | Display::Cell
+                    )
+                    && document.is_editing_host(id)
                     && items[first..].iter().all(is_empty)
                 {
                     add(items, InlineItem::LineBreak { node: id, style: style.clone() });
@@ -737,6 +781,24 @@ impl Builder<'_> {
             let inside = items.split_off(first);
             items.extend(table::wrap_parts(document, inside, style, true));
         }
+    }
+
+    /// Adds what is in a `<details>` after its summary, and something in place
+    /// of a summary that is missing. The styles are those of both boxes:
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#the-details-and-summary-elements>
+    #[inline(never)]
+    fn details(
+        &mut self,
+        id: NodeId,
+        (style, content): (&Rc<ComputedStyle>, &Rc<ComputedStyle>),
+        open: &mut OpenBoxes,
+        items: &mut Vec<Item>,
+    ) {
+        if self.document.main_summary(id).is_none() {
+            let is_open = self.document.element(id).is_some_and(|element| element.attr("open").is_some());
+            self.child(Source::Generated(id), &default_summary(style, is_open), open, items);
+        }
+        self.child(Source::Details(id), content, open, items);
     }
 
     /// Collect markers from the scroller's flat subtree, before flex/grid
@@ -809,7 +871,9 @@ impl Builder<'_> {
             }
             if !style.skips_content() && !style.overflow_x.scrolls() && !style.overflow_y.scrolls() {
                 let from = pending.len();
-                pending.extend(self.document.flat_children(id));
+                let document = self.document;
+                pending
+                    .extend(document.flat_children(id).filter(|child| !style.folds_away(document, *child)));
                 pending[from..].reverse();
             }
         }
@@ -866,7 +930,7 @@ impl Builder<'_> {
         }
         let id = source.node();
         let element = self.document.element(id).filter(|_| matches!(source, Source::Element(_)));
-        let generates = element.is_some() || style.generated.content.is_some();
+        let generates = !matches!(source, Source::Generated(_)) || style.generated.content.is_some();
         if style.display == Display::None || !generates || self.counters.depth() > MAX_DEPTH {
             return;
         }
@@ -879,6 +943,11 @@ impl Builder<'_> {
             add(items, InlineItem::OutOfFlow(node));
         }
         self.counters.enter(element.map(|_| id), style);
+        let used;
+        if let Some(display) = element.and_then(|element| used_display(element, style)) {
+            used = change(style, |style| style.display = display);
+            style = &used;
+        }
         if style.display == Display::Contents {
             return self.inside(source, style, open, items);
         }
@@ -887,6 +956,14 @@ impl Builder<'_> {
             return add(items, InlineItem::LineBreak { node: id, style: style.clone() });
         }
         let leaves_flow = style.position.leaves_flow() || style.float != Float::None;
+        // Those in an element that is part of a line are not in the fieldset itself.
+        if matches!(self.legend, Legend::Wanted)
+            && !leaves_flow
+            && open.is_empty()
+            && element.is_some_and(|element| element.is_html("legend"))
+        {
+            return self.over_border(source, style);
+        }
         let display = style.display;
         // Pictures cannot be part of a table, or be one. They are laid out as a
         // unit, like an inline-block.
@@ -920,6 +997,24 @@ impl Builder<'_> {
             self.letter = letter;
         }
         place(node, style, (open, self.rtl), items);
+    }
+
+    /// Makes the box of the legend that a fieldset shows over its border. Nothing
+    /// about it depends on how the rest of the fieldset is laid out:
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#rendered-legend>
+    #[inline(never)]
+    fn over_border(&mut self, source: Source, style: &Rc<ComputedStyle>) {
+        // It does not have the first letter of the fieldset.
+        let letter = self.letter.take();
+        let display = style.display.blockify();
+        let node = if display == style.display && !style.is_item {
+            self.boxed(source, style)
+        } else {
+            let own = change(style, |style| (style.display, style.is_item) = (display, false));
+            self.boxed_anew(source, &own)
+        };
+        self.letter = letter;
+        self.legend = Legend::Found(node);
     }
 
     /// The boxes of elements in each other are made by functions in each other,
@@ -1083,6 +1178,29 @@ impl Builder<'_> {
     }
 }
 
+/// How the summary looks that a `<details>` in this style has by default.
+fn default_summary(details: &Rc<ComputedStyle>, is_open: bool) -> Rc<ComputedStyle> {
+    let mut style = ComputedStyle::inheriting(details);
+    style.is_part = true;
+    style.is_item = holds_items(details.display);
+    style.display = Display::ListItem;
+    style.unicode_bidi = UnicodeBidi::Isolate;
+    style.list_inside = true;
+    let triangle = if is_open { "disclosure-open" } else { "disclosure-closed" };
+    style.list_style = ListStyle::Named(triangle.into());
+    let mut marker = ComputedStyle::inheriting(&style);
+    marker.unicode_bidi = UnicodeBidi::Isolate;
+    Rc::make_mut(&mut marker.generated).is_default_summary = true;
+    style.parts = Some(Parts { marker: Some(marker.into()), ..Parts::default() }.into());
+    let generated = Rc::make_mut(&mut style.generated);
+    generated.is_default_summary = true;
+    let still: (Rc<str>, i32) = ("list-item".into(), 0);
+    generated.increment = Some([still].into());
+    let items = vec![ContentItem::Text("Details".into())];
+    generated.content = Some(Content { items, alternative: None }.into());
+    style.into()
+}
+
 fn is_atomic(display: Display) -> bool {
     matches!(
         display,
@@ -1127,6 +1245,36 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
 
 fn as_inline_block(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
     change(style, |style| style.display = Display::InlineBlock)
+}
+
+/// How a fieldset or a button is laid out, if that is not what its style says.
+/// Neither is ever a table, a list item or a part of a line, and both keep the
+/// margins and floats in them inside.
+/// <https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements>
+/// <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
+#[inline(never)]
+fn used_display(element: &Element, style: &ComputedStyle) -> Option<Display> {
+    let display = style.display;
+    let is_input = is_button_input(element);
+    if !(is_input || element.is_html("fieldset") || element.is_html("button"))
+        || matches!(display, Display::None | Display::Contents)
+        || (holds_items(display) && !is_input)
+    {
+        return None;
+    }
+    let is_apart = style.is_item || style.position.leaves_flow() || style.float != Float::None;
+    let used = match display {
+        Display::Block if is_apart => return None,
+        Display::Inline => Display::InlineBlock,
+        display if is_atomic(display) => Display::InlineBlock,
+        _ => Display::FlowRoot,
+    };
+    (used != display).then_some(used)
+}
+
+/// Whether this is an `<input>` that is a button with text.
+fn is_button_input(element: &Element) -> bool {
+    element.is_html("input") && matches!(element.input_type(), "submit" | "reset" | "button")
 }
 
 /// Whether an element centers its content vertically: buttons and the controls

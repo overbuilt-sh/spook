@@ -412,15 +412,11 @@ fn inner_text(cx: &mut Cx) -> JsResult {
     // Line breaks that are only needed if text follows.
     let mut breaks = 0;
     let children = |cx: &Cx, node| -> Vec<Work> {
-        cx.world
-            .document
-            .borrow()
-            .children(node)
-            .map(Work::Enter)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect()
+        let own = cx.view_of(node).layout_style(node);
+        let document = cx.world.document.borrow();
+        let shows = |child: &NodeId| !own.as_ref().is_some_and(|own| own.folds_away(&document, *child));
+        let children: Vec<_> = document.children(node).filter(shows).map(Work::Enter).collect();
+        children.into_iter().rev().collect()
     };
     let mut work = children(cx, root);
     while let Some(next) = work.pop() {
@@ -1140,6 +1136,17 @@ pub fn details_connected(cx: &mut Cx, node: NodeId) {
     if is_news {
         tell_open(cx, node, true);
     }
+}
+
+/// The parser made a document without a window, where nothing is ever connected.
+pub fn details_parsed(cx: &mut Cx, document: NodeId) {
+    let open: Vec<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let is_open =
+            |n: &NodeId| tree.element(*n).is_some_and(|e| e.is_html("details") && e.attr("open").is_some());
+        tree.descendants(document).filter(is_open).collect()
+    };
+    open.into_iter().for_each(|node| tell_open(cx, node, true));
 }
 
 /// Others with the same name that are open:

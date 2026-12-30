@@ -4232,6 +4232,7 @@ name = "spook-css"
 version = "0.1.0"
 dependencies = [
  "spook-dom",
+ "spook-encoding",
  "spook-html",
 ]
 

@@ -148,14 +148,19 @@ pub fn declarations_for(name: &str, value: &str) -> Vec<Declaration> {
 /// The style of text that a `font` value asks for, or `None` if it is not
 /// valid: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>
 pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
+    font_style_with(font, "", 10.0, units)
+}
+
+/// The same with other declarations after the font, and in an element whose own font has a size.
+pub fn font_style_with(font: &str, others: &str, size: f32, units: FontUnits) -> Option<ComputedStyle> {
     value_text("font", font)?;
     let is_keyword = WIDE_KEYWORDS.contains(&font.trim());
     if is_keyword || crate::cascade::has_references(&tokenize(font)) {
         return None;
     }
-    let declarations = parse_declarations(&format!("font: {font}"));
+    let declarations = parse_declarations(&format!("font: {font};{others}"));
     let mut parent = ComputedStyle::default();
-    parent.font_size = 10.0;
+    parent.font_size = size;
     let viewport = Viewport::screen(0.0, 0.0);
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
