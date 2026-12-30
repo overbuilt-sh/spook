@@ -192,7 +192,7 @@ page.
 6. Loading long files in parts, and MP3. Done, see below. Then WAV, and Ogg with Vorbis or Opus. Done. FLAC is next.
 7. Sound and muting for tabs, media keys, full screen.
 
-Web Audio is built next to this and uses the same way to the sound card.
+[Web Audio](0023-web-audio.md) is built next to this and uses the same way to the sound card.
 
 ## What others taught us
 
