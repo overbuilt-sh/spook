@@ -297,6 +297,26 @@ fn caption_styles_follow_cue_nesting_and_decoded_byte_ranges() {
 }
 
 #[test]
+fn ruby_pairs_use_decoded_offsets_and_stay_within_the_span_budget() {
+    use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
+    let source = "X<ruby><b>字</b><rt>じ</rt>&amp;<rt>and</ruby>Y<ruby>A<rt>a";
+    let cue = Caption::parse(source, Default::default());
+    let pairs: Vec<_> = cue
+        .ruby
+        .iter()
+        .map(|p| (&cue.text[p.start..p.annotation], &cue.text[p.annotation..p.end]))
+        .collect();
+    assert_eq!(pairs, [("字", "じ"), ("&", "and"), ("A", "a")]);
+    for source in ["<rt>x", "<ruby><rt>x", "<ruby>a<rt></ruby>", "<ruby>a\nb<rt>x"] {
+        assert!(Caption::parse(source, Default::default()).ruby.is_empty());
+    }
+    let many = "<ruby>A<rt>a</ruby>".repeat(MAX_CAPTION_SPANS);
+    let cue = Caption::parse(&many, Default::default());
+    assert_eq!(cue.ruby.len(), MAX_CAPTION_SPANS / 2);
+    assert_eq!(cue.text, "Aa".repeat(MAX_CAPTION_SPANS));
+}
+
+#[test]
 fn caption_tag_scopes_keep_ruby_boundaries_and_only_the_innermost_eight_nodes() {
     use spook_html::webvtt::Caption;
     let source = "<rt>X</rt><ruby>字<rt>じ</ruby><lang en>A</lang><c>B</c>";

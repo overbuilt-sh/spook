@@ -79,6 +79,9 @@ impl Geometry {
 }
 
 struct Run {
+    x: f32,
+    advance: f32,
+    annotation: bool,
     shaped: Arc<ShapedText>,
     bytes: usize,
     style: CaptionStyle,
@@ -89,6 +92,7 @@ struct Run {
 struct Row {
     runs: Vec<Run>,
     width: f32,
+    ruby: bool,
 }
 
 fn styled_font(base: &FontRequest, style: CaptionStyle, scoped: CueStyle) -> FontRequest {
@@ -102,6 +106,7 @@ fn styled_font(base: &FontRequest, style: CaptionStyle, scoped: CueStyle) -> Fon
 #[derive(Clone, Copy)]
 struct Styled<'a> {
     cue: &'a webvtt::Caption,
+    ruby: &'a [webvtt::CaptionRuby],
     base: CueStyle,
     spans: &'a [CueStyle],
 }
@@ -157,31 +162,85 @@ impl Ink<'_> {
 }
 
 impl Row {
+    fn cost(rows: &[Self]) -> usize {
+        rows.len() + rows.iter().filter(|row| row.ruby).count()
+    }
+
     /// `start` is in the decoded cue; grapheme ends are relative to this row.
     /// Keep a cluster together using the style of its first code point.
     fn shape(
         fonts: &Fonts,
         base: &FontRequest,
-        Styled { cue, spans, base: bare }: Styled<'_>,
+        Styled { cue, spans, base: bare, ruby }: Styled<'_>,
         start: usize,
         ends: &[usize],
     ) -> Self {
         let len = *ends.last().unwrap();
         let text = &cue.text[start..start + len];
-        let mut runs = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         let mut width = 0.0;
+        let mut paired = false;
         let mut from = 0;
+        let mut pairs = ruby.iter().filter(|p| p.start >= start && p.end <= start + len).peekable();
+        let mut first = 0;
+        let mut split = 0;
+        let mut base_width = 0.0;
         let mut append = |to: usize, style: CaptionStyle, scoped: CueStyle| {
-            if to <= from {
-                return;
+            while from < to {
+                let pair = pairs.peek().copied();
+                let at = start + from;
+                let mut end = to;
+                let mut annotation = false;
+                if let Some(p) = pair {
+                    if at == p.start {
+                        first = runs.len();
+                    }
+                    if at == p.annotation {
+                        split = runs.len();
+                        base_width = width;
+                        width = runs[first].x;
+                    }
+                    annotation = at >= p.annotation;
+                    let next = if at < p.start {
+                        p.start
+                    } else if annotation {
+                        p.end
+                    } else {
+                        p.annotation
+                    };
+                    end = end.min(next - start);
+                }
+                let mut font = styled_font(base, style, scoped);
+                if annotation {
+                    font.size *= 0.5;
+                }
+                let shaped = fonts.shape(&font, &text[from..end]);
+                let under = scoped.underline.unwrap_or(style.underline);
+                let underline = under.then(|| fonts.metrics(&font).underline);
+                let advance = shaped.width;
+                let bytes = end - from;
+                runs.push(Run { x: width, advance, annotation, shaped, bytes, style, scoped, underline });
+                width += advance;
+                from = end;
+                if pair.is_some_and(|p| start + end == p.end) {
+                    // Center both sequences in one indivisible inline box.
+                    // Only its last run advances a wrapping probe.
+                    let right = width.max(base_width);
+                    let advance = right - runs[first].x;
+                    for run in &mut runs[first..split] {
+                        run.x += (right - base_width) * 0.5;
+                        run.advance = 0.0;
+                    }
+                    for run in &mut runs[split..] {
+                        run.x += (right - width) * 0.5;
+                        run.advance = 0.0;
+                    }
+                    runs.last_mut().unwrap().advance = advance;
+                    width = right;
+                    paired = true;
+                    pairs.next();
+                }
             }
-            let font = styled_font(base, style, scoped);
-            let shaped = fonts.shape(&font, &text[from..to]);
-            let under = scoped.underline.unwrap_or(style.underline);
-            let underline = under.then(|| fonts.metrics(&font).underline);
-            width += shaped.width;
-            runs.push(Run { shaped, bytes: to - from, style, scoped, underline });
-            from = to;
         };
         let boundary = |at: usize| {
             if at <= start {
@@ -201,7 +260,7 @@ impl Row {
             }
         }
         append(len, plain, bare);
-        Self { runs, width }
+        Self { runs, width, ruby: paired }
     }
 
     /// Width probes reuse whole runs. Only the run cut by the proposed break
@@ -216,30 +275,37 @@ impl Row {
                 let font = styled_font(base, run.style, run.scoped);
                 return width + fonts.shape(&font, prefix).width;
             }
-            width += run.shaped.width;
+            width += run.advance;
             prefix = &prefix[run.bytes..];
         }
         width
     }
 
     fn draw(&self, area: Area, baseline: f32, ink: &Ink, items: &mut Vec<DisplayItem>) {
-        let [mut left, top, _, height] = area;
-        let bottom = top + height;
+        let [x, y, _, step] = area;
         let underlined = ink.decoration.is_some_and(|d| d.lines.under);
         for run in &self.runs {
+            let left = x + run.x;
+            let (top, height, baseline, size) = if run.annotation {
+                let height = step * 0.5;
+                let top = y - height;
+                (top, height, (top + (baseline - y) * 0.5).round(), ink.size * 0.5)
+            } else {
+                (y, step, baseline, ink.size)
+            };
+            let bottom = top + height;
             if let Some(color) = run.scoped.background.filter(|c| c.a != 0) {
                 let rect = [left, top, run.shaped.width, height];
                 items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
             }
             let color = run.scoped.color.unwrap_or(ink.color);
             if color.a == 0 {
-                left += run.shaped.width;
                 continue;
             }
             items.push(DisplayItem::Text {
                 shaped: run.shaped.clone(),
                 origin: [left, baseline],
-                size: ink.size,
+                size,
                 color,
                 blur: None,
             });
@@ -249,7 +315,6 @@ impl Row {
                 let rect = [left, y, run.shaped.width, thickness];
                 items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
             }
-            left += run.shaped.width;
         }
         ink.decorate(area, baseline, items);
     }
@@ -429,7 +494,8 @@ impl Lines {
                 &font
             };
             let rows = Self::wrap(face, span.width, fonts, cue, limit, &rules);
-            remaining -= rows.len();
+            let cost = Row::cost(&rows);
+            remaining -= cost;
             let placed = previous.filter(|_| region_clip.is_none()).and_then(|(earlier, old)| {
                 // A timestamp can change ink without moving a surviving cue.
                 // Recheck the row height below in case the font also changed.
@@ -442,7 +508,7 @@ impl Lines {
                             && known.text == cue.text
                 })?;
                 let rect = old.boxes.get(index)?.placed?;
-                (rect[3] == rows.len() as f32 * step).then_some(rect)
+                (rect[3] == cost as f32 * step).then_some(rect)
             });
             boxes.push(CueBox { root, span, rows, placed, region_clip });
         }
@@ -456,8 +522,9 @@ impl Lines {
             if *rows >= region.lines as usize || *rows as f32 * step >= h || layout.rows.is_empty() {
                 continue;
             }
-            *rows += layout.rows.len();
-            let height = layout.rows.len() as f32 * step;
+            let cost = Row::cost(&layout.rows);
+            *rows += cost;
+            let height = cost as f32 * step;
             let top = y + h - *rows as f32 * step;
             layout.placed = Some([layout.span.left, top, layout.span.width, height]);
             used.extend(layout.visible());
@@ -477,7 +544,7 @@ impl Lines {
         }
         for ((cue, _), layout) in cues.iter().zip(&mut boxes) {
             if layout.region_clip.is_none() && layout.placed.is_none() && !layout.rows.is_empty() {
-                let h = layout.rows.len() as f32 * step;
+                let h = Row::cost(&layout.rows) as f32 * step;
                 layout.placed = layout.span.place(&cue.settings, h, geometry, &used);
                 used.extend(layout.placed);
             }
@@ -529,37 +596,71 @@ impl Lines {
             style
         };
         let spans: Vec<_> = cue.spans.iter().map(resolve).collect();
-        let styled = Styled { cue, base, spans: &spans };
+        // Never split a grapheme or extend a shaping probe to fit ruby.
+        // Unsupported pairs keep their ordinary inline text.
+        let mut ruby = Vec::new();
+        if cue.settings.vertical.is_empty() && !cue.ruby.is_empty() {
+            let mut boundaries: Vec<_> = cue.text.grapheme_indices(true).map(|(i, _)| i).collect();
+            boundaries.push(cue.text.len());
+            for pair in &cue.ruby {
+                if pair.start < pair.annotation
+                    && pair.annotation < pair.end
+                    && let Ok(start) = boundaries.binary_search(&pair.start)
+                    && let Ok(end) = boundaries.binary_search(&pair.end)
+                    && end - start <= 256
+                    && boundaries.binary_search(&pair.annotation).is_ok()
+                    && !cue.text[pair.start..pair.end].starts_with(' ')
+                    && !cue.text[pair.start..pair.end].ends_with(' ')
+                {
+                    ruby.push(*pair);
+                }
+            }
+        }
+        let styled = Styled { cue, base, spans: &spans, ruby: &ruby };
+        let mut remaining = limit;
         let mut offset = 0;
         for line in cue.text.split_inclusive('\n') {
             let line_end = offset + line.trim_ascii_end().len();
             offset += line.len();
             let line = line.trim_ascii();
             if line.is_empty() {
-                if rows.len() == limit {
+                if remaining == 0 {
                     return Vec::new();
                 }
-                rows.push(Row { runs: Vec::new(), width: 0.0 });
+                remaining -= 1;
+                rows.push(Row { runs: Vec::new(), width: 0.0, ruby: false });
                 continue;
             }
             let first = rows.len();
             let mut breaks = Vec::new();
             let mut rest = line;
             while !rest.is_empty() {
-                if rows.len() == limit {
+                if remaining == 0 {
                     return Vec::new();
                 }
                 // Prefer a Unicode line break, then a grapheme boundary for
                 // overflow-wrap: break-word. Bound each shaping probe.
-                let ends: Vec<_> = rest.grapheme_indices(true).take(256).map(|(i, g)| i + g.len()).collect();
-                let last = *ends.last().unwrap();
                 let start = line_end - rest.len();
+                let mut ends: Vec<_> =
+                    rest.grapheme_indices(true).take(256).map(|(i, g)| i + g.len()).collect();
+                let legal = |end: usize| !ruby.iter().any(|p| p.start < start + end && start + end < p.end);
+                while ends.last().is_some_and(|&end| !legal(end)) {
+                    ends.pop();
+                }
+                let Some(&last) = ends.last() else { return Vec::new() };
                 let full = Row::shape(fonts, font, styled, start, &ends);
                 let end = if full.width <= width && last == rest.len() {
                     last
                 } else {
+                    let atomic;
+                    let choices = if ruby.is_empty() {
+                        &ends
+                    } else {
+                        atomic = ends.iter().copied().filter(|&i| legal(i)).collect::<Vec<_>>();
+                        &atomic
+                    };
                     let fits =
-                        ends.partition_point(|&end| full.prefix_width(fonts, font, &rest[..end]) <= width);
+                        choices.partition_point(|&end| full.prefix_width(fonts, font, &rest[..end]) <= width);
                     if fits == 0 {
                         return Vec::new();
                     }
@@ -569,12 +670,12 @@ impl Lines {
                         breaks.extend(linebreaks(line).map(|(at, _)| line[..at].trim_ascii_end().len()));
                     }
                     let consumed = line.len() - rest.len();
-                    ends[..fits]
+                    choices[..fits]
                         .iter()
                         .rev()
                         .copied()
                         .find(|&i| breaks.binary_search(&(consumed + i)).is_ok())
-                        .unwrap_or(ends[fits - 1])
+                        .unwrap_or(choices[fits - 1])
                 };
                 let row = if end == last {
                     full
@@ -582,14 +683,16 @@ impl Lines {
                     let count = ends.partition_point(|&boundary| boundary <= end);
                     Row::shape(fonts, font, styled, start, &ends[..count])
                 };
-                if row.width > width {
+                let cost = 1 + usize::from(row.ruby);
+                if row.width > width || cost > remaining {
                     return Vec::new();
                 }
+                remaining -= cost;
                 rows.push(row);
                 rest = rest[end..].trim_ascii_start();
             }
             let paragraph = &mut rows[first..];
-            if paragraph.len() == 2 && line.len() <= 256 {
+            if paragraph.len() == 2 && line.len() <= 256 && !paragraph.iter().any(|row| row.ruby) {
                 let start = line_end - line.len();
                 Self::balance(font, fonts, styled, start, line, &breaks, paragraph);
             }
@@ -597,6 +700,9 @@ impl Lines {
                 if row.runs.len() > 1 {
                     let chars = row.runs.iter().flat_map(|run| run.shaped.text.chars());
                     if spook_dom::first_strong(chars) == Some(true) {
+                        for run in &mut row.runs {
+                            run.x = row.width - (run.x + run.shaped.width);
+                        }
                         row.runs.reverse();
                     }
                 }
@@ -779,13 +885,17 @@ impl Caption {
                     continue;
                 }
                 let left = clip[0] + (span.width - row.width) * span.align;
-                let rect = [left - size * 0.25, top, row.width + size * 0.5, step];
+                // Reserve two grid slots for ruby. Center the half-size
+                // annotation and full-size base together within those slots.
+                let height = if row.ruby { step * 2.0 } else { step };
+                let rect = [left - size * 0.25, top, row.width + size * 0.5, height];
                 if background.a != 0 {
                     items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
                 }
-                let baseline = top + (step + metrics.ascent - metrics.descent) * 0.5;
-                row.draw([left, top, row.width, step], baseline.round(), &ink, items);
-                top += step;
+                let base = if row.ruby { top + step * 0.75 } else { top };
+                let baseline = base + (step + metrics.ascent - metrics.descent) * 0.5;
+                row.draw([left, base, row.width, step], baseline.round(), &ink, items);
+                top += height;
             }
             items.push(DisplayItem::Pop);
         }
@@ -1072,6 +1182,88 @@ mod tests {
     }
 
     #[test]
+    fn ruby_centers_independent_runs_and_wraps_only_between_pairs() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let small = FontRequest { size: font.size * 0.5, ..font.clone() };
+        let text = "<ruby>A<rt>reading</rt>Wide<rt>x</rt></ruby>";
+        let cue = webvtt::Caption::parse(text, Settings::default());
+        let rules = CueClasses::default();
+        let wrap = |width, limit| Lines::wrap(&font, width, &fonts, &cue, limit, &rules);
+        let a = fonts.shape(&font, "A").width.max(fonts.shape(&small, "reading").width);
+        let b = fonts.shape(&font, "Wide").width.max(fonts.shape(&small, "x").width);
+        let rows = wrap(a + b + 1.0, 2);
+        let row = &rows[0];
+        assert_eq!(rows.len(), 1);
+        assert!((row.width - a - b).abs() < 0.001);
+        assert_eq!(row.runs.len(), 4);
+        for pair in row.runs.chunks_exact(2) {
+            assert!(!pair[0].annotation && pair[1].annotation);
+            let center = |run: &Run| run.x + run.shaped.width * 0.5;
+            assert!((center(&pair[0]) - center(&pair[1])).abs() < 0.001);
+        }
+        let metrics = fonts.metrics(&font);
+        let ink = Ink { size: font.size, color: Color::WHITE, metrics, decoration: None };
+        let mut items = Vec::new();
+        row.draw([0.0, 24.0, row.width, 32.0], 48.0, &ink, &mut items);
+        let DisplayItem::Text { size, origin, .. } = &items[1] else { panic!("missing annotation") };
+        assert_eq!(*size, small.size);
+        assert!(origin[1] < 24.0);
+        let width = a.max(b) + 0.1;
+        let rows = wrap(width, 4);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(&*rows[0].runs[1].shaped.text, "reading");
+        assert_eq!(&*rows[1].runs[0].shaped.text, "Wide");
+        assert!(wrap(width, 3).is_empty());
+    }
+
+    #[test]
+    fn ruby_respects_graphemes_and_the_shaping_probe_boundary() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let wrap = |source: &str| {
+            let cue = webvtt::Caption::parse(source, Settings::default());
+            Lines::wrap(&font, 100_000.0, &fonts, &cue, MAX_CAPTION_ROWS, &CueClasses::default())
+        };
+        let rows = wrap(&format!("{}<ruby>A<rt>xy</ruby>", "a".repeat(255)));
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].ruby && rows[1].ruby);
+        assert_eq!(&*rows[1].runs[1].shaped.text, "xy");
+        let rows = wrap(&format!("<ruby>A<rt>{}</ruby>", "x".repeat(256)));
+        assert!(rows.iter().all(|row| !row.ruby));
+        assert_eq!(rows.iter().flat_map(|row| &row.runs).map(|run| run.bytes).sum::<usize>(), 257);
+        let rows = wrap("<ruby>e<rt>&#x301;</ruby>");
+        assert!(!rows[0].ruby);
+        assert_eq!(&*rows[0].runs[0].shaped.text, "e\u{301}");
+    }
+
+    #[test]
+    fn ruby_charges_both_rows_and_stays_inside_the_region_clip() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let geometry = Geometry { width: 240.0, height: 400.0, step: 20.0, bar: 40.0 };
+        let cues: Vec<_> = (0..MAX_CAPTION_ROWS)
+            .map(|_| {
+                let mut cue = webvtt::Caption::parse("<ruby>A<rt>a</ruby>", Settings::default());
+                cue.region = Some(webvtt::CaptionRegion {
+                    identity: 1,
+                    width: 50.0,
+                    lines: 3,
+                    region_anchor: [0.0, 100.0],
+                    viewport_anchor: [0.0, 100.0],
+                });
+                unstyled(cue)
+            })
+            .collect();
+        let lines = Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), VIEW, None);
+        assert_eq!(lines.boxes.len(), MAX_CAPTION_ROWS / 2);
+        let last = lines.boxes.last().unwrap();
+        assert_eq!(last.visible(), Some([0.0, 340.0, 120.0, 20.0]));
+        assert_eq!(last.placed.unwrap()[3], 40.0);
+        assert!(lines.boxes[0].visible().is_none());
+    }
+
+    #[test]
     fn tag_rules_follow_nested_cue_nodes_and_restore_parent_ink() {
         let fonts = Fonts::new();
         let font = ComputedStyle::default().font();
@@ -1084,7 +1276,7 @@ mod tests {
              ::cue(i) { color: blue } ::cue(u) { text-decoration: none }
              ::cue(ruby) { color: blue } ::cue(rt) { color: red }".into(),
         ]);
-        let rows = Lines::wrap(&font, 1000.0, &fonts, &cue, 1, &rules);
+        let rows = Lines::wrap(&font, 1000.0, &fonts, &cue, 2, &rules);
         let runs = &rows[0].runs;
         let green = Some(Color::rgb(0, 128, 0));
         let red = Some(Color::rgb(255, 0, 0));
