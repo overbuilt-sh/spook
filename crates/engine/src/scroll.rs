@@ -744,6 +744,25 @@ impl Tree {
         if link.is_pinned { [x, y] } else { [x - page[0], y - page[1]] }
     }
 
+    /// Sticky movement of a focused box and its ancestors within one scrollport.
+    pub fn focus_shift(&self, mut next: Option<u32>) -> [f32; 2] {
+        let mut total = [0.0; 2];
+        while let Some(index) = next {
+            let mover = &self.movers[index as usize];
+            if matches!(mover.kind, Kind::Scroller(_)) {
+                break;
+            }
+            if matches!(mover.kind, Kind::Sticky(_)) {
+                let [x, y] = mover.shift.get();
+                let [a, b, c, d] = mover.linear;
+                total[0] += a * x + c * y;
+                total[1] += b * x + d * y;
+            }
+            next = mover.around.mover;
+        }
+        total
+    }
+
     /// How far a node is from its place because it is sticky itself.
     pub fn stuck_by(&self, node: NodeId, link: Link) -> [f32; 2] {
         let own = link.mover.map(|index| &self.movers[index as usize]);

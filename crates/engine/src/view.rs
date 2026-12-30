@@ -2329,9 +2329,13 @@ impl View {
         let Some(link) = link.filter(|_| !self.boxes(node).is_empty()) else { return };
         let margin = style.map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
         let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
-        // A sticky box is wanted where it belongs, not where it sticks.
+        // Focus checks visibility at the painted position, including when
+        // the sticky box itself is focusable.
         let rect = || {
             let rect = spook_bindings::union(&self.boxes(node));
+            if place == [Alignment::Focus; 2] {
+                return rect;
+            }
             let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
@@ -2387,11 +2391,27 @@ impl View {
                 ]
             });
             let padding = padding.unwrap_or_default();
+            let shift = if place == [Alignment::Focus; 2] {
+                laid.movers.focus_shift(next)
+            } else {
+                [0.0; 2]
+            };
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
+                // Padding reserves space for a sticky header over the rows.
+                // A visible control in that header already occupies the space.
+                let visible = start >= from && start + size <= from + length;
+                let [mut before, mut after] = padding[axis];
+                if visible && shift[axis] > 0.0 {
+                    before = 0.0;
+                } else if visible && shift[axis] < 0.0 {
+                    after = 0.0;
+                }
                 let (start, end) = (start - margins[0], start + size + margins[1]);
-                let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
+                let (from, to) = (from + before, from + length - after);
                 let place = match place[axis] {
-                    Alignment::CenterIfHidden if end <= from || start >= to => Alignment::Center,
+                    Alignment::CenterIfHidden | Alignment::Focus if end <= from || start >= to => {
+                        Alignment::Center
+                    }
                     place => place,
                 };
                 let by = match place {

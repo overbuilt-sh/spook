@@ -1398,6 +1398,67 @@ fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
 }
 
 #[test]
+fn tab_keeps_a_sticky_header_in_place_and_reveals_rows_below_it() {
+    let mut page = Page::new(240.0, 160.0);
+    let rows = "<tr><td></td></tr>".repeat(20);
+    page.load_html(
+        &format!(
+            "<!doctype html><style>body {{margin:0}}
+             #port {{height:100px;overflow:auto;scroll-padding-top:20px}}
+             table {{border-spacing:0}} th,td {{padding:0;width:120px;height:20px}}
+             thead {{position:sticky;top:0;background:white}}
+             [tabindex] {{height:20px}}
+             </style><div id=port><table>
+             <thead><tr><th><div id=sorter tabindex=0></div></th></tr></thead>
+             <tbody>{rows}<tr><td><div id=item tabindex=0></div></td></tr>{rows}</tbody>
+             </table></div>"
+        ),
+        None,
+    );
+    page.wait();
+    let tab = |page: &mut Page, shift| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        page.evaluate("[document.activeElement.id,port.scrollTop,scrollY].join()").unwrap()
+    };
+    page.evaluate("item.focus({preventScroll:true}); port.scrollTop = 410").unwrap();
+    assert_eq!(tab(&mut page, true), "sorter,410,0");
+    // Ten pixels of the row are behind the header.
+    assert_eq!(tab(&mut page, false), "item,400,0");
+    assert_eq!(page.evaluate("item.getBoundingClientRect().top").unwrap(), "20");
+    assert_eq!(tab(&mut page, true), "sorter,400,0");
+    assert_eq!(tab(&mut page, false), "item,400,0");
+    // Explicit scrolling still uses the requested padded alignment.
+    let explicit = "sorter.scrollIntoView({block:'nearest'}); port.scrollTop";
+    assert_eq!(page.evaluate(explicit).unwrap(), "380");
+}
+
+#[test]
+fn sticky_focus_still_reveals_the_grid_in_a_padded_outer_panel() {
+    let mut page = Page::new(240.0, 160.0);
+    page.load_html(
+        "<!doctype html><style>body {margin:0}
+         #wrap,#port {height:100px;overflow:auto;scroll-padding-top:20px}
+         table {border-spacing:0} th,td {padding:0;width:120px}
+         th {position:sticky;top:0;height:20px}
+         </style><div id=wrap><div style='height:160px'></div><div id=port>
+         <table><thead><tr><th id=heading tabindex=0></th></tr></thead>
+         <tbody><tr><td style='height:800px'></td></tr></tbody></table></div></div>",
+        None,
+    );
+    page.wait();
+    let state = "[port.scrollTop,wrap.scrollTop,heading.getBoundingClientRect().top,scrollY].join()";
+    page.evaluate("port.scrollTop = 400; heading.focus({preventScroll:true})").unwrap();
+    assert_eq!(page.evaluate(state).unwrap(), "400,0,160,0");
+    page.evaluate("heading.blur(); heading.focus()").unwrap();
+    assert_eq!(page.evaluate(state).unwrap(), "400,110,50,0");
+    page.evaluate("port.scrollTop = 500; heading.focus()").unwrap();
+    assert_eq!(page.evaluate(state).unwrap(), "500,110,50,0");
+}
+
+#[test]
 fn repeated_focus_leaves_the_reader_where_they_scrolled() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(
