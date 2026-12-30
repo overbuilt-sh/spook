@@ -4236,6 +4236,68 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn redirected_rich_paste_remembers_the_live_reverse_selection_and_redo_caret() {
+    for event in ["paste", "beforeinput"] {
+        let mut page = load(
+            "<div id=q contenteditable><p>untouched</p><p><a href='/old'><em>abcd</em></a></p></div>",
+        );
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), t=q.querySelector('em').firstChild, original=q.innerHTML;
+             s.collapse(q.firstChild.firstChild,2); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+        );
+        let redirect = format!("q.addEventListener('{event}',()=>s.setBaseAndExtent(t,3,t,1),{{once:true}})");
+        run(&mut page, &redirect);
+        let html = "<a href='#new' onclick='bad()'>X</a><h2>Title</h2><b>Y</b>";
+        page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+        let expected = "<p>untouched</p><p><a href=\"/old\"><em>a</em></a><a href=\"#new\">X</a></p>\
+                        <h2>Title</h2><p><b>Y</b><a href=\"/old\"><em>d</em></a></p>";
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{event}");
+        let caret = "s.isCollapsed && s.anchorNode===q.lastChild && s.anchorOffset===1";
+        assert_eq!(run(&mut page, caret), "true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        let selection = "s.anchorNode===t && s.anchorOffset===3 && s.focusNode===t && s.focusOffset===1";
+        assert_eq!(run(&mut page, selection), "true");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), expected);
+        assert_eq!(run(&mut page, caret), "true");
+        assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste,historyUndo,historyRedo");
+    }
+}
+
+#[test]
+fn undo_in_a_paste_listener_supersedes_the_pending_paste_and_keeps_redo() {
+    for event in ["paste", "beforeinput"] {
+        for html in ["<a href='#new'>X</a>", "<blockquote><p><a href='#new'>X</a></p></blockquote>"] {
+            let mut page = load("<div id=q contenteditable><p><a href='/old'>abcd</a></p></div>");
+            run(
+                &mut page,
+                "q.focus(); const s=getSelection(), t=q.querySelector('a').firstChild, original=q.innerHTML;
+                 s.setBaseAndExtent(t,3,t,1)",
+            );
+            page.paste(&Clip { text: "X".into(), html: Some(html.into()) });
+            run(
+                &mut page,
+                "const pasted=q.innerHTML, node=s.anchorNode, offset=s.anchorOffset, edits=[];
+                 q.oninput=e=>edits.push(e.inputType)",
+            );
+            let undo =
+                format!("q.addEventListener('{event}',()=>document.execCommand('undo'),{{once:true}})");
+            run(&mut page, &undo);
+            page.paste(&Clip { text: "stale".into(), html: Some("<h2>stale</h2>".into()) });
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{event} {html}");
+            assert_eq!(run(&mut page, "edits.join()"), "historyUndo");
+            assert_eq!(run(&mut page, "[s.direction,String(s)].join()"), "backward,bc");
+            press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+            assert_eq!(run(&mut page, "q.innerHTML===pasted"), "true");
+            let caret = "s.isCollapsed && s.anchorNode===node && s.anchorOffset===offset";
+            assert_eq!(run(&mut page, caret), "true");
+        }
+    }
+}
+
+#[test]
 fn wrapped_link_paste_splits_the_old_link_and_restores_backward_selection() {
     let mut page = load(
         "<div id=q contenteditable><p><u><a href='/old'><em>abcd</em></a></u></p></div>",
