@@ -716,6 +716,23 @@ fn servers_hear_of_followed_links() {
     assert_eq!(page.evaluate("location.hash").as_deref(), Ok("#to"));
 }
 
+#[test]
+fn processing_instructions_have_their_style_sheets() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            "application/xhtml+xml",
+            "<?xml-stylesheet href='style.css'?><?other href='style.css'?>\
+             <html xmlns='http://www.w3.org/1999/xhtml'><body/></html>",
+        ),
+        ("/style.css", "text/css", "body { color: red } p { color: lime }"),
+    ]));
+    let script = "const [first, second] = document.childNodes;
+        [first.sheet.cssRules.length, first.sheet.ownerNode === first,
+         first.sheet === document.styleSheets[0], second.sheet].map(String).join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("2,true,true,null"));
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]
