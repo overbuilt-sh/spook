@@ -745,6 +745,46 @@ fn played_ranges_start_at_play_and_seek_positions_without_notification_gaps() {
 }
 
 #[test]
+fn terminal_pause_on_exit_rewinds_a_loop_without_resuming_or_ending() {
+    let script = "const whole = add(track, 0, film.duration, 'whole');
+        whole.pauseOnExit = true;
+        film.loop = true; film.playbackRate = 4;
+        await next(track, 'cuechange'); log.length = 0;
+        film.onpause = () => log.push('pause', film.ended);
+        whole.onexit = () => log.push('exit', film.paused, film.ended);
+        track.oncuechange = () => log.push('change', track.activeCues.length);
+        const boundary = Promise.race([next(film, 'seeked'), next(film, 'ended')]);
+        await film.play();
+        const event = await boundary;
+        log.push(event.type, film.currentTime, film.paused, film.ended);
+        return [...log, track.activeCues[0] === whole]";
+    assert_eq!(
+        cue_script(script),
+        "pause,false,exit,true,false,change,0,+whole,change,1,seeked,0,true,false,true"
+    );
+}
+
+#[test]
+fn removed_and_seek_skipped_cues_do_not_pause_before_a_naturally_missed_cue() {
+    let script = "const removed = add(track, 0, .75, 'removed');
+        removed.pauseOnExit = true;
+        add(track, .1, .2, 'skipped').pauseOnExit = true;
+        const tiny = add(track, .8000000001, .8000000002, 'tiny');
+        tiny.pauseOnExit = true;
+        await next(track, 'cuechange');
+        film.onpause = () => log.push('pause');
+        const playing = film.play();
+        await seek(.5); await playing;
+        log.push(track.activeCues[0] === removed, film.paused);
+        if (film.paused) return log;
+        track.removeCue(removed);
+        log.push(track.activeCues.length, removed.track === null);
+        await next(track, 'cuechange');
+        return [...log, film.paused, track.activeCues.length]";
+    assert_eq!(cue_script(script), "+removed,true,false,0,true,pause,+tiny,-tiny,true,0");
+}
+
+#[test]
 fn looping_resamples_cues_from_the_beginning() {
     let script = "add(track, 0, film.duration, 'whole');
         film.loop = true; film.playbackRate = 4;

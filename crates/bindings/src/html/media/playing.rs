@@ -340,6 +340,12 @@ impl Media {
         self.ready.get() >= Ready::Metadata && self.position() >= self.duration.get()
     }
 
+    pub(super) fn ended_playback(&self, cx: &Cx) -> bool {
+        // The clock reaches the resource boundary even when looping. Cue
+        // callbacks can observe that position before the loop seek starts.
+        self.has_ended() && !has_attribute(cx, self.node, "loop")
+    }
+
     pub fn buffered(&self) -> Vec<[f64; 2]> {
         let ranges = self.with(Player::buffered).unwrap_or_default();
         ranges.into_iter().map(|range| range.map(seconds)).collect()
@@ -1320,7 +1326,10 @@ fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
     if !still_ended() {
         return;
     }
-    if !media.is_paused.get() && has_attribute(cx, media.node, "loop") {
+    // Reaching the end with loop set requires a seek even when a terminal
+    // cue paused playback. seek() preserves that pause and samples the
+    // destination as a jump, without replaying crossed cue boundaries.
+    if has_attribute(cx, media.node, "loop") {
         return seek(cx, media, 0.0);
     }
     media.note_played(false);
