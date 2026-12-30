@@ -192,6 +192,17 @@ pub fn pick(vm: &mut Vm, world: &Rc<World>, select: NodeId, option: NodeId) {
     });
 }
 
+pub(super) fn available(cx: &Cx, document: &Document, select: NodeId, option: NodeId) -> bool {
+    document.select_of(option) == Some(select) && visible(document, &*cx.view_of(select), select, option)
+}
+
+/// An accessibility action identifies a specific option even in a collapsed
+/// select. Only a press on the select itself should open the picker.
+pub(super) fn press_option(cx: &mut Cx, select: NodeId, option: NodeId) {
+    cx.world.input.choices.changed(&cx.world.document.borrow(), select);
+    choose(cx, select, option, Change::Toggle);
+}
+
 /// The mouse was pressed in a `<select>`.
 pub fn press(cx: &mut Cx, select: NodeId, target: NodeId, adds: bool) {
     if open(cx, select) {

@@ -58,15 +58,50 @@ pub(super) fn take_focus(cx: &mut Cx, node: NodeId) {
 }
 
 fn press(cx: &mut Cx, node: NodeId) {
-    let select = {
+    let (select, option) = {
         let document = cx.world.document.borrow();
-        let is_select = document.element(node).is_some_and(|element| element.is_html("select"));
-        if is_select { Some(node) } else { document.select_of(node) }
+        let Some(element) = document.element(node) else { return };
+        if element.is_html("option") {
+            let Some(owner) = document.select_of(node) else { return };
+            (Some(owner), true)
+        } else {
+            (element.is_html("select").then_some(node), false)
+        }
     };
-    take_focus(cx, node);
-    match select {
-        Some(select) => choices::press(cx, select, node, true),
-        None => activation::press(cx, node),
+    let Some(select) = select else {
+        take_focus(cx, node);
+        activation::press(cx, node);
+        return;
+    };
+    let snapshot = |cx: &Cx| {
+        let doc = cx.world.document.borrow();
+        if !doc.is_connected(node)
+            || doc.is_disabled(select)
+            || doc.is_disabled(node)
+            || doc.is_inert(node)
+            || disabled_by_author(&doc, node)
+            || option && !choices::available(cx, &doc, select, node)
+        {
+            return None;
+        }
+        let multiple = doc.element(select)?.attr("multiple").is_some();
+        Some((doc.owner(select), multiple, doc.selected_options(select)))
+    };
+    let Some(before) = snapshot(cx) else { return };
+    let focused = cx.world.document.borrow().interaction().focused == Some(select);
+    let revision = cx.world.input.focus_revision.get();
+    take_focus(cx, select);
+    if cx.world.document.borrow().interaction().focused != Some(select)
+        || cx.world.input.focus_revision.get() != revision.wrapping_add(u64::from(!focused))
+        || snapshot(cx).as_ref() != Some(&before)
+        || !input::reachable(cx, select)
+    {
+        return;
+    }
+    if option {
+        choices::press_option(cx, select, node);
+    } else {
+        choices::press(cx, select, node, true);
     }
 }
 
@@ -151,6 +186,16 @@ fn select(cx: &mut Cx, [from, to]: [Point; 2]) {
     range::with_selection(cx, root, |cx| _ = range::select(cx, from, to));
 }
 
+fn disabled_by_author(document: &spook_dom::Document, node: NodeId) -> bool {
+    std::iter::once(node).chain(document.ancestors(node)).find_map(|n| {
+        match document.element(n)?.attr("aria-disabled")?.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    }) == Some(true)
+}
+
 pub(super) fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
     let document = cx.world.document.borrow();
     let element = document.element(node)?;
@@ -161,17 +206,10 @@ pub(super) fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
     } else {
         return None;
     };
-    let disabled = std::iter::once(node).chain(document.ancestors(node)).find_map(|n| {
-        match document.element(n)?.attr("aria-disabled")?.trim().to_ascii_lowercase().as_str() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        }
-    });
     if !document.is_connected(node)
         || document.is_disabled(node)
         || document.is_inert(node)
-        || disabled == Some(true)
+        || disabled_by_author(&document, node)
         || element.attr("aria-readonly").is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
         || kind != "range" && element.attr("readonly").is_some()
     {
