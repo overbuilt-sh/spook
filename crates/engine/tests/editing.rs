@@ -677,7 +677,7 @@ fn range_slider_listeners_can_redirect_focus_reset_disable_or_remove_the_control
 }
 
 #[test]
-fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
+fn keyboard_number_steps_commit_each_change_without_repeating_on_exit() {
     let mut page = load(
         "<form id=f><input id=n name=amount type=number min=-2 max=0.95 step=0.1 value=0.8>
          <input id=after></form>",
@@ -689,11 +689,11 @@ fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
     );
     keys(&mut page, "ArrowUp ArrowUp ArrowDown ArrowDown");
     assert_eq!(run(&mut page, "steps.join()"), "0.9,0.8,0.7");
-    assert_eq!(run(&mut page, "changes.length"), "0");
+    assert_eq!(run(&mut page, "changes.join()"), "0.9,0.8,0.7");
     keys(&mut page, "Tab");
     assert_eq!(
         run(&mut page, "[changes.join(),new FormData(f).get('amount'),document.activeElement.id].join()"),
-        "0.7,0.7,after"
+        "0.9,0.8,0.7,0.7,after"
     );
     run(&mut page, "n.value='-1.95'; n.focus()");
     keys(&mut page, "ArrowDown ArrowDown");
@@ -701,6 +701,26 @@ fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
     run(&mut page, "n.step='any'; n.value='-1.25'");
     keys(&mut page, "ArrowUp");
     assert_eq!(run(&mut page, "n.value"), "-0.25");
+}
+
+#[test]
+fn number_step_change_follows_input_even_when_focus_moves() {
+    let mut page = load("<input id=n type=number><input id=q>");
+    run(
+        &mut page,
+        "let log=[]; n.focus();
+        for(const name of ['beforeinput','input','change'])
+            n.addEventListener(name,e=>log.push(e.type+':'+n.value));
+        n.oninput=()=>q.focus()",
+    );
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "log.splice(0).join()"), "beforeinput:,input:1,change:1");
+    run(&mut page, "n.oninput=null; n.focus(); n.onchange=()=>q.focus()");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "log.splice(0).join()"), "beforeinput:1,input:0,change:0");
+    run(&mut page, "n.focus();n.onbeforeinput=e=>e.preventDefault()");
+    keys(&mut page, "ArrowUp Tab");
+    assert_eq!(run(&mut page, "log.join()"), "beforeinput:0");
 }
 
 #[test]
