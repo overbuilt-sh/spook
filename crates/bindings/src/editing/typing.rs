@@ -240,6 +240,10 @@ fn edit(
     let redirected = target != ends;
     let target = if input.range.is_none() { input::visible_selection(cx, target) } else { target };
     let input = Input { kind, range: Some(into_texts(cx, target)), ..input };
+    // A nested undo can restore a different selection in the same editor.
+    // Selection-only changes can still redirect the shortcut.
+    let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
+    let revision = if formatting { history(cx) } else { None };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
         return false;
     }
@@ -253,7 +257,7 @@ fn edit(
         return false;
     }
     if formatting {
-        if super::commands::formatting_host(cx, document) != boundary {
+        if history(cx) != revision || super::commands::formatting_host(cx, document) != boundary {
             return false;
         }
     } else if let Some(boundary) = boundary {

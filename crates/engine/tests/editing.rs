@@ -4553,6 +4553,68 @@ fn pages_decide() {
 }
 
 #[test]
+fn nested_undo_supersedes_a_pending_keyboard_format_and_keeps_redo() {
+    for key in ["b", "i", "u"] {
+        let mut page = load("<div id=q contenteditable>abc</div>");
+        run(&mut page, "q.focus(); getSelection().setBaseAndExtent(q.firstChild,1,q.firstChild,2)");
+        press(&mut page, "b", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), "a<b>b</b>c");
+        run(
+            &mut page,
+            "const edits=[]; q.oninput=e=>edits.push(e.inputType);
+             q.addEventListener('beforeinput',()=>document.execCommand('undo'),{once:true})",
+        );
+        press(&mut page, key, COMMAND);
+        assert_eq!(run(&mut page, "[q.innerHTML,edits].join()"), "abc,historyUndo", "{key}");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), "a<b>b</b>c", "{key}");
+    }
+}
+
+#[test]
+fn nested_formatting_during_undo_keeps_its_own_history_step() {
+    let mut page = load("<div id=q contenteditable>abc</div>");
+    run(&mut page, "q.focus(); const s=getSelection(); s.collapse(q.firstChild,3)");
+    write(&mut page, "x");
+    run(
+        &mut page,
+        "s.setBaseAndExtent(q.firstChild,1,q.firstChild,2);
+         const edits=[]; q.oninput=e=>edits.push(e.inputType);
+         q.addEventListener('beforeinput',()=>document.execCommand('italic'),{once:true})",
+    );
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "[q.innerHTML,edits].join()"), "a<i>b</i>cx,formatItalic");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "abcx");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "abc");
+}
+
+#[test]
+fn formatting_history_survives_a_temporary_plaintext_switch() {
+    for redo in [false, true] {
+        let mut page = load("<div id=q contenteditable>abc</div>");
+        run(&mut page, "q.focus(); getSelection().setBaseAndExtent(q.firstChild,1,q.firstChild,2)");
+        press(&mut page, "u", COMMAND);
+        let marked = "a<u>b</u>c";
+        assert_eq!(run(&mut page, "q.innerHTML"), marked);
+        if redo {
+            press(&mut page, "z", COMMAND);
+        }
+        run(
+            &mut page,
+            "q.addEventListener('beforeinput',()=>{q.contentEditable='plaintext-only'},{once:true})",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.innerHTML"), if redo { "abc" } else { marked });
+        run(&mut page, "q.contentEditable='true'; q.focus()");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.innerHTML"), if redo { marked } else { "abc" });
+    }
+}
+
+#[test]
 fn formatting_commands_reject_locked_and_independent_editor_ranges() {
     for selection in [
         "s.setBaseAndExtent(q.firstChild,1,locked.firstChild,2)",
