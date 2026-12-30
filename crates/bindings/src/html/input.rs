@@ -1787,9 +1787,17 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     let is_composing = kind == COMPOSED;
     let before_edit = {
         let document = cx.world.document.borrow();
-        document.element(node).filter(|e| e.is_number_input() || e.is_email_input()).map(|e| {
-            (e.input_type(), e.attr("multiple").is_some(), document.owner(node), document.control_value(node))
-        })
+        document
+            .element(node)
+            .filter(|e| kind == "deleteByCut" || e.is_number_input() || e.is_email_input())
+            .map(|e| {
+                (
+                    e.input_type(),
+                    e.attr("multiple").is_some(),
+                    document.owner(node),
+                    forms::editing_value(&document, node),
+                )
+            })
     };
     if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
         return;
@@ -1820,10 +1828,12 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let owner = document.owner(node);
         let Some(element) = document.element_mut(node) else { return };
         let number = element.is_number_input();
-        if (number || element.is_email_input()) != before_edit.is_some()
+        // Cut may follow a new selection, but the clipboard was populated
+        // from the original editor and must not delete a replacement value.
+        if (kind == "deleteByCut" || number || element.is_email_input()) != before_edit.is_some()
             || before_edit.is_some_and(|(kind, multiple, root, text)| {
                 kind != element.input_type()
-                    || multiple != element.attr("multiple").is_some()
+                    || (number || element.is_email_input()) && multiple != element.attr("multiple").is_some()
                     || root != owner
                     || text != old
             })

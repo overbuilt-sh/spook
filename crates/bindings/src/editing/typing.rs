@@ -227,6 +227,10 @@ fn edit(
     // Scripts may have changed anything.
     let original = host;
     let Some(host) = host_around(cx, document) else { return false };
+    // The clipboard already contains the original host's selection.
+    if kind == "deleteByCut" && host != original {
+        return false;
+    }
     if input.is_composing && (host != original || !can_compose(cx, host, ends)) {
         return false;
     }
@@ -234,6 +238,9 @@ fn edit(
     editor.is_typed = true;
     if !input.is_composing {
         let selection = editor.ends();
+        if kind == "deleteByCut" && selection.0 == selection.1 {
+            return false;
+        }
         let reset_inert = redirected && selection == ends;
         let Some(range) = edit_range(editor.cx, host, selection, insert, reset_inert) else { return false };
         let (start, end) = input::visible_selection(editor.cx, range);
