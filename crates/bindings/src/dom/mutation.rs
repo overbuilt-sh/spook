@@ -271,6 +271,7 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
                     }
                 }
             }
+            crate::html::policy::adopted_style(cx, id);
             crate::html::custom_elements::adopted(cx, id, old, new);
             match crate::html::html_name(cx, id).as_str() {
                 "img" => loads::image_changed(cx, id),
@@ -603,6 +604,9 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
     }
     let is_document = matches!(data, NodeData::Document(_));
     let copy = create_in(cx, target, data);
+    if cx.world.document.borrow().owner(node) != cx.world.document.borrow().owner(copy) {
+        crate::html::policy::adopted_style(cx, copy);
+    }
     if is_document {
         let (from, to) = (cx.world.info(node), cx.world.info(copy));
         to.copy(&from);

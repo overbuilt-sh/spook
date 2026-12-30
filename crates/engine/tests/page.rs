@@ -2843,6 +2843,44 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn keyboard_scroll_regions_follow_overflow_and_child_focusability() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<button id=start>Start</button>
+        <div id=panel style="height:40px;overflow:scroll"><div id=item style="height:25px"></div></div>
+        <button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    let press = |page: &mut Page, shift| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        page.evaluate("document.activeElement.id").unwrap()
+    };
+    let focus = "start.focus(); panel.focus(); document.activeElement.id";
+    assert_eq!(page.evaluate(focus).unwrap(), "start");
+    page.evaluate("item.style.height='120px'").unwrap();
+    assert_eq!(page.evaluate(focus).unwrap(), "panel");
+    assert_eq!(page.evaluate("panel.tabIndex").unwrap(), "-1");
+    assert_eq!(press(&mut page, false), "end");
+    assert_eq!(press(&mut page, true), "panel");
+    page.evaluate("item.innerHTML='<button id=child>Go</button>'; panel.style.overflow='auto'").unwrap();
+    assert_eq!(page.evaluate(focus).unwrap(), "panel");
+    page.evaluate("start.focus()").unwrap();
+    assert_eq!(press(&mut page, false), "child");
+    assert_eq!(press(&mut page, true), "start");
+    page.evaluate("child.disabled=true").unwrap();
+    assert_eq!(press(&mut page, false), "panel");
+    for mode in ["hidden", "clip"] {
+        page.evaluate(&format!("panel.style.overflow='{mode}'")).unwrap();
+        assert_eq!(page.evaluate(focus).unwrap(), "start");
+        assert_eq!(press(&mut page, false), "end");
+    }
+}
+
+#[test]
 fn reading_order_tracks_live_layout_without_moving_controls() {
     let mut page = Page::new(700.0, 600.0);
     page.load_html(

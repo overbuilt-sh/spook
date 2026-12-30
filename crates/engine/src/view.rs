@@ -3208,6 +3208,19 @@ impl Embedder for View {
         [number, self.scrolls.get() + self.turning.borrow().count]
     }
 
+    fn scroll_regions(&self) -> Vec<NodeId> {
+        self.laid()
+            .movers
+            .movers
+            .iter()
+            .filter_map(|mover| mover.scroller()?.allows_user_scroll().then_some(mover.node?))
+            .collect()
+    }
+
+    fn is_scroll_region(&self, node: NodeId) -> bool {
+        self.laid().movers.of_node(node).is_some_and(|(_, region)| region.allows_user_scroll())
+    }
+
     fn reading_scopes(&self) -> Vec<(NodeId, Vec<NodeId>)> {
         use spook_css::{Display, ReadingFlow};
         self.update_styles();

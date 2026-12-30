@@ -124,19 +124,17 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
 /// Whether an element that has the focus is still there for the user. One that
 /// was disabled meanwhile is.
 fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
-    {
+    let intrinsic = {
         let document = cx.world.document.borrow();
         // Dialogs can have it, but only if a script says so.
         let is_dialog =
             || document.element(node).is_some_and(|e| e.is_html("dialog") && e.attr("open").is_some());
-        if !(is_control(&document, node) || index_of(&document, node).is_some() || is_dialog())
-            || document.is_inert(node)
-            || is_never_drawn(&document, node)
-        {
+        if document.element(node).is_none() || document.is_inert(node) || is_never_drawn(&document, node) {
             return false;
         }
-    }
-    is_visible(cx, node)
+        is_control(&document, node) || index_of(&document, node).is_some() || is_dialog()
+    };
+    (intrinsic || cx.view_of(node).is_scroll_region(node)) && is_visible(cx, node)
 }
 
 /// Whether the user can see an element, if it is not too far down.
@@ -538,6 +536,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         cx,
         invoked: overlays::popover::invoked(cx),
         reading: FastMap::default(),
+        regions: FastSet::default(),
         found: Vec::new(),
         entered: FastSet::default(),
         start,
@@ -572,11 +571,12 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     let stops = |at| {
         let (before, after) = found.split_at(at);
         let entered = &order.entered;
+        let regions = &order.regions;
         let mut skipped = FastSet::default();
         after.iter().chain(before).copied().filter(move |n| {
             !entered.contains(n)
                 && !skipped.contains(n)
-                && is_stop(cx, *n)
+                && navigation_stop(cx, *n, regions)
                 && radio_stop(cx, *n, &mut skipped)
         })
     };
@@ -593,6 +593,34 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         return stops(place + 1).find(|n| !inside(panel, *n));
     }
     next
+}
+
+fn navigation_stop(cx: &Cx, node: NodeId, regions: &FastSet<NodeId>) -> bool {
+    if !regions.contains(&node) {
+        return is_stop(cx, node);
+    }
+    let document = cx.world.document.borrow();
+    if index_of(&document, node).is_some() || is_control(&document, node) {
+        drop(document);
+        return is_stop(cx, node);
+    }
+    let mut open: Vec<_> = document.flat_children(node).collect();
+    drop(document);
+    if delegates_focus(cx, node) || !is_focusable(cx, node) {
+        return false;
+    }
+    // A keyboard-accessible descendant already gives the user a way to scroll.
+    while let Some(child) = open.pop() {
+        if is_stop(cx, child)
+            || (regions.contains(&child)
+                && index_of(&cx.world.document.borrow(), child).is_none()
+                && is_focusable(cx, child))
+        {
+            return false;
+        }
+        open.extend(cx.world.document.borrow().flat_children(child));
+    }
+    true
 }
 
 fn is_stop(cx: &Cx, node: NodeId) -> bool {
@@ -619,6 +647,7 @@ fn is_shadow_slot(document: &Document, node: NodeId) -> bool {
 struct Order<'a, 'b> {
     cx: &'a Cx<'b>,
     reading: FastMap<NodeId, Vec<NodeId>>,
+    regions: FastSet<NodeId>,
     /// Open popovers, each after what opened it.
     invoked: Vec<(NodeId, NodeId)>,
     found: Vec<NodeId>,
@@ -655,6 +684,7 @@ impl Order<'_, '_> {
     fn add_scope(&mut self, root: NodeId, popover: bool, depth: u32) {
         if depth == 0 || self.cx.world.document.borrow().owner(root) == root {
             self.reading.extend(self.cx.view_of(root).reading_scopes());
+            self.regions.extend(self.cx.view_of(root).scroll_regions());
         }
         let reading = !popover && self.reading.contains_key(&root);
         let mut items = Vec::new();
@@ -721,7 +751,7 @@ impl Order<'_, '_> {
         // Positive tabindex values inside a frame sort only within that frame.
         let start = self.found.len();
         self.add_scope(window.document.get(), false, depth);
-        if self.found[start..].iter().any(|n| is_stop(self.cx, *n)) {
+        if self.found[start..].iter().any(|n| navigation_stop(self.cx, *n, &self.regions)) {
             self.entered.insert(node);
         }
     }

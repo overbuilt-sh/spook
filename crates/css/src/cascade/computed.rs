@@ -2054,6 +2054,7 @@ impl ComputedStyle {
             (Longhand::GridLanesDirection, Value::LaneDirection(direction)) => {
                 self.grid_mut().lane_direction = *direction;
             }
+            (Longhand::GridLanesPack, Value::Flag(dense)) => self.grid_mut().lane_dense = *dense,
             (Longhand::FitTolerance, value) => {
                 use crate::grid::FitTolerance;
                 self.grid_mut().fit_tolerance = match value {
@@ -2563,6 +2564,7 @@ impl ComputedStyle {
             Longhand::GridTemplateColumns => self.grid_mut().columns = from.grid.columns.clone(),
             Longhand::FitTolerance => self.grid_mut().fit_tolerance = from.grid.fit_tolerance.clone(),
             Longhand::GridLanesDirection => self.grid_mut().lane_direction = from.grid.lane_direction,
+            Longhand::GridLanesPack => self.grid_mut().lane_dense = from.grid.lane_dense,
             Longhand::GridTemplateRows => self.grid_mut().rows = from.grid.rows.clone(),
             Longhand::GridTemplateAreas => self.grid_mut().areas = from.grid.areas.clone(),
             Longhand::GridAutoColumns => self.grid_mut().auto_columns = from.grid.auto_columns.clone(),

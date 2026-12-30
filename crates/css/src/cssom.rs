@@ -1596,6 +1596,7 @@ impl ComputedStyle {
             "grid-template-columns" => template(&grid.columns),
             "grid-template-rows" => template(&grid.rows),
             "grid-lanes-direction" => grid.lane_direction.text(),
+            "grid-lanes-pack" => word(if grid.lane_dense { "dense" } else { "normal" }),
             "fit-tolerance" => match &grid.fit_tolerance {
                 crate::grid::FitTolerance::Normal => "normal".into(),
                 crate::grid::FitTolerance::Infinite => "infinite".into(),
