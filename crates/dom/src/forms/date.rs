@@ -53,7 +53,8 @@ impl DateEdit {
     }
 
     pub fn get(element: &Element) -> Option<Self> {
-        if !element.is_html("input") || element.input_type() != "date" {
+        if !element.is_html("input") || !element.attr("type").is_some_and(|s| s.eq_ignore_ascii_case("date"))
+        {
             return None;
         }
         let extra = element.extra.as_deref();

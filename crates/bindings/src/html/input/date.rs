@@ -26,6 +26,18 @@ pub(super) fn enter(cx: &Cx, node: NodeId, backward: bool) -> bool {
     true
 }
 
+pub(super) fn finish_part(cx: &Cx, node: NodeId) {
+    if let Some(date) = current(cx, node) {
+        select(cx, node, date, date.part);
+    }
+}
+
+pub(in crate::html) fn select_all(cx: &Cx, node: NodeId) -> bool {
+    let Some(date) = current(cx, node) else { return false };
+    select(cx, node, date, Part::All);
+    true
+}
+
 pub(super) fn pick(cx: &Cx, node: NodeId, at: u32) -> bool {
     let Some(date) = current(cx, node) else { return false };
     select(cx, node, date, DateEdit::at(at));

@@ -4,7 +4,7 @@
 //! The engine calls these. Each returns whether the engine should do what it
 //! does by default, such as scrolling.
 
-mod date;
+pub(super) mod date;
 pub(crate) mod undo;
 
 use super::capture::{self, Capture};
@@ -1368,7 +1368,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         "Enter" if !is_area => {
             commit(cx);
             if cx.world.document.borrow().interaction().focused == Some(node) {
-                remember(cx);
+                remember_value(cx);
+                date::finish_part(cx, node);
                 if !cx.world.document.borrow().is_disabled(node) {
                     submit_implicitly(cx, node);
                 }
@@ -1661,18 +1662,22 @@ fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
     }
 }
 
-/// Remembers the value of the control that has the focus now.
+/// A newly focused date starts on the first part. Committing with Enter
+/// while focus stays put must leave the selected part in place.
 pub fn remember(cx: &Cx) {
+    if let Some(node) = remember_value(cx) {
+        date::enter(cx, node, false);
+    }
+}
+
+fn remember_value(cx: &Cx) -> Option<NodeId> {
     let document = cx.world.document.borrow();
     let focused = document.interaction().focused;
     let text = focused.filter(|n| document.element(*n).is_some_and(Element::is_text_control));
     *cx.world.input.before.borrow_mut() = text.map(|n| (n, forms::value(&document, n)));
     cx.world.input.edited.set(false);
     cx.world.input.anchor.set(None);
-    drop(document);
-    if let Some(node) = text {
-        date::enter(cx, node, false);
-    }
+    text
 }
 
 /// Sends a `change` event if the user changed the control that had the focus.

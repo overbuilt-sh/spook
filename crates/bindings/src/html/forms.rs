@@ -922,6 +922,9 @@ fn selection(cx: &Cx, node: NodeId) -> (u32, u32) {
 
 /// Selects text from one end to the other.
 pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
+    if start == 0 && end == u32::MAX && super::input::date::select_all(cx, node) {
+        return;
+    }
     let limit = length(&value(&cx.world.document.borrow(), node));
     let end = end.min(limit);
     let new = (start.min(end), end);
@@ -1603,14 +1606,14 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
             | "fieldset" | "object" => false,
             _ => is_required && is_mutable && text.is_empty(),
         };
-        if is_missing {
-            found.push(Flaw::ValueMissing);
-        }
         if kind == "date"
             && text.is_empty()
             && element.extra.as_ref().and_then(|e| e.date.as_deref()).is_some_and(|d| d.has_input())
         {
             found.push(Flaw::BadInput);
+        }
+        if is_missing {
+            found.push(Flaw::ValueMissing);
         }
         let multiple_emails = kind == "email" && element.attr("multiple").is_some();
         let is_wrong = match kind {
@@ -1798,6 +1801,11 @@ pub const VALIDATION: &[Member] = &[
         let first = if is_candidate { flaws(cx, node).first().copied() } else { None };
         let message = match first {
             Some(Flaw::CustomError) => custom_message(cx, node),
+            Some(Flaw::BadInput)
+                if cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "date") =>
+            {
+                "Please enter a valid date.".to_owned()
+            }
             Some(flaw) => flaw.message().to_owned(),
             None => String::new(),
         };

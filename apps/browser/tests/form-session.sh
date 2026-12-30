@@ -71,8 +71,16 @@ cityField.oninvalid = () => {
     if (getComputedStyle(note).opacity === '0.8') document.title = 'Required';
 };
 cityField.oninput = () => {
-    if (cityField.matches(':user-valid') && getComputedStyle(note).opacity === '1')
+    if (cityField.matches(':user-valid') && getComputedStyle(note).opacity === '1') {
+        // The initial form exercises Enter without a submitter. Once a city
+        // is provided, a date can submit using the new default button.
+        if (!cityField.form.querySelector('button')) {
+            const confirmOrder = document.createElement('button');
+            confirmOrder.textContent = 'Confirm order';
+            cityField.form.append(confirmOrder);
+        }
         document.title = 'Corrected';
+    }
 };
 dateField.onfocus = () => document.title = 'Delivery';
 dateField.oninvalid = () => {

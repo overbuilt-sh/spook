@@ -117,6 +117,7 @@ fn date_segments_keep_partial_input_private_and_commit_a_real_date() {
     let info = "[document.activeElement.id,d.value,d.validity.badInput,d.validity.valueMissing,
                  new FormData(f).get('delivery'),changes.join()].join('|')";
     assert_eq!(run(&mut page, info), "d||true|true||");
+    assert_eq!(run(&mut page, "d.validationMessage"), "Please enter a valid date.");
     keys(&mut page, "Tab 2 0 2 7 Tab");
     assert_eq!(run(&mut page, info), "after|2027-04-09|false|false|2027-04-09|2027-04-09");
     assert_eq!(run(&mut page, "d.matches(':user-valid') && d.selectionStart === null"), "true");
@@ -129,15 +130,17 @@ fn date_segments_keep_partial_input_private_and_commit_a_real_date() {
 
 #[test]
 fn a_date_can_be_corrected_and_submitted_without_leaving_the_field() {
-    let mut page = load("<form id=f><input type=date id=d name=when min=2020-01-01></form>");
+    let mut page =
+        load("<form id=f><input type=date id=d name=when min=2020-01-01><button id=go>Go</button></form>");
     run(
         &mut page,
-        "let sent = []; f.onsubmit = e => { e.preventDefault(); sent.push(new FormData(f).get('when')) };
+        "let sent = [], rejected = 0; d.oninvalid = () => rejected++;
+         f.onsubmit = e => { e.preventDefault(); if (e.submitter === go) sent.push(new FormData(f).get('when')) };
          d.focus()",
     );
     write(&mut page, "02/29/2023");
     keys(&mut page, "Enter");
-    assert_eq!(run(&mut page, "d.validity.badInput && !d.value && !sent.length"), "true");
+    assert_eq!(run(&mut page, "d.validity.badInput && !d.value && !sent.length && rejected === 1"), "true");
     keys(&mut page, "End 2 0 2 4 Enter");
     assert_eq!(run(&mut page, "sent.join()"), "2024-02-29");
     keys(&mut page, "ArrowLeft ArrowDown ArrowRight ArrowUp");
@@ -216,6 +219,11 @@ fn pasted_dates_and_whole_date_cut_use_the_iso_value() {
     page.paste(&Clip::from("2024-02-29".to_owned()));
     page.paste(&Clip::from("2025-02-29".to_owned()));
     assert_eq!(run(&mut page, "d.value"), "2024-02-29");
+    run(&mut page, "d.select()");
+    assert_eq!(page.copy(false).unwrap().text, "2024-02-29");
+    keys(&mut page, "Home");
+    run(&mut page, "document.execCommand('selectAll')");
+    assert_eq!(page.copy(false).unwrap().text, "2024-02-29");
     page.select_all();
     assert_eq!(page.copy(true).unwrap().text, "2024-02-29");
     assert_eq!(run(&mut page, "d.value === '' && !d.validity.badInput"), "true");
