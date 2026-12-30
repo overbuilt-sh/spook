@@ -14,6 +14,24 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn autocorrect_follows_form_ownership_and_input_type() {
+    let mut page = Page::new(
+        "<form id=f autocorrect=OFF><div id=d></div><textarea id=t></textarea></form>
+        <form id=g></form><input id=i form=f>",
+        &[],
+    );
+    let result = page.run(
+        "const log=[d.autocorrect,t.autocorrect,i.autocorrect];
+         i.setAttribute('form','g'); log.push(i.autocorrect);
+         t.setAttribute('autocorrect','invalid'); log.push(t.autocorrect);
+         i.autocorrect=true; log.push(i.getAttribute('autocorrect'));
+         for (const type of ['password','email','url','text']) {i.type=type; log.push(i.autocorrect)}
+         i.autocorrect=0; log.push(i.getAttribute('autocorrect')); console.log(log.join())",
+    );
+    assert_eq!(result, "true,false,false,true,true,on,false,false,false,true,off");
+}
+
+#[test]
 fn writing_suggestions_inherit_only_when_absent() {
     let mut page = Page::new(
         "<body><div id=a writingsuggestions=FaLsE><b><textarea disabled id=t></textarea></b></div>",
