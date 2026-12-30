@@ -558,32 +558,43 @@ impl Span {
         // Percentage anchors use the full video. Controls constrain the
         // available space without changing the authored point of reference.
         let target = (f64::from(viewport) * (line / 100.0) - f64::from(offset)) as f32;
-        let right = (width - self.width).max(0.0);
-        let left = self.left.clamp(0.0, right);
+        // Compare offsets from the same layout anchor before rounding any
+        // obstacle edges to f32. Otherwise a fractional origin can make
+        // equally distant moves appear shorter to the right or below.
+        let (w, h) = (f64::from(self.width), f64::from(height));
+        let (origin, target) = (f64::from(self.left), f64::from(target));
+        let right = (f64::from(width) - w).max(0.0);
+        let bottom = (f64::from(available) - h).max(0.0);
+        let left = origin.clamp(0.0, right);
         let top = target.clamp(0.0, bottom);
-        let fallback = [left, top, self.width, height];
-        // Use the same edge arithmetic as the candidates below so rounding
-        // cannot make a flush candidate overlap its own obstacle.
-        let free = |left: f32, top: f32| {
-            used.iter().all(|&[x, y, w, h]| {
-                left <= x - self.width || left >= x + w || top <= y - height || top >= y + h
+        let placed = |x: f64, y: f64| [x as f32, y as f32, self.width, height];
+        let free = |left: f64, top: f64| {
+            used.iter().all(|r| {
+                let [x, y, width, height] = r.map(f64::from);
+                left <= x - w || left >= x + width || top <= y - h || top >= y + height
             })
         };
         if free(left, top) {
-            return Some(fallback);
+            return Some(placed(left, top));
         }
 
         // WebVTT §7.2: the closest free origin in each axis is either
         // the projected anchor or flush with an obstacle. Include corners
         // formed by different obstacles. At most (2 * MAX_CAPTION_ROWS + 1)²
         // candidates, independent of viewport dimensions.
-        let xs = std::iter::once(left).chain(used.iter().flat_map(|r| [r[0] - self.width, r[0] + r[2]]));
-        let ys = std::iter::once(top).chain(used.iter().flat_map(|r| [r[1] - height, r[1] + r[3]]));
+        let xs = std::iter::once(left).chain(used.iter().flat_map(|r| {
+            let x = f64::from(r[0]);
+            [x - w, x + f64::from(r[2])]
+        }));
+        let ys = std::iter::once(top).chain(used.iter().flat_map(|r| {
+            let y = f64::from(r[1]);
+            [y - h, y + f64::from(r[3])]
+        }));
         let mut best = None;
         for y in ys.filter(|y| (0.0..=bottom).contains(y)) {
             for x in xs.clone().filter(|x| (0.0..=right).contains(x)) {
                 // Equal distances prefer the highest, then leftmost box.
-                let distance = f64::from(x - self.left).powi(2) + f64::from(y - target).powi(2);
+                let distance = (x - origin).powi(2) + (y - target).powi(2);
                 let score = (distance, y, x);
                 if best.is_none_or(|old| score < old) && free(x, y) {
                     best = Some(score);
@@ -591,7 +602,7 @@ impl Span {
             }
         }
         // If no free position exists, keep the text visible above controls.
-        Some(best.map_or(fallback, |(_, y, x)| [x, y, self.width, height]))
+        Some(best.map_or_else(|| placed(left, top), |(_, y, x)| placed(x, y)))
     }
 }
 
@@ -2364,6 +2375,63 @@ mod tests {
         s.line = Some(f64::MAX);
         assert_eq!(place(span, &s, &[first, second, third]), None);
         assert_eq!(place(span, &s, &[first, second]), Some(third));
+    }
+
+    #[test]
+    fn percentage_anchors_use_the_whole_box_and_physical_position_edges() {
+        // Pinned processing-model/line_50_percent and
+        // line_negative_snap_to_lines_false use a 320 by 180 viewport.
+        let geometry = Geometry { width: 320.0, height: 180.0, step: 9.0, bar: 0.0 };
+        for (line, line_align, top) in [
+            (50.0, "start", 90.0),
+            (50.0, "center", 81.0),
+            (50.0, "end", 72.0),
+            (-25.0, "end", 162.0),
+            (125.0, "end", 162.0),
+        ] {
+            for (position_align, left) in [("line-left", 160.0), ("center", 120.0), ("line-right", 80.0)] {
+                let settings = Settings {
+                    snap_to_lines: false,
+                    line: Some(line),
+                    line_align,
+                    position: Some(50.0),
+                    position_align,
+                    align: "start",
+                    size: 25.0,
+                    ..Default::default()
+                };
+                for rtl in [false, true] {
+                    let span = Span::anchored(&settings, rtl, geometry.width);
+                    assert_eq!(span.place(&settings, 18.0, geometry, &[]), Some([left, top, 80.0, 18.0]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_percentage_collisions_prefer_highest_then_leftmost() {
+        let geometry = Geometry { width: 100.0, height: 100.0, step: 10.0, bar: 0.0 };
+        for (anchor, line_align, position_align) in [
+            (30.1, "start", "line-left"),
+            (35.1, "center", "center"),
+            (40.1, "end", "line-right"),
+        ] {
+            let s = Settings {
+                snap_to_lines: false,
+                line: Some(anchor),
+                line_align,
+                position: Some(anchor),
+                position_align,
+                size: 10.0,
+                ..Default::default()
+            };
+            let span = Span::anchored(&s, false, geometry.width);
+            let place = |used: &[Area]| span.place(&s, 10.0, geometry, used).unwrap();
+            let initial = place(&[]);
+            assert_eq!(initial, [30.1, 30.1, 10.0, 10.0]);
+            assert_eq!(place(&[initial]), [30.1, 20.1, 10.0, 10.0]);
+            assert_eq!(place(&[[30.1, 0.0, 10.0, 100.0]]), [20.1, 30.1, 10.0, 10.0]);
+        }
     }
 
     #[test]
