@@ -93,9 +93,12 @@ pub(super) fn focus_for_write(cx: &mut Cx, node: NodeId, kind: &str) -> bool {
 }
 
 fn write(cx: &mut Cx, node: NodeId, text: &str) {
-    let kind = cx.world.document.borrow().element(node).map(|e| {
-        if e.is_html("textarea") { "textarea" } else { e.input_type() }
-    });
+    let kind = cx
+        .world
+        .document
+        .borrow()
+        .element(node)
+        .map(|e| if e.is_html("textarea") { "textarea" } else { e.input_type() });
     if kind == Some("textarea") {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if focus_for_write(cx, node, "textarea") {
