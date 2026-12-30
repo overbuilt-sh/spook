@@ -253,6 +253,18 @@ fn radio_styles_follow_checked_choices_as_the_group_changes() {
 }
 
 #[test]
+fn range_slider_overflow_follows_the_page_when_specified() {
+    let mut page = load(
+        "<input id=h type=range><input id=v type=range style='writing-mode:vertical-rl'>
+         <input id=t><input id=c type=range style='overflow:hidden'>",
+    );
+    let styles = "[h,v,t,c].map(e=>getComputedStyle(e).overflow).join()";
+    assert_eq!(run(&mut page, styles), "visible,visible,clip,hidden");
+    run(&mut page, "v.style.overflow='clip';c.style.overflow='';h.type='text';t.type='range'");
+    assert_eq!(run(&mut page, styles), "clip,clip,visible,visible");
+}
+
+#[test]
 fn range_slider_native_paint_moves_with_the_value_and_respects_appearance() {
     let mut page = load("<input type=range id=q style='display:block'>");
     assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 130.0, 16.0]));
