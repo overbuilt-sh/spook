@@ -1733,7 +1733,11 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         extra.value_from_type = false;
         extra.user_edited = true;
         extra.selection = (caret, caret);
-        extra.selection_direction = SelectionDirection::None;
+        // Forward deletion can leave a script-positioned caret exactly
+        // where it was. Preserve its direction as well as its offsets.
+        if before != extra.selection || is_composing {
+            extra.selection_direction = SelectionDirection::None;
+        }
         extra.composing = is_composing.then_some((start, caret));
         if let Some((from, to)) = cx.world.input.composed.take().filter(|_| is_composing) {
             let within = |at: u32| (start + at).min(caret);
@@ -1741,7 +1745,16 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         }
         cx.world.input.anchor.set(Some(extra.selection.0));
         if keep {
-            let step = undo::Step { node, owner, text: old, before, after: extra.selection, direction, kind };
+            let step = undo::Step {
+                node,
+                owner,
+                text: old,
+                before,
+                after: extra.selection,
+                direction,
+                after_direction: extra.selection_direction,
+                kind,
+            };
             cx.world.input.history.borrow_mut().record(step, extra, continuing);
         }
         editor && (before != extra.selection || direction != extra.selection_direction)

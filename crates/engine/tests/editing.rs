@@ -979,6 +979,26 @@ fn selectionchange_follows_edits_and_skips_canceled_or_stationary_carets() {
 }
 
 #[test]
+fn forward_delete_and_replay_leave_a_stationary_caret_alone() {
+    for markup in ["<input id=q value=abcd>", "<textarea id=q>abcd</textarea>"] {
+        let mut page = load(markup);
+        run(&mut page, "q.focus(); q.setSelectionRange(1,3,'forward'); q.selectionEnd=1");
+        page.poll();
+        run(&mut page, "let changes=0; q.onselectionchange=()=>changes++");
+        let state = |page: &mut Page| {
+            page.poll();
+            run(page, "[q.value,q.selectionStart,q.selectionEnd,q.selectionDirection,changes].join()")
+        };
+        keys(&mut page, "Delete");
+        assert_eq!(state(&mut page), "acd,1,1,forward,0");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(state(&mut page), "abcd,1,1,forward,0");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(state(&mut page), "acd,1,1,forward,0");
+    }
+}
+
+#[test]
 fn a_user_moving_only_the_caret_does_not_select_text() {
     let mut page = load("<input id=q style='font:20px monospace;width:210px;height:30px' value=abcd>");
     run(&mut page, "q.focus()");
