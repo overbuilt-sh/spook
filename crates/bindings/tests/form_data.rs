@@ -287,6 +287,103 @@ fn request_submit_rechecks_overrides_after_handlers_without_rebuilding_entries()
 }
 
 #[test]
+fn submission_resolves_the_live_action_after_both_callbacks() {
+    for (edit, path) in [
+        ("go.formAction = 'send'", "/last/send"),
+        ("go.removeAttribute('formaction')", "/last/fallback"),
+        ("go.formAction = ''", "/dir/page.html"),
+        ("frames[0].document.body.append(go)", "/child/changed"),
+    ] {
+        let mut page = Page::new(
+            "<base href='/first/'><base href='/last/'><iframe srcdoc='<base href=/child/><body>'></iframe>
+             <form id=f action=fallback><button id=go formaction=old name=q value=yes>Go</button></form>",
+            &[],
+        );
+        page.settle();
+        page.host.navigations.take();
+        let log = page.run(&format!(
+            "const base = document.querySelector('base'), button = go;
+             f.onsubmit = e => {{
+                 base.href = '/middle/';
+                 e.submitter.formAction = 'changed';
+                 console.log(button.formAction);
+             }};
+             f.onformdata = e => {{
+                 console.log(e.formData.get('q'));
+                 base.remove();
+                 {edit};
+                 f.requestSubmit();
+             }};
+             f.requestSubmit(button);"
+        ));
+        assert_eq!(log, "https://example.org/middle/changed\nyes", "{edit}");
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.url.path(), path, "{edit}");
+        assert_eq!(request.url.query(), Some("q=yes"));
+    }
+}
+
+#[test]
+fn empty_action_keeps_the_original_form_document_after_adoption() {
+    for (action, path) in [("", "/dir/child.html"), ("send", "/parent/send")] {
+        let mut page = Page::new(
+            "<base href='/parent/'><iframe src='/dir/child.html'></iframe>",
+            &[("child.html", "<base href='/child/'><form><button>Go</button></form>")],
+        );
+        page.settle();
+        page.host.navigations.take();
+        page.run(&format!(
+            "const form = frames[0].document.forms[0], button = form.querySelector('button');
+             form.onsubmit = e => {{
+                 document.body.append(form);
+                 e.submitter.formAction = '{action}';
+             }};
+             form.requestSubmit(button);"
+        ));
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.url.path(), path);
+    }
+}
+
+#[test]
+fn cancelled_or_disconnected_forms_stop_before_navigation() {
+    for (stop, expected) in [
+        ("e.preventDefault()", "submit"),
+        ("f.remove()", "submit"),
+        ("", "submit\nformdata"),
+    ] {
+        let mut page = Page::new("<form id=f action=send><button id=go>Go</button></form>", &[]);
+        let log = page.run(&format!(
+            "f.onsubmit = e => {{ console.log('submit'); {stop} }};
+             f.onformdata = () => {{ console.log('formdata'); f.remove() }};
+             f.requestSubmit(go);"
+        ));
+        assert_eq!(log, expected);
+        assert!(page.host.navigations.borrow().is_empty());
+    }
+}
+
+#[test]
+fn sandboxed_forms_stop_before_submission_callbacks() {
+    let mut page = Page::new(
+        "<iframe sandbox='allow-scripts allow-same-origin' srcdoc='<form action=send></form>'></iframe>",
+        &[],
+    );
+    page.settle();
+    let log = page.run(
+        "const f = frames[0].document.forms[0];
+         f.onsubmit = () => console.log('submit');
+         f.onformdata = () => console.log('formdata');
+         f.requestSubmit();
+         f.submit();
+         console.log('done');",
+    );
+    assert_eq!(log, "done");
+}
+
+#[test]
 fn request_submit_uses_live_action_and_an_empty_action_ignores_base_href() {
     for (action, expected) in [("send", "/api/send"), ("", "/dir/page.html")] {
         let mut page = Page::new(
