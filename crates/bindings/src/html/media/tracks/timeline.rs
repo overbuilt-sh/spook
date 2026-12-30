@@ -5,6 +5,7 @@ use super::cues::{Boundary, Key};
 use super::vtt::Cue;
 use super::{From, Track, Tracks, loading};
 use crate::dom::events;
+use crate::streams::queue_microtask;
 use crate::webidl::Cx;
 use spook_dom::NodeId;
 use spook_js::Value;
@@ -21,6 +22,7 @@ const BATCH: usize = 64;
 pub struct Timeline {
     generation: Cell<u64>,
     scheduled: Cell<bool>,
+    redraw_queued: Cell<bool>,
     batches: Cell<usize>,
     destination: Cell<Option<f64>>,
     repaint: Cell<bool>,
@@ -56,6 +58,7 @@ impl Timeline {
     fn cancel(&self) {
         self.generation.set(self.generation.get() + 1);
         self.scheduled.set(false);
+        self.redraw_queued.set(false);
         self.batches.set(0);
         self.destination.set(None);
         self.timestamp.set(None);
@@ -86,6 +89,41 @@ pub(super) fn changed(cx: &Cx, track: &Track) {
     if let Some(node) = track.owner(cx) {
         children_changed(cx, node);
     }
+}
+
+/// A paused picture can be painted immediately after script, before the
+/// next media task. Publish the final overlay at the microtask checkpoint
+/// without seeking or asking the player to present another picture.
+pub(super) fn redraw(cx: &mut Cx, track: &Track) {
+    let Some(media) = track.owner(cx).and_then(|node| cx.world.players.of(node)) else { return };
+    if !media.is_paused.get() {
+        return children_changed(cx, media.node);
+    }
+    if !visual(cx, track) {
+        return;
+    }
+    media.cues.repaint.set(true);
+    if media.ready.get() == Ready::Nothing
+        || media.is_seeking.get()
+        || !attached(cx, &media)
+        || media.cues.redraw_queued.replace(true)
+    {
+        return;
+    }
+    // Share the pending sample with play() and any earlier scheduled edit.
+    media.cues.scheduled.set(true);
+    let generation = media.cues.generation.get();
+    let pending = Rc::downgrade(&media);
+    queue_microtask(cx, vec![media.object.into()], move |cx, _| {
+        let Some(media) = pending.upgrade() else { return };
+        if media.cues.generation.get() != generation {
+            return;
+        }
+        media.cues.redraw_queued.set(false);
+        if media.cues.scheduled.take() && attached(cx, &media) {
+            cx.in_realm(media.realm.get(), |cx| update(cx, &media, false));
+        }
+    });
 }
 
 pub(super) fn children_changed(cx: &Cx, node: NodeId) {
