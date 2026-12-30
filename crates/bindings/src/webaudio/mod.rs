@@ -3,6 +3,7 @@
 //! other threads render.
 
 mod buffer;
+mod decode;
 mod nodes;
 mod offline;
 mod param;
@@ -18,7 +19,7 @@ pub use offline::OFFLINE_CONTEXT;
 pub use param::AUDIO_PARAM;
 
 use crate::dom::events;
-use crate::webidl::Member::{Field, Get, Handler, Method};
+use crate::webidl::Member::{Async, Field, Get, Handler, Method};
 use crate::webidl::{self, Cx, Interface, State, interface};
 use crate::window::Window;
 use nodes::kinds;
@@ -337,4 +338,5 @@ pub const BASE_CONTEXT: Interface = interface("BaseAudioContext").extends("Event
     Method("createScriptProcessor", 0, |cx| nodes::create(cx, kinds::script)),
     Method("createStereoPanner", 0, |cx| nodes::create(cx, kinds::stereo_panner)),
     Method("createWaveShaper", 0, |cx| nodes::create(cx, kinds::shaper)),
+    Async("decodeAudioData", 1, decode::decode),
 ]);

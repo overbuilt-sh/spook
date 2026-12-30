@@ -21,6 +21,7 @@ mod resample;
 mod system;
 mod wav;
 mod webm;
+mod whole;
 
 pub use buffer::Buffer;
 pub use clock::RATE;
@@ -31,6 +32,7 @@ pub use player::{Append, Done, Failure, Limits, News, Player, Ready, Screen, Tel
 pub use reader::Reader;
 pub use resample::Moment;
 pub use webm::{Event, Start};
+pub use whole::decode_whole;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

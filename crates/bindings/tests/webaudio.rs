@@ -267,3 +267,41 @@ fn contexts_end_with_their_document() {
     );
     assert_eq!(said, "suspended\nclosed\nInvalidStateError true InvalidStateError");
 }
+
+#[test]
+fn files_are_decoded_at_the_rate_of_the_context() {
+    let said = run("const file = samples => {
+            const data = new DataView(new ArrayBuffer(44 + samples.length * 2));
+            const text = (at, word) => [...word].forEach((c, i) => data.setUint8(at + i, c.charCodeAt(0)));
+            text(0, 'RIFF'), text(8, 'WAVEfmt '), text(36, 'data');
+            data.setUint32(4, 36 + samples.length * 2, true), data.setUint32(16, 16, true);
+            data.setUint16(20, 1, true), data.setUint16(22, 1, true), data.setUint32(24, 8192, true);
+            data.setUint32(28, 16384, true), data.setUint16(32, 2, true), data.setUint16(34, 16, true);
+            data.setUint32(40, samples.length * 2, true);
+            samples.forEach((sample, index) => data.setInt16(44 + index * 2, sample, true));
+            return data.buffer;
+        };
+        const context = offline(1, 1), bytes = file([0, 16384, -16384, 0]);
+        const promise = context.decodeAudioData(bytes, buffer => log('callback', buffer.length));
+        log(bytes.byteLength, await fails(() => context.decodeAudioData(bytes)));
+        const buffer = await promise;
+        log(buffer.numberOfChannels, buffer.sampleRate, buffer.getChannelData(0));
+        const faster = new OfflineAudioContext(1, 1, 16384);
+        log((await faster.decodeAudioData(file(Array(100).fill(0)))).length);
+        const told = error => log('callback', error.name);
+        log(await fails(() => context.decodeAudioData(new ArrayBuffer(9), null, told)));
+        log(await fails(() => context.decodeAudioData({})));");
+    let mut lines: Vec<&str> = said.lines().collect();
+    // Which of the callback and the promise comes first is up to the promise.
+    lines.sort_unstable();
+    let expected = [
+        "0 DataCloneError",
+        "1 8192 0,0.5,-0.5,0",
+        "200",
+        "EncodingError",
+        "TypeError",
+        "callback 4",
+        "callback EncodingError",
+    ];
+    assert_eq!(lines, expected);
+}

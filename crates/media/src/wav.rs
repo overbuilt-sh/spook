@@ -104,15 +104,24 @@ fn known_layout(channels: u16, mask: u32) -> bool {
     )
 }
 
-fn reorder(sound: &mut [f32], channels: usize) {
-    let order: &[usize] = match channels {
+/// Where each channel in the order of Vorbis is in that of WAV files. Empty if
+/// both are the same.
+pub(crate) fn order(channels: usize) -> &'static [usize] {
+    match channels {
         3 => &[0, 2, 1],
         5 => &[0, 2, 1, 3, 4],
         6 => &[0, 2, 1, 4, 5, 3],
         7 => &[0, 2, 1, 5, 6, 4, 3],
         8 => &[0, 2, 1, 6, 7, 4, 5, 3],
-        _ => return,
-    };
+        _ => &[],
+    }
+}
+
+fn reorder(sound: &mut [f32], channels: usize) {
+    let order = order(channels);
+    if order.is_empty() {
+        return;
+    }
     let mut old = [0.0; MAX_CHANNELS];
     for moment in sound.chunks_exact_mut(channels) {
         old[..channels].copy_from_slice(moment);
