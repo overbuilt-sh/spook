@@ -14,6 +14,49 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn restored_history_state_is_traced_by_the_history_and_then_the_retained_event() {
+    use spook_bindings::{Past, traversed};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let saved, weak;
+         history.replaceState({nested:{n:1}}, '', '#one');
+         history.pushState({n:2}, '', '#two');
+         history.state.n = 3;
+         onpopstate = e => {
+             saved = e;
+             weak = new WeakRef(e.state);
+             e.state.nested.n = 7;
+         }",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("history.state.n"), "3");
+    let entries: Vec<_> = page
+        .host
+        .navigations
+        .take()
+        .into_iter()
+        .filter_map(|navigation| match navigation {
+            Navigation::SameDocument { entry, .. } => Some(entry),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entries.len(), 2);
+    let past = Past { step: entries[0].step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("history.state === saved.state && history.state.nested.n === 7"), "true");
+    page.run("history.replaceState({n:2}, '')");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("weak.deref() === saved.state && saved.state.nested.n === 7"), "true");
+    page.run("saved = null");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("weak.deref()"), "undefined");
+}
+
+#[test]
 fn fullscreen_requires_input_and_escape_always_exits() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     let world = page.world.clone();
