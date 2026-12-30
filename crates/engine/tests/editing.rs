@@ -3390,6 +3390,55 @@ fn the_caret_moves_over_empty_lines() {
 }
 
 #[test]
+fn plaintext_enter_keeps_one_placeholder_before_the_next_block() {
+    for modifiers in [Modifiers::default(), SHIFT] {
+        let mut page = load(
+            "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>a<div>tail</div></div>",
+        );
+        run(
+            &mut page,
+            "q.focus(); getSelection().collapse(q.firstChild,1);
+             const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+        );
+        for lines in ["a\n", "a\n\n"] {
+            press(&mut page, "Enter", modifiers);
+            assert_eq!(run(&mut page, "q.innerHTML"), format!("{lines}<br><div>tail</div>"));
+        }
+        assert_eq!(run(&mut page, "edits.join()"), "insertLineBreak,insertLineBreak");
+        write(&mut page, "x");
+        assert_eq!(run(&mut page, "q.innerHTML"), "a\n\nx<div>tail</div>");
+    }
+}
+
+#[test]
+fn plaintext_paste_keeps_blank_lines_before_an_empty_inline_and_undo_restores_the_selection() {
+    let mut page = load(
+        "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>aZ<span></span></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(); s.setBaseAndExtent(q.firstChild,1,q.firstChild,2);
+         const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+    );
+    page.paste(&Clip { text: "\r\n\r\nb\r\r".into(), html: Some("<b>ignored</b>".into()) });
+    let expected = "a\n\nb\n\n<br><span></span>";
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+    assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "[q.innerHTML,String(s)].join()"), "aZ<span></span>,Z");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+}
+
+#[test]
+fn plaintext_blank_lines_in_the_middle_do_not_need_a_placeholder() {
+    let mut page = load("<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>ab</div>");
+    run(&mut page, "q.focus(); getSelection().collapse(q.firstChild,1)");
+    page.paste(&Clip::from("\n\n".to_owned()));
+    assert_eq!(run(&mut page, "q.innerHTML"), "a\n\nb");
+}
+
+#[test]
 fn line_breaks_have_lines() {
     let mut page = load("<div id=e contenteditable>a<br><br>b</div>");
     page.click(100.0, 45.0);
