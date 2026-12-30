@@ -436,6 +436,7 @@ fn open(cx: &mut Cx, node: NodeId) {
     if let Some(window) = cx.world.window_for(node) {
         script::start(&cx.world, &window, AnyParser::Html(Box::new(parser)));
         window.scripts.opened.set(true);
+        window.scripts.rewritten.set(true);
         // Replacement markup does not come from the response at this address.
         window.scripts.can_restore_edits.set(false);
         window.navigable.is_initial.set(false);
@@ -460,10 +461,9 @@ fn take_address(cx: &mut Cx, node: NodeId) {
         *info.url.borrow_mut() = url.clone();
         // Relative addresses start from its own one now.
         *info.base.borrow_mut() = None;
-        let state = info.state.borrow().clone();
         cx.in_realm(window.realm, |cx| {
             let own = cx.window().navigable.entries.current().and_then(|entry| entry.own);
-            history::update(cx, url, &embedder::Kind::Replace, state, own, false);
+            history::update(cx, url, &embedder::Kind::Replace, None, own, false);
         });
     }
 }

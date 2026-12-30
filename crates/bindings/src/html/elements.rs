@@ -1498,11 +1498,7 @@ pub const FORM: Interface = html(
             Ok(Value::Undefined)
         }),
         Method("requestSubmit", 0, forms::request_submit),
-        Method("reset", 0, |cx| {
-            let node = cx.this_node()?;
-            forms::reset(cx, node, forms::Reset::Method);
-            Ok(Value::Undefined)
-        }),
+        Method("reset", 0, forms::reset_method),
         Method("checkValidity", 0, |cx| {
             let node = cx.this_node()?;
             Ok(forms::check_form(cx, node, false).into())

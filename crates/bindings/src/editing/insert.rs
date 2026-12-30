@@ -250,22 +250,27 @@ impl Editor<'_, '_> {
         };
         // The last one of a block does not make another line.
         let is_last = is_last(self, node, offset);
-        let text = if self.is_text(node) {
+        let (text, caret) = if self.is_text(node) {
             self.replace_text(node, offset, offset, "\n");
-            self.place((node, offset + 1), (node, offset + 1));
-            node
+            (node, offset + 1)
         } else {
             let text = self.create_text("\n");
             self.insert_here(text);
-            self.place((text, 1), (text, 1));
-            text
+            (text, 1)
         };
-        if is_last
-            && self.next(text).is_none()
-            && let Some(parent) = self.parent(text)
-        {
+        self.place((text, caret), (text, caret));
+        // In a plaintext editor a preserved newline can end the line before
+        // a block or an empty inline sibling. Keep the caret's placeholder
+        // beside the newline, and reuse an existing trailing break.
+        let next = self.next(text);
+        let needs_break = if next.is_some() && self.is_plain_text(text) {
+            caret == self.length(text) && self.ends_line(text)
+        } else {
+            is_last && next.is_none()
+        };
+        if needs_break && let Some(parent) = self.parent(text) {
             let line_break = self.create("br");
-            self.append(line_break, parent);
+            self.insert(line_break, parent, next);
         }
     }
 
@@ -622,6 +627,96 @@ impl Editor<'_, '_> {
         self.insert_here(rule);
         self.fix_ancestors(rule);
         self.caret_after(rule);
+    }
+
+    // Splice a matching list or bare items into the current item. The
+    // clipboard fragment has already been sanitized. A handled but unsafe
+    // paste must not fall through to generic insertion.
+    pub(super) fn paste_list_items(&mut self, fragment: NodeId) -> bool {
+        let (start, end) = self.ends();
+        let Some(item) = self.inclusive_ancestors(start.0).into_iter().find(|n| self.is(*n, &["li"])) else {
+            return false;
+        };
+        let Some(list) = self.parent(item).filter(|n| self.is(*n, &["ol", "ul"])) else {
+            return false;
+        };
+        let content = |parent| {
+            self.children(parent)
+                .into_iter()
+                .filter(|n| !self.is_text(*n) || !self.text(*n).trim_ascii().is_empty())
+                .collect::<Vec<_>>()
+        };
+        let roots = content(fragment);
+        let attributed = |n| self.tree().element(n).is_some_and(|e| !e.attributes.is_empty());
+        let items = match roots.as_slice() {
+            [wrapper] if self.is(*wrapper, &["ol", "ul"]) => {
+                if self.name(*wrapper) != self.name(list) || attributed(*wrapper) {
+                    return false;
+                }
+                content(*wrapper)
+            }
+            _ => roots,
+        };
+        let Some((&first, rest)) = items.split_first() else { return false };
+        if !items.iter().all(|n| self.is(*n, &["li"])) || attributed(first) {
+            return false;
+        }
+        // Never split an enclosing list outside an independent editor.
+        if !self.in_same_host(start.0, item) {
+            return false;
+        }
+        if !self.is_editable(item) || !self.in_same_host(item, list) {
+            return true;
+        }
+        {
+            let tree = self.tree();
+            if tree.descendants(item).any(|n| {
+                tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(n, item))
+            }) {
+                return true;
+            }
+        }
+        if self.merging_block(start.0) != Some(item) || self.merging_block(end.0) != Some(item) {
+            return false;
+        }
+        if start != end {
+            self.delete_selection(PLAIN);
+        }
+        self.leave_text();
+        let (mut at, _) = self.ends();
+        if self.is_text(at.0) {
+            let Some([_, after]) = self.around(at.0) else { return true };
+            self.split_text(at.0, at.1);
+            at = after;
+        }
+        let (_, offset) = self.split_up_to(at, item);
+        if let [only] = self.children(item).as_slice()
+            && self.is_collapsed_prop(*only)
+        {
+            self.remove(*only);
+        }
+        let suffix: Vec<_> = self.children(item).into_iter().skip(offset as usize).collect();
+        let mut caret = offset.min(self.length(item));
+        for child in self.children(first) {
+            mutation::remove(self.cx, child, true);
+            self.insert(child, item, suffix.first().copied());
+            caret += 1;
+        }
+        let before = self.next(item);
+        let mut last = item;
+        for &node in rest {
+            mutation::remove(self.cx, node, true);
+            self.insert(node, list, before);
+            last = node;
+        }
+        if last != item {
+            caret = self.length(last);
+            for child in suffix {
+                self.carry(child, last, None);
+            }
+        }
+        self.place((last, caret), (last, caret));
+        true
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-inserthtml-command>

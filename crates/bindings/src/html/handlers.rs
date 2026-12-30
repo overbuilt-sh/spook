@@ -87,6 +87,8 @@ pub const GLOBAL_HANDLERS: &[Member] = &[
     Handler("onresize"),
     Handler("onscroll"),
     Handler("onscrollend"),
+    Handler("onscrollsnapchange"),
+    Handler("onscrollsnapchanging"),
     Handler("onsecuritypolicyviolation"),
     Handler("onseeked"),
     Handler("onseeking"),
