@@ -105,6 +105,7 @@ pub struct Input {
     is_final: Cell<bool>,
     /// What the mouse selects in a page while its button is pressed.
     selecting: Cell<Option<Selecting>>,
+    field_drag: Cell<Option<FieldDrag>>,
     slider: Cell<Option<slider::Drag>>,
     /// The document that the user selected something in.
     selected_in: Cell<Option<NodeId>>,
@@ -124,6 +125,11 @@ pub struct Input {
 }
 
 impl Input {
+    /// Only an accepted press in the field itself can start a drag.
+    pub fn dragged_field(&self) -> Option<NodeId> {
+        self.field_drag.get().map(|drag| drag.node)
+    }
+
     pub(super) fn set_anchor(&self, (start, end): (u32, u32), direction: SelectionDirection) {
         self.anchor.set(Some(if direction == SelectionDirection::Backward { end } else { start }));
     }
@@ -134,6 +140,9 @@ impl Input {
 
     pub(super) fn reset_edits(&self, document: &Document, node: NodeId) {
         self.forget_edits(node);
+        if self.dragged_field() == Some(node) {
+            self.field_drag.set(None);
+        }
         if self.slider.get().is_some_and(|drag| drag.node == node) {
             self.slider.set(None);
         }
@@ -168,6 +177,15 @@ struct Selecting {
     from: (f64, f64),
     /// Whether the page had a say in it already.
     is_started: bool,
+}
+
+#[derive(Clone, Copy)]
+struct FieldDrag {
+    node: NodeId,
+    /// The original word stays selected even when the drag reverses.
+    anchor: (u32, u32),
+    unit: Option<TextUnit>,
+    changed: bool,
 }
 
 /// How far the mouse moves before that is not just a click anymore.
@@ -397,6 +415,7 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         let previous = input.last_click.take();
         if mouse.button == 0 {
             input.slider.set(None);
+            input.field_drag.set(None);
         }
         input.pressed.borrow_mut().retain(|click| click.mouse.button != mouse.button);
         let Some(target) = target else { return true };
@@ -480,17 +499,20 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     }
     let (Some(node), true) = (new, is_text) else { return };
     if date::pick(cx, node, offset.unwrap_or(0)) {
+        let drag = FieldDrag { node, anchor: (0, 0), unit: None, changed: false };
+        cx.world.input.field_drag.set(Some(drag));
         return;
     }
     let text = forms::editing_value(&cx.world.document.borrow(), node);
     let at = offset.unwrap_or(length(&text)).min(length(&text));
-    let (anchor, focus) = match count {
-        1 if mouse.modifiers.shift => (cx.world.input.anchor.get().unwrap_or(at), at),
-        1 => (at, at),
-        2 => word_around(&text, at),
-        _ => (0, length(&text)),
+    let (anchor, unit) = match count {
+        1 if mouse.modifiers.shift => ((cx.world.input.anchor.get().unwrap_or(at), at), None),
+        1 => ((at, at), None),
+        2 => (word_around(&text, at), Some(TextUnit::Word)),
+        _ => ((0, length(&text)), Some(TextUnit::Paragraph)),
     };
-    forms::select_from(cx, node, anchor, focus);
+    let changed = forms::move_selection(cx, node, anchor.0, anchor.1);
+    cx.world.input.field_drag.set(Some(FieldDrag { node, anchor, unit, changed }));
 }
 
 /// Where the mouse is in the text of a document.
@@ -720,14 +742,28 @@ fn is_text(cx: &Cx, node: NodeId) -> bool {
 /// focused control.
 pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
     world.task(vm, |cx| {
-        let focused = cx.world.document.borrow().interaction().focused;
-        if let Some(node) = focused.filter(|n| is_text(cx, *n)) {
-            if date::pick(cx, node, offset) {
-                return;
-            }
-            let anchor = cx.world.input.anchor.get().unwrap_or(offset);
-            forms::select_from(cx, node, anchor, offset);
+        let Some(mut drag) = world.input.field_drag.get() else { return };
+        let node = drag.node;
+        if world.document.borrow().interaction().focused != Some(node) || !is_text(cx, node) {
+            world.input.field_drag.set(None);
+            return;
         }
+        if date::pick(cx, node, offset) {
+            return;
+        }
+        let (start, end) = drag.anchor;
+        let (anchor, focus) = match drag.unit {
+            None => (start, offset),
+            Some(TextUnit::Paragraph) => return,
+            Some(TextUnit::Word) if (start..=end).contains(&offset) => (start, end),
+            Some(TextUnit::Word) => {
+                let text = forms::editing_value(&world.document.borrow(), node);
+                let (first, last) = word_around(&text, offset);
+                if offset < start { (end, first) } else { (start, last) }
+            }
+        };
+        drag.changed |= forms::move_selection(cx, node, anchor, focus);
+        world.input.field_drag.set(Some(drag));
     });
 }
 
@@ -782,12 +818,11 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             let around: Vec<NodeId> = document.flat_ancestors(b).collect();
             document.flat_ancestors(a).find(|n| around.contains(n) && document.element(*n).is_some())
         });
-        let is_menu = mouse.button == 2;
-        let Some(clicked) = clicked.filter(|n| !is_blocked(cx, *n)) else { return is_menu };
-        let Modifiers { shift, control, meta, .. } = mouse.modifiers;
-        let is_apart = if cfg!(target_os = "macos") { meta } else { control };
-        match mouse.button {
-            0 => {
+        let clicked = clicked.filter(|n| !is_blocked(cx, *n));
+        if mouse.button == 0 {
+            if let Some(clicked) = clicked {
+                let Modifiers { shift, control, meta, .. } = mouse.modifiers;
+                let is_apart = if cfg!(target_os = "macos") { meta } else { control };
                 input.beside.set((is_apart || shift).then_some(shift));
                 send(cx, clicked, "click", mouse, &button);
                 input.beside.set(None);
@@ -795,23 +830,33 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                     send(cx, clicked, "dblclick", mouse, &button);
                 }
             }
-            2 => {
-                send(cx, clicked, "auxclick", mouse, &button);
-                return send(cx, clicked, "contextmenu", mouse, &button);
-            }
-            _ => {
-                let goes_on = send(cx, clicked, "auxclick", mouse, &button);
-                let link = {
-                    let document = cx.world.document.borrow();
-                    let is_link = |n: &NodeId| {
-                        document.element(*n).is_some_and(|e| matches!(e.name.as_str(), "a" | "area"))
-                    };
-                    document.flat_ancestors(clicked).find(is_link)
-                };
-                if let Some(link) = link.filter(|_| goes_on && mouse.button == 1) {
-                    activation::follow(cx, link, Some(shift));
+            // The release may be outside the field, and click handlers may
+            // have removed it, collapsed the range, or moved focus.
+            if let Some(drag) = input.field_drag.take()
+                && drag.changed
+                && cx.world.document.borrow().interaction().focused == Some(drag.node)
+                && is_text(cx, drag.node)
+            {
+                let (start, end) = forms::selection(cx, drag.node);
+                if start != end {
+                    events::fire_at(cx, drag.node, "select", true, false);
                 }
             }
+            return false;
+        }
+        let Some(clicked) = clicked else { return mouse.button == 2 };
+        let goes_on = send(cx, clicked, "auxclick", mouse, &button);
+        if mouse.button == 2 {
+            return send(cx, clicked, "contextmenu", mouse, &button);
+        }
+        let link = {
+            let document = cx.world.document.borrow();
+            let is_link =
+                |n: &NodeId| document.element(*n).is_some_and(|e| matches!(e.name.as_str(), "a" | "area"));
+            document.flat_ancestors(clicked).find(is_link)
+        };
+        if let Some(link) = link.filter(|_| goes_on && mouse.button == 1) {
+            activation::follow(cx, link, Some(mouse.modifiers.shift));
         }
         false
     })
@@ -1784,6 +1829,7 @@ pub fn remember(cx: &mut Cx) {
     // Losing focus (including removal) ends a drag even if a listener
     // immediately gives the same control the focus back.
     cx.world.input.slider.set(None);
+    cx.world.input.field_drag.set(None);
     cx.world.input.choices.clear();
     if let Some(node) = remember_value(cx) {
         let input = &cx.world.input;

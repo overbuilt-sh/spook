@@ -1046,6 +1046,117 @@ fn selectionchange_respects_backward_script_ranges_and_refocusing() {
 }
 
 #[test]
+fn word_drags_keep_the_pressed_word_and_select_once_after_release() {
+    let none = Modifiers::default();
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(&format!(
+            "<style>#q{{display:block;width:250px;height:30px;border:0;font:inherit}}</style>{field}"
+        ));
+        run(&mut page, "q.value='alpha beta gamma'; q.focus()");
+        page.click(88.0, 12.0);
+        page.poll();
+        run(
+            &mut page,
+            "const seen=[];for(const name of ['selectionchange','select','mouseup','click','dblclick'])
+               q.addEventListener(name,()=>seen.push(name))",
+        );
+        let state = |page: &mut Page| {
+            page.poll();
+            run(page, "[q.selectionStart,q.selectionEnd,...seen.splice(0)].join()")
+        };
+        page.mouse_pressed(88.0, 12.0, 0, none);
+        assert_eq!(state(&mut page), "6,10,selectionchange");
+        for (x, expected) in [
+            (88.0, "6,10"),
+            (75.0, "6,10"),
+            (145.0, "6,16,selectionchange"),
+            (17.0, "0,10,selectionchange"),
+            (88.0, "6,10,selectionchange"),
+        ] {
+            page.mouse_moved(x, 12.0, none);
+            assert_eq!(state(&mut page), expected, "{field} {x}");
+        }
+        page.mouse_released(88.0, 12.0, 0, none);
+        assert_eq!(state(&mut page), "6,10,mouseup,click,dblclick,select");
+        page.mouse_pressed(88.0, 12.0, 0, none);
+        page.mouse_moved(89.0, 12.0, none);
+        assert_eq!(state(&mut page), "0,16,selectionchange");
+        page.mouse_released(89.0, 12.0, 0, none);
+        assert_eq!(state(&mut page), "0,16,mouseup,click,select");
+    }
+}
+
+#[test]
+fn a_canceled_or_redirected_press_cannot_drag_the_focused_fields_selection() {
+    let none = Modifiers::default();
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(&format!(
+            "<style>input,textarea{{display:block;width:240px;height:30px;border:0;font:inherit}}</style>
+             {field}<input id=m value=abcdef>"
+        ));
+        run(&mut page, "q.value='abcdef';q.focus();q.setSelectionRange(1,4,'backward')");
+        let drag = |page: &mut Page| {
+            page.mouse_pressed(12.0, 12.0, 0, none);
+            page.mouse_moved(96.0, 12.0, none);
+            page.mouse_released(96.0, 12.0, 0, none);
+            run(page, "String(getSelection())")
+        };
+        for event in ["pointerdown", "mousedown"] {
+            run(&mut page, &format!("q.addEventListener('{event}',e=>e.preventDefault(),{{once:true}})"));
+            assert_eq!(drag(&mut page), "bcd", "{field} {event}");
+        }
+        run(&mut page, "m.focus();m.setSelectionRange(2,4);q.onfocus=()=>m.focus()");
+        assert_eq!(drag(&mut page), "cd", "{field}");
+        run(&mut page, "q.onfocus=null;q.focus();q.onmousemove=()=>m.focus()");
+        assert_eq!(drag(&mut page), "cd", "{field}");
+    }
+}
+
+#[test]
+fn drag_selection_uses_the_child_viewport_and_can_finish_outside_it() {
+    let none = Modifiers::default();
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(
+            "<iframe id=f style='display:block;border:0;margin:40px 0 0 80px;width:180px;height:85px'></iframe>",
+        );
+        run(
+            &mut page,
+            &format!(
+                "const d=f.contentDocument; d.body.style.margin=0; d.body.innerHTML='{field}';
+                 const q=d.getElementById('q'); q.value='alpha beta';
+                 q.style.cssText='font:20px/30px monospace;display:block;border:0;padding:0;width:155px;height:30px';
+                 let selected=0; q.onselect=()=>selected++"
+            ),
+        );
+        page.poll();
+        page.mouse_pressed(93.0, 52.0, 0, none);
+        page.mouse_moved(129.0, 52.0, none);
+        let state = "[q.selectionStart,q.selectionEnd,selected].join()";
+        assert_eq!(run(&mut page, state), "1,4,0");
+        page.mouse_moved(302.0, 55.0, none);
+        page.mouse_released(302.0, 55.0, 0, none);
+        assert_eq!(run(&mut page, state), "1,10,1");
+    }
+}
+
+#[test]
+fn a_drag_that_collapses_or_loses_its_target_has_no_completed_selection() {
+    let none = Modifiers::default();
+    let mut page = load("<input id=q style='width:180px;font:inherit;height:30px' value=abcdef>");
+    run(&mut page, "let n=0; q.onselect=()=>n++");
+    page.mouse_pressed(14.0, 12.0, 0, none);
+    page.mouse_moved(61.0, 12.0, none);
+    page.mouse_moved(14.0, 12.0, none);
+    page.mouse_released(14.0, 12.0, 0, none);
+    assert_eq!(run(&mut page, "n"), "0");
+    run(&mut page, "q.onclick=()=>q.remove()");
+    page.mouse_pressed(26.0, 12.0, 0, none);
+    page.mouse_moved(61.0, 12.0, none);
+    page.mouse_released(61.0, 12.0, 0, none);
+    assert_eq!(run(&mut page, "[!!document.getElementById('q'),n].join()"), "false,0");
+}
+
+#[test]
 fn selectionchange_reports_a_drag_and_hides_nonstandard_editor_offsets() {
     let mut page = load(
         "<input id=q style='font:20px monospace;width:220px;height:32px' value=example>

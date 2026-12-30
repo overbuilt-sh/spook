@@ -996,7 +996,7 @@ fn has_selection(cx: &mut Cx) -> JsResult<Option<NodeId>> {
     Ok(fits.then_some(node))
 }
 
-fn selection(cx: &Cx, node: NodeId) -> (u32, u32) {
+pub(super) fn selection(cx: &Cx, node: NodeId) -> (u32, u32) {
     let document = cx.world.document.borrow();
     let end = length(&editing_value(&document, node));
     let (from, to) = document.element(node).and_then(|e| e.extra.as_ref()).map_or((0, 0), |e| e.selection);
@@ -1026,15 +1026,21 @@ pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
 
 /// Pointer and keyboard selections have an anchor, even when dragging backwards.
 pub(super) fn select_from(cx: &mut Cx, node: NodeId, anchor: u32, focus: u32) {
+    if move_selection(cx, node, anchor, focus) && anchor != focus {
+        events::fire_at(cx, node, "select", true, false);
+    }
+}
+
+/// Dragging changes the range as the pointer moves, but only reports a
+/// completed selection once the button is released.
+pub(super) fn move_selection(cx: &mut Cx, node: NodeId, anchor: u32, focus: u32) -> bool {
     let dir = match anchor.cmp(&focus) {
         std::cmp::Ordering::Less => Direction::Forward,
         std::cmp::Ordering::Greater => Direction::Backward,
         std::cmp::Ordering::Equal => Direction::None,
     };
     let offsets = (anchor.min(focus), anchor.max(focus));
-    if update_selection(cx, node, offsets, dir) && anchor != focus {
-        events::fire_at(cx, node, "select", true, false);
-    }
+    update_selection(cx, node, offsets, dir)
 }
 
 /// Value and default changes may move the caret without selecting any text.
