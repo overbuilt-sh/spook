@@ -1830,7 +1830,7 @@ fn paused_region_swaps_only_redraw_the_current_track() {
     let mut pixels = vec![0; 128 * 96 * 4];
     let mut painted = |page: &mut Page| {
         page.render(&mut pixels, 128, 96, 1.0);
-        pixels.chunks_exact(4).any(|p| p[1] > 64)
+        pixels.as_chunks::<4>().0.iter().any(|p| p[1] > 64)
     };
     for i in 0..32 {
         page.evaluate(&format!("swap({i})")).unwrap();
@@ -2160,7 +2160,7 @@ fn multiline_span_backgrounds_preserve_ancestor_color_and_clip_each_row() {
     assert_eq!(run(&mut page, setup), "1");
     let mut pixels = vec![0; 128 * 96 * 4];
     page.render(&mut pixels, 128, 96, 1.0);
-    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+    for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i % 128, i / 128);
         let expected = match (x, y) {
             (32..64, 0..16) => [128_u8, 0, 0],

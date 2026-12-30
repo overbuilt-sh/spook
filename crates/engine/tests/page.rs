@@ -348,7 +348,7 @@ fn forced_colors_paint_text_and_backgrounds_without_changing_inherited_author_co
     let forced = draw(&mut page);
     let row = 200 * 4;
     assert_eq!(&forced[..4], &[255; 4]);
-    assert!(forced[..40 * row].chunks_exact(4).any(|p| p == [0, 0, 0, 255]));
+    assert!(forced[..40 * row].as_chunks::<4>().0.contains(&[0, 0, 0, 255]));
     assert!(forced[40 * row..80 * row] == author[40 * row..80 * row]);
     assert_eq!(page.evaluate("getComputedStyle(keep).color").unwrap(), "rgb(255, 0, 0)");
     page.set_needs(Needs::default());
@@ -377,7 +377,7 @@ fn forced_colors_keep_system_keywords_distinct_from_equal_rgb_and_preserve_backg
     assert!((127..=128).contains(&r) && r == g && g == b && a == 255);
     let mut pixels = vec![0; 200 * 100 * 4];
     assert!(page.render(&mut pixels, 200, 100, 1.0));
-    assert!(pixels[80 * 200 * 4..].chunks_exact(4).any(|p| p[2] > p[0] && p[2] > p[1]));
+    assert!(pixels[80 * 200 * 4..].as_chunks::<4>().0.iter().any(|p| p[2] > p[0] && p[2] > p[1]));
 }
 
 #[test]
