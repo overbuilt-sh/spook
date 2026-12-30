@@ -73,8 +73,28 @@ impl History {
     }
 
     /// Takes the last step back, or does it again.
-    pub fn replay(&self, cx: &mut Cx, document: NodeId, forward: bool) -> bool {
+    pub fn replay(&self, cx: &mut Cx, document: NodeId, forward: bool, boundary: NodeId) -> bool {
         let (from, to) = if forward { (&self.undone, &self.done) } else { (&self.done, &self.undone) };
+        // Check the whole step before popping it. A listener may have moved
+        // edited text away from the caret without changing the history.
+        // Detached fragments can be restored by earlier changes in this step.
+        {
+            let steps = from.borrow();
+            let Some(step) = steps.last() else { return false };
+            let tree = cx.world.document.borrow();
+            for change in &step.changes {
+                let node = match change {
+                    Change::Inserted { parent, .. } | Change::Removed { parent, .. } => *parent,
+                    Change::Text { node, .. } => *node,
+                    Change::Attribute { element, .. } => *element,
+                };
+                if tree.is_connected(node)
+                    && (tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(boundary))
+                {
+                    return false;
+                }
+            }
+        }
         let Some(step) = from.borrow_mut().pop() else { return false };
         self.changed();
         self.last.set(None);
@@ -86,7 +106,12 @@ impl History {
         let (start, end) = step.selected[usize::from(forward)];
         let is_there = {
             let tree = cx.world.document.borrow();
-            let fits = |(node, offset)| tree.is_connected(node) && offset <= range::length(&tree, node);
+            let fits = |(node, offset)| {
+                tree.is_connected(node)
+                    && !tree.is_inert(node)
+                    && super::nodes::outer_host(&tree, node) == Some(boundary)
+                    && offset <= range::length(&tree, node)
+            };
             fits(start) && fits(end)
         };
         if is_there {

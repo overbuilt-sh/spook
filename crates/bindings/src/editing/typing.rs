@@ -380,16 +380,23 @@ pub fn replay(cx: &mut Cx, document: NodeId, forward: bool, is_typed: bool) -> b
         // History is document-wide. A listener can consume the pending step,
         // edit a different host, or extend the same step without changing its host.
         let revision = state.history.revision();
-        let active = host_in_use(cx);
+        // A common selection ancestor can stay editable while one endpoint
+        // moves behind a read-only boundary.
+        let active = |cx: &mut Cx| {
+            let host = host_in_use(cx)?;
+            let ends = selected(cx, document)?;
+            Some((host, selection_host(cx, ends)?))
+        };
+        let Some(before) = active(cx) else { return false };
         if !send(cx, host, "beforeinput", &Input { kind, ..Input::default() })
             || state.history.revision() != revision
             || boundary(cx) != Some(original)
-            || host_in_use(cx) != active
+            || active(cx) != Some(before)
         {
             return true;
         }
     }
-    if !state.history.replay(cx, document, forward) {
+    if !state.history.replay(cx, document, forward, original) {
         return false;
     }
     send(cx, host, "input", &Input { kind, ..Input::default() });

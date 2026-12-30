@@ -3377,6 +3377,60 @@ fn line_breaks_have_lines() {
 }
 
 #[test]
+fn rich_history_preserves_a_backward_selection_locked_during_beforeinput() {
+    for redo in [false, true] {
+        let mut page = load("<div id=q contenteditable><b id=a>abc</b><i id=b>def</i></div>");
+        run(&mut page, "const s=getSelection(); q.focus(); s.collapse(a.firstChild,1)");
+        write(&mut page, "x");
+        if redo {
+            press(&mut page, "z", COMMAND);
+        }
+        run(
+            &mut page,
+            "s.setBaseAndExtent(b.firstChild,2,a.firstChild,1);
+             let edits=0; q.oninput=()=>edits++;
+             q.addEventListener('beforeinput',()=>{ b.contentEditable='false' },{once:true})",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        let state = "[q.textContent,edits,s.anchorNode===b.firstChild,s.anchorOffset,
+                      s.focusNode===a.firstChild,s.focusOffset].join()";
+        let before = if redo { "abcdef" } else { "axbcdef" };
+        assert_eq!(run(&mut page, state), format!("{before},0,true,2,true,1"));
+        run(&mut page, "b.contentEditable='inherit'");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.textContent"), if redo { "axbcdef" } else { "abcdef" });
+    }
+}
+
+#[test]
+fn rich_history_does_not_edit_a_moved_subtree_even_when_focus_stays_put() {
+    for redo in [false, true] {
+        let mut page = load(
+            "<div id=q contenteditable><b id=part>abc</b>tail</div><div id=other contenteditable>stay</div>",
+        );
+        run(&mut page, "const s=getSelection(); q.focus(); s.collapse(part.firstChild,1)");
+        keys(&mut page, "Delete");
+        assert_eq!(run(&mut page, "part.textContent"), "ac");
+        if redo {
+            press(&mut page, "z", COMMAND);
+        }
+        run(
+            &mut page,
+            "s.collapse(q.lastChild,1); let edits=0; document.oninput=()=>edits++;
+             q.addEventListener('beforeinput',()=>other.append(part),{once:true})",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        let state = "[document.activeElement.id,q.textContent,other.textContent,edits].join()";
+        assert_eq!(run(&mut page, state), if redo { "q,tail,stayabc,0" } else { "q,tail,stayac,0" });
+        run(&mut page, "q.prepend(part)");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "part.textContent"), if redo { "ac" } else { "abc" });
+    }
+}
+
+#[test]
 fn nested_rich_history_commands_consume_only_one_step() {
     for redo in [false, true] {
         let mut page = load("<div id=q contenteditable>base</div>");
