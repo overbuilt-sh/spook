@@ -1436,6 +1436,187 @@ fn scrolling_brings_elements_into_view() {
 }
 
 #[test]
+fn scroll_into_view_crosses_same_origin_frames_only_for_all_containers() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><style>
+           body { margin:0; height:1200px }
+           #port { overflow:auto; height:150px; scroll-padding-top:10px }
+           iframe { display:block; width:200px; height:100px; border:3px solid }
+           </style><div style="height:350px"></div>
+           <div id=port><div style="height:200px"></div>
+           <iframe id=f srcdoc="<!doctype html><body style='margin:0;height:340px'>
+           <div style='height:300px'></div><div id=part style='height:20px'></div>"></iframe>
+           <div style="height:500px"></div></div>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    let setup = "const w = f.contentWindow, part = w.document.getElementById('part');
+        const offsets = () => [w.scrollY, port.scrollTop, scrollY].join();
+        part.scrollIntoView({container:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(setup).unwrap(), "240,0,0");
+    // Clamping leaves the target 60px below the child's viewport edge.
+    // The outer port also accounts for the frame border and its own padding.
+    for options in ["{container:'all'}", ""] {
+        let script = format!(
+            "scrollTo(0,0); port.scrollTop = 0; w.scrollTo(0,0);
+             part.scrollIntoView({options}); offsets()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), "240,253,360", "{options}");
+    }
+}
+
+#[test]
+fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><body style="margin:0;height:1200px">
+           <div style="height:400px"></div>
+           <iframe id=outer style="display:block;border:0;height:150px"
+             srcdoc="<!doctype html><body style='margin:0;height:900px'>
+             <div style='height:250px'></div>
+             <iframe id=inner style='display:block;border:0;height:100px'></iframe>"></iframe>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    let script = "const middle = outer.contentWindow;
+        const inner = middle.document.getElementById('inner').contentWindow;
+        inner.document.body.style.cssText = 'margin:0;height:800px';
+        inner.document.body.innerHTML = '<div style=\"height:300px\"></div><div id=part>target</div>';
+        const part = inner.document.getElementById('part');
+        part.scrollIntoView({container:'nearest'});
+        const first = [inner.scrollY, middle.scrollY, scrollY];
+        part.scrollIntoView({container:'all'});
+        first.concat(inner.scrollY, middle.scrollY, scrollY).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "300,0,0,300,250,400");
+}
+
+#[test]
+fn sandboxed_scroll_into_view_stops_at_the_opaque_origin() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><body style="margin:0;height:1200px">
+           <script>let result; onmessage = e => result = e.data</script>
+           <div style="height:400px"></div>
+           <iframe sandbox="allow-scripts" style="height:100px;border:0"
+             srcdoc="<!doctype html><body style='margin:0;height:800px'>
+             <div style='height:300px'></div><div id=part style='height:20px'></div>
+             <script>onload = () => {
+               document.getElementById('part').scrollIntoView({container:'all'});
+               parent.postMessage(scrollY, '*');
+             }</script>"></iframe>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    assert_eq!(page.evaluate("[result, scrollY].join()").unwrap(), "300,0");
+}
+
+#[test]
+fn nearest_container_stops_before_the_outer_box_and_viewport() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin:0; height:1200px }
+         #outer, #inner { height:100px; overflow:auto }
+         #inner { scroll-padding-top:7px }
+         #part { height:20px; scroll-margin-top:5px }
+         .space { height:300px }</style>
+         <div class=space></div><div id=outer><div style='height:200px'></div>
+         <div id=inner><div style='height:150px'></div><div id=part></div><div class=space></div></div>
+         <div class=space></div></div>",
+        None,
+    );
+    let setup = "const offsets = () => [inner.scrollTop, outer.scrollTop, scrollY].join();
+        part.scrollIntoView({container:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(setup).unwrap(), "138,0,0");
+    // A second request requires no movement in the inner box.
+    let again = "part.scrollIntoView({container:'nearest', block:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(again).unwrap(), "138,0,0");
+    for options in ["{container:'all'}", "", "true"] {
+        let script = format!(
+            "scrollTo(0,0); outer.scrollTop = inner.scrollTop = 0;
+             part.scrollIntoView({options}); offsets()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), "138,207,300", "{options}");
+    }
+}
+
+#[test]
+fn nearest_container_distinguishes_hidden_from_clip_and_falls_back_to_the_viewport() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin:0; height:1200px }
+         #wrap { overflow:hidden; height:80px }</style>
+         <div style='height:350px'></div><div id=wrap><div id=part style='height:20px'></div></div>",
+        None,
+    );
+    let reveal = "part.scrollIntoView({container:'nearest'}); scrollY";
+    assert_eq!(page.evaluate(reveal).unwrap(), "0");
+    page.evaluate("wrap.style.overflow = 'clip'").unwrap();
+    assert_eq!(page.evaluate(reveal).unwrap(), "350");
+}
+
+#[test]
+fn scroll_container_conversion_precedes_inline_and_any_scrolling() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<div style='height:600px'></div><p id=part>target</p>", None);
+    let script = "const seen = [];
+        try {
+            part.scrollIntoView({
+                get inline() { seen.push('inline'); return 'end' },
+                get container() { seen.push('container'); return 'parent' },
+                get block() { seen.push('block'); return 'start' },
+                get behavior() { seen.push('behavior'); return 'instant' }
+            });
+        } catch (error) { seen.push(error.name) }
+        seen.concat(scrollY).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "behavior,block,container,TypeError,0");
+}
+
+#[test]
+fn fragments_align_each_scrollport_in_its_own_writing_mode() {
+    for (writing, expected) in [("vertical-rl", "-185,215,25"), ("vertical-lr", "185,215,25")] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>
+                 html {{ scroll-padding-top:10% }}
+                 body {{ margin:0; height:1000px }}
+                 #port {{ writing-mode:{writing}; width:100px; height:80px;
+                          overflow:auto; scroll-padding:0 10% }}
+                 section {{ width:200px; height:20px }}
+                 #part {{ width:20px; scroll-margin:5px }}
+                 </style><div style='height:240px'></div>
+                 <div id=port><section></section><section id=part></section><section></section></div>"
+            ),
+            Some(Url::parse("https://example.test/").unwrap()),
+        );
+        // The inner port reserves 10px horizontally, the viewport 20px vertically.
+        let script = "location.hash = 'part';
+            [port.scrollLeft, scrollY, part.getBoundingClientRect().top].join()";
+        assert_eq!(page.evaluate(script).unwrap(), expected, "{writing}");
+        page.wait();
+        let settled = "[port.scrollLeft, scrollY, part.getBoundingClientRect().top].join()";
+        assert_eq!(page.evaluate(settled).unwrap(), expected, "{writing}");
+    }
+}
+
+#[test]
+fn rtl_inline_alignment_uses_the_requested_edges_margin_and_padding() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>
+         #port { direction:rtl; display:flex; width:100px; overflow:auto; scroll-padding:0 10px 0 7px }
+         section { flex:none; width:200px; height:20px }
+         #part { width:20px; scroll-margin:0 5px 0 3px }
+         </style><div id=port><section></section><section id=part></section><section></section></div>",
+        None,
+    );
+    let script = "part.scrollIntoView({inline:'start'}); const start = port.scrollLeft;
+        part.scrollIntoView({inline:'end'}); [start, port.scrollLeft].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "-185,-130");
+}
+
+#[test]
 fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
     let mut page = Page::new(200.0, 200.0);
     let html = "<style>body { margin: 0; height: 2000px } a { position: absolute; height: 20px }</style>

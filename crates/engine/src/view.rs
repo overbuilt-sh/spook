@@ -111,6 +111,35 @@ type ScrolledArea = ([f32; 4], [f32; 4], [[f32; 2]; 2], [f32; 2], Rc<ComputedSty
 
 type Answer = (u64, Result<Response, String>);
 
+#[derive(Clone, Copy)]
+enum Placement {
+    /// Across and down, for search results and the caret.
+    Physical([Alignment; 2]),
+    /// Inline and block, for fragments and scrollIntoView.
+    Logical([Alignment; 2]),
+    /// Logical alignment limited to the first scrolling box.
+    NearestContainer([Alignment; 2]),
+}
+
+impl Placement {
+    fn physical(&self, style: Option<&ComputedStyle>) -> [Alignment; 2] {
+        let [inline, block] = match *self {
+            Self::Physical(place) => return place,
+            Self::Logical(place) | Self::NearestContainer(place) => place,
+        };
+        let Some(style) = style else { return [inline, block] };
+        let orient = |align, side| match (align, style.writing.side(side)) {
+            // A logical start on the right or bottom is a physical end.
+            (Alignment::Start, 1 | 2) => Alignment::End,
+            (Alignment::End, 1 | 2) => Alignment::Start,
+            _ => align,
+        };
+        let inline = orient(inline, if style.rtl { 1 } else { 3 });
+        let block = orient(block, 0);
+        if style.writing.is_vertical() { [block, inline] } else { [inline, block] }
+    }
+}
+
 /// The longest that scripts wait for the page to be drawn.
 const FIRST_LOOK: Duration = Duration::from_millis(100);
 
@@ -1595,11 +1624,12 @@ impl View {
             y >= space && y + high <= f64::from(height) - space && x >= 0.0 && x + wide <= f64::from(width)
         };
         let down = if is_seen { Alignment::Nearest } else { Alignment::Center };
-        self.bring(place.link, None, &rect, Edges::all(0.0), [Alignment::Nearest, down], Behavior::Instant);
+        let place_on_screen = Placement::Physical([Alignment::Nearest, down]);
+        self.bring(place.link, None, &rect, Edges::all(0.0), place_on_screen, Behavior::Instant);
         if let Some((around, container)) = &self.around
             && let Some(around) = around.upgrade()
         {
-            around.bring_into_view(*container, [Alignment::Nearest; 2], Behavior::Instant);
+            around.scroll_into_view(*container, [Alignment::Nearest; 2], Behavior::Instant);
         }
     }
 
@@ -2360,7 +2390,7 @@ impl View {
 
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
-    fn bring_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
+    fn bring_into_view(&self, node: NodeId, placement: Placement, behavior: Behavior, frames: &[NodeId]) {
         let style = self.style_of(node);
         let snaps = style.as_ref().is_some_and(|style| style.scroll.snap_align != [None; 2]);
         // A transform may have moved the snap area since the last layout.
@@ -2381,20 +2411,52 @@ impl View {
             let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
-        self.bring(link, snaps.then_some(node), &rect, margin, place, behavior);
-        self.target_column(&laid, node, place == [Alignment::CenterIfHidden; 2]);
+        let mut ahead = self.bring(link, snaps.then_some(node), &rect, margin, placement, behavior);
+        self.target_column(&laid, node, placement.physical(None) == [Alignment::CenterIfHidden; 2]);
+        if frames.is_empty() {
+            return;
+        }
+        // The target may be offset within the child viewport when scrolling
+        // clamps or padding reserves space. Carry that offset through each frame.
+        let mut target = rect();
+        let mut margin = margin;
+        let mut around = self.around.clone();
+        for &frame in frames {
+            let Some((parent, container)) = around else { return };
+            if container != frame {
+                return;
+            }
+            let Some(parent) = parent.upgrade() else { return };
+            let laid = parent.laid();
+            let Some(place) = laid.place(&parent.document.borrow(), frame) else { return };
+            let Some(style) = parent.style_of(frame) else { return };
+            let ([left, top], _) = content_box(&place, &style);
+            let zoom = f64::from(style.whole_zoom());
+            let x = f64::from(left) + (target.x - ahead[0]) * zoom;
+            let y = f64::from(top) + (target.y - ahead[1]) * zoom;
+            let (width, height) = (target.width * zoom, target.height * zoom);
+            let rect = || {
+                let frame = parent.laid().on_window(&place, parent.scroll.get());
+                Rect { x: frame.x + x, y: frame.y + y, width, height }
+            };
+            margin = margin.map(|length| *length * zoom);
+            ahead = parent.bring(place.link, None, &rect, margin, placement, behavior);
+            target = rect();
+            around = parent.around.clone();
+        }
     }
 
-    /// Scrolls everything around something that `link` moves.
+    /// Scrolls everything around something that `link` moves. Returns the
+    /// movement still pending after smooth scrolls have been scheduled.
     fn bring(
         &self,
         link: Link,
         mut element: Option<NodeId>,
         rect: &dyn Fn() -> Rect,
         margin: Edges<f64>,
-        place: [Alignment; 2],
+        placement: Placement,
         behavior: Behavior,
-    ) {
+    ) -> [f64; 2] {
         let laid = self.laid();
         let mut next = link.mover;
         // How much further it moves once what is further inside rests.
@@ -2404,11 +2466,11 @@ impl View {
             let target = scroller.and_then(|index| laid.movers.movers[index as usize].node);
             let follows = if scroller.is_none() { laid.movers.follows_page(link) } else { [true; 2] };
             if follows == [false; 2] {
-                return;
+                return ahead;
             }
             let (port, style) = match target {
                 Some(target) => {
-                    let Some(rect) = self.boxes(target).first().copied() else { return };
+                    let Some(rect) = self.boxes(target).first().copied() else { return ahead };
                     let [top, right, bottom, left] = self.borders(target);
                     let (x, y) = (rect.x + left, rect.y + top);
                     let (width, height) = (rect.width - left - right, rect.height - top - bottom);
@@ -2423,6 +2485,9 @@ impl View {
             };
             let rect = rect();
             let rect = Rect { x: rect.x - ahead[0], y: rect.y - ahead[1], ..rect };
+            // Each enclosing scrollport has its own writing direction. The
+            // measured rectangle, scroll margins and padding are physical.
+            let place = placement.physical(style.as_deref());
             let padding = style.map(|style| {
                 let of = |length: &Option<LengthPercentage>, size: f64| {
                     f64::from(length.as_ref().map_or(0.0, |length| length.resolve(size as f32)))
@@ -2487,9 +2552,14 @@ impl View {
                     self.scroll_with(target, Scrolling { to, behavior, is_relative: false });
                 }
             }
+            // The boundary is the box itself, even if the target is already
+            // aligned or the scroll range clamps the requested movement.
+            if matches!(placement, Placement::NearestContainer(_)) {
+                return ahead;
+            }
             let (now, then) = (self.offset(target), self.destination(target));
             (0..2).for_each(|axis| ahead[axis] += f64::from(then[axis] - now[axis]));
-            let Some(index) = scroller else { return };
+            let Some(index) = scroller else { return ahead };
             next = laid.movers.movers[index as usize].around.mover;
         }
     }
@@ -3101,7 +3171,21 @@ impl Embedder for View {
     }
 
     fn scroll_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
-        self.bring_into_view(node, place, behavior);
+        self.bring_into_view(node, Placement::Logical(place), behavior, &[]);
+    }
+
+    fn scroll_into_view_through(
+        &self,
+        node: NodeId,
+        place: [Alignment; 2],
+        behavior: Behavior,
+        frames: &[NodeId],
+    ) {
+        self.bring_into_view(node, Placement::Logical(place), behavior, frames);
+    }
+
+    fn scroll_into_nearest(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
+        self.bring_into_view(node, Placement::NearestContainer(place), behavior, &[]);
     }
 
     fn wake_after(&self, delay: Duration) {
@@ -3445,7 +3529,8 @@ impl Embedder for View {
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
             let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
-            self.bring(link, None, &rect, Edges::all(4.0), [Alignment::Nearest; 2], Behavior::Instant);
+            let place = Placement::Physical([Alignment::Nearest; 2]);
+            self.bring(link, None, &rect, Edges::all(4.0), place, Behavior::Instant);
         }
     }
 
