@@ -150,6 +150,88 @@ fn protected_writes_never_enter_text_history_or_follow_a_type_switch() {
 }
 
 #[test]
+fn native_options_reflect_owner_locks_and_toggle_only_the_requested_row() {
+    let mut page = Page::new(400.0, 240.0);
+    page.load_html(
+        "<fieldset id=f disabled><select id=s multiple size=5>
+         <optgroup label=Group id=g><option selected disabled>Fixed</option>
+         <option label='' id=b>Second</option></optgroup></select></fieldset>",
+        None,
+    );
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|n| n.role == Role::Option && n.name == "Second").unwrap().id;
+    let setup = "let log=[]; s.oninput=()=>log.push('i'); s.onchange=()=>log.push('c')";
+    page.evaluate(setup).unwrap();
+    for lock in [
+        "f.disabled=true",
+        "f.disabled=false; s.disabled=true",
+        "s.disabled=false; g.disabled=true",
+        "g.disabled=false; g.setAttribute('aria-disabled','true')",
+    ] {
+        page.evaluate(lock).unwrap();
+        page.assist(id, &Assist::Press);
+        follow(&mut page, &mut tree);
+        assert!(tree.get(id).unwrap().states.has(State::Disabled), "{lock}");
+        assert_eq!(page.evaluate("[b.selected,log.length].join()").unwrap(), "false,0");
+    }
+    page.evaluate("g.removeAttribute('aria-disabled')").unwrap();
+    for selected in [true, false] {
+        page.assist(id, &Assist::Press);
+        follow(&mut page, &mut tree);
+        let option = tree.get(id).unwrap();
+        assert!(!option.states.has(State::Disabled));
+        assert_eq!(option.states.has(State::Selected), selected);
+        assert_eq!(page.evaluate("s.options[0].selected && document.activeElement===s").unwrap(), "true");
+        assert_eq!(page.evaluate("log.splice(0).join()").unwrap(), "i,c");
+    }
+}
+
+#[test]
+fn option_press_yields_to_focus_listeners_that_change_the_owner_or_selection() {
+    for (action, expected) in [
+        ("g.disabled=true", "A"),
+        ("s.disabled=true", "A"),
+        ("g.hidden=true", "A"),
+        ("other.appendChild(b)", "A"),
+        ("s.value='C'", "C"),
+        ("other.focus()", "A"),
+        ("s.multiple=true", "A"),
+    ] {
+        let mut page = Page::new(400.0, 240.0);
+        page.load_html(
+            "<select size=4 id=s><option selected>A</option><optgroup id=g label=Group>
+             <option id=b>B</option></optgroup><option>C</option></select><select id=other></select>",
+            None,
+        );
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|n| n.role == Role::Option && n.name == "B").unwrap().id;
+        let setup = format!("let edits=0; s.oninput=s.onchange=()=>edits++; s.onfocus=()=>{{{action}}}");
+        page.evaluate(&setup).unwrap();
+        page.assist(id, &Assist::Press);
+        assert_eq!(page.evaluate("s.value").unwrap(), expected, "{action}");
+        assert_eq!(page.evaluate("edits").unwrap(), "0", "{action}");
+    }
+}
+
+#[test]
+fn pressing_an_option_after_its_select_collapses_chooses_it_once() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<select id=s size=3><option selected>A<option>B</select>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|n| n.role == Role::Option && n.name == "B").unwrap().id;
+    page.evaluate("s.size=1; let log=''; s.oninput=()=>log+='i'; s.onchange=()=>log+='c'").unwrap();
+    page.assist(id, &Assist::Press);
+    page.assist(id, &Assist::Press);
+    assert_eq!(page.evaluate("[s.value,log].join()").unwrap(), "B,ic");
+}
+
+#[test]
 fn textarea_writes_normalize_before_limiting_and_round_trip_selection_offsets() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html("<textarea id=q maxlength=6>old</textarea>", None);

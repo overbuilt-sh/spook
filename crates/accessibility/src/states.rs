@@ -143,7 +143,12 @@ impl Reader<'_> {
         let current = self.words(node, "aria-current");
         states.set(State::Current, current.is_some_and(|word| !word.eq_ignore_ascii_case("false")));
         states.set(State::Focusable, self.is_focusable(node));
-        states.set(State::Disabled, document.is_disabled(node) || self.is_disabled_by_author(node));
+        // An option's HTML disabledness excludes its select, but it cannot
+        // be operated through a disabled control (including a fieldset).
+        let owner_disabled = (element.is_html("option") || element.is_html("optgroup"))
+            && document.select_of(node).is_some_and(|owner| document.is_disabled(owner));
+        let disabled = owner_disabled || document.is_disabled(node) || self.is_disabled_by_author(node);
+        states.set(State::Disabled, disabled);
         states.set(State::Modal, is("aria-modal") || element.extra.as_ref().is_some_and(|extra| extra.modal));
 
         let is_read_only = is_field && has("readonly") || is("aria-readonly");
