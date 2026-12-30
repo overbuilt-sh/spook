@@ -5169,10 +5169,7 @@ fn nested_history_supersedes_cut_without_copying_or_deleting_the_restored_range(
     for event in ["cut", "beforeinput"] {
         for command in ["undo", "redo"] {
             let mut page = load("<div id=q contenteditable>abcd</div>");
-            run(
-                &mut page,
-                "q.focus(); const s=getSelection(), t=q.firstChild; s.setBaseAndExtent(t,3,t,1)",
-            );
+            run(&mut page, "q.focus(); const s=getSelection(), t=q.firstChild; s.setBaseAndExtent(t,3,t,1)");
             write(&mut page, "X");
             if command == "redo" {
                 press(&mut page, "z", COMMAND);

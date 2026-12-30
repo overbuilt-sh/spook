@@ -273,8 +273,7 @@ pub fn source_reordered(cx: &mut Cx, parent: NodeId, source: NodeId, old_next: O
     if super::html_name(cx, parent) != "picture" {
         return;
     }
-    let start =
-        cx.world.document.borrow().children(parent).find(|&id| id == source || Some(id) == old_next);
+    let start = cx.world.document.borrow().children(parent).find(|&id| id == source || Some(id) == old_next);
     if let Some(start) = start {
         offers_changed(cx, parent, start);
     }
