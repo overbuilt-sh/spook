@@ -1132,8 +1132,7 @@ impl Caption {
             let span = layout.span;
             let Some(rect) = layout.placed else { continue };
             let Some([left, visible_top, w, h]) = layout.visible() else { continue };
-            let opacity =
-                layout.root.opacity.map_or_else(|| cue.map_or(1.0, |c| c.opacity), |a| f32::from(a) / 255.0);
+            let opacity = layout.root.opacity.unwrap_or_else(|| cue.map_or(1.0, |c| c.opacity));
             let visible = layout.root.visible != Some(false);
             if opacity <= 0.0
                 || !visible
@@ -1169,7 +1168,8 @@ impl Caption {
                 // Reserve two grid slots for ruby. Center the half-size
                 // annotation and full-size base together within those slots.
                 let height = if row.ruby { step * 2.0 } else { step };
-                let rect = [left - size * 0.25, top, row.width + size * 0.5, height];
+                // WebVTT's anonymous inline background box has no padding.
+                let rect = [left, top, row.width, height];
                 if visible && background.a != 0 {
                     items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
                 }
@@ -1589,6 +1589,35 @@ mod tests {
         let rows = wrap("<ruby>e<rt>&#x301;</ruby>");
         assert!(!rows[0].ruby);
         assert_eq!(&*rows[0].runs[0].shaped.text, "e\u{301}");
+    }
+
+    #[test]
+    fn embedded_priority_background_matches_the_unpadded_inline_span() {
+        let fonts = Fonts::new();
+        let green = Color::rgb(0, 128, 0);
+        for priority in ["", "!important"] {
+            let rules = CueClasses::from_webvtt(&[
+                format!("::cue {{ opacity: .5 }} ::cue {{ color: green {priority} }}"),
+                "::cue { background: green }".into(),
+            ]);
+            let text = "<v Voice1>This <i>is</i> a <b>test</b> subtitle";
+            let cue = webvtt::Caption::parse(text, Settings::default());
+            let caption = Caption::new(vec![(cue, rules)]);
+            let mut items = Vec::new();
+            let area = [0.0, 0.0, 320.0, 180.0];
+            caption.draw(area, film(), 0.0, &ComputedStyle::default(), &fonts, &mut items);
+            let cache = caption.layout.borrow();
+            let row = &cache.as_ref().unwrap().boxes[0].rows[0];
+            let mut backgrounds = items.iter().filter_map(|item| match item {
+                DisplayItem::Rect { rect, color, .. } if *color == green => Some(*rect),
+                _ => None,
+            });
+            let [left, _, width, _] = backgrounds.next().unwrap();
+            assert_eq!(width, row.width);
+            assert_eq!(left, (320.0 - width) / 2.0);
+            assert!(backgrounds.next().is_none());
+            assert!(items.iter().any(|item| matches!(item, DisplayItem::PushOpacity(0.5))));
+        }
     }
 
     #[test]
