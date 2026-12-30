@@ -44,12 +44,6 @@ pub fn takes_focus(document: &Document, node: NodeId) -> bool {
         && !is_never_drawn(document, node)
 }
 
-/// Whether something in a document has the focus.
-pub fn is_inside(cx: &Cx, document: NodeId) -> bool {
-    let tree = cx.world.document.borrow();
-    tree.interaction().focused.is_some_and(|node| tree.owner(node) == document)
-}
-
 /// Whether an element can have the focus without a `tabindex`.
 fn is_control(document: &Document, node: NodeId) -> bool {
     let Some(element) = document.element(node) else { return false };
@@ -211,13 +205,15 @@ pub fn run(cx: &mut Cx, node: NodeId) {
 }
 
 fn focus_target(cx: &mut Cx, node: NodeId, visible: Option<bool>) {
-    let visible = visible.unwrap_or_else(|| {
-        let document = cx.world.document.borrow();
-        !cx.world.input.focused_by_mouse.get()
-            || document.element(node).is_some_and(|e| e.is_text_control())
-            || document.is_editing_host(node)
-    });
+    let visible = visible.unwrap_or_else(|| focus_visible(cx, node));
     set(cx, Some(node), visible);
+}
+
+fn focus_visible(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    !cx.world.input.focused_by_mouse.get()
+        || document.element(node).is_some_and(|e| e.is_text_control())
+        || document.is_editing_host(node)
 }
 
 pub fn focus(cx: &mut Cx) -> JsResult {
@@ -272,7 +268,11 @@ pub fn blur(cx: &mut Cx) -> JsResult {
 }
 
 fn focus_viewport(cx: &mut Cx, node: NodeId) {
-    let frame = cx.world.window_for(node).and_then(|window| window.navigable.container);
+    let frame = cx.world.window_for(node).and_then(|window| {
+        // Moving to the viewport also changes the document's focused area.
+        window.navigation.focus_moved();
+        window.navigable.container
+    });
     set(cx, frame, false);
 }
 
@@ -318,11 +318,11 @@ pub fn for_selection(cx: &mut Cx, anchor: NodeId, end: NodeId) {
     {
         return;
     }
-    update(cx, Some(host), true, Caret::Selected, None);
+    update(cx, Some(host), true, Caret::Selected, &|_| false);
 }
 
 pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
-    update(cx, new, visible, Caret::Initialize, None);
+    update(cx, new, visible, Caret::Initialize, &|_| false);
 }
 
 pub(super) fn fragment(cx: &mut Cx, target: NodeId, entry: &str) {
@@ -331,7 +331,41 @@ pub(super) fn fragment(cx: &mut Cx, target: NodeId, entry: &str) {
     // that only changes the Tab starting point without taking focus.
     cx.world.input.start.set(to.or(Some(target)));
     let visible = !cx.world.input.focused_by_mouse.get();
-    update(cx, to, visible, Caret::Initialize, Some(entry));
+    update(cx, to, visible, Caret::Initialize, &|cx| {
+        let window = cx.window();
+        window.is_closed.get() || window.navigable.entries.current().is_none_or(|now| now.id != entry)
+    });
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#potentially-reset-the-focus>
+pub(super) fn reset_after_navigation(cx: &mut Cx, superseded: &dyn Fn(&Cx) -> bool) {
+    let window = cx.window();
+    let focused = cx.world.document.borrow().interaction().focused;
+    // A background frame must not take focus from another document.
+    if !Rc::ptr_eq(&window, &window_with(&cx.world, focused)) {
+        return;
+    }
+    let document = window.document.get();
+    let target = autofocus_delegate(cx, document).or_else(|| {
+        let tree = cx.world.document.borrow();
+        crate::dom::document::body(&tree, document)
+            .or_else(|| crate::dom::document::root_element(&tree, document))
+    });
+    let Some(target) = target else { return };
+    // In particular, the body outside a modal cannot take focus or redirect Tab.
+    if cx.world.document.borrow().is_inert(target)
+        || cx.view_of(target).layout_style(target).is_some_and(|style| style.is_inert())
+    {
+        return;
+    }
+    let to = delegate(cx, target);
+    let visible = to.is_some_and(|node| focus_visible(cx, node));
+    // The viewport fallback still moves the sequential starting point. Set it
+    // before blur listeners so a nested navigation can choose a different one.
+    cx.world.input.start.set(Some(target));
+    update(cx, to.or(window.navigable.container), visible, Caret::Initialize, &|cx| {
+        superseded(cx) || cx.world.document.borrow().owner(target) != document
+    });
 }
 
 enum Caret {
@@ -341,13 +375,7 @@ enum Caret {
 
 /// Moves the focus:
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focus-update-steps>
-fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret, fragment: Option<&str>) {
-    let superseded = |cx: &Cx| {
-        fragment.is_some_and(|id| {
-            let window = cx.window();
-            window.is_closed.get() || window.navigable.entries.current().is_none_or(|now| now.id != id)
-        })
-    };
+fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret, superseded: &dyn Fn(&Cx) -> bool) {
     let before = cx.world.document.borrow().interaction();
     let old = before.focused;
     if old == new {

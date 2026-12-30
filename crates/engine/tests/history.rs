@@ -1828,6 +1828,162 @@ fn navigation_update_targets_the_entry_selected_before_serialization() {
 }
 
 #[test]
+fn intercepted_focus_reset_waits_for_handlers_and_respects_their_focus_changes() {
+    for (option, action, expected) in [
+        ("", "", "destination"),
+        ("focusReset:'after-transition',", "", "destination"),
+        ("focusReset:'manual',", "", "source"),
+        ("focusReset:'after-transition',", "chosen.focus()", "chosen"),
+        ("", "source.blur()", "viewport"),
+        ("", "chosen.focus(); source.focus()", "source"),
+        ("", "blocked.focus()", "destination"),
+    ] {
+        let mut page = load("/focus");
+        let script = format!(
+            "document.body.id = 'viewport';
+             document.body.innerHTML = `<button id=source>Start</button><button id=chosen>Chosen</button>
+                 <button id=blocked inert>Blocked</button><button id=destination>Destination</button>`;
+             source.focus();
+             destination.setAttribute('autofocus','');
+             let release;
+             navigation.onnavigate = e => e.intercept({{{option} scroll:'manual',
+                 handler:async () => {{ await new Promise(r => release = r); {action} }}
+             }});
+             navigation.onnavigatesuccess = () => log.push(document.activeElement.id);
+             navigation.navigate('#route').finished.then(() => log.push(document.activeElement.id)); 0"
+        );
+        page.evaluate(&script).unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "source");
+        page.evaluate("release(); 0").unwrap();
+        page.wait();
+        let actual = page.evaluate("log.join()").unwrap();
+        assert_eq!(actual, format!("{expected},{expected}"), "{option}{action}");
+    }
+}
+
+#[test]
+fn a_rejected_committed_handler_resets_focus_to_the_root_without_a_body() {
+    let mut page = load("/focus");
+    page.evaluate(
+        "const root = document.documentElement;
+         root.tabIndex = -1;
+         root.style.height = '100px';
+         root.onfocus = () => log.push('root');
+         navigation.onnavigate = e => e.intercept({handler() {
+             document.body.remove();
+             throw new Error('failed');
+         }});
+         navigation.onnavigateerror = () => log.push('error');
+         navigation.navigate('#route').finished.catch(() => log.push('rejected')); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "root,error,rejected");
+}
+
+#[test]
+fn viewport_focus_reset_restarts_tab_order_while_manual_keeps_the_old_position() {
+    use spook_engine::Key;
+
+    for (mode, expected) in [("after-transition", "first"), ("manual", "last")] {
+        let mut page = load("/focus");
+        let script = format!(
+            "document.body.innerHTML = `<button id=first>First</button>
+                <button id=middle>Middle</button><button id=last>Last</button>`;
+             middle.focus();
+             navigation.onnavigate = e => e.intercept({{focusReset:'{mode}'}});
+             navigation.navigate('#route'); 0"
+        );
+        page.evaluate(&script).unwrap();
+        page.wait();
+        let tab = Key { key: "Tab".into(), ..Key::default() };
+        page.key_pressed(&tab);
+        page.key_released(&tab);
+        assert_eq!(page.evaluate("document.activeElement.id").unwrap(), expected);
+    }
+}
+
+#[test]
+fn navigation_focus_reset_cannot_blur_a_modal_or_focus_inert_content() {
+    let mut page = load("/focus");
+    page.evaluate(
+        "document.body.innerHTML = `<button id=outside>Outside</button>
+             <dialog id=modal><button id=inside>Inside</button></dialog>`;
+         modal.showModal();
+         outside.setAttribute('autofocus','');
+         inside.onblur = () => log.push('blur');
+         navigation.onnavigate = e => e.intercept({focusReset:'after-transition'});
+         navigation.navigate('#route'); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("[document.activeElement.id,log.length].join()").unwrap(), "inside,0");
+}
+
+#[test]
+fn interrupted_focus_resets_cannot_override_a_newer_route() {
+    for interrupt in ["handler", "blur"] {
+        let mut page = load("/focus");
+        let script = format!(
+            "document.body.innerHTML = `<button id=source>Start</button>
+                <button id=stale>Stale</button><button id=chosen>Chosen</button>`;
+             source.focus();
+             stale.setAttribute('autofocus','');
+             stale.onfocus = () => log.push('stale');
+             let release;
+             navigation.onnavigate = e => {{
+                 if (new URL(e.destination.url).hash === '#old')
+                     e.intercept({{handler:() => new Promise(r => release = r)}});
+                 else e.intercept({{focusReset:'manual'}});
+             }};
+             const old = navigation.navigate('#old');
+             old.finished.catch(e => log.push(e.name));
+             if ('{interrupt}' === 'handler') {{
+                 navigation.navigate('#new'); chosen.focus();
+             }} else {{
+                 source.onblur = () => navigation.navigate('#new');
+             }}
+             release(); 0"
+        );
+        page.evaluate(&script).unwrap();
+        page.wait();
+        let state = "[location.hash,document.activeElement.id,log.join()].join()";
+        let expected = if interrupt == "handler" { "#new,chosen,AbortError" } else { "#new,," };
+        assert_eq!(page.evaluate(state).unwrap(), expected);
+    }
+}
+
+#[test]
+fn an_intercepted_cross_origin_frame_navigation_does_not_steal_the_parents_focus() {
+    let other = serve(|path| {
+        html(
+            path,
+            "<button id=target>Target</button><script>
+             onload = () => {
+                 target.setAttribute('autofocus','');
+                 navigation.onnavigate = e => e.intercept();
+                 navigation.navigate('#route').finished.then(() => parent.postMessage('done','*'));
+             };
+             </script>",
+        )
+    });
+    let mut page = load("/parent");
+    let script = format!(
+        "document.body.innerHTML = '<button id=parentButton>Parent</button>';
+         parentButton.focus();
+         onmessage = e => log.push(e.data);
+         const frame = document.createElement('iframe');
+         frame.src = '{other}'; document.body.append(frame); 0"
+    );
+    page.evaluate(&script).unwrap();
+    expect(&mut page, "log.join()", "done");
+    page.wait();
+    let state = "frame.contentDocument === null && document.activeElement === parentButton";
+    assert_eq!(page.evaluate(state).unwrap(), "true");
+}
+
+#[test]
 fn navigation_finished_reactions_bracket_the_completion_listeners_microtask() {
     for fail in [false, true] {
         let mut page = load("/start");

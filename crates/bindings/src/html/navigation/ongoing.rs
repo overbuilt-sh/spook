@@ -346,22 +346,23 @@ fn finish(cx: &mut Cx, window: &Rc<Window>, ongoing: &Ongoing, went_well: bool) 
     if !matches!(stage, Stage::Committed | Stage::Scrolled) {
         return;
     }
-    if ongoing.resets_focus.get() != Some(false) && !window.navigation.focus_moved.get() {
-        cx.in_realm(window.realm, |cx| {
-            let document = window.document.get();
-            let start = focus::autofocus_delegate(cx, document)
-                .or_else(|| crate::dom::document::body(&cx.world.document.borrow(), document));
-            match start.and_then(|node| focus::delegate(cx, node)) {
-                Some(node) => focus::run(cx, node),
-                None if focus::is_inside(cx, document) => focus::set(cx, window.navigable.container, false),
-                None => {}
-            }
-        });
+    // Successful completion has already unlinked the event. Blur listeners
+    // can collect it or start a new transition before focus is installed.
+    cx.hold(&[ongoing.signal]);
+    let transition = window.navigation.transition.get();
+    let superseded = |cx: &Cx| {
+        !is_active(window)
+            || window.navigation.transition.get() != transition
+            || signals::is_aborted(cx, ongoing.signal)
+    };
+    let moved = window.navigation.focus_moved.replace(false);
+    if !moved && ongoing.resets_focus.get() != Some(false) && !superseded(cx) {
+        cx.in_realm(window.realm, |cx| focus::reset_after_navigation(cx, &superseded));
     }
     if went_well
         && stage == Stage::Committed
         && ongoing.scrolls.get() != Some(false)
-        && is_active(window)
+        && !superseded(cx)
         && window.navigation.ongoing.borrow().is_none()
     {
         ongoing.scroll(cx, window);
