@@ -70,6 +70,7 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "grid-column" => &["grid-column-start", "grid-column-end"],
         "position-try" => &["position-try-order", "position-try-fallbacks"],
         "text-box" => &["text-box-trim", "text-box-edge"],
+        "text-emphasis" => &["text-emphasis-style", "text-emphasis-color"],
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
         "marker" => &["marker-start", "marker-mid", "marker-end"],
         "mask" => &layers::MASK_PARTS,
@@ -383,6 +384,7 @@ impl DeclarationText {
         if matches!(
             self.name.as_str(),
             "text-box"
+                | "text-emphasis"
                 | "grid-area"
                 | "grid-row"
                 | "grid-column"
@@ -398,6 +400,10 @@ impl DeclarationText {
                 return Some(self.undivided());
             }
             match self.name.as_str() {
+                "text-emphasis" => {
+                    let tokens = crate::syntax::tokenize(&self.value);
+                    return Some(self.with(&super::emphasis_parts(crate::syntax::Cursor::new(&tokens))?[at]));
+                }
                 "grid-area" | "grid-row" | "grid-column" => {
                     let values = super::declarations_for(&self.name, &self.value);
                     let super::Value::GridLine(line) = &values.get(at)?.value else { return None };
@@ -473,7 +479,9 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         "grid-row" | "grid-column" | "grid-area" => {
             value_text(name, &values.collect::<Vec<_>>().join(" / "))?
         }
-        "text-box" | "position-try" => value_text(name, &values.collect::<Vec<_>>().join(" "))?,
+        "text-box" | "text-emphasis" | "position-try" => {
+            value_text(name, &values.collect::<Vec<_>>().join(" "))?
+        }
         "vertical-align" => {
             let values: Vec<_> = values.collect();
             inline::vertical_align(&values[0], &values[1], &values[2])

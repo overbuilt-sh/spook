@@ -15,6 +15,7 @@ pub mod content;
 pub mod counter_style;
 pub mod decoration;
 pub mod easing;
+pub mod emphasis;
 pub mod filter;
 pub mod font;
 pub mod grid;

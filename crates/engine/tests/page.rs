@@ -769,6 +769,34 @@ fn loads_web_fonts() {
 }
 
 #[test]
+fn text_emphasis_centers_marks_and_tracks_style_changes() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         body{{margin:0;font:40px/1 square;color:blue;text-emphasis:red 'aa';text-shadow:5px 0 lime}}\
+         </style><span id=t>0a</span>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    // The two advances are 60px and 40px. Each has just one centered 20px
+    // square, even though the specified string has two letters.
+    assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 42, 10), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 50, 10), [255; 4]);
+    assert_eq!(pixel(&mut page, 80, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 80, 30), [0, 0, 255, 255]);
+    let value = page.evaluate(
+        "t.style.textEmphasisPosition='right under'; t.style.textEmphasisColor='currentColor';\
+         getComputedStyle(t).textEmphasis + '|' + t.style.textEmphasisPosition",
+    );
+    assert_eq!(value.as_deref(), Ok("\"aa\" rgb(0, 0, 255)|under"));
+    assert_eq!(pixel(&mut page, 30, 50), [0, 0, 255, 255]);
+    page.evaluate("t.style.textEmphasis='none'").unwrap();
+    assert_eq!(pixel(&mut page, 30, 50), [255; 4]);
+}
+
+#[test]
 fn the_width_of_a_zero_leaves_kerning_out() {
     let mut page = Page::new(400.0, 200.0);
     let html = format!(

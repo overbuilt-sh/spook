@@ -293,6 +293,10 @@ impl ComputedStyle {
                 |a, b| Some(Some(how.length(a.as_ref()?, b.as_ref()?))),
             ),
             L::DecorationColor | L::DecorationThickness => self.mix_decoration(property, a, b, how),
+            L::EmphasisColor => {
+                let ends = [a.text.emphasis_color, b.text.emphasis_color];
+                put_color(&mut self.text.emphasis_color, ends, currents, how)
+            }
             L::BaselineShift => put(
                 &mut self.vertical_align.shift,
                 &a.vertical_align.shift,

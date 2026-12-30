@@ -33,12 +33,13 @@ use spook_graphics::{
 };
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
-use spook_text::Fonts;
+use spook_text::{Fonts, takes_emphasis};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::kept_parts::{Parts, Pass, Places, Setting};
 use crate::responsive;
@@ -1403,7 +1404,7 @@ impl<'a> Painter<'a, '_> {
                     self.picture(placed, area.translate(rect.x, rect.y), address.as_deref());
                 }
             }
-            FragmentContent::Text { shaped, ascent, lines, .. } => {
+            FragmentContent::Text { shaped, ascent, lines, text, rtl, .. } => {
                 self.use_link(around.flow);
                 let turn = text_turn(style.writing, rect);
                 let rect = if turn.is_some() {
@@ -1420,10 +1421,30 @@ impl<'a> Painter<'a, '_> {
                     Some(lines) => (&*lines.below, &*lines.above),
                     None => Default::default(),
                 };
+                let mark = lines.as_ref().and_then(|lines| lines.emphasis.as_ref());
+                let centers = mark
+                    .map(|_| emphasis_centers(self.fonts, style, text, *rtl, rect.width))
+                    .unwrap_or_default();
+                let draw_marks = |items: &mut Vec<DisplayItem>, shadow: Option<&Shadow>| {
+                    let Some(mark) = mark else { return };
+                    let [dx, dy] = shadow.map_or([0.0; 2], |shadow| shadow.offset);
+                    let color = match shadow {
+                        Some(shadow) => shadow.color,
+                        None => style.text.emphasis_color,
+                    };
+                    items.extend(centers.iter().map(|center| DisplayItem::Text {
+                        shaped: mark.shaped.clone(),
+                        origin: [rect.x + center - mark.shaped.width / 2.0 + dx, baseline + mark.y + dy],
+                        size: mark.size,
+                        color: color.unwrap_or(style.color),
+                        blur: shadow.map(|shadow| shadow.blur),
+                    }));
+                };
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
                     let shadow = &seen_from(style.writing, *shadow);
                     self.text_lines(below, across, &run, Some(shadow));
                     self.text_lines(above, across, &run, Some(shadow));
+                    draw_marks(&mut self.list.items, Some(shadow));
                     self.list.items.push(DisplayItem::Text {
                         shaped: shaped.clone(),
                         origin: [rect.x + shadow.offset[0], baseline + shadow.offset[1]],
@@ -1509,6 +1530,7 @@ impl<'a> Painter<'a, '_> {
                         DisplayItem::Pop,
                     ]);
                 }
+                draw_marks(&mut self.list.items, None);
                 self.text_lines(above, across, &run, None);
                 self.list.items.extend(turn.map(|_| DisplayItem::Pop));
             }
@@ -1598,6 +1620,32 @@ impl<'a> Painter<'a, '_> {
             });
         }
     }
+}
+
+/// Cluster advances include ligatures, fallback fonts and changes of direction.
+/// A grapheme spanning several code points still takes only one mark.
+fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool, width: f32) -> Vec<f32> {
+    let spacing = style.text.letter_spacing.resolve(style.font_size);
+    let center = |from, to| {
+        let at = (from + to - spacing) / 2.0;
+        if rtl { width - at } else { at }
+    };
+    // CJK line breaking often leaves just one letter in a fragment. Layout
+    // has already excluded fragments with no marks.
+    if text.graphemes(true).nth(1).is_none() {
+        return vec![center(0.0, width)];
+    }
+    let mut ends = crate::selecting::ends(fonts, style, text, rtl).into_iter();
+    let mut from = 0.0;
+    let mut positions = Vec::new();
+    for unit in text.graphemes(true) {
+        let Some(to) = ends.nth(unit.chars().count() - 1) else { break };
+        if takes_emphasis(unit) {
+            positions.push(center(from, to));
+        }
+        from = to;
+    }
+    positions
 }
 
 /// The way from a line to the page, if it is vertical. The rectangle is that of

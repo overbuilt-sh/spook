@@ -10,6 +10,7 @@ use icu_properties::{CodePointMapData, CodePointSetData};
 use spook_css::Language;
 use spook_css::writing::Orientation;
 use std::rc::Rc;
+use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::compose;
 
 /// Text in one font and one script.
@@ -39,6 +40,31 @@ pub type FallbackKey = (Look, Language, Kind, Script);
 /// Whether a character belongs to the one before it.
 pub fn is_mark(c: char) -> bool {
     c >= '\u{300}' && GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(c))
+}
+
+/// Whether a grapheme gets a text emphasis mark:
+/// <https://drafts.csswg.org/css-text-decor/#text-emphasis-style-property>
+pub fn takes_emphasis(grapheme: &str) -> bool {
+    let mut chars = grapheme.chars();
+    let Some(first) = chars.next() else { return false };
+    let category = CodePointMapData::<GeneralCategory>::new().get(first);
+    if matches!(category, GeneralCategory::Control | GeneralCategory::Format | GeneralCategory::Unassigned) {
+        return false;
+    }
+    if GeneralCategoryGroup::Separator.contains(category) {
+        // A space used as the base of a combining mark counts as a letter.
+        return chars.any(is_mark);
+    }
+    if !GeneralCategoryGroup::Punctuation.contains(category) {
+        return true;
+    }
+    // These symbols and their compatibility forms count even though Unicode
+    // classifies them as punctuation.
+    let mut normalized = first.nfkd();
+    matches!(
+        normalized.next(),
+        Some('#' | '%' | '‰' | '‱' | '٪' | '؉' | '؊' | '&' | '⁊' | '@' | '§' | '¶' | '⁋' | '⁓' | '〽')
+    ) && normalized.next().is_none()
 }
 
 /// Whether a character only changes how others look.
@@ -285,6 +311,16 @@ mod tests {
     use spook_css::font::{FeatureGroup, FontOptions};
     use spook_css::{ComputedStyle, FontFamily, FontRequest, Language};
     use std::sync::Arc;
+
+    #[test]
+    fn text_emphasis_excludes_separators_controls_and_punctuation() {
+        for unit in ["字", "か\u{3099}", " \u{301}", "＠", "％", "〽️", "A", "👩‍💻"] {
+            assert!(super::takes_emphasis(unit), "{unit:?}");
+        }
+        for unit in [" ", "\u{3000}", "\u{200d}", "\u{378}", "\t", "。", "、", "!", "…", "「"] {
+            assert!(!super::takes_emphasis(unit), "{unit:?}");
+        }
+    }
 
     fn shape(fonts: &Fonts, tag: &str, text: &str) -> Arc<ShapedText> {
         let families = [FontFamily::SansSerif].into();

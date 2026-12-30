@@ -14,6 +14,7 @@ use super::container::{self, ContainerNames, ContainerType};
 use super::content::{self, Content, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
+use super::emphasis;
 use super::filter::{self, BlendMode, Filter};
 use super::font::{self, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
@@ -75,6 +76,9 @@ pub enum Longhand {
     UnderlineOffset,
     UnderlinePosition,
     SkipInk,
+    EmphasisStyle,
+    EmphasisColor,
+    EmphasisPosition,
     BaselineSource,
     AlignmentBaseline,
     BaselineShift,
@@ -314,6 +318,8 @@ pub enum Value {
     DecorationLines(Lines),
     DecorationStyle(LineStyle),
     UnderlinePosition(UnderlinePosition),
+    EmphasisStyle(emphasis::Style),
+    EmphasisPosition(emphasis::Position),
     FromFont,
     BaselineSource(BaselineSource),
     Baseline(Baseline),
@@ -645,6 +651,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "marker" => single(cursor, targets[0])
             .map(|value| targets.iter().map(|target| (*target, value.clone())).collect()),
         "text-decoration" => decoration::text_decoration(cursor),
+        "text-emphasis" => {
+            emphasis::shorthand(cursor).map(|values| targets.into_iter().zip(values).collect())
+        }
         "line-clamp" => clamp::line_clamp(cursor, false),
         "-webkit-line-clamp" => clamp::line_clamp(cursor, true),
         "flex-flow" => flex_flow(cursor),
@@ -922,6 +931,10 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-underline-offset" => vec![Longhand::UnderlineOffset],
         "text-underline-position" => vec![Longhand::UnderlinePosition],
         "text-decoration-skip-ink" => vec![Longhand::SkipInk],
+        "text-emphasis" => vec![Longhand::EmphasisStyle, Longhand::EmphasisColor],
+        "text-emphasis-style" => vec![Longhand::EmphasisStyle],
+        "text-emphasis-color" => vec![Longhand::EmphasisColor],
+        "text-emphasis-position" => vec![Longhand::EmphasisPosition],
         "vertical-align" => {
             vec![Longhand::BaselineSource, Longhand::AlignmentBaseline, Longhand::BaselineShift]
         }
@@ -1224,7 +1237,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::DecorationLine => decoration::lines(&mut cursor)?,
         Longhand::DecorationStyle => decoration::style(&mut cursor)?,
-        Longhand::DecorationColor => color(&mut cursor)?,
+        Longhand::DecorationColor | Longhand::EmphasisColor => color(&mut cursor)?,
+        Longhand::EmphasisStyle => Value::EmphasisStyle(emphasis::style(&mut cursor)?),
+        Longhand::EmphasisPosition => Value::EmphasisPosition(emphasis::position(&mut cursor)?),
         Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
         Longhand::UnderlinePosition => return decoration::underline_position(&mut cursor),
         Longhand::SkipInk => {
