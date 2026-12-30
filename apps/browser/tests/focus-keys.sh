@@ -17,18 +17,20 @@ cat > "$work/page.html" <<'HTML'
 const field = document.getElementById("draft");
 const frame = document.querySelector("iframe");
 const send = document.getElementById("send");
-let sequence = 0, presses = 0, releases = 0, clicks = 0;
+let sequence = 0, presses = 0, releases = 0, clicks = 0, spaces = 0;
 send.onclick = () => clicks++;
 function key(event) {
     if (event.key === "F8") {
         if (event.type === "keyup") {
             const current = document.activeElement === frame ? frame.contentDocument : document;
             document.title = [++sequence, current.activeElement.id, field.value, field.selectionStart,
-                field.selectionEnd, presses, releases, clicks].join("-");
+                field.selectionEnd, presses, releases, clicks, spaces, +send.matches(":active")].join("-");
         }
     } else if (event.key === "Tab") {
         if (event.type === "keydown") presses++;
         else releases++;
+    } else if (event.key === " " && event.type === "keyup") {
+        spaces++;
     }
 }
 onload = () => {
@@ -60,17 +62,23 @@ check() {
     fi
 }
 held x
-check 1-draft-draft-0-5-0-0-0
+check 1-draft-draft-0-5-0-0-0-0-0
 held Tab
-check 2-draft-draft-0-5-0-1-0
+check 2-draft-draft-0-5-0-1-0-0-0
 xdotool key --delay 60 Tab
-check 3-city-draft-0-5-1-2-0
+check 3-city-draft-0-5-1-2-0-0-0
 xdotool key --delay 60 Tab Tab
-check 4-send-draft-0-5-3-4-0
+check 4-send-draft-0-5-3-4-0-0-0
 held Return
-check 5-send-draft-0-5-3-4-0
+check 5-send-draft-0-5-3-4-0-0-0
+# Leaving while a button is pressed must cancel it, without sending keyup
+# or clicking. The real release goes to the other window.
+xdotool keydown space sleep .09 windowfocus --sync "$away" sleep .12 keyup space windowfocus --sync "$window"
+check 6-send-draft-0-5-3-4-0-0-0
+xdotool key --delay 60 space
+check 7-send-draft-0-5-3-4-1-1-0
 xdotool key --delay 60 Return shift+Tab
-check 6-zip-draft-0-5-4-5-1
+check 8-zip-draft-0-5-4-5-2-1-0
 xdotool key ctrl+q
 wait "$app"
 app=

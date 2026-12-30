@@ -1064,9 +1064,8 @@ impl ApplicationHandler<Wake> for App {
                     window.seen = Instant::now();
                     // Nothing tells when this changes, but that happens elsewhere.
                     browser.set_needs(platform::needs());
-                } else if self.drag.is_none() {
-                    // It moves between windows while a tab does.
-                    browser.lost_focus();
+                } else {
+                    browser.lost_focus(self.drag.is_some());
                 }
             }
             WindowEvent::ThemeChanged(new) => {
@@ -1150,10 +1149,10 @@ impl ApplicationHandler<Wake> for App {
                 return window.refresh();
             }
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
-                // On focus gain winit replays keys that are already down. The
-                // real press can still be in the queue, or belong to another
-                // window. Keep genuine repeats and releases on focus loss.
-                if is_synthetic && event.state == ElementState::Pressed {
+                // On a focus change winit sends a snapshot of keys held down.
+                // Replaying it can type in the new window or click a button
+                // in the old one. Real key events, including repeats, follow.
+                if is_synthetic {
                     return;
                 }
                 let Some(key) = keys::pressed(&event, modifiers) else { return };

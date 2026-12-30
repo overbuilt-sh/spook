@@ -939,13 +939,26 @@ pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
     world.task(vm, |cx| {
         let goes_on = send_key(cx, "keyup", key);
         // The space bar presses a button when it is let go.
-        let now = cx.world.document.borrow().interaction();
-        let Some(held) = cx.world.input.held.take().filter(|_| key.key == " ") else { return };
-        cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
-        if goes_on && now.focused == Some(held) {
+        if key.key == " "
+            && let Some(held) = cancel_key(&cx.world)
+            && goes_on
+            && cx.world.document.borrow().interaction().focused == Some(held)
+        {
             activation::press(cx, held);
         }
     });
+}
+
+/// End a Space press without a click. Another input, such as a pointer
+/// press, may have taken over the active state in the meantime.
+pub fn cancel_key(world: &World) -> Option<NodeId> {
+    let held = world.input.held.take()?;
+    let mut document = world.document.borrow_mut();
+    let now = document.interaction();
+    if now.active == Some(held) {
+        document.set_interaction(Interaction { active: None, ..now });
+    }
+    Some(held)
 }
 
 fn presses_with_space(cx: &Cx, node: NodeId) -> bool {

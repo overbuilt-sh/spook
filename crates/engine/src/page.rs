@@ -1751,6 +1751,16 @@ impl Page {
         }
     }
 
+    /// The window lost the keyboard. Drop a pending activation without
+    /// delivering a key event or changing the focused element.
+    pub fn cancel_key(&mut self) {
+        if let Some(Scripts { world, .. }) = &self.shown.scripts
+            && input::cancel_key(world).is_some()
+        {
+            self.signal.wake();
+        }
+    }
+
     /// Pastes something where the caret is, if the page lets it.
     pub fn paste(&mut self, clip: &Clip) {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {

@@ -159,6 +159,7 @@ pub enum Order {
     KeyPressed(PaneId, Key),
     ClipboardKey(PaneId, Key, ClipboardKey),
     KeyReleased(PaneId, Key),
+    CancelKey(PaneId),
     Paste(PaneId, Clip),
     /// Shows text of an input method, and which bytes of it are selected.
     Compose {
@@ -220,6 +221,7 @@ impl Order {
                     | Self::Left(_)
                     | Self::Released(..)
                     | Self::KeyReleased(..)
+                    | Self::CancelKey(_)
                     | Self::Wheel(_, Turn { what: Wheel::Started, .. }, _)
             )
     }
@@ -1008,6 +1010,7 @@ impl Host {
                 }
             }
             Order::KeyReleased(pane, key) => _ = self.in_pane(pane, |page, _| page.key_released(&key)),
+            Order::CancelKey(pane) => _ = self.in_pane(pane, |page, _| page.cancel_key()),
             Order::Paste(pane, clip) => _ = self.in_pane(pane, |page, _| page.paste(&clip)),
             Order::Copy { pane, cut } => self.copy_selection(pane, cut),
             Order::SelectAll(pane) => _ = self.in_pane(pane, |page, _| page.select_all()),

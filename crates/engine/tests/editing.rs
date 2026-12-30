@@ -82,6 +82,42 @@ fn disabling_the_active_field_prevents_edits_but_tab_still_works() {
 }
 
 #[test]
+fn losing_the_keyboard_cancels_a_space_press_without_a_click() {
+    let space = Key { key: " ".into(), ..Key::default() };
+    let shift = Key { key: "Shift".into(), ..Key::default() };
+    for control in [
+        "<button id=q>Send</button>",
+        "<input id=q type=submit>",
+        "<input id=q type=reset>",
+        "<input id=q type=button>",
+        "<input id=q type=image>",
+        "<input id=q type=checkbox>",
+        "<input id=q type=radio>",
+        "<details><summary id=q>Show</summary>Extra</details>",
+    ] {
+        let mut page = load(&format!("<form><input id=d value=draft>{control}</form>"));
+        let script = "let clicks=0, ups=0;
+            onsubmit=e=>e.preventDefault();
+            onclick=()=>clicks++; onkeyup=()=>ups++;
+            d.value='unsaved'; d.select(); q.focus();
+            const state=()=>[document.activeElement.id, q.matches(':active'), clicks, ups,
+                d.value, d.selectionStart, d.selectionEnd].join(); state()";
+        assert_eq!(run(&mut page, script), "q,false,0,0,unsaved,0,7", "{control}");
+        page.key_pressed(&space);
+        assert_eq!(run(&mut page, "state()"), "q,true,0,0,unsaved,0,7", "{control}");
+        page.cancel_key();
+        assert_eq!(run(&mut page, "state()"), "q,false,0,0,unsaved,0,7", "{control}");
+        page.key_released(&space);
+        assert_eq!(run(&mut page, "state()"), "q,false,0,1,unsaved,0,7", "{control}");
+        page.key_pressed(&space);
+        page.key_released(&shift);
+        assert_eq!(run(&mut page, "state()"), "q,true,0,2,unsaved,0,7", "{control}");
+        page.key_released(&space);
+        assert_eq!(run(&mut page, "[clicks,ups,q.matches(':active')].join()"), "1,3,false", "{control}");
+    }
+}
+
+#[test]
 fn a_disabled_choice_does_not_accept_keys_or_submit() {
     for field in [
         "<select id=q><option>A<option>B</select>",

@@ -1347,7 +1347,12 @@ impl Browser {
         }
     }
 
-    pub fn lost_focus(&mut self) {
+    pub fn lost_focus(&mut self, dragging_tab: bool) {
+        self.send(Order::CancelKey(self.id));
+        // A dragged tab keeps its pointer state as it moves between windows.
+        if dragging_tab {
+            return;
+        }
         self.swipe = switching::Swipe::default();
         self.is_stale |= self.menu.take().is_some();
         self.let_go_of_edge();
