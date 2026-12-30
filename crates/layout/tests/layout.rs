@@ -1605,6 +1605,20 @@ fn stretched_heights_give_flex_items_their_natural_width() {
 }
 
 #[test]
+fn content_limits_the_height_of_flex_items_in_columns() {
+    let height = |css: &str| {
+        let css = format!("#f{{flex-direction:column;height:10px}} #a{{overflow:hidden;{css}}}");
+        flex(&css, "<div id=a>aa aa</div>")[0][3]
+    };
+    assert_eq!(height(""), 10.0);
+    for size in ["min-content", "max-content", "fit-content"] {
+        assert_eq!(height(&format!("min-height:{size}")), 20.0);
+        assert_eq!(height(&format!("flex:none;height:90px;max-height:{size}")), 20.0);
+    }
+    assert_eq!(height("min-height:min-content;width:30px;padding:1px"), 42.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

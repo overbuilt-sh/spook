@@ -8,6 +8,7 @@
 use crate::align::{Baseline, clamp_baseline, own_ends, synthesized};
 use crate::block::{
     Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, asks_for_height, content_size, inset,
+    is_by_content,
 };
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
@@ -504,11 +505,7 @@ impl Layout<'_> {
         let axis = |min: &Size, max: &Size, row: bool, before: &Size, after: &Size| {
             let inset = if row { horizontal } else { vertical };
             let limit = |size: &Size| {
-                if row && crate::block::is_by_content(size) {
-                    Some(intrinsic_width(size))
-                } else {
-                    border_size(size, row)
-                }
+                if row && is_by_content(size) { Some(intrinsic_width(size)) } else { border_size(size, row) }
             };
             Axis {
                 size: 0.0,
@@ -543,6 +540,22 @@ impl Layout<'_> {
                 None => intrinsic_width(&style.width),
             };
             cross.size = cross.clamp(preferred);
+            // All of these are the height of the content.
+            let by_content = || {
+                let space = Space {
+                    exact_width: Some(cross.size),
+                    ignore_height: true,
+                    ignore_limits: true,
+                    ..Space::new(width, height, Sizing::ShrinkToFit, true)
+                };
+                self.measure(node, space).height
+            };
+            if is_by_content(&style.min_height) {
+                main.min = by_content();
+            }
+            if is_by_content(&style.max_height) {
+                main.max = by_content();
+            }
         }
         // What a known cross size makes of the main size.
         let proportion = Proportion::new(style, node.replaced.as_ref(), &edges);
@@ -592,7 +605,7 @@ impl Layout<'_> {
         // Use the same cross-size basis as the automatic minimum, including
         // the definite stretched height of a single-line row.
         let base = border_size(basis, row).or(by_ratio).unwrap_or_else(|| {
-            if row && crate::block::is_by_content(basis) {
+            if row && is_by_content(basis) {
                 self.within(inner, false, || measure_width(basis))
             } else {
                 content(Intrinsic::Max)
