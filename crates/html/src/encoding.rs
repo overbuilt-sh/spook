@@ -12,7 +12,7 @@ pub fn encoding(bytes: &[u8], declared: Option<&str>) -> Option<Encoding> {
     spook_encoding::sniff(bytes)
         .map(|(encoding, _)| encoding)
         .or_else(|| declared.and_then(Encoding::from_label))
-        .or_else(|| prescan(start))
+        .or_else(|| prescan(start).map(|(encoding, _)| encoding))
         .or_else(|| xml_declaration(start))
 }
 
@@ -47,8 +47,16 @@ fn xml_declaration(bytes: &[u8]) -> Option<Encoding> {
     declared_inside(std::str::from_utf8(label).ok()?)
 }
 
+/// A declaration that cannot change when more bytes arrive. At EOF the
+/// ordinary prescan also accepts labels in an unfinished tag.
+pub fn meta_encoding(bytes: &[u8]) -> Option<Encoding> {
+    let start = &bytes[..bytes.len().min(SEARCHED)];
+    let (encoding, closed) = prescan(start)?;
+    closed.then_some(encoding)
+}
+
 /// <https://html.spec.whatwg.org/multipage/parsing.html#prescan-a-byte-stream-to-determine-its-encoding>
-fn prescan(mut bytes: &[u8]) -> Option<Encoding> {
+fn prescan(mut bytes: &[u8]) -> Option<(Encoding, bool)> {
     while !bytes.is_empty() {
         let after = |name: &[u8]| {
             let is_there = bytes.len() > name.len()
@@ -64,7 +72,7 @@ fn prescan(mut bytes: &[u8]) -> Option<Encoding> {
         } else if let Some(rest) = after(b"<meta") {
             bytes = rest;
             if let Some(encoding) = meta(&mut bytes) {
-                return Some(encoding);
+                return Some((encoding, bytes.starts_with(b">")));
             }
         } else if matches!(bytes, [b'<', b'a'..=b'z' | b'A'..=b'Z', ..])
             || matches!(bytes, [b'<', b'/', b'a'..=b'z' | b'A'..=b'Z', ..])

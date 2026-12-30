@@ -71,12 +71,39 @@ fn encoding_of(response: &Response, around: Option<Encoding>) -> Encoding {
 /// enough to tell.
 pub fn encoding_so_far(response: &Response, is_complete: bool) -> Option<Encoding> {
     const SEARCHED: usize = 1024;
-    let is_enough = is_complete
-        || response.body.len() >= SEARCHED
-        // Only a mark at the start would count more than what the server says.
-        || (response.body.len() >= 3
-            && response.charset().is_some_and(|label| Encoding::from_label(&label).is_some()));
-    is_enough.then(|| encoding_of(response, None))
+    let bytes = response.body.as_slice();
+    if let Some((encoding, _)) = spook_encoding::sniff(bytes) {
+        return Some(encoding);
+    }
+    if is_complete || bytes.len() >= SEARCHED {
+        return Some(encoding_of(response, None));
+    }
+    // Only a possible byte order mark can override a transport charset.
+    if matches!(bytes, [] | [0xef | 0xfe | 0xff] | [0xef, 0xbb]) {
+        return None;
+    }
+    if response.mime_type() == "text/plain" {
+        // Plain text has no in-band encoding declarations.
+        return Some(encoding_of(response, None));
+    }
+    response.charset().as_deref().and_then(Encoding::from_label).or_else(|| spook_html::meta_encoding(bytes))
+}
+
+#[test]
+fn short_documents_wait_only_for_uncertain_encodings() {
+    let url = spook_net::Url::parse("https://example.org/").unwrap();
+    let early =
+        |kind, bytes: &[u8]| encoding_so_far(&Response::found(url.clone(), kind, bytes.to_vec()), false);
+    let html = "text/html;charset=windows-1252";
+    assert_eq!(early(html, b"a"), Some(Encoding::WINDOWS_1252));
+    assert_eq!(early(html, b"\xef\xbb"), None);
+    assert_eq!(early(html, b"\xef\xbb\xbf"), Some(Encoding::Utf8));
+    assert_eq!(early("text/plain", b"\xff"), None);
+    assert_eq!(early("text/plain", b"\xff\xfe"), Some(Encoding::Utf16Le));
+    assert_eq!(early("text/plain", b"<meta charset=utf-8>"), Some(Encoding::WINDOWS_1252));
+    assert_eq!(early("text/html", b"<meta charset=utf-8 title='>"), None);
+    assert_eq!(early("text/html", b"<meta charset=utf-8>"), Some(Encoding::Utf8));
+    assert_eq!(early("text/html", b"<p>still undecided"), None);
 }
 
 pub fn escape(text: &str) -> String {

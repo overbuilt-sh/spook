@@ -414,7 +414,7 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
         return cx.in_realm(window.realm, super::navigable::open);
     }
     check_stream(cx, node)?;
-    if cx.world.window_for(node).is_some_and(|w| !w.scripts.is_parsing()) {
+    if cx.world.window_for(node).is_some_and(|w| !w.scripts.is_parsing() && !w.scripts.aborted.get()) {
         open(cx, node);
     }
     Ok(cx.this)
