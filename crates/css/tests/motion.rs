@@ -347,6 +347,56 @@ fn cue_and_marker_cascades_stay_independent_on_restyle() {
 }
 
 #[test]
+fn cue_voice_matches_only_the_voice_node_and_cascades_with_its_classes_and_language() {
+    let css = r#"video.live::cue(v[voice = "Jo Lee"]) { color: blue; font-weight: bold }
+        video.live::cue(.lead) { color: red; font-style: italic }
+        video.live::cue(:lang(en)) { color: lime; text-decoration: underline }
+        video::cue(v[voice=HOST i]) { background-color: yellow }
+        video::cue(v[voice^="Jo"]) { color: black !important }"#;
+    let page = Page::new(css, "<video class=live></video>");
+    let parts = page.styles.map().get(&page.node("video")).unwrap().parts.as_ref().unwrap();
+    assert!(parts.cue.is_none());
+    let rules = &parts.cue_classes;
+    let apply = |voice| rules.apply_node(Default::default(), "en", &["lead".into()], voice);
+    let jo = apply(Some("Jo Lee"));
+    assert_eq!(jo.color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(jo.weight, Some(700));
+    assert_eq!(jo.slant, Some(spook_css::FontStyle::Italic));
+    assert_eq!(jo.underline, Some(true));
+    assert_eq!(apply(Some("jo lee")), apply(None));
+    assert_eq!(apply(Some("Host")).background, Some(Color::rgb(255, 255, 0)));
+    let child = rules.apply_node(jo, "fr", &["lead".into()], None);
+    assert_eq!(child.color, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(child.weight, jo.weight);
+    let other = Page::new(css, "<video></video>");
+    let video = other.styles.map().get(&other.node("video")).unwrap();
+    let rules = &video.parts.as_ref().unwrap().cue_classes;
+    assert_eq!(rules.apply_node(Default::default(), "", &[], Some("Jo Lee")), Default::default());
+}
+
+#[test]
+fn voice_selectors_share_the_scoped_cue_budget_and_reject_long_names() {
+    let long = "X".repeat(256);
+    let mut css = format!("::cue(v[voice='{long}']) {{ color: red }}");
+    for i in 0..20 {
+        css.push_str(&format!("::cue(v[voice=v{i}]) {{ color: blue }} ::cue(.c{i}) {{ color: lime }}"));
+    }
+    let page = Page::new(&css, "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    assert!(parts.cue.is_none());
+    let rules = &parts.cue_classes;
+    let voice = |name: &str| rules.apply_node(Default::default(), "", &[], Some(name)).color;
+    assert_eq!(voice(&long), None);
+    let mut count = 0;
+    for i in 0..20 {
+        count += usize::from(voice(&format!("v{i}")).is_some());
+        count += usize::from(rules.apply(Default::default(), "", &[format!("c{i}")]).color.is_some());
+    }
+    assert_eq!(count, 32);
+}
+
+#[test]
 fn cue_language_ranges_match_the_cue_and_cascade_with_classes() {
     let css = "video::cue(:lang(EN)) { color: lime; font-weight: bold }
         video::cue(:lang('en-GB', fr)) { color: blue }

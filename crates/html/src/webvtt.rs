@@ -32,8 +32,7 @@ pub struct CaptionStyle {
 pub struct CaptionSpan {
     pub range: std::ops::Range<usize>,
     pub style: CaptionStyle,
-    /// Tags from outermost to innermost. A language and classes on the same
-    /// tag participate in one cascade.
+    /// Tags from outermost to innermost, with one cascade per tag.
     pub scopes: Vec<CaptionScope>,
 }
 
@@ -41,6 +40,7 @@ pub struct CaptionSpan {
 pub struct CaptionScope {
     pub classes: Vec<String>,
     pub language: Option<String>,
+    pub voice: Option<String>,
 }
 
 /// Do not truncate a language into a different, potentially matching tag.
@@ -63,12 +63,17 @@ struct OpenCaption<'a> {
     style: CaptionStyle,
     classes: &'a str,
     language: Option<String>,
+    voice: Option<String>,
 }
 
 // Script-created cues can contain raw CR. Unlike whitespace inside an
 // annotation, CR doesn't end a tag name or class (WebVTT §6.4).
 fn tag_parts(tag: &str) -> (&str, &str) {
     tag.split_once(['\t', '\n', '\x0c', ' ']).unwrap_or((tag, ""))
+}
+
+fn annotation_text(annotation: &str) -> String {
+    spaced(decode(annotation, false).split_ascii_whitespace())
 }
 
 fn mapped_tag<'a>(name: &'a str, top: Option<&str>) -> Option<&'a str> {
@@ -130,7 +135,8 @@ impl Caption {
                 let mut scopes = Vec::new();
                 let mut left = MAX_CLASSES_PER_SPAN;
                 for (_, tag) in open.iter().rev() {
-                    if (left == 0 || tag.classes.is_empty()) && tag.language.is_none() {
+                    let annotated = tag.language.is_some() || tag.voice.is_some();
+                    if (left == 0 || tag.classes.is_empty()) && !annotated {
                         continue;
                     }
                     let classes: Vec<_> = tag
@@ -140,9 +146,13 @@ impl Caption {
                         .take(left)
                         .map(str::to_owned)
                         .collect();
-                    if !classes.is_empty() || tag.language.is_some() {
+                    if !classes.is_empty() || annotated {
                         left -= classes.len();
-                        scopes.push(CaptionScope { classes, language: tag.language.clone() });
+                        scopes.push(CaptionScope {
+                            classes,
+                            language: tag.language.clone(),
+                            voice: tag.voice.clone(),
+                        });
                     }
                     if scopes.len() == MAX_SCOPES_PER_SPAN {
                         break;
@@ -175,7 +185,10 @@ impl Caption {
                         _ => {}
                     }
                     let language = (name == "lang").then(|| caption_language(&decode(annotation, false)));
-                    open.push((name, OpenCaption { style: nested, classes, language }));
+                    // Reject oversized annotations whole: truncation could
+                    // accidentally select a different speaker.
+                    let voice = (name == "v").then(|| annotation_text(annotation)).filter(|s| s.len() <= 255);
+                    open.push((name, OpenCaption { style: nested, classes, language, voice }));
                 }
             }
         }
@@ -229,7 +242,7 @@ pub fn parse_cue_text(document: &mut Document, owner: NodeId, mut input: &str) -
             }
             if matches!(name, "v" | "lang") {
                 let attr = if name == "v" { "title" } else { "lang" };
-                let value = spaced(decode(annotation, false).split_ascii_whitespace());
+                let value = annotation_text(annotation);
                 attributes.push(Attribute::new(attr, value));
             }
             let node = document.create_element(html, attributes);
