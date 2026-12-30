@@ -4112,6 +4112,73 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn rich_table_paste_splits_only_the_inner_paragraph_and_preserves_history() {
+    for container in [
+        "<blockquote><p><em>abcd</em></p></blockquote>",
+        "<ul><li><p><em>abcd</em></p></li><li>next</li></ul>",
+        "<table><tbody><tr><td><p><em>abcd</em></p></td><td>next</td></tr></tbody></table>",
+    ] {
+        let mut page = load(&format!("<div id=q contenteditable>{container}</div>"));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), text=q.querySelector('em').firstChild,
+             owner=q.querySelector('p').parentNode, original=q.innerHTML;
+             s.setBaseAndExtent(text,3,text,1); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+        );
+        let html = "<table onclick='bad()'><tbody><tr><td colspan=2><b>X</b></td></tr>\
+                    <tr><td>Y</td><td contenteditable=false>Z</td></tr></tbody></table>";
+        page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+        let expected = "<p><em>a</em></p><table><tbody><tr><td colspan=\"2\"><b>X</b></td></tr>\
+                        <tr><td>Y</td><td>Z</td></tr></tbody></table><p><em>d</em></p>";
+        assert_eq!(run(&mut page, "owner.innerHTML"), expected, "{container}");
+        assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+        run(&mut page, "const cell=owner.querySelector('td'); cell.contentEditable='false'");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "edits.length"), "1");
+        run(&mut page, "cell.removeAttribute('contenteditable')");
+        press(&mut page, "z", COMMAND);
+        let state = "[q.innerHTML===original,s.direction,String(s)].join()";
+        assert_eq!(run(&mut page, state), "true,backward,bc");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "owner.innerHTML"), expected);
+        write(&mut page, "!");
+        assert_eq!(run(&mut page, "owner.lastChild.innerHTML"), "<em>!d</em>");
+    }
+}
+
+#[test]
+fn table_paste_at_paragraph_edges_keeps_block_order_and_avoids_empty_halves() {
+    let table = "<table><tbody><tr><td>X</td></tr></tbody></table>";
+    let quote = "<blockquote><p>Y</p></blockquote>";
+    for (body, caret, expected) in [
+        ("abc", "s.collapse(p.firstChild,0)", format!("{table}{quote}<p>abc</p>")),
+        ("abc", "s.collapse(p.firstChild,3)", format!("<p>abc</p>{table}{quote}")),
+        ("<br>", "s.collapse(p,0)", format!("{table}{quote}")),
+    ] {
+        let mut page = load(&format!("<div id=q contenteditable><p>{body}</p><p>tail</p></div>"));
+        run(&mut page, "q.focus(); const s=getSelection(), p=q.firstChild, original=q.innerHTML");
+        run(&mut page, caret);
+        page.paste(&Clip { text: "ignored".into(), html: Some(format!("{table}\n{quote}")) });
+        assert_eq!(run(&mut page, "q.innerHTML"), format!("{expected}<p>tail</p>"));
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    }
+}
+
+#[test]
+fn table_paste_cannot_split_a_paragraph_around_a_newly_locked_island() {
+    let mut page = load("<div id=q contenteditable><p>abc<span id=t>fixed</span></p></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), text=q.firstChild.firstChild; s.setBaseAndExtent(text,1,text,2);
+         let edits=0; q.oninput=()=>edits++; q.onbeforeinput=()=>{t.contentEditable='false'}",
+    );
+    page.paste(&Clip { text: "ignored".into(), html: Some("<table><tr><td>X</td></tr></table>".into()) });
+    let state = "[q.childNodes.length,q.textContent,t.parentNode===q.firstChild,String(s),edits].join()";
+    assert_eq!(run(&mut page, state), "1,abcfixed,true,b,0");
+}
+
+#[test]
 fn rich_quote_paste_splits_styled_paragraphs_and_restores_the_replaced_selection() {
     let mut page = load("<div id=q contenteditable><p><em>abcd</em></p></div>");
     run(

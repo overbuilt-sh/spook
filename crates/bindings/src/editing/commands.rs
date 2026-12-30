@@ -416,7 +416,7 @@ impl Editor<'_, '_> {
         {
             return;
         }
-        if !self.paste_quotes(fragment) && !self.paste_list_items(fragment) {
+        if !self.paste_paragraph_blocks(fragment) && !self.paste_list_items(fragment) {
             self.insert_fragment(fragment);
         }
     }

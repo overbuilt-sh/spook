@@ -756,25 +756,29 @@ impl Editor<'_, '_> {
         self.caret_after(rule);
     }
 
-    // Insert whole sanitized quotes beside the paragraph. Lifting a quote
-    // after insertion can leave the caret in the wrong half of a split.
-    pub(super) fn paste_quotes(&mut self, fragment: NodeId) -> bool {
+    // Split once before inserting complete sanitized blocks. This keeps
+    // table rows and cells together and the caret outside the pasted block.
+    pub(super) fn paste_paragraph_blocks(&mut self, fragment: NodeId) -> bool {
         let (start, end) = self.ends();
         let Some(p) = self.block_of(start.0).filter(|n| self.is(*n, &["p"])) else { return false };
         if self.block_of(end.0) != Some(p) {
             return false;
         }
-        let mut quotes = Vec::new();
+        let mut blocks = Vec::new();
         for node in self.children(fragment) {
-            if self.is(node, &["blockquote"]) {
-                quotes.push(node);
+            if self.is(node, &["blockquote", "table"]) {
+                blocks.push(node);
             } else if !self.is_text(node) || !self.text(node).trim_ascii().is_empty() {
                 return false;
             }
         }
-        let Some(&last) = quotes.last() else { return false };
+        let Some(&last) = blocks.last() else { return false };
         let Some(parent) = self.parent(p) else { return true };
-        if !self.is_editable(p) || !self.in_same_host(p, parent) || !self.takes(parent, "blockquote") {
+        if !self.is_editable(p)
+            || !self.in_same_host(start.0, p)
+            || !self.in_same_host(p, parent)
+            || blocks.iter().any(|node| !self.is_allowed_in(*node, parent))
+        {
             return true;
         }
         // Splitting can reparent unselected inline nodes. Reject the paste
@@ -811,9 +815,9 @@ impl Editor<'_, '_> {
             let (_, offset) = self.split_up_to(at, parent);
             self.child(parent, offset)
         };
-        for quote in quotes {
-            mutation::remove(self.cx, quote, true);
-            self.insert(quote, parent, before);
+        for block in blocks {
+            mutation::remove(self.cx, block, true);
+            self.insert(block, parent, before);
         }
         if before == Some(p) {
             let inner = self.first_inside(p);
