@@ -263,6 +263,51 @@ fn overflow_clip_margin_grammar_and_cssom() {
 }
 
 #[test]
+fn line_clamp_grammar_and_cssom() {
+    for (name, given, text) in [
+        ("line-clamp", "none", "none"),
+        ("line-clamp", "6", "6"),
+        ("line-clamp", "ellipsis", "auto"),
+        ("line-clamp", "no-ellipsis 10", "10 no-ellipsis"),
+        ("line-clamp", "ellipsis auto 3", "3 auto"),
+        ("line-clamp", "' etc. ' 12", "12 \" etc. \""),
+        ("line-clamp", "3 auto -webkit-legacy", "3 auto -webkit-legacy"),
+        ("-webkit-line-clamp", "none", "none"),
+        ("-webkit-line-clamp", "2", "2"),
+        ("max-lines", "auto 8", "8 auto"),
+        ("max-lines", "auto", "auto"),
+        ("block-ellipsis", "no-ellipsis", "no-ellipsis"),
+        ("continue", "normal", "normal"),
+        ("continue", "discard", "discard"),
+        ("overflow", "visible visible", "visible"),
+        ("scrollbar-gutter", "both-edges stable", "stable both-edges"),
+    ] {
+        assert_eq!(value_text(name, given).as_deref(), Some(text), "{name}: {given}");
+        let style = style_of(&format!("p {{ {name}: {given} }}"), "<p id=t>");
+        assert_eq!(style.value_text(name).as_deref(), Some(text), "{name}: {given}");
+    }
+    for (name, bad) in [
+        ("line-clamp", "0"),
+        ("line-clamp", "3 none"),
+        ("line-clamp", "-webkit-legacy"),
+        ("line-clamp", "-webkit-legacy 3"),
+        ("-webkit-line-clamp", "auto"),
+        ("max-lines", "none"),
+        ("max-lines", "auto auto"),
+        ("max-lines", "3 4"),
+        ("block-ellipsis", "auto"),
+        ("block-ellipsis", "none"),
+        ("continue", "auto"),
+    ] {
+        assert_eq!(value_text(name, bad), None, "{name}: {bad}");
+    }
+    // The values stay, even on a box that is not of the old kind.
+    let style = style_of("p { -webkit-line-clamp: 2 }", "<p id=t>");
+    assert!(style.clamp.is_none());
+    assert_eq!(style.value_text("max-lines").as_deref(), Some("2"));
+}
+
+#[test]
 fn text_autospace_grammar_and_cssom() {
     for (given, written) in [
         ("normal", "normal"),

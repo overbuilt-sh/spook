@@ -412,7 +412,7 @@ pub enum Value {
     FlowPicture(Image<Length>),
     Filters(Rc<[Filter<Length>]>),
     BlendMode(BlendMode),
-    MaxLines(Option<u32>),
+    MaxLines(Option<u32>, bool),
     BlockEllipsis(Option<Rc<str>>),
     /// What `page` says, unless that is `auto`.
     PageName(Option<Rc<str>>),

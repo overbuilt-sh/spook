@@ -1984,6 +1984,14 @@ fn content_is_cut_off_after_some_lines() {
         height("#t{line-clamp:auto;max-height:35px} p{padding-bottom:8px}", "<p>a<br>b<br>c</p>"),
         28.0
     );
+    // Whichever is less counts.
+    assert_eq!(height("#t{line-clamp:2 auto;max-height:35px}", lines), 20.0);
+    assert_eq!(height("#t{line-clamp:4 auto;max-height:35px}", lines), 30.0);
+    assert_eq!(height("#t{line-clamp:4;max-height:35px}", lines), 35.0);
+    // Nothing shows if there is no room for even one line.
+    let css = "body{margin:0;font:10px/10px a} #t{line-clamp:auto;max-height:5px}";
+    assert_eq!(texts(css, &format!("<div id=t>{lines}</div>")).len(), 0);
+    assert_eq!(height("#t{line-clamp:auto;max-height:5px}", lines), 0.0);
 }
 
 #[test]

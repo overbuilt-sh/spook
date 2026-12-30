@@ -222,6 +222,8 @@ pub struct ComputedStyle {
     pub backdrop_filters: Option<Arc<[Filter<f32>]>>,
     pub blend_mode: BlendMode,
     pub clamp: Option<Rc<LineClamp>>,
+    /// The same as it was declared, even if the box is not one that it works on.
+    pub(crate) declared_clamp: Option<Rc<LineClamp>>,
     pub columns: Option<Rc<ColumnStyle>>,
     pub breaks: Breaks,
     /// The name of the pages that this is on, from an element around it if it
@@ -566,6 +568,7 @@ impl Default for ComputedStyle {
             mask: None,
             motion: None,
             clamp: None,
+            declared_clamp: None,
             columns: None,
             breaks: Breaks::default(),
             page: None,
@@ -2014,7 +2017,10 @@ impl ComputedStyle {
             }
             (Longhand::MixBlendMode, Value::BlendMode(mode)) => self.blend_mode = *mode,
             (Longhand::BoxOrient, Value::Flag(vertical)) => self.vertical_box = *vertical,
-            (Longhand::MaxLines, Value::MaxLines(lines)) => self.clamp_mut().lines = *lines,
+            (Longhand::MaxLines, Value::MaxLines(lines, fits)) => {
+                let clamp = self.clamp_mut();
+                (clamp.lines, clamp.fits) = (*lines, *fits);
+            }
             (Longhand::BlockEllipsis, Value::BlockEllipsis(ellipsis)) => {
                 self.clamp_mut().ellipsis.clone_from(ellipsis);
             }
@@ -2443,8 +2449,9 @@ impl ComputedStyle {
     /// <https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp>
     fn settle_clamp(&mut self) {
         let boxed = self.legacy_box && self.vertical_box;
-        let mode = self.clamp.as_ref().map_or(Continue::Auto, |clamp| clamp.mode);
-        if mode == Continue::Auto || (mode == Continue::Legacy && !boxed) {
+        self.declared_clamp.clone_from(&self.clamp);
+        let mode = self.clamp.as_ref().map_or(Continue::Normal, |clamp| clamp.mode);
+        if mode == Continue::Normal || (mode == Continue::Legacy && !boxed) {
             self.clamp = None;
             self.flex.column |= boxed;
         } else if boxed {
@@ -2515,13 +2522,17 @@ impl ComputedStyle {
             Longhand::MixBlendMode => self.blend_mode = from.blend_mode,
             Longhand::BoxOrient => self.vertical_box = from.vertical_box,
             Longhand::MaxLines => {
-                self.clamp_mut().lines = from.clamp.as_ref().and_then(|clamp| clamp.lines);
+                let declared = from.declared_clamp.as_deref().cloned().unwrap_or_default();
+                let clamp = self.clamp_mut();
+                (clamp.lines, clamp.fits) = (declared.lines, declared.fits);
             }
             Longhand::BlockEllipsis => {
-                self.clamp_mut().ellipsis = from.clamp.as_ref().and_then(|clamp| clamp.ellipsis.clone());
+                self.clamp_mut().ellipsis =
+                    from.declared_clamp.as_ref().and_then(|clamp| clamp.ellipsis.clone());
             }
             Longhand::Continue => {
-                self.clamp_mut().mode = from.clamp.as_ref().map_or(Continue::Auto, |clamp| clamp.mode);
+                self.clamp_mut().mode =
+                    from.declared_clamp.as_ref().map_or(Continue::Normal, |clamp| clamp.mode);
             }
             Longhand::Zoom => self.zoom = from.zoom,
             Longhand::Color => {

@@ -21,9 +21,9 @@ pub struct Clamp {
 }
 
 enum Goal {
-    /// Shows this many lines, or also boxes without lines.
-    Show { left: u32, boxes: bool },
-    /// Counts the lines and boxes that end above `limit`.
+    /// Shows this many lines, and this many parts: lines and boxes without any.
+    Show { lines: u32, parts: u32 },
+    /// Counts the parts that end above `limit`.
     Count { limit: f32, fitting: u32, over: bool },
 }
 
@@ -37,59 +37,57 @@ pub struct Around {
 }
 
 impl Clamp {
-    pub fn lines(count: u32, ellipsis: Option<Rc<str>>) -> Self {
-        let goal = Goal::Show { left: count, boxes: false };
-        Self { goal, ellipsis, more: false, done: false, around: Vec::new() }
-    }
-
-    /// For the number that [`Self::count`] came to.
-    pub fn parts(count: u32, ellipsis: Option<Rc<str>>) -> Self {
-        Self { goal: Goal::Show { left: count, boxes: true }, ..Self::lines(count, ellipsis) }
+    /// Ends after some lines, or after the number that [`Self::count`] came to
+    /// if that is earlier. `None` if there is neither.
+    pub fn new(lines: Option<u32>, parts: Option<u32>, ellipsis: Option<Rc<str>>) -> Option<Self> {
+        lines.or(parts)?;
+        let goal = Goal::Show { lines: lines.unwrap_or(u32::MAX), parts: parts.unwrap_or(u32::MAX) };
+        let done = parts == Some(0);
+        Some(Self { goal, ellipsis, more: false, done, around: Vec::new() })
     }
 
     pub fn count(limit: f32) -> Self {
-        Self { goal: Goal::Count { limit, fitting: 0, over: false }, ..Self::lines(0, None) }
+        let goal = Goal::Count { limit, fitting: 0, over: false };
+        Self { goal, ellipsis: None, more: false, done: false, around: Vec::new() }
     }
 
     /// How many lines and boxes fit, unless all of them do.
     pub fn fitting(&self) -> Option<u32> {
         match self.goal {
-            Goal::Count { fitting, over: true, .. } => Some(fitting.max(1)),
+            Goal::Count { fitting, over: true, .. } => Some(fitting),
             _ => None,
         }
     }
 
     /// Whether the next line is the last one that may show.
     pub fn is_last(&self) -> bool {
-        matches!(self.goal, Goal::Show { left: 1, .. })
+        self.left() == Some(1)
     }
 
     /// How many more lines may show, if that is known.
     pub fn left(&self) -> Option<u32> {
         match self.goal {
-            Goal::Show { left, .. } => Some(left),
+            Goal::Show { lines, parts } => Some(lines.min(parts)),
             Goal::Count { .. } => None,
         }
     }
 
     /// Takes note of a line that ends at `bottom`.
     pub fn line(&mut self, bottom: f32) {
-        self.part(bottom);
+        if let Goal::Show { lines, .. } = &mut self.goal {
+            *lines = lines.saturating_sub(1);
+            self.done |= *lines == 0;
+        }
+        self.block(bottom);
     }
 
     /// The same for a box that has no lines of this context.
     pub fn block(&mut self, bottom: f32) {
-        if !matches!(self.goal, Goal::Show { boxes: false, .. }) {
-            self.part(bottom);
-        }
-    }
-
-    fn part(&mut self, bottom: f32) {
         let end = self.end(bottom);
         match &mut self.goal {
-            Goal::Show { left, .. } => {
-                *left = left.saturating_sub(1);
-                self.done |= *left == 0;
+            Goal::Show { parts, .. } => {
+                *parts = parts.saturating_sub(1);
+                self.done |= *parts == 0;
             }
             Goal::Count { limit, fitting, over } => {
                 *over |= end > *limit + 0.01;
@@ -101,7 +99,7 @@ impl Clamp {
     /// Something to tell whether a block had any lines.
     pub fn progress(&self) -> u32 {
         match self.goal {
-            Goal::Show { left, .. } => left,
+            Goal::Show { parts, .. } => parts,
             Goal::Count { fitting, over, .. } => fitting + u32::from(over),
         }
     }

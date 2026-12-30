@@ -737,13 +737,11 @@ impl Layout<'_> {
         basis: (f32, Option<f32>),
         limit: f32,
     ) -> Option<Clamp> {
-        if let Some(lines) = clamp.lines {
-            return Some(Clamp::lines(lines, clamp.ellipsis.clone()));
-        }
         // Boxes in boxes would be laid out again and again.
         let depth = self.retries.get();
-        if !limit.is_finite() || depth > 2 {
-            return None;
+        let fits = clamp.fits || clamp.lines.is_none();
+        if !fits || !limit.is_finite() || depth > 2 {
+            return Clamp::new(clamp.lines, None, clamp.ellipsis.clone());
         }
         let mut flow = Flow::default();
         flow.clamp = Some(Clamp::count(limit));
@@ -756,7 +754,7 @@ impl Layout<'_> {
             _ => {}
         }
         self.retries.set(depth);
-        Some(Clamp::parts(flow.clamp?.fitting()?, clamp.ellipsis.clone()))
+        Clamp::new(clamp.lines, flow.clamp?.fitting(), clamp.ellipsis.clone())
     }
 
     /// The height of the content of a box that is sized as if it were empty:

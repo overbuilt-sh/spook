@@ -28,6 +28,7 @@ use crate::corners;
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
+use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
 use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
@@ -410,6 +411,29 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
+        "max-lines" => {
+            if let Some(&Value::MaxLines(lines, fits)) = declarations.first().map(|d| &d.value) {
+                return Some(LineClamp { lines, fits, ..LineClamp::default() }.lines_text());
+            }
+        }
+        "line-clamp" => {
+            if let [lines, ellipsis, mode] = &declarations[..]
+                && let Value::MaxLines(lines, fits) = lines.value
+                && let Value::BlockEllipsis(ellipsis) = &ellipsis.value
+                && let Value::Continue(mode) = mode.value
+            {
+                let clamp = LineClamp { lines, fits, ellipsis: ellipsis.clone(), mode };
+                return Some(clamp.text(name != own));
+            }
+        }
+        "overflow" if !has_references => {
+            if let [first, second] = parts::words(&text)[..]
+                && first == second
+            {
+                return Some(first.to_owned());
+            }
+        }
+        "scrollbar-gutter" if text == "both-edges stable" => return Some("stable both-edges".to_owned()),
         "overflow-clip-margin"
             if matches!(declarations.first(), Some(Declaration { value: Value::ClipMargin(_), .. })) =>
         {
@@ -768,7 +792,7 @@ fn list<T>(items: impl IntoIterator<Item = T>, write: impl Fn(T) -> String) -> S
     if items.is_empty() { "none".to_owned() } else { items.join(", ") }
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::new();
     write_string(text, &mut out);
     out
@@ -1094,6 +1118,10 @@ impl ComputedStyle {
         }
     }
 
+    fn declared_clamp(&self) -> LineClamp {
+        self.declared_clamp.as_deref().cloned().unwrap_or_default()
+    }
+
     /// The computed value of a property as text. Where the used value counts,
     /// layout has to tell. `None` for properties that do not exist.
     pub fn value_text(&self, name: &str) -> Option<String> {
@@ -1398,8 +1426,17 @@ impl ComputedStyle {
                 let ClipMargin { area, by } = self.clip_margin;
                 clip_margin(area, Some(px(by)).filter(|_| by != 0.0))
             }
-            "overflow-x" => word(overflow(self.overflow_x)),
-            "overflow-y" => word(overflow(self.overflow_y)),
+            "max-lines" => self.declared_clamp().lines_text(),
+            "block-ellipsis" => self.declared_clamp().ellipsis_text(),
+            "continue" => word(match self.declared_clamp().mode {
+                Continue::Normal => "normal",
+                Continue::Collapse => "collapse",
+                Continue::Discard => "discard",
+                Continue::Legacy => "-webkit-legacy",
+            }),
+            "line-clamp" | "-webkit-line-clamp" => self.declared_clamp().text(name != "line-clamp"),
+            "overflow-x" | "overflow-inline" => word(overflow(self.overflow_x)),
+            "overflow-y" | "overflow-block" => word(overflow(self.overflow_y)),
             "width" => size(&self.width, "auto"),
             "height" => size(&self.height, "auto"),
             "min-width" => limit(&self.min_width, if self.is_item { "auto" } else { "0px" }),
