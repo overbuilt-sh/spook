@@ -1544,6 +1544,62 @@ fn keys_scroll_where_the_mouse_was_pressed() {
 }
 
 #[test]
+fn focused_panel_keys_follow_block_flow_and_use_the_padded_scrollport() {
+    use spook_engine::BlockKey::{End, Home, PageDown, PageUp};
+
+    for (writing, sign) in [("vertical-lr", 1), ("vertical-rl", -1)] {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html(
+            &format!("<style>body {{margin:0}}
+                #wrap {{overflow:auto; width:200px; height:120px; scroll-padding:10px 0 30px}}
+                #pane {{overflow:auto; writing-mode:{writing}; width:120px; height:60px;
+                         border:4px solid; scroll-padding-block:10% 28px}}
+                #tile {{width:420px; height:100px}}
+                </style><div id=wrap><div id=pane tabindex=0><div id=tile></div></div>
+                <div style='height:500px'></div></div>"),
+            None,
+        );
+        page.wait();
+        page.evaluate("pane.focus(); pane.scrollTop = 15").unwrap();
+        let position = "[pane.scrollLeft,pane.scrollTop,wrap.scrollTop].join()";
+        // 120px minus 12px and 28px of padding leaves an 80px page with 10px overlap.
+        for (key, x, y) in [
+            (PageDown, 70, 0),
+            (End, 300, 0),
+            (PageUp, 230, 0),
+            (Home, 0, 0),
+            (End, 300, 0),
+            (PageDown, 300, 70),
+        ] {
+            assert!(page.scroll_block_by_key(key), "{writing} {key:?}");
+            assert_eq!(page.evaluate(position).unwrap(), format!("{},15,{y}", x * sign), "{writing} {key:?}");
+        }
+        page.evaluate("pane.style.overscrollBehaviorX = 'contain'").unwrap();
+        assert!(!page.scroll_block_by_key(PageDown));
+        assert_eq!(page.evaluate("wrap.scrollTop").unwrap(), "70");
+    }
+}
+
+#[test]
+fn page_keys_use_the_panel_around_a_focused_descendant() {
+    use spook_engine::BlockKey::{End, Home, PageDown, PageUp};
+
+    let mut page = Page::new(300.0, 250.0);
+    page.load_html(
+        "<style>#pane {height:120px; overflow:auto; scroll-padding:20px 0}
+         #tile {height:400px}</style><div id=pane><div id=tile><button id=inside>Go</button></div></div>",
+        None,
+    );
+    page.wait();
+    page.evaluate("inside.focus()").unwrap();
+    for (key, y) in [(PageDown, "70"), (End, "280"), (PageUp, "210"), (Home, "0")] {
+        assert!(page.scroll_block_by_key(key));
+        assert_eq!(page.evaluate("pane.scrollTop").unwrap(), y);
+        assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "inside");
+    }
+}
+
+#[test]
 fn boxes_scroll_sideways_and_backwards() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(

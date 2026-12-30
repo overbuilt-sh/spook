@@ -137,6 +137,15 @@ type Looks = Vec<(Option<NodeId>, usize, bool, u8)>;
 /// Something that scrolls: a node's box in a document, or the document.
 type Target = (Rc<View>, Option<NodeId>);
 
+/// Navigation relative to the block flow of the receiving scroll container.
+#[derive(Clone, Copy)]
+pub enum BlockKey {
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
 struct Dragged {
     view: Rc<View>,
     node: Option<NodeId>,
@@ -1614,20 +1623,31 @@ impl Page {
         Some(view.ahead(gesture, blocked))
     }
 
-    /// Scrolls for a key: what is around the element with the focus, or around
-    /// where the mouse was last pressed. Lengths are in pixels, or in pages of
-    /// what is scrolled.
-    pub fn scroll_by_key(&mut self, by: [f32; 2], in_pages: bool) -> bool {
-        self.shown.goal = None;
+    fn key_origin(&self) -> Target {
         let focused = self.shown.view.document.borrow().interaction().focused;
         let pressed = self
             .pressed_at
             .clone()
             .filter(|(view, node)| node.is_none_or(|node| view.document.borrow().is_connected(node)));
-        let (view, node) = match focused {
+        match focused {
             Some(node) => (self.shown.view.view_of(node), Some(node)),
             None => pressed.unwrap_or_else(|| (self.shown.view.clone(), None)),
-        };
+        }
+    }
+
+    /// Default action after the page and focused control have declined a key.
+    pub fn scroll_block_by_key(&mut self, key: BlockKey) -> bool {
+        self.shown.goal = None;
+        let (view, node) = self.key_origin();
+        view.scroll_block(node, key, self.keys_glide)
+    }
+
+    /// Scrolls for a key: what is around the element with the focus, or around
+    /// where the mouse was last pressed. Lengths are in pixels, or in pages of
+    /// what is scrolled.
+    pub fn scroll_by_key(&mut self, by: [f32; 2], in_pages: bool) -> bool {
+        self.shown.goal = None;
+        let (view, node) = self.key_origin();
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
             let Some((view, target)) = view.find_scroller(node, axis, by) else { continue };
