@@ -172,6 +172,48 @@ fn article_rows(page: &mut Page) -> [bool; 5] {
 }
 
 #[test]
+fn private_article_traversal_keeps_the_snapshot_and_queues_only_public_urls() {
+    let url = serve(|path| html(path, "<div id=intro>Destination</div><div id=next>Next</div>"));
+    let mut page = at(url.join("#intro:~:text=Destination").unwrap());
+    assert!(article_rows(&mut page).contains(&true));
+    let script = "
+        const start = location.origin + location.pathname;
+        const source = {n:1};
+        history.replaceState(source, '');
+        const live = history.state;
+        source.n = 2;
+        live.n = 3;
+        let retained;
+        onpopstate = e => {
+            if (e.state === null) {
+                log.push('empty', history.state === null);
+                return;
+            }
+            retained = e;
+            log.push('back', e.state === history.state, e.state !== live, e.state.n);
+            history.replaceState({n:4}, '', '#edited');
+        };
+        onhashchange = e => {
+            const back = !!retained;
+            log.push('hash', e.oldURL === start + (back ? '#next' : '#intro'),
+                     e.newURL === start + (back ? '#intro' : '#next'));
+            if (back) log.push(retained.state.n, history.state.n, location.hash);
+        };
+        location.hash = 'next';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "empty,true");
+    expect(&mut page, "log.join()", "empty,true,hash,true,true");
+    page.go_back();
+    expect(
+        &mut page,
+        "log.join()",
+        "empty,true,hash,true,true,back,true,true,1,hash,true,true,1,4,#edited",
+    );
+    assert_eq!(article_rows(&mut page), [false; 5]);
+    expect(&mut page, "getSelection().rangeCount", "0");
+}
+
+#[test]
 fn private_article_text_does_not_supply_a_keyboard_starting_point() {
     use spook_engine::{Key, Modifiers};
 
@@ -1481,6 +1523,101 @@ fn traversal_uses_the_native_history_state_even_when_the_getter_is_shadowed() {
     page.go_back();
     page.wait();
     assert_eq!(page.evaluate("log.join()").unwrap(), "1,true,true,true,hash");
+}
+
+#[test]
+fn traversal_uses_internal_state_even_when_history_state_is_shadowed() {
+    let mut page = load("/state");
+    page.evaluate(
+        "const shared = {n:1}, source = {a:shared, b:shared};
+         source.self = source;
+         history.replaceState(source, '', '#one');
+         const first = history.state;
+         first.a.n = 9;
+         history.pushState({n:2}, '', '#two');
+         let reads = 0, restored;
+         Object.defineProperty(history, 'state', {configurable:true, get(){
+             reads++; throw Error('public getter');
+         }});
+         onpopstate = e => {
+             delete history.state;
+             restored = e;
+             log.push(reads, e.state === history.state, e.state !== first, e.state !== source,
+                      e.state.self === e.state, e.state.a === e.state.b, e.state.a.n);
+             e.state.a.n = 5;
+             log.push(history.state.b.n);
+         }; 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    expect(&mut page, "log.join()", "0,true,true,true,true,true,1,5");
+    page.evaluate("onpopstate=null; history.replaceState(restored.state, '', '#edited'); 0").unwrap();
+    let state = "history.state !== restored.state && history.state.a !== restored.state.a";
+    assert_eq!(page.evaluate(state).unwrap(), "true");
+    page.evaluate("restored.state.a.n=8; 0").unwrap();
+    assert_eq!(page.evaluate("history.state.b.n").unwrap(), "5");
+}
+
+#[test]
+fn nested_replacement_does_not_retarget_an_event_already_in_dispatch() {
+    let mut page = load("/state");
+    page.evaluate(
+        "history.replaceState({n:1}, '', '#one');
+         history.pushState({n:2}, '', '#two');
+         let seen;
+         navigation.oncurrententrychange = e => {
+             if (e.navigationType === 'traverse') seen = history.state;
+         };
+         onpopstate = e => {
+             log.push(e.state === seen, e.state === history.state);
+             history.replaceState({n:3}, '', '#three');
+             log.push(e.state === seen, e.state.n, history.state.n);
+         };
+         addEventListener('popstate', e => log.push(e.state === seen, e.state !== history.state)); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    expect(&mut page, "log.join()", "true,true,true,1,3,true,true");
+    assert_eq!(page.evaluate("[location.hash,history.length].join()").unwrap(), "#three,2");
+}
+
+#[test]
+fn intercepted_url_changes_keep_live_state_but_traversal_restores_the_snapshot() {
+    let mut page = load("/state");
+    page.evaluate(
+        "history.replaceState({n:1}, '', '/state');
+         const live = history.state;
+         live.n = 7;
+         navigation.onnavigate = e => e.intercept({handler:()=>log.push(history.state === live)});
+         navigation.navigate('/other').finished.then(()=>log.push(history.state.n)); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "true,7");
+    page.evaluate(
+        "navigation.onnavigate=null;
+         onpopstate=e=>log.push(e.state===history.state,e.state!==live,e.state.n); 0",
+    )
+    .unwrap();
+    page.go_back();
+    expect(&mut page, "log.join()", "true,7,true,true,1");
+    page.go_forward();
+    expect(&mut page, "log.join()", "true,7,true,true,1,true,true,1");
+}
+
+#[test]
+fn rejected_replacements_leave_live_state_and_history_intact() {
+    let mut page = load("/state");
+    let script = "
+        history.replaceState({n:1}, '');
+        const live = history.state;
+        for (const [data,url] of [[{n:2},'https://example.invalid/'],[()=>{},'#bad']]) {
+            try { history.replaceState(data,'',url) } catch (e) { log.push(e.name) }
+            log.push(history.state === live);
+        }
+        [log.join(),location.pathname,history.length].join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "SecurityError,true,DataCloneError,true|/state|1");
 }
 
 #[test]

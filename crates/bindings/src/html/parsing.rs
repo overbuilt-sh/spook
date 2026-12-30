@@ -461,10 +461,9 @@ fn take_address(cx: &mut Cx, node: NodeId) {
         *info.url.borrow_mut() = url.clone();
         // Relative addresses start from its own one now.
         *info.base.borrow_mut() = None;
-        let state = info.state.borrow().clone();
         cx.in_realm(window.realm, |cx| {
             let own = cx.window().navigable.entries.current().and_then(|entry| entry.own);
-            history::update(cx, url, &embedder::Kind::Replace, state, own, false);
+            history::update(cx, url, &embedder::Kind::Replace, None, own, false);
         });
     }
 }

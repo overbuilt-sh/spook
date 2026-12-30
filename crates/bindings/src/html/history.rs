@@ -79,8 +79,8 @@ pub const HISTORY: Interface = interface("History").members(&[
     Method("replaceState", 2, |cx| in_own(cx, |cx| change(cx, true))),
 ]);
 
-/// The same object until the entry changes. Event dispatch needs this internal
-/// value even if script shadows the `state` getter on the History object.
+/// The History object's traced cache owns the live value. A popstate event
+/// uses this same value even when script shadows the public getter.
 fn current_state(cx: &mut Cx) -> JsResult {
     cx.cached("state", |cx| {
         let document = cx.window().document.get();
@@ -134,8 +134,16 @@ pub fn update(
     let (document, entries) = (window.document.get(), &window.navigable.entries);
     let (before, from) = (entries.all.borrow().clone(), entries.current());
     let info = cx.world.info(document);
-    info.state.borrow_mut().clone_from(&state);
-    forget_state(cx);
+    // URL-only updates inherit the serialized snapshot without restoring it.
+    // Explicit null/undefined are serialized values too. An ordinary fragment
+    // navigation, unlike a URL rewrite, resets classic state to null.
+    let state = if is_fragment || state.is_some() {
+        info.state.borrow_mut().clone_from(&state);
+        forget_state(cx);
+        state
+    } else {
+        info.state.borrow().clone()
+    };
     let entry = Entry {
         state,
         own,
@@ -229,6 +237,7 @@ fn popstate(cx: &mut Cx, window: &Window, change: (Url, Url)) {
     cx.this = history;
     let value = current_state(cx).unwrap_or(Value::Null);
     cx.this = outer;
+    cx.hold(&[value]);
     let event = events::create(cx, "PopStateEvent", "popstate", [false; 3], &[("state", value)]);
     events::dispatch(cx, window.this.into(), event);
     // A handler can navigate again. Queue its hashchange first and retain
