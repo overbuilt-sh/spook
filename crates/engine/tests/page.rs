@@ -2956,14 +2956,16 @@ fn carousel_marker_group_follows_live_placement_around_grid_order() {
     page.wait();
     assert_eq!(page.evaluate("getComputedStyle(a,'::scroll-marker').content").unwrap(), "\"*\"");
     page.evaluate("start.focus()").unwrap();
-    for expected in ["panel", "c", "a", "b", "end"] {
+    // The default mode is links. All three markers expose the same DOM
+    // focus anchor, followed by the slides in grid reading order.
+    for expected in ["panel", "panel", "panel", "c", "a", "b", "end"] {
         assert_eq!(carousel_key(&mut page, "Tab", false), expected);
     }
-    for expected in ["b", "a", "c", "panel", "start"] {
+    for expected in ["b", "a", "c", "panel", "panel", "panel", "start"] {
         assert_eq!(carousel_key(&mut page, "Tab", true), expected);
     }
     page.evaluate("panel.style.scrollMarkerGroup='after'").unwrap();
-    for expected in ["c", "a", "b", "panel", "end"] {
+    for expected in ["c", "a", "b", "panel", "panel", "panel", "end"] {
         assert_eq!(carousel_key(&mut page, "Tab", false), expected);
     }
     page.evaluate("panel.className='off'").unwrap();
