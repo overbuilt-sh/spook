@@ -610,6 +610,17 @@ pub trait Embedder {
     /// The same, with inline and block alignment in each scrolling box.
     fn scroll_into_view(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
 
+    /// Continue through these same-origin frame containers, innermost first.
+    fn scroll_into_view_through(
+        &self,
+        node: NodeId,
+        place: [Alignment; 2],
+        behavior: Behavior,
+        _frames: &[NodeId],
+    ) {
+        self.scroll_into_view(node, place, behavior);
+    }
+
     /// Only scroll the innermost scrolling box, which may be the viewport.
     fn scroll_into_nearest(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
 

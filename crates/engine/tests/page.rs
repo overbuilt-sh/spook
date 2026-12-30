@@ -1388,6 +1388,82 @@ fn scrolling_brings_elements_into_view() {
 }
 
 #[test]
+fn scroll_into_view_crosses_same_origin_frames_only_for_all_containers() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><style>
+           body { margin:0; height:1200px }
+           #port { overflow:auto; height:150px; scroll-padding-top:10px }
+           iframe { display:block; width:200px; height:100px; border:3px solid }
+           </style><div style="height:350px"></div>
+           <div id=port><div style="height:200px"></div>
+           <iframe id=f srcdoc="<!doctype html><body style='margin:0;height:340px'>
+           <div style='height:300px'></div><div id=part style='height:20px'></div>"></iframe>
+           <div style="height:500px"></div></div>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    let setup = "const w = f.contentWindow, part = w.document.getElementById('part');
+        const offsets = () => [w.scrollY, port.scrollTop, scrollY].join();
+        part.scrollIntoView({container:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(setup).unwrap(), "240,0,0");
+    // Clamping leaves the target 60px below the child's viewport edge.
+    // The outer port also accounts for the frame border and its own padding.
+    for options in ["{container:'all'}", ""] {
+        let script = format!(
+            "scrollTo(0,0); port.scrollTop = 0; w.scrollTo(0,0);
+             part.scrollIntoView({options}); offsets()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), "240,253,360", "{options}");
+    }
+}
+
+#[test]
+fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><body style="margin:0;height:1200px">
+           <div style="height:400px"></div>
+           <iframe id=outer style="display:block;border:0;height:150px"
+             srcdoc="<!doctype html><body style='margin:0;height:900px'>
+             <div style='height:250px'></div>
+             <iframe id=inner style='display:block;border:0;height:100px'></iframe>"></iframe>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    let script = "const middle = outer.contentWindow;
+        const inner = middle.document.getElementById('inner').contentWindow;
+        inner.document.body.style.cssText = 'margin:0;height:800px';
+        inner.document.body.innerHTML = '<div style=\"height:300px\"></div><div id=part>target</div>';
+        const part = inner.document.getElementById('part');
+        part.scrollIntoView({container:'nearest'});
+        const first = [inner.scrollY, middle.scrollY, scrollY];
+        part.scrollIntoView({container:'all'});
+        first.concat(inner.scrollY, middle.scrollY, scrollY).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "300,0,0,300,250,400");
+}
+
+#[test]
+fn sandboxed_scroll_into_view_stops_at_the_opaque_origin() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><body style="margin:0;height:1200px">
+           <script>let result; onmessage = e => result = e.data</script>
+           <div style="height:400px"></div>
+           <iframe sandbox="allow-scripts" style="height:100px;border:0"
+             srcdoc="<!doctype html><body style='margin:0;height:800px'>
+             <div style='height:300px'></div><div id=part style='height:20px'></div>
+             <script>onload = () => {
+               document.getElementById('part').scrollIntoView({container:'all'});
+               parent.postMessage(scrollY, '*');
+             }</script>"></iframe>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    assert_eq!(page.evaluate("[result, scrollY].join()").unwrap(), "300,0");
+}
+
+#[test]
 fn nearest_container_stops_before_the_outer_box_and_viewport() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html(

@@ -243,6 +243,27 @@ fn alignment(cx: &mut Cx, options: ObjectId, name: &str, default: Alignment) -> 
     })
 }
 
+/// Only the target's active, same-origin chain may be scrolled. In particular
+/// a sandboxed srcdoc can have a different origin despite sharing a base URL.
+fn enclosing_frames(cx: &Cx, node: NodeId) -> Vec<NodeId> {
+    let mut frames = Vec::new();
+    let Some(mut child) = cx.world.window_for(node) else { return frames };
+    while let Some(frame) = child.navigable.container {
+        let Some(parent) = cx.world.window_for(frame) else { break };
+        if child.origin != parent.origin
+            || !crate::html::navigation::is_active(&child)
+            || !crate::html::navigation::is_active(&parent)
+            || child.navigable.parent.as_ref().is_none_or(|p| !Rc::ptr_eq(p, &parent.navigable))
+            || !crate::html::is_shown(cx, frame)
+        {
+            break;
+        }
+        frames.push(frame);
+        child = parent;
+    }
+    frames
+}
+
 /// <https://drafts.csswg.org/cssom-view/#dom-element-scrollintoview>
 fn scroll_into_view(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
@@ -270,7 +291,8 @@ fn scroll_into_view(cx: &mut Cx) -> JsResult {
         if nearest {
             cx.view_of(node).scroll_into_nearest(node, place, behavior);
         } else {
-            cx.view_of(node).scroll_into_view(node, place, behavior);
+            let frames = enclosing_frames(cx, node);
+            cx.view_of(node).scroll_into_view_through(node, place, behavior, &frames);
         }
     }
     Ok(Value::Undefined)
