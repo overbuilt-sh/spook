@@ -3,6 +3,7 @@
 use super::navigable::Navigable;
 use super::overlays;
 use crate::dom::{events, mutation};
+use crate::embedder::{Alignment, Behavior};
 use crate::service_workers;
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -240,7 +241,13 @@ pub fn focus(cx: &mut Cx) -> JsResult {
         focus_target(cx, node, visible);
         // A listener may have removed the target or focused another element.
         if !stays && cx.world.document.borrow().interaction().focused == Some(node) {
-            cx.view_of(node).reveal(node);
+            let frames = crate::cssom::view::enclosing_frames(cx, node);
+            let view = cx.view_of(node);
+            if frames.is_empty() {
+                view.reveal(node);
+            } else {
+                view.scroll_into_view_through(node, [Alignment::CenterIfHidden; 2], Behavior::Auto, &frames);
+            }
         }
     }
     Ok(Value::Undefined)
