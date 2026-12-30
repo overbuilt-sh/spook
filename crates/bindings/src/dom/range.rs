@@ -1120,14 +1120,39 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
     let fragment = extract(cx, &range, Extract::Copy).ok()??;
     // cloneContents stops below the common ancestor. Restore only the
     // enclosing inline context, never unselected children or the editor.
-    let (wrappers, table, list) = {
+    let (wrappers, table, list, quote_depth) = {
         let tree = cx.world.document.borrow();
         let common = common_ancestor(&tree, &range);
         let host = crate::editing::host_of(&tree, start.0);
         let mut wrappers = Vec::new();
+        let mut quote_depth = 0;
         if host == crate::editing::host_of(&tree, end.0)
             && !host.is_some_and(|node| crate::editing::takes_only_text(&tree, node))
         {
+            // The range already cloned quotes below its common ancestor.
+            // Restore shared quotes only for block fragments, leaving an
+            // inline excerpt inside a single paragraph inline.
+            let quoted = |n| tree.element(n).is_some_and(|e| e.is_html("blockquote"));
+            if quoted(common)
+                || tree.children(fragment).any(|n| {
+                    tree.element(n).is_some_and(|e| {
+                        e.is_html(&e.name)
+                            && crate::editing::NO_PARAGRAPH_CHILDREN.contains(&e.name.as_str())
+                    })
+                })
+            {
+                for node in std::iter::once(common).chain(tree.ancestors(common)) {
+                    if tree.is_inert(node) {
+                        break;
+                    }
+                    if quoted(node) {
+                        quote_depth += 1;
+                    }
+                    if Some(node) == host {
+                        break;
+                    }
+                }
+            }
             let mut preformatted = false;
             for node in std::iter::once(common).chain(tree.ancestors(common)) {
                 if tree.is_inert(node) {
@@ -1173,7 +1198,7 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
                 wrappers.clear();
             }
         }
-        (wrappers, table_context(&tree, common), list_context(&tree, common, start))
+        (wrappers, table_context(&tree, common), list_context(&tree, common, start), quote_depth)
     };
     for &node in &wrappers {
         let copy = mutation::clone(cx, node, node, false)?;
@@ -1207,6 +1232,12 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
             });
         }
         wrap_clipboard_contents(&mut tree, fragment, wrapper);
+    }
+    // Recreate structure without copying source IDs, attributes or cite URLs.
+    for _ in 0..quote_depth {
+        let data = NodeData::Element(spook_dom::Element::new("blockquote", Vec::new()));
+        let quote = mutation::create_in(cx, fragment, data);
+        wrap_clipboard_contents(&mut cx.world.document.borrow_mut(), fragment, quote);
     }
     let base = cx.world.base_url(start.0);
     crate::html::clipboard::prepare_copy(&mut cx.world.document.borrow_mut(), fragment, &base);

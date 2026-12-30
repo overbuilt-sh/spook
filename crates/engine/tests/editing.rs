@@ -4112,6 +4112,60 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn partial_quoted_paragraphs_keep_shared_quote_depth_on_rich_paste() {
+    for editable in ["", "contenteditable"] {
+        let mut source = load(&format!(
+            "<div {editable}><blockquote cite='https://private.example/outer'><p>before</p>\
+             <blockquote cite='/private' onclick='bad()'><div><p><strong>abc</strong></p>\
+             <p><em>def</em></p></div></blockquote><p>after</p></blockquote></div>"
+        ));
+        run(
+            &mut source,
+            "const s=getSelection(), a=document.querySelector('strong').firstChild,
+             b=document.querySelector('em').firstChild, original=document.body.innerHTML;
+             s.setBaseAndExtent(b,2,a,1)",
+        );
+        let clip = source.copy(false).unwrap();
+        let expected = "<blockquote><blockquote><p><strong>bc</strong></p><p><em>de</em></p>\
+                        </blockquote></blockquote>";
+        assert_eq!(clip.html.as_deref(), Some(expected));
+        assert_eq!(run(&mut source, "document.body.innerHTML===original"), "true");
+        assert!(!clip.text.contains("private"));
+        let mut dest = load("<div id=q contenteditable></div>");
+        run(&mut dest, "q.focus(); getSelection().collapse(q,0)");
+        dest.paste(&clip);
+        assert_eq!(run(&mut dest, "q.innerHTML"), expected);
+        press(&mut dest, "z", COMMAND);
+        assert_eq!(run(&mut dest, "q.innerHTML"), "");
+        press(&mut dest, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut dest, "q.innerHTML"), expected);
+    }
+}
+
+#[test]
+fn quoted_copy_sanitizes_partial_descendants_and_stops_at_the_editor() {
+    let mut page = load(
+        "<blockquote><div id=q contenteditable><blockquote cite='private'><p>abc</p>\
+         <blockquote cite='https://private.example/path' onclick='bad()'>\
+         <p><q cite='/hidden'>def</q></p></blockquote></blockquote></div></blockquote>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), first=q.querySelector('p').firstChild,
+         last=q.querySelector('q').firstChild; s.setBaseAndExtent(first,1,last,2)",
+    );
+    let expected = "<blockquote><p>bc</p><blockquote><p><q>de</q></p></blockquote></blockquote>";
+    assert_eq!(page.copy(false).unwrap().html.as_deref(), Some(expected));
+    run(&mut page, "s.setBaseAndExtent(first,1,first,2)");
+    assert_eq!(page.copy(false).unwrap().html.as_deref(), Some("b"));
+    run(&mut page, "s.selectAllChildren(q)");
+    assert_eq!(
+        page.copy(false).unwrap().html.as_deref(),
+        Some("<blockquote><p>abc</p><blockquote><p><q>def</q></p></blockquote></blockquote>")
+    );
+}
+
+#[test]
 fn copied_code_keeps_tabs_blank_lines_and_escaped_text_in_rich_and_plain_destinations() {
     for editable in ["", "contenteditable"] {
         let mut source = load(&format!(

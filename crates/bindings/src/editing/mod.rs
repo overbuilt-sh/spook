@@ -25,7 +25,7 @@ use undo::{Change, History};
 
 pub use commands::{enabled, execute, is_mixed, state, supported, value};
 pub use nodes::host_of;
-pub(crate) use nodes::{outer_host, takes_only_text};
+pub(crate) use nodes::{NO_PARAGRAPH_CHILDREN, outer_host, takes_only_text};
 
 /// Ordinary caret movement and Selection.modify share the same editor
 /// boundaries. A read-only label inside a message is a single step.
