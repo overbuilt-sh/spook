@@ -987,6 +987,47 @@ fn option_removal_refreshes_live_choices_and_moving_a_group_updates_both_forms()
 }
 
 #[test]
+fn option_bulk_removal_keeps_the_choice_on_the_detached_rows() {
+    for clear in ["host.replaceChildren()", "host.textContent=''", "host.innerHTML=''"] {
+        for tag in ["select", "optgroup", "div"] {
+            let mut page = page("<form id=f><select id=s name=place></select></form>");
+            let result = page.run(&format!(
+                "const host='{tag}'==='select'?s:document.createElement('{tag}');
+                 if (host!==s) s.append(host,new Option('Other'));
+                 const rows=['Red','Green','Blue','Gold'].map(x=>new Option(x));
+                 host.append(...rows); s.selectedIndex=1;
+                 const choices=s.selectedOptions;
+                 const log=()=>console.log(s.value||'-',choices.length,rows.map(r=>+r.selected).join(''));
+                 log(); {clear}; log(); host.append(...rows); log();
+                 console.log(new FormData(f).get('place'));"
+            ));
+            let during = if tag == "select" { "- 0" } else { "Other 1" };
+            assert_eq!(
+                result,
+                format!("Green 1 0100\n{during} 0100\nGreen 1 0100\nGreen"),
+                "{tag}: {clear}"
+            );
+        }
+    }
+}
+
+#[test]
+fn option_bulk_removal_preserves_defaults_while_individual_removals_pick_a_fallback() {
+    let mut page = page("<select id=s><option>A<option selected>B<option>C</select>");
+    let result = page.run(
+        "const rows=[...s.options];
+         s.replaceChildren(new Option('New'));
+         console.log(s.value,rows.map(r=>+r.selected).join(''));
+         s.append(...rows); console.log(s.value);
+         rows[1].remove(); console.log(s.value,rows[1].selected);
+         s.options[0].remove(); console.log(s.value,rows[0].selected);
+         rows[0].textContent='Alpha'; console.log(s.value);
+         rows[0].remove(); console.log(s.value,rows[2].selected);",
+    );
+    assert_eq!(result, "New 010\nB\nNew true\nA true\nAlpha\nC true");
+}
+
+#[test]
 fn option_collections_ignore_nested_lists_separators_and_extra_groups() {
     let mut page = page("<form id=f><select multiple name=item id=s></select></form>");
     let result = page.run(
