@@ -351,6 +351,8 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
             if feed.is_some() {
                 parser.keep_open();
             }
+            // Whoever loaded the page has looked at it on the way.
+            parser.set_known();
             AnyParser::Html(Box::new(parser))
         };
         window.scripts.feed.replace(feed);

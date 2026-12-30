@@ -326,6 +326,7 @@ fn stream(
         if feed.as_ref().is_some_and(|feed| !feed.is_read()) {
             return;
         }
+        ahead.encoding = *encoding;
         ahead.push(&text);
         match &feed {
             Some(feed) => {
@@ -406,6 +407,7 @@ fn parse_as(
     network.set_document(url.clone());
     let ahead = if content_type == "text/html" {
         let mut ahead = Lookahead::new(url.clone(), network.clone());
+        ahead.encoding = encoding;
         ahead.push(&markup);
         ahead
     } else {

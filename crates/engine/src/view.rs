@@ -22,6 +22,7 @@ use crate::glide::{Glide, STEP};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::laid::Laid;
 use crate::loader;
+use crate::lookahead::{Bases, Lookahead, Spent};
 use crate::motion::Motion;
 use crate::network::{Network, Session, Signal};
 use crate::page::NoticeOrder;
@@ -291,6 +292,8 @@ pub struct View {
     answers: Receiver<Answer>,
     navigations: RefCell<Vec<Navigation>>,
     pub prefetched: RefCell<Prefetched>,
+    /// Looks at what the parser cannot get to yet, and how much that asked for.
+    lookahead: RefCell<(Option<Lookahead>, Spent)>,
     messages: RefCell<Vec<Message>>,
     /// When there is something to do again.
     due: Cell<Option<Instant>>,
@@ -494,6 +497,7 @@ impl View {
             answers,
             navigations: RefCell::default(),
             prefetched: RefCell::default(),
+            lookahead: RefCell::default(),
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
@@ -3299,6 +3303,32 @@ impl Embedder for View {
 
     fn preload(&self, request: Request) {
         self.network.start_early(request);
+    }
+
+    fn look_ahead(&self, ahead: Option<spook_html::Ahead>) {
+        let Some(spook_html::Ahead { written, all, more, has_sets }) = ahead else {
+            self.lookahead.borrow_mut().0 = None;
+            return;
+        };
+        // Finding out how large a frame is can take a layout.
+        let screen = has_sets.then(|| self.screen());
+        let bases = Bases {
+            fallback: self.url.borrow().clone(),
+            now: self.base(),
+            is_final: self.document.borrow().base(self.root).is_some(),
+        };
+        let start = |parts| Lookahead::behind(parts, bases.clone(), self.encoding, self.network.clone());
+        let is_known = |source: &PictureSource| self.images.borrow().known(source).is_some();
+        let (stream, spent) = &mut *self.lookahead.borrow_mut();
+        if let Some(parts) = written {
+            start(parts).go_on("", screen, spent, &is_known);
+        }
+        if let Some(parts) = all {
+            *stream = Some(start(parts));
+        }
+        if let Some(stream) = stream {
+            stream.go_on(&more, screen, spent, &is_known);
+        }
     }
 
     fn preload_state(&self, request: &Request) -> Option<bool> {
