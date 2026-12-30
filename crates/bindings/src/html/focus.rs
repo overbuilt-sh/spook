@@ -385,7 +385,9 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret, superse
     cx.world.input.marker.set(None);
     let targets = [old, new].map(|n| n.and_then(|n| cx.wrap(n).ok()));
     cx.hold(&targets.iter().flatten().copied().collect::<Vec<_>>());
-    super::input::commit(cx);
+    if !super::input::commit(cx) {
+        return;
+    }
     // A change listener can already have moved focus, including to a field
     // that needs correcting. It has also taken care of the old field's blur.
     let current = cx.world.document.borrow().interaction();

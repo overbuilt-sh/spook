@@ -1660,8 +1660,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     }
     match key.key.as_str() {
         "Enter" if !is_area => {
-            commit(cx);
-            if cx.world.document.borrow().interaction().focused == Some(node) {
+            if commit(cx) && cx.world.document.borrow().interaction().focused == Some(node) {
                 remember_value(cx);
                 date::finish_part(cx, node);
                 if !cx.world.document.borrow().is_disabled(node) {
@@ -2209,20 +2208,21 @@ fn remember_value(cx: &Cx) -> Option<NodeId> {
 }
 
 /// Sends a `change` event if the user changed the control that had the focus.
-pub fn commit(cx: &mut Cx) {
+/// Returns false if a listener started a new focus session, even on the same node.
+pub fn commit(cx: &mut Cx) -> bool {
     let pending = cx.world.input.before.borrow().as_ref().map(|(id, _)| *id);
-    let Some(node) = pending else { return };
+    let Some(node) = pending else { return true };
     // A compositionend listener can reset the pending edit or move focus.
     // Leave the edit available to those steps and never take another field's.
     let focus = cx.world.input.focus_revision.get();
     end_composing(cx, node);
     let input = &cx.world.input;
     if input.focus_revision.get() != focus {
-        return;
+        return false;
     }
-    let Some((_, before)) = input.before.borrow_mut().take_if(|(id, _)| *id == node) else { return };
+    let Some((_, before)) = input.before.borrow_mut().take_if(|(id, _)| *id == node) else { return true };
     if !input.edited.take() {
-        return;
+        return true;
     }
     // Typing and then deleting the text counts as interaction even though
     // the final value does not warrant a change event.
@@ -2234,6 +2234,7 @@ pub fn commit(cx: &mut Cx) {
     if is_changed {
         events::fire_at(cx, node, "change", true, false);
     }
+    cx.world.input.focus_revision.get() == focus
 }
 
 #[cfg(test)]

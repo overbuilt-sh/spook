@@ -2929,6 +2929,49 @@ fn enter_and_live_default_styles_follow_the_same_button() {
 }
 
 #[test]
+fn reentrant_composition_end_blur_preserves_refocus_and_the_next_change() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for leave in ["q.blur()", "targetField.focus()"] {
+            let mut page = load(&format!("{field}<input id=other value=stay><input id=targetField>"));
+            run(
+                &mut page,
+                "q.value='old'; q.focus(); q.select();
+                 const changes=[]; let ends=0, blurs=0;
+                 q.onchange=()=>changes.push(q.value); q.onblur=()=>blurs++;
+                 q.addEventListener('compositionend',()=>{
+                   ends++; other.focus(); q.focus(); q.setSelectionRange(1,3,'backward')
+                 })",
+            );
+            page.compose("A😀B", Some((1, 5)), false);
+            run(&mut page, leave);
+            let state = "[document.activeElement.id,q.value,other.value,targetField.value,
+                          q.selectionStart,q.selectionEnd,q.selectionDirection,ends,blurs,changes].join('|')";
+            assert_eq!(run(&mut page, state), "q|A😀B|stay||1|3|backward|1|1|A😀B", "{field} {leave}");
+            // Losing the refocused field's baseline would suppress this change.
+            write(&mut page, "X");
+            assert_eq!(run(&mut page, "changes.join()"), "A😀B");
+            let after = "targetField.focus(); [document.activeElement.id,q.value,ends,blurs,changes].join()";
+            assert_eq!(run(&mut page, after), "targetField,AXB,1,2,A😀B,AXB");
+        }
+    }
+}
+
+#[test]
+fn enter_does_not_submit_after_a_change_listener_refocuses_the_field() {
+    let mut page = load("<form id=f><input id=q><button>go</button></form><input id=other>");
+    run(
+        &mut page,
+        "let submits=0; f.onsubmit=e=>{e.preventDefault(); submits++};
+         q.addEventListener('change',()=>{other.focus(); q.focus()},{once:true}); q.focus()",
+    );
+    write(&mut page, "a");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "[document.activeElement.id,q.value,submits].join()"), "q,a,0");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "submits"), "1");
+}
+
+#[test]
 fn resetting_while_composition_ends_does_not_reveal_validation() {
     let mut page = load("<form id=f><input required id=q></form>");
     run(
