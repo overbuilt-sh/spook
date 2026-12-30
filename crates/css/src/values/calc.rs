@@ -83,6 +83,11 @@ impl Calc {
         self.all(&|length| matches!(length, Length::Percent(_)))
     }
 
+    /// Whether its lengths mean the same for every element.
+    pub fn is_absolute(&self) -> bool {
+        self.all(&|length| matches!(length, Length::Px(_) | Length::Percent(_)))
+    }
+
     /// Whether something is true for every leaf.
     fn all(&self, is_so: &impl Fn(&Length) -> bool) -> bool {
         let all = |list: &[Self]| list.iter().all(|calc| calc.all(is_so));

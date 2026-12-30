@@ -13,7 +13,7 @@ use crate::{ComputedStyle, LengthPercentage};
 pub const MAX_COMPONENTS: usize = crate::cascade::MAX_TOKENS;
 pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
-fn tokens_for_value(text: &str) -> Option<Vec<Token>> {
+pub(crate) fn tokens_for_value(text: &str) -> Option<Vec<Token>> {
     if text.len() > MAX_TEXT_BYTES {
         return None;
     }

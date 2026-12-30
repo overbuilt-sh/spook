@@ -80,6 +80,16 @@ impl Extent {
         Some(Self { length, written })
     }
 
+    /// The same without how it was written, unless it depends on an element.
+    fn absolute(&self) -> Option<Self> {
+        let is_absolute = match &self.length {
+            Length::Px(_) | Length::Percent(_) => true,
+            Length::Calc(calc) => calc.is_absolute(),
+            _ => false,
+        };
+        is_absolute.then(|| self.computed().into())
+    }
+
     /// The length once nothing but percentages is left to resolve.
     pub fn computed(&self) -> LengthPercentage {
         match &self.length {
@@ -330,6 +340,47 @@ pub fn range(cursor: &mut Cursor) -> Option<[RangeEdge; 2]> {
     let name = start.as_ref().and_then(|point| point.name);
     let end = name.map(|name| RangePoint { name: Some(name), offset: Extent::percent(100.0) });
     Some([start, end])
+}
+
+/// Reads all that a script says with something, where nothing may depend on an
+/// element.
+fn read_all<T>(text: &str, read: impl FnOnce(&mut Cursor) -> Option<T>) -> Option<T> {
+    let tokens = crate::typed::tokens_for_value(text)?;
+    let mut cursor = Cursor::new(&tokens);
+    cursor.trim();
+    let found = read(&mut cursor)?;
+    cursor.skip_whitespace();
+    cursor.is_empty().then_some(found)
+}
+
+pub fn extent_of(text: &str) -> Option<Extent> {
+    read_all(text, Extent::parse)?.absolute()
+}
+
+/// See [`range_edge`].
+pub fn range_edge_of(text: &str, usual: f32) -> Option<RangeEdge> {
+    let Some(mut point) = read_all(text, |cursor| range_edge(cursor, usual))? else { return Some(None) };
+    point.offset = point.offset.absolute()?;
+    Some(Some(point))
+}
+
+pub fn inset_of(text: &str) -> Option<Inset> {
+    let mut found = read_all(text, inset)?;
+    for side in found.iter_mut().flatten() {
+        *side = side.absolute()?;
+    }
+    Some(found)
+}
+
+/// The same point for something this many times as large.
+pub fn zoomed_edge(edge: &RangeEdge, by: f32) -> RangeEdge {
+    edge.as_ref().map(|RangePoint { name, offset }| {
+        let mut offset = offset.clone();
+        if by != 1.0 {
+            offset.zoom(by);
+        }
+        RangePoint { name: *name, offset }
+    })
 }
 
 pub fn scope(mut cursor: Cursor) -> Option<Scope> {
