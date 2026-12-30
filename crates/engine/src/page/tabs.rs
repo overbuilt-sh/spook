@@ -2,6 +2,8 @@
 
 use super::asks::Asks;
 use super::{NavigationKind, Page};
+use crate::find::Search;
+use crate::loader;
 use crate::network::Signal;
 use spook_bindings::{Errand, NewTab, Post, Tab};
 use spook_net::policies::isolation::{Opener, separates};
@@ -161,13 +163,15 @@ impl Page {
         let errands = self.tabs.own.borrow().errands();
         for errand in errands {
             match errand {
-                Errand::Navigate { request, replace } => {
+                Errand::Navigate { mut request, replace, text } => {
                     let kind = match replace {
                         true => NavigationKind::Replace(None),
                         false => NavigationKind::New(None),
                     };
                     if matches!(request.url.scheme(), "http" | "https" | "file") {
-                        self.start(request, kind);
+                        loader::strip_directive(&mut request.url);
+                        let text = text.and_then(|text| Search::directives(&text));
+                        self.start_with_text(request, kind, text);
                     }
                 }
                 Errand::Close => self.wishes.push(Wish::Close),
