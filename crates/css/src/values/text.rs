@@ -206,6 +206,35 @@ impl TextWrapStyle {
     }
 }
 
+/// Space before lines: <https://drafts.csswg.org/css-text/#text-indent-property>
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextIndent<L = LengthPercentage> {
+    pub length: L,
+    /// Whether it goes before all the other lines instead.
+    pub hanging: bool,
+    /// Whether lines after a forced break count as first lines too.
+    pub each_line: bool,
+    /// Whether this is for text that follows other blocks of the same
+    /// container, so that the first line of that is elsewhere. Not a property.
+    pub continues: bool,
+}
+
+impl Default for TextIndent {
+    fn default() -> Self {
+        Self { length: LengthPercentage::ZERO, hanging: false, each_line: false, continues: false }
+    }
+}
+
+impl TextIndent {
+    /// The space before the first line, before lines after a forced break, and
+    /// before all others, for a block of some width.
+    pub fn starts(&self, width: f32) -> [f32; 3] {
+        let length = self.length.resolve(width);
+        [!self.continues || self.each_line, self.each_line, false]
+            .map(|is_first| if is_first != self.hanging { length } else { 0.0 })
+    }
+}
+
 /// Where white space is trimmed: <https://drafts.csswg.org/css-text-4/#white-space-trim>
 ///
 /// Bits are in the order the keywords are written.

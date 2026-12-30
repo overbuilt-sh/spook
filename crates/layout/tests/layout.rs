@@ -508,6 +508,40 @@ fn text_indent_and_justify() {
 }
 
 #[test]
+fn text_indent_can_be_for_other_lines() {
+    let lefts = |indent: &str, html: &str| {
+        let css = format!("#t{{width:80px;text-indent:{indent}}}");
+        texts(&css, html).iter().map(|text| text[0]).collect::<Vec<_>>()
+    };
+    // One line that wraps, and one after a forced break.
+    let html = "<p id=t>aaaa bbbb<br>cccc";
+    assert_eq!(lefts("30px", html), [30.0, 0.0, 0.0]);
+    assert_eq!(lefts("30px each-line", html), [30.0, 0.0, 30.0]);
+    assert_eq!(lefts("30px hanging", html), [0.0, 30.0, 30.0]);
+    assert_eq!(lefts("30px hanging each-line", html), [0.0, 30.0, 0.0]);
+    assert_eq!(lefts("30px hanging", "<p id=t dir=rtl>aaaa bbbb"), [40.0, 10.0]);
+    // Text after a block is not on the first line of the container.
+    let html = "<div id=t>aa<div>bb</div>cc</div>";
+    assert_eq!(lefts("30px", html), [30.0, 30.0, 0.0]);
+    assert_eq!(lefts("30px each-line", html), [30.0, 30.0, 30.0]);
+    assert_eq!(lefts("30px hanging", html), [0.0, 0.0, 30.0]);
+    assert_eq!(lefts("30px", "<div id=t><div>bb</div>cc</div>"), [30.0, 0.0]);
+    assert_eq!(lefts("30px", "<div id=t>aa<b><div>bb</div></b>cc</div>"), [30.0, 30.0, 0.0]);
+}
+
+#[test]
+fn text_indent_counts_for_the_width_of_lines_that_have_it() {
+    let width = |css: &str, html: &str| boxes(&format!("#t{{{css}}}"), html, "t")[0][2];
+    let html = "<p id=t>aaaa<br>bb";
+    assert_eq!(width("width:max-content;text-indent:30px", html), 70.0);
+    assert_eq!(width("width:max-content;text-indent:30px hanging", html), 50.0);
+    assert_eq!(width("width:max-content;text-indent:90px each-line", "<p id=t>aaaa<br>"), 130.0);
+    assert_eq!(width("width:min-content;text-indent:30px hanging", "<p id=t>aaaa bbbb"), 70.0);
+    // No line has it.
+    assert_eq!(width("width:min-content;text-indent:90px hanging", "<p id=t>aaaa"), 40.0);
+}
+
+#[test]
 fn image_sizes() {
     let size = |css: &str| boxes(&format!("img{{{css}}}"), "<p><img id=t>", "t")[0][2..].to_vec();
     assert_eq!(size(""), [40.0, 20.0]);

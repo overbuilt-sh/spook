@@ -30,7 +30,7 @@ use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::{SvgColor, SvgStyle};
-use crate::values::text::TabSize;
+use crate::values::text::{TabSize, TextIndent};
 use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
@@ -125,7 +125,7 @@ pub struct ComputedStyle {
     /// `None` is `auto`.
     pub quotes: Option<Quotes>,
     pub visible: bool,
-    pub text_indent: LengthPercentage,
+    pub text_indent: TextIndent,
     pub together: TogetherLines,
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
@@ -501,7 +501,7 @@ impl Default for ComputedStyle {
             list_image: None,
             quotes: None,
             visible: true,
-            text_indent: LengthPercentage::ZERO,
+            text_indent: TextIndent::default(),
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
             interactivity_inert: Some(false),
@@ -2251,7 +2251,17 @@ impl ComputedStyle {
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
             (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
-            (Longhand::TextIndent, _) => self.text_indent = length(),
+            (Longhand::TextIndent, Value::TextIndent(indent)) => {
+                self.text_indent = TextIndent {
+                    length: context.length(&indent.length, font_size),
+                    hanging: indent.hanging,
+                    each_line: indent.each_line,
+                    continues: false,
+                };
+            }
+            (Longhand::TextIndent, _) => {
+                self.text_indent = TextIndent { length: length(), ..TextIndent::default() };
+            }
             (Longhand::Width, _) => self.width = size(),
             (Longhand::Height, _) => self.height = size(),
             (Longhand::MinWidth, _) => self.min_width = size(),

@@ -10,6 +10,7 @@ use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item};
 use crate::replaced::Proportion;
 use crate::{Cut, Fragment, FragmentContent, Origin, Rect, Segment};
+use spook_css::text::TextIndent;
 use spook_css::transform::TransformStyle;
 use spook_css::writing::Combine;
 use spook_css::{
@@ -388,7 +389,7 @@ fn letter(
     style.writing = WritingMode::HorizontalTb;
     style.line_height = LineHeight::Px(size);
     style.text.letter_spacing = LengthPercentage::ZERO;
-    style.text_indent = LengthPercentage::ZERO;
+    style.text_indent = TextIndent::default();
     style.text_align = TextAlign::Center;
     style.text.align_last = None;
     style.white_space.wraps = false;
