@@ -29,7 +29,7 @@ use crate::values::motion::MotionStyle;
 use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
-use crate::values::svg::SvgStyle;
+use crate::values::svg::{SvgColor, SvgStyle};
 use crate::values::text::TabSize;
 use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
 use crate::values::writing::Orientation;
@@ -136,7 +136,7 @@ pub struct ComputedStyle {
     pub used_user_select: UserSelect,
     pub(super) in_editor: bool,
     pub color_scheme: ColorScheme,
-    pub keep_author_colors: bool,
+    pub(crate) forced_color_adjust: &'static str,
     forced_colors: bool,
     system_text: bool,
     system_background: bool,
@@ -509,7 +509,7 @@ impl Default for ComputedStyle {
             used_user_select: UserSelect::Text,
             in_editor: false,
             color_scheme: ColorScheme::default(),
-            keep_author_colors: false,
+            forced_color_adjust: "auto",
             forced_colors: false,
             system_text: false,
             system_background: false,
@@ -816,7 +816,7 @@ impl Longhand {
 impl ComputedStyle {
     /// Adjust at paint time so descendants opting out inherit the author color.
     pub fn text_paint(&self) -> Color {
-        if self.forced_colors && !self.keep_author_colors && !self.system_text {
+        if self.forced_colors && self.forced_color_adjust == "auto" && !self.system_text {
             Color { a: self.color.a, ..canvas(self.dark)[1] }
         } else {
             self.color
@@ -824,19 +824,33 @@ impl ComputedStyle {
     }
 
     pub fn background_paint(&self) -> Color {
-        if self.forced_colors && !self.keep_author_colors && !self.system_background {
+        if self.forced_colors && self.forced_color_adjust == "auto" && !self.system_background {
             Color { a: self.background_color.a, ..canvas(self.dark)[0] }
         } else {
             self.background_color
         }
     }
 
+    /// Resolve inherited SVG paint on the consuming element. A paint server
+    /// calls this only for its fallback when the resource cannot be used.
+    pub fn svg_paint(&self, paint: &SvgColor) -> Option<Color> {
+        match paint {
+            SvgColor::Current => Some(self.text_paint()),
+            SvgColor::Color(color) | SvgColor::Derived(color)
+                if self.forced_colors && self.forced_color_adjust == "auto" =>
+            {
+                Some(Color { a: color.a, ..canvas(self.dark)[1] })
+            }
+            _ => paint.resolve(self.color),
+        }
+    }
+
     /// Forced colors affect paint, leaving the computed rule colors intact.
     pub fn gap_rule_color(&self, color: Option<Color>) -> Color {
-        if self.forced_colors && !self.keep_author_colors {
-            canvas(self.dark)[1]
-        } else {
-            color.unwrap_or(self.color)
+        match color {
+            None => self.text_paint(),
+            Some(_) if self.forced_colors && self.forced_color_adjust == "auto" => canvas(self.dark)[1],
+            Some(color) => color,
         }
     }
 
@@ -885,7 +899,7 @@ impl ComputedStyle {
             },
             in_editor: parent.in_editor,
             color_scheme: parent.color_scheme.clone(),
-            keep_author_colors: parent.keep_author_colors,
+            forced_color_adjust: parent.forced_color_adjust,
             forced_colors: parent.forced_colors,
             dark: parent.dark,
             cursor: parent.cursor,
@@ -1213,12 +1227,20 @@ impl ComputedStyle {
         }
         // Font size first, as `em` lengths depend on it, then color for
         // `currentcolor`, then everything else.
-        for pass in [Longhand::FontSize, Longhand::Color] {
+        for pass in [Longhand::FontSize, Longhand::ForcedColorAdjust, Longhand::Color] {
             if let Some(winner) = declarations.iter().rev().find(|d| d.property == pass) {
                 style.apply(winner, &context);
             }
             if root.is_none() {
                 context.root_font_size = style.font_size;
+            }
+        }
+        // Embedded SVG inherits the parent's used foreground, but keeps
+        // explicit artwork colors. Resolve before other currentColor uses.
+        if style.forced_colors && style.forced_color_adjust == "preserve-parent-color" && root.is_some() {
+            let color = declarations.iter().rev().find(|d| d.property == Longhand::Color);
+            if color.is_none_or(|d| matches!(d.value, Value::Inherit | Value::Unset | Value::CurrentColor)) {
+                style.color = parent.text_paint();
             }
         }
         let is_font = |p: Longhand| {
@@ -1272,7 +1294,11 @@ impl ComputedStyle {
             let property = declaration.property;
             let is_done = matches!(
                 property,
-                Longhand::FontSize | Longhand::Color | Longhand::LineHeight | Longhand::Zoom
+                Longhand::FontSize
+                    | Longhand::Color
+                    | Longhand::LineHeight
+                    | Longhand::Zoom
+                    | Longhand::ForcedColorAdjust
             );
             if !is_done && !is_font(property) {
                 style.apply(declaration, &context);
@@ -2214,7 +2240,7 @@ impl ComputedStyle {
                 };
             }
             // This was the first thing to do.
-            (Longhand::ForcedColorAdjust, Value::Flag(keep)) => self.keep_author_colors = *keep,
+            (Longhand::ForcedColorAdjust, Value::RuleKeyword(mode)) => self.forced_color_adjust = mode,
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
@@ -2729,7 +2755,7 @@ impl ComputedStyle {
             Longhand::UserSelect => self.user_select = from.user_select,
             // This was the first thing to do.
             Longhand::ColorScheme => {}
-            Longhand::ForcedColorAdjust => self.keep_author_colors = from.keep_author_colors,
+            Longhand::ForcedColorAdjust => self.forced_color_adjust = from.forced_color_adjust,
             Longhand::Appearance => self.appearance = from.appearance,
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,

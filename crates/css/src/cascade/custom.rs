@@ -14,6 +14,7 @@ use crate::syntax::{Cursor, Token};
 use crate::values::mix::How;
 use crate::values::motion::Composite;
 use crate::values::registered::Registration;
+use crate::values::svg::{SvgColor, SvgValue};
 use crate::values::typed::{Measure, Needs, absolute_length, is_independent};
 use crate::values::{
     Declaration, Length, LengthPercentage, Longhand, Unparsed, Value, parse_property, scheme,
@@ -542,8 +543,10 @@ impl Substitutions {
         let facts = Facts { place: Some(&place), ..known.facts };
         let result = substitute(&unparsed.tokens, &mut Known { facts, ..*known });
         if let Some((tokens, _)) = result {
-            let system = matches!(unparsed.property.as_str(), "color" | "background" | "background-color")
-                && scheme::uses_system_color(&tokens, dark);
+            let system = matches!(
+                unparsed.property.as_str(),
+                "color" | "background" | "background-color" | "fill" | "stroke"
+            ) && scheme::uses_system_color(&tokens, dark);
             let tokens = match scheme::has_two_sides(&unparsed.property, &tokens) {
                 true => scheme::one_side(&tokens, dark),
                 false => tokens,
@@ -556,6 +559,12 @@ impl Substitutions {
                         && let Value::Color(color) = declaration.value
                     {
                         declaration.value = Value::SystemColor(color);
+                    }
+                    if let Value::Svg(SvgValue::Color(paint) | SvgValue::Server(_, Some(paint))) =
+                        &mut declaration.value
+                        && let SvgColor::Color(color) = *paint
+                    {
+                        *paint = SvgColor::System(color);
                     }
                 }
             }

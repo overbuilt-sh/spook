@@ -1434,7 +1434,10 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
         Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
         Longhand::ColorScheme => Value::ColorScheme(ColorScheme::parse(&mut cursor)?),
-        Longhand::ForcedColorAdjust => flag(&mut cursor, "none", "auto")?,
+        Longhand::ForcedColorAdjust => {
+            let values = ["auto", "none", "preserve-parent-color"].map(|s| (s, Value::RuleKeyword(s)));
+            keyword(&mut cursor, &values)?
+        }
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         Longhand::Interactivity => Value::Flag(keyword(&mut cursor, &[("auto", false), ("inert", true)])?),
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
