@@ -448,9 +448,13 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         if !navigation::is_wanted(&window, &entry.id) {
             continue;
         }
+        // navigate and earlier popstate handlers can truncate forward history.
+        // Never apply a discarded snapshot or load its URL in a surviving frame.
+        let Some(place) = navigable.entries.place_of(&entry.id) else { continue };
+        let entry = navigable.entries.all.borrow()[place].clone();
         if entry.document == window.serial {
             let from = navigable.entries.current();
-            navigable.entries.at.set(navigable.entries.place_of(&entry.id).unwrap_or(0));
+            navigable.entries.at.set(place);
             cx.in_realm(window.realm, |cx| history::traversed(cx, &entry, from.as_ref()));
         } else {
             let trip = Trip { kind: Some(Kind::Traverse(entry.id.clone())), ..Trip::default() };

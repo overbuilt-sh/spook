@@ -436,6 +436,87 @@ fn child_history_checks_the_effective_origin_even_at_the_same_url() {
 }
 
 #[test]
+fn live_frame_traversal_preserves_parent_state_after_a_sibling_is_removed() {
+    let mut page = load("/app");
+    page.evaluate(
+        "const shared = { n: 1 }, source = { left: shared, right: shared };
+         source.self = source;
+         history.replaceState(source, '', '#parent');
+         const cached = history.state;
+         cached.left.n = 7;
+         function addFrame(path) {
+             const f = document.createElement('iframe');
+             f.src = path; document.body.append(f); return f;
+         }
+         const gone = addFrame('/gone'), live = addFrame('/live'); 0",
+    )
+    .unwrap();
+    expect(&mut page, "[gone.contentDocument.title, live.contentDocument.title].join()", "/gone,/live");
+    page.wait();
+    page.evaluate(
+        "const w = live.contentWindow, doc = w.document;
+         w.history.replaceState({ n: 1 }, '', '#one');
+         gone.contentWindow.history.pushState(3, '', '#discard');
+         w.history.pushState({ n: 2 }, '', '#two');
+         gone.remove();
+         const blank = addFrame('about:blank?mode=1#start');
+         try { blank.contentWindow.history.replaceState(null, '', 'about:blank?mode=2') }
+         catch (e) { log.push(e.name) }
+         onpopstate = onhashchange = () => log.push('parent');
+         w.onpopstate = e => log.push(w.location.hash, e.state.n, e.state === w.history.state,
+             history.state === cached);
+         w.onhashchange = () => log.push('hash'); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok("SecurityError,#one,1,true,true,hash"));
+    page.go_forward();
+    page.wait();
+    let state = "[log.slice(5).join(), w.document === doc, history.state === cached,
+        cached.self === cached, cached.right.n, shared.n, location.hash, history.length,
+        blank.contentDocument.URL].join()";
+    assert_eq!(
+        page.evaluate(state).as_deref(),
+        Ok("#two,2,true,true,hash,true,true,true,7,1,#parent,2,about:blank?mode=1#start")
+    );
+}
+
+#[test]
+fn a_parent_push_during_child_navigation_discards_the_forward_snapshot() {
+    let mut page = open_child(with_form(""));
+    page.evaluate(
+        "const frame = child.document.createElement('iframe');
+         frame.src = '/nested'; child.document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/nested");
+    page.wait();
+    page.evaluate(
+        "const w = frame.contentWindow;
+         w.history.replaceState({ n: 1 }, '', '#one');
+         w.history.pushState({ n: 2 }, '', '#two');
+         child.history.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "w.location.hash", "#one");
+    page.wait();
+    page.evaluate(
+        "const first = w.history.state;
+         w.onpopstate = () => log.push('stale');
+         w.navigation.onnavigate = () => child.history.pushState(3, '', '#branch');
+         child.history.forward(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "child.location.hash", "#branch");
+    page.wait();
+    let state = "[w.location.hash, w.history.state === first, child.history.state,
+        child.history.length, log.length].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("#one,true,3,2,0"));
+}
+
+#[test]
 fn back_skips_removed_frame_steps_and_keeps_the_replacement() {
     let mut page = load("/top");
     page.evaluate(
