@@ -1617,6 +1617,7 @@ impl View {
                 | Display::InlineGridLanes
                 | Display::InlineGridLanesPair => 0,
                 Display::InlineTable | Display::InlineMath | Display::Cell => 0,
+                _ if styles.map().is_skipped(document, node) => return None,
                 _ if is_paragraph => 2,
                 _ => 1,
             })

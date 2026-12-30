@@ -80,6 +80,21 @@ impl StyleMap {
         self.entry(*id).map(|entry| &entry.style)
     }
 
+    /// Whether something does not show because an element around it skips what
+    /// is in it, or is a closed `<details>`.
+    pub fn is_skipped(&self, document: &Document, node: NodeId) -> bool {
+        let mut inner = node;
+        while let Some(outer) = document.flat_parent(inner) {
+            let skips =
+                |style: &Rc<ComputedStyle>| style.skips_content() || style.folds_away(document, inner);
+            if self.get(&outer).is_some_and(skips) {
+                return true;
+            }
+            inner = outer;
+        }
+        false
+    }
+
     pub fn reading_candidates(&self) -> impl Iterator<Item = (NodeId, &Rc<ComputedStyle>)> {
         self.reading.iter().filter_map(|id| Some((*id, self.get(id)?)))
     }

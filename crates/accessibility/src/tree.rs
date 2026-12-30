@@ -456,6 +456,9 @@ impl Builder<'_, '_> {
             self.part(node, Part::Marker, inside, &mut children);
             self.part(node, Part::Before, inside, &mut children);
             for child in reader.children(node) {
+                if reader.folds_away(node, child) {
+                    continue;
+                }
                 self.add(child, inside, &mut children);
             }
             self.part(node, Part::After, inside, &mut children);

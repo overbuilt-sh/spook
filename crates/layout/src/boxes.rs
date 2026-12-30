@@ -838,7 +838,9 @@ impl Builder<'_> {
             }
             if !style.skips_content() && !style.overflow_x.scrolls() && !style.overflow_y.scrolls() {
                 let from = pending.len();
-                pending.extend(self.document.flat_children(id));
+                let document = self.document;
+                pending
+                    .extend(document.flat_children(id).filter(|child| !style.folds_away(document, *child)));
                 pending[from..].reverse();
             }
         }
