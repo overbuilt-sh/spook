@@ -2778,6 +2778,47 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn page_copies_keep_nonbreaking_spaces_only_in_the_rich_fragment() {
+    let mut page =
+        load("<div contenteditable id=q><b>A&nbsp; B&nbsp;C&#8239;D</b></div><textarea id=t></textarea>");
+    let original = "A\u{a0} B\u{a0}C\u{202f}D";
+    let plain = "A  B C\u{202f}D";
+    run(&mut page, "q.focus();const s=getSelection();s.selectAllChildren(q)");
+    let clip = page.copy(false).unwrap();
+    assert_eq!(clip.text, plain);
+    assert_eq!(clip.html.as_deref(), Some("<b>A&nbsp; B&nbsp;C\u{202f}D</b>"));
+    assert_eq!(run(&mut page, "String(s)"), original);
+    assert_eq!(run(&mut page, "String(s.getRangeAt(0))"), original);
+    run(&mut page, "q.oncut=e=>e.preventDefault()");
+    assert!(page.copy(true).is_none());
+    assert_eq!(run(&mut page, "q.textContent"), original);
+    run(&mut page, "q.oncut=null");
+    assert_eq!(page.copy(true).unwrap(), clip);
+    assert_eq!(run(&mut page, "q.textContent"), "");
+    run(&mut page, "t.focus()");
+    page.paste(&clip);
+    assert_eq!(run(&mut page, "t.value"), plain);
+}
+
+#[test]
+fn copying_a_field_or_custom_clipboard_text_preserves_literal_spaces() {
+    let mut page = load("<input id=a><textarea id=b></textarea><div id=q contenteditable>custom</div>");
+    let value = "A\u{a0}B\u{202f}C";
+    for field in ["a", "b"] {
+        run(&mut page, &format!("{field}.value='{value}';{field}.focus();{field}.select()"));
+        assert_eq!(page.copy(false).unwrap().text, value);
+        assert_eq!(page.copy(true).unwrap().text, value);
+        assert_eq!(run(&mut page, &format!("{field}.value")), "");
+    }
+    run(
+        &mut page,
+        "q.focus();getSelection().selectAllChildren(q);
+         q.oncopy=e=>{e.preventDefault();e.clipboardData.setData('text/plain','A\\u00a0B\\u202fC')}",
+    );
+    assert_eq!(page.copy(false).unwrap().text, value);
+}
+
+#[test]
 fn text_and_markup_are_pasted() {
     let mut page = load(&format!("<div id=e contenteditable>ab</div>{SCRIPT}"));
     page.click(13.0, 15.0);

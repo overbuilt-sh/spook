@@ -1770,7 +1770,7 @@ impl Page {
     /// make it something else.
     pub fn copy(&mut self, cut: bool) -> Option<Clip> {
         let Some(Scripts { vm, world }) = &mut self.shown.scripts else {
-            return self.shown.view.copied_text().map(Clip::from);
+            return self.shown.view.copied_text().map(|text| Clip::from_selection(text, None));
         };
         measure(Stage::Script, || input::copy(vm, world, cut));
         self.after_scripts();
