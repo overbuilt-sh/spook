@@ -71,7 +71,9 @@ impl Ongoing {
     /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#process-scroll-behavior>
     pub fn scroll(&self, cx: &Cx, window: &Window) {
         self.stage.set(Stage::Scrolled);
-        if matches!(*self.kind.borrow(), Kind::New | Kind::Replace) {
+        // An intercepted reload targets the current fragment in the updated
+        // document. Only traversal restores a saved scroll position.
+        if !matches!(*self.kind.borrow(), Kind::Traverse(_)) {
             window.view.scroll_to_fragment(self.url.borrow().fragment().unwrap_or(""));
         } else if Rc::ptr_eq(&window.navigable, &cx.world.main()) {
             window.view.navigate(Navigation::RestoreScroll);

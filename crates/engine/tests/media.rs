@@ -1126,6 +1126,45 @@ fn horizontal_ruby_paints_above_the_base_without_intercepting_hits() {
 }
 
 #[test]
+fn overlapping_file_regions_reanchor_on_resize_and_reveal_the_surviving_track() {
+    const PAGE: &str = "<style>
+        body { margin:0 } video { display:block; width:100vw; height:100vh }
+        ::cue { background:transparent; color:transparent; font:16px/36px monospace }
+        ::cue(b) { background:red } ::cue(i) { background:lime }
+        </style><video src=vp9.webm><track src=region.vtt><track src=region.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    page.resize(400.0, 300.0);
+    let setup = "window.v = document.querySelector('video');
+        const tracks = Array.from(v.querySelectorAll('track'));
+        await Promise.all(tracks.map(el => new Promise(done => {
+            el.onload = done; el.track.mode = 'showing'; if (el.readyState === 2) done();
+        })));
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        for (const [i, el] of tracks.entries()) {
+            const c = el.track.activeCues[0], r = c.region;
+            r.regionAnchorX = r.regionAnchorY = r.viewportAnchorX = r.viewportAnchorY = 50;
+            c.text = i ? '<i>MMMM</i>' : '<b>MMMM</b>';
+        }
+        await new Promise(done => setTimeout(done, 0)); return v.textTracks.length";
+    assert_eq!(run(&mut page, setup), "2");
+    let check = |page: &mut Page, w: usize, h: usize, channel: usize| {
+        page.resize(w as f32, h as f32);
+        let mut pixels = vec![0; w * h * 4];
+        page.render(&mut pixels, w as u32, h as u32, 1.0);
+        let rows: Vec<_> = (0..h).filter(|&y| pixels[(y * w + w / 2) * 4 + channel] > 200).collect();
+        let half = h * 3 / 100;
+        assert_eq!(rows, (h / 2 - half..h / 2 + half).collect::<Vec<_>>());
+    };
+    check(&mut page, 400, 300, 1);
+    check(&mut page, 800, 600, 1);
+    let remove = "v.lastElementChild.remove(); await new Promise(done => setTimeout(done, 0));
+        return [v.textTracks.length, document.elementFromPoint(400, 300) === v]";
+    assert_eq!(run(&mut page, remove), "1,true");
+    check(&mut page, 800, 600, 0);
+    check(&mut page, 400, 300, 0);
+}
+
+#[test]
 fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
     const PAGE: &str = "<style>
         body { margin: 0 }

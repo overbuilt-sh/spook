@@ -410,7 +410,10 @@ impl Editor<'_, '_> {
         let fragment = self.parse(markup);
         clipboard::clean(&mut self.cx.world.document.borrow_mut(), fragment);
         let (start, end) = self.ends();
-        if start != end && !self.can_delete_across_blocks(start, end) {
+        if start != end
+            && (formatting_host(self.cx, self.document).is_none()
+                || !self.can_delete_across_blocks(start, end))
+        {
             return;
         }
         if !self.paste_list_items(fragment) {
