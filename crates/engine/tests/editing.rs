@@ -3447,6 +3447,79 @@ fn nested_paste_undo_supersedes_keyboard_deletion_and_preserves_redo() {
 }
 
 #[test]
+fn enter_after_styled_nested_text_splits_then_exits_one_level() {
+    for (outer, inner) in [("ol", "ul"), ("ul", "ol")] {
+        let mut page = load(&format!(
+            "<div id=q contenteditable><{outer}><li>parent<{inner}><li><strong>abc</strong></li>\
+             </{inner}></li><li>tail</li></{outer}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), original=q.innerHTML;
+             s.collapse(q.querySelector('strong').firstChild,3)",
+        );
+        let empty = "<li><strong><br></strong></li>";
+        let split = format!(
+            "<{outer}><li>parent<{inner}><li><strong>abc</strong></li>{empty}</{inner}></li>\
+             <li>tail</li></{outer}>"
+        );
+        let exited = format!(
+            "<{outer}><li>parent<{inner}><li><strong>abc</strong></li></{inner}></li>{empty}\
+             <li>tail</li></{outer}>"
+        );
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "q.innerHTML"), split);
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "q.innerHTML"), exited);
+        assert_eq!(run(&mut page, "q.firstChild.children[1].contains(s.anchorNode)"), "true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), split);
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        let redo = Modifiers { shift: true, ..COMMAND };
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), split);
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), exited);
+    }
+}
+
+#[test]
+fn nested_empty_item_exit_and_history_recheck_protected_descendants() {
+    let mut page = load(
+        "<div id=q contenteditable><ul><li>parent<ol><li><em><br></em></li></ol>\
+         <span contenteditable=false>fixed</span></li></ul></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const em=q.querySelector('em'), original=q.innerHTML, fixed=q.querySelector('span');
+         getSelection().collapse(em,0); let edits=0; q.oninput=()=>edits++;
+         const lock=()=>q.addEventListener('beforeinput',()=>{em.firstChild.contentEditable='false'},
+           {once:true}), unlock=()=>em.firstChild.removeAttribute('contenteditable'); lock()",
+    );
+    keys(&mut page, "Enter");
+    run(&mut page, "unlock()");
+    assert_eq!(run(&mut page, "[q.innerHTML===original,edits].join()"), "true,0");
+    keys(&mut page, "Enter");
+    let exited = "<ul><li>parent<span contenteditable=\"false\">fixed</span></li><li><em><br></em></li></ul>";
+    assert_eq!(run(&mut page, "q.innerHTML"), exited);
+    for redo in [false, true] {
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        run(&mut page, "lock()");
+        press(&mut page, "z", modifiers);
+        run(&mut page, "unlock()");
+        assert_eq!(run(&mut page, "edits"), if redo { "2" } else { "1" });
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "fixed.parentNode===q.firstChild.firstChild"), "true");
+        if redo {
+            assert_eq!(run(&mut page, "q.innerHTML"), exited);
+        } else {
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        }
+    }
+}
+
+#[test]
 fn rich_list_paste_splits_inline_markup_and_rejoins_the_suffix_in_one_step() {
     for tag in ["ul", "ol"] {
         let mut page = load(&format!(
