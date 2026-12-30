@@ -1136,8 +1136,7 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
             if quoted(common)
                 || tree.children(fragment).any(|n| {
                     tree.element(n).is_some_and(|e| {
-                        e.is_html(&e.name)
-                            && crate::editing::NO_PARAGRAPH_CHILDREN.contains(&e.name.as_str())
+                        e.is_html(&e.name) && crate::editing::NO_PARAGRAPH_CHILDREN.contains(&e.name.as_str())
                     })
                 })
             {

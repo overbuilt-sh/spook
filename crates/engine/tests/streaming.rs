@@ -193,10 +193,9 @@ fn an_image_consumes_its_preload_without_a_second_request_or_timing() {
 
 #[test]
 fn a_gif_suffix_cannot_override_conflicting_mime_or_nosniff_for_partial_sizes() {
-    for (mime, headers) in [
-        ("image/png", ""),
-        ("application/octet-stream", "X-Content-Type-Options: nosniff\r\n"),
-    ] {
+    for (mime, headers) in
+        [("image/png", ""), ("application/octet-stream", "X-Content-Type-Options: nosniff\r\n")]
+    {
         let server = serve_as(mime, headers);
         let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'>");
         wait_for(&mut page, |_| server.has_seen("/pixel.gif"));
