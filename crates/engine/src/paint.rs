@@ -35,7 +35,7 @@ use spook_layout::{
     Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine, TextLines,
 };
 use spook_svg::Scene;
-use spook_text::{Fonts, takes_emphasis};
+use spook_text::{Clustered, Fonts, GlyphRun, ShapedText, takes_emphasis};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
@@ -1455,7 +1455,10 @@ impl<'a> Painter<'a, '_> {
                 let centers = mark
                     .map(|_| emphasis_centers(self.fonts, style, text, *rtl, rect.width))
                     .unwrap_or_default();
-                let draw_marks = |items: &mut Vec<DisplayItem>, shadow: Option<&Shadow>, inks: &[InkPart]| {
+                let draw_marks = |items: &mut Vec<DisplayItem>,
+                                  shadow: Option<&Shadow>,
+                                  inks: &[InkPart],
+                                  [from, to]: [f32; 2]| {
                     let Some(mark) = mark else { return };
                     let [dx, dy] = shadow.map_or([0.0; 2], |shadow| shadow.offset);
                     let color = match shadow {
@@ -1468,7 +1471,8 @@ impl<'a> Painter<'a, '_> {
                             .find(|(from, to, _)| (*from..*to).contains(&center))
                             .and_then(|part| part.2)
                     };
-                    items.extend(centers.iter().map(|center| DisplayItem::Text {
+                    let centers = centers.iter().filter(|center| (from..to).contains(*center));
+                    items.extend(centers.map(|center| DisplayItem::Text {
                         shaped: mark.shaped.clone(),
                         origin: [rect.x + center - mark.shaped.width / 2.0 + dx, baseline + mark.y + dy],
                         size: mark.size,
@@ -1476,12 +1480,13 @@ impl<'a> Painter<'a, '_> {
                         blur: shadow.map(|shadow| shadow.blur),
                     }));
                 };
+                let everywhere = [f32::NEG_INFINITY, f32::INFINITY];
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
                     let shadow = &seen_from(style.writing, *shadow);
                     self.text_lines(below, across, &run, Some(shadow));
                     self.text_lines(overlines, across, &run, Some(shadow));
                     self.text_lines(above, across, &run, Some(shadow));
-                    draw_marks(&mut self.list.items, Some(shadow), &[]);
+                    draw_marks(&mut self.list.items, Some(shadow), &[], everywhere);
                     self.list.items.push(DisplayItem::Text {
                         shaped: shaped.clone(),
                         origin: [rect.x + shadow.offset[0], baseline + shadow.offset[1]],
@@ -1514,10 +1519,51 @@ impl<'a> Painter<'a, '_> {
                         color: ink.unwrap_or(mark.background),
                     }));
                 };
-                for (index, mark) in custom.iter().enumerate() {
-                    if mark.background.a != 0 || mark.background_follows {
-                        backdrop(&mut self.list.items, index);
+                let decorations = self.selected.map_or(&[][..], |s| s.decorations.as_slice());
+                let shadows = self.selected.map_or(&[][..], |s| s.shadows.as_slice());
+                // The shadows of one layer fall from its letters and all lines
+                // on them, as they do for an element. The next layer covers them.
+                let cast = |painter: &mut Self, marks: Range<usize>| {
+                    let Some((list, ink)) = layers[marks.start].shadow.map(|id| &shadows[id]) else { return };
+                    for shadow in list.iter().rev() {
+                        let shadow = seen_from(style.writing, *shadow);
+                        for index in marks.clone() {
+                            let mark = &layers[index];
+                            let whole = [(mark.from, mark.to, None)];
+                            let follows = mark.shadow_follows && shadow.color.is_none();
+                            let parts = colors.get(index).filter(|parts| follows && !parts.is_empty());
+                            for &(from, to, below_it) in parts.map_or(&whole[..], Vec::as_slice) {
+                                let color = shadow.color.or(below_it).unwrap_or(*ink);
+                                let shadow = Shadow { color: Some(color), ..shadow };
+                                let span = [rect.x + from, to - from];
+                                for lines in [below, overlines, above] {
+                                    painter.text_lines(lines, span, &run, Some(&shadow));
+                                }
+                                if let Some(id) = mark.decoration {
+                                    let TextLines { below, overlines, above, .. } = &decorations[id];
+                                    for lines in [below, overlines, above] {
+                                        painter.text_lines(lines, span, &run, Some(&shadow));
+                                    }
+                                }
+                                let items = &mut painter.list.items;
+                                draw_marks(items, Some(&shadow), &[], [from, to]);
+                                let covers_all = from <= 0.0 && to >= rect.width;
+                                let clusters = (!covers_all)
+                                    .then(|| painter.fonts.clusters(&style.font(), text, Some(*rtl)));
+                                letters_shadow(items, &run, clusters.as_deref(), [from, to], &shadow, color);
+                            }
+                        }
                     }
+                };
+                let mut first = 0;
+                for layer in custom.chunk_by(|a, b| a.shadow.is_some() && a.shadow == b.shadow) {
+                    for (index, mark) in (first..).zip(layer) {
+                        if mark.background.a != 0 || mark.background_follows {
+                            backdrop(&mut self.list.items, index);
+                        }
+                    }
+                    cast(self, first..first + layer.len());
+                    first += layer.len();
                 }
                 let marked =
                     |mark: &find::Mark| [rect.x + mark.from, rect.y, mark.to - mark.from, rect.height];
@@ -1528,9 +1574,9 @@ impl<'a> Painter<'a, '_> {
                 }));
                 if selected.is_some() {
                     backdrop(&mut self.list.items, custom.len());
+                    cast(self, custom.len()..layers.len());
                 }
                 let selected = selected.map(|mark| (area(&mark), mark));
-                let decorations = self.selected.map_or(&[][..], |s| s.decorations.as_slice());
                 let recolored = own_line_colors(&layers, rect.width);
                 // The lines of the text itself have the ink of the top layer.
                 let own_lines = |painter: &mut Self, lines: &[TextLine]| {
@@ -1632,7 +1678,7 @@ impl<'a> Painter<'a, '_> {
                         DisplayItem::Pop,
                     ]);
                 }
-                draw_marks(&mut self.list.items, None, &recolored);
+                draw_marks(&mut self.list.items, None, &recolored, everywhere);
                 own_lines(self, above);
                 decorate(self, |lines| &lines.above);
                 self.list.items.extend(turn.map(|_| DisplayItem::Pop));
@@ -1753,9 +1799,9 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
 
 /// A highlight's currentColor sees only ink below that layer. For each layer
 /// that follows it, the parts of its span with the ink there, if any. Nothing
-/// for the others, whose background and lines have one color each.
+/// for the others, whose background, lines and shadows have one color each.
 fn colors_below(custom: &[Mark]) -> Vec<Vec<InkPart>> {
-    let follows = |mark: &Mark| mark.follows_ink || mark.background_follows;
+    let follows = |mark: &Mark| mark.follows_ink || mark.background_follows || mark.shadow_follows;
     if !custom.iter().any(follows) || !custom.iter().any(|mark| mark.ink.is_some()) {
         return Vec::new();
     }
@@ -1901,6 +1947,71 @@ fn text_fill(
         from = at;
     }
     span(from, rect.width, color);
+}
+
+/// The shadow of the letters between two places along a text, or of all without
+/// `clusters`. Only their own glyphs are blurred, so that the soft edges are
+/// whole and nothing comes from the letters around them.
+fn letters_shadow(
+    items: &mut Vec<DisplayItem>,
+    run: &TextRun,
+    clusters: Option<&Clustered>,
+    [from, to]: [f32; 2],
+    shadow: &Shadow,
+    color: Color,
+) {
+    let [dx, dy] = shadow.offset;
+    let text = |shaped| DisplayItem::Text {
+        shaped,
+        origin: [run.origin[0] + dx, run.origin[1] + dy],
+        size: run.size,
+        color,
+        blur: Some(shadow.blur),
+    };
+    let Some((shaped, clusters)) = clusters else {
+        items.push(text(run.shaped.clone()));
+        return;
+    };
+    // Places come from sums that can differ in the last bits.
+    const NEAR: f32 = 0.01;
+    let first = clusters.partition_point(|own| own.right <= from + NEAR);
+    let last = clusters.partition_point(|own| own.left < to - NEAR);
+    let (Some(start), Some(end)) = (clusters.get(first), clusters[..last].last()) else { return };
+    // There is a cluster for each glyph, in the same order.
+    let mut index = 0;
+    let runs = shaped.runs.iter().filter_map(|run| {
+        let begin = index;
+        index += run.glyphs.len();
+        let range = first.clamp(begin, index) - begin..last.clamp(begin, index) - begin;
+        let glyphs = run.glyphs.get(range)?.to_vec();
+        (!glyphs.is_empty()).then_some(GlyphRun { glyphs, ..*run })
+    });
+    let runs: Vec<_> = runs.collect();
+    if runs.is_empty() {
+        return;
+    }
+    let part = ShapedText {
+        text: shaped.text.clone(),
+        is_thin: shaped.is_thin,
+        width: shaped.width,
+        fallback: shaped.fallback,
+        tall: shaped.tall,
+        runs,
+        ..ShapedText::default()
+    };
+    // Only a part of a ligature has to be cut out.
+    let (cuts_start, cuts_end) = (start.left < from - NEAR, end.right > to + NEAR);
+    let is_cut = cuts_start || cuts_end;
+    if is_cut {
+        let reach = shaped.tall.max(2.0 * run.size) + 2.0 * shadow.blur;
+        let left = if cuts_start { from } else { from - reach };
+        let right = if cuts_end { to } else { to + reach };
+        let [x, y] = [run.origin[0] + dx, run.origin[1] + dy];
+        let rect = [x + left, y - reach, right - left, 2.0 * reach];
+        items.push(DisplayItem::PushClip { rect, radii: Radii::default() });
+    }
+    items.push(text(Arc::new(part)));
+    items.extend(is_cut.then_some(DisplayItem::Pop));
 }
 
 /// The way from a line to the page, if it is vertical. The rectangle is that of

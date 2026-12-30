@@ -1072,3 +1072,127 @@ fn selection_rules_without_colors_keep_the_default_ones() {
     assert_eq!(row::<2>(&mut lined, 15), [RED, BLACK]);
     assert!((16..30).any(|y| row::<4>(&mut lined, y)[3] == GREEN));
 }
+
+#[test]
+fn highlight_shadows_match_those_of_an_element() {
+    let base = "p{margin-top:16px;text-decoration:underline wavy;text-emphasis:'a'}\
+                ::selection{background:transparent}";
+    for shadow in ["2px 3px red", "0 40px", "3px 30px 4px rgba(0,0,255,.5), -2px 40px lime, 1px 1px 2px"] {
+        let page = |rules: &str| load(&format!("<style>{base}{rules}</style><p id=word>Mgpq MMM</p>"));
+        let plain = draw(&mut page(""));
+        let expected = draw(&mut page(&format!("p{{text-shadow:{shadow}}}")));
+        assert!(expected != plain);
+        let mut selected = page(&format!("p::selection{{text-shadow:{shadow}}}"));
+        selected.evaluate("getSelection().selectAllChildren(word)").unwrap();
+        assert!(draw(&mut selected) == expected, "selected {shadow}");
+        let mut custom = page(&format!("p::highlight(note){{text-shadow:{shadow}}}"));
+        custom
+            .evaluate(
+                "const r = new Range(); r.selectNodeContents(word);
+                 CSS.highlights.set('note',new Highlight(r))",
+            )
+            .unwrap();
+        assert!(draw(&mut custom) == expected, "highlighted {shadow}");
+        custom.evaluate("CSS.highlights.clear()").unwrap();
+        assert!(draw(&mut custom) == plain);
+    }
+}
+
+#[test]
+fn current_color_shadows_take_the_ink_below() {
+    // Mirror css-pseudo/highlight-painting-currentcolor-004, 004a and 004b.
+    let mut page = load(
+        "<style>p{color:blue}::highlight(a){color:red}::highlight(b){color:lime}
+         ::selection{color:currentColor;background:white;text-shadow:0 30px #f0f, 0 60px currentColor}
+         .ink::selection{color:black}.off::selection{text-shadow:none}</style><p id=word>████</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         CSS.highlights.set('a',new Highlight(span(1,2)));
+         CSS.highlights.set('b',new Highlight(span(2,3)))",
+    )
+    .unwrap();
+    let below = [BLUE, RED, GREEN, BLUE];
+    for (action, ink, explicit, current) in [
+        ("", below, [WHITE; 4], [WHITE; 4]),
+        ("getSelection().selectAllChildren(word)", below, [PINK; 4], below),
+        (
+            "getSelection().setBaseAndExtent(t,1,t,3)",
+            below,
+            [WHITE, PINK, PINK, WHITE],
+            [WHITE, RED, GREEN, WHITE],
+        ),
+        (
+            "word.className = 'ink'",
+            [BLUE, BLACK, BLACK, BLUE],
+            [WHITE, PINK, PINK, WHITE],
+            [WHITE, BLACK, BLACK, WHITE],
+        ),
+        ("word.className = 'off'", below, [WHITE; 4], [WHITE; 4]),
+    ] {
+        page.evaluate(action).unwrap();
+        assert_eq!(row::<4>(&mut page, 15), ink, "{action}");
+        assert_eq!(row::<4>(&mut page, 45), explicit, "{action}");
+        assert_eq!(row::<4>(&mut page, 75), current, "{action}");
+    }
+}
+
+#[test]
+fn highlight_shadows_are_between_their_background_and_the_next() {
+    // Only the first letter has ink. Its shadow falls on the third.
+    let mut page = load(
+        "<style>::highlight(a){background:lime;text-shadow:24px 0 red}::highlight(b){background:blue}
+         ::selection{background:white}</style><p id=word>█&nbsp;&nbsp;&nbsp;</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         const b = new Highlight(span(2,3));
+         CSS.highlights.set('a',new Highlight(span(0,1),span(2,4)))",
+    )
+    .unwrap();
+    for (action, colors) in [
+        // Other parts of the same layer do not cover it either.
+        ("", [BLACK, WHITE, RED, GREEN]),
+        ("CSS.highlights.set('b',b)", [BLACK, WHITE, BLUE, GREEN]),
+        ("b.priority = -1", [BLACK, WHITE, RED, GREEN]),
+        ("getSelection().setBaseAndExtent(t,2,t,3)", [BLACK, WHITE, WHITE, GREEN]),
+    ] {
+        page.evaluate(action).unwrap();
+        assert_eq!(row::<4>(&mut page, 15), colors, "{action}");
+    }
+}
+
+#[test]
+fn part_of_a_text_casts_only_its_own_shadow() {
+    let html = |rules: &str| format!("<style>{rules}</style><p id=word>MgMM</p>");
+    let whole = draw(&mut load(&html("p{text-shadow:0 40px red}")));
+    let cover = "const r = new Range(); r.setStart(word.firstChild,1); r.setEnd(word.firstChild,3);
+                 CSS.highlights.set('note',new Highlight(r))";
+    let mut page = load(&html("::highlight(note){text-shadow:0 40px red}"));
+    page.evaluate(cover).unwrap();
+    let mut seen = false;
+    for (i, (a, b)) in draw(&mut page).as_chunks::<4>().0.iter().zip(whole.as_chunks::<4>().0).enumerate() {
+        let (x, y) = (i % WIDTH as usize, i / WIDTH as usize);
+        // Next to the edges letters can reach over a little.
+        match x {
+            10..=13 | 34..=38 if y >= 36 => {}
+            14..=33 => {
+                assert_eq!(a, b, "{x}, {y}");
+                seen |= y >= 36 && *a != WHITE;
+            }
+            _ if y >= 36 => assert_eq!(*a, WHITE, "{x}, {y}"),
+            _ => assert_eq!(a, b, "{x}, {y}"),
+        }
+    }
+    assert!(seen);
+    // Soft edges go on beyond the letters.
+    let mut page = load("<style>::highlight(note){text-shadow:0 40px 8px red}</style><p id=word>████</p>");
+    page.evaluate(cover).unwrap();
+    let pixels = draw(&mut page);
+    let green = |x: u32| pixels.as_chunks::<4>().0[(55 * WIDTH + x) as usize][1];
+    assert!(green(24) < green(14) && green(14) < green(9) && green(9) < 255);
+    assert!(green(34) < green(39) && green(39) < 255);
+    assert_eq!(green(60), 255);
+}

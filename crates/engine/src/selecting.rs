@@ -9,6 +9,7 @@ use crate::svg_selecting::text_around;
 use crate::view::View;
 use spook_accessibility::{Shown as ShownLine, Way};
 use spook_bindings::{Point, Rect, TextPlace, TextStep, TextUnit};
+use spook_css::background::Shadow;
 use spook_css::decoration::TextDecoration;
 use spook_css::{
     Color, ComputedStyle, Display, Float, HighlightPaint, LineHeight, UserSelect, Viewport, WritingMode,
@@ -149,6 +150,11 @@ pub struct Mark {
     pub decoration: Option<usize>,
     /// Whether these lines have the color of the text below this layer.
     pub follows_ink: bool,
+    /// Shadows that it adds, as an index into [`Selected::shadows`]. Only the
+    /// intervals of one highlight in a run share them.
+    pub shadow: Option<usize>,
+    /// Whether one of these has the color of the text below this layer.
+    pub shadow_follows: bool,
 }
 
 /// What is selected in a layout, by the address of the text.
@@ -160,6 +166,8 @@ pub struct Selected {
     custom: HashMap<*const Fragment, Vec<Mark>>,
     /// All intervals of the same highlight in a run share line geometry.
     pub decorations: Vec<spook_layout::TextLines>,
+    /// The same for shadows, with the color of those that do not say one.
+    pub shadows: Vec<(Rc<[Shadow]>, Color)>,
     /// The same for the text in SVG elements.
     pub highlights: Highlights,
     /// Which text the caret is in, and how far along its line.
@@ -206,6 +214,11 @@ impl Selected {
 /// The color behind a highlight whose text has the color `ink`.
 fn background_of(paint: &HighlightPaint, ink: Color) -> Color {
     if paint.background_follows { ink } else { paint.background.unwrap_or(Color::TRANSPARENT) }
+}
+
+/// Whether some of the shadows have the color of the text.
+fn has_ink(shadows: &[Shadow]) -> bool {
+    shadows.iter().any(|shadow| shadow.color.is_none())
 }
 
 /// The lines that a highlight adds, if it has any.
@@ -330,6 +343,8 @@ impl Run {
             own_lines,
             decoration: None,
             follows_ink: false,
+            shadow: None,
+            shadow_follows: false,
         }
     }
 
@@ -1360,10 +1375,12 @@ impl View {
                     let background = background_of(paint, ink.unwrap_or(run.style.color));
                     let background_follows = paint.background_follows && ink.is_none();
                     let decoration = added_lines(paint);
-                    if background.a == 0 && !background_follows && ink.is_none() && decoration.is_none() {
+                    let shadows = paint.shadows.as_ref();
+                    let is_seen = background.a != 0 || background_follows || ink.is_some();
+                    if !is_seen && decoration.is_none() && shadows.is_none() {
                         continue;
                     }
-                    let mut geometry = None;
+                    let (mut geometry, mut shadow) = (None, None);
                     let mut add = |shown: Range<usize>| {
                         if !shown.is_empty() {
                             if let Some(own) = decoration
@@ -1373,6 +1390,12 @@ impl View {
                                 let lines = spook_layout::highlight_lines(&run.style, own, ink, fonts);
                                 geometry = Some(selected.decorations.len());
                                 selected.decorations.push(lines);
+                            }
+                            if let Some(list) = shadows
+                                && shadow.is_none()
+                            {
+                                shadow = Some(selected.shadows.len());
+                                selected.shadows.push((list.clone(), ink.unwrap_or(run.style.color)));
                             }
                             let length = run.sides()[0];
                             let extent = if shown == (0..run.text.len()) {
@@ -1392,6 +1415,8 @@ impl View {
                             mark.decoration = geometry;
                             mark.follows_ink =
                                 ink.is_none() && decoration.is_some_and(|own| own.color.is_none());
+                            mark.shadow = shadow;
+                            mark.shadow_follows = ink.is_none() && shadows.is_some_and(|own| has_ink(own));
                             selected.custom.entry(run.address).or_default().push(mark);
                         }
                     };
@@ -1536,6 +1561,11 @@ impl View {
                     mark.follows_ink = follows && added.color.is_none();
                     let lines = spook_layout::highlight_lines(&run.style, added, ink, &*self.fonts);
                     selected.decorations.push(lines);
+                }
+                if let Some(list) = &paint.shadows {
+                    mark.shadow = Some(selected.shadows.len());
+                    mark.shadow_follows = follows && has_ink(list);
+                    selected.shadows.push((list.clone(), ink.unwrap_or(run.style.color)));
                 }
                 selected.marks.insert(run.address, mark);
             }
