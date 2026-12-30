@@ -14,6 +14,25 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn spellcheck_reflects_live_parents_and_editor_defaults() {
+    let mut page = Page::new(
+        "<body><div id=a spellcheck=FaLsE><span id=s spellcheck=' true'></span>
+        <input id=i><textarea id=t></textarea><div contenteditable id=h><b id=b></b></div></div>
+        <div id=z spellcheck></div>",
+        &[],
+    );
+    let result = page.run(
+        "const log=[s.spellcheck,i.spellcheck,t.spellcheck,b.spellcheck];
+         z.append(s); s.setAttribute('spellcheck','falſe'); log.push(s.spellcheck);
+         i.type='password';log.push(i.spellcheck);
+         s.spellcheck=false;log.push(s.getAttribute('spellcheck'),s.spellcheck);
+         h.removeAttribute('contenteditable');log.push(b.spellcheck);
+         a.spellcheck=true;log.push(b.spellcheck);console.log(log.join())",
+    );
+    assert_eq!(result, "false,true,true,true,true,false,false,false,false,true");
+}
+
+#[test]
 fn input_event_keeps_script_ranges_across_dispatch_and_mutation() {
     common::STRESS.set(3);
     let mut page = Page::new("<!doctype html><body>abc", &[]);

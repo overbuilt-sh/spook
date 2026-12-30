@@ -204,7 +204,7 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             },
             |cx| set_word(cx, "draggable", ["false", "true"]),
         ),
-        Attr("spellcheck", |_| Ok(Value::TRUE), |cx| set_word(cx, "spellcheck", ["false", "true"])),
+        Attr("spellcheck", spellcheck, |cx| set_word(cx, "spellcheck", ["false", "true"])),
         Reflect(
             "autocapitalize",
             "autocapitalize",
@@ -276,6 +276,29 @@ pub fn is_editable(document: &Document, node: NodeId) -> bool {
         .chain(document.ancestors(node))
         .find_map(|n| document.element(n)?.attr("contenteditable"));
     set.is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+}
+
+/// The reflected preference is separate from eligibility for checking text.
+/// <https://html.spec.whatwg.org/multipage/interaction.html#dom-spellcheck>
+fn spellcheck(cx: &mut Cx) -> JsResult {
+    let mut node = cx.this_node()?;
+    let document = cx.world.document.borrow();
+    while let Some(element) = document.element(node) {
+        match element.attr("spellcheck") {
+            Some(v) if v.is_empty() || v.eq_ignore_ascii_case("true") => return Ok(Value::TRUE),
+            Some(v) if v.eq_ignore_ascii_case("false") => return Ok(Value::FALSE),
+            _ => {}
+        }
+        if element.is_html("input") {
+            return Ok(matches!(element.input_type(), "text" | "search").into());
+        }
+        if element.is_html("textarea") || document.is_editing_host(node) {
+            return Ok(Value::TRUE);
+        }
+        let Some(parent) = document.parent(node) else { break };
+        node = parent;
+    }
+    Ok(Value::TRUE)
 }
 
 fn set_word(cx: &mut Cx, attribute: &str, words: [&str; 2]) -> JsResult {
