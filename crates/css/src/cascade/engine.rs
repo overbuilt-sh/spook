@@ -1216,9 +1216,8 @@ const CUE_DEFAULTS: [Declaration; 4] = [
 
 impl Parts {
     /// In the order of [`PARTS`].
-<<<<<<< HEAD
-    fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()]) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop, scroll_marker, scroll_marker_group] =
+    fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()], cue_sized: bool) -> Option<Rc<Self>> {
+        let [before, after, marker, first_letter, placeholder, backdrop, scroll_marker, scroll_marker_group, cue] =
             styles;
         let parts = Self {
             before,
@@ -1229,12 +1228,9 @@ impl Parts {
             backdrop,
             scroll_marker,
             scroll_marker_group,
+            cue,
+            cue_sized,
         };
-=======
-    fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()], cue_sized: bool) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop, cue] = styles;
-        let parts = Self { before, after, marker, first_letter, placeholder, backdrop, cue, cue_sized };
->>>>>>> 2efec367
         (parts != Self::default()).then(|| parts.into())
     }
 
