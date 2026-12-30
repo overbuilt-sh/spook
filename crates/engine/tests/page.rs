@@ -804,6 +804,36 @@ fn draws_pictures_as_borders() {
     assert_eq!(pixel(&mut page, 22, 60), [0, 255, 0, 255]);
 }
 
+/// A page with a fieldset that has a legend over its red border.
+fn with_legend(fieldset: &str, height: u32) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<!doctype html><style>body,fieldset{{margin:0;padding:0}} fieldset{{border:20px solid red;{fieldset}}}
+         legend{{padding:0;width:40px;height:{height}px}} p{{margin:0;height:200px;background:blue}}</style>
+         <fieldset id=f><legend id=l></legend><p id=p></p></fieldset>"
+    );
+    page.load_html(&html, None);
+    page.wait();
+    page
+}
+
+#[test]
+fn borders_leave_room_for_a_legend() {
+    let mut page = with_legend("", 20);
+    assert_eq!(pixel(&mut page, 40, 10), [255; 4]);
+    for x in [10, 70, 190] {
+        assert_eq!(pixel(&mut page, x, 10), [255, 0, 0, 255], "{x}");
+    }
+    assert_eq!(pixel(&mut page, 40, 30), [0, 0, 255, 255]);
+    // The border goes through the middle of a higher one.
+    let mut page = with_legend("", 40);
+    assert_eq!(pixel(&mut page, 100, 5), [255; 4]);
+    assert_eq!(pixel(&mut page, 100, 15), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 40, 15), [255; 4]);
+    assert_eq!(pixel(&mut page, 100, 35), [255; 4]);
+    assert_eq!(pixel(&mut page, 40, 45), [0, 0, 255, 255]);
+}
+
 #[test]
 fn draws_shadows() {
     let mut page = styled("box-shadow:10px 10px red,inset 0 0 0 5px blue");

@@ -343,6 +343,7 @@ pub fn paint(
         editing,
         root,
         tops: tops.iter().map(|top| std::ptr::from_ref(top.fragment)).collect(),
+        gap: None,
     };
     if root.style.is_transformed() {
         // Transforms do not move the background of the page.
@@ -525,6 +526,8 @@ fn whole_box<'a>(placed: &Placed<'a>, pieces: &[Placed<'a>], goes_on: bool) -> A
         let border_box = Rect { x: border_box.x - x, y: border_box.y - y, width, height };
         return Areas { fragment: &cut.whole, border_box };
     }
+    /// Where the border of the next box does not show, as its legend is there.
+    gap: Option<Rect>,
     let Some(first) = pieces.first() else { return Areas { fragment, border_box } };
     if !goes_on {
         return Areas { fragment, border_box: first.fragment.rect.translate(first.x, first.y) };
@@ -1410,6 +1413,27 @@ impl<'a> Painter<'a, '_> {
             if let FragmentContent::Replaced { area, .. } = &fragment.content
                 && fragment.node.is_some_and(|node| self.scene.svg(node).is_some())
             {
+    /// Draws all items from `start` on only around the legend of a fieldset.
+    fn leave_out(&mut self, gap: Rect, start: usize) {
+        let drawn = self.list.items.split_off(start);
+        if drawn.is_empty() {
+            return;
+        }
+        // On whole pixels, so that the parts fit together.
+        let [left, top] = [gap.x.round(), gap.y.round()];
+        let [right, bottom] = [(gap.x + gap.width).round(), (gap.y + gap.height).round()];
+        for rect in [
+            [-FAR, -FAR, left + FAR, 2.0 * FAR],
+            [right, -FAR, FAR - right, 2.0 * FAR],
+            [left, -FAR, right - left, top + FAR],
+            [left, bottom, right - left, FAR - bottom],
+        ] {
+            self.list.items.push(DisplayItem::PushClip { rect, radii: Radii::default() });
+            self.list.items.extend_from_slice(&drawn);
+            self.list.items.push(DisplayItem::Pop);
+        }
+    }
+
                 self.picture(placed, area.translate(rect.x, rect.y), None);
             }
             return;
@@ -1453,12 +1477,10 @@ impl<'a> Painter<'a, '_> {
                     rect.height + beyond.top + beyond.bottom,
                 ];
                 self.list.items.push(DisplayItem::PushClip { rect: clip, radii: Radii::default() });
-                self.decorate(Placed {
-                    fragment: whole,
-                    x: rect.x - cut.at[0],
-                    y: rect.y - cut.at[1],
-                    around,
-                });
+                let (x, y) = (rect.x - cut.at[0], rect.y - cut.at[1]);
+                self.gap = cut.legend.map(|legend| legend.gap.translate(x, y));
+                self.decorate(Placed { fragment: whole, x, y, around });
+                self.gap = None;
                 self.list.items.push(DisplayItem::Pop);
             }
             FragmentContent::Box | FragmentContent::Replaced { .. } => {
@@ -1499,6 +1521,11 @@ impl<'a> Painter<'a, '_> {
                         radii,
                         widths,
                         colors: [colors.top, colors.right, colors.bottom, colors.left],
+                let gap = self.gap.take().filter(|gap| gap.width > 0.0);
+                if gap.is_some() {
+                    self.use_link(around.flow);
+                }
+                let border = self.list.items.len();
                         styles: [styles.top, styles.right, styles.bottom, styles.left],
                     });
                 }
@@ -1518,6 +1545,9 @@ impl<'a> Painter<'a, '_> {
                         styles: [outline.style; 4],
                     };
                     if outline.width > 0.0 {
+                if let Some(gap) = gap {
+                    self.leave_out(gap, border);
+                }
                         self.note_odd();
                         self.outlines.push((around.flow, item));
                     }
