@@ -89,7 +89,7 @@ pub struct Range {
     pub now: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
-    /// Keyboard increment for a native range input.
+    /// Keyboard increment for a native range or number input.
     #[serde(default)]
     pub increment: Option<f64>,
 }
@@ -244,6 +244,15 @@ impl Reader<'_> {
                     min: Some(slider.min),
                     max: Some(slider.max),
                     increment: Some(slider.increment()),
+                }
+            }
+            "input" if element.is_number_input() => {
+                use spook_dom::forms::number::{parse, step, submitted};
+                Range {
+                    now: parse(&submitted(&self.source.host.value(node))),
+                    min: element.attr("min").and_then(parse),
+                    max: element.attr("max").and_then(parse),
+                    increment: Some(step(element, 1.0).unwrap_or(1.0)),
                 }
             }
             "input" => Range {

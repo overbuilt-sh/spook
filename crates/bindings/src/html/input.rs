@@ -1572,7 +1572,7 @@ fn deletion_range(text: &str, (start, end): (u32, u32), key: &Key) -> (u32, u32)
     (at.min(other), at.max(other))
 }
 
-fn step_number(cx: &mut Cx, node: NodeId, up: bool) -> bool {
+pub(super) fn step_number(cx: &mut Cx, node: NodeId, up: bool) -> bool {
     let document = cx.world.document.borrow();
     let Some(element) = document.element(node).filter(|e| e.is_number_input()) else { return false };
     if document.is_disabled(node)
