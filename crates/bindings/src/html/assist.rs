@@ -23,7 +23,9 @@ pub enum Assist {
     Select([Point; 2]),
     /// Moves a slider and the like.
     SetValue(f64),
-    StepRange { increase: bool },
+    StepRange {
+        increase: bool,
+    },
 }
 
 /// Does something with an element, if that is still there.

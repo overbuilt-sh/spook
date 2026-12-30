@@ -1181,9 +1181,9 @@ impl View {
                     // SVG positions glyphs in its own coordinate system. Keep
                     // offsets in the same units as the SVG letter origins.
                     let Some(element) = document.parent(node) else { continue };
-                    let own = colors.entry(element).or_insert_with(|| {
-                        styles.highlight(document, element, name, &font_units)
-                    });
+                    let own = colors
+                        .entry(element)
+                        .or_insert_with(|| styles.highlight(document, element, name, &font_units));
                     let Some([Some(background), _]) = *own else { continue };
                     if background.a != 0 {
                         let text = document.text(node).unwrap_or("");

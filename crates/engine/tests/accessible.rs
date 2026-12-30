@@ -190,7 +190,8 @@ fn accessible_slider_ignores_locked_writes_and_rechecks_input_callbacks() {
         page.assist(id, &up);
         page.assist(id, &Assist::SetValue(70.0));
         assert_eq!(page.evaluate("[q.value,log].join()").unwrap(), "25,");
-        let unlock = "g.disabled=false; q.removeAttribute('aria-readonly'); g.removeAttribute('aria-disabled')";
+        let unlock =
+            "g.disabled=false; q.removeAttribute('aria-readonly'); g.removeAttribute('aria-disabled')";
         page.evaluate(unlock).unwrap();
     }
     page.evaluate("q.addEventListener('input',()=>q.max='25',{once:true})").unwrap();

@@ -55,7 +55,9 @@ pub enum Act {
     Write(String),
     SetValue(f64),
     /// A relative slider action, resolved against the live page.
-    StepRange { increase: bool },
+    StepRange {
+        increase: bool,
+    },
     /// Selects from one place to another, or puts the caret at one.
     Select([Spot; 2]),
 }
