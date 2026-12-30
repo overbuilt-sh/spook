@@ -1,6 +1,65 @@
 //! Popover dismissal and focus across shadow boundaries.
 
-use spook_engine::Page;
+use spook_engine::{Key, Modifiers, Page};
+
+fn tab(page: &mut Page, shift: bool, expected: &str) {
+    let modifiers = Modifiers { shift, ..Modifiers::default() };
+    page.key_pressed(&Key { key: "Tab".into(), modifiers, ..Key::default() });
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), expected);
+}
+
+#[test]
+fn a_modal_keeps_a_slotted_popover_in_slot_order_across_inert_changes() {
+    let mut page = Page::new(640.0, 480.0);
+    page.load_html(
+        "<button id=launch>Open</button><dialog id=modal>
+         <button id=trigger>Show</button><button id=middle>Middle</button>
+         <div id=host><div popover id=panel><button id=inside>Inside</button></div></div>
+         <button id=last>Last</button></dialog>",
+        None,
+    );
+    page.wait();
+    let setup = "const root = host.attachShadow({mode:'closed'});
+        root.innerHTML = '<slot></slot>';
+        const slot = root.firstChild;
+        launch.focus(); modal.showModal(); trigger.focus();
+        panel.showPopover({source:trigger}); document.activeElement.id";
+    assert_eq!(page.evaluate(setup).unwrap(), "trigger");
+    tab(&mut page, false, "middle");
+    tab(&mut page, false, "inside");
+    page.evaluate("slot.inert = true").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("document.activeElement === document.body").unwrap(), "true");
+    tab(&mut page, false, "last");
+    tab(&mut page, true, "middle");
+    page.evaluate("slot.inert = false").unwrap();
+    tab(&mut page, false, "inside");
+    tab(&mut page, false, "last");
+    tab(&mut page, false, "trigger");
+    tab(&mut page, true, "last");
+    tab(&mut page, true, "inside");
+    assert_eq!(page.evaluate("panel.hidePopover(); document.activeElement.id").unwrap(), "trigger");
+    assert_eq!(page.evaluate("modal.close(); document.activeElement.id").unwrap(), "launch");
+}
+
+#[test]
+fn a_popover_directly_in_a_shadow_root_stays_in_host_order() {
+    let mut page = Page::new(640.0, 480.0);
+    page.load_html(
+        "<dialog id=modal><button id=trigger>Show</button><button id=middle>Middle</button>
+         <div id=host></div><button id=last>Last</button></dialog>",
+        None,
+    );
+    page.wait();
+    let setup = "const root = host.attachShadow({mode:'open'});
+        root.innerHTML = '<div popover><button>Inside</button></div>';
+        modal.showModal(); trigger.focus(); root.firstChild.showPopover({source:trigger})";
+    page.evaluate(setup).unwrap();
+    tab(&mut page, false, "middle");
+    tab(&mut page, false, "host");
+    tab(&mut page, false, "last");
+    tab(&mut page, true, "host");
+}
 
 #[test]
 fn only_builtin_popover_commands_protect_the_nested_target_from_light_dismissal() {
