@@ -2467,6 +2467,60 @@ fn navigation_finished_reactions_bracket_the_completion_listeners_microtask() {
 }
 
 #[test]
+fn window_stop_during_precommit_distinguishes_back_from_an_intercepted_fragment() {
+    for back in [true, false] {
+        let mut page = load("/start");
+        for hash in ["#1", "#2"] {
+            page.evaluate(&format!("navigation.navigate('{hash}'); 0")).unwrap();
+            page.wait();
+        }
+        page.evaluate(
+            "const start = navigation.currentEntry, outcomes = [];
+             let release, signal;
+             navigation.onnavigate = e => {
+                 signal = e.signal;
+                 e.intercept({
+                     precommitHandler:()=>new Promise(r=>release=r),
+                     handler:()=>log.push('handler')
+                 });
+             };
+             navigation.onnavigateerror = e => log.push(e.error===signal.reason,e.error.name);
+             navigation.onnavigatesuccess = () => log.push('success'); 0",
+        )
+        .unwrap();
+        let action = if back { "navigation.back()" } else { "navigation.navigate('#3')" };
+        page.evaluate(&format!("const result = {action}; 0")).unwrap();
+        page.wait();
+        // Stop in a separate task, after dispatch but before precommit settles.
+        page.evaluate(
+            "const pending = navigation.transition;
+             for (const pair of [result,pending]) {
+                 for (const p of [pair.committed,pair.finished]) {
+                     p.then(()=>outcomes.push('ok'),e=>outcomes.push(e===signal.reason));
+                 }
+             }
+             window.stop(); 0",
+        )
+        .unwrap();
+        page.wait();
+        let state = "[location.hash,navigation.currentEntry===start,signal.aborted,
+                      navigation.transition===pending,outcomes.length].join()";
+        let expected = if back { "#2,true,false,true,0" } else { "#2,true,true,false,4" };
+        assert_eq!(page.evaluate(state).unwrap(), expected);
+        page.evaluate("release(); 0").unwrap();
+        page.wait();
+        let state = "[location.hash,navigation.currentEntry.index-start.index,navigation.transition===null,
+                      signal.aborted,log.join(),outcomes.join()].join()";
+        let expected = if back {
+            "#1,-1,true,false,handler,success,ok,ok,ok,ok"
+        } else {
+            "#2,0,true,true,true,AbortError,true,true,true,true"
+        };
+        assert_eq!(page.evaluate(state).unwrap(), expected);
+    }
+}
+
+#[test]
 fn window_stop_does_not_cancel_an_intercepted_history_traversal() {
     let mut page = load("/start");
     page.evaluate("history.pushState(1,'','#later'); 0").unwrap();
