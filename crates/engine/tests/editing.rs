@@ -4069,6 +4069,74 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn partial_rich_copy_restores_only_the_selected_inline_context() {
+    let mut page = load(
+        "<div id=src contenteditable>before<a href='/read' onclick='bad()'><strong>\
+         <span id=t data-secret='private' style='color:red'>a&amp;bc</span></strong></a>after</div>\
+         <div id=dst contenteditable>XY</div>",
+    );
+    run(
+        &mut page,
+        "src.focus(); const s=getSelection(), original=src.innerHTML;
+         s.setBaseAndExtent(t.firstChild,3,t.firstChild,1)",
+    );
+    let clip = page.copy(false).unwrap();
+    let html = "<a href=\"/read\"><strong><span style=\"color:red\">&amp;b</span></strong></a>";
+    assert_eq!(clip.text, "&b");
+    assert_eq!(clip.html.as_deref(), Some(html));
+    assert_eq!(run(&mut page, "[src.innerHTML===original,s.direction].join()"), "true,backward");
+    run(&mut page, "dst.focus(); s.collapse(dst.firstChild,1)");
+    page.paste(&clip);
+    assert_eq!(run(&mut page, "dst.innerHTML"), format!("X{html}Y"));
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "dst.innerHTML"), "XY");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "dst.innerHTML"), format!("X{html}Y"));
+}
+
+#[test]
+fn partial_copy_across_emphasis_sanitizes_the_shared_link_and_stops_at_the_host() {
+    let mut page = load(
+        "<b><span id=src contenteditable><a href='javascript:bad()'><em>ab</em><u>cd</u></a></span></b>\
+         <div id=dst contenteditable></div>",
+    );
+    run(
+        &mut page,
+        "src.focus(); const s=getSelection(), link=src.firstChild;
+         s.setBaseAndExtent(link.firstChild.firstChild,1,link.lastChild.firstChild,1)",
+    );
+    let clip = page.copy(false).unwrap();
+    assert_eq!(clip.text, "bc");
+    let expected = "<a><em>b</em><u>c</u></a>";
+    assert_eq!(clip.html.as_deref(), Some(expected));
+    run(&mut page, "dst.focus(); s.collapse(dst,0)");
+    page.paste(&clip);
+    assert_eq!(run(&mut page, "dst.innerHTML"), expected);
+}
+
+#[test]
+fn rich_copy_cannot_replace_a_protected_descendant_inside_one_paragraph() {
+    let mut page = load(
+        "<div id=src contenteditable><i>abc</i></div>\
+         <div id=dst contenteditable>ab<span><b id=lock>fixed</b></span>cd</div>",
+    );
+    run(
+        &mut page,
+        "src.focus(); const s=getSelection(), t=src.firstChild.firstChild; s.setBaseAndExtent(t,1,t,2)",
+    );
+    let clip = page.copy(false).unwrap();
+    assert_eq!(clip.html.as_deref(), Some("<i>b</i>"));
+    run(
+        &mut page,
+        "dst.focus(); s.setBaseAndExtent(dst.firstChild,1,dst.lastChild,1);
+         let edits=0; dst.oninput=()=>edits++;
+         dst.onbeforeinput=()=>{lock.contentEditable='false'}",
+    );
+    page.paste(&clip);
+    assert_eq!(run(&mut page, "[dst.textContent,dst.contains(lock),edits].join()"), "abfixedcd,true,0");
+}
+
+#[test]
 fn page_copies_keep_nonbreaking_spaces_only_in_the_rich_fragment() {
     let mut page =
         load("<div contenteditable id=q><b>A&nbsp; B&nbsp;C&#8239;D</b></div><textarea id=t></textarea>");
