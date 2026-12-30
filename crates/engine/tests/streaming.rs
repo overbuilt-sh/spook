@@ -304,6 +304,66 @@ fn a_gif_header_gives_dimensions_without_completing_the_image() {
 }
 
 #[test]
+fn a_retry_in_an_error_listener_cannot_take_over_the_failed_images_decodes() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/retry'>");
+    wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
+    page.evaluate(
+        "const retry = new Image();
+         photo.onerror = () => {
+             log.push('error');
+             retry.onload = () => log.push('load');
+             retry.src = photo.src;
+             retry.decode().then(() => log.push('retry'), e => log.push(e.name));
+         };
+         decode('first'); 0",
+    )
+    .unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate("decode('second'); 0").unwrap();
+    assert_eq!(run(&mut page, "log.length"), "0");
+    server.page.send("abort").unwrap();
+    let rejected = "error,first:EncodingError,second:EncodingError";
+    wait_for(&mut page, |page| {
+        server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/retry").count() == 2
+            && run(page, "log.join()") == rejected
+    });
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "retry.naturalWidth") == "40");
+    assert_eq!(run(&mut page, "log.join()"), rejected);
+    server.page.send("finish").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), format!("{rejected},load,retry"));
+}
+
+#[test]
+fn partial_image_decodes_follow_the_selection_even_on_a_round_trip() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'>");
+    wait_for(&mut page, |page| server.has_seen("/pixel.gif") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('before'); 0").unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    assert_eq!(run(&mut page, "log.length"), "0");
+    page.evaluate(
+        "decode('partial');
+         photo.src = '/skipped.gif';
+         decode('skipped');
+         photo.src = '/pixel.gif';
+         decode('current'); decode('last');
+         Promise.resolve().then(() => log.push('marker')); 0",
+    )
+    .unwrap();
+    let stale = "marker,before:EncodingError,partial:EncodingError,skipped:EncodingError";
+    wait_for(&mut page, |page| run(page, "log.join()") == stale);
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "40,false");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), format!("{stale},load:40,current:ok,last:ok"));
+}
+
+#[test]
 fn an_aborted_image_loses_its_header_before_a_same_url_retry() {
     let server = serve_as("image/gif", "");
     let mut page = responsive_page(&server, "<img id=photo src='/retry'>");
