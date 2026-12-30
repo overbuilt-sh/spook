@@ -933,6 +933,115 @@ fn a_selected_control_has_a_public_boundary_but_no_public_text_node() {
 }
 
 #[test]
+fn selectionchange_follows_edits_and_skips_canceled_or_stationary_carets() {
+    let mut page = load("<input id=q value=abc><textarea id=m>xyz</textarea>");
+    run(
+        &mut page,
+        "let changes=[];
+         document.onselectionchange=e=>changes.push([e.target.id,e.target.selectionStart,e.target.selectionEnd].join());
+         q.oninput=()=>changes.push('input'); q.focus()",
+    );
+    let take = |page: &mut Page| {
+        page.poll();
+        run(page, "changes.splice(0).join('|')")
+    };
+    assert_eq!(take(&mut page), "q,0,0");
+    keys(&mut page, "Delete");
+    assert_eq!(take(&mut page), "input");
+    keys(&mut page, "ArrowRight");
+    assert_eq!(take(&mut page), "q,1,1");
+    press(&mut page, "ArrowRight", SHIFT);
+    assert_eq!(take(&mut page), "q,1,2");
+    run(&mut page, "q.onbeforeinput=e=>e.preventDefault()");
+    write(&mut page, "f");
+    assert_eq!(take(&mut page), "");
+    run(&mut page, "q.onbeforeinput=null");
+    write(&mut page, "x");
+    assert_eq!(take(&mut page), "input|q,2,2");
+    keys(&mut page, "Backspace");
+    assert_eq!(take(&mut page), "input|q,1,1");
+    page.paste(&Clip::from("y".to_owned()));
+    assert_eq!(take(&mut page), "input|q,2,2");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(take(&mut page), "input|q,1,1");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(take(&mut page), "input|q,2,2");
+    press(&mut page, "a", COMMAND);
+    assert_eq!(take(&mut page), "q,0,2");
+    assert_eq!(page.copy(true).unwrap().text, "by");
+    assert_eq!(take(&mut page), "input|q,0,0");
+    keys(&mut page, "Tab");
+    assert_eq!(take(&mut page), "m,0,3");
+    page.compose("wo", None, false);
+    assert_eq!(take(&mut page), "m,2,2");
+    page.compose("我", None, true);
+    assert_eq!(take(&mut page), "m,1,1");
+}
+
+#[test]
+fn selectionchange_respects_backward_script_ranges_and_refocusing() {
+    let mut page = load("<input id=q value=abcd><input id=m>");
+    run(
+        &mut page,
+        "const seen=[];document.onselectionchange=e=>seen.push(e.target.id);
+         q.setSelectionRange(2,4,'backward');m.focus()",
+    );
+    page.poll();
+    run(&mut page, "seen.length=0;q.focus()");
+    page.poll();
+    press(&mut page, "ArrowLeft", SHIFT);
+    page.poll();
+    let state = "[q.selectionStart,q.selectionEnd,q.selectionDirection,seen.splice(0).join('')].join()";
+    assert_eq!(run(&mut page, state), "1,4,backward,qq");
+    write(&mut page, "x");
+    page.poll();
+    press(&mut page, "z", COMMAND);
+    page.poll();
+    assert_eq!(run(&mut page, state), "1,4,backward,qq");
+    run(&mut page, "m.onfocus=()=>q.focus();m.focus()");
+    page.poll();
+    assert_eq!(run(&mut page, state), "1,4,backward,mq");
+}
+
+#[test]
+fn selectionchange_reports_a_drag_and_hides_nonstandard_editor_offsets() {
+    let mut page = load(
+        "<input id=q style='font:20px monospace;width:220px;height:32px' value=example>
+         <input type=email id=mail><input type=number id=num>",
+    );
+    run(&mut page, "let seen=[];document.onselectionchange=e=>seen.push(e.target.id)");
+    let none = Modifiers::default();
+    page.mouse_pressed(3.0, 14.0, 0, none);
+    page.mouse_moved(45.0, 14.0, none);
+    page.mouse_released(45.0, 14.0, 0, none);
+    page.poll();
+    assert_eq!(
+        run(&mut page, "q.selectionStart<q.selectionEnd && seen.every(id=>id==='q') && seen.length>0"),
+        "true"
+    );
+    for id in ["num", "mail"] {
+        run(&mut page, &format!("{id}.focus()"));
+        page.poll();
+        run(&mut page, "seen.length=0");
+        write(&mut page, "2");
+        page.poll();
+        assert_eq!(run(&mut page, "seen.join()"), id);
+        assert_eq!(run(&mut page, "document.activeElement.selectionStart===null"), "true");
+    }
+}
+
+#[test]
+fn selectionchange_reports_removing_the_only_letter_in_a_rich_editor() {
+    let mut page = load("<div id=e contenteditable><b><i>x</i></b></div>");
+    run(&mut page, "e.focus(); getSelection().collapse(e.querySelector('i').firstChild,1)");
+    page.poll();
+    run(&mut page, "let count=0;document.onselectionchange=()=>count++");
+    keys(&mut page, "Backspace");
+    page.poll();
+    assert_eq!(run(&mut page, "[e.textContent,count].join()"), ",1");
+}
+
+#[test]
 fn focus_restores_the_controls_selection_before_listeners_run() {
     let mut page = load("<input id=q value=example><button id=b>Copy</button><textarea id=a></textarea>");
     let script = "const s=getSelection(), seen=[];a.focus();q.setSelectionRange(1,4);

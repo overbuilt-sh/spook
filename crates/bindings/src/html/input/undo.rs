@@ -1,8 +1,8 @@
 //! Undo for the values and selections of text controls.
 
-use super::{COMPOSED, changed, edit_event};
+use super::{COMPOSED, changed, edit_event, range};
 use crate::webidl::Cx;
-use spook_dom::{Element, Extra, NodeId};
+use spook_dom::{Element, Extra, NodeId, SelectionDirection};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ pub(super) struct Step {
     pub text: String,
     pub before: (u32, u32),
     pub after: (u32, u32),
-    pub anchor: u32,
+    pub direction: SelectionDirection,
     pub kind: &'static str,
 }
 
@@ -98,7 +98,7 @@ impl History {
         steps.iter().rposition(|s| s.node == node && s.owner == owner)
     }
 
-    fn apply(&mut self, node: NodeId, owner: NodeId, forward: bool, extra: &mut Extra) -> Option<u32> {
+    fn apply(&mut self, node: NodeId, owner: NodeId, forward: bool, extra: &mut Extra) -> Option<()> {
         let index = self.next(node, owner, forward)?;
         let value = extra.value.as_mut()?;
         self.last = None;
@@ -109,9 +109,9 @@ impl History {
         std::mem::swap(value, &mut step.text);
         extra.user_edited = true;
         extra.selection = if forward { step.after } else { step.before };
-        let anchor = if forward { step.after.0 } else { step.anchor };
+        extra.selection_direction = if forward { SelectionDirection::None } else { step.direction };
         push(to, step);
-        Some(anchor)
+        Some(())
     }
 }
 
@@ -138,14 +138,19 @@ pub(crate) fn replay(cx: &mut Cx, node: NodeId, forward: bool, user: bool) -> bo
     {
         return true;
     }
-    {
+    let moved = {
         let mut tree = cx.world.document.borrow_mut();
         let Some(element) = tree.element_mut(node) else { return true };
         let extra = element.extra_mut();
-        let Some(anchor) = cx.world.input.history.borrow_mut().apply(node, owner, forward, extra) else {
+        let before = (extra.selection, extra.selection_direction);
+        if cx.world.input.history.borrow_mut().apply(node, owner, forward, extra).is_none() {
             return true;
-        };
-        cx.world.input.anchor.set(Some(anchor));
+        }
+        cx.world.input.set_anchor(extra.selection, extra.selection_direction);
+        before != (extra.selection, extra.selection_direction)
+    };
+    if moved {
+        range::control_changed(cx, node);
     }
     changed(cx, node, target, kind, "");
     true
@@ -164,7 +169,7 @@ mod tests {
             text: "a".repeat(size),
             before: (0, 0),
             after: (1, 1),
-            anchor: 0,
+            direction: SelectionDirection::None,
             kind: "insertText",
         };
         for n in 1..=STEPS + 1 {

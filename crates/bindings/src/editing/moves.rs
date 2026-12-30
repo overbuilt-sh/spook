@@ -99,8 +99,7 @@ impl Editor<'_, '_> {
     fn move_points(&mut self, to: impl Fn(Point) -> Point) {
         let ranges = self.cx.world.ranges.borrow();
         for range in ranges.iter().filter_map(std::rc::Weak::upgrade) {
-            range.start.set(to(range.start.get()));
-            range.end.set(to(range.end.get()));
+            range.move_to(&self.cx.world, to(range.start.get()), to(range.end.get()));
         }
     }
 
@@ -138,8 +137,7 @@ impl Editor<'_, '_> {
             (container, at.min(self.length(container)))
         };
         for ((start, end, range), [starts_inside, ends_inside]) in ranges.iter().zip(is_inside) {
-            range.start.set(place(*start, starts_inside));
-            range.end.set(place(*end, ends_inside));
+            range.move_to(&self.cx.world, place(*start, starts_inside), place(*end, ends_inside));
         }
     }
 

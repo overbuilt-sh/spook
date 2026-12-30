@@ -91,6 +91,7 @@ pub const GLOBAL_HANDLERS: &[Member] = &[
     Handler("onseeked"),
     Handler("onseeking"),
     Handler("onselect"),
+    Handler("onselectionchange"),
     Handler("onselectstart"),
     Handler("onslotchange"),
     Handler("onstalled"),

@@ -4,7 +4,7 @@
 
 use super::forms;
 use spook_dom::forms::date::DateEdit;
-use spook_dom::{Document, Element, NodeId};
+use spook_dom::{Document, Element, NodeId, SelectionDirection};
 
 /// The most that is remembered of one document.
 const MAX_CONTROLS: usize = 1000;
@@ -66,6 +66,7 @@ enum What {
     Text {
         value: String,
         selection: (u32, u32),
+        direction: SelectionDirection,
         unfinished: Option<Box<DateEdit>>,
         user_edited: bool,
         user_validity: bool,
@@ -114,11 +115,12 @@ pub fn fill_in(document: &mut Document, root: NodeId, all: &mut Vec<Filled>) {
 
 fn put(document: &mut Document, node: NodeId, what: &What) {
     match what {
-        What::Text { value, selection, unfinished, user_edited, user_validity } => {
+        What::Text { value, selection, direction, unfinished, user_edited, user_validity } => {
             if let Some(element) = document.element_mut(node) {
                 let extra = element.extra_mut();
                 extra.value = Some(value.clone());
                 extra.selection = *selection;
+                extra.selection_direction = *direction;
                 extra.date = unfinished.clone();
                 extra.user_edited = *user_edited;
                 extra.user_validity = *user_validity;
@@ -180,6 +182,7 @@ fn changed(document: &Document, node: NodeId) -> Option<What> {
     (!is_same || unfinished.is_some()).then(|| What::Text {
         value: value.clone(),
         selection: extra.selection,
+        direction: extra.selection_direction,
         unfinished: unfinished.cloned(),
         user_edited: extra.user_edited,
         user_validity: extra.user_validity,

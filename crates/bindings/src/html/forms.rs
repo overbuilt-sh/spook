@@ -5,7 +5,7 @@ use super::navigation::Cause;
 use super::{custom_elements, files, form_data, navigable, reflect};
 use crate::dom::collection;
 use crate::dom::text::{byte, length, replace};
-use crate::dom::{events, mutation};
+use crate::dom::{events, mutation, range};
 use crate::embedder::{Kind, ReferrerPolicy, Request};
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
@@ -16,7 +16,7 @@ use spook_dom::forms::number::{parse as number, step_point};
 pub use spook_dom::forms::radio::group as radio_group;
 use spook_dom::forms::range::Slider;
 pub use spook_dom::forms::{is_listed, is_submit_button, labeled, owner};
-use spook_dom::{Document, Element, Namespace, NodeId};
+use spook_dom::{Document, Element, Namespace, NodeId, SelectionDirection as Direction};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
 use spook_net::policies::Sandbox;
 use std::rc::Rc;
@@ -337,6 +337,7 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                         extra.user_edited = false;
                         extra.user_validity = false;
                         extra.selection = (0, 0);
+                        extra.selection_direction = Direction::None;
                         extra.composing = None;
                     }
                     spook_dom::forms::radio::enforce(&mut document, node);
@@ -688,7 +689,7 @@ pub fn set_input_value(cx: &mut Cx) -> JsResult {
 }
 
 /// Gives a text control another value, as scripts do.
-pub fn set_value(cx: &Cx, node: NodeId, text: &str) {
+pub fn set_value(cx: &mut Cx, node: NodeId, text: &str) {
     let mut document = cx.world.document.borrow_mut();
     let old = editing_value(&document, node);
     let Some(element) = document.element_mut(node) else { return };
@@ -697,15 +698,23 @@ pub fn set_value(cx: &Cx, node: NodeId, text: &str) {
     } else {
         text.replace("\r\n", "\n").replace('\r', "\n")
     };
+    let text_field = has_editor(element);
     let extra = element.extra_mut();
+    let mut moved = false;
     if extra.date.take().is_some() || new != old {
         cx.world.input.forget_edits(node);
         extra.user_edited = false;
         let end = length(&new);
+        moved = extra.selection != (end, end) || extra.selection_direction != Direction::None;
         extra.selection = (end, end);
+        extra.selection_direction = Direction::None;
         extra.composing = None;
     }
     extra.value = Some(new);
+    drop(document);
+    if text_field && moved {
+        range::control_changed(cx, node);
+    }
 }
 
 pub fn text_value(cx: &mut Cx) -> JsResult {
@@ -873,6 +882,16 @@ fn stepped(element: &Element, current: Option<f64>, step: Option<f64>, change: f
 
 // Selected text in controls.
 
+/// Number and email editors also have a caret, though scripts cannot set it.
+pub(super) fn has_editor(element: &Element) -> bool {
+    element.is_html("textarea")
+        || element.is_html("input")
+            && matches!(
+                element.input_type(),
+                "text" | "search" | "tel" | "url" | "password" | "number" | "email"
+            )
+}
+
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#do-not-apply>
 fn has_selection(cx: &mut Cx) -> JsResult<Option<NodeId>> {
     let node = cx.this_node()?;
@@ -891,26 +910,72 @@ fn selection(cx: &Cx, node: NodeId) -> (u32, u32) {
     (from.min(end), to.min(end))
 }
 
+fn direction(cx: &Cx, node: NodeId) -> Direction {
+    let tree = cx.world.document.borrow();
+    tree.element(node).and_then(|e| e.extra.as_ref()).map_or(Direction::None, |e| e.selection_direction)
+}
+
+fn read_direction(cx: &mut Cx, index: usize) -> JsResult<Direction> {
+    Ok(match cx.string_or(index, "none")?.as_str() {
+        "forward" => Direction::Forward,
+        "backward" => Direction::Backward,
+        _ => Direction::None,
+    })
+}
+
 /// Selects text from one end to the other.
 pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
     if start == 0 && end == u32::MAX && super::input::date::select_all(cx, node) {
         return;
     }
-    let limit = length(&editing_value(&cx.world.document.borrow(), node));
-    let end = end.min(limit);
-    let new = (start.min(end), end);
-    let old = selection(cx, node);
-    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
-        element.extra_mut().selection = new;
+    set_selection(cx, node, (start, end), Direction::None, None);
+}
+
+/// Pointer and keyboard selections have an anchor, even when dragging backwards.
+pub(super) fn select_from(cx: &mut Cx, node: NodeId, anchor: u32, focus: u32) {
+    let dir = match anchor.cmp(&focus) {
+        std::cmp::Ordering::Less => Direction::Forward,
+        std::cmp::Ordering::Greater => Direction::Backward,
+        std::cmp::Ordering::Equal => Direction::None,
+    };
+    set_selection(cx, node, (anchor.min(focus), anchor.max(focus)), dir, None);
+}
+
+fn set_selection(
+    cx: &mut Cx,
+    node: NodeId,
+    (start, end): (u32, u32),
+    direction: Direction,
+    before_replacement: Option<(u32, u32)>,
+) {
+    let moved = {
+        let mut tree = cx.world.document.borrow_mut();
+        let limit = length(&editing_value(&tree, node));
+        let end = end.min(limit);
+        let new = (start.min(end), end);
+        let Some(element) = tree.element_mut(node) else { return };
+        let extra = element.extra_mut();
+        let (from, to) = extra.selection;
+        // setRangeText may already have shortened the string past the old caret.
+        let old = before_replacement.unwrap_or((from.min(limit), to.min(limit)));
+        let moved = old != new || extra.selection_direction != direction;
+        extra.selection = new;
+        extra.selection_direction = direction;
+        if tree.interaction().focused == Some(node) {
+            cx.world.input.set_anchor(new, direction);
+        }
+        moved
+    };
+    range::select_control(cx, node);
+    if !moved {
+        return;
     }
-    crate::dom::range::select_control(cx, node);
-    if old != new
-        && let Ok(target) = cx.wrap(node)
-    {
-        cx.queue(vec![target], |cx, values| {
+    range::control_changed(cx, node);
+    // Unlike selectionchange, select is queued for each change.
+    if let Ok(target) = cx.wrap(node) {
+        let window = cx.world.window_for(node).unwrap_or_else(|| cx.window());
+        cx.world.queue_for(Some(&window), vec![target], |cx, values| {
             events::fire(cx, values[0], "select", true, false);
-            let document = cx.window().document.get();
-            events::fire_at(cx, document, "selectionchange", false, false);
         });
     }
 }
@@ -930,13 +995,7 @@ pub const TEXT_SELECTION: &[Member] = &[
             let document = cx.world.document.borrow();
             document.interaction().focused != Some(node)
                 && document.is_connected(node)
-                && document.element(node).is_some_and(|e| {
-                    e.is_html("textarea")
-                        || matches!(
-                            e.input_type(),
-                            "text" | "search" | "tel" | "url" | "email" | "password" | "number"
-                        )
-                })
+                && document.element(node).is_some_and(has_editor)
         };
         if focus {
             super::focus::run(cx, node);
@@ -953,7 +1012,8 @@ pub const TEXT_SELECTION: &[Member] = &[
             let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
             let start = cx.ulong(0)?;
             let (_, end) = selection(cx, node);
-            select(cx, node, start, end.max(start));
+            let dir = direction(cx, node);
+            set_selection(cx, node, (start, end.max(start)), dir, None);
             Ok(Value::Undefined)
         },
     ),
@@ -964,28 +1024,35 @@ pub const TEXT_SELECTION: &[Member] = &[
             let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
             let end = cx.ulong(0)?;
             let (start, _) = selection(cx, node);
-            select(cx, node, start, end);
+            let dir = direction(cx, node);
+            set_selection(cx, node, (start, end), dir, None);
             Ok(Value::Undefined)
         },
     ),
     Attr(
         "selectionDirection",
         |cx| match has_selection(cx)? {
-            Some(_) => cx.cached("selectionDirection", |cx| cx.new_string("none")),
+            Some(node) => cx.new_string(match direction(cx, node) {
+                Direction::None => "none",
+                Direction::Forward => "forward",
+                Direction::Backward => "backward",
+            }),
             None => Ok(Value::Null),
         },
         |cx| {
-            if has_selection(cx)?.is_none() {
-                return cx.throw("InvalidStateError", NO_SELECTION);
-            }
-            set_direction(cx, 0)
+            let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
+            let dir = read_direction(cx, 0)?;
+            let offsets = selection(cx, node);
+            set_selection(cx, node, offsets, dir, None);
+            Ok(Value::Undefined)
         },
     ),
     Method("setSelectionRange", 2, |cx| {
         let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
         let (start, end) = (cx.ulong(0)?, cx.ulong(1)?);
-        select(cx, node, start, end);
-        set_direction(cx, 2)
+        let dir = read_direction(cx, 2)?;
+        set_selection(cx, node, (start, end), dir, None);
+        Ok(Value::Undefined)
     }),
     Method("setRangeText", 1, |cx| {
         let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
@@ -1025,18 +1092,10 @@ pub const TEXT_SELECTION: &[Member] = &[
                 (moved(old.0, start), moved(old.1, new_end))
             }
         };
-        select(cx, node, from, to);
+        set_selection(cx, node, (from, to), Direction::None, Some(old));
         Ok(Value::Undefined)
     }),
 ];
-
-fn set_direction(cx: &mut Cx, index: usize) -> JsResult {
-    let direction = cx.string_or(index, "none")?;
-    let known = if matches!(direction.as_str(), "forward" | "backward") { &direction } else { "none" };
-    let value = cx.vm.new_string(known);
-    cx.set_cached("selectionDirection", value);
-    Ok(Value::Undefined)
-}
 
 // Selects.
 
