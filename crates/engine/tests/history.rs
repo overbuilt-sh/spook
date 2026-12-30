@@ -35,7 +35,10 @@ fn intercepted_scroll_resolves_live_target_and_falls_back_to_top() {
         )
     });
     for (fragment, expected) in [("", "none,0"), ("#missing", "none,0"), ("#late", "late,600")] {
-        let mut page = at(url.join("#old").unwrap());
+        let mut page = at(url.clone());
+        page.evaluate("navigation.navigate('#old');0").unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("document.querySelector(':target')?.id").unwrap(), "old");
         page.evaluate(&format!(
             "let ev,finish;const state=()=>[document.querySelector(':target')?.id||'none',scrollY].join();
             navigation.onnavigate=e=>{{ev=e;e.intercept({{scroll:'manual',
