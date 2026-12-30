@@ -228,6 +228,7 @@ fn early_auto_resizes_wait_for_visibility_then_report_same_url_density_once() {
          <img id=photo loading=lazy style='width:50vw;height:20px' sizes='auto, 100px'
               srcset='/small 100w, / 200w'>",
     );
+    wait_for(&mut page, |page| run(page, "typeof decode") == "function");
     assert_eq!(run(&mut page, "photo.naturalWidth"), "0");
     page.resize(400.0, 100.0);
     page.wait();
