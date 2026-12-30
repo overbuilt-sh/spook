@@ -369,7 +369,14 @@ impl Layout<'_> {
         parts.top.iter().for_each(|node| caption(node, &mut contents));
         let mut space = Space::new(basis.0, basis.1, Sizing::ShrinkToFit, true);
         space.exact_width = Some(width);
-        space.exact_height = height.map(|height| (height - contents.height).max(0.0));
+        let below = |node: &Rc<BoxNode>| {
+            let mut space = Space::new(width, None, Sizing::Stretch, true);
+            space.rtl = node.style.rtl;
+            let laid = self.block(node, space);
+            laid.margin.top + laid.fragment.rect.height + laid.margin.bottom
+        };
+        let bottom: f32 = height.map_or(0.0, |_| parts.bottom.iter().map(below).sum());
+        space.exact_height = height.map(|height| (height - contents.height - bottom).max(0.0));
         let mut laid = self.block(&parts.table, space);
         laid.fragment.rect.y = contents.height;
         contents.first_baseline = laid.first_baseline.map(|baseline| baseline + contents.height);

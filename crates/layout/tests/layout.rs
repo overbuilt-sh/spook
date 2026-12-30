@@ -1489,6 +1489,18 @@ fn flex_columns_have_sides_only_if_blocks_go_sideways() {
 }
 
 #[test]
+fn stretched_tables_have_room_for_their_captions() {
+    for side in ["top", "bottom"] {
+        let css = format!(
+            "#f{{height:100px}} table{{border-spacing:0}} caption{{caption-side:{side}}} td{{padding:0}}"
+        );
+        let html = "<div id=f><table><caption>b</caption><tr><td id=a>a</table></div>";
+        let css = format!("#f{{display:flex}} {css}");
+        assert_eq!(boxes(&css, html, "a")[0][3], 80.0, "{side}");
+    }
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
