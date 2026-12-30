@@ -198,11 +198,7 @@ fn bare(name: &str) -> Option<Feature> {
         | "overflow-block"
         | "overflow-inline"
         | "scripting" => true,
-        "monochrome"
-        | "grid"
-        | "color-index"
-        | "inverted-colors"
-        | "prefers-reduced-transparency" => false,
+        "monochrome" | "grid" | "color-index" | "inverted-colors" | "prefers-reduced-transparency" => false,
         _ => return None,
     };
     Some(Feature::Fixed(present))
