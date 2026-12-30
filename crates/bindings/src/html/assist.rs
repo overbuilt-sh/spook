@@ -59,10 +59,58 @@ pub(super) fn take_focus(cx: &mut Cx, node: NodeId) {
     }
 }
 
+fn enabled_label(cx: &Cx, node: NodeId) -> bool {
+    let doc = cx.world.document.borrow();
+    doc.is_connected(node) && !doc.is_inert(node) && !disabled_by_author(&doc, node)
+}
+
+pub(super) fn focus_checkable(cx: &mut Cx, node: NodeId) -> bool {
+    let target = |cx: &Cx| {
+        let doc = cx.world.document.borrow();
+        let field = doc.element(node)?;
+        if !field.is_html("input")
+            || !matches!(field.input_type(), "checkbox" | "radio")
+            || !doc.is_connected(node)
+            || doc.is_disabled(node)
+            || doc.is_inert(node)
+            || disabled_by_author(&doc, node)
+        {
+            return None;
+        }
+        Some((doc.owner(node), field.input_type()))
+    };
+    let Some(before) = target(cx) else { return false };
+    let focused = cx.world.document.borrow().interaction().focused == Some(node);
+    let revision = cx.world.input.focus_revision.get();
+    take_focus(cx, node);
+    target(cx) == Some(before)
+        && cx.world.document.borrow().interaction().focused == Some(node)
+        && cx.world.input.focus_revision.get() == revision.wrapping_add(u64::from(!focused))
+        && input::reachable(cx, node)
+}
+
 fn press(cx: &mut Cx, node: NodeId) {
     let (select, option) = {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return };
+        if element.is_html("input") && matches!(element.input_type(), "checkbox" | "radio") {
+            drop(document);
+            if focus_checkable(cx, node) {
+                activation::press(cx, node);
+            }
+            return;
+        }
+        if element.is_html("label") {
+            drop(document);
+            if !enabled_label(cx, node) {
+                return;
+            }
+            take_focus(cx, node);
+            if enabled_label(cx, node) {
+                activation::press_label(cx, node);
+            }
+            return;
+        }
         if element.is_html("option") {
             let Some(owner) = document.select_of(node) else { return };
             (Some(owner), true)

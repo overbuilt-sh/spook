@@ -205,6 +205,7 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             |cx| set_word(cx, "draggable", ["false", "true"]),
         ),
         Attr("spellcheck", spellcheck, |cx| set_word(cx, "spellcheck", ["false", "true"])),
+        Attr("autocorrect", autocorrect, |cx| set_word(cx, "autocorrect", ["off", "on"])),
         Attr(
             "writingSuggestions",
             |cx| {
@@ -300,6 +301,25 @@ pub fn is_editable(document: &Document, node: NodeId) -> bool {
         .chain(document.ancestors(node))
         .find_map(|n| document.element(n)?.attr("contenteditable"));
     set.is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+}
+
+/// <https://html.spec.whatwg.org/multipage/interaction.html#autocorrection>
+fn autocorrect(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let document = cx.world.document.borrow();
+    let element = document.element(node).unwrap();
+    if element.is_html("input") && matches!(element.input_type(), "password" | "email" | "url") {
+        return Ok(Value::FALSE);
+    }
+    let value = element.attr("autocorrect").or_else(|| {
+        if matches!(element.name.as_str(), "button" | "fieldset" | "input" | "output" | "select" | "textarea")
+        {
+            document.element(forms::owner(&document, node)?)?.attr("autocorrect")
+        } else {
+            None
+        }
+    });
+    Ok(value.is_none_or(|v| !v.eq_ignore_ascii_case("off")).into())
 }
 
 /// The reflected preference is separate from eligibility for checking text.

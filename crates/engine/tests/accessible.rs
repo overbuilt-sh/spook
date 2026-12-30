@@ -1,4 +1,4 @@
-use spook_engine::accessibility::{Range, Role, Spot, State, Tree};
+use spook_engine::accessibility::{Mark, Range, Role, Spot, State, Tree};
 use spook_engine::{Assist, Page};
 
 /// Takes in what changed, and says how many nodes that were.
@@ -45,6 +45,90 @@ fn scroll_region_focusability_tracks_layout() {
     follow(&mut page, &mut tree);
     assert!(!tree.get(id).unwrap().states.has(State::Focusable));
     is_right(&mut page, &tree);
+}
+
+#[test]
+fn accessible_checkables_recheck_fieldsets_and_focus_before_clicking() {
+    for (kind, role) in [("checkbox", Role::Checkbox), ("radio", Role::Radio)] {
+        let mut page = Page::new(400.0, 240.0);
+        let html = format!(
+            "<fieldset id=f disabled><legend><input id=a type={kind} aria-label=First></legend>
+             <input id=b type={kind} aria-label=Second></fieldset><button id=other>Other</button>"
+        );
+        page.load_html(&html, None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let find = |name: &str| tree.nodes().find(|n| n.role == role && n.name == name).unwrap().id;
+        let (a, b) = (find("First"), find("Second"));
+        assert!(tree.get(b).unwrap().states.has(State::Disabled));
+        page.evaluate("let clicks=0; b.onclick=()=>clicks++").unwrap();
+        page.assist(a, &Assist::Press);
+        page.assist(b, &Assist::Press);
+        assert_eq!(page.evaluate("[a.checked,b.checked,clicks].join()").unwrap(), "true,false,0");
+        for action in ["f.disabled=true", "other.focus()", "b.remove()"] {
+            let setup = format!("f.disabled=false; a.focus(); b.onfocus=()=>{{{action}}}");
+            page.evaluate(&setup).unwrap();
+            page.assist(b, &Assist::Press);
+            assert_eq!(page.evaluate("clicks").unwrap(), "0", "{kind}: {action}");
+        }
+    }
+}
+
+#[test]
+fn accessible_label_press_forwards_once_and_canceled_click_restores_mixed_state() {
+    let mut page = Page::new(400.0, 240.0);
+    page.load_html("<label id=l for=q>Accept</label><input id=q type=checkbox>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let label = tree.nodes().find(|n| n.role == Role::HtmlLabel).unwrap().id;
+    let checkbox = tree.nodes().find(|n| n.role == Role::Checkbox).unwrap().id;
+    let setup = "let log=[]; q.indeterminate=true;
+        l.onclick=e=>{log.push('label');e.preventDefault()};
+        q.onclick=e=>{log.push([e.isTrusted,q.checked,q.indeterminate].join(':'));e.preventDefault()};
+        q.oninput=()=>log.push('input'); q.onchange=()=>log.push('change')";
+    page.evaluate(setup).unwrap();
+    page.assist(label, &Assist::Press);
+    assert_eq!(page.evaluate("log.splice(0).join()").unwrap(), "label");
+    page.evaluate("l.onclick=null").unwrap();
+    page.assist(label, &Assist::Press);
+    assert_eq!(page.evaluate("log.splice(0).join()").unwrap(), "true:true:false");
+    follow(&mut page, &mut tree);
+    assert_eq!(tree.get(checkbox).unwrap().checked, Some(Mark::Mixed));
+    assert_eq!(page.evaluate("q.checked").unwrap(), "false");
+    page.evaluate("q.onclick=null").unwrap();
+    page.assist(label, &Assist::Press);
+    assert_eq!(page.evaluate("log.join()").unwrap(), "input,change");
+}
+
+#[test]
+fn accessible_radio_label_respects_author_locks_and_canceled_group_changes() {
+    let mut page = Page::new(400.0, 240.0);
+    page.load_html(
+        "<input id=a type=radio name=g checked><div id=group aria-disabled=true>
+         <label>Second<input type=radio name=g id=b></label></div>",
+        None,
+    );
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let label = tree.nodes().find(|n| n.role == Role::HtmlLabel).unwrap().id;
+    let radio = tree.nodes().find(|n| n.role == Role::Radio && n.name == "Second").unwrap().id;
+    let setup = "let log=''; b.onclick=e=>{log+='x'; e.preventDefault()};
+                 b.oninput=()=>log+='i'; b.onchange=()=>log+='c'";
+    page.evaluate(setup).unwrap();
+    page.assist(radio, &Assist::Press);
+    page.evaluate("group.removeAttribute('aria-disabled'); b.setAttribute('aria-disabled','true')").unwrap();
+    page.assist(label, &Assist::Press);
+    assert_eq!(page.evaluate("log").unwrap(), "");
+    page.evaluate("b.removeAttribute('aria-disabled')").unwrap();
+    page.assist(label, &Assist::Press);
+    assert_eq!(page.evaluate("[a.checked,b.checked,log].join()").unwrap(), "true,false,x");
+    page.evaluate("b.onclick=()=>log+='x'").unwrap();
+    page.assist(radio, &Assist::Press);
+    page.assist(radio, &Assist::Press);
+    assert_eq!(page.evaluate("[a.checked,b.checked,log].join()").unwrap(), "false,true,xxicx");
 }
 
 #[test]

@@ -110,6 +110,9 @@ pub struct Event {
     /// Whether a listener threw an exception.
     pub has_thrown: Cell<bool>,
     pub trusted: Cell<bool>,
+    /// Only the original assistive label click carries this flag. Nested
+    /// script clicks must retain their ordinary activation behavior.
+    pub assistive_label: Cell<bool>,
     path: RefCell<Vec<Step>>,
     pub time: f64,
     pub fields: RefCell<Vec<(&'static str, Value)>>,
@@ -147,6 +150,7 @@ impl Event {
             initialized: Cell::new(true),
             has_thrown: Cell::new(false),
             trusted: Cell::new(false),
+            assistive_label: Cell::new(false),
             path: RefCell::default(),
             time,
             fields: RefCell::default(),
