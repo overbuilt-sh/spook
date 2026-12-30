@@ -301,11 +301,8 @@ fn ruby_pairs_use_decoded_offsets_and_stay_within_the_span_budget() {
     use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
     let source = "X<ruby><b>字</b><rt>じ</rt>&amp;<rt>and</ruby>Y<ruby>A<rt>a";
     let cue = Caption::parse(source, Default::default());
-    let pairs: Vec<_> = cue
-        .ruby
-        .iter()
-        .map(|p| (&cue.text[p.start..p.annotation], &cue.text[p.annotation..p.end]))
-        .collect();
+    let pairs: Vec<_> =
+        cue.ruby.iter().map(|p| (&cue.text[p.start..p.annotation], &cue.text[p.annotation..p.end])).collect();
     assert_eq!(pairs, [("字", "じ"), ("&", "and"), ("A", "a")]);
     for source in ["<rt>x", "<ruby><rt>x", "<ruby>a<rt></ruby>", "<ruby>a\nb<rt>x"] {
         assert!(Caption::parse(source, Default::default()).ruby.is_empty());
