@@ -159,11 +159,18 @@ impl Players {
                 tracer.object(media.object);
             }
             media.promises.borrow().iter().for_each(|promise| tracer.value(*promise));
+        }
+        self.1.borrow().values().for_each(|(source, _)| tracer.value(*source));
+    }
+
+    /// A queued function can close over the video itself. Trace that edge
+    /// from the wrapper, so paused, detached cycles can be collected.
+    pub fn trace_node(&self, node: NodeId, tracer: &mut Tracer) {
+        if let Some(media) = self.0.borrow().get(&node) {
             for &(_, callback) in media.callbacks.borrow().iter() {
                 tracer.value(callback);
             }
         }
-        self.1.borrow().values().for_each(|(source, _)| tracer.value(*source));
     }
 
     pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
