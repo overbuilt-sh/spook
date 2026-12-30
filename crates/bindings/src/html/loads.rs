@@ -16,9 +16,17 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use url::Url;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plan {
+    Eager,
+    Lazy,
+    /// A picture already passed the visibility check before losing its source.
+    Resumed,
+}
+
 enum What {
     /// Not asked for yet, as the script may still change other attributes.
-    Planned(Cause, bool),
+    Planned(Cause, Plan),
     /// Whether the page is not complete without it.
     Picture(PictureSource, bool),
     /// One that an image shows as soon as it is there, instead of another.
@@ -122,7 +130,8 @@ impl Loads {
             return true;
         }
         self.waiting.borrow().iter().any(|(_, what)| match what {
-            What::Planned(_, is_needed) | What::Picture(_, is_needed) => *is_needed,
+            What::Planned(_, plan) => *plan == Plan::Eager,
+            What::Picture(_, is_needed) => *is_needed,
             What::Sheet => true,
             What::Preload(_) | What::Module(_) | What::Next(_) | What::Refused => false,
         })
@@ -139,12 +148,12 @@ impl Loads {
             || waiting.iter().any(|(known, what)| *known == node && matches!(what, What::Planned(..)))
     }
 
-    fn take_planned(&self, node: NodeId) -> Option<Cause> {
+    fn take_planned(&self, node: NodeId) -> Option<(Cause, Plan)> {
         let mut waiting = self.waiting.borrow_mut();
         let is_it = |(known, what): &(NodeId, What)| *known == node && matches!(what, What::Planned(..));
         let at = waiting.iter().position(is_it)?;
         match waiting.remove(at).1 {
-            What::Planned(cause, _) => Some(cause),
+            What::Planned(cause, plan) => Some((cause, plan)),
             _ => None,
         }
     }
@@ -312,8 +321,17 @@ pub fn offers_changed(cx: &mut Cx, picture: NodeId, start: NodeId) {
                 continue;
             }
         }
+        // Preserve promotion through successive edits until the microtask
+        // selects the final fallback. A still-deferred image has no request.
+        let resumed = match request {
+            Some(What::Planned(_, Plan::Resumed)) => true,
+            Some(What::Picture(source, false) | What::Next(source)) => {
+                is_lazy(cx, image) && window.view.picture_loading(source)
+            }
+            _ => false,
+        };
         drop(waiting);
-        request_image(cx, image);
+        plan_image(cx, image, resumed);
     }
 }
 
@@ -447,6 +465,10 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
 }
 
 fn request_image(cx: &mut Cx, node: NodeId) {
+    plan_image(cx, node, false);
+}
+
+fn plan_image(cx: &mut Cx, node: NodeId, resumed: bool) {
     let window = loads_of(cx, node);
     window.loads.auto.borrow_mut().remove(&node);
     window.loads.forget(node);
@@ -483,9 +505,14 @@ fn request_image(cx: &mut Cx, node: NodeId) {
     if source.is_none() {
         cx.view_of(node).discard_picture_size(node);
     }
-    if source.is_some() || mutation::attr(cx, node, "src").is_some() {
+    if source.is_some() || mutation::attr(cx, node, "src").is_some() || resumed {
         let Ok(target) = cx.wrap(node) else { return };
-        window.loads.wait(node, What::Planned(super::policy::cause(cx, None), !is_lazy(cx, node)));
+        let plan = match (is_lazy(cx, node), resumed) {
+            (false, _) => Plan::Eager,
+            (true, true) => Plan::Resumed,
+            (true, false) => Plan::Lazy,
+        };
+        window.loads.wait(node, What::Planned(super::policy::cause(cx, None), plan));
         // Adoption or replacement can queue another selection before this
         // checkpoint. Only its own microtask may consume the new plan.
         queue_microtask(cx, vec![target], move |cx, values| {
@@ -621,9 +648,11 @@ pub fn hurry(cx: &mut Cx, node: NodeId) {
     }
     for (id, what) in window.loads.waiting.borrow_mut().iter_mut() {
         if *id == node
-            && let What::Planned(_, needed) = what
+            && let What::Planned(_, plan) = what
         {
-            *needed = !lazy;
+            if *plan != Plan::Resumed {
+                *plan = if lazy { Plan::Lazy } else { Plan::Eager };
+            }
             return;
         }
     }
@@ -673,7 +702,7 @@ fn prepare_auto(cx: &Cx, node: NodeId) {
 /// Asks for a picture as it is wanted now.
 fn start_picture(cx: &mut Cx, node: NodeId) {
     let window = loads_of(cx, node);
-    let Some(cause) = window.loads.take_planned(node) else { return };
+    let Some((cause, plan)) = window.loads.take_planned(node) else { return };
     prepare_auto(cx, node);
     let source = image_source(cx, node);
     let is_known = source.as_ref().is_some_and(|source| cx.view_of(node).has_picture(source));
@@ -682,11 +711,11 @@ fn start_picture(cx: &mut Cx, node: NodeId) {
         window.view.choices_changed(node);
     }
     let can_fail = source.is_none() && super::is_shown(cx, node);
-    if !is_known && !can_fail && put_off(cx, node, Lazy::Image) {
+    if plan != Plan::Resumed && !is_known && !can_fail && put_off(cx, node, Lazy::Image) {
         return;
     }
     match source {
-        Some(source) => ask(cx, node, source, cause, !is_lazy(cx, node)),
+        Some(source) => ask(cx, node, source, cause, plan == Plan::Eager),
         None => fail(cx, node),
     }
 }
