@@ -543,9 +543,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     let nothing = whole.map(|(_, whole)| DeclarationText { important: false, ..whole.with("") });
     let sides: Option<Vec<_>> = names.iter().map(|side| direct(side).map(|(_, side)| side)).collect();
     let Some(sides) = sides else { return nothing };
-    if name == "background-position"
-        && sides.iter().any(|d| d.value.is_empty() || d.value.contains("var("))
-    {
+    if name == "background-position" && sides.iter().any(|d| d.value.is_empty() || d.value.contains("var(")) {
         return None;
     }
     let first = sides.first()?.clone();
