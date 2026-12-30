@@ -35,6 +35,7 @@ pub use nodes::player::Player;
 pub use nodes::schedule::Schedule;
 pub use nodes::script::{Request, Samples, Script};
 pub use nodes::shaper::{Oversample, Shaper};
+pub use nodes::worklet::{Lane, Passage, Pending, Performer, Reply, Worklet};
 pub use offline::{Offline, Pause};
 pub use param::{Param, Rate, Traits};
-pub use shared::Shared;
+pub use shared::{Guard, Shared};

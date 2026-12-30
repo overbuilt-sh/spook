@@ -8,7 +8,9 @@ use crate::nodes::oscillator::Oscillator;
 use crate::nodes::player::Player;
 use crate::nodes::script::Script;
 use crate::nodes::shaper::Shaper;
+use crate::nodes::worklet::{Passage, Performer, Reply, Worklet};
 use crate::offline::{Offline, Pause};
+use crate::param::Traits;
 use crate::shared::Shared;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -353,4 +355,115 @@ fn scripts_answer_one_buffer_later() {
     graph.answer(script.id(), vec![vec![0.25; 256]]);
     assert_eq!(rendered(&mut graph, 2), [0.25; 256]);
     assert!(graph.is_busy());
+}
+
+/// Answers at once.
+struct Quick<F>(F);
+
+impl<F: FnMut(&mut Passage) + Send> Performer for Quick<F> {
+    fn perform(&mut self, mut passage: Passage, reply: Reply) {
+        self.0(&mut passage);
+        reply.send(passage);
+    }
+}
+
+/// Leaves everything to the test.
+struct Slow(std::sync::mpsc::Sender<(Passage, Reply)>);
+
+impl Performer for Slow {
+    fn perform(&mut self, passage: Passage, reply: Reply) {
+        _ = self.0.send((passage, reply));
+    }
+}
+
+fn worklet(graph: &mut Graph, performer: impl Performer + 'static) -> Handle {
+    let worklet = Worklet::new(performer, 1, 1, None, vec![Traits::any(2.0)]).unwrap();
+    graph.add(Processor::Worklet(Box::new(worklet)), &[]).unwrap()
+}
+
+#[test]
+fn worklets_get_what_plays_into_them() {
+    let mut graph = graph(1);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let all = seen.clone();
+    let node = worklet(
+        &mut graph,
+        Quick(move |passage: &mut Passage| {
+            let input = &passage.inputs[0];
+            let first = input.samples.first().copied();
+            all.lock().unwrap().push((passage.frame, input.channels, first, passage.params[0].clone()));
+            passage.outputs[0].samples.fill(first.unwrap_or(0.0) * passage.params[0][0]);
+        }),
+    );
+    graph.connect(node.id(), 0, DESTINATION, 0).unwrap();
+    // It is called at first, but then only while something plays.
+    assert_eq!(rendered(&mut graph, 2), [0.0; 256]);
+    assert_eq!(*seen.lock().unwrap(), [(0, 0, None, vec![2.0])]);
+    let source = constant(&mut graph, 0.25);
+    graph.connect(source.id(), 0, node.id(), 0).unwrap();
+    assert_eq!(rendered(&mut graph, 1), [0.5; 128]);
+    assert_eq!(seen.lock().unwrap()[1], (256, 1, Some(0.25), vec![2.0]));
+}
+
+#[test]
+fn worklets_that_fail_are_silent() {
+    struct Broken(Arc<AtomicUsize>);
+    impl Performer for Broken {
+        fn perform(&mut self, _: Passage, _: Reply) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let mut graph = graph(1);
+    let count = Arc::new(AtomicUsize::new(0));
+    let node = worklet(&mut graph, Broken(count.clone()));
+    let source = constant(&mut graph, 1.0);
+    graph.connect(source.id(), 0, node.id(), 0).unwrap();
+    graph.connect(node.id(), 0, DESTINATION, 0).unwrap();
+    assert_eq!(rendered(&mut graph, 3), [0.0; 384]);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn the_graph_can_change_while_a_script_works() {
+    let mut graph = graph(1);
+    let (sender, calls) = std::sync::mpsc::channel();
+    let node = worklet(&mut graph, Slow(sender));
+    graph.connect(node.id(), 0, DESTINATION, 0).unwrap();
+    let shared = Shared::new(graph);
+    let mut offline = Offline::new(1, 128).unwrap();
+    assert_eq!(offline.render(&shared, None, Duration::ZERO), Pause::Script);
+    // Nobody holds the graph, and the quantum is not over.
+    let gain = shared.lock().add(Processor::Gain, &[]).unwrap();
+    shared.lock().connect(node.id(), 0, gain.id(), 0).unwrap();
+    assert_eq!(shared.lock().frame(), 0);
+    let is_told = Arc::new(AtomicUsize::new(0));
+    let told = is_told.clone();
+    offline.when_ready(move || _ = told.fetch_add(1, Ordering::Relaxed));
+    assert_eq!(is_told.load(Ordering::Relaxed), 0);
+    let (mut passage, reply) = calls.try_recv().unwrap();
+    passage.outputs[0].samples.fill(0.5);
+    reply.send(passage);
+    assert_eq!(is_told.load(Ordering::Relaxed), 1);
+    assert_eq!(offline.render(&shared, None, Duration::ZERO), Pause::Finished);
+    assert_eq!(offline.into_samples(), [vec![0.5; 128]]);
+}
+
+#[test]
+fn worklets_stay_while_they_want_to() {
+    let mut graph = graph(1);
+    let goes_on = Arc::new(AtomicUsize::new(1));
+    let wish = goes_on.clone();
+    let node = worklet(
+        &mut graph,
+        Quick(move |passage: &mut Passage| passage.is_source = wish.load(Ordering::Relaxed) == 1),
+    );
+    rendered(&mut graph, 1);
+    drop(node);
+    graph.collect();
+    assert_eq!(graph.len(), 1);
+    assert!(graph.is_busy());
+    goes_on.store(0, Ordering::Relaxed);
+    rendered(&mut graph, 1);
+    graph.collect();
+    assert!(graph.is_empty() && !graph.is_due());
 }

@@ -8,7 +8,7 @@
 //! Whoever needs both locks takes the graph before the state.
 
 use spook_media::{Moment, RATE, Resampler, Source};
-use spook_webaudio::{Graph, Shared};
+use spook_webaudio::{Graph, Guard, Shared};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -289,7 +289,7 @@ impl Engine {
         state.has_thread = thread.spawn(move || engine.run()).is_ok();
     }
 
-    fn run(&self) {
+    fn run(self: &Arc<Self>) {
         let resampler = Resampler::new(self.rate / f64::from(RATE));
         let mut tape = Tape { resampler, sound: Vec::new(), made: Vec::new(), quiet: 0 };
         while self.wait() {
@@ -350,9 +350,41 @@ impl Engine {
         }
     }
 
+    /// Renders a quantum. While a script works on it, the page can have the graph.
+    /// Returns nothing once this is closed.
+    fn render_quantum<'a>(self: &'a Arc<Self>, mut graph: Guard<'a>) -> Option<Guard<'a>> {
+        while let Some(pending) = graph.advance() {
+            drop(graph);
+            let engine = self.clone();
+            pending.then(move || {
+                // Whoever looked before this is waiting by now.
+                drop(engine.lock());
+                engine.changed.notify_all();
+            });
+            graph = loop {
+                let mut state = self.lock();
+                while state.goal != Goal::Running || !pending.is_done() {
+                    if state.goal == Goal::Closed {
+                        return None;
+                    }
+                    state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+                }
+                drop(state);
+                // The time stands still from the moment that this is suspended,
+                // so the rest of the quantum comes after that.
+                let graph = self.shared.lock_to_render();
+                if self.lock().goal == Goal::Running {
+                    break graph;
+                }
+            };
+            graph.resume(pending);
+        }
+        Some(graph)
+    }
+
     /// Renders a quantum, or finds that nothing plays. Returns whether the page
     /// has to hear of it.
-    fn render(&self, tape: &mut Tape) -> bool {
+    fn render(self: &Arc<Self>, tape: &mut Tape) -> bool {
         let mut graph = self.shared.lock_to_render();
         let mut state = self.lock();
         if state.goal != Goal::Running {
@@ -392,7 +424,7 @@ impl Engine {
         graph.set_heard(heard);
         drop(state);
 
-        graph.render();
+        let Some(mut graph) = self.render_quantum(graph) else { return false };
         tape.quiet = if graph.is_busy() { 0 } else { tape.quiet + self.quantum as u64 };
         let output = graph.output();
         let (left, right) = (output.channel(0), output.channel(output.channels().min(2) - 1));
@@ -439,7 +471,8 @@ impl Source for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spook_webaudio::{Handle, Processor};
+    use spook_webaudio::{Handle, Passage, Performer, Processor, Reply, Worklet};
+    use std::sync::mpsc::{Sender, channel};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Stage {
@@ -559,5 +592,40 @@ mod tests {
         assert!(output.is_some_and(|(heard, _)| heard <= time));
         stage.engine.set_goal(Goal::Running);
         stage.until("it does not go on", |stage| stage.time() > time + 0.05);
+    }
+
+    struct Slow(Sender<(Passage, Reply)>);
+
+    impl Performer for Slow {
+        fn perform(&mut self, passage: Passage, reply: Reply) {
+            _ = self.0.send((passage, reply));
+        }
+    }
+
+    #[test]
+    fn scripts_that_never_end_hold_up_nobody() {
+        let stage = stage();
+        let (sender, calls) = channel();
+        let worklet = Worklet::new(Slow(sender), 0, 1, None, Vec::new()).unwrap();
+        let node = stage.shared.lock().add(Processor::Worklet(Box::new(worklet)), &[]).unwrap();
+        stage.engine.set_goal(Goal::Running);
+        stage.engine.kick();
+        let long = Duration::from_secs(60);
+        let (passage, reply) = calls.recv_timeout(long).unwrap();
+        // The page can use the graph, and suspend it in the middle of a quantum.
+        stage.shared.lock().connect(node.id(), 0, 0, 0).unwrap();
+        stage.engine.set_goal(Goal::Suspended);
+        let time = stage.time();
+        reply.send(Passage { is_source: true, ..passage });
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(stage.time(), time);
+        stage.engine.set_goal(Goal::Running);
+        let (passage, _reply) = calls.recv_timeout(long).unwrap();
+        assert_eq!(passage.frame, 128);
+        let owners = |stage: &Stage| Arc::strong_count(&stage.engine);
+        stage.until("the thread does not wait", |stage| owners(stage) == 3);
+        // Closing it ends the thread although the script goes on.
+        stage.engine.set_goal(Goal::Closed);
+        stage.until("the thread waits for ever", |stage| owners(stage) == 2);
     }
 }

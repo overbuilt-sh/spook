@@ -124,6 +124,8 @@ fn pause(cx: &mut Cx, context: &Rc<Context>, result: Option<(Offline, Pause)>) {
     }
     match pause {
         Pause::Break | Pause::Request => {}
+        // This may never end, so it must not take a thread from others.
+        Pause::Script => return wait_for_script(cx, context, rendering),
         Pause::Stop => {
             let next = rendering.suspends.borrow_mut().pop_first();
             if let Some((_, promise)) = next {
@@ -135,6 +137,21 @@ fn pause(cx: &mut Cx, context: &Rc<Context>, result: Option<(Offline, Pause)>) {
         Pause::Finished => finish(cx, context, rendering),
     }
     drive(cx, context);
+}
+
+/// Goes on once the script of a worklet is done.
+fn wait_for_script(cx: &Cx, context: &Rc<Context>, rendering: &Rendering) {
+    rendering.is_rendering.set(true);
+    let tell = jobs::expect(cx, vec![context.object.get()], |cx, values, ()| {
+        let Some(context) = cx.state_of::<Context>(values[0]) else { return };
+        if let Some(rendering) = context.offline() {
+            rendering.is_rendering.set(false);
+        }
+        drive(cx, &context);
+    });
+    if let Some(offline) = &*rendering.samples.borrow() {
+        offline.when_ready(move || tell(()));
+    }
 }
 
 /// Gives the first call its result.

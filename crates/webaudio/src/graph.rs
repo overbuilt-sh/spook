@@ -6,11 +6,12 @@ use crate::buffer::{MOST_CHANNELS, RATES};
 use crate::error::{Fault, Result};
 use crate::ledger::{Ledger, Reserved};
 use crate::nodes::script::{Request, Samples};
+use crate::nodes::worklet::Pending;
 use crate::nodes::{Activity, Input, Io, Processor};
 use crate::param::Param;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub type NodeId = usize;
 
@@ -106,7 +107,10 @@ pub struct Graph {
     free: Vec<NodeId>,
     links: HashSet<Link>,
     /// The order of the nodes, unless the connections have changed.
-    order: Option<Vec<Step>>,
+    order: Option<Arc<Vec<Step>>>,
+    /// The order of the quantum that is being made, and how much of it is done,
+    /// while a script works on it.
+    progress: Option<(Arc<Vec<Step>>, usize)>,
     ledger: Ledger,
     released: Arc<Mutex<Vec<NodeId>>>,
     /// Whether there may be nodes that nobody needs, and since when.
@@ -157,6 +161,7 @@ impl Graph {
             free: Vec::new(),
             links: HashSet::new(),
             order: None,
+            progress: None,
             ledger: Ledger::default(),
             released: Arc::default(),
             needs_sweep: false,
@@ -272,7 +277,9 @@ impl Graph {
         });
         self.block_bytes += bytes;
         self.order = None;
-        Ok(match self.free.pop() {
+        // What is left of a quantum must not take this for a node that is gone.
+        let free = if self.progress.is_none() { self.free.pop() } else { None };
+        Ok(match free {
             Some(id) => {
                 self.nodes[id] = Some(node);
                 id
@@ -547,39 +554,87 @@ impl Graph {
         &self.node(DESTINATION).outputs[0]
     }
 
-    /// Renders a quantum.
+    /// Renders a quantum, and waits for scripts as long as they take. Whoever
+    /// shares the graph uses [`Self::advance`] instead.
     pub fn render(&mut self) {
+        while let Some(pending) = self.advance() {
+            while !pending.wait(Duration::from_secs(1)) {}
+            self.resume(pending);
+        }
+    }
+
+    /// Renders a quantum, or what is left of it, up to where a script has to do
+    /// something. Then this returns what to wait for and give to [`Self::resume`]
+    /// before the next call. Until then the graph may change.
+    pub fn advance(&mut self) -> Option<Pending> {
+        let (order, mut next) = self.progress.take().unwrap_or_else(|| (self.begin(), 0));
+        while let Some(step) = order.get(next) {
+            next += 1;
+            match *step {
+                Step::Process(id) => {
+                    if let Some(pending) = self.process(id) {
+                        self.progress = Some((order, next));
+                        return Some(pending);
+                    }
+                }
+                Step::Write(id) => self.write(id),
+            }
+        }
+        self.frame += self.quantum as u64;
+        None
+    }
+
+    fn begin(&mut self) -> Arc<Vec<Step>> {
         self.since_sweep += 1;
         let has_released = !self.released.lock().unwrap_or_else(PoisonError::into_inner).is_empty();
         if self.since_sweep >= SWEEP_AFTER && (self.needs_sweep || has_released) {
             self.sweep();
         }
-        let order = self.order.take().unwrap_or_else(|| self.sort());
         self.work = 0;
         self.is_busy = false;
-        for step in &order {
-            match *step {
-                Step::Process(id) => self.process(id),
-                Step::Write(id) => self.write(id),
-            }
-        }
-        self.order = Some(order);
-        self.frame += self.quantum as u64;
+        let order = self.order.take().unwrap_or_else(|| Arc::new(self.sort()));
+        self.order = Some(order.clone());
+        order
     }
 
-    /// Lets a node make its outputs.
-    fn process(&mut self, id: NodeId) {
-        let Some(mut node) = self.nodes[id].take() else { return };
+    /// Takes what a script made.
+    pub fn resume(&mut self, pending: Pending) {
+        let (id, passage) = pending.take();
+        // It may be gone by now.
+        let Some(mut node) = self.nodes.get_mut(id).and_then(Option::take) else { return };
+        let Node { processor, outputs, .. } = &mut *node;
+        let activity = match processor {
+            Processor::Worklet(worklet) => worklet.finish(passage, outputs),
+            _ => Activity::IDLE,
+        };
+        self.settle(id, node, activity, true);
+    }
+
+    /// Lets a node make its outputs. If a script has to do that, this returns
+    /// what to wait for.
+    fn process(&mut self, id: NodeId) -> Option<Pending> {
+        let mut node = self.nodes[id].take()?;
         self.compute_params(&mut node);
         let is_delayed = matches!(&node.processor, Processor::Delay(delay, _) if delay.is_in_cycle);
         if !is_delayed && !node.is_muted {
             self.mix_inputs(id, &mut node);
         }
-        let had_tail = node.activity.has_tail;
         let had_ended = node.processor.schedule().is_none_or(|schedule| schedule.is_over());
         // There is no more room for long quanta with many channels.
-        let is_muted = node.is_muted || self.block_bytes > MOST_BLOCK_BYTES;
-        node.activity = if is_muted {
+        let more = match &node.processor {
+            Processor::Worklet(worklet) => worklet.output_bytes(self.quantum),
+            _ => 0,
+        };
+        let is_muted = node.is_muted || self.block_bytes + more > MOST_BLOCK_BYTES;
+        let Node { processor, inputs, params, .. } = &mut *node;
+        if let Processor::Worklet(worklet) = processor
+            && !is_muted
+            && let Some(pending) = worklet.start(id, self.frame, self.quantum, inputs, params)
+        {
+            self.nodes[id] = Some(node);
+            return Some(pending);
+        }
+        let activity = if is_muted {
             let (frame, frames, rate) = (self.frame, self.quantum, f64::from(self.rate));
             if let Some(schedule) = node.processor.schedule_mut() {
                 schedule.window(frame, frames, rate);
@@ -603,6 +658,13 @@ impl Graph {
             };
             node.processor.process(&mut io)
         };
+        self.settle(id, node, activity, had_ended);
+        None
+    }
+
+    /// Puts a node back that has made its outputs.
+    fn settle(&mut self, id: NodeId, mut node: Box<Node>, activity: Activity, had_ended: bool) {
+        let had_tail = std::mem::replace(&mut node.activity, activity).has_tail;
         if !node.activity.is_active {
             let count = if id == DESTINATION { node.channel_count } else { 1 };
             node.outputs.iter_mut().for_each(|output| output.silence(count));
@@ -626,6 +688,7 @@ impl Graph {
             Processor::Script(script) if script.outputs > 0 => !node.targets.is_empty(),
             Processor::Script(_) => !node.sources[0].is_empty(),
             Processor::Feed(feed) => feed.is_on(),
+            Processor::Worklet(worklet) => worklet.is_source(),
             processor => processor.schedule().is_some_and(|schedule| {
                 let next = (self.frame + self.quantum as u64) as f64 / f64::from(self.rate);
                 schedule.is_pending() && schedule.start_time().is_some_and(|start| start <= next)
@@ -826,6 +889,12 @@ impl Graph {
                 || id == LISTENER
                 || node.is_handled
                 || node.processor.schedule().is_some_and(|schedule| schedule.is_pending())
+                || matches!(&node.processor, Processor::Worklet(worklet) if worklet.is_source())
+        };
+        // Scripts may do something with what they get even if nobody hears it.
+        let listens = |node: &Node| {
+            matches!(&node.processor, Processor::Worklet(worklet) if worklet.is_alive())
+                && node.sources[..node.inputs.len()].iter().any(|sources| !sources.is_empty())
         };
         let nodes = || self.nodes.iter().enumerate().filter_map(|(id, node)| Some((id, node.as_ref()?)));
         let roots: Vec<NodeId> = nodes().filter(|(id, node)| is_kept(*id, node)).map(|(id, _)| id).collect();
@@ -834,7 +903,8 @@ impl Graph {
         let fed = self.reach(roots.iter().copied().chain(tails).collect(), |node, next| {
             next.extend(node.targets.iter().map(|link| link.to));
         });
-        let heard = self.reach(roots.clone(), |node, next| {
+        let listeners = nodes().filter(|(_, node)| listens(node)).map(|(id, _)| id);
+        let heard = self.reach(roots.iter().copied().chain(listeners).collect(), |node, next| {
             next.extend(node.sources.iter().flatten().map(|link| link.from));
         });
         let mut is_root = vec![false; self.nodes.len()];

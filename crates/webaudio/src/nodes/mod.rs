@@ -14,6 +14,7 @@ pub mod routing;
 pub mod schedule;
 pub mod script;
 pub mod shaper;
+pub mod worklet;
 
 use crate::block::{Block, Interpretation};
 use crate::param::{Param, Traits};
@@ -93,6 +94,7 @@ pub enum Processor {
     Panner(Box<panner::Panner>),
     Script(Box<script::Script>),
     Feed(Box<dyn feed::Feed>),
+    Worklet(Box<worklet::Worklet>),
 }
 
 /// The limits of `detune`, beyond which the factor would be infinite.
@@ -106,6 +108,7 @@ impl Processor {
             Self::Constant(_) | Self::Player(_) | Self::Oscillator(_) | Self::Feed(_) => (0, 1),
             Self::Splitter(outputs) => (1, *outputs),
             Self::Merger(inputs) => (*inputs, 1),
+            Self::Worklet(worklet) => worklet.ports(),
             _ => (1, 1),
         }
     }
@@ -136,6 +139,7 @@ impl Processor {
             .into(),
             Self::Panner(_) => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(Traits::any).into(),
             Self::Listener => [0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0].map(Traits::any).into(),
+            Self::Worklet(worklet) => worklet.params().to_vec(),
             _ => Vec::new(),
         }
     }
@@ -198,6 +202,8 @@ impl Processor {
             Self::Panner(panner) => panner.process(io),
             Self::Script(script) => script.process(io),
             Self::Feed(feed) => feed::process(feed.as_mut(), io),
+            // The graph sees to these itself, unless there is nothing to do.
+            Self::Worklet(_) => Activity::IDLE,
         }
     }
 }
