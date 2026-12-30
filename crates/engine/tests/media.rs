@@ -2208,7 +2208,7 @@ fn multiline_shadows_cross_rows_but_stop_at_video_edges_and_controls() {
         let painted = render(&mut page, "t.mode = 'showing'");
         let mut green = false;
         let mut blue = false;
-        for (i, (p, old)) in painted.chunks_exact(4).zip(plain.chunks_exact(4)).enumerate() {
+        for (i, (p, old)) in painted.as_chunks::<4>().0.iter().zip(plain.as_chunks::<4>().0).enumerate() {
             let (x, y) = (i % 144, i / 144);
             if !(8..136).contains(&x) || !(bottom - 40..bottom).contains(&y) {
                 assert_eq!(p, old, "outside cue at {x},{y}, controls={controls}");

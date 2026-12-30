@@ -50,24 +50,24 @@ fn transformed_svg_highlight_tracks_a_partial_range_under_selection_and_glyphs()
     let highlighted = draw(&mut page);
     let mut green = 0;
     let mut ink = 0;
-    for (i, (old, new)) in before.chunks_exact(4).zip(highlighted.chunks_exact(4)).enumerate() {
+    for (i, (old, new)) in before.as_chunks::<4>().0.iter().zip(highlighted.as_chunks::<4>().0).enumerate() {
         let (x, y) = (i as u32 % WIDTH, i as u32 / WIDTH);
-        if new == GREEN {
+        if *new == GREEN {
             green += 1;
             assert!((90..125).contains(&x) && (22..46).contains(&y), "{x},{y}");
         }
-        if old == BLUE && (22..46).contains(&y) {
+        if *old == BLUE && (22..46).contains(&y) {
             ink += 1;
-            assert_eq!(new, BLUE);
+            assert_eq!(*new, BLUE);
         }
     }
     assert!(green > 0 && ink > 0);
     page.evaluate("getSelection().setBaseAndExtent(t,1,t,2)").unwrap();
     let selected = draw(&mut page);
     let mut red = 0;
-    for (i, pixel) in selected.chunks_exact(4).enumerate() {
+    for (i, pixel) in selected.as_chunks::<4>().0.iter().enumerate() {
         let y = i as u32 / WIDTH;
-        if pixel == RED {
+        if *pixel == RED {
             red += 1;
             assert!((22..34).contains(&y));
         }
@@ -79,8 +79,8 @@ fn transformed_svg_highlight_tracks_a_partial_range_under_selection_and_glyphs()
     assert!(red > 0);
     page.evaluate("getSelection().removeAllRanges(); r.setStart(t,2)").unwrap();
     let moved = draw(&mut page);
-    assert!(moved.chunks_exact(4).any(|p| p == GREEN));
-    assert!(!moved.chunks_exact(4).take(33 * WIDTH as usize).any(|p| p == GREEN));
+    assert!(moved.as_chunks::<4>().0.contains(&GREEN));
+    assert!(!moved.as_chunks::<4>().0[..33 * WIDTH as usize].contains(&GREEN));
     page.evaluate("CSS.highlights.clear()").unwrap();
     assert!(draw(&mut page) == before);
 }

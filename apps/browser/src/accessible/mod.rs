@@ -55,6 +55,7 @@ pub enum Act {
     Write(String),
     SetValue(f64),
     /// A relative slider action, resolved against the live page.
+    #[cfg(any(target_os = "macos", test))]
     StepRange {
         increase: bool,
     },

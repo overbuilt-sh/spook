@@ -121,7 +121,9 @@ impl Browser {
                 self.assist(surface, id, &Act::Focus);
                 self.replace_typed(text);
             }
-            Act::Reveal | Act::SetValue(_) | Act::StepRange { .. } | Act::Select(_) => {}
+            #[cfg(any(target_os = "macos", test))]
+            Act::StepRange { .. } => {}
+            Act::Reveal | Act::SetValue(_) | Act::Select(_) => {}
         }
         true
     }
