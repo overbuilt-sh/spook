@@ -59,3 +59,7 @@ jobs:
       - name: Look at a window
         if: ${{ !cancelled() }}
         run: sh apps/browser/macos/look.sh target/Spook.app/Contents/MacOS/Spook
+      - name: Edit, navigate and play video in the bundled browser
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: python3 apps/browser/macos/browse.py target/Spook.app/Contents/MacOS/Spook
