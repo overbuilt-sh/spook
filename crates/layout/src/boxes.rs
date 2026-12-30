@@ -758,6 +758,7 @@ impl Builder<'_> {
         let group = change(&own, |style| {
             style.is_part = true;
             style.contain_marker_group();
+            Rc::make_mut(&mut style.generated).is_marker_group = true;
             style.is_item = scroller.is_item && !style.position.leaves_flow();
             if style.is_item {
                 style.display = style.display.blockify();

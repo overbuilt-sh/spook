@@ -3192,7 +3192,10 @@ fn carousel_key(page: &mut Page, name: &str, shift: bool) -> String {
 }
 
 fn keyboard_columns(mode: &str, extra: &str) -> Page {
-    let mut page = Page::new(400.0, 300.0);
+    keyboard_columns_in(Page::new(400.0, 300.0), mode, extra)
+}
+
+fn keyboard_columns_in(mut page: Page, mode: &str, extra: &str) -> Page {
     let html = format!(
         r#"<!doctype html><style>
         body {{margin:0}}
@@ -3240,6 +3243,71 @@ fn column_links_traverse_both_directions_and_resume_at_column_content() {
     }
     carousel_key(&mut page, " ", false);
     assert_eq!(carousel_key(&mut page, "Tab", false), "d");
+}
+
+#[test]
+fn overflowing_column_group_reveals_each_keyboard_target_at_the_deck_scroll_limit() {
+    let mut page = keyboard_columns_in(Page::new(200.0, 100.0), "tabs", "
+        #start {left:130px}
+        main::scroll-marker-group {width:40px; overflow:auto}
+        main::column::scroll-marker, .mixed #second::scroll-marker {flex:none}
+        main::column::scroll-marker:target-current {background:lime}");
+    carousel_key(&mut page, "Tab", false);
+    for (key, x, left) in [
+        ("ArrowRight", 30, "60"),
+        ("ArrowRight", 30, "120"),
+        ("ArrowRight", 30, "120"),
+        ("ArrowLeft", 10, "120"),
+        ("Home", 10, "0"),
+    ] {
+        carousel_key(&mut page, key, false);
+        assert_eq!(pixel(&mut page, x, 10), [0, 255, 0, 255], "{key}");
+        assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), left);
+    }
+}
+
+fn overflowing_markers() -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:50px; overflow:auto; scroll-marker-group:before tabs}
+        main::scroll-marker-group {display:flex; width:60px; height:20px; overflow:hidden}
+        main.small::scroll-marker-group {width:20px}
+        main.snap::scroll-marker-group {scroll-snap-type:x mandatory}
+        section {height:50px}
+        section::scroll-marker {content:""; flex:none; width:20px; height:20px;
+            background:red; scroll-snap-align:center}
+        #third::scroll-marker {background:lime}
+        #last::scroll-marker {background:blue}
+        </style><main id=deck><section></section><section></section><section id=third></section>
+        <section></section><section id=last></section></main>"#,
+        None,
+    );
+    page.wait();
+    page
+}
+
+#[test]
+fn marker_reveal_tracks_scroll_and_resize_without_target_current_rules() {
+    let mut page = overflowing_markers();
+    page.evaluate("deck.scrollTop = 200").unwrap();
+    assert_eq!(pixel(&mut page, 50, 10), [0, 0, 255, 255]);
+    page.evaluate("deck.className = 'small'").unwrap();
+    assert_eq!(pixel(&mut page, 10, 10), [0, 0, 255, 255]);
+    assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "200");
+    page.evaluate("deck.scrollTop = 100").unwrap();
+    assert_eq!(pixel(&mut page, 10, 10), [0, 255, 0, 255]);
+}
+
+#[test]
+fn marker_group_snaps_visible_marker_to_center_and_moves_hit_targets() {
+    let mut page = overflowing_markers();
+    page.evaluate("deck.className = 'snap'; deck.scrollTop = 100").unwrap();
+    assert_eq!(pixel(&mut page, 30, 10), [0, 255, 0, 255]);
+    page.click(50.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "150");
+    assert_eq!(pixel(&mut page, 50, 10), [0, 0, 255, 255]);
 }
 
 #[test]

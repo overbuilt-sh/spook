@@ -1278,6 +1278,11 @@ impl View {
             }
         };
         let laid = Laid::new(document, tree, viewport);
+        if !laid.is_print {
+            let old = self.laid.borrow();
+            let previous = old.as_ref().map_or(&laid.movers, |old| &old.movers);
+            laid.movers.reveal_markers(self.styles.borrow().map(), previous);
+        }
         if let Some(old) = &*self.laid.borrow() {
             laid.follow(old);
         }

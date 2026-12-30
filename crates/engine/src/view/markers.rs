@@ -200,6 +200,7 @@ impl View {
         if changed {
             self.container_changes.set(self.container_changes.get() + 1);
             self.update_containers();
+            laid.movers.reveal_markers(self.styles.borrow().map(), &laid.movers);
         }
         self.marker_stamp.set(Some((laid.number, self.scrolls.get(), self.restyled.get())));
     }

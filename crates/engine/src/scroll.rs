@@ -205,9 +205,45 @@ pub struct Sticky {
     insets: Edges<Option<f32>>,
 }
 
+struct MarkerArea {
+    node: NodeId,
+    column: Option<usize>,
+    edges: [[f32; 2]; 2],
+    snap: [Option<f32>; 2],
+}
+
+fn marker_areas(group: &Fragment, rect: Rect, port: Rect, range: [[f32; 2]; 2]) -> Vec<MarkerArea> {
+    let mut result = Vec::new();
+    let mut open = vec![(group, rect)];
+    let padding = &group.style.scroll.padding;
+    let inset = |side, size| padding.get(side).as_ref().map_or(0.0, |p| p.resolve(size));
+    while let Some((parent, at)) = open.pop() {
+        for child in &parent.children {
+            let box_rect = child.rect.translate(at.x, at.y);
+            let generated = &child.style.generated;
+            let Some(node) = child.node.filter(|_| generated.marker_owner == group.node) else {
+                open.push((child, box_rect));
+                continue;
+            };
+            let scroll = &child.style.scroll;
+            let margin = scroll.margin.map(|m| m.resolve(0.0));
+            let [x, y, right, bottom] = bounds(box_rect.translate(-port.x, -port.y));
+            let edges = [
+                [x - margin.left - inset(3, port.width), right + margin.right + inset(1, port.width) - port.width],
+                [y - margin.top - inset(0, port.height), bottom + margin.bottom + inset(2, port.height) - port.height],
+            ];
+            let snap = Area::new(Some(node), scroll, bounds(box_rect))
+                .map_or([None; 2], |area| Snaps::marker(&group.style, port, range, area));
+            result.push(MarkerArea { node, column: generated.marker_column, edges, snap });
+        }
+    }
+    result
+}
+
 /// Everything that moves in a document, from the outside in.
 #[derive(Default)]
 pub struct Tree {
+    groups: FastMap<NodeId, (u32, Vec<MarkerArea>)>,
     pub movers: Vec<Mover>,
     scrollers: FastMap<usize, u32>,
     /// What moves by itself, and not what is in it.
@@ -426,6 +462,9 @@ impl Tree {
         let mut shown = if fragment.is_piece() { NOTHING } else { bounds(rect) };
         if let Some(index) = scroller {
             let range = range(fragment, port, rect, content);
+            if style.generated.is_marker_group && let Some(host) = fragment.node {
+                self.groups.insert(host, (index, marker_areas(fragment, rect, port, range)));
+            }
             if let Kind::Scroller(scroller) = &mut self.movers[index as usize].kind {
                 scroller.range = range;
                 scroller.snaps = Snaps::new(style, port, range, std::mem::take(&mut areas));
@@ -485,10 +524,11 @@ impl Tree {
 
     fn add(&mut self, fragment: &Fragment, around: Link, linear: [f32; 4], kind: Kind) {
         let index = self.movers.len() as u32;
-        if let (Some(node), Kind::Scroller(_)) = (fragment.node, &kind) {
+        let node = fragment.node.filter(|_| !fragment.style.generated.is_marker_group);
+        if let (Some(node), Kind::Scroller(_)) = (node, &kind) {
             self.nodes.entry(node).or_insert(index);
         }
-        self.movers.push(Mover { node: fragment.node, around, shift: Arc::default(), linear, kind });
+        self.movers.push(Mover { node, around, shift: Arc::default(), linear, kind });
     }
 
     fn new_sticky(&self, fragment: &Fragment, rect: Rect, link: Link, around: Around) -> Sticky {
@@ -558,6 +598,29 @@ impl Tree {
         self.movers.get(index as usize)?.scroller()
     }
 
+    /// Preserve the group's own position across layout. A change of current
+    /// marker can also occur without any change to computed styles or layout.
+    pub fn reveal_markers(&self, styles: &spook_css::StyleMap, previous: &Tree) {
+        for (&host, (index, markers)) in &self.groups {
+            let mover = &self.movers[*index as usize];
+            let Some(scroller) = mover.scroller() else { continue };
+            let from = previous.groups.get(&host).map_or([0.0; 2], |(old, _)| {
+                previous.movers[*old as usize].shift.get().map(|v| -v)
+            });
+            let column = styles.get(&host).and_then(|s| s.parts.as_ref()?.marker_columns.1);
+            let current = markers.iter().find(|m| match m.column {
+                Some(i) => column == Some(i),
+                None => styles.is_current_marker(m.node),
+            });
+            let to = current.map_or(from, |m| [0, 1].map(|axis| {
+                let [start, end] = m.edges[axis];
+                // Nearest edge, including oversized boxes covering the port.
+                m.snap[axis].unwrap_or_else(|| from[axis].clamp(start.min(end), start.max(end)))
+            }));
+            mover.shift.set(clamp(to, scroller.range).map(|v| -v));
+        }
+    }
+
     /// Puts everything where it belongs after something scrolled.
     pub fn place(&self, page: [f32; 2], offsets: &mut Offsets) {
         for (mover, shift) in self.movers.iter().zip(self.shifts(page, offsets)) {
@@ -570,6 +633,7 @@ impl Tree {
         let mut shifts = Vec::with_capacity(self.movers.len());
         for mover in &self.movers {
             let shift = match &mover.kind {
+                Kind::Scroller(_) if mover.node.is_none() => mover.shift.get(),
                 Kind::Scroller(scroller) => {
                     let offset = mover.node.and_then(|node| offsets.get_mut(&node));
                     offset.map_or([0.0; 2], |offset| {
