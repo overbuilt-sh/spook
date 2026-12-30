@@ -495,7 +495,7 @@ fn ruby_ink_cascades_independently_of_root_white_space_and_opacity() {
     for (height, spaces, wraps) in [(500.0, Spaces::Preserve, false), (300.0, Spaces::PreserveBreaks, true)] {
         let rules = parts.cue_classes.with_track(&track.for_viewport(Viewport::screen(800.0, height)));
         let root = rules.root_style();
-        assert_eq!((root.spaces, root.wraps, root.opacity), (Some(spaces), Some(wraps), Some(128)));
+        assert_eq!((root.spaces, root.wraps, root.opacity), (Some(spaces), Some(wraps), Some(0.5)));
         let rt = rules.apply_tag(Default::default(), "rt", "", &[], None, None);
         assert_eq!(rt.color, Some(Color::rgb(0, 255, 0)));
         assert_eq!((rt.opacity, rt.spaces, rt.wraps), (None, None, None));
@@ -524,7 +524,7 @@ fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
     ]);
     let rules = document.with_track(&track);
     let root = rules.root_style();
-    assert_eq!(root.opacity, Some(128));
+    assert_eq!(root.opacity, Some(0.5));
     assert_eq!(root.color, Some(Color::rgb(0, 128, 0)));
     // None leaves the stronger computed document value intact.
     assert_eq!((root.weight, root.background), (None, None));
@@ -553,7 +553,7 @@ fn embedded_style_cascade_priority_with_multiple_blocks_and_page_layers() {
         ]);
         let root = parts.cue_classes.with_track(&track).root_style();
         let green = Some(Color::rgb(0, 128, 0));
-        assert_eq!((root.color, root.background, root.opacity), (green, green, Some(128)));
+        assert_eq!((root.color, root.background, root.opacity), (green, green, Some(0.5)));
         assert_eq!(parts.cue.as_ref().unwrap().color, Color::rgb(255, 0, 0));
         assert!(parts.cue_line_height);
     }

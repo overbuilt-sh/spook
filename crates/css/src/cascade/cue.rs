@@ -106,9 +106,7 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle, Shadows)> {
                 (Longhand::Visibility, Value::Flag(visible)) => style.visible = Some(visible),
                 // Cue boxes are neither table rows nor flex items.
                 (Longhand::Visibility, Value::Auto) => style.visible = Some(false),
-                (Longhand::Opacity, Value::Number(n)) => {
-                    style.opacity = Some((n.clamp(0.0, 1.0) * 255.0).round() as u8)
-                }
+                (Longhand::Opacity, Value::Number(n)) => style.opacity = Some(n.clamp(0.0, 1.0)),
                 (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => style.spaces = Some(space.spaces),
                 (Longhand::TextWrapMode, Value::Flag(wraps)) => style.wraps = Some(wraps),
                 (Longhand::Color, Value::Color(c)) => style.color = Some(c),

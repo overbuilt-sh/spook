@@ -296,12 +296,12 @@ pub struct TableStyle {
 
 /// Sparse overrides on a WebVTT tag. Unspecified properties keep the
 /// surrounding cue's style, including emphasis from the cue text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CueStyle {
     /// None inherits the enclosing node's visibility.
     pub visible: Option<bool>,
-    /// Opacity of the entire cue box, in 8-bit alpha units.
-    pub opacity: Option<u8>,
+    /// Group opacity, at the same precision as document CSS.
+    pub opacity: Option<f32>,
     pub spaces: Option<crate::text::Spaces>,
     pub wraps: Option<bool>,
     pub color: Option<Color>,
