@@ -34,20 +34,52 @@ fn part(cx: &mut Cx, name: &str) -> JsResult {
 
 fn set_part(cx: &mut Cx, name: &str) -> JsResult {
     let (value, mut new) = (cx.string(0)?, url(cx));
-    if name == "hash" {
-        // Location keeps the trailing '#' when a fragment is cleared. A
-        // missing fragment would request a new document and lose page state.
-        // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-location-hash
-        let old = new.fragment().unwrap_or_default().to_owned();
-        new.set_fragment(Some(value.strip_prefix('#').unwrap_or(&value)));
-        if new.fragment() == Some(&old) {
-            return Ok(Value::Undefined);
-        }
-    } else {
-        crate::url_api::set_part(&mut new, name, &value);
+    let can_have = match name {
+        "host" | "hostname" | "pathname" => !new.cannot_be_a_base(),
+        "port" => new.host_str().is_some_and(|host| !host.is_empty()) && new.scheme() != "file",
+        _ => true,
+    };
+    if !can_have {
+        return Ok(Value::Undefined);
     }
-    navigate(cx, new, false);
+    match name {
+        "hash" => {
+            // Location keeps the trailing '#' when a fragment is cleared. A
+            // missing fragment would request a new document and lose page state.
+            // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-location-hash
+            let old = new.fragment().unwrap_or_default().to_owned();
+            new.set_fragment(Some(value.strip_prefix('#').unwrap_or(&value)));
+            if new.fragment() == Some(&old) {
+                return Ok(Value::Undefined);
+            }
+        }
+        "protocol" if !starts_with_scheme(&value) => {
+            return cx.throw("SyntaxError", &format!("'{value}' is not a valid scheme"));
+        }
+        _ => crate::url_api::set_part(&mut new, name, &value),
+    }
+    if name == "protocol" && !matches!(new.scheme(), "http" | "https") {
+        return Ok(Value::Undefined);
+    }
+    let (navigable, source) = (cx.window().navigable.clone(), cx.world.window_of(cx.vm.caller_realm()));
+    let replace = replaces(cx, &source, &navigable);
+    cx.in_realm(source.realm, |cx| navigable::navigate(cx, &navigable, new, replace));
     Ok(Value::Undefined)
+}
+
+/// Whether text up to its first colon is a scheme, where line breaks and tabs
+/// do not count: <https://url.spec.whatwg.org/#scheme-start-state>
+fn starts_with_scheme(text: &str) -> bool {
+    let mut letters = text.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).take_while(|c| *c != ':');
+    letters.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && letters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Whether a script that changes a location takes the place of what is there,
+/// as that is not loaded yet and the user did not ask for this:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#location-object-navigate>
+fn replaces(cx: &Cx, source: &Window, navigable: &Navigable) -> bool {
+    !source.user.is_active() && navigable::kind_for(cx, navigable) == Kind::Replace
 }
 
 macro_rules! part {
@@ -147,7 +179,7 @@ pub fn go(cx: &mut Cx, window: &Window, address: &str, replace: bool) -> JsResul
         return cx.throw("SyntaxError", &format!("'{address}' is not a valid address"));
     };
     let navigable = window.navigable.clone();
-    let replace = replace || !source.user.is_active() && navigable::kind_for(cx, &navigable) == Kind::Replace;
+    let replace = replace || replaces(cx, &source, &navigable);
     cx.in_realm(source.realm, |cx| navigable::navigate_or_throw(cx, &navigable, url, replace))?;
     Ok(Value::Undefined)
 }
@@ -178,12 +210,6 @@ pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, is_own: bool) {
     if navigation::may_go(cx, &window, going) {
         history::update(cx, url, &kind, None, own, true);
     }
-}
-
-/// Goes to an address in this window on behalf of the script that asks.
-pub fn navigate(cx: &mut Cx, url: Url, replace: bool) {
-    let (navigable, source) = (cx.window().navigable.clone(), cx.vm.caller_realm());
-    cx.in_realm(source, |cx| navigable::navigate(cx, &navigable, url, replace));
 }
 
 /// The document has another address now, which may differ in its fragment.

@@ -1661,6 +1661,37 @@ fn an_opened_window_drops_its_removed_frame_steps_independently() {
 }
 
 #[test]
+fn parts_of_a_location_that_change_before_a_page_has_loaded_add_no_entry() {
+    for (when, length) in [
+        ("go()", 1),
+        ("onload = go", 1),
+        ("onpageshow = go", 1),
+        // By then the document is completely loaded.
+        ("onload = () => setTimeout(go, 50)", 2),
+    ] {
+        let url = serve(move |path| {
+            html(path, &format!("<script>const go = () => {{ location.hash = 'part' }}; {when}</script>"))
+        });
+        let mut page = at(url.join("/start").unwrap());
+        expect(&mut page, "location.hash", "#part");
+        assert_eq!(page.evaluate("history.length").unwrap(), length.to_string(), "{when}");
+    }
+}
+
+#[test]
+fn a_location_only_takes_schemes_and_stays_when_they_are_not_of_the_web() {
+    let mut page = load("/start");
+    let script = "for (const scheme of ['', ' ', '\\t', ':', '1x', 'x y', 'é', 'x', 'data', 'ftp:', 'x+y'])
+            try { location.protocol = scheme; log.push('stays') } catch (e) { log.push(e.name) }
+        log.join()";
+    let expected = "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,\
+                    stays,stays,stays,stays";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+    page.wait();
+    assert_eq!(page.evaluate("[location.protocol, location.pathname].join()").unwrap(), "http:,/start");
+}
+
+#[test]
 fn clearing_a_fragment_keeps_the_live_page_and_its_history() {
     let mut page = load("/edit?q=1");
     let setup = "const original=document, draft=document.createElement('input');

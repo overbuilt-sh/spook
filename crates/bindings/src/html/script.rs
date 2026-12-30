@@ -108,6 +108,8 @@ pub struct Scripts {
     unordered: RefCell<Vec<Rc<Script>>>,
     is_progressing: Cell<bool>,
     content_loaded: Cell<bool>,
+    /// Whether the document hears of its first `pageshow` right now.
+    pub(super) is_showing: Cell<bool>,
     no_writing: Cell<bool>,
 
     /// Modules that the runtime asked for.
@@ -1293,7 +1295,9 @@ fn finish(cx: &mut Cx) {
     performance::loaded(cx);
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
+    scripts.is_showing.set(true);
     events::dispatch_as(cx, window.this.into(), show, true);
+    scripts.is_showing.set(false);
     super::refresh::start(cx, document);
     super::navigable::loaded(cx, &window.navigable, is_leaving);
 }

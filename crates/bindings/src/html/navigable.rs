@@ -466,6 +466,8 @@ pub fn kind_for(cx: &Cx, navigable: &Navigable) -> Kind {
         // Empty documents are there at once, without an event for it.
         cx.world.info(window.document.get()).ready.get() == ReadyState::Complete
             && (is_in(Step::LoadEnd) || !is_in(Step::LoadStart))
+            // `pageshow` comes before a document counts as completely loaded.
+            && !window.scripts.is_showing.get()
     };
     let is_there = !navigable.is_initial.get() && navigable.window().is_some_and(is_loaded);
     if is_there { Kind::New } else { Kind::Replace }
