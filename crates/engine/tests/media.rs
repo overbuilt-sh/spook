@@ -52,8 +52,13 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
                     | "/styled.vtt"
                     | "/plain.vtt"
                     | "/media.vtt"
+                    | "/tags.vtt"
             ) {
-                let body = if path == "/media.vtt" {
+                let body = if path == "/tags.vtt" {
+                    "WEBVTT\n\nSTYLE\n\
+                     @media (max-height: 400px) { ::cue(b) { background: lime } }\n\n\
+                     00:00.000 --> 00:05.000\n<lang en><b>ABC</b><i>DEF</i></lang>"
+                } else if path == "/media.vtt" {
                     "WEBVTT\nNOTE\nNo blank lines before the first cue\nSTYLE\n\
                      ::cue { color: red }\n\
                      @media only screen and (max-height: 1000px) { ::cue { color: green } }\n\
@@ -832,6 +837,42 @@ fn cue_channels(page: &mut Page, edit: &str) -> [bool; 2] {
         }
     }
     seen
+}
+
+#[test]
+fn tag_backgrounds_follow_page_line_height_and_track_media_at_fixed_video_size() {
+    const PAGE: &str = "<style>
+        body { margin: 0 } video { display: block; width: 320px; height: 240px }
+        ::cue { color: transparent; background: transparent; font-family: monospace;
+                font-size: 14px; line-height: 2 }
+        ::cue(b) { background: red }
+        @media (max-height: 350px) { ::cue { line-height: 20px } }
+        </style><video src=vp9.webm><track default src=tags.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    page.resize(400.0, 500.0);
+    let setup = "const v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        await new Promise(done => setTimeout(done, 0));
+        return v.textTracks[0].activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let mut rows = |height: usize| {
+        page.resize(400.0, height as f32);
+        let mut pixels = vec![0; 400 * height * 4];
+        page.render(&mut pixels, 400, height as u32, 1.0);
+        let mut counts = [0, 0];
+        for row in pixels.chunks_exact(400 * 4).take(240) {
+            for (channel, count) in counts.iter_mut().enumerate() {
+                if row.as_chunks::<4>().0.iter().any(|p| p[channel] > 200) {
+                    *count += 1;
+                }
+            }
+        }
+        counts
+    };
+    assert_eq!(rows(500), [28, 0]);
+    assert_eq!(rows(400), [0, 28]);
+    assert_eq!(rows(300), [0, 20]);
+    assert_eq!(rows(500), [28, 0]);
 }
 
 #[test]
