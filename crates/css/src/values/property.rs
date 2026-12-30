@@ -14,6 +14,7 @@ use super::container::{self, ContainerNames, ContainerType};
 use super::content::{self, Content, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
+use super::emphasis;
 use super::filter::{self, BlendMode, Filter};
 use super::font::{self, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
@@ -38,6 +39,7 @@ use super::{
     UserSelect, WhiteSpace,
 };
 use crate::cascade::{is_valid, waits, with_counts};
+use crate::corners;
 use crate::syntax::{Cursor, Token};
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -79,6 +81,9 @@ pub enum Longhand {
     UnderlineOffset,
     UnderlinePosition,
     SkipInk,
+    EmphasisStyle,
+    EmphasisColor,
+    EmphasisPosition,
     BaselineSource,
     AlignmentBaseline,
     BaselineShift,
@@ -125,6 +130,7 @@ pub enum Longhand {
     BorderColor(u8),
     /// Corners count from the top left, clockwise.
     BorderRadius(u8),
+    CornerShape(u8),
     BorderImage(BorderImagePart),
     Anchor(AnchorPart),
     OverflowX,
@@ -318,6 +324,8 @@ pub enum Value {
     DecorationLines(Lines),
     DecorationStyle(LineStyle),
     UnderlinePosition(UnderlinePosition),
+    EmphasisStyle(emphasis::Style),
+    EmphasisPosition(emphasis::Position),
     FromFont,
     BaselineSource(BaselineSource),
     Baseline(Baseline),
@@ -483,6 +491,7 @@ impl Declaration {
             Longhand::Inset(at) => Longhand::Inset(side(at)),
             Longhand::Scroll(part) => Longhand::Scroll(part.moved(side)),
             Longhand::BorderRadius(at) => Longhand::BorderRadius(corner(at)),
+            Longhand::CornerShape(at) => Longhand::CornerShape(corner(at)),
             property if writing.is_vertical() => across(property),
             property => property,
         };
@@ -522,8 +531,11 @@ pub fn placed_name(name: &str, writing: WritingMode, rtl: bool) -> Cow<'_, str> 
     let targets = longhands(&straight).unwrap_or_default();
     let [target] = targets[..] else { return straight };
     let declaration = Declaration { property: target, value: Value::Auto, important: false, logical: true };
-    let is_named =
-        |other: &str| longhands(other).is_some_and(|all| all == [declaration.placed(writing, rtl).property]);
+    let placed = declaration.placed(writing, rtl).property;
+    if let Longhand::CornerShape(at) = placed {
+        return Cow::Borrowed(corners::PHYSICAL[usize::from(at)]);
+    }
+    let is_named = |other: &str| longhands(other).is_some_and(|all| all == [placed]);
     let parts: Vec<&str> = straight.split('-').collect();
     let swap = |from: &str, to: &str| {
         parts.iter().map(|part| if *part == from { to } else { part }).collect::<Vec<_>>().join("-")
@@ -624,6 +636,10 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         }
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
+        "corner-shape" => sides(cursor, Longhand::CornerShape, corner_shape),
+        _ if matches!(targets[0], Longhand::CornerShape(_)) && targets.len() == 2 => {
+            start_and_end(cursor, &targets, corner_shape)
+        }
         "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
         "position-try" => position_try::shorthand(cursor, &targets),
@@ -650,6 +666,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "marker" => single(cursor, targets[0])
             .map(|value| targets.iter().map(|target| (*target, value.clone())).collect()),
         "text-decoration" => decoration::text_decoration(cursor),
+        "text-emphasis" => {
+            emphasis::shorthand(cursor).map(|values| targets.into_iter().zip(values).collect())
+        }
         "line-clamp" => clamp::line_clamp(cursor, false),
         "-webkit-line-clamp" => clamp::line_clamp(cursor, true),
         "flex-flow" => flex_flow(cursor),
@@ -806,7 +825,7 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
         return value.iter().any(|token| matches!(token, Token::Ident(word) if has(word, "inline-")));
     }
     ["-inline", "-block", "inline-size", "block-size"].iter().any(|part| has(name, part))
-        || (has(name, "-radius") && (has(name, "-start-") || has(name, "-end-")))
+        || ((has(name, "-radius") || has(name, "corner-")) && (has(name, "-start-") || has(name, "-end-")))
 }
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
@@ -817,6 +836,10 @@ pub(super) fn physical(name: &str) -> Cow<'_, str> {
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
+        _ if name.starts_with("corner-") => {
+            let at = corners::LOGICAL.iter().position(|&corner| corner == name);
+            at.map_or(name, |i| corners::PHYSICAL[i])
+        }
         _ if name.contains("inline") || name.contains("block") => {
             let name = name
                 .replace("inline-start", "left")
@@ -931,6 +954,10 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-underline-offset" => vec![Longhand::UnderlineOffset],
         "text-underline-position" => vec![Longhand::UnderlinePosition],
         "text-decoration-skip-ink" => vec![Longhand::SkipInk],
+        "text-emphasis" => vec![Longhand::EmphasisStyle, Longhand::EmphasisColor],
+        "text-emphasis-style" => vec![Longhand::EmphasisStyle],
+        "text-emphasis-color" => vec![Longhand::EmphasisColor],
+        "text-emphasis-position" => vec![Longhand::EmphasisPosition],
         "vertical-align" => {
             vec![Longhand::BaselineSource, Longhand::AlignmentBaseline, Longhand::BaselineShift]
         }
@@ -1006,6 +1033,14 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "border-top-right-radius" => vec![Longhand::BorderRadius(1)],
         "border-bottom-right-radius" => vec![Longhand::BorderRadius(2)],
         "border-bottom-left-radius" => vec![Longhand::BorderRadius(3)],
+        _ if name.starts_with("corner-") => {
+            if let Some(indices) = corners::shape_indices(name) {
+                indices.iter().copied().map(Longhand::CornerShape).collect()
+            } else {
+                let at = corners::PHYSICAL.iter().position(|&corner| corner == name)?;
+                vec![Longhand::CornerShape(at as u8)]
+            }
+        }
         "overflow" => vec![Longhand::OverflowX, Longhand::OverflowY],
         "overflow-x" | "overflow-inline" => vec![Longhand::OverflowX],
         "overflow-y" | "overflow-block" => vec![Longhand::OverflowY],
@@ -1233,7 +1268,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::DecorationLine => decoration::lines(&mut cursor)?,
         Longhand::DecorationStyle => decoration::style(&mut cursor)?,
-        Longhand::DecorationColor => color(&mut cursor)?,
+        Longhand::DecorationColor | Longhand::EmphasisColor => color(&mut cursor)?,
+        Longhand::EmphasisStyle => Value::EmphasisStyle(emphasis::style(&mut cursor)?),
+        Longhand::EmphasisPosition => Value::EmphasisPosition(emphasis::position(&mut cursor)?),
         Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
         Longhand::UnderlinePosition => return decoration::underline_position(&mut cursor),
         Longhand::SkipInk => {
@@ -1407,6 +1444,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             let vertical = if cursor.is_empty() { horizontal.clone() } else { radius(&mut cursor)? };
             Value::Radius(horizontal, vertical)
         }
+        Longhand::CornerShape(_) => corner_shape(&mut cursor)?,
         Longhand::OverflowX | Longhand::OverflowY => overflow(&mut cursor)?,
         Longhand::LinkParameters => return link::link_parameters(cursor).map(Value::LinkParameters),
         Longhand::TextOverflow => {
@@ -1468,7 +1506,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::TextTransform => return text_transform(cursor),
         Longhand::TabSize => match number(&mut cursor) {
             Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
-            None => non_negative(&mut cursor)?,
+            None => Value::Length(non_negative_from(&mut cursor, Length::without_percentages)?),
         },
         Longhand::OverflowWrap => {
             let wrap = Value::OverflowWrap;
@@ -1681,7 +1719,14 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
 }
 
 pub(super) fn integer(cursor: &mut Cursor) -> Option<Value> {
-    number(cursor).filter(|n| n.fract() == 0.0).map(Value::Number)
+    // A calculation in an integer context rounds to nearest, ties toward
+    // positive infinity. A literal must already be integral.
+    let plain = matches!(cursor.peek(), Some(Token::Number(_)));
+    let n = number(cursor)?;
+    if n.fract() == 0.0 {
+        return Some(Value::Number(n));
+    }
+    (!plain).then(|| Value::Number((n + 0.5).floor()))
 }
 
 fn position(cursor: &mut Cursor) -> Option<Value> {
@@ -1833,8 +1878,14 @@ pub(super) fn non_negative(cursor: &mut Cursor) -> Option<Value> {
 }
 
 pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
+    non_negative_from(cursor, length)
+}
+
+/// Apply the same range to `<length>` and `<length-percentage>` after
+/// checking the units allowed by the property.
+fn non_negative_from(cursor: &mut Cursor, parse: fn(&mut Cursor) -> Option<Length>) -> Option<Length> {
     let mut ahead = *cursor;
-    let length = length(&mut ahead)?;
+    let length = parse(&mut ahead)?;
     // A negative literal is invalid. A math function is valid and its
     // result is clamped. parse_length can already have folded the function
     // down to a single negative length or percentage.
@@ -1894,6 +1945,29 @@ pub(super) fn corner_radii(mut cursor: Cursor) -> Option<[[Length; 2]; 4]> {
 fn border_radius(cursor: Cursor) -> Parsed {
     let radii = corner_radii(cursor)?.into_iter().enumerate();
     Some(radii.map(|(i, [h, v])| (Longhand::BorderRadius(i as u8), Value::Radius(h, v))).collect())
+}
+
+/// The superellipse parameter, including its two limiting shapes.
+fn corner_shape(cursor: &mut Cursor) -> Option<Value> {
+    let names = [
+        ("round", 1.0),
+        ("squircle", 2.0),
+        ("bevel", 0.0),
+        ("scoop", -1.0),
+        ("square", f32::INFINITY),
+        ("notch", f32::NEG_INFINITY),
+    ];
+    if let Some(k) = keyword(cursor, &names) {
+        return Some(Value::Number(k));
+    }
+    if !matches!(cursor.next(), Some(Token::Function(name)) if name == "superellipse") {
+        return None;
+    }
+    let mut body = cursor.block(&Token::CloseParen);
+    body.trim();
+    let limits = [("infinity", f32::INFINITY), ("-infinity", f32::NEG_INFINITY)];
+    let k = keyword(&mut body, &limits).or_else(|| number(&mut body))?;
+    body.is_empty().then_some(Value::Number(k))
 }
 
 fn overflow(cursor: &mut Cursor) -> Option<Value> {
@@ -2616,6 +2690,12 @@ fn font_weight(cursor: &mut Cursor) -> Option<Value> {
         }
         cursor.next();
         return Some(Value::FontWeight(*n as u16));
+    }
+    // In the font shorthand a length calculation can be the size instead.
+    let mut ahead = *cursor;
+    if let Some(n) = calc::parse_number(&mut ahead) {
+        *cursor = ahead;
+        return Some(Value::FontWeight(n.clamp(1.0, 1000.0) as u16));
     }
     keyword(
         cursor,

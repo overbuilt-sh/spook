@@ -147,6 +147,10 @@ const COMPUTED: &[&str] = &[
     "column-width",
     "column-wrap",
     "content",
+    "corner-bottom-left-shape",
+    "corner-bottom-right-shape",
+    "corner-top-left-shape",
+    "corner-top-right-shape",
     "counter-increment",
     "counter-reset",
     "counter-set",
@@ -248,6 +252,9 @@ const COMPUTED: &[&str] = &[
     "text-box-trim",
     "text-combine-upright",
     "text-decoration-line",
+    "text-emphasis-color",
+    "text-emphasis-position",
+    "text-emphasis-style",
     "text-indent",
     "text-justify",
     "text-orientation",
@@ -434,23 +441,7 @@ impl Declaration {
             remove_declaration(&mut list, name);
         } else {
             let Some(value) = value_text(name, value) else { return Ok(()) };
-            let new = DeclarationText { name: name.to_owned(), value, important };
-            // Replacing one axis must also replace an earlier !important
-            // value supplied by a shorthand, leaving its siblings intact.
-            if name.starts_with("background-position")
-                && list.iter().any(|d| {
-                    (d.name == "background" || d.name == "background-position" && d.name != name)
-                        && !d.value.contains("var(")
-                })
-            {
-                remove_declaration(&mut list, name);
-            } else {
-                list.retain(|d| !new.replaces(&d.name));
-            }
-            match list.iter_mut().find(|d| d.name == name) {
-                Some(known) => *known = new,
-                None => list.push(new),
-            }
+            DeclarationText { name: name.to_owned(), value, important }.set_in(&mut list);
         }
         if *list != *old {
             self.write(cx, &list);

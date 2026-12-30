@@ -26,6 +26,132 @@ const RED: Color = Color::rgb(255, 0, 0);
 const GREEN: Color = Color::rgb(0, 128, 0);
 
 #[test]
+fn angles_retain_their_dimension_in_calculated_values() {
+    for invalid in [
+        "abs(0deg)",
+        "calc(2 * 1turn)",
+        "min(3rad, 20)",
+        "calc(90deg + 10)",
+        "round(20deg, 2deg)",
+        "sqrt(100grad)",
+    ] {
+        assert_eq!(value_text("font-weight", invalid), None, "{invalid}");
+    }
+    let style = style_of(
+        "#t { font-weight: calc(100 * sibling-index() + 200 * sin(90deg));
+              color: hsl(calc(0.5turn - 60deg) 100% 50%);
+              transform: rotate(calc(2 * abs(-45deg))) }",
+        "<div></div><div id=t></div>",
+    );
+    assert_eq!(style.value_text("font-weight").as_deref(), Some("400"));
+    assert_eq!(style.color, Color::rgb(0, 255, 0));
+    assert_eq!(style.transform, style_of("#t { transform: rotate(90deg) }", "<div id=t>").transform);
+    assert!(value_text("background-image", "linear-gradient(max(1rad, 90deg), red, blue)").is_some());
+}
+
+#[test]
+fn angle_factors_cancel_across_products_and_quotients() {
+    let html = "<div id=t></div>";
+    for (expression, pixels) in [
+        ("3px * 60deg / 30deg", 6.0),
+        ("0.5turn * 4px / 100grad", 8.0),
+        ("6px / 2rad * 3rad", 9.0),
+        ("calc(2px * 3rad + 4px * 2rad) / 2rad", 7.0),
+        ("12px / (4rad * 3rad) * 2rad * 2rad", 4.0),
+        ("max(3px * 2rad, 4px * 1rad) / 2rad", 3.0),
+        ("round(5px * 3rad, 2px * 2rad) / 2rad", 8.0),
+    ] {
+        let style = style_of(&format!("#t {{ line-height: calc({expression}) }}"), html);
+        assert_eq!(style.line_height, LineHeight::Px(pixels), "{expression}");
+    }
+
+    let style = style_of(
+        "#t { font-size: 10px; width: calc((50% - 1em) * (1 / 2rad) * 3rad);
+              font-weight: calc(100 * (4rad * 3rad) / (2rad * 1rad));
+              opacity: calc(25% * 1turn / 200grad);
+              transform: rotate(calc(2rad * 3rad / 4rad)) }",
+        html,
+    );
+    assert_eq!(style.width.resolve(100.0), Some(60.0));
+    assert_eq!(style.width.resolve(200.0), Some(135.0));
+    assert_eq!(style.font_weight, 600);
+    assert_eq!(style.opacity, 0.5);
+    assert_eq!(style.transform, style_of("#t { transform: rotate(1.5rad) }", html).transform);
+}
+
+#[test]
+fn angle_products_reject_incompatible_sums_and_results() {
+    for (property, invalid) in [
+        ("line-height", "calc(0px * 1deg)"),
+        ("line-height", "calc(10px / 2grad)"),
+        ("line-height", "calc(1px * 2deg / 3s)"),
+        ("width", "calc(1px * 2foo / 1foo)"),
+        ("width", "calc(1px * 2rad * 3px / 1rad)"),
+        ("width", "calc((3px * 2rad + 4px) / 2rad)"),
+        ("width", "calc(min(3px * 2rad, 4px) / 2rad)"),
+        ("width", "calc(round(5px * 3rad, 2px) / 2rad)"),
+        ("margin-left", "calc(3px * 2deg)auto"),
+        ("font-weight", "calc(100 * 2deg * 1rad / 1turn)"),
+        ("font-weight", "calc(100 / 1turn)"),
+        ("font-weight", "calc(100 * sin(2rad * 3rad))"),
+        ("opacity", "calc(50% * 0deg)"),
+        ("transform", "rotate(calc(90deg / 1deg))"),
+    ] {
+        assert_eq!(value_text(property, invalid), None, "{property}: {invalid}");
+    }
+}
+
+#[test]
+fn percentages_in_math_require_a_percentage_basis() {
+    for value in [
+        "25%",
+        "abs(-25%)",
+        "calc(3px + 0%)",
+        "max(3px, 25% * 2rad / 1rad)",
+        "calc(6px * sign(25%))",
+        "calc(6px * sign(abs(-25%)))",
+    ] {
+        for property in ["tab-size", "-moz-tab-size", "scroll-margin-top"] {
+            assert_eq!(value_text(property, value), None, "{property}: {value}");
+        }
+        for property in ["width", "line-height", "scroll-padding-top"] {
+            assert!(value_text(property, value).is_some(), "{property}: {value}");
+        }
+    }
+
+    // After substitution the invalid tab size inherits, while width keeps
+    // the percentage until its basis is known.
+    let style = style_of(
+        "section { tab-size: 5 }
+         #t { --part: 25%; tab-size: 7; tab-size: calc(6px * sign(var(--part)));
+              width: abs(var(--part)); line-height: calc(6px * sign(var(--part))) }",
+        "<section><div id=t></div></section>",
+    );
+    assert_eq!(style.text.tab_size, text::TabSize::Spaces(5.0));
+    assert_eq!(style.width.resolve(200.0), Some(50.0));
+    assert_eq!(style.line_height, LineHeight::Px(6.0));
+}
+
+#[test]
+fn tab_size_accepts_calculated_lengths_and_space_counts() {
+    use spook_css::text::TabSize::{Px, Spaces};
+
+    for (value, expected) in [
+        ("abs(-2.5)", Spaces(2.5)),
+        ("abs(-1.5em)", Px(15.0)),
+        ("calc(3px * 60deg / 30deg)", Px(6.0)),
+        ("calc(4px * sign(1em - 8px))", Px(4.0)),
+        ("calc(-2em)", Px(0.0)),
+        ("-2em", Spaces(7.0)),
+        ("abs(-25%)", Spaces(7.0)),
+        ("calc(4px * sign(25%))", Spaces(7.0)),
+    ] {
+        let css = format!("#t {{ font-size: 10px; tab-size: 7; tab-size: {value} }}");
+        assert_eq!(style_of(&css, "<div id=t>").text.tab_size, expected, "{value}");
+    }
+}
+
+#[test]
 fn positions_alone_do_not_transform_a_box() {
     let html = "<div id=t></div>";
     let initial = style_of("", html);
@@ -64,6 +190,111 @@ fn explicit_and_animated_initial_positions_compare_equal() {
     assert_eq!(reset.value_text("offset-distance").as_deref(), Some("10px"));
     reset.copy(Longhand::OffsetDistance, &initial);
     assert!(reset.agrees(&initial, Longhand::OffsetDistance));
+}
+
+#[test]
+fn text_emphasis_grammar_and_cssom() {
+    let value = |name, input| value_text(name, input).unwrap();
+    assert_eq!(value("text-emphasis-position", "right under"), "under");
+    assert_eq!(value("text-emphasis-position", "left over"), "over left");
+    assert_eq!(value("text-emphasis-style", "double-circle OPEN"), "open double-circle");
+    assert_eq!(value("text-emphasis-style", "filled"), "filled");
+    for (shape, filled, open) in [
+        ("dot", "•", "◦"),
+        ("circle", "●", "○"),
+        ("double-circle", "◉", "◎"),
+        ("triangle", "▲", "△"),
+        ("sesame", "﹅", "﹆"),
+    ] {
+        for (fill, mark) in [("filled", filled), ("open", open)] {
+            let style = style_of(&format!("#t{{text-emphasis-style:{shape} {fill}}}"), "<p id=t>");
+            assert_eq!(style.text.emphasis_style.mark(), Some(mark));
+        }
+    }
+    assert_eq!(value("text-emphasis", "RED filled dot"), "dot red");
+    assert_eq!(value("text-emphasis", "#f00 'A B'"), "\"A B\" rgb(255, 0, 0)");
+    for bad in ["", "none dot", "circle dot", "filled open", "'x' open", "open red dot", "red blue"] {
+        assert_eq!(value_text("text-emphasis", bad), None, "{bad}");
+    }
+    for bad in ["auto left", "under over", "right", "left over right", "auto auto"] {
+        assert_eq!(value_text("text-emphasis-position", bad), None, "{bad}");
+    }
+    let mut list = declaration_texts("text-emphasis: rgb(4, 5, 6) 'A B'; text-emphasis-position: under");
+    let part = |name| find_sided(&list, name).unwrap().value;
+    assert_eq!(part("text-emphasis-style"), "\"A B\"");
+    assert_eq!(part("text-emphasis-color"), "rgb(4, 5, 6)");
+    list.extend(declaration_texts("text-emphasis-style: sesame open"));
+    assert_eq!(find_sided(&list, "text-emphasis").unwrap().value, "open sesame rgb(4, 5, 6)");
+    remove_declaration(&mut list, "text-emphasis");
+    assert_eq!(write_declarations(&list), "text-emphasis-position: under;");
+}
+
+#[test]
+fn text_emphasis_computes_before_inheritance_and_keeps_position() {
+    let html = "<div><span id=t>字</span></div>";
+    let style = |parent, child| style_of(&format!("div{{{parent}}} #t{{color:blue;{child}}}"), html);
+    let computed = |parent, child, name| style(parent, child).value_text(name).unwrap();
+    let mark = |parent, child| computed(parent, child, "text-emphasis");
+    assert_eq!(mark("", ""), "none rgb(0, 0, 255)");
+    assert_eq!(computed("", "", "text-emphasis-position"), "auto");
+    assert_eq!(mark("color:red;text-emphasis:open", ""), "open circle rgb(0, 0, 255)");
+    let parent = "text-emphasis:open red; writing-mode:vertical-rl; text-emphasis-position:left under";
+    assert_eq!(mark(parent, "writing-mode:horizontal-tb"), "open sesame rgb(255, 0, 0)");
+    assert_eq!(mark(parent, "text-emphasis:unset"), "open sesame rgb(255, 0, 0)");
+    assert_eq!(mark(parent, "text-emphasis:initial"), "none rgb(0, 0, 255)");
+    assert_eq!(mark(parent, "text-emphasis:triangle"), "triangle rgb(0, 0, 255)");
+    assert_eq!(mark(parent, "text-emphasis:green"), "none rgb(0, 128, 0)");
+    assert_eq!(computed(parent, "text-emphasis:dot", "text-emphasis-position"), "under left");
+    assert_eq!(mark("", "--m:filled circle;text-emphasis:var(--m)"), "circle rgb(0, 0, 255)");
+    let dark = "text-emphasis:'☆' light-dark(red, green);color-scheme:dark";
+    assert_eq!(mark("", dark), "\"☆\" rgb(0, 128, 0)");
+}
+
+#[test]
+fn text_emphasis_color_interpolates_from_currentcolor() {
+    let from = style_of("#t{color:red;text-emphasis:dot}", "<p id=t>");
+    let to = style_of("#t{color:red;text-emphasis:dot blue}", "<p id=t>");
+    let mut style = (*from).clone();
+    let mixed = style.mix(Longhand::EmphasisColor, &from, &to, mix::How::Between(0.5));
+    assert_eq!(mixed, Mixed::Smooth);
+    assert_eq!(style.value_text("text-emphasis-color").as_deref(), Some("rgb(128, 0, 128)"));
+    assert!(style.takes_same_room(&from));
+}
+
+#[test]
+fn corner_shape_cascades_independently_of_radii() {
+    let style =
+        |css: &str| style_of(&format!("body {{ corner-shape: scoop notch }} #t {{ {css} }}"), "<div id=t>");
+    assert_eq!(style("").value_text("corner-shape").unwrap(), "superellipse(1)");
+    let inherited = style("corner-top-shape: inherit; corner-bottom-shape: unset");
+    assert_eq!(inherited.corner_shape, [-1.0, f32::NEG_INFINITY, 1.0, 1.0]);
+    assert_eq!(inherited.value_text("corner-top-right-shape").unwrap(), "superellipse(-infinity)");
+    let mixed = style(
+        "corner-shape: bevel superellipse(1) squircle round; border: 1px solid; border-radius: 25%;
+         corner-right-shape: superellipse(4) bogus",
+    );
+    assert_eq!(mixed.value_text("corner-shape").unwrap(), "superellipse(0) superellipse(1) superellipse(2)");
+    assert_eq!(mixed.corner_radii(120.0, 80.0).lengths, [[30.0, 20.0]; 4]);
+    let custom = style("--k: 1.25; corner-shape: superellipse(calc(2 * var(--k)))");
+    assert_eq!(custom.value_text("corner-shape").unwrap(), "superellipse(2.5)");
+    assert_eq!(style("corner-shape: bevel; all: initial").corner_shape, [1.0; 4]);
+}
+
+#[test]
+fn corner_shape_logical_sides_follow_both_axes() {
+    let style = style_of(
+        "#t { corner-top-left-shape: squircle !important; corner-shape: round;
+             --edge: scoop square; corner-block-start-shape: var(--edge);
+             corner-end-start-shape: bevel; writing-mode: vertical-rl; direction: rtl }",
+        "<div id=t>",
+    );
+    assert_eq!(style.corner_shape, [2.0, f32::INFINITY, -1.0, 0.0]);
+    assert_eq!(style.value_text("corner-start-start-shape").unwrap(), "superellipse(-1)");
+    assert_eq!(
+        style.value_text("corner-block-start-shape").unwrap(),
+        "superellipse(-1) superellipse(infinity)"
+    );
+    assert_eq!(style.value_text("corner-bottom-shape").unwrap(), "superellipse(0) superellipse(-1)");
 }
 
 #[test]

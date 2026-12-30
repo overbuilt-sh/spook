@@ -33,12 +33,13 @@ use spook_graphics::{
 };
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
-use spook_text::Fonts;
+use spook_text::{Fonts, takes_emphasis};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::kept_parts::{Parts, Pass, Places, Setting};
 use crate::responsive;
@@ -620,7 +621,7 @@ impl<'a> Painter<'a, '_> {
         part: Part,
         parent: Option<u32>,
         rect: Rect,
-        radii: [[f32; 2]; 4],
+        radii: Radii,
     ) -> u32 {
         self.link(fragment, part, parent, || LinkKind::Clip { rect: sides(rect), radii })
     }
@@ -1081,16 +1082,26 @@ impl<'a> Painter<'a, '_> {
             .collect()
     }
 
-    /// The shadows on one side of an edge, from the lowest to the topmost.
-    fn shadows(&mut self, current: Color, shadows: &[Shadow], edge: ([f32; 4], Radii), inset: bool) {
+    /// Draws shadows from the lowest to the topmost. For inner shadows,
+    /// `border` gives the insets from the border box to the padding edge.
+    fn shadows(&mut self, areas: &Areas, radii: Radii, shadows: &[Shadow], border: Option<[f32; 4]>) {
+        let current = areas.fragment.style.color;
+        let inset = border.is_some();
+        let edge = match border {
+            Some(widths) => (sides(areas.rect(BoxArea::Padding)), radii.inset(widths)),
+            None => (sides(areas.border_box), radii),
+        };
+        let (rect, edge_radii) = edge;
         for shadow in shadows.iter().rev().filter(|shadow| shadow.inset == inset) {
-            let (rect, radii) = edge;
             let spread = if inset { -shadow.spread } else { shadow.spread };
             let [x, y, width, height] = grow(rect, spread);
-            let shape = (
-                [x + shadow.offset[0], y + shadow.offset[1], width, height],
-                grow_radii(radii, [rect[2], rect[3]], spread),
-            );
+            // Spread moves the hole, leaving the clip at the padding edge. Take
+            // the full inset from the outer contour, as for a thicker border.
+            let corners = match border {
+                Some(widths) if shadow.spread > 0.0 => radii.inset(widths.map(|w| w + shadow.spread)),
+                _ => grow_radii(edge_radii, [rect[2], rect[3]], spread),
+            };
+            let shape = ([x + shadow.offset[0], y + shadow.offset[1], width, height], corners);
             let (color, blur) = (shadow.color.unwrap_or(current), shadow.blur);
             self.list.items.push(DisplayItem::Shadow { shape, edge, color, blur, inset });
         }
@@ -1344,21 +1355,20 @@ impl<'a> Painter<'a, '_> {
                 };
                 let shown = !self.canvas.is_some_and(is_own);
                 let shadows = style.shadows.as_deref().unwrap_or_default();
+                let areas = Areas { fragment, border_box: rect };
                 if !shadows.is_empty() {
                     self.use_link(around.flow);
-                    self.shadows(style.color, shadows, (area, radii), false);
+                    self.shadows(&areas, radii, shadows, None);
                 }
                 if shown && rect.width > 0.0 && rect.height > 0.0 {
                     self.background(placed, rect);
                 }
-                if shadows.iter().any(|shadow| shadow.inset) {
-                    self.use_link(around.flow);
-                    let areas = Areas { fragment, border_box: rect };
-                    let edge = (sides(areas.rect(BoxArea::Padding)), areas.radii(BoxArea::Padding));
-                    self.shadows(style.color, shadows, edge, true);
-                }
                 let (widths, colors, styles) = (fragment.border, style.border_color, style.border_style);
                 let widths = [widths.top, widths.right, widths.bottom, widths.left];
+                if shadows.iter().any(|shadow| shadow.inset) {
+                    self.use_link(around.flow);
+                    self.shadows(&areas, radii, shadows, Some(widths));
+                }
                 let mut has_picture = false;
                 if let Some(image) = &style.border_image
                     && image.source != image::Image::None
@@ -1384,9 +1394,8 @@ impl<'a> Painter<'a, '_> {
                     // Not further in than the middle.
                     let reach = reach.max(outline.width - rect.width.min(rect.height) / 2.0);
                     // The inner edge goes along the corners of the box.
-                    let mut radii = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
-                    let round = radii.iter_mut().filter(|[x, y]| *x > 0.0 && *y > 0.0);
-                    round.flatten().for_each(|radius| *radius += outline.width);
+                    let inner = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
+                    let radii = inner.inset([-outline.width; 4]);
                     let item = DisplayItem::Border {
                         rect: grow(area, reach),
                         radii,
@@ -1403,7 +1412,7 @@ impl<'a> Painter<'a, '_> {
                     self.picture(placed, area.translate(rect.x, rect.y), address.as_deref());
                 }
             }
-            FragmentContent::Text { shaped, ascent, lines, .. } => {
+            FragmentContent::Text { shaped, ascent, lines, text, rtl, .. } => {
                 self.use_link(around.flow);
                 let turn = text_turn(style.writing, rect);
                 let rect = if turn.is_some() {
@@ -1420,10 +1429,30 @@ impl<'a> Painter<'a, '_> {
                     Some(lines) => (&*lines.below, &*lines.above),
                     None => Default::default(),
                 };
+                let mark = lines.as_ref().and_then(|lines| lines.emphasis.as_ref());
+                let centers = mark
+                    .map(|_| emphasis_centers(self.fonts, style, text, *rtl, rect.width))
+                    .unwrap_or_default();
+                let draw_marks = |items: &mut Vec<DisplayItem>, shadow: Option<&Shadow>| {
+                    let Some(mark) = mark else { return };
+                    let [dx, dy] = shadow.map_or([0.0; 2], |shadow| shadow.offset);
+                    let color = match shadow {
+                        Some(shadow) => shadow.color,
+                        None => style.text.emphasis_color,
+                    };
+                    items.extend(centers.iter().map(|center| DisplayItem::Text {
+                        shaped: mark.shaped.clone(),
+                        origin: [rect.x + center - mark.shaped.width / 2.0 + dx, baseline + mark.y + dy],
+                        size: mark.size,
+                        color: color.unwrap_or(style.color),
+                        blur: shadow.map(|shadow| shadow.blur),
+                    }));
+                };
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
                     let shadow = &seen_from(style.writing, *shadow);
                     self.text_lines(below, across, &run, Some(shadow));
                     self.text_lines(above, across, &run, Some(shadow));
+                    draw_marks(&mut self.list.items, Some(shadow));
                     self.list.items.push(DisplayItem::Text {
                         shaped: shaped.clone(),
                         origin: [rect.x + shadow.offset[0], baseline + shadow.offset[1]],
@@ -1509,6 +1538,7 @@ impl<'a> Painter<'a, '_> {
                         DisplayItem::Pop,
                     ]);
                 }
+                draw_marks(&mut self.list.items, None);
                 self.text_lines(above, across, &run, None);
                 self.list.items.extend(turn.map(|_| DisplayItem::Pop));
             }
@@ -1600,6 +1630,32 @@ impl<'a> Painter<'a, '_> {
     }
 }
 
+/// Cluster advances include ligatures, fallback fonts and changes of direction.
+/// A grapheme spanning several code points still takes only one mark.
+fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool, width: f32) -> Vec<f32> {
+    let spacing = style.text.letter_spacing.resolve(style.font_size);
+    let center = |from, to| {
+        let at = (from + to - spacing) / 2.0;
+        if rtl { width - at } else { at }
+    };
+    // CJK line breaking often leaves just one letter in a fragment. Layout
+    // has already excluded fragments with no marks.
+    if text.graphemes(true).nth(1).is_none() {
+        return vec![center(0.0, width)];
+    }
+    let mut ends = crate::selecting::ends(fonts, style, text, rtl).into_iter();
+    let mut from = 0.0;
+    let mut positions = Vec::new();
+    for unit in text.graphemes(true) {
+        let Some(to) = ends.nth(unit.chars().count() - 1) else { break };
+        if takes_emphasis(unit) {
+            positions.push(center(from, to));
+        }
+        from = to;
+    }
+    positions
+}
+
 /// The way from a line to the page, if it is vertical. The rectangle is that of
 /// some text on it.
 fn text_turn(writing: WritingMode, rect: Rect) -> Option<[f32; 6]> {
@@ -1649,7 +1705,7 @@ fn grow([x, y, width, height]: [f32; 4], by: f32) -> [f32; 4] {
 /// Corners of something `by` further out. Sharp ones stay sharp, and nearly
 /// sharp ones change little: <https://drafts.csswg.org/css-backgrounds/#shadow-shape>
 fn grow_radii(radii: Radii, size: [f32; 2], by: f32) -> Radii {
-    radii.map(|[x, y]| {
+    let lengths = radii.lengths.map(|[x, y]| {
         if x <= 0.0 || y <= 0.0 {
             return [0.0; 2];
         }
@@ -1662,5 +1718,6 @@ fn grow_radii(radii: Radii, size: [f32; 2], by: f32) -> Radii {
             let sharpness = (1.0 - radius / by).powi(3) * (1.0 - coverage.powi(3));
             radius + by * (1.0 - sharpness)
         })
-    })
+    });
+    Radii { lengths, ..radii }
 }

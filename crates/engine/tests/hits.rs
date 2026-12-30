@@ -82,6 +82,29 @@ fn round_corners() {
 }
 
 #[test]
+fn corner_shape_clips_and_hits_agree() {
+    let nested = "<div class=a><div id=t></div></div>";
+    check(&[
+        (
+            "#t { width: 140px; height: 100px; border-radius: 40% / 35%;
+                  corner-shape: bevel notch scoop squircle; transform: translate(9px, 5px) }",
+            BOX,
+        ),
+        (
+            ".a { width: 140px; height: 110px; overflow: hidden; border: 5px solid blue;
+                  border-radius: 35px; corner-shape: notch bevel superellipse(-2) superellipse(0.5) }
+             #t { height: 150px }",
+            nested,
+        ),
+        (
+            ".a { width: 100px; height: 100px; clip-path: border-box;
+                  border-radius: 50%; corner-shape: bevel } #t { height: 150px }",
+            nested,
+        ),
+    ]);
+}
+
+#[test]
 fn clips_in_clips() {
     let nested = "<div class=a><div class=b><div id=t></div></div></div>";
     check(&[

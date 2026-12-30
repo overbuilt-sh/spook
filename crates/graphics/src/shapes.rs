@@ -3,46 +3,48 @@
 use crate::Radii;
 use crate::canvas::Bounds;
 use crate::vector::Target;
-use spook_css::{BorderStyle, Color, fit_corners};
+use spook_css::{BorderStyle, Color};
 use tiny_skia::{FillRule, LineCap, Path, PathBuilder, Stroke, StrokeDash, Transform};
 
-/// Adds a rectangle with elliptical corners.
+/// Adds the shared outline for a box, a clip or one edge of a border.
 pub fn rounded(builder: &mut PathBuilder, [left, top, right, bottom]: Bounds, radii: Radii) {
     let (width, height) = (right - left, bottom - top);
     if !(width > 0.0 && height > 0.0) {
         return;
     }
-    let [a, b, c, d] = fit_corners([width, height], radii);
-    // Distance of cubic control points that approximates a quarter circle.
-    let k = 0.447_715_2;
-    let start = [left + a[0], top];
-    builder.move_to(start[0], start[1]);
-    builder.line_to(right - b[0], top);
-    curve(builder, b, [right - b[0] * k, top], [right, top + b[1] * k], [right, top + b[1]]);
-    builder.line_to(right, bottom - c[1]);
-    curve(builder, c, [right, bottom - c[1] * k], [right - c[0] * k, bottom], [right - c[0], bottom]);
-    builder.line_to(left + d[0], bottom);
-    curve(builder, d, [left + d[0] * k, bottom], [left, bottom - d[1] * k], [left, bottom - d[1]]);
-    builder.line_to(left, top + a[1]);
-    curve(builder, a, [left, top + a[1] * k], [left + a[0] * k, top], start);
+    let radii = radii.fitted([width, height]);
+    let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+    builder.move_to(left + radii.lengths[0][0], top);
+    for at in [1, 2, 3, 0] {
+        let [x, y] = corners[at];
+        let [rx, ry] = radii.lengths[at];
+        if rx == 0.0 {
+            builder.line_to(x, y);
+            continue;
+        }
+        let dx = if at == 1 || at == 2 { -rx } else { rx };
+        let dy = if at >= 2 { -ry } else { ry };
+        let shape = radii.shapes[at];
+        if shape.abs() != 1.0 {
+            radii.trace(at, |[u, v]| builder.line_to(x + u * dx, y + v * dy));
+            continue;
+        }
+        // A quarter ellipse fits a single cubic. For a scoop the control
+        // points are reflected across the diagonal of the unit square.
+        let k = 0.447_715_2;
+        let [mut a, mut b] = if shape > 0.0 {
+            [[x + dx * k, y], [x, y + dy * k]]
+        } else {
+            [[x + dx, y + dy * (1.0 - k)], [x + dx * (1.0 - k), y + dy]]
+        };
+        let (mut from, mut to) = ([x + dx, y], [x, y + dy]);
+        if at == 0 || at == 2 {
+            (from, to, a, b) = (to, from, b, a);
+        }
+        builder.line_to(from[0], from[1]);
+        builder.cubic_to(a[0], a[1], b[0], b[1], to[0], to[1]);
+    }
     builder.close();
-}
-
-fn curve(builder: &mut PathBuilder, radii: [f32; 2], c1: [f32; 2], c2: [f32; 2], end: [f32; 2]) {
-    if radii[0] > 0.0 {
-        builder.cubic_to(c1[0], c1[1], c2[0], c2[1], end[0], end[1]);
-    }
-}
-
-/// Radii of an edge `by` (top, right, bottom, left) further inside.
-pub fn shrink(radii: Radii, by: [f32; 4]) -> Radii {
-    let [top, right, bottom, left] = by;
-    let insets = [[left, top], [right, top], [right, bottom], [left, bottom]];
-    let mut out = radii;
-    for (radius, inset) in out.iter_mut().zip(insets) {
-        *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];
-    }
-    out
 }
 
 fn inset([left, top, right, bottom]: Bounds, by: [f32; 4]) -> Bounds {
@@ -86,8 +88,13 @@ impl Border {
                     self.fill(canvas, transform, &same, [2.0 / 3.0, 1.0], color);
                 }
                 BorderStyle::Dashed | BorderStyle::Dotted => {
-                    for side in same {
-                        self.dash(canvas, transform, side);
+                    let uniform = same.iter().all(|&s| self.widths[s] == self.widths[side]);
+                    if self.radii.shapes != [1.0; 4] && uniform {
+                        self.dash(canvas, transform, &same);
+                    } else {
+                        for side in same {
+                            self.dash(canvas, transform, &[side]);
+                        }
                     }
                 }
                 BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge => {
@@ -127,10 +134,10 @@ impl Border {
     ) {
         let at = |fraction: f32| {
             let by = self.widths.map(|w| (w * fraction).round());
-            (inset(self.outer, by), shrink(self.radii, by))
+            (inset(self.outer, by), self.radii.inset(by))
         };
         let ((outer, outer_radii), (inner, inner_radii)) = (at(from), at(to));
-        let round = self.radii.iter().any(|r| r[0] > 0.0 && r[1] > 0.0);
+        let round = self.radii.lengths.iter().any(|r| r[0] > 0.0 && r[1] > 0.0);
         let mut trapezoids = PathBuilder::new();
         for side in sides {
             polygon(&mut trapezoids, &self.corners(*side, outer, inner));
@@ -171,14 +178,29 @@ impl Border {
         builder.finish()
     }
 
-    /// Draws one side as a dashed line down its middle.
-    fn dash(&self, canvas: &mut impl Target, transform: Transform, side: usize) {
+    /// Dashes on a shaped border follow the contour halfway between the edges.
+    fn dash(&self, canvas: &mut impl Target, transform: Transform, sides: &[usize]) {
+        let side = sides[0];
         let width = self.widths[side];
         let dotted = self.styles[side] == BorderStyle::Dotted;
-        let middle = inset(self.outer, self.widths.map(|w| w / 2.0));
-        let [start, end, ..] = self.corners(side, middle, middle);
-        // The ends reach into the corners, which both sides may draw.
-        let length = (end[0] - start[0]).abs() + (end[1] - start[1]).abs();
+        let half = self.widths.map(|w| w / 2.0);
+        let middle = inset(self.outer, half);
+        let mut builder = PathBuilder::new();
+        let mut clip = None;
+        let length = if self.radii.shapes == [1.0; 4] {
+            // Preserve the spacing of the marks on straight sides.
+            let [start, end, ..] = self.corners(side, middle, middle);
+            builder.move_to(start[0], start[1]);
+            builder.line_to(end[0], end[1]);
+            (end[0] - start[0]).abs() + (end[1] - start[1]).abs()
+        } else {
+            rounded(&mut builder, middle, self.radii.inset(half));
+            if sides.len() < 4 {
+                clip = self.wedges(sides).and_then(|p| p.transform(transform));
+            }
+            // The perimeter before cutting the corners bounds the number of marks.
+            2.0 * (middle[2] - middle[0] + (middle[3] - middle[1]))
+        };
         let mark = if dotted { 0.01 } else { width * if width < 3.0 { 3.0 } else { 2.0 } };
         let period = if dotted { width * 2.0 } else { mark * 2.0 };
         let mut stroke = Stroke { width, ..Stroke::default() };
@@ -193,11 +215,14 @@ impl Border {
         if stroke.dash.is_none() && gap > 0.0 && count < 10_000.0 {
             stroke.dash = StrokeDash::new(vec![mark, gap], 0.0);
         }
-        let mut builder = PathBuilder::new();
-        builder.move_to(start[0], start[1]);
-        builder.line_to(end[0], end[1]);
-        if let Some(path) = builder.finish() {
-            canvas.stroke(&path, self.colors[side], &stroke, transform);
+        let Some(path) = builder.finish() else { return };
+        let clipped = clip.is_some();
+        if let Some(clip) = clip {
+            canvas.push_clip(clip);
+        }
+        canvas.stroke(&path, self.colors[side], &stroke, transform);
+        if clipped {
+            canvas.pop_clip();
         }
     }
 }

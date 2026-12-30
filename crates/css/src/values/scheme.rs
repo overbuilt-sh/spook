@@ -92,7 +92,7 @@ pub fn has_two_sides(property: &str, tokens: &[Token]) -> bool {
         ["color", "background", "border", "outline", "shadow", "fill", "stroke", "filter", "mask", "rule"]
             .iter()
             .any(|part| property.contains(part))
-            || property == "text-decoration"
+            || matches!(property, "text-decoration" | "text-emphasis")
     };
     tokens.iter().any(|token| match token {
         Token::Function(name) => name.eq_ignore_ascii_case("light-dark"),

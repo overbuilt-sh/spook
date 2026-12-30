@@ -54,6 +54,129 @@ fn pages_do_not_ask_for_scripts_that_run() {
 }
 
 #[test]
+fn corner_shape_draws_bevels_and_notches_through_the_border() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 }
+         #t { width: 90px; height: 90px; border: 5px solid blue; background: red;
+              border-radius: 25px; corner-shape: bevel notch scoop squircle }</style><div id=t></div>",
+        None,
+    );
+    let (white, blue, red) = ([255; 4], [0, 0, 255, 255], [255, 0, 0, 255]);
+    for (x, y, color) in [
+        // The diagonal border runs from x + y = 25 to x + y = 25 + 5 * sqrt(2).
+        (9, 9, white),
+        (13, 14, blue),
+        (17, 17, red),
+        // The two legs of the notch each have a five-pixel border.
+        (79, 20, white),
+        (73, 17, blue),
+        (67, 17, red),
+        (82, 27, blue),
+        (82, 32, red),
+        // The scoop cuts into the box, and the squircle reaches further out than a circle.
+        (83, 83, white),
+        (6, 93, blue),
+    ] {
+        assert_eq!(pixel(&mut page, x, y), color, "{x},{y}");
+        let target = page.element_id_at(x as f32 + 0.5, y as f32 + 0.5);
+        assert_eq!(target.as_deref() == Some("t"), color != white, "{x},{y}");
+    }
+}
+
+#[test]
+fn corner_shape_inset_shadow_spreads_inside_a_fixed_padding_clip() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 }
+         div { width: 160px; height: 100px; box-sizing: border-box; background: red;
+               border: 8px solid transparent; border-left-width: 14px;
+               border-radius: 28px; corner-shape: notch bevel scoop round;
+               box-shadow: inset 4px -3px 0 10px blue }</style><div></div>",
+        None,
+    );
+    let (white, red, blue) = ([255; 4], [255, 0, 0, 255], [0, 0, 255, 255]);
+    for (x, y, color) in [
+        // The transparent border exposes any shadow leaking past the padding notch at (36, 42).
+        (12, 12, white),
+        (31, 25, red),
+        // Spread and offset move the notch of the hole to (36 + 10 + 4, 42 + 10 - 3).
+        (48, 25, blue),
+        (52, 25, red),
+        (31, 47, blue),
+        (31, 50, red),
+        // The inset bevel crosses (160 - x) + y = 28 + 18 * sqrt(2) before translation.
+        (136, 20, blue),
+        (130, 20, red),
+        // Points on either side of the scoop at the bottom right.
+        (132, 66, blue),
+        (126, 60, red),
+    ] {
+        assert_eq!(pixel(&mut page, x, y), color, "{x},{y}");
+    }
+}
+
+#[test]
+fn corner_shape_dashes_follow_the_notch() {
+    for style in ["dashed", "dotted"] {
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<body style='margin:0'><div style='width:88px;height:88px;border:6px {style} black;
+             border-radius:30px;corner-shape:notch'></div>"
+        );
+        page.load_html(&html, None);
+        let mut pixels = vec![0; 200 * 100 * 4];
+        assert!(page.render(&mut pixels, 200, 100, 1.0));
+        let ink = |x: usize, y: usize| pixels[(y * 200 + x) * 4] < 128;
+        // A mark runs along the vertical leg, with none on the cut-away top edge.
+        assert!((4..28).any(|y| ink(33, y)), "{style}");
+        assert!(!(0..28).any(|x| ink(x, 3)), "{style}");
+    }
+}
+
+#[test]
+fn corner_shape_updates_from_script_repaint_and_retarget() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><body style='margin:0'>
+         <div id=t style='width:100px;height:100px;border-radius:40px;background:red'></div>",
+        None,
+    );
+    let red = [255, 0, 0, 255];
+    assert_eq!(pixel(&mut page, 14, 14), red);
+    assert_eq!(page.evaluate("t.style.cornerShape = 'bevel'; t.style.cornerTopShape").unwrap(), "bevel");
+    assert_eq!(page.evaluate("getComputedStyle(t).cornerShape").unwrap(), "superellipse(0)");
+    assert_eq!(pixel(&mut page, 14, 14), [255; 4]);
+    assert_eq!(page.element_id_at(14.0, 14.0), None);
+    let change = "t.style.cornerTopLeftShape = 'squircle'; t.style.cornerShape";
+    assert_eq!(page.evaluate(change).unwrap(), "squircle bevel bevel");
+    assert_eq!(pixel(&mut page, 8, 8), red);
+    assert_eq!(page.element_id_at(8.0, 8.0).as_deref(), Some("t"));
+    let invalid = "t.style.cornerShape = 'superellipse(1px)'; getComputedStyle(t).cornerTopLeftShape";
+    assert_eq!(page.evaluate(invalid).unwrap(), "superellipse(2)");
+}
+
+#[test]
+fn corner_shape_overlapping_writes_keep_only_the_unaffected_corners() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=t style='corner-shape: round !important'></div>", None);
+    let change = "t.style.cornerTopShape = 'bevel scoop'; t.style.cornerLeftShape = 'notch square';
+                  t.style.cornerShape = 'squircle'; t.style.cornerTopShape";
+    assert_eq!(page.evaluate(change).unwrap(), "squircle");
+    assert_eq!(page.evaluate("t.style.length").unwrap(), "4");
+    assert_eq!(page.evaluate("getComputedStyle(t).cornerShape").unwrap(), "superellipse(2)");
+    let remove = "t.style.cornerRightShape = 'bevel scoop'; t.style.removeProperty('corner-top-shape')";
+    assert_eq!(page.evaluate(remove).unwrap(), "squircle bevel");
+    assert_eq!(page.evaluate("t.style.cornerBottomShape").unwrap(), "squircle scoop");
+    assert_eq!(page.evaluate("t.style.cornerShape").unwrap(), "");
+    assert_eq!(page.evaluate("t.style.length").unwrap(), "2");
+    let partial = "t.style.setProperty('--corners', 'bevel square');
+                   t.style.cornerShape = 'var(--corners)'; t.style.cornerTopShape = 'round';
+                   getComputedStyle(t).cornerBottomShape";
+    assert_eq!(page.evaluate(partial).unwrap(), "superellipse(infinity) superellipse(0)");
+}
+
+#[test]
 fn draws_boxes_exactly() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
@@ -766,6 +889,58 @@ fn loads_web_fonts() {
     assert_eq!(drawn("size-adjust:50%;ascent-override:200%", ""), [false, false, false]);
     assert_eq!(drawn("unicode-range:u+62", ""), [false, false, false]);
     assert_eq!(drawn("", "font-family:other"), [false, false, false]);
+}
+
+#[test]
+fn text_emphasis_distinguishes_control_pictures_from_authored_symbols() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<!doctype html><style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         body{{margin:0;font:20px/1 square;color:white;white-space:pre-wrap;text-emphasis:red 'a'}}\
+         </style><div id=t><script>document.write(String.fromCodePoint(1, 127, 128, 159))</script></div>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let marks = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        assert!(page.render(&mut pixels, 200, 100, 1.0));
+        pixels.as_chunks::<4>().0.iter().filter(|rgba| rgba[0] == 255 && rgba[1] == 0).count()
+    };
+    assert_eq!(marks(&mut page), 0);
+    page.evaluate("t.textContent=String.fromCodePoint(0x2401,0xfffd)").unwrap();
+    let authored = marks(&mut page);
+    assert!(authored > 0);
+    page.evaluate("t.textContent=String.fromCodePoint(1,0x2401,128,0xfffd)").unwrap();
+    assert_eq!(marks(&mut page), authored);
+}
+
+#[test]
+fn text_emphasis_centers_marks_and_tracks_style_changes() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         body{{margin:0;font:40px/1 square;color:blue;text-emphasis:red 'aa';text-shadow:5px 0 lime}}\
+         </style><span id=t>0a</span>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    // The two advances are 60px and 40px. Each has just one centered 20px
+    // square, even though the specified string has two letters.
+    assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 42, 10), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 50, 10), [255; 4]);
+    assert_eq!(pixel(&mut page, 80, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 80, 30), [0, 0, 255, 255]);
+    let value = page.evaluate(
+        "t.style.textEmphasisPosition='right under'; t.style.textEmphasisColor='currentColor';\
+         getComputedStyle(t).textEmphasis + '|' + t.style.textEmphasisPosition",
+    );
+    assert_eq!(value.as_deref(), Ok("\"aa\" rgb(0, 0, 255)|under"));
+    assert_eq!(pixel(&mut page, 30, 50), [0, 0, 255, 255]);
+    page.evaluate("t.style.textEmphasis='none'").unwrap();
+    assert_eq!(pixel(&mut page, 30, 50), [255; 4]);
 }
 
 #[test]

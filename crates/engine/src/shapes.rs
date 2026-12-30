@@ -36,6 +36,7 @@ pub fn clip(
         }
         Some(shape @ (BasicShape::Inset { .. } | BasicShape::Ellipse { .. })) => {
             let ([left, top, across, down], radii) = shape.rounded([width, height])?;
+            let radii = Radii::from(radii);
             let rect = [x + left, y + top, across, down];
             (rounded(rect, radii), Region::Rect(rect, radii))
         }
@@ -91,16 +92,12 @@ fn by_path(mut path: Vec<OutlineCommand>, [x, y]: [f32; 2], even_odd: bool) -> (
 fn reference(areas: &Areas, area: ShapeBox) -> (Rect, Radii) {
     let grow = |by: Edges<f32>| {
         let Rect { x, y, width, height } = areas.rect(BoxArea::Border);
-        let mut radii = areas.radii(BoxArea::Border);
-        let sides = [[by.left, by.top], [by.right, by.top], [by.right, by.bottom], [by.left, by.bottom]];
-        for (radius, side) in radii.iter_mut().flatten().zip(sides.iter().flatten()) {
-            // Corners that are nearly sharp stay so further out:
-            // <https://drafts.csswg.org/css-shapes/#valdef-shape-box-margin-box>
-            let share = if *side > 0.0 { (*radius / side).min(1.0) } else { 1.0 };
-            if *radius > 0.0 {
-                *radius = (*radius + side * (1.0 + (share - 1.0).powi(3))).max(0.0);
-            }
-        }
+        let radii = areas.radii(BoxArea::Border);
+        let sides = [by.top, by.right, by.bottom, by.left];
+        let radii = match area {
+            ShapeBox::Margin => radii.margin(sides),
+            _ => radii.inset(sides.map(|outset| -outset)),
+        };
         let rect = Rect {
             x: x - by.left,
             y: y - by.top,

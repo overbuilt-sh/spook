@@ -553,14 +553,10 @@ impl View {
         let style = self.styles.borrow().map().get(&node).cloned()?;
         let ([left, top], size) = content_box(&place, &style);
         let point = [x - left, y - top];
-        // Round corners of the box cut the document in it too.
+        // The corners of the box cut the document in it too.
         let outer = place.size;
         let [right, bottom] = [outer[0] - left - size[0], outer[1] - top - size[1]];
-        let mut radii = style.corner_radii(outer[0], outer[1]);
-        let insets = [[left, top], [right, top], [right, bottom], [left, bottom]];
-        for (radius, inset) in radii.iter_mut().zip(insets) {
-            *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];
-        }
+        let radii = style.corner_radii(outer[0], outer[1]).inset([top, right, bottom, left]);
         let zoom = self.zoom_of(node);
         is_in_corners(size, radii, point).then_some((child, point.map(|length| length / zoom)))
     }

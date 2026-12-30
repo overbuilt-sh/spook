@@ -124,6 +124,14 @@ fn between(property: &str, from: &str, to: &str, at: f64, expected: &str) {
 }
 
 #[test]
+fn corner_shape_interpolates_through_bevel() {
+    between("corner-top-left-shape", "round", "scoop", 0.5, "superellipse(0)");
+    between("corner-bottom-right-shape", "notch", "square", 0.5, "superellipse(0)");
+    between("corner-top-right-shape", "square", "notch", -0.5, "superellipse(infinity)");
+    between("corner-bottom-left-shape", "bevel", "notch", 1.5, "superellipse(-infinity)");
+}
+
+#[test]
 fn values_have_others_between_them() {
     between("opacity", "0", "1", 0.25, "0.25");
     between("opacity", "0", "1", 1.5, "1");

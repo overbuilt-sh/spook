@@ -736,6 +736,20 @@ fn text_flows_around_shapes() {
 }
 
 #[test]
+fn corner_shape_controls_where_text_starts_beside_a_float() {
+    let places = |shape: &str| {
+        let css = format!(
+            "#l {{ float: left; width: 80px; height: 80px; shape-outside: border-box;
+                   border-radius: 30px; corner-shape: {shape} }}"
+        );
+        texts(&css, "<div id=l></div><p>a<br>b<br>c<br>d").iter().map(|rect| rect[0]).collect::<Vec<_>>()
+    };
+    assert_eq!(places("notch"), [50.0, 80.0, 80.0, 50.0]);
+    assert_eq!(places("square notch bevel square"), [50.0, 80.0, 80.0, 70.0]);
+    assert_eq!(places("square"), [80.0; 4]);
+}
+
+#[test]
 fn a_taller_word_does_not_narrow_the_line_before_it() {
     let css = "#a{float:left;width:50px;height:20px} #b{float:left;clear:left;width:100px;height:40px} \
                u{display:inline-block;width:120px;height:20px} i{display:inline-block;width:90px;height:40px}";
@@ -1740,6 +1754,36 @@ fn text_controls_stretch_as_items() {
     assert_eq!(width("display:flex", ""), natural);
     assert!(width("display:flex;flex-direction:column", "") > natural);
     assert!(width("display:grid", "") > natural);
+}
+
+#[test]
+fn text_emphasis_uses_available_leading_and_only_expands_marked_lines() {
+    let css = "p{text-emphasis:dot}";
+    let height = |css, html| boxes(css, html, "t")[0][3];
+    assert_eq!(height(css, "<p id=t>字"), 30.0);
+    assert_eq!(texts(css, "<p lang=ja>字")[0], [0.0, 10.0, 10.0, 20.0]);
+    assert_eq!(texts(css, "<p lang=zh-Hans>字")[0], [0.0, 0.0, 10.0, 20.0]);
+    assert_eq!(height(css, "<p id=t>字<br>。"), 50.0);
+    assert_eq!(height(css, "<p id=t><span style='text-emphasis:none'>字</span>"), 20.0);
+    assert_eq!(height("p{text-emphasis:''}", "<p id=t>字"), 20.0);
+    assert_eq!(height("p{text-emphasis:circle;line-height:2}", "<p id=t>字"), 40.0);
+    let both = "p{text-emphasis:circle} span{text-emphasis-position:under}";
+    assert_eq!(height(both, "<p id=t>漢<span>字</span>"), 40.0);
+}
+
+#[test]
+fn text_emphasis_vertical_sides_are_physical() {
+    let x = |mode, side| {
+        let css = format!(
+            "#v{{writing-mode:{mode};width:100px;height:60px;text-emphasis:open;\
+             text-emphasis-position:over {side}}}"
+        );
+        texts(&css, "<div id=v>文</div>")[0][0]
+    };
+    assert_eq!(x("vertical-rl", "right"), 70.0);
+    assert_eq!(x("vertical-rl", "left"), 80.0);
+    assert_eq!(x("vertical-lr", "right"), 0.0);
+    assert_eq!(x("vertical-lr", "left"), 10.0);
 }
 
 #[test]

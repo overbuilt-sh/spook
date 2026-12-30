@@ -46,7 +46,7 @@ pub use values::{
     Float, FontFamily, FontStyle, FontUnit, Language, LengthPercentage, LineHeight, ListStyle, Longhand,
     MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect,
     VerticalAlign, WhiteSpace, WritingMode, align, anchor, background, border_image, clamp, color_space,
-    columns, container, content, decoration, easing, filter, font, grid, image, inline, link, longhands,
-    math, mix, motion, names, page, path, position_try, registered, scheme, scroll, shape, svg, text,
-    transform, writing,
+    columns, container, content, decoration, easing, emphasis, filter, font, grid, image, inline, link,
+    longhands, math, mix, motion, names, page, path, position_try, registered, scheme, scroll, shape, svg,
+    text, transform, writing,
 };

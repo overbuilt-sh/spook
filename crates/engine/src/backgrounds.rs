@@ -57,12 +57,7 @@ impl Areas<'_> {
 
     pub fn radii(&self, area: BoxArea) -> Radii {
         let Edges { top, right, bottom, left } = self.inset(area);
-        let mut radii = self.fragment.corner_radii();
-        let insets = [[left, top], [right, top], [right, bottom], [left, bottom]];
-        for (radius, inset) in radii.iter_mut().zip(insets) {
-            *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];
-        }
-        radii
+        self.fragment.corner_radii().inset([top, right, bottom, left])
     }
 }
 

@@ -141,27 +141,44 @@ fn round(how: Rounding, value: f32, step: f32) -> f32 {
     }
 }
 
-/// What a math function came to.
+/// An intermediate value and its angle exponent. Angles are in radians.
+/// Dividing a length by an angle gives it exponent -1, which a later
+/// multiplication can cancel even across parentheses or a nested `calc()`.
 enum Term {
-    Number(f32),
-    Length(Calc),
+    Scalar(f32, i32),
+    Length(Calc, i32),
+}
+
+impl Term {
+    fn angle_power(&self) -> i32 {
+        match self {
+            Self::Scalar(_, power) | Self::Length(_, power) => *power,
+        }
+    }
 }
 
 /// Reads a math function that results in a length or percentage.
 pub fn parse_length(cursor: &mut Cursor) -> Option<Length> {
-    match parse(cursor)? {
-        Term::Length(Calc::Length(length)) => Some(length),
-        Term::Length(calc) => Some(Length::Calc(calc.into())),
-        Term::Number(_) => None,
-    }
+    parse(cursor, |term| match term {
+        Term::Length(Calc::Length(length), 0) => Some(length),
+        Term::Length(calc, 0) => Some(Length::Calc(calc.into())),
+        _ => None,
+    })
 }
 
 /// Reads a math function that results in a plain number.
 pub fn parse_number(cursor: &mut Cursor) -> Option<f32> {
-    match parse(cursor)? {
-        Term::Number(n) => Some(finite(n)),
-        Term::Length(_) => None,
-    }
+    parse(cursor, |term| match term {
+        Term::Scalar(n, 0) => Some(finite(n)),
+        _ => None,
+    })
+}
+
+pub fn parse_angle(cursor: &mut Cursor) -> Option<f32> {
+    parse(cursor, |term| match term {
+        Term::Scalar(n, 1) => Some(finite(n)),
+        _ => None,
+    })
 }
 
 /// Reads a number, or a percentage as a part of one. Either can be a math
@@ -171,9 +188,9 @@ pub fn share(cursor: &mut Cursor) -> Option<f32> {
         Token::Number(n) => *n,
         Token::Percentage(percent) => percent / 100.0,
         _ => {
-            return match parse(cursor)? {
-                Term::Number(n) => Some(finite(n)),
-                Term::Length(calc) => {
+            return parse(cursor, |term| match term {
+                Term::Scalar(n, 0) => Some(finite(n)),
+                Term::Length(calc, 0) => {
                     let is_share = |length: &Length| matches!(length, Length::Percent(_));
                     let part = |length: &Length| match length {
                         Length::Percent(percent) => percent / 100.0,
@@ -181,7 +198,8 @@ pub fn share(cursor: &mut Cursor) -> Option<f32> {
                     };
                     calc.all(&is_share).then(|| calc.evaluate(&part))
                 }
-            };
+                _ => None,
+            });
         }
     };
     cursor.next();
@@ -266,8 +284,8 @@ fn replace_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32, depth: usize
             }
         }
         let sign = match sum(Cursor::new(&body), 1)? {
-            Term::Number(n) => n,
-            Term::Length(calc) => {
+            Term::Scalar(n, 0 | 1) => n,
+            Term::Length(calc, 0) => {
                 let is_part = |length: &Length| matches!(length, Length::Percent(_));
                 // Known gap: what these are parts of is only known in layout.
                 if calc.has_percentage() && !calc.all(&is_part) {
@@ -275,19 +293,20 @@ fn replace_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32, depth: usize
                 }
                 result(&Length::Calc(calc.into()))
             }
+            _ => return None,
         };
         out.push(Token::Number(if sign == 0.0 || sign.is_nan() { 0.0 } else { sign.signum() }));
     }
     Some(out)
 }
 
-/// Reads a math function, or leaves the cursor where it was.
-fn parse(cursor: &mut Cursor) -> Option<Term> {
+/// Consume the function only if its final dimension fits the property.
+fn parse<T>(cursor: &mut Cursor, finish: impl FnOnce(Term) -> Option<T>) -> Option<T> {
     let mut ahead = *cursor;
     let Token::Function(name) = ahead.next()? else { return None };
-    let term = function(name, ahead.block(&Token::CloseParen), 0)?;
+    let result = finish(function(name, ahead.block(&Token::CloseParen), 0)?)?;
     *cursor = ahead;
-    Some(term)
+    Some(result)
 }
 
 fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
@@ -296,7 +315,7 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
     }
     if matches!(name, "anchor" | "anchor-size") {
         let function = AnchorFunction::parse(name, body)?;
-        return Some(Term::Length(Calc::Length(Length::Anchor(function.into()))));
+        return Some(Term::Length(Calc::Length(Length::Anchor(function.into())), 0));
     }
     let mut how = Rounding::Nearest;
     if name == "round" {
@@ -325,8 +344,8 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
             combine("max", vec![arguments.pop()?, value])
         }
         "abs" => match arguments.pop().filter(|_| count == 1)? {
-            Term::Number(n) => Some(Term::Number(n.abs())),
-            Term::Length(calc) => Some(Term::Length(Calc::Abs(Box::new(calc)))),
+            Term::Scalar(n, power) => Some(Term::Scalar(n.abs(), power)),
+            Term::Length(calc, power) => Some(Term::Length(Calc::Abs(Box::new(calc)), power)),
         },
         "round" | "mod" | "rem" => {
             let how = match name {
@@ -335,20 +354,23 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
                 _ => how,
             };
             if name == "round" && count == 1 {
-                arguments.push(Term::Number(1.0));
+                arguments.push(Term::Scalar(1.0, 0));
             }
             match <[Term; 2]>::try_from(arguments).ok()? {
-                [Term::Number(a), Term::Number(b)] => Some(Term::Number(round(how, a, b))),
-                [Term::Length(a), Term::Length(b)] => Some(Term::Length(Calc::Round(how, Box::new([a, b])))),
+                [Term::Scalar(a, p), Term::Scalar(b, q)] if p == q => Some(Term::Scalar(round(how, a, b), p)),
+                [Term::Length(a, p), Term::Length(b, q)] if p == q => {
+                    Some(Term::Length(Calc::Round(how, Box::new([a, b])), p))
+                }
                 _ => None,
             }
         }
         _ => {
             let numbers = arguments.iter().map(|term| match term {
-                Term::Number(n) => Some(*n),
-                Term::Length(_) => None,
+                Term::Scalar(n, 0) => Some(*n),
+                Term::Scalar(n, 1) if matches!(name, "sin" | "cos" | "tan" | "sign") => Some(*n),
+                _ => None,
             });
-            number_function(name, &numbers.collect::<Option<Vec<_>>>()?).map(Term::Number)
+            number_function(name, &numbers.collect::<Option<Vec<_>>>()?).map(|n| Term::Scalar(n, 0))
         }
     }
 }
@@ -381,26 +403,29 @@ fn number_function(name: &str, arguments: &[f32]) -> Option<f32> {
 
 /// Joins arguments that must all be of the same type.
 fn combine(name: &str, arguments: Vec<Term>) -> Option<Term> {
+    let power = arguments.first()?.angle_power();
     let mut numbers = Vec::new();
     let mut lengths = Vec::new();
     for argument in arguments {
         match argument {
-            Term::Number(n) => numbers.push(n),
-            Term::Length(calc) => lengths.push(calc),
+            Term::Scalar(n, p) if p == power => numbers.push(n),
+            Term::Length(calc, p) if p == power => lengths.push(calc),
+            _ => return None,
         }
     }
     if lengths.is_empty() {
         let numbers = numbers.into_iter();
-        return Some(Term::Number(match name {
+        let result = match name {
             "min" => numbers.fold(f32::INFINITY, f32::min),
             "max" => numbers.fold(f32::NEG_INFINITY, f32::max),
             _ => numbers.map(|n| n * n).sum::<f32>().sqrt(),
-        }));
+        };
+        return Some(Term::Scalar(result, power));
     }
     match name {
         _ if !numbers.is_empty() => None,
-        "min" => Some(Term::Length(Calc::Min(lengths))),
-        "max" => Some(Term::Length(Calc::Max(lengths))),
+        "min" => Some(Term::Length(Calc::Min(lengths), power)),
+        "max" => Some(Term::Length(Calc::Max(lengths), power)),
         _ => None,
     }
 }
@@ -421,52 +446,57 @@ fn sum(mut cursor: Cursor, depth: usize) -> Option<Term> {
             return None;
         }
         total = match (total, product(&mut cursor, depth)?) {
-            (Term::Number(a), Term::Number(b)) => Term::Number(if negative { a - b } else { a + b }),
-            (Term::Length(a), Term::Length(b)) => {
+            (Term::Scalar(a, p), Term::Scalar(b, q)) if p == q => {
+                Term::Scalar(if negative { a - b } else { a + b }, p)
+            }
+            (Term::Length(a, p), Term::Length(b, q)) if p == q => {
                 let b = if negative { Calc::Scale(-1.0, Box::new(b)) } else { b };
-                Term::Length(match a {
+                let sum = match a {
                     Calc::Sum(mut list) => {
                         list.push(b);
                         Calc::Sum(list)
                     }
                     a => Calc::Sum(vec![a, b]),
-                })
+                };
+                Term::Length(sum, p)
             }
             _ => return None,
         };
     }
 }
 
-/// `a * b / c`, where at most one factor is a length.
+/// `a * b / c`. Accumulate scalar factors and their dimensions separately
+/// from the one length or percentage that may still depend on layout.
 fn product(cursor: &mut Cursor, depth: usize) -> Option<Term> {
-    let mut result = value(cursor, depth)?;
-    // Factors gather here, so that long products do not make deep trees.
     let mut factor = 1.0;
+    let mut power = 0i32;
+    let mut length = None;
+    let mut divide = false;
     loop {
+        let term = value(cursor, depth)?;
+        let p = term.angle_power();
+        power = if divide { power.checked_sub(p)? } else { power.checked_add(p)? };
+        match term {
+            Term::Scalar(n, _) if divide => factor /= n,
+            Term::Scalar(n, _) => factor *= n,
+            Term::Length(calc, _) if !divide && length.is_none() => length = Some(calc),
+            Term::Length(..) => return None,
+        }
         let mut ahead = *cursor;
         ahead.skip_whitespace();
-        let divide = match ahead.next() {
+        divide = match ahead.next() {
             Some(Token::Delim('*')) => false,
             Some(Token::Delim('/')) => true,
             _ => break,
         };
         ahead.skip_whitespace();
-        match (value(&mut ahead, depth)?, divide) {
-            (Term::Number(n), false) => factor *= n,
-            (Term::Number(n), true) => factor /= n,
-            (Term::Length(length), false) => {
-                let Term::Number(n) = result else { return None };
-                factor *= n;
-                result = Term::Length(length);
-            }
-            (Term::Length(_), true) => return None,
-        }
         *cursor = ahead;
     }
-    Some(match result {
-        result if factor == 1.0 => result,
-        Term::Number(n) => Term::Number(n * factor),
-        Term::Length(length) => Term::Length(Calc::Scale(factor, Box::new(length))),
+    // At most one scale node even for very long products.
+    Some(match length {
+        None => Term::Scalar(factor, power),
+        Some(calc) if factor == 1.0 => Term::Length(calc, power),
+        Some(calc) => Term::Length(Calc::Scale(factor, Box::new(calc)), power),
     })
 }
 
@@ -474,7 +504,7 @@ fn value(cursor: &mut Cursor, depth: usize) -> Option<Term> {
     match cursor.peek()? {
         Token::Number(n) => {
             cursor.next();
-            Some(Term::Number(*n))
+            Some(Term::Scalar(*n, 0))
         }
         Token::OpenParen => {
             cursor.next();
@@ -495,13 +525,13 @@ fn value(cursor: &mut Cursor, depth: usize) -> Option<Term> {
                 _ => return None,
             };
             cursor.next();
-            Some(Term::Number(n))
+            Some(Term::Scalar(n, 0))
         }
         Token::Dimension(n, unit) if angle(*n, unit).is_some() => {
             cursor.next();
-            angle(*n, unit).map(Term::Number)
+            angle(*n, unit).map(|angle| Term::Scalar(angle, 1))
         }
-        _ => super::property::simple_length(cursor).map(|l| Term::Length(Calc::Length(l))),
+        _ => super::property::simple_length(cursor).map(|l| Term::Length(Calc::Length(l), 0)),
     }
 }
 

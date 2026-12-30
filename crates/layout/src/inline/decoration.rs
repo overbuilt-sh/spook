@@ -3,11 +3,55 @@
 //!
 //! Known gaps: `text-decoration-inset` and `text-decoration-skip-spaces`.
 
-use super::OpenBox;
-use crate::{TextLine, TextLines};
+use super::{Group, Level, OpenBox};
+use crate::{Emphasis, TextLine, TextLines};
 use spook_css::ComputedStyle;
 use spook_css::decoration::{AppliedDecoration, LineStyle, Thickness, UnderlinePosition};
-use spook_text::{FontMetrics, TextShaper};
+use spook_css::emphasis::Position;
+use spook_css::font::{self, FeatureGroup};
+use spook_css::writing::Orientation;
+use spook_text::{FontMetrics, TextShaper, takes_emphasis};
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Reserve only the space the mark needs beyond the existing line leading.
+/// In line coordinates the right side of upright vertical text is above it.
+pub(super) fn emphasis(
+    style: &ComputedStyle,
+    text: &str,
+    shaper: &dyn TextShaper,
+    group: &mut Group,
+    level: Level,
+) -> Option<Emphasis> {
+    let mark = style.text.emphasis_style.mark()?.graphemes(true).next()?;
+    if style.font_size <= 0.0 || !text.graphemes(true).any(takes_emphasis) {
+        return None;
+    }
+    let mut font = style.font();
+    let vertical = font.vertical.is_some();
+    let below = match style.text.emphasis_position {
+        Position::Auto => !vertical && matches!(font.language.name(), "zh" | "yue" | "cmn"),
+        Position::Sides { left, .. } if vertical => left,
+        Position::Sides { under, .. } => under,
+    };
+    font.size *= 0.5;
+    font.letter_spacing = 0.0;
+    font.word_spacing = 0.0;
+    font.vertical = vertical.then_some(Orientation::Upright);
+    font::change(&mut font.options, |options| {
+        options.features[FeatureGroup::EastAsian as usize].push((*b"ruby", 1));
+    });
+    let metrics = shaper.metrics(&font);
+    let y = if below {
+        let y = level.metrics.descent + metrics.ascent;
+        group.below = group.below.max(level.shift + y + metrics.descent);
+        y
+    } else {
+        let y = -level.metrics.ascent - metrics.descent;
+        group.above = group.above.max(metrics.ascent - y - level.shift);
+        y
+    };
+    Some(Emphasis { shaped: shaper.shape(&font, mark), size: font.size, y })
+}
 
 /// The lines on a text in a box. `open` are the boxes around it on this line,
 /// `block` is the one around the line with its baseline, and `baseline` is

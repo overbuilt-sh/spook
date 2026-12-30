@@ -3,13 +3,15 @@
 
 use super::condition::{Condition, eat_word};
 use super::{Cursor, Token};
-use crate::values::Length;
+use crate::cascade::{has_counts, with_counts};
 use crate::values::container::is_container_name;
+use crate::values::registered::is_custom_name;
+use crate::values::{Length, number};
 use std::cmp::Ordering;
 use std::rc::Rc;
 
 /// What a query can find out about an element.
-pub trait Container {
+pub trait Container: OwnStyle {
     /// Whether the element has this name.
     fn is_named(&self, name: &str) -> bool;
     /// Whether its lines go from top to bottom.
@@ -19,13 +21,32 @@ pub trait Container {
     /// The width and height of its content area, if it has a box.
     fn size(&self) -> Option<[f32; 2]>;
     fn length(&self, length: &Length) -> f32;
-    /// Whether a custom property has a value, or this one.
-    fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool;
+    fn sibling_counts(&self) -> [usize; 2];
 }
 
-/// Something with custom properties.
-pub(crate) trait OwnStyle {
+/// The element that a `style()` condition asks about, in `@container` or `if()`.
+pub trait OwnStyle {
     fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool;
+    fn numeric(&self, value: &[Token]) -> Option<Numeric>;
+}
+
+/// Keep the dimension so that a length never compares equal to a number.
+pub enum Numeric {
+    Number(f32),
+    Pixels(f32),
+}
+
+impl Numeric {
+    pub fn read(tokens: &[Token], pixels: impl FnOnce(&Length) -> f32) -> Option<Self> {
+        let mut value = Cursor::new(tokens);
+        value.trim();
+        let mut ahead = value;
+        if let Some(n) = number(&mut ahead) {
+            return ahead.is_empty().then_some(Self::Number(n));
+        }
+        let length = Length::without_percentages(&mut value)?;
+        (value.is_empty() && !length.has_anchor()).then(|| Self::Pixels(pixels(&length)))
+    }
 }
 
 /// Says whether a container will do.
@@ -76,6 +97,10 @@ impl Comparison {
     fn allows(self, a: f32, b: f32) -> bool {
         // Sizes are not known to more than this.
         let order = if (a - b).abs() < 1.0 / 128.0 { Some(Ordering::Equal) } else { a.partial_cmp(&b) };
+        self.accepts(order)
+    }
+
+    fn accepts(self, order: Option<Ordering>) -> bool {
         match order {
             Some(Ordering::Equal) => self.or_equal,
             order => order.is_some() && order == self.order,
@@ -88,12 +113,16 @@ pub(crate) enum Feature {
     /// Whether the quantity is there at all.
     Some(Quantity),
     Range(Quantity, Vec<(Comparison, Limit)>),
+    /// The axis is known before we select the container and count its siblings.
+    Counted(Quantity, Rc<[Token]>),
     Landscape(bool),
     /// `style(--name: value)`
     Style {
         property: Rc<str>,
         value: Option<Rc<[Token]>>,
     },
+    /// Numeric operands can themselves be functions or custom properties.
+    StyleRange(Rc<[Token]>, Vec<(Comparison, Rc<[Token]>)>),
     /// A condition in a `style()`.
     Styles(Box<Condition<Feature>>),
 }
@@ -140,6 +169,21 @@ impl Feature {
     pub(crate) fn decide(&self, own: &dyn OwnStyle) -> Option<bool> {
         match self {
             Self::Style { property, value } => Some(own.is_set(property, value.as_deref())),
+            Self::StyleRange(first, rest) => {
+                use Numeric::{Number, Pixels};
+                let mut left = own.numeric(first)?;
+                let mut matches = true;
+                for (comparison, tokens) in rest {
+                    let right = own.numeric(tokens)?;
+                    let order = match (&left, &right) {
+                        (Number(a), Number(b)) | (Pixels(a), Pixels(b)) => a.partial_cmp(b),
+                        _ => return None,
+                    };
+                    matches &= comparison.accepts(order);
+                    left = right;
+                }
+                Some(matches)
+            }
             Self::Styles(condition) => condition.decide(&|feature| feature.decide(own)),
             _ => None,
         }
@@ -152,7 +196,7 @@ impl Feature {
     /// Whether it asks for the size along the lines, and across them.
     fn axes(&self, is_vertical: bool) -> [bool; 2] {
         match self {
-            Self::Some(quantity) | Self::Range(quantity, _) => match quantity {
+            Self::Some(quantity) | Self::Range(quantity, _) | Self::Counted(quantity, _) => match quantity {
                 Quantity::Inline => [true, false],
                 Quantity::Block => [false, true],
                 Quantity::Width => [!is_vertical, is_vertical],
@@ -160,7 +204,7 @@ impl Feature {
                 Quantity::AspectRatio => [true; 2],
             },
             Self::Landscape(_) => [true; 2],
-            Self::Style { .. } | Self::Styles(_) => [false; 2],
+            Self::Style { .. } | Self::StyleRange(..) | Self::Styles(_) => [false; 2],
         }
     }
 
@@ -190,6 +234,10 @@ impl Feature {
         };
         Some(match self {
             Self::Some(asked) => quantity(*asked)? != 0.0,
+            Self::Counted(_, tokens) => {
+                let tokens = with_counts(tokens, container.sibling_counts());
+                return size_feature(Cursor::new(&tokens))?.matches(container);
+            }
             Self::Range(asked, limits) => {
                 let actual = quantity(*asked)?;
                 limits.iter().all(|(comparison, limit)| {
@@ -204,8 +252,7 @@ impl Feature {
                 let [width, height] = container.size()?;
                 (width > height) == *wanted
             }
-            Self::Style { property, value } => container.is_set(property, value.as_deref()),
-            Self::Styles(condition) => return condition.decide(&|feature| feature.matches(container)),
+            Self::Style { .. } | Self::StyleRange(..) | Self::Styles(_) => return self.decide(container),
         })
     }
 }
@@ -231,6 +278,13 @@ fn query(mut cursor: Cursor) -> Option<ContainerQuery> {
 fn feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> {
     cursor.trim();
     match function {
+        None if has_counts(cursor.tokens()) => {
+            // Check syntax and units now; only the selected container can
+            // provide the numbers for the actual comparison.
+            let checked = with_counts(cursor.tokens(), [1; 2]);
+            let Feature::Range(asked, _) = size_feature(Cursor::new(&checked))? else { return None };
+            Some(Feature::Counted(asked, cursor.tokens().into()))
+        }
         None => size_feature(cursor),
         Some(name) if name.eq_ignore_ascii_case("style") => style_query(cursor),
         Some(_) => None,
@@ -246,9 +300,13 @@ pub(crate) fn style_query(mut cursor: Cursor) -> Option<Feature> {
 }
 
 fn style_feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> {
+    if function.is_some() {
+        return None;
+    }
     cursor.trim();
-    let Some(Token::Ident(name)) = cursor.next().filter(|_| function.is_none()) else { return None };
-    if !name.starts_with("--") {
+    let start = cursor;
+    let Some(Token::Ident(name)) = cursor.next() else { return style_range(start) };
+    if !is_custom_name(name) {
         return None;
     }
     cursor.skip_whitespace();
@@ -261,9 +319,35 @@ fn style_feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> 
             value.trim();
             Some(value.tokens().into())
         }
-        false => return None,
+        false => return style_range(start),
     };
     Some(Feature::Style { property: name.as_str().into(), value })
+}
+
+fn style_range(mut cursor: Cursor) -> Option<Feature> {
+    let operand = |cursor: &mut Cursor| -> Option<Rc<[Token]>> {
+        let mut value = cursor.take_until(|token| matches!(token, Token::Delim('<' | '=' | '>')));
+        value.trim();
+        let tokens = value.tokens();
+        match value.next()? {
+            Token::Ident(name) if is_custom_name(name) => {}
+            Token::Number(_) | Token::Dimension(..) => {}
+            Token::Function(_) => _ = value.block(&Token::CloseParen),
+            _ => return None,
+        }
+        value.is_empty().then(|| tokens.into())
+    };
+    let first = operand(&mut cursor)?;
+    let op = comparison(&mut cursor)?;
+    let mut rest = vec![(op, operand(&mut cursor)?)];
+    if !cursor.is_empty() {
+        let second = comparison(&mut cursor)?;
+        if op.order.is_none() || op.order != second.order {
+            return None;
+        }
+        rest.push((second, operand(&mut cursor)?));
+    }
+    cursor.is_empty().then_some(Feature::StyleRange(first, rest))
 }
 
 fn quantity(name: &str) -> Option<Quantity> {
@@ -392,15 +476,25 @@ mod tests {
         fn size(&self) -> Option<[f32; 2]> {
             Some([200.0, 100.0])
         }
+        fn sibling_counts(&self) -> [usize; 2] {
+            [2, 3]
+        }
         fn length(&self, length: &Length) -> f32 {
             match length {
                 Length::Px(n) => *n,
                 Length::Em(n) => n * 10.0,
+                Length::Calc(calc) => calc.evaluate(&|leaf| self.length(leaf)),
                 _ => 0.0,
             }
         }
+    }
+
+    impl OwnStyle for Box {
         fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool {
             property == "--a" && value.is_none_or(|value| value == tokenize("1"))
+        }
+        fn numeric(&self, value: &[Token]) -> Option<Numeric> {
+            Numeric::read(value, |length| self.length(length))
         }
     }
 
@@ -454,6 +548,20 @@ mod tests {
         assert!(!asks("(width > 1px)", line, true));
         assert!(asks("(inline-size = 100px)", line, true));
         assert!(!asks("(width > 1px) or (height > 1px)", line, false));
+    }
+
+    #[test]
+    fn sibling_queries_require_the_right_axis_and_dimension() {
+        let line = [true, false];
+        let query = "(width = calc(100px * sibling-index()))";
+        assert!(asks(query, line, false));
+        assert!(!asks(query, line, true));
+        assert!(asks("(min-inline-size: calc(3em * sibling-count()))", line, true));
+        assert!(asks("(aspect-ratio = sibling-index())", [true; 2], false));
+        assert!(!asks("not (width: sibling-count())", line, false));
+        assert!(!asks("not (width = calc(2px * sibling-index(1)))", line, false));
+        assert!(!asks("style(1 = 1px)", line, false));
+        assert!(!asks("style(1 < 2 > 1)", line, false));
     }
 
     #[test]

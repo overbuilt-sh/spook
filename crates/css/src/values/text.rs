@@ -1,9 +1,10 @@
 //! How text is written and wrapped: <https://drafts.csswg.org/css-text/>
 
 use super::decoration::UnderlinePosition;
+use super::emphasis;
 use super::inline::TextEdge;
 use super::writing::{Combine, Orientation};
-use super::{Language, LengthPercentage, TextAlign};
+use super::{Color, Language, LengthPercentage, TextAlign};
 use std::rc::Rc;
 
 /// Text properties that rarely change.
@@ -35,6 +36,10 @@ pub struct TextStyle {
     pub underline_position: UnderlinePosition,
     /// Whether underlines stop around letters that they would cross.
     pub skips_ink: bool,
+    pub emphasis_style: emphasis::Style,
+    /// `None` is `currentcolor`, which follows the text even after inheritance.
+    pub emphasis_color: Option<Color>,
+    pub emphasis_position: emphasis::Position,
     pub orientation: Orientation,
     pub combines: Combine,
     /// Where the text of a line starts and ends for `text-box-trim`. `None` is
@@ -61,6 +66,9 @@ impl Default for TextStyle {
             underline_offset: None,
             underline_position: UnderlinePosition::Auto,
             skips_ink: true,
+            emphasis_style: emphasis::Style::None,
+            emphasis_color: None,
+            emphasis_position: emphasis::Position::Auto,
             orientation: Orientation::Mixed,
             combines: Combine::None,
             box_edges: None,

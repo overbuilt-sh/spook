@@ -25,6 +25,7 @@ pub use export::FontFile;
 pub use fonts::Fonts;
 pub use glyphs::Glyphs;
 pub use math::{Growth, Ink, MathConstant, Stretched};
+pub use runs::takes_emphasis;
 pub use spook_css::{FontRequest, FontUnit};
 
 use spook_css::font::FeatureGroup;

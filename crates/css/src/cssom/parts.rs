@@ -2,6 +2,7 @@
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
 use super::{DeclarationText, SIDES, border_image, four, layers, motion, two, value_text};
+use crate::corners;
 use crate::values::columns::gaps;
 use crate::values::inline::write as inline;
 use crate::values::{WIDE_KEYWORDS, position_try};
@@ -16,6 +17,12 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
     };
     let ends = ["start", "end"];
     Some(match (group, rest) {
+        ("corner", _) => {
+            let indices = corners::shape_indices(shorthand)?;
+            let logical = rest.starts_with("block-") || rest.starts_with("inline-");
+            let names = if logical { corners::LOGICAL } else { corners::PHYSICAL };
+            indices.iter().map(|&i| names[usize::from(i)].to_owned()).collect()
+        }
         ("inset", "") => with(&SIDES, "", ""),
         ("margin" | "padding", "") => with(&SIDES, &format!("{group}-"), ""),
         ("border", _) if is_line => with(&SIDES, "border-", &format!("-{rest}")),
@@ -70,6 +77,7 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "grid-column" => &["grid-column-start", "grid-column-end"],
         "position-try" => &["position-try-order", "position-try-fallbacks"],
         "text-box" => &["text-box-trim", "text-box-edge"],
+        "text-emphasis" => &["text-emphasis-style", "text-emphasis-color"],
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
         "marker" => &["marker-start", "marker-mid", "marker-end"],
         "background-position" => &["background-position-x", "background-position-y"],
@@ -102,6 +110,10 @@ fn leaves(name: &str) -> Vec<String> {
 /// Removes a property, and all that it stands for. What is left of a shorthand
 /// that sets more takes its place.
 pub fn remove_declaration(list: &mut Vec<DeclarationText>, name: &str) {
+    remove_parts(list, name, false);
+}
+
+fn remove_parts(list: &mut Vec<DeclarationText>, name: &str, replacing: bool) {
     if name == "background" {
         list.retain(|d| d.name != name && !is_background_part(&d.name));
         return;
@@ -118,6 +130,11 @@ pub fn remove_declaration(list: &mut Vec<DeclarationText>, name: &str) {
         let own = leaves(&d.name);
         if d.name == name || !own.iter().any(|part| removed.contains(part)) {
             return if d.name == name { Vec::new() } else { vec![d] };
+        }
+        // Pending substitutions cannot be split. A later declaration still
+        // overrides the shared corners once the variable has been resolved.
+        if replacing && d.value.contains("var(") && own.iter().any(|part| !removed.contains(part)) {
+            return vec![d];
         }
         let left = own.iter().filter(|part| !removed.contains(part) && **part != d.name);
         left.filter_map(|part| Some(DeclarationText { name: part.clone(), ..d.value_of(part)? }))
@@ -341,6 +358,33 @@ impl DeclarationText {
         Some(layers::BACKGROUND.into_iter().zip(values).map(part).collect())
     }
 
+    /// Sets a property through the CSSOM.
+    pub fn set_in(self, list: &mut Vec<Self>) {
+        if self.name.starts_with("corner-") {
+            // Shape shorthands can have just one corner in common. A replacement
+            // must follow every earlier declaration that sets any of its corners.
+            remove_parts(list, &self.name, true);
+            list.push(self);
+            return;
+        }
+        // Replacing one axis also replaces an earlier !important value
+        // supplied by a shorthand, leaving its other layers intact.
+        if is_background_position(&self.name)
+            && list.iter().any(|d| {
+                (d.name == "background" || d.name == "background-position" && d.name != self.name)
+                    && !d.value.contains("var(")
+            })
+        {
+            remove_declaration(list, &self.name);
+        } else {
+            list.retain(|d| !self.replaces(&d.name));
+        }
+        match list.iter_mut().find(|d| d.name == self.name) {
+            Some(known) => *known = self,
+            None => list.push(self),
+        }
+    }
+
     /// Whether the value can be taken apart as text.
     fn is_plain(&self) -> bool {
         !self.value.contains("var(") && !WIDE_KEYWORDS.contains(&self.value.as_str())
@@ -454,6 +498,7 @@ impl DeclarationText {
         if matches!(
             self.name.as_str(),
             "text-box"
+                | "text-emphasis"
                 | "grid-area"
                 | "grid-row"
                 | "grid-column"
@@ -469,6 +514,10 @@ impl DeclarationText {
                 return Some(self.undivided());
             }
             match self.name.as_str() {
+                "text-emphasis" => {
+                    let tokens = crate::syntax::tokenize(&self.value);
+                    return Some(self.with(&super::emphasis_parts(crate::syntax::Cursor::new(&tokens))?[at]));
+                }
                 "grid-area" | "grid-row" | "grid-column" => {
                     let values = super::declarations_for(&self.name, &self.value);
                     let super::Value::GridLine(line) = &values.get(at)?.value else { return None };
@@ -494,15 +543,14 @@ impl DeclarationText {
             };
             return Some(self.with(if at == 0 { trim } else { &edge }));
         }
-        let (shorthand, side) = side_of(name)?;
-        if shorthand != self.name {
-            return None;
-        }
+        // Several shorthands can set the same corner. Look it up in this
+        // declaration's expansion, which also fixes the order on each side.
+        let parts = side_names(&self.name)?;
+        let side = parts.iter().position(|part| part == name)?;
         if !self.is_plain() {
             return Some(self.undivided());
         }
-        let count = side_names(&shorthand)?.len();
-        Some(self.with(spread(&self.value, count)?[side]))
+        Some(self.with(spread(&self.value, parts.len())?[side]))
     }
 }
 
@@ -531,7 +579,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         }
         list[at + 1..].iter().any(|d| {
             names.contains(&d.name)
-                || name.contains("rule")
+                || (name.contains("rule") || name.starts_with("corner-"))
                     && part_names(&d.name).is_some_and(|v| v.iter().any(|n| names.contains(n)))
                 || name == "grid-area" && matches!(d.name.as_str(), "grid-row" | "grid-column")
         })
@@ -559,7 +607,9 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         "grid-row" | "grid-column" | "grid-area" => {
             value_text(name, &values.collect::<Vec<_>>().join(" / "))?
         }
-        "text-box" | "position-try" => value_text(name, &values.collect::<Vec<_>>().join(" "))?,
+        "text-box" | "text-emphasis" | "position-try" => {
+            value_text(name, &values.collect::<Vec<_>>().join(" "))?
+        }
         "vertical-align" => {
             let values: Vec<_> = values.collect();
             inline::vertical_align(&values[0], &values[1], &values[2])
@@ -624,6 +674,62 @@ mod tests {
         let mixed =
             declaration_texts("background-position-x: left; background-position-y: bottom !important");
         assert!(find_sided(&mixed, pair).is_none());
+    }
+
+    #[test]
+    fn editing_corner_and_background_shorthands_keeps_unrelated_parts() {
+        let mut list = declaration_texts(
+            "background: none left top, none right bottom red !important; corner-shape: scoop round",
+        );
+        for change in declaration_texts("corner-top-shape: notch; background-position-x: 10%, 80%") {
+            change.set_in(&mut list);
+        }
+        let read = |name| find_sided(&list, name).unwrap();
+        assert_eq!(read("corner-shape").value, "notch notch scoop round");
+        assert_eq!(read("background-position-x").value, "10%, 80%");
+        assert!(!read("background-position-x").important);
+        assert_eq!(read("background-position-y").value, "top, bottom");
+        assert!(read("background-position-y").important);
+        assert_eq!(read("background-color").value, "red");
+    }
+
+    #[test]
+    fn corner_shape_shorthands_share_corners() {
+        for (name, input, expected) in [
+            ("corner-shape", "ROUND scoop round scoop", "round scoop"),
+            ("corner-top-left-shape", "superellipse(  -.5 )", "superellipse(-0.5)"),
+            ("corner-start-end-shape", "superellipse(calc(.5 * 4))", "superellipse(calc(2))"),
+            ("corner-inline-start-shape", "notch notch", "notch"),
+            ("corner-shape", "bevel superellipse(0)", "bevel superellipse(0)"),
+        ] {
+            assert_eq!(value_text(name, input).as_deref(), Some(expected));
+        }
+        for invalid in [
+            "none",
+            "10px",
+            "notch round bevel scoop square",
+            "round / scoop",
+            "superellipse()",
+            "superellipse(1 2)",
+            "superellipse(50%)",
+            "superellipse(1, 2)",
+            "superellipse(calc(1px + 2px))",
+            "superellipse(round)",
+        ] {
+            assert_eq!(value_text("corner-shape", invalid), None, "{invalid}");
+        }
+        assert_eq!(value_text("corner-block-start-shape", "round bevel scoop"), None);
+        assert_eq!(value_text("corner-end-start-shape", "square notch"), None);
+
+        let mut list = declaration_texts("corner-shape: round scoop; corner-bottom-shape: square bevel");
+        assert_eq!(find_sided(&list, "corner-shape").unwrap().value, "round scoop bevel square");
+        assert_eq!(find_sided(&list, "corner-left-shape").unwrap().value, "round square");
+        remove_declaration(&mut list, "corner-top-shape");
+        assert!(find_sided(&list, "corner-shape").is_none());
+        assert_eq!(find_sided(&list, "corner-bottom-right-shape").unwrap().value, "bevel");
+        let list = declaration_texts("corner-inline-end-shape: notch superellipse(3)");
+        assert_eq!(find_sided(&list, "corner-start-end-shape").unwrap().value, "notch");
+        assert_eq!(find_sided(&list, "corner-end-end-shape").unwrap().value, "superellipse(3)");
     }
 
     #[test]

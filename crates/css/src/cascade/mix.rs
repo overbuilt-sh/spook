@@ -198,6 +198,19 @@ impl ComputedStyle {
                     Some(how.lengths(a, b).map(positive))
                 })
             }
+            L::CornerShape(corner) => {
+                let i = usize::from(corner);
+                put(
+                    &mut self.corner_shape[i],
+                    &a.corner_shape[i],
+                    &b.corner_shape[i],
+                    how,
+                    |a, b| match how {
+                        How::Between(at) => Some(crate::corners::interpolate(*a, *b, at)),
+                        How::Add | How::Accumulate => None,
+                    },
+                )
+            }
             L::Transform | L::Translate | L::Rotate | L::Scale | L::TransformOrigin => {
                 self.mix_transform(property, a, b, how)
             }
@@ -293,6 +306,10 @@ impl ComputedStyle {
                 |a, b| Some(Some(how.length(a.as_ref()?, b.as_ref()?))),
             ),
             L::DecorationColor | L::DecorationThickness => self.mix_decoration(property, a, b, how),
+            L::EmphasisColor => {
+                let ends = [a.text.emphasis_color, b.text.emphasis_color];
+                put_color(&mut self.text.emphasis_color, ends, currents, how)
+            }
             L::BaselineShift => put(
                 &mut self.vertical_align.shift,
                 &a.vertical_align.shift,

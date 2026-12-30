@@ -4,7 +4,7 @@ use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
 use spook_css::svg::SvgProperty;
-use spook_css::{Color, ComputedStyle, Display, Edges, Float, Overflow, Position, WritingMode};
+use spook_css::{Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Radii, WritingMode};
 use spook_dom::NodeId;
 use spook_text::ShapedText;
 use std::rc::Rc;
@@ -28,12 +28,22 @@ impl Rect {
     }
 }
 
-/// Underlines and the like.
+/// Decorations placed relative to a text fragment's baseline.
 #[derive(Clone, Debug, Default)]
 pub struct TextLines {
     pub below: Vec<TextLine>,
     /// Those that go on top of the text.
     pub above: Vec<TextLine>,
+    pub emphasis: Option<Emphasis>,
+}
+
+/// One mark shared by the letters of a fragment.
+#[derive(Clone, Debug)]
+pub struct Emphasis {
+    pub shaped: Arc<ShapedText>,
+    pub size: f32,
+    /// The mark's baseline relative to that of the text, in line coordinates.
+    pub y: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -107,7 +117,7 @@ impl std::fmt::Debug for OutOfFlow {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clip {
     pub rect: Rect,
-    pub radii: [[f32; 2]; 4],
+    pub radii: Radii,
 }
 
 /// When a fragment is painted, among those in the same stacking context:
@@ -493,7 +503,7 @@ impl Fragment {
         sides
     }
 
-    pub fn corner_radii(&self) -> [[f32; 2]; 4] {
+    pub fn corner_radii(&self) -> Radii {
         let whole = self.cut.as_ref().map_or(self.rect, |cut| cut.whole.rect);
         let Edges { top, right, bottom, left } = self.own_sides();
         let corners = [top && left, top && right, bottom && right, bottom && left];
@@ -517,11 +527,7 @@ impl Fragment {
             width: (self.rect.width - left - right).max(0.0),
             height: (self.rect.height - top - bottom).max(0.0),
         };
-        let mut radii = self.corner_radii();
-        let insets = [[left, top], [right, top], [right, bottom], [left, bottom]];
-        for (radius, inset) in radii.iter_mut().zip(insets) {
-            *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];
-        }
+        let mut radii = self.corner_radii().inset([top, right, bottom, left]);
         // `clip` can leave the other axis open.
         const FAR: f32 = 1e6;
         if style.overflow_x == Overflow::Visible && !all {

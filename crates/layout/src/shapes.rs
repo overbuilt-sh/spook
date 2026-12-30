@@ -5,7 +5,7 @@ use crate::outlines::{flatten, of_shape};
 use crate::turn::{turn, turn_size};
 use crate::{Drawing, FlowPicture, Rect};
 use spook_css::shape::ShapeBox;
-use spook_css::{Edges, WritingMode};
+use spook_css::{Edges, Radii, WritingMode};
 use std::f32::consts::FRAC_PI_2;
 
 /// The outline of a shape, relative to the top left corner of the margin box.
@@ -103,7 +103,7 @@ impl Outline {
             return Some(Self { edges: Edging::Rows(rows), margin: away, is_rough: true });
         }
         let shape = flow.shape.as_ref()?;
-        let mut radii = match writing {
+        let radii = match writing {
             WritingMode::HorizontalTb => fragment.corner_radii(),
             _ => style.corner_radii(own_width, own_height),
         };
@@ -115,15 +115,11 @@ impl Outline {
             ShapeBox::HalfBorder => border.map(|border| border / 2.0),
             ShapeBox::Border | ShapeBox::View => Edges::default(),
         };
-        let sides = [
-            [inset.left, inset.top],
-            [inset.right, inset.top],
-            [inset.right, inset.bottom],
-            [inset.left, inset.bottom],
-        ];
-        for (radius, side) in radii.iter_mut().flatten().zip(sides.into_iter().flatten()) {
-            *radius = follow(*radius, side);
-        }
+        let sides = [inset.top, inset.right, inset.bottom, inset.left];
+        let radii = match shape.area {
+            ShapeBox::Margin => radii.margin(sides.map(|inset| -inset)),
+            _ => radii.inset(sides),
+        };
         let origin = [margin.left + inset.left, margin.top + inset.top];
         let size = [
             (own_width - inset.left - inset.right).max(0.0),
@@ -133,7 +129,7 @@ impl Outline {
         let mut points = match &shape.shape {
             None => corners([0.0, 0.0, size[0], size[1]], radii),
             Some(shape) => match shape.rounded(size) {
-                Some((rect, radii)) => corners(rect, radii),
+                Some((rect, radii)) => corners(rect, radii.into()),
                 None => {
                     let mut lines = flatten(&of_shape(shape, size)?.0);
                     lines.iter_mut().flatten().for_each(shift);
@@ -224,31 +220,23 @@ impl Outline {
     }
 }
 
-/// The radius of a corner that is this much further in, or out if negative:
-/// <https://drafts.csswg.org/css-shapes/#valdef-shape-box-margin-box>
-fn follow(radius: f32, inset: f32) -> f32 {
-    let share = radius / -inset;
-    match inset < 0.0 && share < 1.0 {
-        true => radius - inset * (1.0 + (share - 1.0).powi(3)),
-        false => (radius - inset).max(0.0),
-    }
-}
-
-/// The points of a rectangle with round corners, clockwise from the top left.
-fn corners([x, y, width, height]: [f32; 4], mut radii: [[f32; 2]; 4]) -> Vec<[f32; 2]> {
-    // Corners that would overlap get smaller together.
-    let [a, b, c, d] = radii;
-    let sums = [(a[0] + b[0], width), (d[0] + c[0], width), (a[1] + d[1], height), (b[1] + c[1], height)];
-    let scale = sums.iter().filter(|(sum, _)| *sum > 0.0).map(|(sum, side)| side / sum).fold(1.0, f32::min);
-    radii.iter_mut().flatten().for_each(|radius| *radius *= scale);
+/// The points of a rectangle with shaped corners, clockwise from the top left.
+fn corners([x, y, width, height]: [f32; 4], radii: Radii) -> Vec<[f32; 2]> {
+    let radii = radii.fitted([width, height]);
     let places = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]];
     let inwards = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
     let mut points = Vec::new();
     for (index, ((corner, [across, down]), [rx, ry])) in
-        places.into_iter().zip(inwards).zip(radii).enumerate()
+        places.into_iter().zip(inwards).zip(radii.lengths).enumerate()
     {
         if rx <= 0.0 || ry <= 0.0 {
             points.push(corner);
+            continue;
+        }
+        if radii.shapes[index] != 1.0 {
+            radii.trace(index, |[u, v]| {
+                points.push([corner[0] + across * rx * u, corner[1] + down * ry * v]);
+            });
             continue;
         }
         let center = [corner[0] + across * rx, corner[1] + down * ry];
