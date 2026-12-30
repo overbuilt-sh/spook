@@ -295,6 +295,46 @@ fn documents_that_are_opened_take_the_address_of_who_did_it() {
 }
 
 #[test]
+fn reload_activation_keeps_one_snapshot_after_replace_and_foreign_departure() {
+    for eager in [false, true] {
+        common::STRESS.set(7);
+        let mut page = Page::new(
+            "<iframe src='child.html'></iframe>",
+            &[("child.html", "<body>child"), ("away.html", "<body>away")],
+        );
+        common::STRESS.set(0);
+        page.settle();
+        page.run(
+            "const frame = document.querySelector('iframe'), w = frame.contentWindow;
+             const original = w.navigation.currentEntry;
+             const id = original.id, key = original.key;
+             w.navigation.updateCurrentEntry({state:{n:1}});
+             w.navigation.reload({state:{n:2}});",
+        );
+        page.run(&format!("const eager = {eager}; let saved = eager ? w.navigation.activation : null"));
+        page.run(
+            "w.history.replaceState(null,'','#edited');
+             if (!eager) saved = w.navigation.activation;
+             const weak = new WeakRef(saved.entry);
+             const current = w.navigation.currentEntry;",
+        );
+        page.vm.collect_garbage();
+        let state = "[saved===w.navigation.activation,saved.navigationType,saved.from===saved.entry,
+                      saved.entry===weak.deref(),saved.entry.id===id,saved.entry.key===key,
+                      saved.entry.index,saved.entry.sameDocument,saved.from.getState().n,
+                      saved.entry.getState().n,current.key===key,current.id!==id,
+                      original.getState()===undefined].join()";
+        assert_eq!(page.eval(state), "true,reload,true,true,true,true,-1,true,2,2,true,true,true", "{eager}");
+        page.run("frame.setAttribute('sandbox','allow-scripts'); frame.src='away.html'");
+        page.vm.collect_garbage();
+        let gone = "[frame.contentDocument===null,saved.entry===weak.deref(),saved.from===saved.entry,
+                     saved.entry.index,saved.entry.url,saved.entry.getState()===undefined,
+                     current.getState()===undefined].join()";
+        assert_eq!(page.eval(gone), "true,true,true,-1,,true,true", "{eager}");
+    }
+}
+
+#[test]
 fn borrowed_get_state_clones_in_the_method_realm_across_disposal() {
     let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>child")]);
     page.settle();
