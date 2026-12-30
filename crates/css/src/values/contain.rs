@@ -2,7 +2,7 @@
 
 use super::property::{Value, keyword, non_negative_length};
 use super::scroll::has_percentage;
-use super::{Display, Length};
+use super::Display;
 use crate::syntax::Cursor;
 
 /// What a box keeps to itself.

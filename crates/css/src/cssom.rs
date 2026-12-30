@@ -36,7 +36,7 @@ use crate::values::container::ContainerType;
 use crate::values::decoration::{self, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
 use crate::values::font::{FeatureGroup, Smoothing, Synthesis};
-use crate::values::grid::{Breadth, GridLine, Template, Track};
+use crate::values::grid::GridLine;
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;

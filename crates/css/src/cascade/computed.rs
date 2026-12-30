@@ -238,7 +238,7 @@ pub struct ComputedStyle {
     legacy_box: bool,
     vertical_box: bool,
     contain: Containment,
-    pub(super) content_visibility: ContentVisibility,
+    pub(crate) content_visibility: ContentVisibility,
     pub container_type: ContainerType,
     pub container_name: ContainerNames,
     /// The width and height of the content if it does not count, as declared.
