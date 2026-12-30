@@ -91,6 +91,9 @@ pub struct Scripts {
     pub parsed_at: Cell<(u32, u32)>,
     /// Set after `document.open()`.
     pub opened: Cell<bool>,
+    /// Each document.open() replaces the stream without replacing the Window
+    /// or Document. Unlike `opened`, this survives document.close().
+    pub(super) rewrites: Cell<u64>,
     /// An unfinished token is a GC root. Neither the parser document nor
     /// the node document may have its stream changed during construction.
     constructing: Cell<Option<NodeId>>,
@@ -332,10 +335,18 @@ impl Scripts {
 
     /// Give controls created by load handlers one last chance. Nothing left
     /// over may reach a later document or overwrite subsequent edits.
-    fn fill_in(&self, world: &World, document: NodeId, is_complete: bool) {
+    fn fill_in(&self, cx: &mut Cx, document: NodeId, is_complete: bool) {
         let Some(mut controls) = self.restore.take() else { return };
-        fill_in(&mut world.document.borrow_mut(), document, &mut controls);
-        if !is_complete && !controls.is_empty() {
+        fill_in(&mut cx.world.document.borrow_mut(), document, &mut controls);
+        // A callback can stop the load, which clears this marker.
+        self.restore.set(Some(Vec::new()));
+        super::filled::restore_custom(cx, document, &mut controls);
+        if self.restore.take().is_some()
+            && !is_complete
+            && !controls.is_empty()
+            && cx.window().document.get() == document
+            && self.can_restore_edits.get()
+        {
             self.restore.set(Some(controls));
         }
     }
@@ -1049,6 +1060,14 @@ fn new_elements(cx: &Cx, document: NodeId) -> Vec<NodeId> {
 fn find_new(cx: &mut Cx, document: NodeId) {
     let new = new_elements(cx, document);
     policy::find_new(cx, document, &new);
+    // Queue image selection before the parser's pre-script checkpoint.
+    // A following script can then resume a deferred lazy request without
+    // turning it into a new load blocker. At EOF this remains idempotent.
+    for &node in &new {
+        if cx.world.document.borrow().element(node).is_some_and(|e| e.is_html("img")) {
+            super::loads::image_connected(cx, node);
+        }
+    }
     super::custom_elements::upgrade_all(cx, &new);
     super::custom_elements::parser_added(cx, document, &new);
     super::navigable::find_containers(cx, &new);
@@ -1199,7 +1218,10 @@ fn finish(cx: &mut Cx) {
         return;
     }
     svg_loaded(cx, document);
-    scripts.fill_in(&world, document, false);
+    scripts.fill_in(cx, document, false);
+    if window.document.get() != document {
+        return;
+    }
     window.timeline.reached(performance::Step::Complete, window.now());
     set_ready(cx, document, ReadyState::Complete);
     crate::svg::smil::start(&cx.world, document);
@@ -1209,7 +1231,10 @@ fn finish(cx: &mut Cx) {
     let load = events::create(cx, "Event", "load", [false; 3], &[]);
     events::dispatch_as(cx, window.this.into(), load, true);
     window.timeline.reached(performance::Step::LoadEnd, window.now());
-    scripts.fill_in(&world, document, true);
+    scripts.fill_in(cx, document, true);
+    if window.document.get() != document {
+        return;
+    }
     performance::loaded(cx);
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
@@ -1263,7 +1288,8 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
     for (node, name) in found {
         match name.as_str() {
             "body" | "frameset" => _ = cx.wrap(node),
-            "img" | "image" | "feImage" | "use" | "input" => super::loads::image_changed(cx, node),
+            "img" => super::loads::image_connected(cx, node),
+            "image" | "feImage" | "use" | "input" => super::loads::image_changed(cx, node),
             "link" => super::loads::link_changed(cx, node),
             _ => super::loads::style_changed(cx, node),
         }

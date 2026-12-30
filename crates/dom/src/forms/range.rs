@@ -64,7 +64,15 @@ impl Slider {
         if step == 0.0 {
             return value;
         }
-        let count = if page { (10.0 * percent / step).round().max(1.0) } else { 1.0 };
+        let count = if page {
+            // As in nearest(), allow for decimal ties falling just below
+            // half a step after subtracting the bounds and scaling.
+            let steps = 10.0 * percent / step;
+            let error = 4.0 * f64::EPSILON * steps;
+            (steps + error.min(1e-9)).round().max(1.0)
+        } else {
+            1.0
+        };
         self.snap(step_point(value, step, if increase { count } else { -count }))
     }
 

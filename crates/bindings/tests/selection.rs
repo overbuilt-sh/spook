@@ -4,6 +4,33 @@ mod common;
 use common::Page;
 
 #[test]
+fn disabling_focus_requests_a_frame_without_changing_document_selection() {
+    for change in ["q.disabled = true", "box.prepend(document.createElement('legend'))"] {
+        let mut page = Page::new(
+            "<p id=note>draft</p><fieldset disabled id=box>\
+             <legend><button id=q>Save</button></legend></fieldset>",
+            &[],
+        );
+        page.run(
+            "getSelection().selectAllChildren(note);
+             const saved = getSelection().getRangeAt(0);
+             q.focus();",
+        );
+        page.host.frame_requested.set(false);
+        let log = page.run(&format!(
+            "document.onselectionchange = () => console.log('changed');
+             const blurred = new Promise(resolve => q.addEventListener('blur', resolve));
+             blurred.then(() => console.log(document.activeElement === document.body,
+                                            getSelection().getRangeAt(0) === saved, saved.toString()));
+             {change};
+             console.log(document.activeElement === q);"
+        ));
+        assert!(page.host.frame_requested.get(), "{change}");
+        assert_eq!(log, "true\ntrue true draft", "{change}");
+    }
+}
+
+#[test]
 fn selectionchange_is_queued_per_target_and_can_be_queued_again_by_a_listener() {
     let mut page = Page::new("<!doctype html><input id=q value=abcd><textarea id=m>abc</textarea>", &[]);
     let log = page.run(
@@ -135,12 +162,34 @@ fn a_sanitized_color_is_not_a_user_edit() {
     let mut page = Page::new("<!doctype html><form id=f><input id=q name=shade type=color></form>", &[]);
     let log = page.run(
         "q.focus(); q.type='text';
-         console.log(q.value,q.hasAttribute('value'),document.activeElement===q,new FormData(f).get('shade'));
+         console.log(q.value==='',q.hasAttribute('value'),document.activeElement===q,
+                     new FormData(f).get('shade')==='');
          q.defaultValue='fresh';console.log(q.value);
          q.type='color';q.value='#ffffff';q.type='text';q.defaultValue='later';console.log(q.value);
          f.reset();console.log(q.value)",
     );
-    assert_eq!(log, "#000000 false true #000000\nfresh\n#ffffff\nlater");
+    assert_eq!(log, "true false true true\nfresh\n#ffffff\nlater");
+}
+
+#[test]
+fn dynamic_color_inputs_keep_only_assigned_values_when_switching_to_text() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let log = page.run(
+        "for (const focus of [false,true]) {
+           const field=document.createElement('input');
+           field.type='color'; document.body.appendChild(field);
+           if (focus) field.focus();
+           const fallback=field.value;
+           field.type='text';
+           console.log(fallback,field.value==='',field.hasAttribute('value'));
+           for (const color of ['#000000','#ffffff']) {
+             field.type='color'; field.value=color; field.type='text';
+             console.log(field.value,(document.activeElement===field)===focus);
+           }
+         }",
+    );
+    let result = "#000000 true false\n#000000 true\n#ffffff true";
+    assert_eq!(log, format!("{result}\n{result}"));
 }
 
 #[test]
@@ -167,6 +216,62 @@ fn type_changes_separate_reflected_values_from_sanitized_defaults_and_user_edits
          }",
     );
     assert_eq!(log, "#000000 abc\nfresh\ntrue fresh\n45\non on\na@example.com a@example.com a@example.com");
+}
+
+#[test]
+fn reset_restores_author_defaults_and_clears_dirty_values_across_input_types() {
+    let mut page = Page::new("<form id=f><input id=q name=field></form>", &[]);
+    let log = page.run(
+        "for (const [kind,author,clean,edited,later] of [
+           ['number','invalid','','12','42'],
+           ['date','2025-02-29','','2024-02-29','2026-03-01'],
+           ['range','140','100','36','64'],
+           ['color','#ABCDEF','#abcdef','#000000','#fedcba']
+         ]) {
+           q.type=kind; q.defaultValue=author; f.reset();
+           const check=(expected)=>q.value===expected && new FormData(f).get('field')===expected;
+           const initial=check(clean) && q.defaultValue===author;
+           q.value=edited; q.defaultValue=later;
+           const dirty=check(edited);
+           q.type='text'; const carried=check(edited);
+           q.type=kind; f.reset();
+           const reset=check(later);
+           q.defaultValue=author;
+           const follows=check(clean);
+           q.type='text'; q.defaultValue='updated';
+           console.log(kind,initial,dirty,carried,reset,follows,check('updated'));
+         }",
+    );
+    let checks = "true true true true true true";
+    assert_eq!(log, format!("number {checks}\ndate {checks}\nrange {checks}\ncolor {checks}"));
+}
+
+#[test]
+fn range_constraint_sanitization_persists_without_dirtying_the_default() {
+    let mut page = Page::new("<form id=f><input id=q type=range name=x value=83></form>", &[]);
+    let log = page.run(
+        "let edits=0; q.oninput=q.onchange=()=>edits++;
+         const read=()=>console.log(q.value,q.defaultValue,new FormData(f).get('x'));
+         q.max='40'; q.max='100'; read();
+         q.type='text'; read(); q.defaultValue='73'; read();
+         q.type='range'; q.min='0'; q.step='10'; q.step='1'; read();
+         f.reset(); read();
+         q.value='73'; q.min='80'; q.min='0'; q.defaultValue='17'; read();
+         q.type='number'; read(); q.type='range'; f.reset(); read();
+         console.log(edits)",
+    );
+    assert_eq!(log, "40 83 40\n40 83 40\n73 73 73\n70 73 70\n73 73 73\n80 17 80\n80 17 80\n17 17 17\n0");
+}
+
+#[test]
+fn range_uses_the_previous_sanitized_value_when_bounds_or_step_base_change() {
+    let mut page = Page::new("<form id=f><input id=q type=range max=30 value=90></form>", &[]);
+    let log = page.run(
+        "q.max='100'; console.log(q.value); f.reset(); console.log(q.value);
+         q.step='10'; q.value='40'; q.defaultValue='3'; console.log(q.value);
+         q.step='any'; console.log(q.value); f.reset(); console.log(q.value)",
+    );
+    assert_eq!(log, "30\n90\n43\n43\n3");
 }
 
 #[test]

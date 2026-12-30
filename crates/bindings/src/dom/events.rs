@@ -104,6 +104,8 @@ pub struct Event {
     stopped_now: Cell<bool>,
     in_passive: Cell<bool>,
     pub dispatching: Cell<bool>,
+    /// Unlike target, this stays set after dispatch from a shadow tree.
+    pub was_dispatched: Cell<bool>,
     initialized: Cell<bool>,
     /// Whether a listener threw an exception.
     pub has_thrown: Cell<bool>,
@@ -141,6 +143,7 @@ impl Event {
             stopped_now: Cell::new(false),
             in_passive: Cell::new(false),
             dispatching: Cell::new(false),
+            was_dispatched: Cell::new(false),
             initialized: Cell::new(true),
             has_thrown: Cell::new(false),
             trusted: Cell::new(false),
@@ -327,12 +330,36 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             (Some(value), Field::Required) if name == "gamepad" && !cx.is(value, "Gamepad") => {
                 return cx.type_error("Expected a Gamepad");
             }
+            (Some(value), Field::Object)
+                if matches!(name, "snapTargetBlock" | "snapTargetInline")
+                    && value != Value::Null
+                    && cx.node_of(value).is_none() =>
+            {
+                return cx.type_error("Expected a snap target node");
+            }
             (Some(value), Field::Object | Field::Required) => match value {
                 Value::Object(_) | Value::Null => value,
                 _ => return cx.type_error(&format!("The option {name} is not an object")),
             },
         };
         values.push((name, value));
+    }
+    if cx.constructed_interface() == cx.world.interface_id("InputEvent")
+        && let Some(sequence) = cx.member(options, "targetRanges")?
+    {
+        if !sequence.is_object() {
+            return cx.type_error("Expected a sequence of StaticRange objects");
+        }
+        // Retain the actual StaticRanges in traced event storage. Script
+        // ranges do not track subsequent edits to the document.
+        let world = cx.world.clone();
+        let interface = world.interface_id("StaticRange");
+        values.extend(cx.vm.convert_sequence(sequence, |vm, range| {
+            if !world.is_a(vm, range, interface) {
+                return vm.throw_type("Expected a StaticRange");
+            }
+            Ok(("scriptTargetRange", range))
+        })?);
     }
     event.fields = RefCell::new(values);
     let object = cx.construct(event)?;
@@ -525,9 +552,25 @@ pub fn dispatch(cx: &mut Cx, target: Value, object: Value) -> bool {
 
 /// <https://dom.spec.whatwg.org/#concept-event-dispatch>
 pub fn dispatch_as(cx: &mut Cx, target: Value, object: Value, target_is_document: bool) -> bool {
+    dispatch_inner(cx, target, object, target_is_document, true)
+}
+
+/// The pseudo-element owns the default action even though listeners see its origin.
+pub fn dispatch_marker_click(cx: &mut Cx, target: Value, object: Value) -> bool {
+    dispatch_inner(cx, target, object, false, false)
+}
+
+fn dispatch_inner(
+    cx: &mut Cx,
+    target: Value,
+    object: Value,
+    target_is_document: bool,
+    activate: bool,
+) -> bool {
     let Some(event) = cx.state_of::<Event>(object) else { return true };
     cx.hold(&[target, object]);
     event.dispatching.set(true);
+    event.was_dispatched.set(true);
     let target_node = cx.node_of(target);
     let shown_target = match target_node {
         _ if target_is_document => {
@@ -551,14 +594,12 @@ pub fn dispatch_as(cx: &mut Cx, target: Value, object: Value, target_is_document
     let ran = target != first_related || target == related || related == Value::Null;
     if ran {
         build_path(cx, &event, target, shown_target, target_node, first_related, &retargeted);
-        if is_click {
+        if is_click && activate {
             let steps = event.path.borrow();
             let nodes: Vec<(NodeId, bool)> =
                 steps.iter().filter_map(|s| Some((s.node?, s.target.is_some()))).collect();
             drop(steps);
-            let mut candidates = nodes.into_iter().filter(|(_, at_target)| event.bubbles.get() || *at_target);
-            activation =
-                candidates.find(|(n, _)| crate::html::activation::has_behavior(cx, *n)).map(|(n, _)| n);
+            activation = crate::html::activation::click_target(cx, &nodes, event.bubbles.get());
         }
         let undo = activation.and_then(|node| crate::html::activation::before(cx, node));
         // Animations can begin and end with events.
