@@ -297,9 +297,16 @@ pub fn slot_renamed(cx: &mut Cx, slot: NodeId, old: &str, new: &str) {
     }
 }
 
-/// Sends the `slotchange` events that are due.
-pub fn signal_slots(cx: &mut Cx) {
+/// Take the current turn's slots before any observer can add more.
+pub fn take_signals(cx: &mut Cx) -> Vec<NodeId> {
     let slots = cx.world.slot_signals.0.take();
+    for slot in &slots {
+        let _ = cx.wrap(*slot);
+    }
+    slots
+}
+
+pub fn signal_slots(cx: &mut Cx, slots: Vec<NodeId>) {
     for slot in slots {
         super::events::fire_at(cx, slot, "slotchange", true, false);
     }

@@ -129,9 +129,9 @@ impl XmlParser {
         }
     }
 
-    /// As for `run`, also keeping the mutations visible to observers.
-    pub fn run_observed(&mut self, document: &mut Document) -> (Step, Vec<crate::Mutation>) {
-        self.mutations.start();
+    /// Report slot changes and, when requested, mutation records at each stop.
+    pub fn run_for_scripts(&mut self, document: &mut Document, watching: bool) -> (Step, crate::Changes) {
+        self.mutations.start(watching);
         let step = self.run(document);
         (step, self.mutations.take())
     }

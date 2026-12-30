@@ -411,7 +411,7 @@ fn notify(cx: &mut Cx) {
     let mut pending = cx.world.observers.pending.take();
     pending.sort_by_key(|observer| cx.state_of::<Observer>((*observer).into()).map(|o| o.order));
     pending.iter().for_each(|o| _ = cx.vm.keep((*o).into()));
-    super::shadow::signal_slots(cx);
+    let slots = super::shadow::take_signals(cx);
     for observer in pending {
         let Some(state) = cx.state_of::<Observer>(observer.into()) else { continue };
         cx.world.observers.registered.borrow_mut().retain(|_, list| {
@@ -424,6 +424,7 @@ fn notify(cx: &mut Cx) {
             cx.call_back(state.callback, observer.into(), &[records.into(), observer.into()]);
         }
     }
+    super::shadow::signal_slots(cx, slots);
 }
 
 /// Runs `signal_slots` at the next microtask, together with the observers.

@@ -2003,7 +2003,7 @@ fn parser_inserts_the_returned_instance_and_recovers_from_failed_constructors() 
 }
 
 #[test]
-fn parser_builtin_attributes_notify_observers_and_live_collections_before_reparenting() {
+fn parser_builtin_attributes_notify_observers_and_live_collections_in_the_constructor_parent() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html(
         "<body><div id=holder></div><script>
@@ -2024,9 +2024,113 @@ fn parser_builtin_attributes_notify_observers_and_live_collections_before_repare
     );
     page.wait();
     let result = page.evaluate(
-        "[row instanceof Row,row.parentNode===document.body,holder.childNodes.length,row.textContent,log].join('|')",
+        "[row instanceof Row,row.parentNode===holder,holder.childNodes.length,row.textContent,log].join('|')",
     );
-    assert_eq!(result.unwrap(), "true|true|0|text|0,0,holder:1,class:initial,is:null,id:null");
+    assert_eq!(result.unwrap(), "true|true|1|text|0,0,holder:1,class:initial,is:null,id:null");
+}
+
+#[test]
+fn parser_keeps_an_attribute_reactions_parent_and_continues_in_the_element() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         customElements.define('x-head',class extends HTMLElement {
+           static observedAttributes=['title'];
+           attributeChangedCallback(){document.head.append(this)}
+           connectedCallback(){log.push(this.parentNode.nodeName)}
+           disconnectedCallback(){log.push('gone')}
+         });
+         </script><x-head title=a><b>inside</b></x-head><i>after</i>",
+        None,
+    );
+    page.wait();
+    assert_eq!(
+        page.evaluate(
+            "[log,document.head.lastChild.innerHTML,document.body.lastChild.outerHTML,
+              document.body.querySelector('x-head')===null].join('|')"
+        )
+        .unwrap(),
+        "HEAD|<b>inside</b>|<i>after</i>|true"
+    );
+}
+
+#[test]
+fn parser_keeps_children_but_avoids_a_cycle_through_nested_shadow_and_template_content() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         let el,body,inner;
+         customElements.define('x-box',class extends HTMLElement {
+           constructor(){
+             super();el=this;body=document.body;
+             const outer=document.createElement('template');
+             inner=document.createElement('template');
+             inner.content.append(body);
+             outer.content.append(inner);
+             this.attachShadow({mode:'closed'}).append(outer);
+           }
+         });
+         </script><x-box><p>text</p></x-box>",
+        None,
+    );
+    page.wait();
+    assert_eq!(
+        page.evaluate(
+            "[document.body===null,body.parentNode===inner.content,el.parentNode===null,
+              body.querySelector('x-box')===null,el.innerHTML].join('|')"
+        )
+        .unwrap(),
+        "true|true|true|true|<p>text</p>"
+    );
+}
+
+#[test]
+fn parser_slot_changes_for_text_and_named_elements_precede_the_next_script() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         function watch(el){
+           const root=el.attachShadow({mode:'closed'});
+           root.innerHTML='<slot></slot><slot name=other></slot>';
+           root.addEventListener('slotchange',e=>{
+             log.push([el.id,e.target.name,e.target.assignedNodes().length].join(':'));
+           });
+         }
+         customElements.define('x-one',class extends HTMLElement {constructor(){super();watch(this)}});
+         customElements.define('x-two',class extends HTMLElement {
+           connectedCallback(){
+             watch(this);
+             new MutationObserver(rs=>log.push('records:'+rs.length)).observe(this,{childList:true});
+           }
+         });
+         </script><x-one id=a>hello</x-one><x-one id=b><!--none--><b slot=missing></b></x-one>\
+         <x-two id=c><b slot=other></b>two<i></i></x-two><script>log.push('script')</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "a::1,records:3,c:other:1,c::2,script");
+}
+
+#[test]
+fn parser_slot_changes_apply_to_xhtml_text_too() {
+    let mut page = load(serve(&[(
+        "/",
+        "application/xhtml+xml",
+        "<html xmlns='http://www.w3.org/1999/xhtml'><body><script><![CDATA[
+         const log=[];
+         customElements.define('x-box',class extends HTMLElement {
+           constructor(){
+             super();
+             const slot=document.createElementNS('http://www.w3.org/1999/xhtml','slot');
+             this.attachShadow({mode:'open'}).append(slot);
+             slot.addEventListener('slotchange',()=>log.push(slot.assignedNodes().length));
+           }
+         });
+         ]]></script><x-box>text<b/></x-box><script>log.push('script')</script></body></html>",
+    )]));
+    assert_eq!(page.evaluate("log.join()").unwrap(), "2,script");
 }
 
 #[test]

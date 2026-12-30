@@ -574,10 +574,22 @@ impl Document {
             next = match self.data(root) {
                 Some(NodeData::ShadowRoot { host, .. }) => *host,
                 Some(NodeData::Fragment) => {
-                    // Fragments do not know their template, so look from the outside.
-                    let is_inside =
-                        |n: NodeId| self.attached(n).any(|content| content == root && content != outer);
-                    return std::iter::once(outer).chain(self.descendants(outer)).any(is_inside);
+                    // Fragments do not know their template. The template can
+                    // itself be in a shadow tree or another template's content.
+                    let mut trees = vec![outer];
+                    while let Some(tree) = trees.pop() {
+                        for node in std::iter::once(tree).chain(self.descendants(tree)) {
+                            let Some(extra) = self.element(node).and_then(|e| e.extra.as_deref()) else {
+                                continue;
+                            };
+                            if extra.content == Some(root) {
+                                return true;
+                            }
+                            trees.extend(extra.shadow_root);
+                            trees.extend(extra.content);
+                        }
+                    }
+                    return false;
                 }
                 _ => return false,
             };

@@ -791,6 +791,23 @@ fn declarative_shadow_slots_stay_manual_when_components_are_restored_and_upgrade
 }
 
 #[test]
+fn observers_run_before_slots_and_new_signals_wait_for_the_next_notification() {
+    let mut page = page("<div id=host></div>");
+    page.run(
+        "const log=[],root=host.attachShadow({mode:'open'});
+         root.innerHTML='<slot></slot><slot name=second></slot>';
+         root.addEventListener('slotchange',e=>log.push(e.target.name||'first'));
+         new MutationObserver(()=>{
+           log.push('observer');
+           queueMicrotask(()=>log.push('tick'));
+           const span=document.createElement('span');span.slot='second';host.append(span);
+         }).observe(host,{attributes:true});
+         host.append('text');host.title='changed';",
+    );
+    assert_eq!(page.eval("log.join()"), "observer,first,tick,second");
+}
+
+#[test]
 fn slots_hear_about_their_content() {
     let mut page = page("<div id=h><i>a</i><b slot=x>b</b></div>");
     let mut told = |script: &str| {

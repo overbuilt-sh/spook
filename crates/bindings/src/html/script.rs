@@ -7,7 +7,7 @@ use super::filled::{Filled, fill_in};
 use super::policy;
 use super::rendering;
 use super::trusted_types;
-use crate::dom::{events, mutation, observer};
+use crate::dom::{events, mutation, observer, shadow};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
 use crate::performance;
 use crate::service_workers;
@@ -981,11 +981,18 @@ fn construct(cx: &mut Cx, token: NodeId, parent: NodeId, before: Option<NodeId>,
         }
         cx.world.document.borrow_mut().remove(token);
     }
+    // HTML insertion at the adjusted location stops if the element
+    // acquired a parent during construction or an attribute reaction.
+    // It stays on the open stack, so its following children still go there.
+    if matches!(*parser.scripts.parser.borrow(), Some(AnyParser::Html(_)))
+        && cx.world.document.borrow().parent(node).is_some()
+    {
+        return;
+    }
     // Insertion has its own reaction queue. Connected callbacks see the
     // attributes, and can change the tree before the next token is read.
     custom_elements::enter(cx);
     if mutation::ensure_valid(cx, parent, node, before, None).is_ok() {
-        // A customized built-in may already be in a different subtree.
         if let Some(form) = form {
             mutation::adopt(cx, node, parent);
             let mut tree = cx.world.document.borrow_mut();
@@ -1090,10 +1097,8 @@ fn step(cx: &mut Cx) -> Option<Step> {
     let outer = document.set_current(window.document.get());
     let watching = !cx.world.observers.is_empty();
     let (step, changes) = match parser {
-        AnyParser::Html(parser) if watching => parser.run_observed(&mut document),
-        AnyParser::Xml(parser) if watching => parser.run_observed(&mut document),
-        AnyParser::Html(parser) => (parser.run(&mut document), Vec::new()),
-        AnyParser::Xml(parser) => (parser.run(&mut document), Vec::new()),
+        AnyParser::Html(parser) => parser.run_for_scripts(&mut document, watching),
+        AnyParser::Xml(parser) => parser.run_for_scripts(&mut document, watching),
     };
     document.set_current(outer);
     if let AnyParser::Html(parser) = parser {
@@ -1101,8 +1106,14 @@ fn step(cx: &mut Cx) -> Option<Step> {
     }
     drop(document);
     drop(borrowed);
-    if !changes.is_empty() {
-        observer::parsed(cx, changes);
+    if !changes.records.is_empty() {
+        observer::parsed(cx, changes.records);
+    }
+    for (parent, child) in changes.slots {
+        shadow::children_moved(cx, parent, &[child]);
+        if cx.world.document.borrow().element(child).is_some_and(|e| e.is_html("slot")) {
+            shadow::slots_moved(cx, child);
+        }
     }
     Some(step)
 }
