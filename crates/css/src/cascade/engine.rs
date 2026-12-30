@@ -1247,8 +1247,12 @@ impl StyleEngine {
         let fill = crate::svg::SvgProperty::Fill;
         let has_fill = svg && is_set(Longhand::Svg(fill));
         let has_ink = is_set(Longhand::Color)
-            && !(svg && declarations.iter().rev().find(|d| d.property == Longhand::Color)
-                .is_some_and(|d| matches!(d.value, Value::CurrentColor)));
+            && !(svg
+                && declarations
+                    .iter()
+                    .rev()
+                    .find(|d| d.property == Longhand::Color)
+                    .is_some_and(|d| matches!(d.value, Value::CurrentColor)));
         let has_background = is_set(Longhand::BackgroundColor);
         let [lines, style_set, color, thickness] = [
             Longhand::DecorationLine,
