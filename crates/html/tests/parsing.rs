@@ -1,5 +1,7 @@
 use spook_dom::{Document, Element, Mode, Namespace, NodeData, NodeId};
-use spook_html::{Options, Parser, Step, parse, parse_cue_text, parse_fragment, parse_xml, parse_xml_fragment};
+use spook_html::{
+    Options, Parser, Step, parse, parse_cue_text, parse_fragment, parse_xml, parse_xml_fragment,
+};
 
 /// Compact text form of a tree: `div.x(p("hi"))`.
 fn dump(doc: &Document, id: NodeId) -> String {

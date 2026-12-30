@@ -9,8 +9,7 @@ fn run(source: &str) -> String {
 
 #[test]
 fn observer_conversion_precedes_the_first_subscription() {
-    let log = run(
-        "'use strict';
+    let log = run("'use strict';
          const seen = [], source = new Observable(function(s) {
              seen.push(this === undefined, s instanceof Subscriber, s.signal === s.signal);
              s.next(42); s.complete();
@@ -26,8 +25,7 @@ fn observer_conversion_precedes_the_first_subscription() {
              () => Subscriber.prototype.next.call({}, 1), () => source.map(1)]) {
              try { f() } catch(e) { seen.push(e.name) }
          }
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(
         log,
         "complete,error,next,signal,true,true,true,true,42,done,true,\
@@ -37,8 +35,7 @@ fn observer_conversion_precedes_the_first_subscription() {
 
 #[test]
 fn the_last_observer_cancels_a_shared_producer_and_it_can_restart() {
-    let log = run(
-        "const a = new AbortController(), b = new AbortController(), seen = [];
+    let log = run("const a = new AbortController(), b = new AbortController(), seen = [];
          let current, starts = 0;
          const stream = new Observable(s => {
              current = s;
@@ -55,15 +52,13 @@ fn the_last_observer_cancels_a_shared_producer_and_it_can_restart() {
          stream.subscribe(x => seen.push('c' + x));
          old.next(3); old.complete(); current.next(4);
          seen.push(old !== current, current.active);
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "1,a1,b1,also-b1,b2,also-b2,stop,false,two,cleanup,2,c4,true,true");
 }
 
 #[test]
 fn close_aborts_before_lifo_teardowns_and_terminal_callbacks() {
-    let log = run(
-        "const seen = []; let current;
+    let log = run("const seen = []; let current;
          const source = new Observable(s => {
              current = s;
              s.signal.onabort = () => seen.push('abort', s.active, s.signal.reason.name);
@@ -79,15 +74,13 @@ fn close_aborts_before_lifo_teardowns_and_terminal_callbacks() {
          const old = current;
          old.complete(); old.complete(); old.next(5);
          old.addTeardown(() => seen.push('late'));
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "abort,false,AbortError,nested,second,first,done,again9,other,late");
 }
 
 #[test]
 fn reentrant_next_and_preaborted_subscriptions() {
-    let log = run(
-        "const seen = [], stop = new AbortController(); let sink;
+    let log = run("const seen = [], stop = new AbortController(); let sink;
          const source = new Observable(s => {
              sink = s;
              if (!s.active) {
@@ -105,15 +98,13 @@ fn reentrant_next_and_preaborted_subscriptions() {
          }, stop);
          source.subscribe(x => seen.push('b' + x));
          sink.next(1); sink.next(3);
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "closed,true,before,now,a1,b2,c2,b1,b3,c3");
 }
 
 #[test]
 fn producer_errors_close_and_observer_errors_are_reported() {
-    let log = run(
-        "const seen = [], reason = {text:'failure'};
+    let log = run("const seen = [], reason = {text:'failure'};
          addEventListener('error', e => { e.preventDefault(); seen.push('reported:' + e.error) });
          new Observable(s => {
              s.addTeardown(() => seen.push(s.signal.reason === reason));
@@ -124,8 +115,7 @@ fn producer_errors_close_and_observer_errors_are_reported() {
              error(e) { seen.push(e === reason); throw 'handler' }});
          new Observable(s => { s.complete(); s.error('late'); throw 'after' }).subscribe();
          new Observable(s => s.error('missing')).subscribe({});
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(
         log,
         "reported:next,2,reported:teardown,true,true,reported:handler,\
@@ -180,8 +170,7 @@ fn signal_cascades_can_outlive_the_initial_call_stack() {
 
 #[test]
 fn event_observables_share_native_listeners_and_respect_event_options() {
-    let log = run(
-        "const parentNode = document.createElement('p'), child = document.createElement('b');
+    let log = run("const parentNode = document.createElement('p'), child = document.createElement('b');
          parentNode.append(child);
          const seen = [], ctrl = new AbortController();
          const events = parentNode.when('sample', {
@@ -203,8 +192,7 @@ fn event_observables_share_native_listeners_and_respect_event_options() {
          send();
          child.when('wheel', {passive:false}).subscribe(e => e.preventDefault());
          seen.push(child.dispatchEvent(new Event('wheel', {cancelable:true})));
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "capture,passive,true,true,false,1,middle,middle,middle,restart,false");
 }
 
@@ -224,8 +212,7 @@ fn worker_event_streams_use_the_same_lifecycle() {
 
 #[test]
 fn operators_are_lazy_close_iterators_early_and_reset_between_runs() {
-    let log = run(
-        "const seen = [];
+    let log = run("const seen = [];
          const source = Observable.from({
              *[Symbol.iterator]() {
                  try { let i = 0; while (i < 5) { seen.push('pull'); yield i++ } }
@@ -239,15 +226,13 @@ fn operators_are_lazy_close_iterators_early_and_reset_between_runs() {
          for (let i = 0; i < 2; i++) {
              branch.subscribe({next: x => seen.push(x), complete: () => seen.push('done')});
          }
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "true,empty,pull,pull,pull,3,closed,finally,done,pull,pull,pull,3,closed,finally,done");
 }
 
 #[test]
 fn operator_errors_and_notifiers_only_close_their_branch() {
-    let log = run(
-        "const seen = []; let source, stop;
+    let log = run("const seen = []; let source, stop;
          const stream = new Observable(s => { source = s; s.addTeardown(() => seen.push('source')) });
          const notifier = new Observable(s => { stop = s; s.addTeardown(() => seen.push('stop')) });
          stream.map(() => { throw 'map' }).subscribe({error: e => seen.push(e)});
@@ -255,15 +240,13 @@ fn operator_errors_and_notifiers_only_close_their_branch() {
          source.next(5); stop.next(); source.next(6);
          new Observable(() => seen.push('unexpected')).takeUntil(Observable.from([0]))
              .subscribe({complete: () => seen.push('immediate')});
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "map,5,stop,source,end,immediate");
 }
 
 #[test]
 fn promise_consumers_short_circuit_and_preserve_indices_and_undefined() {
-    let log = run(
-        "const source = Observable.from([2, 5, 7]), empty = Observable.from([]);
+    let log = run("const source = Observable.from([2, 5, 7]), empty = Observable.from([]);
          const seen = [];
          Promise.all([
              source.toArray().then(a => a.join(':')),
@@ -276,8 +259,7 @@ fn promise_consumers_short_circuit_and_preserve_indices_and_undefined() {
              empty.reduce(() => 1).catch(e => e.name),
              source.forEach(() => { throw 'visitor' }).catch(e => e),
              source.some(0).catch(e => e.name)
-         ]).then(values => console.log(values.join()))",
-    );
+         ]).then(values => console.log(values.join()))");
     assert_eq!(
         log,
         "2:5:7,2,7,5,true,false,17,17,2:6:9,true,RangeError,RangeError,RangeError,visitor,TypeError"
@@ -286,24 +268,21 @@ fn promise_consumers_short_circuit_and_preserve_indices_and_undefined() {
 
 #[test]
 fn consumers_abort_independently_even_inside_a_predicate() {
-    let log = run(
-        "const a = new AbortController(), b = new AbortController(), seen = []; let source;
+    let log = run("const a = new AbortController(), b = new AbortController(), seen = []; let source;
          const stream = new Observable(s => { source = s; s.addTeardown(() => seen.push(s.signal.reason)) });
          const one = stream.find(x => { a.abort('predicate'); return true }, a);
          const all = stream.toArray(b);
          source.next(1); seen.push(source.active); b.abort('last');
          const late = stream.first({signal: AbortSignal.abort('early')});
          Promise.all([one, all, late].map(p => p.catch(e => e)))
-             .then(reasons => console.log(seen.join(), reasons.join()))",
-    );
+             .then(reasons => console.log(seen.join(), reasons.join()))");
     assert_eq!(log, "true,last predicate,last,early");
 }
 
 #[test]
 fn promises_and_async_iterators_deliver_through_jobs_and_stop_pulling() {
     STRESS.set(7);
-    let log = run(
-        "const seen = [];
+    let log = run("const seen = [];
          const iterable = {
              [Symbol.iterator]() { throw 'wrong protocol' },
              [Symbol.asyncIterator]() { return this },
@@ -317,8 +296,7 @@ fn promises_and_async_iterators_deliver_through_jobs_and_stop_pulling() {
              Observable.from({[Symbol.iterator]() { return {next() { throw 'step' }} }})
                  .toArray().catch(e => e)
          ]).then(values => console.log(seen.join(), values.join()));
-         seen.push('sync')",
-    );
+         seen.push('sync')");
     assert_eq!(log, "pull,sync,close 9,3,bad,step");
 }
 
@@ -339,8 +317,7 @@ fn abort_while_waiting_for_next_closes_the_iterator_only_once() {
 
 #[test]
 fn inspect_distinguishes_cancellation_from_natural_completion_and_failure() {
-    let log = run(
-        "const seen = [], ctrl = new AbortController();
+    let log = run("const seen = [], ctrl = new AbortController();
          const inspector = {
              subscribe() { seen.push('start') },
              next(x) { seen.push('saw' + x) },
@@ -356,21 +333,18 @@ fn inspect_distinguishes_cancellation_from_natural_completion_and_failure() {
          ctrl.abort('cancel');
          Observable.from([1, 2]).inspect(() => { throw 'observer' })
              .subscribe({next: x => seen.push(x), error: e => seen.push(e)});
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "start,saw1,1,end,done,start,original,replacement,start,cancel,observer");
 }
 
 #[test]
 fn catch_subscribes_to_the_replacement_once_and_propagates_its_failures() {
-    let log = run(
-        "const original = new Observable(s => { s.next(1); s.error('failed') });
+    let log = run("const original = new Observable(s => { s.next(1); s.error('failed') });
          const one = original.catch(e => [e, 3]).toArray().then(a => a.join(':'));
          const two = original.catch(() => Promise.reject('second')).last().catch(e => e);
          const three = original.catch(() => ({})).last().catch(e => e.name);
          const four = original.catch(() => { throw 'callback' }).last().catch(e => e);
-         Promise.all([one,two,three,four]).then(a => console.log(a.join()))",
-    );
+         Promise.all([one,two,three,four]).then(a => console.log(a.join()))");
     assert_eq!(log, "1:failed:3,second,TypeError,callback");
 }
 
@@ -395,8 +369,7 @@ fn flat_map_waits_for_each_inner_and_drains_queued_values_without_recursion() {
 #[test]
 fn switch_map_handles_reentrant_replacement_and_waits_for_the_latest_inner() {
     STRESS.set(7);
-    let log = run(
-        "let outer, inner;
+    let log = run("let outer, inner;
          const seen = [], source = new Observable(s => outer = s);
          source.switchMap(x => new Observable(s => {
              inner = s; s.next(x);
@@ -410,15 +383,13 @@ fn switch_map_handles_reentrant_replacement_and_waits_for_the_latest_inner() {
          outer.next(2); old.next(4); outer.complete();
          seen.push(inner.active);
          inner.next(5); inner.complete();
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "1,stop1,3,true,5,stop3,done");
 }
 
 #[test]
 fn cancelling_a_nested_stream_releases_both_sources_and_skips_the_queue() {
-    let log = run(
-        "for (const method of ['flatMap', 'switchMap']) {
+    let log = run("for (const method of ['flatMap', 'switchMap']) {
              const ctrl = new AbortController(), seen = []; let outer, inner;
              const source = new Observable(s => outer = s);
              source[method](x => {
@@ -428,7 +399,6 @@ fn cancelling_a_nested_stream_releases_both_sources_and_skips_the_queue() {
              outer.next(1); outer.next(2);
              ctrl.abort('stop');
              console.log(seen.join(), outer.active, inner.active, inner.signal.reason);
-         }",
-    );
+         }");
     assert_eq!(log, "1 false false stop\n1,2 false false stop");
 }

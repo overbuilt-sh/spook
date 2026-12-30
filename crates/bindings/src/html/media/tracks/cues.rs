@@ -160,14 +160,15 @@ fn item(cx: &mut Cx, index: usize) -> JsResult {
     read(cx, |entries| entries.get(index).map_or(Value::Null, |entry| entry.object))
 }
 
-pub const CUES: Interface = interface("TextTrackCueList").class(|| Rc::new(Items { count, item })).members(&[
-    ArrayLike,
-    Get("length", |cx| Ok(count(cx)?.into())),
-    Method("getCueById", 1, |cx| {
-        let id = cx.vm.to_js_string(cx.arg(0))?;
-        read(cx, |entries| {
-            let found = entries.iter().find(|entry| *entry.cue.id.borrow() == id);
-            found.map_or(Value::Null, |entry| entry.object)
-        })
-    }),
-]);
+pub const CUES: Interface =
+    interface("TextTrackCueList").class(|| Rc::new(Items { count, item })).members(&[
+        ArrayLike,
+        Get("length", |cx| Ok(count(cx)?.into())),
+        Method("getCueById", 1, |cx| {
+            let id = cx.vm.to_js_string(cx.arg(0))?;
+            read(cx, |entries| {
+                let found = entries.iter().find(|entry| *entry.cue.id.borrow() == id);
+                found.map_or(Value::Null, |entry| entry.object)
+            })
+        }),
+    ]);

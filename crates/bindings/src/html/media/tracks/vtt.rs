@@ -160,63 +160,64 @@ fn as_html(cx: &mut Cx) -> JsResult {
     cx.wrap(fragment)
 }
 
-pub const VTT_CUE: Interface = interface("VTTCue").extends("TextTrackCue").constructor(3, new_cue).members(&[
-    Attr(
-        "region",
-        |cx| Ok(cx.state::<Cue>()?.region.get()),
-        |cx| {
-            let region = cx.arg(0);
-            if !region.is_nullish() && !cx.is(region, "VTTRegion") {
-                return cx.type_error("Expected a VTTRegion or null");
-            }
-            cx.state::<Cue>()?.region.set(if region.is_nullish() { Value::Null } else { region });
-            Ok(Value::Undefined)
-        },
-    ),
-    Attr("vertical", |cx| cx.state::<Cue>()?.vertical.get(cx), |cx| cx.state::<Cue>()?.vertical.set(cx)),
-    Attr(
-        "snapToLines",
-        |cx| Ok(cx.state::<Cue>()?.snap.get().into()),
-        |cx| {
-            cx.state::<Cue>()?.snap.set(cx.bool(0));
-            Ok(Value::Undefined)
-        },
-    ),
-    Attr("line", |cx| auto(cx, |cue| &cue.line), |cx| set_auto(cx, |cue| &cue.line, false)),
-    Attr(
-        "lineAlign",
-        |cx| cx.state::<Cue>()?.line_align.get(cx),
-        |cx| cx.state::<Cue>()?.line_align.set(cx),
-    ),
-    Attr("position", |cx| auto(cx, |cue| &cue.position), |cx| set_auto(cx, |cue| &cue.position, true)),
-    Attr(
-        "positionAlign",
-        |cx| cx.state::<Cue>()?.position_align.get(cx),
-        |cx| cx.state::<Cue>()?.position_align.set(cx),
-    ),
-    Attr(
-        "size",
-        |cx| Ok(cx.state::<Cue>()?.size.get().into()),
-        |cx| {
-            cx.state::<Cue>()?.size.set(percentage(cx)?);
-            Ok(Value::Undefined)
-        },
-    ),
-    Attr("align", |cx| cx.state::<Cue>()?.align.get(cx), |cx| cx.state::<Cue>()?.align.set(cx)),
-    Attr(
-        "text",
-        |cx| {
-            let cue = cx.state::<Cue>()?;
-            Ok(cx.vm.new_js_string(cue.text.borrow().clone()))
-        },
-        |cx| {
-            let text = cx.vm.to_js_string(cx.arg(0))?;
-            cx.state::<Cue>()?.text.replace(text);
-            Ok(Value::Undefined)
-        },
-    ),
-    Method("getCueAsHTML", 0, as_html),
-]);
+pub const VTT_CUE: Interface =
+    interface("VTTCue").extends("TextTrackCue").constructor(3, new_cue).members(&[
+        Attr(
+            "region",
+            |cx| Ok(cx.state::<Cue>()?.region.get()),
+            |cx| {
+                let region = cx.arg(0);
+                if !region.is_nullish() && !cx.is(region, "VTTRegion") {
+                    return cx.type_error("Expected a VTTRegion or null");
+                }
+                cx.state::<Cue>()?.region.set(if region.is_nullish() { Value::Null } else { region });
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr("vertical", |cx| cx.state::<Cue>()?.vertical.get(cx), |cx| cx.state::<Cue>()?.vertical.set(cx)),
+        Attr(
+            "snapToLines",
+            |cx| Ok(cx.state::<Cue>()?.snap.get().into()),
+            |cx| {
+                cx.state::<Cue>()?.snap.set(cx.bool(0));
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr("line", |cx| auto(cx, |cue| &cue.line), |cx| set_auto(cx, |cue| &cue.line, false)),
+        Attr(
+            "lineAlign",
+            |cx| cx.state::<Cue>()?.line_align.get(cx),
+            |cx| cx.state::<Cue>()?.line_align.set(cx),
+        ),
+        Attr("position", |cx| auto(cx, |cue| &cue.position), |cx| set_auto(cx, |cue| &cue.position, true)),
+        Attr(
+            "positionAlign",
+            |cx| cx.state::<Cue>()?.position_align.get(cx),
+            |cx| cx.state::<Cue>()?.position_align.set(cx),
+        ),
+        Attr(
+            "size",
+            |cx| Ok(cx.state::<Cue>()?.size.get().into()),
+            |cx| {
+                cx.state::<Cue>()?.size.set(percentage(cx)?);
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr("align", |cx| cx.state::<Cue>()?.align.get(cx), |cx| cx.state::<Cue>()?.align.set(cx)),
+        Attr(
+            "text",
+            |cx| {
+                let cue = cx.state::<Cue>()?;
+                Ok(cx.vm.new_js_string(cue.text.borrow().clone()))
+            },
+            |cx| {
+                let text = cx.vm.to_js_string(cx.arg(0))?;
+                cx.state::<Cue>()?.text.replace(text);
+                Ok(Value::Undefined)
+            },
+        ),
+        Method("getCueAsHTML", 0, as_html),
+    ]);
 
 struct Region {
     id: RefCell<JsString>,
