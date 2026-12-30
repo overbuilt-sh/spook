@@ -254,6 +254,9 @@ fn overflow_clip_margin_grammar_and_cssom() {
     for bad in ["", "10%", "calc(100% - 1px)", "margin-box", "1px 2px", "content-box border-box", "1px 1"] {
         assert_eq!(value_text("overflow-clip-margin", bad), None, "{bad}");
     }
+    let style = style_of("", "<img id=t>");
+    assert_eq!(style.value_text("overflow").as_deref(), Some("clip"));
+    assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some("content-box"));
     // It is not inherited.
     let style = style_of("div { overflow-clip-margin: 5px }", "<div><p id=t></div>");
     assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some("0px"));

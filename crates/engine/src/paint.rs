@@ -520,7 +520,9 @@ impl<'a> Painter<'a, '_> {
     /// Where the children of a fragment are placed from, and what applies to them.
     fn inside(&mut self, parent: Placed<'a>) -> ([f32; 2], Around) {
         let Placed { fragment, x, y, mut around } = parent;
-        if let Some(clip) = fragment.clip() {
+        if !fragment.is_picture()
+            && let Some(clip) = fragment.clip()
+        {
             let rect = controls::text_clip(self.document, fragment, clip.rect);
             around.flow =
                 Some(self.clip(fragment, Part::Content, around.flow, rect.translate(x, y), clip.radii));
@@ -1183,25 +1185,36 @@ impl<'a> Painter<'a, '_> {
                 let natural = image.natural_size().zoomed(fragment.style.scale);
                 backgrounds::object_area(&fragment.style, natural, content)
             };
-            let inside = object.x >= content.x
-                && object.y >= content.y
-                && object.x + object.width <= content.x + content.width
-                && object.y + object.height <= content.y + content.height;
-            let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
-                .radii(BoxArea::Content);
-            let inside = inside && radii == Radii::default();
+            // Others that can be pictures only have an `overflow` for when they are not.
+            let is_free = address.is_none()
+                && !self.document.element(node).is_some_and(|e| e.is_html("object") || e.is_html("embed"));
+            let clip = match is_free {
+                true => {
+                    fragment.clip().map(|clip| (sides(clip.rect.translate(placed.x, placed.y)), clip.radii))
+                }
+                false => {
+                    let areas = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) };
+                    Some((area, areas.radii(BoxArea::Content)))
+                }
+            };
+            let clip = clip.filter(|([x, y, width, height], radii)| {
+                let is_inside = object.x >= x - 0.01
+                    && object.y >= y - 0.01
+                    && object.x + object.width <= x + width + 0.01
+                    && object.y + object.height <= y + height + 0.01;
+                !is_inside || *radii != Radii::default()
+            });
             if matches!(image, Image::Film(..)) {
                 let picture = match fragment.style.object_fit {
                     spook_css::image::ObjectFit::Contain => sides(object),
                     _ => area,
                 };
+                let radii = clip.map_or_else(Radii::default, |(_, radii)| radii);
                 film = Some(crate::deck::Film { picture, radii, viewport: self.viewport });
             }
-            if !inside {
-                items.push(DisplayItem::PushClip { rect: area, radii });
-            }
+            items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             image.draw_zoomed(sides(object), fragment.style.scale, items);
-            items.extend((!inside).then_some(DisplayItem::Pop));
+            items.extend(clip.map(|_| DisplayItem::Pop));
         } else if self.document.element(node).is_some_and(|e| e.is_html("iframe") || e.is_html("frame")) {
             let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
                 .radii(BoxArea::Content);
@@ -1209,10 +1222,13 @@ impl<'a> Painter<'a, '_> {
             items.extend([clip, DisplayItem::Embedded(node.to_bits(), area), DisplayItem::Pop]);
         } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
             // Nothing shows around one that is a whole document.
-            let clips = usize::from(self.scene.is_whole(node) || fragment.clip().is_some());
-            if clips > 0 {
-                items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
-            }
+            let clip = match self.scene.is_whole(node) {
+                true => Some((area, Radii::default())),
+                false => {
+                    fragment.clip().map(|clip| (sides(clip.rect.translate(placed.x, placed.y)), clip.radii))
+                }
+            };
+            items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             let start = items.len();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
             // Blending reaches out of this unless it is a group by itself.
@@ -1224,7 +1240,7 @@ impl<'a> Painter<'a, '_> {
                 self.strangers(placed, start);
             }
             let items = &mut self.list.items;
-            items.extend((0..clips).map(|_| DisplayItem::Pop));
+            items.extend(clip.map(|_| DisplayItem::Pop));
         }
         if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
             let items = &mut self.list.items;

@@ -489,6 +489,39 @@ fn clips_overflow() {
 }
 
 #[test]
+fn pictures_stick_out_if_their_overflow_lets_them() {
+    let red = [255, 0, 0, 255];
+    let look = "position:absolute;left:0;top:0;width:20px;height:20px;padding:5px;";
+    for (style, inside, padding, right, below) in [
+        ("", true, false, false, false),
+        ("display:inline", true, false, false, false),
+        ("overflow:visible", true, true, true, true),
+        ("overflow:visible;border-radius:15px", true, true, true, true),
+        ("overflow:hidden", true, false, false, false),
+        ("overflow-clip-margin:padding-box", true, true, false, false),
+        ("overflow:clip visible", true, false, false, true),
+    ] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!(
+                "<body style='margin:0'><canvas id=c width=50 height=50
+                 style='{look}object-fit:none;object-position:0 0;{style}'></canvas>
+                 <svg style='{look}left:100px;{style}'><rect width=50 height=50 fill=red /></svg>
+                 <script>g=c.getContext('2d');g.fillStyle='red';g.fillRect(0,0,50,50)</script>"
+            ),
+            None,
+        );
+        for left in [0, 100] {
+            for (at, shows) in [([15, 15], inside), ([27, 15], padding), ([40, 15], right), ([15, 40], below)]
+            {
+                let expected = if shows { red } else { [255; 4] };
+                assert_eq!(pixel(&mut page, left + at[0], at[1]), expected, "{style} {left} {at:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn clicks_miss_what_is_clipped() {
     let base = Url::parse("http://127.0.0.1:1/").ok();
     let mut page = Page::new(200.0, 100.0);

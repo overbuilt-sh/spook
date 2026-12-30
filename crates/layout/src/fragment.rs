@@ -445,7 +445,7 @@ impl Fragment {
         !style.position.leaves_flow()
             && style.position != Position::Sticky
             && style.transform.is_none()
-            && !style.clips_overflow()
+            && (!style.clips_overflow() || self.is_picture())
             && !style.containment(self.is_replaced()).paint
             && !style.is_layout_contained()
             && style.scroll.snap_align == [None; 2]
@@ -485,6 +485,11 @@ impl Fragment {
 
     pub fn is_replaced(&self) -> bool {
         matches!(self.content, FragmentContent::Replaced { .. })
+    }
+
+    /// Whether this is replaced and has no boxes in it.
+    pub fn is_picture(&self) -> bool {
+        self.is_replaced() && self.children.is_empty()
     }
 
     /// Whether this is painted as a unit, with its own order of layers.
@@ -546,7 +551,7 @@ impl Fragment {
     pub fn clip(&self) -> Option<Clip> {
         let style = &self.style;
         let is_box = matches!(self.content, FragmentContent::Box | FragmentContent::Replaced { .. })
-            && style.display != Display::Inline;
+            && (style.display != Display::Inline || self.is_replaced());
         let all = style.containment(self.is_replaced()).paint;
         if !is_box || !(all || style.clips_overflow()) {
             return None;
