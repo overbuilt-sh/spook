@@ -363,6 +363,73 @@ fn partial_image_decodes_follow_the_selection_even_on_a_round_trip() {
 }
 
 #[test]
+fn equivalent_src_writes_share_pending_decodes_and_one_terminal_event() {
+    for (end, expected) in [
+        ("finish", "load:40,before:ok,partial:ok,after:ok"),
+        ("abort", "error:0,before:EncodingError,partial:EncodingError,after:EncodingError"),
+    ] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(&server, "<img id=photo src='/retry'>");
+        wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
+        page.evaluate("decode('before'); photo.src = photo.src; 0").unwrap();
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+        let state = run(
+            &mut page,
+            "decode('partial'); photo.setAttribute('src', './retry'); photo.src = './retry';
+             decode('after'); [photo.naturalWidth,photo.complete,log.length].join()",
+        );
+        assert_eq!(state, "40,false,0");
+        server.page.send(end).unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), expected);
+        assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/retry").count(), 1);
+    }
+}
+
+#[test]
+fn a_same_task_src_write_keeps_the_decode_before_fetch_starts() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo>");
+    page.wait();
+    page.evaluate(
+        "photo.src = '/pixel.gif'; decode('first');
+         photo.src = photo.src; decode('second'); 0",
+    )
+    .unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    assert_eq!(run(&mut page, "log.length"), "0");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,first:ok,second:ok");
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/pixel.gif").count(), 1);
+}
+
+#[test]
+fn reassigning_a_complete_image_queues_a_load_without_refetching() {
+    let server = serve_as("image/gif", "Cache-Control: no-store\r\n");
+    let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'>");
+    server.page.send(GIF_SCREEN).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
+    let state = run(
+        &mut page,
+        "photo.src = photo.src; decode('again');
+         Promise.resolve().then(() => log.push('marker'));
+         [photo.complete,photo.naturalWidth,log.length].join()",
+    );
+    assert_eq!(state, "true,40,1");
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,marker,load:40,again:ok");
+    page.evaluate("photo.setAttribute('src', photo.getAttribute('src')); 0").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,marker,load:40,again:ok,load:40");
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/pixel.gif").count(), 1);
+}
+
+#[test]
 fn an_aborted_image_loses_its_header_before_a_same_url_retry() {
     let server = serve_as("image/gif", "");
     let mut page = responsive_page(&server, "<img id=photo src='/retry'>");

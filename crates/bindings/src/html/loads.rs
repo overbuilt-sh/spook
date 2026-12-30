@@ -290,18 +290,7 @@ pub fn offers_changed(cx: &mut Cx, picture: NodeId, start: NodeId) {
                 *id == image
                     && matches!(what, What::Picture(source, _) | What::Next(source) if *source == selected)
             });
-            if pending {
-                continue;
-            }
-            // A lazy or newly planned image can already have a decode
-            // promise before the network request has started.
-            if loads.is_planned(image)
-                && loads.decoding.borrow().iter().any(|waiting| {
-                    waiting.node == image
-                        && waiting.source == selected
-                        && !superseded(cx, image, &waiting.selection)
-                })
-            {
+            if pending || planned_decode(cx, loads, image, &selected) {
                 continue;
             }
         }
@@ -385,6 +374,36 @@ fn fit_all(cx: &Cx, window: &Window) {
 /// The window that waits for what an element loads.
 fn loads_of(cx: &Cx, node: NodeId) -> std::rc::Rc<crate::window::Window> {
     cx.world.window_for(node).unwrap_or_else(|| cx.window())
+}
+
+/// Before the selection microtask (or lazy promotion), a decode already
+/// records the request. Never match an earlier A in A-B-A.
+fn planned_decode(cx: &Cx, loads: &Loads, node: NodeId, source: &PictureSource) -> bool {
+    loads.is_planned(node)
+        && loads.decoding.borrow().iter().any(|waiting| {
+            waiting.node == node && &waiting.source == source && !superseded(cx, node, &waiting.selection)
+        })
+}
+
+/// A repeated src write can name the same pending request using a different
+/// spelling. Keep its event, load delay and decode promises together. Once
+/// completed, the ordinary update queues a new load or retries a failure.
+pub fn src_changed(cx: &mut Cx, node: NodeId) {
+    let Some(window) = cx.world.window_for(node) else { return };
+    if !has_choice(cx, node)
+        && let Some(source) = image_source(cx, node)
+    {
+        let loads = &window.loads;
+        let pending = loads.waiting.borrow().iter().any(|(id, what)| {
+            *id == node && matches!(what, What::Picture(request, _) if *request == source)
+        });
+        if (pending && window.view.picture(&source) == Picture::Loading)
+            || planned_decode(cx, loads, node, &source)
+        {
+            return;
+        }
+    }
+    image_changed(cx, node);
 }
 
 /// <https://html.spec.whatwg.org/multipage/images.html#update-the-image-data>

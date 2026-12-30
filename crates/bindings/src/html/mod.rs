@@ -402,6 +402,7 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         ("", "href" | "crossorigin") if is_image(cx, node) => loads::image_changed(cx, node),
         ("", "href") if is_use(cx, node) => loads::image_changed(cx, node),
         ("input", "src" | "type") if is_image(cx, node) => loads::image_changed(cx, node),
+        ("img", "src") if old.is_some() && new.is_some() => loads::src_changed(cx, node),
         ("img", "src" | "srcset") => loads::image_changed(cx, node),
         ("img", "crossorigin") if old.map(credentials) != new.map(credentials) => {
             loads::image_changed(cx, node)
