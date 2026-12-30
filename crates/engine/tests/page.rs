@@ -1861,6 +1861,51 @@ fn what_is_seen_stays_in_its_place() {
 }
 
 #[test]
+fn feed_anchoring_skips_excluded_ancestors_without_boxes() {
+    for (rule, expected) in [
+        ("position:sticky;top:0", "260,40"),
+        ("position:fixed;top:0", "260,40"),
+        ("overflow-anchor:none", "260,40"),
+        ("position:relative", "200,100"),
+    ] {
+        let mut page = Page::new(240.0, 200.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>body {{margin:0}}
+                 #feed {{height:160px;overflow:auto}}
+                 section,article {{display:contents}} section {{{rule}}}
+                 #ad {{height:20px;overflow-anchor:none}}
+                 </style><div id=feed><div style='height:200px'></div>
+                 <section><article><div style='height:20px'></div></article></section>
+                 <div id=ad></div><div id=story style='height:30px'></div>
+                 <div style='height:500px'></div></div>"
+            ),
+            None,
+        );
+        let setup = "feed.scrollTop = 200;
+            const state = () => [feed.scrollTop,story.getBoundingClientRect().top].join(); state()";
+        assert_eq!(page.evaluate(setup).unwrap(), "200,40", "{rule}");
+        assert_eq!(page.evaluate("ad.style.height = '80px'; state()").unwrap(), expected, "{rule}");
+    }
+}
+
+#[test]
+fn an_excluded_wrapper_does_not_disable_its_nested_feed_anchor() {
+    let mut page = Page::new(240.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body {margin:0}
+         section {display:contents;overflow-anchor:none}
+         #feed {height:120px;overflow:auto}
+         </style><section><div id=feed><div id=lead style='height:200px'></div>
+         <div id=story style='height:40px'></div><div style='height:500px'></div></div></section>",
+        None,
+    );
+    let script = "feed.scrollTop = 210; lead.style.height = '250px';
+        [feed.scrollTop,story.getBoundingClientRect().top,scrollY].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "260,-10,0");
+}
+
+#[test]
 fn sticky_boxes_scroll_to_where_they_belong() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(

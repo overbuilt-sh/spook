@@ -55,7 +55,26 @@ pub fn moved(
         path.push((scroller.node?, style.clone()));
     }
     let holds_absolute = node.is_none() || style.contains_absolute();
-    find(scroller, corner, seen, holds_absolute, &mut path)?;
+    // display:contents removes a box, but not the element's exclusion of
+    // its subtree. Check only the missing links using already computed styles.
+    let excluded_parent = |child: NodeId, outer: Option<NodeId>| {
+        let mut parent = document.flat_parent(child);
+        while let Some(id) = parent {
+            if Some(id) == outer || Some(id) == node {
+                break;
+            }
+            let Some(style) = style_of(id) else { break };
+            if style.display != Display::Contents {
+                break;
+            }
+            if excluded(&style) {
+                return true;
+            }
+            parent = document.flat_parent(id);
+        }
+        false
+    };
+    find(scroller, corner, seen, holds_absolute, &mut path, &excluded_parent)?;
     let (anchor, _) = path.last()?;
     let own = node.and_then(style_of);
     let is_same = |(node, old): &(NodeId, Rc<ComputedStyle>)| {
@@ -105,19 +124,24 @@ fn stays(old: &ComputedStyle, new: &ComputedStyle) -> bool {
         && sizes(old) == sizes(new)
 }
 
+fn excluded(style: &ComputedStyle) -> bool {
+    style.is_on_top || !style.scroll.can_anchor || matches!(style.position, Position::Fixed | Position::Sticky)
+}
+
 /// Finds the first box in `outer` that is seen, and adds the way to it to
 /// `path`. Returns nothing if there is nothing to be seen.
-fn find(outer: &Fragment, at: [f32; 2], seen: Bounds, holds_absolute: bool, path: &mut Path) -> Option<()> {
+fn find(
+    outer: &Fragment,
+    at: [f32; 2],
+    seen: Bounds,
+    holds_absolute: bool,
+    path: &mut Path,
+    excluded_parent: &dyn Fn(NodeId, Option<NodeId>) -> bool,
+) -> Option<()> {
     let holds_absolute = holds_absolute || outer.style.contains_absolute();
     outer.children.iter().find_map(|child| {
         let style = &child.style;
-        let is_elsewhere = match style.position {
-            _ if style.is_on_top => true,
-            Position::Fixed | Position::Sticky => true,
-            Position::Absolute => !holds_absolute,
-            _ => false,
-        };
-        if is_elsewhere || !style.scroll.can_anchor {
+        if excluded(style) || (style.position == Position::Absolute && !holds_absolute) {
             return None;
         }
         let rect = child.rect.translate(at[0], at[1]);
@@ -134,18 +158,23 @@ fn find(outer: &Fragment, at: [f32; 2], seen: Bounds, holds_absolute: bool, path
         if !is_shown && !reaches {
             return None;
         }
+        if child.node.is_some_and(|id| excluded_parent(id, outer.node)) {
+            return None;
+        }
+        let descend = |path: &mut Path| {
+            find(child, [rect.x, rect.y], seen, holds_absolute, path, excluded_parent).is_some()
+        };
         let is_block = child.is_box() && style.display != Display::Inline;
         let Some(node) = child.node.filter(|_| is_block) else {
             // Text and such have no names, so what is around them has to do.
-            let is_inside = !matches!(child.content, FragmentContent::Text { .. })
-                && find(child, [rect.x, rect.y], seen, holds_absolute, path).is_some();
+            let is_inside = !matches!(child.content, FragmentContent::Text { .. }) && descend(path);
             return (is_inside || is_shown).then_some(());
         };
         path.push((node, style.clone()));
         let is_whole = left >= seen[0] && right <= seen[2] && top >= seen[1] && bottom <= seen[3];
         // Others look after what they scroll.
         let is_closed = is_whole || style.clips_overflow() || style.transform.is_some();
-        if !is_closed && find(child, [rect.x, rect.y], seen, holds_absolute, path).is_some() || is_shown {
+        if !is_closed && descend(path) || is_shown {
             return Some(());
         }
         path.pop();
