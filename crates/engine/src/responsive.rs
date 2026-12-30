@@ -6,6 +6,7 @@ use spook_bindings::{PictureChoice, PictureSource, is_picture_type};
 use spook_css::{Viewport, choose_source, media_matches};
 use spook_dom::{Document, Element, NodeId};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 /// How large the view is, and how many pixels its screen has for one of CSS.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,6 +105,8 @@ pub struct Choices {
     sweeps: usize,
     #[cfg(test)]
     entries_checked: usize,
+    #[cfg(test)]
+    choice_writes: usize,
 }
 
 impl Choices {
@@ -181,23 +184,31 @@ impl Choices {
         self.maintain(document);
         // Looking for a loaded fallback must not start a deferred request.
         // For lazy images the visibility or eager transition owns the fetch.
-        let lazy = document.element(node).is_some_and(is_lazy);
-        let status = |choice: &PictureChoice, images: &mut Images| match source(choice) {
-            Some(source) if lazy => images.known(&source).unwrap_or(Status::Loading),
-            Some(source) => images.get(&source),
-            None => Status::Failed,
+        let mut loaded = |choice: &PictureChoice| {
+            let Some(source) = source(choice) else { return false };
+            if document.element(node).is_some_and(is_lazy) {
+                matches!(images.known(&source), Some(Status::Loaded(..)))
+            } else {
+                matches!(images.get(&source), Status::Loaded(..))
+            }
         };
-        let known = self.chosen.remove(&node);
         let width = self.widths.get(&node).copied();
-        let mut chosen = match known {
-            Some(known) if known.screen == screen && known.width == width => known,
-            known => {
+        let chosen = match self.chosen.entry(node) {
+            Entry::Occupied(entry) if entry.get().screen == screen && entry.get().width == width => {
+                entry.into_mut()
+            }
+            mut entry => {
                 let now = choose(document, node, screen, width);
                 // A picture without a fallback may match its first source
                 // only after a resize. Initial selection is handled by the
                 // element's ordinary load task.
-                let had_no_source = known.as_ref().is_some_and(|known| known.now.is_none());
-                let shown = known.and_then(|known| known.before.or(known.now));
+                let (had_no_source, shown) = match &mut entry {
+                    Entry::Occupied(entry) => {
+                        let old = entry.get_mut();
+                        (old.now.is_none(), old.before.take().or_else(|| old.now.take()))
+                    }
+                    Entry::Vacant(_) => (false, None),
+                };
                 // A density-only change updates the presentation and fires
                 // load, but the same resource needs no temporary fallback.
                 let is_news = now.as_ref().is_some_and(|next| {
@@ -207,18 +218,21 @@ impl Choices {
                             .is_some_and(|old| old.address != next.address || old.density != next.density)
                 });
                 let before = shown.filter(|old| now.as_ref().is_some_and(|next| old.address != next.address));
-                let is_there = |shown: &PictureChoice| matches!(status(shown, images), Status::Loaded(..));
-                Chosen { screen, width, now, before: before.filter(is_there), is_news }
+                let chosen = Chosen { screen, width, now, before: before.filter(&mut loaded), is_news };
+                #[cfg(test)]
+                {
+                    self.choice_writes += 1;
+                }
+                entry.insert_entry(chosen).into_mut()
             }
         };
         if chosen.before.is_some()
             && let Some(now) = &chosen.now
-            && matches!(status(now, images), Status::Loaded(..))
+            && loaded(now)
         {
             chosen.before = None;
         }
-        let Chosen { now, before, .. } = self.chosen.entry(node).insert_entry(chosen).into_mut();
-        before.as_ref().or(now.as_ref()).cloned()
+        chosen.before.as_ref().or(chosen.now.as_ref()).cloned()
     }
 }
 
@@ -226,19 +240,110 @@ impl Choices {
 mod tests {
     use super::*;
     use crate::network::{Network, Session};
+    use spook_dom::Attribute;
     use spook_text::Fonts;
     use std::rc::Rc;
+
+    fn images(session: &Session) -> Images {
+        Images::new(
+            Network::new(session),
+            session.pictures.clone(),
+            Default::default(),
+            Rc::new(Fonts::new()),
+        )
+    }
+
+    #[test]
+    fn hot_responsive_choices_only_rewrite_invalidated_entries() {
+        const LIVE: usize = 8192;
+        let session = Session::default();
+        let mut images = images(&session);
+        let mut document = Document::new();
+        let mut choices = Choices::default();
+        let screen = Screen { viewport: Viewport::screen(800.0, 600.0), scale: 1.0 };
+        let nodes: Vec<_> = (0..LIVE)
+            .map(|i| {
+                let node = document.create_element(
+                    "img",
+                    vec![
+                        Attribute::new("loading", "lazy"),
+                        Attribute::new("sizes", "auto, 100vw"),
+                        Attribute::new("srcset", format!("/small/{i} 200w, /large/{i} 400w")),
+                    ],
+                );
+                choices.fit(&document, node, 200.0);
+                node
+            })
+            .collect();
+        let no_probe = |_: &PictureChoice| -> Option<PictureSource> {
+            panic!("an unchanged choice with no fallback needs no image lookup")
+        };
+        for &node in &nodes {
+            let choice = choices.of(&document, node, screen, &mut images, no_probe).unwrap();
+            assert!(choice.address.starts_with("/small/"));
+            assert_eq!(choice.density, 1.0);
+        }
+        assert!(choices.take_changes(screen));
+        assert_eq!(choices.choice_writes, LIVE);
+        for _ in 0..16 {
+            for &node in &nodes {
+                let choice = choices.of(&document, node, screen, &mut images, no_probe).unwrap();
+                assert!(choice.address.starts_with("/small/"));
+            }
+            assert!(!choices.take_changes(screen));
+        }
+        assert_eq!(choices.choice_writes, LIVE);
+
+        // A sparse width change keeps the URL but invalidates its density.
+        for &node in nodes.iter().step_by(32) {
+            choices.fit(&document, node, 100.0);
+        }
+        assert!(choices.take_changes(screen));
+        for (i, &node) in nodes.iter().enumerate() {
+            let choice = choices.of(&document, node, screen, &mut images, no_probe).unwrap();
+            let changed = i % 32 == 0;
+            assert_eq!(choice.density, if changed { 2.0 } else { 1.0 });
+            assert_eq!(choices.take_next(node).is_some(), changed);
+            assert!(choices.take_next(node).is_none());
+        }
+        assert_eq!(choices.choice_writes, LIVE + LIVE / 32);
+        assert!(!choices.take_changes(screen));
+        assert!(!images.is_pending());
+    }
+
+    #[test]
+    fn lazy_reselection_only_probes_the_cache_for_a_fallback() {
+        let session = Session::default();
+        let mut images = images(&session);
+        let mut document = Document::new();
+        let node = document.create_element(
+            "img",
+            vec![
+                Attribute::new("loading", "lazy"),
+                Attribute::new("srcset", "/first 200w, /second 400w"),
+            ],
+        );
+        let mut choices = Choices::default();
+        let screen = |width| Screen { viewport: Viewport::screen(width, 100.0), scale: 1.0 };
+        let first = choices.of(&document, node, screen(200.0), &mut images, |_| None).unwrap();
+        assert_eq!(first.address, "/first");
+        let source = PictureSource::from(spook_net::Url::parse("data:,deferred").unwrap());
+        let second = choices.of(&document, node, screen(400.0), &mut images, |old| {
+            assert_eq!(old.address, "/first");
+            Some(source.clone())
+        });
+        assert_eq!(second.unwrap().address, "/second");
+        assert!(images.known(&source).is_none());
+        assert!(!images.is_pending());
+        assert_eq!(choices.take_next(node).unwrap().address, "/second");
+        assert!(choices.take_next(node).is_none());
+    }
 
     #[test]
     fn large_live_sets_amortize_sweeps_and_hits_reclaim_removed_nodes() {
         const LIVE: usize = 16_384;
         let session = Session::default();
-        let mut images = Images::new(
-            Network::new(&session),
-            session.pictures.clone(),
-            Default::default(),
-            Rc::new(Fonts::new()),
-        );
+        let mut images = images(&session);
         let mut document = Document::new();
         let mut choices = Choices::default();
         let screen = Screen { viewport: Viewport::screen(800.0, 600.0), scale: 1.0 };

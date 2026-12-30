@@ -941,6 +941,29 @@ fn lazy_source_replacement_survives_a_move_and_only_loads_the_eager_selection() 
 }
 
 #[test]
+fn repeated_responsive_reads_promote_a_finished_replacement_without_another_resize() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!("<img id=photo sizes='100vw' srcset=\"{SMALL_IMAGE} 200w, / 400w\">"),
+    );
+    page.wait();
+    let shown = run(&mut page, "photo.currentSrc");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/"));
+    for _ in 0..16 {
+        assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+        assert_eq!(run(&mut page, "[photo.naturalWidth,photo.offsetWidth].join()"), "20,20");
+    }
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "load:20,load:40");
+    assert_eq!(run(&mut page, "photo.currentSrc"), server.url.as_str());
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.offsetWidth].join()"), "40,40");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
 fn resizing_back_to_the_displayed_image_discards_the_pending_load_event() {
     for markup in [
         format!(
