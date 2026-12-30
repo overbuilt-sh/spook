@@ -507,22 +507,26 @@ impl Lines {
         let base = classes.apply(inherited, &cue.language, &[]);
         let resolve = |span: &webvtt::CaptionSpan| {
             let mut language = cue.language.as_str();
-            let Some((inner, ancestors)) = span.scopes.split_last() else {
+            if span.scopes.is_empty() {
                 return classes.apply_timed(inherited, language, &[], None, span.past);
-            };
-            let mut style = base;
-            for scope in ancestors {
-                language = scope.language.as_deref().unwrap_or(language);
-                // Children inherit the resolved ink, not the voice attribute.
-                style = classes.apply_node(style, language, &scope.classes, scope.voice.as_deref());
             }
-            classes.apply_timed(
-                style,
-                inner.language.as_deref().unwrap_or(language),
-                &inner.classes,
-                inner.voice.as_deref(),
-                span.past,
-            )
+            let mut style = base;
+            for (index, scope) in span.scopes.iter().enumerate() {
+                language = scope.language.as_deref().unwrap_or(language);
+                // Markup acts on inherited values before declarations on this
+                // node. Leave absent values to styled_font and the inline flags
+                // so they still use the actual cue face, including track rules.
+                match scope.tag {
+                    "b" => style.weight = style.weight.map(|weight| weight.max(700)),
+                    "i" => style.slant = style.slant.map(|_| FontStyle::Italic),
+                    "u" => style.underline = style.underline.map(|_| true),
+                    _ => {}
+                }
+                let past = if index + 1 == span.scopes.len() { span.past } else { None };
+                let voice = scope.voice.as_deref();
+                style = classes.apply_tag(style, scope.tag, language, &scope.classes, voice, past);
+            }
+            style
         };
         let spans: Vec<_> = cue.spans.iter().map(resolve).collect();
         let styled = Styled { cue, base, spans: &spans };
@@ -933,6 +937,54 @@ mod tests {
     }
 
     #[test]
+    fn responsive_tag_emphasis_uses_the_authored_face_and_row_advance() {
+        let fonts = Fonts::new();
+        let cue = webvtt::Caption::parse(
+            "<lang en><b><i><u>A</u></i></b><b.flat>B</b>C</lang>",
+            Settings::default(),
+        );
+        let rules = CueClasses::from_webvtt(&[
+            "@media (max-height: 400px) {
+                ::cue(lang) { font-weight: normal; font-style: normal; text-decoration: none }
+                ::cue(b.flat) { font-weight: normal }
+            }".into(),
+        ]);
+        let caption = Caption::new(vec![(cue, rules)]);
+        let draw = |height, line_height, step| {
+            let mut root = ComputedStyle::default();
+            root.font_family = [FontFamily::Monospace].into();
+            root.font_size = 14.0;
+            root.line_height = line_height;
+            let parts = spook_css::Parts {
+                cue: Some(root.into()),
+                cue_sized: true,
+                cue_family: true,
+                cue_line_height: true,
+                ..Default::default()
+            };
+            let mut style = ComputedStyle::default();
+            style.parts = Some(parts.into());
+            let film = (Radii::default(), Viewport::screen(800.0, height));
+            caption.draw([0.0, 0.0, 320.0, 240.0], film, 0.0, &style, &fonts, &mut Vec::new());
+            let cache = caption.layout.borrow();
+            let lines = cache.as_ref().unwrap();
+            assert_eq!(lines.geometry.step, step);
+            assert_eq!(lines.boxes[0].placed.unwrap()[3], step);
+            let runs = &lines.boxes[0].rows[0].runs;
+            let first = styled_font(&lines.font, runs[0].style, runs[0].scoped);
+            assert_eq!(&*first.families, &[FontFamily::Monospace]);
+            assert_eq!((first.size, first.weight, first.style), (14.0, 700, FontStyle::Italic));
+            assert!(runs[0].underline.is_some());
+            assert_eq!(runs[0].shaped.width, fonts.shape(&first, "A").width);
+            styled_font(&lines.font, runs[1].style, runs[1].scoped).weight
+        };
+        assert_eq!(draw(500.0, LineHeight::Number(2.0), 28.0), 700);
+        assert_eq!(draw(300.0, LineHeight::Number(2.0), 28.0), 400);
+        assert_eq!(draw(300.0, LineHeight::Px(22.0), 22.0), 400);
+        assert_eq!(draw(500.0, LineHeight::Px(22.0), 22.0), 700);
+    }
+
+    #[test]
     fn cue_font_changes_refresh_layout_and_preserve_inline_emphasis() {
         let fonts = Fonts::new();
         let text = webvtt::Caption::parse("A<b>B</b><i>C</i>", Settings::default());
@@ -1017,6 +1069,31 @@ mod tests {
         let DisplayItem::Rect { rect, color, .. } = &items[2] else { panic!("missing underline") };
         assert_eq!((rect[0], rect[2], *color), (start, middle, ink));
         assert!(rect[1] >= 20.0 && rect[1] + rect[3] <= 25.0);
+    }
+
+    #[test]
+    fn tag_rules_follow_nested_cue_nodes_and_restore_parent_ink() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let cue = webvtt::Caption::parse(
+            "<lang fr>A<b>B<i>C</i>D</b><u>E</u><ruby>字<rt>じ</ruby>F</lang>G",
+            Settings::default(),
+        );
+        let rules = CueClasses::from_webvtt(&[
+            "::cue(lang) { color: green } ::cue(b) { color: red }
+             ::cue(i) { color: blue } ::cue(u) { text-decoration: none }
+             ::cue(ruby) { color: blue } ::cue(rt) { color: red }".into(),
+        ]);
+        let rows = Lines::wrap(&font, 1000.0, &fonts, &cue, 1, &rules);
+        let runs = &rows[0].runs;
+        let green = Some(Color::rgb(0, 128, 0));
+        let red = Some(Color::rgb(255, 0, 0));
+        let blue = Some(Color::rgb(0, 0, 255));
+        let colors: Vec<_> = runs.iter().map(|run| run.scoped.color).collect();
+        assert_eq!(colors, [green, red, blue, red, green, blue, red, green, None]);
+        assert!(runs[2].style.bold && runs[2].style.italic);
+        assert!(runs[4].style.underline && runs[4].underline.is_none());
+        assert_eq!(&*runs[6].shaped.text, "じ");
     }
 
     #[test]
