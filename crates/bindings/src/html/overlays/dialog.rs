@@ -3,8 +3,8 @@
 use super::close_watcher::{self, Closes};
 use super::popover;
 use super::{
-    Kind, NOT_NOW, Problem, Request, before_toggle, flat_ancestors, focused_with, is_focus_in, or_throw,
-    overlay, owner, queue_toggle, within,
+    Kind, NOT_NOW, Problem, Request, before_toggle, flat_ancestors, focused_with, or_throw, overlay, owner,
+    queue_toggle, within,
 };
 use crate::dom::{events, mutation};
 use crate::html::{autofocus, focus, html_name, is_shown};
@@ -157,6 +157,20 @@ pub fn focus_inside(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// In the dialog's document the focus anchor for a child document is its
+/// frame. Keep the actual shadow descendant rather than retargeting to a host.
+fn contains_focus(cx: &Cx, node: NodeId) -> bool {
+    let document = owner(cx, node);
+    let mut anchor = cx.world.document.borrow().interaction().focused;
+    while let Some(current) = anchor {
+        if owner(cx, current) == document {
+            return cx.world.document.borrow().is_shadow_including_ancestor(node, current);
+        }
+        anchor = cx.world.window_for(current).and_then(|window| window.navigable.container);
+    }
+    false
+}
+
 /// <https://html.spec.whatwg.org/multipage/interactive-elements.html#close-the-dialog>
 pub fn close(cx: &mut Cx, node: NodeId, value: Option<String>, source: Option<NodeId>) {
     if !is_open(cx, node) {
@@ -182,8 +196,13 @@ pub fn close(cx: &mut Cx, node: NodeId, value: Option<String>, source: Option<No
         overlay.request = None;
         overlay.previous.take()
     });
-    if let Some(previous) = previous.filter(|_| was_modal || is_focus_in(cx, node)) {
+    if let Some(previous) = previous.filter(|_| was_modal || contains_focus(cx, node)) {
         focus::run(cx, previous);
+    }
+    // A missing or inert return target can leave focus in the closed dialog.
+    // Let rendering recheck visibility instead of blurring synchronously.
+    if contains_focus(cx, node) {
+        cx.world.embedder.wake_for_frame();
     }
     cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "close", false, false));
 }
