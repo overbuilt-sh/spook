@@ -5,11 +5,11 @@ use super::history;
 use super::policy;
 use super::script::{self, AnyParser};
 use super::trusted_types::{self, Kind};
-use crate::dom::{document::new_document, mutation};
+use crate::dom::{document::new_document, mutation, node::locate_namespace};
 use crate::embedder;
 use crate::webidl::Member::{self, Attr, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_dom::{Element, NodeData, NodeId};
+use spook_dom::{Element, Namespace, NodeData, NodeId};
 use spook_html::Options;
 use spook_js::{JsResult, Value};
 use std::rc::Rc;
@@ -32,7 +32,9 @@ pub const DOM_PARSER: Interface = interface("DOMParser")
         let sink = "DOMParser parseFromString";
         let text = trusted_types::check(cx, Some(from), Kind::Html, given, sink)?;
         let document = parse_for(cx, &text, &kind, is_html, from);
-        cx.wrap(document)
+        // DOMParser creates a Document even when its parsing mode is XML.
+        let interface = cx.world.interface_id("Document");
+        Ok(cx.world.clone().wrap_as(cx.vm, document, interface, None))
     })]);
 
 /// A document of its own that has the address of another one.
@@ -143,14 +145,22 @@ fn declarations(cx: &Cx, node: NodeId) -> Vec<(String, String)> {
     around.reverse();
     let mut found = Vec::new();
     for element in around.into_iter().filter_map(|n| document.element(n)) {
-        let prefix = element.prefix.as_deref().unwrap_or("").to_owned();
-        found.push((prefix, element.namespace.uri().unwrap_or("").to_owned()));
         for attribute in &element.attributes {
+            if attribute.namespace.as_deref() != Some(Namespace::XMLNS) {
+                continue;
+            }
             if attribute.name == "xmlns" {
                 found.push((String::new(), attribute.value.clone()));
             } else if attribute.prefix() == Some("xmlns") {
                 found.push((attribute.local_name().to_owned(), attribute.value.clone()));
             }
+        }
+        // As in lookupNamespaceURI, the element's own non-null namespace
+        // wins over an attribute for the same prefix. The parser looks back
+        // from the last binding, and a null namespace adds no binding.
+        if let Some(uri) = element.namespace.uri() {
+            let prefix = element.prefix.as_deref().unwrap_or("");
+            found.push((prefix.to_owned(), uri.to_owned()));
         }
     }
     found
@@ -268,20 +278,37 @@ fn set_shadow(cx: &mut Cx, root: NodeId, markup: &str, shadow_roots: bool) -> Js
 }
 
 pub fn serialize_children(cx: &mut Cx, node: NodeId) -> JsResult<String> {
-    let document = cx.world.document.borrow();
-    if !document.kind(node).xml {
-        return Ok(spook_html::serialize_children(&document, node, &|_| false));
+    let markup = {
+        let document = cx.world.document.borrow();
+        if !document.kind(node).xml {
+            return Ok(spook_html::serialize_children(&document, node, &|_| false));
+        }
+        let context = crate::dom::shadow::host_of(&document, node).unwrap_or(node);
+        let default = locate_namespace(&document, context, None).is_some();
+        document
+            .children(inside(cx, node))
+            .map(|n| spook_html::serialize_xml_fragment(&document, n, default))
+            .collect::<Result<String, _>>()
+    };
+    match markup {
+        Ok(markup) => Ok(markup),
+        Err(error) => cx.throw("InvalidStateError", error),
     }
-    Ok(document.children(node).map(|n| spook_html::serialize_xml(&document, n)).collect())
 }
 
 fn serialize_node(cx: &mut Cx, node: NodeId) -> JsResult<String> {
-    let document = cx.world.document.borrow();
-    Ok(if document.kind(node).xml {
-        spook_html::serialize_xml(&document, node)
-    } else {
-        spook_html::serialize(&document, node, &|_| false)
-    })
+    let markup = {
+        let document = cx.world.document.borrow();
+        if !document.kind(node).xml {
+            return Ok(spook_html::serialize(&document, node, &|_| false));
+        }
+        let default = document.parent_element(node).and_then(|p| locate_namespace(&document, p, None));
+        spook_html::serialize_xml_fragment(&document, node, default.is_some())
+    };
+    match markup {
+        Ok(markup) => Ok(markup),
+        Err(error) => cx.throw("InvalidStateError", error),
+    }
 }
 
 fn get_html(cx: &mut Cx) -> JsResult {

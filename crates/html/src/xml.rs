@@ -75,9 +75,13 @@ pub fn parse_xml_fragment(
 ) -> Result<NodeId, &'static str> {
     let target = document.create(NodeData::Fragment);
     let mut parser = XmlParser::new(xml, target);
-    let bind =
-        |(prefix, uri): &(String, String)| (prefix.clone(), (!uri.is_empty()).then_some(uri.as_str().into()));
-    parser.bindings.extend(declarations.iter().map(bind));
+    // The reserved prefixes always have their built-in meanings, even if a
+    // script has changed a declaration on the context element.
+    for (prefix, uri) in declarations {
+        if !matches!(prefix.as_str(), "xml" | "xmlns") {
+            parser.bindings.push((prefix.clone(), (!uri.is_empty()).then_some(uri.as_str().into())));
+        }
+    }
     while parser.run(document) != Step::Done {}
     match parser.error {
         Some(error) => {
@@ -97,7 +101,7 @@ impl XmlParser {
     /// Parses into `target`, a document node or a fragment.
     pub fn new(xml: &str, target: NodeId) -> Self {
         Self {
-            input: normalize_newlines(xml.strip_prefix('\u{feff}').unwrap_or(xml)),
+            input: normalize_newlines(xml),
             position: 0,
             target,
             open: Vec::new(),
@@ -151,7 +155,7 @@ impl XmlParser {
 
     fn take_until(&mut self, end: &str) -> Outcome<String> {
         let found = self.rest().find(end).ok_or("Something is not closed")?;
-        let text = self.rest()[..found].to_owned();
+        let text = xml_text(&self.rest()[..found])?;
         self.position += found + end.len();
         Ok(text)
     }
@@ -185,8 +189,14 @@ impl XmlParser {
     /// Reads one piece of markup or text. Returns a script that just ended.
     fn item(&mut self, document: &mut Document) -> Outcome<Option<NodeId>> {
         let is_document = matches!(document.data(self.target), Some(NodeData::Document(_)));
+        let at_start = is_document && self.position == 0;
+        if at_start {
+            self.eat("\u{feff}");
+        }
         let at_top = self.open.is_empty();
         let parent = self.open.last().map_or(self.target, |open| open.node);
+        // All children of an XHTML template belong to its content fragment.
+        let parent = document.element(parent).and_then(|e| e.extra.as_ref()?.content).unwrap_or(parent);
         if self.position == self.input.len() {
             self.done = true;
             if !at_top {
@@ -194,10 +204,7 @@ impl XmlParser {
             }
             return if is_document && !self.has_root { Err("There is no root element") } else { Ok(None) };
         }
-        if self.position == 0
-            && self.rest().starts_with("<?xml")
-            && !self.rest()[5..].starts_with(is_name_char)
-        {
+        if at_start && self.rest().starts_with("<?xml") && self.rest()[5..].starts_with(is_space) {
             self.take_until("?>")?;
             return Ok(None);
         }
@@ -217,6 +224,9 @@ impl XmlParser {
             let target = self.name()?;
             if target.eq_ignore_ascii_case("xml") {
                 return Err("An XML declaration is not at the start");
+            }
+            if target.contains(':') {
+                return Err("A processing instruction target contains a colon");
             }
             let spaced = self.skip_space();
             let data = self.take_until("?>")?;
@@ -245,7 +255,7 @@ impl XmlParser {
             return self.start_tag(document, parent);
         } else {
             let end = self.rest().find('<').unwrap_or(self.rest().len());
-            let raw = self.rest()[..end].to_owned();
+            let raw = xml_text(&self.rest()[..end])?;
             if raw.contains("]]>") {
                 return Err("Text contains ]]>");
             }
@@ -312,15 +322,12 @@ impl XmlParser {
 
     fn reference(&mut self, name: &str, out: &mut String, depth: usize) -> Outcome<()> {
         if let Some(number) = name.strip_prefix('#') {
-            let code = match number.strip_prefix('x') {
-                Some(digits) => u32::from_str_radix(digits, 16),
-                None => number.parse(),
-            };
-            let is_allowed =
-                |c: &char| !c.is_control() || matches!(c, '\t' | '\n' | '\r' | '\u{7f}'..='\u{9f}');
-            out.push(
-                code.ok().and_then(char::from_u32).filter(is_allowed).ok_or("A character is not valid")?,
-            );
+            let (digits, radix) = number.strip_prefix('x').map_or((number, 10), |digits| (digits, 16));
+            if digits.starts_with('+') {
+                return Err("A character reference contains a sign");
+            }
+            let code = u32::from_str_radix(digits, radix).ok().and_then(char::from_u32);
+            out.push(code.filter(|&c| is_xml_char(c)).ok_or("A character is not valid")?);
             return Ok(());
         }
         let predefined = match name {
@@ -443,8 +450,8 @@ impl XmlParser {
                     return Ok(());
                 }
                 Some(_) => {
-                    let next = self.rest().chars().next().map_or(1, char::len_utf8);
-                    self.position += next;
+                    let next = self.rest().chars().next().filter(|&c| is_xml_char(c));
+                    self.position += next.ok_or("A character is not valid")?.len_utf8();
                 }
                 None => return Err("A declaration is not closed"),
             }
@@ -486,13 +493,17 @@ impl XmlParser {
         };
         let outer_bindings = self.bindings.len();
         for (name, value) in &raw {
-            let prefix = if name == "xmlns" { "" } else { name.strip_prefix("xmlns:").unwrap_or("xmlns") };
-            if prefix != "xmlns" {
-                if value.is_empty() && !prefix.is_empty() {
-                    return Err("A prefix stands for nothing");
-                }
-                self.bindings.push((prefix.to_owned(), (!value.is_empty()).then_some(value.as_str().into())));
+            let prefix = if name == "xmlns" {
+                ""
+            } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+                prefix
+            } else {
+                continue;
+            };
+            if !valid_binding(prefix, value) {
+                return Err("A namespace declaration is not valid");
             }
+            self.bindings.push((prefix.to_owned(), (!value.is_empty()).then_some(value.as_str().into())));
         }
         let mut attributes: Vec<Attribute> = Vec::new();
         for (name, value) in raw {
@@ -512,10 +523,10 @@ impl XmlParser {
             attributes.push(attribute);
         }
         let (prefix, local) = split_name(&name)?;
-        let namespace = match prefix {
-            Some(prefix) => self.lookup(prefix)?,
-            None => self.lookup("").unwrap_or(None),
-        };
+        if prefix == Some("xmlns") {
+            return Err("An element cannot use the xmlns prefix");
+        }
+        let namespace = self.lookup(prefix.unwrap_or(""))?;
         let mut element = Element {
             namespace: Namespace::from_uri(namespace.as_deref().unwrap_or("")),
             prefix: prefix.map(Into::into),
@@ -530,9 +541,7 @@ impl XmlParser {
             element.extra_mut().parser_inserted =
                 matches!(document.data(self.target), Some(NodeData::Document(_)));
         }
-        // What is inside a template goes into its content.
-        let content = document.element(parent).and_then(|e| e.extra.as_ref()?.content);
-        let node = self.add(document, content.unwrap_or(parent), NodeData::Element(element));
+        let node = self.add(document, parent, NodeData::Element(element));
         self.has_root = true;
         if is_closed {
             self.bindings.truncate(outer_bindings);
@@ -547,8 +556,34 @@ impl XmlParser {
 
     fn lookup(&self, prefix: &str) -> Outcome<Option<Arc<str>>> {
         let found = self.bindings.iter().rev().find(|(known, _)| known == prefix);
-        found.map(|(_, uri)| uri.clone()).ok_or("A prefix is not declared")
+        match found {
+            Some((_, uri)) if prefix == "xmlns" || valid_binding(prefix, uri.as_deref().unwrap_or("")) => {
+                Ok(uri.clone())
+            }
+            None if prefix.is_empty() => Ok(None),
+            _ => Err("A prefix has no valid declaration"),
+        }
     }
+}
+
+/// <https://www.w3.org/TR/xml-names/#ns-decl>
+pub(crate) fn valid_binding(prefix: &str, uri: &str) -> bool {
+    prefix != "xmlns"
+        && uri != Namespace::XMLNS
+        && (prefix == "xml") == (uri == Namespace::XML)
+        && (prefix.is_empty() || !uri.is_empty())
+}
+
+/// <https://www.w3.org/TR/xml/#NT-Char>
+pub(crate) fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
+}
+
+fn xml_text(text: &str) -> Outcome<String> {
+    if !text.chars().all(is_xml_char) {
+        return Err("A character is not valid");
+    }
+    Ok(text.to_owned())
 }
 
 fn is_script(document: &Document, node: NodeId) -> bool {
