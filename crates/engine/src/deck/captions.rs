@@ -690,7 +690,10 @@ impl Caption {
             return;
         }
         let font = FontRequest {
-            families: [FontFamily::SystemUi, FontFamily::SansSerif].into(),
+            families: parts.filter(|p| p.cue_family).and(cue).map_or_else(
+                || [FontFamily::SystemUi, FontFamily::SansSerif].into(),
+                |c| c.font_family.clone(),
+            ),
             weight: cue.map_or(400, |c| c.font_weight),
             style: cue.map_or(FontStyle::Normal, |c| c.font_style),
             stretch: 100,

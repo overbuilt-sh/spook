@@ -1025,12 +1025,14 @@ impl StyleEngine {
             let root = Some(root.unwrap_or(&style));
             let mut bases: [Option<Rc<ComputedStyle>>; PARTS.len()] = Default::default();
             let mut cue_sized = false;
+            let mut cue_family = false;
             let styles = PARTS.iter().zip(&mut parts).zip(&mut bases).map(|((part, matched), base)| {
                 if *part == PseudoElement::Cue {
                     matched.retain(|(_, d)| {
                         matches!(
                             d.property,
                             Longhand::FontSize
+                                | Longhand::FontFamily
                                 | Longhand::FontWeight
                                 | Longhand::FontStyle
                                 | Longhand::Color
@@ -1043,6 +1045,7 @@ impl StyleEngine {
                         )
                     });
                     cue_sized = matched.iter().any(|(_, d)| d.property == Longhand::FontSize);
+                    cue_family = matched.iter().any(|(_, d)| d.property == Longhand::FontFamily);
                     // Preserve the document winners' priority for later
                     // comparison with each track. Their values are already
                     // on the computed cue, so they need no paint override.
@@ -1092,9 +1095,10 @@ impl StyleEngine {
             });
             let styles: Vec<_> = styles.collect();
             if effects.is_some() {
-                base.get_or_insert_with(|| style.clone()).parts = Parts::of(bases, cue_sized);
+                base.get_or_insert_with(|| style.clone()).parts = Parts::of(bases, cue_sized, cue_family);
             }
-            style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(|s| Parts::of(s, cue_sized));
+            style.parts =
+                <[_; PARTS.len()]>::try_from(styles).ok().and_then(|s| Parts::of(s, cue_sized, cue_family));
         }
         if !classes.is_empty() || !rules.is_empty() {
             let parent = style.parts.as_ref().and_then(|p| p.cue.as_deref()).unwrap_or(&style);
@@ -1323,7 +1327,11 @@ const CUE_DEFAULTS: [Declaration; 4] = [
 
 impl Parts {
     /// In the order of [`PARTS`].
-    fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()], cue_sized: bool) -> Option<Rc<Self>> {
+    fn of(
+        styles: [Option<Rc<ComputedStyle>>; PARTS.len()],
+        cue_sized: bool,
+        cue_family: bool,
+    ) -> Option<Rc<Self>> {
         let [
             before,
             after,
@@ -1351,6 +1359,7 @@ impl Parts {
             marker_columns: (0, None),
             cue,
             cue_sized,
+            cue_family,
             cue_classes: CueClasses::default(),
         };
         (parts != Self::default()).then(|| parts.into())

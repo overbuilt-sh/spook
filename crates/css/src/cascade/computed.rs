@@ -381,6 +381,8 @@ pub struct Parts {
     pub cue: Option<Rc<ComputedStyle>>,
     /// Without an explicit size, WebVTT sizes text relative to the video.
     pub cue_sized: bool,
+    /// Explicit ::cue family overrides the caption renderer's default face.
+    pub cue_family: bool,
     pub cue_classes: CueClasses,
 }
 
@@ -893,11 +895,11 @@ impl ComputedStyle {
     pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
         // An explicit size may equal the inherited font size while replacing
         // a different video-relative size in the caption painter.
-        let sized = |s: &Self| s.parts.as_ref().is_some_and(|parts| parts.cue_sized);
+        let cue_font = |s: &Self| s.parts.as_ref().map(|p| (p.cue_sized, p.cue_family)).unwrap_or_default();
         let classes = |s: &Self| s.parts.as_ref().map(|p| p.cue_classes.clone()).unwrap_or_default();
         // Neither the selected column nor scoped cue rules have a separate
         // display item whose transform can be updated in isolation.
-        if sized(self) != sized(other)
+        if cue_font(self) != cue_font(other)
             || classes(self) != classes(other)
             || self.marker_columns() != other.marker_columns()
         {

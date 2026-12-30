@@ -313,6 +313,25 @@ fn scoped_cues_and_marker_slots_survive_independent_selection_changes() {
 }
 
 #[test]
+fn explicit_cue_family_overrides_the_default_even_when_it_matches_the_video() {
+    let mut page = Page::new(
+        "video { font-family: monospace } video::cue { color:blue }
+         video.live::cue { font-family: monospace }",
+        "<video></video>",
+    );
+    let id = page.node("video");
+    let initial = page.styles.map().get(&id).unwrap().clone();
+    assert!(!initial.parts.as_ref().unwrap().cue_family);
+    page.document.element_mut(id).unwrap().attributes.push(Attribute::new("class", "live"));
+    page.update();
+    let live = page.styles.map().get(&id).unwrap();
+    let parts = live.parts.as_ref().unwrap();
+    assert!(parts.cue_family && !parts.cue_sized);
+    assert_eq!(parts.cue.as_ref().unwrap().font_family, live.font_family);
+    assert!(initial.turned_parts(live).is_none());
+}
+
+#[test]
 fn cue_and_marker_cascades_stay_independent_on_restyle() {
     let mut page = Page::new(
         "video { font-size:16px }

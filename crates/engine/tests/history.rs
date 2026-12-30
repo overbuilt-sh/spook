@@ -304,7 +304,11 @@ fn article_range_needs_a_visible_end_and_matching_suffix() {
     });
     let mut page = at(url.join("#intro:~:text=chapter,end,-here").unwrap());
     // Distinguish ordinary anchor fallback from both no scroll and a text match.
-    expect(&mut page, "scrollY > 0 && document.getElementById('intro').getBoundingClientRect().top === 0", "true");
+    expect(
+        &mut page,
+        "scrollY > 0 && document.getElementById('intro').getBoundingClientRect().top === 0",
+        "true",
+    );
 }
 
 #[test]
