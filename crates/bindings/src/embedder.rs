@@ -1101,6 +1101,11 @@ pub trait Embedder {
     /// A broken or removed source no longer supplies fallback layout dimensions.
     fn discard_picture_size(&self, _node: NodeId) {}
 
+    /// Intrinsic dimensions available before decoding, never pixels.
+    fn partial_picture_size(&self, _node: NodeId, _source: &PictureSource, _density: f64) -> Option<[f64; 2]> {
+        None
+    }
+
     fn picture(&self, source: &PictureSource) -> Picture;
 
     /// Whether a picture has loaded already. This does not ask for it.

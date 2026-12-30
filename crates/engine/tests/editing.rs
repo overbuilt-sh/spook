@@ -4112,6 +4112,56 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn partial_ordered_copy_pastes_with_the_source_ordinal_and_later_value_resets() {
+    let mut source = load(
+        "<div id=q contenteditable><ol id=list start=4 type=A data-private=omit>\
+         <li>before</li><li value=10>reset<ol><li>nested</li></ol></li>\n\
+         <li id=a onclick='bad()'><b>abc</b></li><li value=-2>middle</li>\
+         <li id=b>def</li><li>after</li></ol></div>",
+    );
+    run(
+        &mut source,
+        "q.focus(); const original=q.innerHTML, s=getSelection();
+         s.setBaseAndExtent(b.firstChild,2,a.firstChild.firstChild,1)",
+    );
+    let clip = source.copy(false).unwrap();
+    let expected =
+        "<ol start=\"11\" type=\"A\"><li><b>bc</b></li><li value=\"-2\">middle</li><li>de</li></ol>";
+    assert_eq!(clip.html.as_deref(), Some(expected));
+    assert_eq!(run(&mut source, "[q.innerHTML===original,s.direction].join()"), "true,backward");
+    let mut dest = load("<div id=q contenteditable></div>");
+    run(&mut dest, "q.focus(); getSelection().collapse(q,0)");
+    dest.paste(&clip);
+    assert_eq!(run(&mut dest, "q.innerHTML"), expected);
+    press(&mut dest, "z", COMMAND);
+    assert_eq!(run(&mut dest, "q.innerHTML"), "");
+    press(&mut dest, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut dest, "q.innerHTML"), expected);
+}
+
+#[test]
+fn list_copy_respects_reversed_defaults_and_omits_invalid_marker_attributes() {
+    for (tag, attrs, value, expected) in [
+        ("ol", "reversed", "bad", "<ol start=\"3\" reversed=\"\"><li>B</li><li>C</li></ol>"),
+        ("ol", "start=0 type=bad", "bad", "<ol><li>B</li><li>C</li></ol>"),
+        ("ol", "start=5", "0", "<ol start=\"0\"><li value=\"0\">B</li><li>C</li></ol>"),
+        ("ul", "start=9 reversed type=A", "7", "<ul><li>B</li><li>C</li></ul>"),
+    ] {
+        let mut page = load(&format!(
+            "<div id=q contenteditable><{tag} {attrs}><li>A</li><li value='{value}' start=2>B</li>\
+             <li>C</li><li>D</li></{tag}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const list=q.firstChild,s=getSelection(); s.setBaseAndExtent(list,1,list,3)",
+        );
+        assert_eq!(page.copy(false).unwrap().html.as_deref(), Some(expected), "{tag} {attrs}");
+        run(&mut page, "s.selectAllChildren(list.children[1])");
+        assert_eq!(page.copy(false).unwrap().html.as_deref(), Some("B"));
+    }
+}
+
+#[test]
 fn selected_table_cells_paste_with_their_section_and_without_unselected_neighbors() {
     for (section, cell) in [("thead", "th"), ("tbody", "td"), ("tfoot", "td")] {
         let mut source = load(&format!(

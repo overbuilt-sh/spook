@@ -230,7 +230,7 @@ pub fn paint(
     let pictures = |picture: Picture| {
         let image = pictures(picture);
         let count = match &image {
-            None | Some(Image::Awaited) => &waiting,
+            None | Some(Image::Awaited(_)) => &waiting,
             Some(image) if image.changes() => &odd,
             _ => return image,
         };

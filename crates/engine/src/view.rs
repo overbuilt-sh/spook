@@ -1283,7 +1283,7 @@ impl View {
                     Some(Image::Dense(inner, _)) => Some(inner.as_ref()),
                     other => other,
                 };
-                if matches!(source, Some(Image::Awaited)) {
+                if matches!(source, Some(Image::Awaited(_))) {
                     return known.get(&node).copied().or(size);
                 }
                 if let Some(size) = size {
@@ -1791,7 +1791,7 @@ impl View {
                     Some(images.vary(image, &passed))
                 }
                 Status::Loading if element.is_some_and(|(_, element)| element.is_html("img")) => {
-                    Some(Image::Awaited)
+                    Some(Image::Awaited(images.headers.get(&source).copied().unwrap_or_default()))
                 }
                 _ => None,
             };
@@ -4345,6 +4345,15 @@ impl Embedder for View {
         self.image_sizes.borrow_mut().remove(&node);
     }
 
+    fn partial_picture_size(&self, node: NodeId, source: &PictureSource, density: f64) -> Option<[f64; 2]> {
+        let size = *self.images.borrow().headers.get(source)?;
+        // A displayed image remains current until its replacement decodes.
+        if let Some(current) = self.image_sizes.borrow().get(&node) {
+            return Some([current.width?, current.height?].map(|side| f64::from(side).round()));
+        }
+        Some(size.map(|side| (f64::from(side) / density).round()))
+    }
+
     fn picture(&self, source: &PictureSource) -> PictureState {
         match self.images.borrow_mut().get(source) {
             Status::Loading => PictureState::Loading,
@@ -4396,7 +4405,7 @@ impl Embedder for View {
                 (picture, size)
             }
             Image::Vector(vector) => vector.pixels(scale)?,
-            Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited => return None,
+            Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited(_) => return None,
         };
         Some(Pixels { picture, size, is_shared })
     }

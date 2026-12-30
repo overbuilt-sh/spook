@@ -48,11 +48,16 @@ fn serve_as(kind: &'static str, headers: &'static str) -> Server {
                 let end = "Connection: close\r\n\r\n";
                 match path.as_str() {
                     "/redirect" => send(&format!("HTTP/1.1 302 Found\r\nLocation: /\r\n{end}")),
-                    "/" => {
+                    "/" | "/pixel.gif" | "/truncated.gif" => {
                         send(&format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{headers}{end}"));
                         let parts: &Receiver<&str> = &parts.lock().unwrap();
                         while let Some(part) = parts.recv().ok().filter(|part| !part.is_empty()) {
                             send(part);
+                        }
+                        if path == "/pixel.gif" {
+                            // One black pixel with a local color table on the logical screen.
+                            let frame = b",\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02\x44\x01\0;";
+                            let _ = stream.write_all(frame);
                         }
                     }
                     path if path.ends_with(".css") => {
@@ -115,6 +120,7 @@ fn with_frame(server: &Server, src: &str, attributes: &str) -> Page {
 const SMALL_IMAGE: &str =
     "data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/>";
 const LARGE_IMAGE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
+const GIF_SCREEN: &str = "GIF89a\x28\0\x14\0\0\0\0";
 
 fn responsive_page(server: &Server, markup: &str) -> Page {
     let mut page = Page::new(200.0, 100.0);
@@ -128,6 +134,61 @@ fn responsive_page(server: &Server, markup: &str) -> Page {
     );
     page.load_html(&html, Some(server.url.join("feed").unwrap()));
     page
+}
+
+#[test]
+fn a_gif_header_gives_dimensions_without_completing_the_image() {
+    for path in ["/pixel.gif", "/truncated.gif"] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(&server, &format!("<img id=photo src='{path}'>"));
+        wait_for(&mut page, |page| server.has_seen(path) && run(page, "typeof decode") == "function");
+        page.evaluate("decode('image'); 0").unwrap();
+        server.page.send(&GIF_SCREEN[..10]).unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "photo.naturalWidth"), "0");
+        server.page.send(&GIF_SCREEN[10..]).unwrap();
+        let state = "[photo.naturalWidth,photo.naturalHeight,photo.offsetWidth,photo.offsetHeight,
+                      photo.complete,log.length].join()";
+        wait_for(&mut page, |page| run(page, state) == "40,20,40,20,false,0");
+        server.page.send("").unwrap();
+        page.wait();
+        let expected = if path == "/pixel.gif" { "image:ok,load:40" } else { "error:0,image:EncodingError" };
+        assert_eq!(run(&mut page, "log.sort().join()"), expected);
+    }
+}
+
+#[test]
+fn a_shared_partial_gif_does_not_replace_the_displayed_size() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, &format!("<img id=photo src=\"{SMALL_IMAGE}\">"));
+    page.wait();
+    assert_eq!(run(&mut page, "photo.offsetWidth"), "20");
+    page.evaluate(
+        "log.length = 0; photo.src = '/pixel.gif';
+         const fresh = new Image(); fresh.src = photo.src; document.body.append(fresh); 0",
+    )
+    .unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "fresh.naturalWidth") == "40");
+    let state = "[photo.naturalWidth,photo.offsetWidth,photo.complete,log.length].join()";
+    assert_eq!(run(&mut page, state), "20,20,false,0");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, state), "40,40,true,1");
+}
+
+#[test]
+fn a_cross_origin_gif_does_not_publish_a_partial_size() {
+    let server = serve_as("image/gif", "");
+    let foreign = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, &format!("<img id=photo src='{}pixel.gif'>", foreign.url));
+    wait_for(&mut page, |_| foreign.has_seen("/pixel.gif"));
+    foreign.page.send(GIF_SCREEN).unwrap();
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+    foreign.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
 }
 
 #[test]

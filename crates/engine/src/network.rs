@@ -323,6 +323,66 @@ impl Network {
         })
     }
 
+    /// Observe a GIF's logical screen in the same buffer that goes to the
+    /// decoder. Keep preloads and non-local responses on the ordinary path.
+    pub fn load_gif(
+        &self,
+        request: Request,
+        header: impl FnOnce([u32; 2]) + Send + 'static,
+        done: impl FnOnce(Result<Response, Error>) + Send + 'static,
+    ) -> Option<Loading> {
+        if !matches!(request.url.scheme(), "http" | "https")
+            || !self.is_own(&request.url)
+            || lock(&self.early).contains_key(&self.key(&request))
+        {
+            return self.load_and_tell(request, done);
+        }
+        let load = Load::start(&request);
+        let origin = request.url.origin();
+        let loads = self.loads.clone();
+        let mut finish = Some(move |result: Result<Response, Error>| {
+            tell(&loads, load.end(&result));
+            done(result);
+        });
+        let mut header = Some(header);
+        let mut response = None;
+        Some(self.stream(request, move |event| match event {
+            Event::Start(head) => {
+                if head.kind != spook_net::ResponseKind::Basic
+                    || head.url.origin() != origin
+                    || head.redirected
+                    || head.status != 200
+                    || head.mime_type() != "image/gif"
+                {
+                    header = None;
+                }
+                response = Some(head);
+            }
+            Event::Data(bytes) => {
+                let Some(answer) = response.as_mut() else { return };
+                if bytes.len() as u64 > spook_net::MAX_BODY.saturating_sub(answer.body.len() as u64) {
+                    response = None;
+                    if let Some(finish) = finish.take() {
+                        finish(Err(Error::TooLarge));
+                    }
+                    return;
+                }
+                answer.body.extend_from_slice(&bytes);
+                if answer.body.len() >= 13
+                    && let Some(report) = header.take()
+                    && let Some(size) = Bitmap::gif_size(&answer.body)
+                {
+                    report(size);
+                }
+            }
+            Event::End(result) => {
+                if let Some(finish) = finish.take() {
+                    finish(result.and_then(|()| response.take().map(|head| *head).ok_or(Error::TooLarge)));
+                }
+            }
+        }))
+    }
+
     /// The same, blocking until it is complete.
     pub fn fetch_and_tell(&self, request: Request) -> Result<Response, Error> {
         wait(|done| self.load_and_tell(request, done))

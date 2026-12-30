@@ -1054,6 +1054,61 @@ fn table_context(tree: &Document, common: NodeId) -> &'static [&'static str] {
     }
 }
 
+// A range across sibling items omits the list itself. Count only direct
+// items, using the same integer and saturation rules as layout counters.
+fn list_context(tree: &Document, common: NodeId, start: Point) -> Option<spook_dom::Element> {
+    let list = tree.element(common)?;
+    if list.is_html("ul") {
+        return Some(spook_dom::Element::new("ul", Vec::new()));
+    }
+    if !list.is_html("ol") {
+        return None;
+    }
+    let offset = if start.0 == common {
+        start.1
+    } else {
+        let child = std::iter::once(start.0)
+            .chain(tree.ancestors(start.0))
+            .find(|node| tree.parent(*node) == Some(common))?;
+        tree.index_of(child)
+    };
+    let items = || {
+        tree.children(common).enumerate().filter_map(|(index, node)| {
+            let item = tree.element(node)?;
+            item.is_html("li").then_some((index, item))
+        })
+    };
+    let reversed = list.attr("reversed").is_some();
+    let number = |s: &str| s.trim().parse::<i32>().ok();
+    let mut ordinal = list.attr("start").and_then(number).unwrap_or_else(|| {
+        if reversed {
+            i32::try_from(items().count()).unwrap_or(i32::MAX)
+        } else {
+            1
+        }
+    });
+    for (index, item) in items() {
+        if let Some(value) = item.attr("value").and_then(number) {
+            ordinal = value;
+        }
+        if index >= offset as usize {
+            break;
+        }
+        ordinal = ordinal.saturating_add(if reversed { -1 } else { 1 });
+    }
+    let mut attrs = Vec::new();
+    if reversed || ordinal != 1 {
+        attrs.push(spook_dom::Attribute::new("start", ordinal.to_string()));
+    }
+    if reversed {
+        attrs.push(spook_dom::Attribute::new("reversed", ""));
+    }
+    if let Some(kind @ ("1" | "a" | "A" | "i" | "I")) = list.attr("type") {
+        attrs.push(spook_dom::Attribute::new("type", kind));
+    }
+    Some(spook_dom::Element::new("ol", attrs))
+}
+
 fn wrap_clipboard_contents(tree: &mut Document, fragment: NodeId, wrapper: NodeId) {
     let children: Vec<_> = tree.children(fragment).collect();
     for child in children {
@@ -1068,7 +1123,7 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
     let fragment = extract(cx, &range, Extract::Copy).ok()??;
     // cloneContents stops below the common ancestor. Restore only the
     // enclosing inline context, never unselected children or the editor.
-    let (wrappers, table) = {
+    let (wrappers, table, list) = {
         let tree = cx.world.document.borrow();
         let common = common_ancestor(&tree, &range);
         let host = crate::editing::host_of(&tree, start.0);
@@ -1109,7 +1164,7 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
                 wrappers.push(node);
             }
         }
-        (wrappers, table_context(&tree, common))
+        (wrappers, table_context(&tree, common), list_context(&tree, common, start))
     };
     for &node in &wrappers {
         let copy = mutation::clone(cx, node, node, false)?;
@@ -1128,6 +1183,21 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
         let data = NodeData::Element(spook_dom::Element::new(name, Vec::new()));
         let wrapper = mutation::create_in(cx, fragment, data);
         wrap_clipboard_contents(&mut cx.world.document.borrow_mut(), fragment, wrapper);
+    }
+    if let Some(list) = list {
+        let ordered = list.is_html("ol");
+        let wrapper = mutation::create_in(cx, fragment, NodeData::Element(list));
+        let mut tree = cx.world.document.borrow_mut();
+        let items: Vec<_> = tree.children(fragment).collect();
+        for item in items {
+            let Some(li) = tree.element_mut(item).filter(|e| e.is_html("li")) else { continue };
+            li.attributes.retain(|a| match a.name.as_str() {
+                "value" => ordered && a.value.trim().parse::<i32>().is_ok(),
+                "style" | "title" | "dir" | "lang" => true,
+                _ => false,
+            });
+        }
+        wrap_clipboard_contents(&mut tree, fragment, wrapper);
     }
     let base = cx.world.base_url(start.0);
     crate::html::clipboard::prepare_copy(&mut cx.world.document.borrow_mut(), fragment, &base);
