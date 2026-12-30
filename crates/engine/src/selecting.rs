@@ -590,7 +590,11 @@ impl Paragraph {
         let styles = view.styles.borrow();
         let style = |node: NodeId| styles.map().get(&node);
         let mut chain = document.flat_ancestors(node).skip(1);
-        let block = chain.find(|node| style(*node).is_none_or(|style| !is_in_line(style)));
+        // An inline editor can share a visual line with labels and other
+        // editors. Its words and line boundaries still end at the host.
+        let block = chain.find(|node| {
+            style(*node).is_none_or(|style| !is_in_line(style)) || document.is_editing_host(*node)
+        });
         let mut own = Self::default();
         let mut is_found = false;
         let mut work: Vec<NodeId> = Vec::new();
@@ -865,7 +869,14 @@ impl View {
                 run.point(document, if forward { places.last()?.1 } else { places.first()?.1 })
             }
             TextStep::Document => {
-                edge(*if forward { texts.order.last() } else { texts.order.first() }?, forward)
+                let node = if let Some(host) = spook_bindings::editing_host(document, from.0) {
+                    let mut visible =
+                        document.descendants(host).filter(|node| texts.of_node.contains_key(node));
+                    if forward { visible.last() } else { visible.next() }
+                } else {
+                    if forward { texts.order.last() } else { texts.order.first() }.copied()
+                };
+                edge(node?, forward)
             }
         }
     }

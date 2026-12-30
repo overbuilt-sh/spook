@@ -699,7 +699,8 @@ fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
         // Text that can be changed is not left.
         let tree = cx.world.document.borrow();
         *to != focus
-            && (!super::elements::is_editable(&tree, focus.0) || super::elements::is_editable(&tree, to.0))
+            && crate::editing::host_of(&tree, focus.0)
+                .is_none_or(|host| crate::editing::host_of(&tree, to.0) == Some(host))
     });
     if let Some(to) = to {
         if anchor == focus && !may_select(cx, anchor.0) {

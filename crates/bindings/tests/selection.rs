@@ -131,6 +131,19 @@ fn text_editors_keep_their_value_and_only_compatible_selections_on_type_changes(
 }
 
 #[test]
+fn a_sanitized_color_is_not_a_user_edit() {
+    let mut page = Page::new("<!doctype html><form id=f><input id=q name=shade type=color></form>", &[]);
+    let log = page.run(
+        "q.focus(); q.type='text';
+         console.log(q.value,q.hasAttribute('value'),document.activeElement===q,new FormData(f).get('shade'));
+         q.defaultValue='fresh';console.log(q.value);
+         q.type='color';q.value='#ffffff';q.type='text';q.defaultValue='later';console.log(q.value);
+         f.reset();console.log(q.value)",
+    );
+    assert_eq!(log, "#000000 false true #000000\nfresh\n#ffffff\nlater");
+}
+
+#[test]
 fn type_changes_separate_reflected_values_from_sanitized_defaults_and_user_edits() {
     let mut page = Page::new("<!doctype html><form id=f><input id=q value=abc name=msg></form>", &[]);
     let log = page.run(

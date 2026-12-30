@@ -661,6 +661,11 @@ impl Editor<'_, '_> {
         };
         loop {
             let before = self.child_before(node, offset);
+            // Walking out of an inline editor would put the caret in a
+            // neighboring label, or delete text in a different editor.
+            if offset == 0 && self.is_host(node) && self.is_inline(node) {
+                return;
+            }
             if offset == 0
                 && let Some(previous) = hidden(self, self.previous(node))
             {
@@ -812,6 +817,9 @@ impl Editor<'_, '_> {
         loop {
             let after = self.child(node, offset);
             let is_end = offset == self.length(node);
+            if is_end && self.is_host(node) && self.is_inline(node) {
+                return;
+            }
             if is_end && let Some(next) = hidden(self, self.next(node)) {
                 self.remove(next);
             } else if let Some(child) = hidden(self, after) {

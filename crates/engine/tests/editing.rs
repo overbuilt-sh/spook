@@ -1073,6 +1073,45 @@ fn selectionchange_reports_a_drag_and_hides_nonstandard_editor_offsets() {
 }
 
 #[test]
+fn home_end_and_deletion_stay_inside_the_inline_editor() {
+    let mut page = load(
+        "Label <span id=e contenteditable><b>X</b></span><span id=next contenteditable>Next</span> suffix",
+    );
+    let state = "const s=getSelection(); const show=()=>[e.contains(s.focusNode),s.focusOffset,
+                 s.isCollapsed,e.textContent,next.textContent].join();e.focus();show()";
+    assert_eq!(run(&mut page, state), "true,0,true,X,Next");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "show()"), "true,0,true,X,Next");
+    keys(&mut page, "End Delete");
+    assert_eq!(run(&mut page, "show()"), "true,1,true,X,Next");
+    press(&mut page, "ArrowRight", SHIFT);
+    assert_eq!(run(&mut page, "show()"), "true,1,true,X,Next");
+    keys(&mut page, "Home");
+    assert_eq!(run(&mut page, "show()"), "true,0,true,X,Next");
+    press(&mut page, "End", COMMAND);
+    assert_eq!(run(&mut page, "show()"), "true,1,true,X,Next");
+    run(&mut page, "e.onbeforeinput=ev=>ev.preventDefault()");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "show()"), "true,1,true,X,Next");
+    run(&mut page, "e.onbeforeinput=null");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "show()"), "true,0,true,,Next");
+}
+
+#[test]
+fn backspace_in_an_inline_editor_reports_the_deleted_letter_once() {
+    let mut page = load("prefix<span id=e contenteditable>X</span>suffix");
+    run(&mut page, "e.focus();let count=0;document.onselectionchange=()=>count++");
+    page.poll();
+    keys(&mut page, "End");
+    page.poll();
+    assert_eq!(run(&mut page, "count=0;getSelection().focusOffset"), "1");
+    keys(&mut page, "Backspace");
+    page.poll();
+    assert_eq!(run(&mut page, "[count,e.textContent,getSelection().focusNode===e].join()"), "1,,true");
+}
+
+#[test]
 fn selectionchange_reports_removing_the_only_letter_in_a_rich_editor() {
     let mut page = load("<div id=e contenteditable><b><i>x</i></b></div>");
     run(&mut page, "e.focus(); getSelection().collapse(e.querySelector('i').firstChild,1)");
