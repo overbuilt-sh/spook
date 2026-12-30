@@ -2731,10 +2731,22 @@ impl View {
                 laid.movers.stuck_by(next, Some(&shifts))
             };
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
+                // A visible sticky control can occupy the edge reserved for
+                // its header. Rows and outer scrollports retain their padding.
+                let [mut before, mut after] = padding[axis];
+                if place[axis] == Alignment::Focus && start >= from && start + size <= from + length {
+                    if stuck[axis] > 0.0 {
+                        before = 0.0;
+                    } else if stuck[axis] < 0.0 {
+                        after = 0.0;
+                    }
+                }
                 let (start, end) = (start - margins[0], start + size + margins[1]);
-                let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
+                let (from, to) = (from + before, from + length - after);
                 let place = match place[axis] {
-                    Alignment::CenterIfHidden if end <= from || start >= to => Alignment::Center,
+                    Alignment::CenterIfHidden | Alignment::Focus if end <= from || start >= to => {
+                        Alignment::Center
+                    }
                     place => place,
                 };
                 let by = match place {
@@ -2799,7 +2811,8 @@ impl View {
             // Target only groups reached by this request, even if several
             // columns share the same clamped destination.
             if let (Some(host), Some((node, _))) = (target, element) {
-                self.target_column(&laid, host, node, place == [Alignment::CenterIfHidden; 2]);
+                let conditional = place == [Alignment::Focus; 2] || place == [Alignment::CenterIfHidden; 2];
+                self.target_column(&laid, host, node, conditional);
             }
             // The boundary is the box itself, even if the target is already
             // aligned or the scroll range clamps the requested movement.

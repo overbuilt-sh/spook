@@ -245,7 +245,7 @@ pub fn focus(cx: &mut Cx) -> JsResult {
             if frames.is_empty() {
                 view.reveal(node);
             } else {
-                view.scroll_into_view_through(node, [Alignment::CenterIfHidden; 2], Behavior::Auto, &frames);
+                view.scroll_into_view_through(node, [Alignment::Focus; 2], Behavior::Auto, &frames);
             }
         }
     }
