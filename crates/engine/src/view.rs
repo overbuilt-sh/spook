@@ -2970,6 +2970,11 @@ impl Embedder for View {
                 return;
             }
         }
+        if let Navigation::ForgetInside { steps, current } = &navigation {
+            let (count, index) = self.history.get();
+            let before = steps.partition_point(|step| step <= current);
+            self.history.set((count.saturating_sub(steps.len()).max(1), index.saturating_sub(before)));
+        }
         if matches!(navigation, Navigation::SameDocument { replace: false, .. } | Navigation::Inside { .. }) {
             let (_, index) = self.history.get();
             let count = (index + 2).min(MAX_STEPS);

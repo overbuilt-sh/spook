@@ -201,6 +201,11 @@ pub enum Navigation {
     Inside {
         step: u64,
     },
+    /// Steps contributed by a frame that has been discarded, in order.
+    ForgetInside {
+        steps: Vec<u64>,
+        current: u64,
+    },
     /// What `navigation` stores with the current entry.
     Note {
         own: State,
