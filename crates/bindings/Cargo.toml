@@ -17,6 +17,7 @@ spook-animation.workspace = true
 brotli.workspace = true
 brotli-decompressor.workspace = true
 flate2.workspace = true
+icu_properties.workspace = true
 indexmap.workspace = true
 spook-css.workspace = true
 spook-crypto.workspace = true

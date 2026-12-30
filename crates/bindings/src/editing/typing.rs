@@ -192,7 +192,17 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     let mut range = (start, end);
     if is_caret {
         let to = cx.view_of(start.0).text_step(start, step, forward);
-        let to = to.filter(|to| is_within(cx, host, (*to, *to))).unwrap_or(start);
+        let mut to = to.filter(|to| is_within(cx, host, (*to, *to))).unwrap_or(start);
+        // For a combining sequence the caret may travel farther than a
+        // Backspace deletes. Tell listeners exactly which units will go.
+        if step == TextStep::Letter
+            && !forward
+            && to.0 == start.0
+            && to.1 < start.1
+            && let Some(value) = cx.world.document.borrow().text(start.0)
+        {
+            to.1 = super::delete::backspace(value, start.1, true);
+        }
         range = if forward { (start, to) } else { (to, start) };
     }
     let is_letter = matches!(step, TextStep::Letter) || range.0 == range.1;

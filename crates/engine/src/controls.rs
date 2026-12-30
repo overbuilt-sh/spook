@@ -11,6 +11,7 @@ use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
 use spook_layout::{Fragment, FragmentContent, Rect, control_text, shown_offset, value_offset};
 use spook_text::{FontUnit, Fonts, OutlineCommand, TextShaper};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// `[x, y, width, height]` from the corner of the control's border box.
 type Area = [f32; 4];
@@ -248,9 +249,24 @@ pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]
     let on_line = || control.runs.iter().filter(|run| run.y == line);
     let run = on_line().rfind(|run| run.x <= x).or(on_line().next())?;
     let text = &control.text[run.start..run.end];
-    let distance = |at: usize| (control.place(run, run.start + at) - x).abs();
-    let places = text.char_indices().map(|(at, _)| at).chain([text.len()]);
-    let nearest = places.min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
+    // Measure the same prefixes as the painted caret. Shaping every prefix
+    // on every mouse move makes dragging across a long field quadratic.
+    let place = |at: usize| control.place(run, run.start + at);
+    let distance = |at| (place(at) - x).abs();
+    let mut places: Vec<_> = text.grapheme_indices(true).map(|(at, _)| at).collect();
+    places.push(text.len());
+    let nearest = if run.style.letter_spacing < 0.0 || run.style.word_spacing < 0.0 {
+        // Negative spacing can put a later caret before an earlier one.
+        places.into_iter().min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?
+    } else {
+        let earlier = |at: &usize| {
+            if run.reversed.is_some() { place(*at) > x } else { place(*at) < x }
+        };
+        let next = places.partition_point(earlier).min(places.len() - 1);
+        let before = places[next.saturating_sub(1)];
+        let after = places[next];
+        if distance(after) < distance(before) { after } else { before }
+    };
     let at = value_offset(document, node, &value, run.start + nearest);
     Some(value.get(..at)?.encode_utf16().count() as u32)
 }

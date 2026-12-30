@@ -5,6 +5,7 @@
 //! does by default, such as scrolling.
 
 pub(super) mod date;
+mod steps;
 pub(crate) mod undo;
 
 use super::capture::{self, Capture};
@@ -23,6 +24,7 @@ use spook_js::{Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
+use steps::word_around;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -1277,37 +1279,9 @@ fn submit_implicitly(cx: &mut Cx, node: NodeId) {
 
 // Editing text.
 
-fn word_around(text: &str, at: u32) -> (u32, u32) {
-    let units: Vec<char> = text.chars().flat_map(|c| std::iter::repeat_n(c, c.len_utf16())).collect();
-    let at = (at as usize).min(units.len().saturating_sub(1));
-    let Some(here) = units.get(at) else { return (0, 0) };
-    let kind = |c: &char| (c.is_alphanumeric() || *c == '_', c.is_whitespace());
-    let same = |c: &&char| kind(c) == kind(here);
-    let start = at - units[..at].iter().rev().take_while(same).count();
-    let end = at + units[at..].iter().take_while(same).count();
-    (start as u32, end as u32)
-}
-
-/// Marks that belong to the character before them.
-fn is_mark(c: char) -> bool {
-    matches!(u32::from(c), 0x300..=0x36F | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0x200D)
-}
-
 /// The next place a caret can be, or the end of the next word.
 pub fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
-    let (before, after) = text.split_at(crate::dom::text::byte(text, at));
-    let chars: Vec<char> = if forward { after.chars().collect() } else { before.chars().rev().collect() };
-    let is_word = |c: &&char| c.is_alphanumeric() || **c == '_';
-    let count = if word {
-        let gap = chars.iter().take_while(|c| !is_word(c)).count();
-        gap + chars[gap..].iter().take_while(is_word).count()
-    } else if forward {
-        1 + chars.iter().skip(1).take_while(|c| is_mark(**c)).count()
-    } else {
-        1 + chars.iter().take_while(|c| is_mark(**c)).count()
-    };
-    let length: u32 = chars.iter().take(count).map(|c| c.len_utf16() as u32).sum();
-    if forward { at + length } else { at - length }
+    steps::travel(text, at, forward, word).1
 }
 
 /// What a key does in a text control.
@@ -1367,14 +1341,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         "End" => Some(line_end(caret)),
         "ArrowUp" if !is_area || modifiers.meta => Some(0),
         "ArrowDown" if !is_area || modifiers.meta => Some(length(&text)),
-        "ArrowUp" => {
-            let from = line_start(caret);
-            Some(if from == 0 { 0 } else { (line_start(from - 1) + caret - from).min(from - 1) })
-        }
-        "ArrowDown" => {
-            let (from, to) = (line_start(caret), line_end(caret));
-            Some(if to == length(&text) { to } else { (to + 1 + caret - from).min(line_end(to + 1)) })
-        }
+        "ArrowUp" | "ArrowDown" => Some(steps::another_line(&text, caret, key.key == "ArrowDown")),
         _ => None,
     };
     if let Some(at) = target {
@@ -1418,8 +1385,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
             } else if modifiers.meta && !forward {
                 (line_start(start), start)
             } else {
-                let other = step(&text, start, forward, by_word);
-                (start.min(other), start.max(other))
+                let (at, other) = steps::travel(&text, start, forward, by_word);
+                (at.min(other), at.max(other))
             };
             let kind = match (forward, by_word) {
                 (true, true) => "deleteWordForward",

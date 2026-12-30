@@ -5,7 +5,9 @@ use super::Editor;
 use crate::dom::mutation;
 use crate::dom::range::{self, Point};
 use crate::dom::text;
+use icu_properties::{CodePointSetData, props::Emoji};
 use spook_dom::NodeId;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// How the selection is deleted.
 #[derive(Clone, Copy)]
@@ -26,6 +28,22 @@ const LONGEST_TEXT: usize = 256 << 10;
 const MOST_SPACES: usize = 1000;
 
 const NBSP: char = '\u{a0}';
+
+/// Backspace can remove the last mark of a letter in an editable document.
+/// A joined emoji, flag or keycap is a single deletion. Scripted `delete`
+/// continues to remove one code point.
+pub(super) fn backspace(value: &str, offset: u32, typed: bool) -> u32 {
+    let before = &value[..text::byte(value, offset)];
+    let Some(last) = before.chars().next_back() else { return 0 };
+    if typed && !last.is_ascii() {
+        let cluster = before.graphemes(true).next_back().unwrap_or_default();
+        let emoji = |c: char| !c.is_ascii() && CodePointSetData::new::<Emoji>().contains(c);
+        if last == '\u{20e3}' || cluster.starts_with(emoji) {
+            return offset.saturating_sub(text::length(cluster));
+        }
+    }
+    offset.saturating_sub(last.len_utf16() as u32)
+}
 
 /// Spaces that are all seen, though each one next to another or to the end of
 /// a line would not be:
@@ -625,9 +643,7 @@ impl Editor<'_, '_> {
         let to = if forward {
             crate::html::input::step(text, offset, true, false)
         } else {
-            // Only the last mark goes.
-            let before = &text[..text::byte(text, offset)];
-            offset - before.chars().next_back().map_or(1, |c| c.len_utf16() as u32)
+            backspace(text, offset, self.is_typed)
         };
         (node, to)
     }

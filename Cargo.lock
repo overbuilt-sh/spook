@@ -4130,6 +4130,7 @@ dependencies = [
  "brotli-decompressor",
  "flate2",
  "getrandom 0.4.4",
+ "icu_properties",
  "indexmap",
  "rustix 1.1.7",
  "sha1",

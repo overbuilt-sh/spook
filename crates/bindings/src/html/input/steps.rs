@@ -1,0 +1,87 @@
+//! Keyboard positions are between visible characters. Script selections are in
+//! UTF-16 units and can also be inside a character.
+
+use crate::dom::text::{byte, length};
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+/// First caret position at or after the requested offset, in bytes and units.
+/// Start at the preceding unit so a position inside a surrogate pair works too.
+fn edge(text: &str, at: u32) -> (usize, u32) {
+    if at == 0 {
+        return (0, 0);
+    }
+    if text.is_ascii() {
+        let end = (at as usize).min(text.len());
+        return (end, end as u32);
+    }
+    let mut cursor = GraphemeCursor::new(byte(text, at - 1), text.len(), true);
+    let end = cursor.next_boundary(text, 0).ok().flatten().unwrap_or(text.len());
+    (end, length(&text[..end]))
+}
+
+fn kind(letter: &str) -> (bool, bool) {
+    let c = letter.chars().next().unwrap_or_default();
+    (c.is_alphanumeric() || c == '_', c.is_whitespace())
+}
+
+/// A double click selects adjacent letters of the same kind. At the end of
+/// the field, use the last letter instead.
+pub(super) fn word_around(text: &str, at: u32) -> (u32, u32) {
+    let (pos, at) = edge(text, at);
+    let (before, after) = text.split_at(pos);
+    let right = after.graphemes(true);
+    let left = before.graphemes(true).rev();
+    let Some(here) = right.clone().next().or_else(|| left.clone().next()) else { return (0, 0) };
+    let class = kind(here);
+    let same = |letter: &&str| kind(letter) == class;
+    let from = left.take_while(same).map(length).sum::<u32>();
+    let to = right.take_while(same).map(length).sum::<u32>();
+    (at - from, at + to)
+}
+
+/// One letter, or the gap to the next word and that word.
+fn distance<'a>(letters: impl Iterator<Item = &'a str>, word: bool) -> u32 {
+    let mut in_word = false;
+    let mut units = 0;
+    for letter in letters {
+        if word {
+            let is_word = kind(letter).0;
+            if in_word && !is_word {
+                break;
+            }
+            in_word = is_word;
+        }
+        units += length(letter);
+        if !word {
+            break;
+        }
+    }
+    units
+}
+
+/// Both ends of a step, so deletion uses the same positions as movement.
+pub(super) fn travel(text: &str, at: u32, forward: bool, word: bool) -> (u32, u32) {
+    let (pos, at) = edge(text, at);
+    let next = if forward {
+        at + distance(text[pos..].graphemes(true), word)
+    } else {
+        at - distance(text[..pos].graphemes(true).rev(), word)
+    };
+    (at, next)
+}
+
+/// Keep the column in characters even when one line has longer UTF-16 sequences.
+pub(super) fn another_line(text: &str, at: u32, down: bool) -> u32 {
+    let (pos, _) = edge(text, at);
+    let (above, line) = text[..pos].rsplit_once('\n').map_or(("", &text[..pos]), |(a, b)| (a, b));
+    let column = line.graphemes(true).count();
+    let (start, next) = if down {
+        let Some((_, rest)) = text[pos..].split_once('\n') else { return length(text) };
+        (text.len() - rest.len(), rest.split('\n').next().unwrap_or_default())
+    } else {
+        let previous = above.rsplit('\n').next().unwrap_or_default();
+        (above.len() - previous.len(), previous)
+    };
+    let offset = next.grapheme_indices(true).nth(column).map_or(next.len(), |(i, _)| i);
+    length(&text[..start + offset])
+}
