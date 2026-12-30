@@ -2510,6 +2510,19 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
 }
 
 #[test]
+fn typing_does_not_insert_beside_an_unreplaceable_selection() {
+    let mut page = load("<p id=q contenteditable>abc<span id=locked contenteditable=false>def</span>ghi</p>");
+    run(&mut page, "q.focus();const s=getSelection(),a=q.firstChild,b=q.lastChild;
+        let edits=0,before=0;q.oninput=()=>edits++;q.onbeforeinput=()=>before++;
+        s.setBaseAndExtent(a,3,b,0)");
+    keys(&mut page, "a");
+    assert_eq!(run(&mut page, "[q.textContent,before,edits].join()"), "abcdefghi,1,0");
+    run(&mut page, "s.setBaseAndExtent(q,2,q,1);q.onbeforeinput=()=>s.setBaseAndExtent(a,1,a,2)");
+    keys(&mut page, "x");
+    assert_eq!(run(&mut page, "[q.textContent,edits].join()"), "axcdefghi,1");
+}
+
+#[test]
 fn keyboard_deletion_reports_consumed_paragraph_placeholders() {
     for key in ["Backspace", "Delete"] {
         for (tail, offset) in [("<br>", 1), ("<br>text", 0), ("<br><br>", 0)] {
