@@ -356,9 +356,9 @@ impl From<webvtt::Region> for Region {
 }
 
 impl Region {
-    fn redraw(&self, cx: &Cx) {
+    fn redraw(&self, cx: &mut Cx) {
         for node in self.viewers.borrow().iter().filter_map(Weak::upgrade) {
-            super::timeline::children_changed(cx, *node);
+            super::timeline::redraw_video(cx, *node);
         }
     }
 }

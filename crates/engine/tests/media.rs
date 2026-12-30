@@ -1766,14 +1766,16 @@ fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
     let mut page = load(serve(PAGE), None);
     let setup = "window.v = document.querySelector('video');
         if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        await new Promise(done => setTimeout(done, 0));
         window.c = v.textTracks[0].activeCues[0]; window.r = c.region; return r.id";
     assert_eq!(run(&mut page, setup), "r");
+    let frames = "v.getVideoPlaybackQuality().totalVideoFrames";
+    let before = page.evaluate(frames).unwrap();
+    let listen = "window.changes = 0; c.track.oncuechange = c.onenter = c.onexit = () => changes++";
+    page.evaluate(listen).unwrap();
     let check = |page: &mut Page, edit: &str, expected: Option<[usize; 4]>| {
-        let script = format!(
-            "{edit}; await new Promise(done => setTimeout(done, 0));
-            return document.elementFromPoint(96, 8) === v"
-        );
-        assert_eq!(run(page, &script), "true");
+        // Paint immediately, before a timer or media task can refresh the region.
+        page.evaluate(edit).unwrap();
         let mut pixels = vec![0; 200 * 100 * 4];
         page.render(&mut pixels, 200, 100, 1.0);
         let mut seen = false;
@@ -1787,12 +1789,24 @@ fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
             }
         }
         assert_eq!(seen, expected.is_some());
+        assert_eq!(page.evaluate("document.elementFromPoint(96, 8) === v").unwrap(), "true");
     };
     check(&mut page, "", Some([64, 0, 128, 32]));
     check(&mut page, "r.regionAnchorX = 100; r.viewportAnchorY = 50", Some([0, 48, 64, 80]));
     check(&mut page, "r.lines = 0", None);
     check(&mut page, "r.lines = 1; r.width = 25", Some([32, 48, 64, 80]));
+    let assign = "window.live = new VTTRegion(); live.lines = 1; live.width = 50;
+        live.regionAnchorY = 0; live.viewportAnchorY = 0; c.region = live";
+    check(&mut page, assign, Some([0, 0, 64, 32]));
+    check(&mut page, "live.viewportAnchorX = 25; live.viewportAnchorX = 50", Some([64, 0, 128, 32]));
+    check(&mut page, "live.width = 25", Some([64, 0, 96, 32]));
+    check(&mut page, "live.lines = 0", None);
+    check(&mut page, "live.lines = 1; live.viewportAnchorY = 50", Some([64, 48, 96, 80]));
     check(&mut page, "c.region = null", Some([0, 64, 128, 96]));
+    check(&mut page, "live.lines = 0; r.lines = 0", Some([0, 64, 128, 96]));
+    let flush = "await new Promise(done => setTimeout(done, 0)); return [changes, v.paused, v.currentTime]";
+    assert_eq!(run(&mut page, flush), "0,true,0");
+    assert_eq!(page.evaluate(frames).unwrap(), before);
 }
 
 #[test]
