@@ -8,7 +8,7 @@ use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
 use spook_css::{Color, ComputedStyle, LineHeight, TextAlign};
 use spook_dom::{Document, NodeId};
-use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
+use spook_graphics::{DisplayItem, LineCap, LineJoin, Radii, Stroke, StrokeShape};
 use spook_layout::{Fragment, FragmentContent, Rect, control_text, shown_offset, value_offset};
 use spook_text::{FontUnit, Fonts, OutlineCommand, TextShaper};
 
@@ -311,7 +311,7 @@ pub fn draw(
     }
     let side = rect.width.min(rect.height);
     let radius = if kind == "radio" { side / 2.0 } else { side * 0.2 };
-    let radii = [[radius; 2]; 4];
+    let radii = Radii::round(radius);
     let field = if style.dark { Color::rgb(43, 43, 43) } else { Color::WHITE };
     let is_filled = kind == "checkbox" && (is_on || is_mixed);
     items.push(DisplayItem::Rect { rect: area, radii, color: if is_filled { color } else { field } });
@@ -332,6 +332,6 @@ pub fn draw(
     } else if is_on {
         let inset = side * 0.23;
         let dot = [rect.x + inset, rect.y + inset, rect.width - 2.0 * inset, rect.height - 2.0 * inset];
-        items.push(DisplayItem::Rect { rect: dot, radii: [[side / 2.0 - inset; 2]; 4], color });
+        items.push(DisplayItem::Rect { rect: dot, radii: Radii::round(side / 2.0 - inset), color });
     }
 }

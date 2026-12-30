@@ -1231,7 +1231,7 @@ fn shadow_parts(
     ];
     if let Some(b) = edges.as_ref().map(Path::bounds).filter(|_| !inset && canvas.is_upright()) {
         // Between its corners, a box is as wide as it can be.
-        let [first, second, third, fourth] = device_radii(canvas, edge.1).map(|[_, y]| y);
+        let [first, second, third, fourth] = device_radii(canvas, edge.1).lengths.map(|[_, y]| y);
         let hidden = [
             b.left().ceil(),
             (b.top() + first.max(second)).ceil(),
@@ -1275,7 +1275,7 @@ fn draw_shadow(
 }
 
 fn device_radii(canvas: &Canvas, radii: Radii) -> Radii {
-    radii.map(|[x, y]| [x * canvas.transform.sx, y * canvas.transform.sy])
+    radii.scaled([canvas.transform.sx, canvas.transform.sy])
 }
 
 fn draw_border(
@@ -1362,6 +1362,42 @@ mod tests {
     }
 
     #[test]
+    fn corner_shape_changes_redraw_clips_and_the_inside_of_a_border() {
+        for clip in [false, true] {
+            let scene = |k| {
+                let rect = [5.0, 5.0, 90.0, 60.0];
+                let radii = Radii { shapes: [k; 4], ..Radii::round(20.0) };
+                let mut list = DisplayList::default();
+                if clip {
+                    list.items.push(DisplayItem::PushClip { rect, radii });
+                    let fill = DisplayItem::Rect { rect, radii: Radii::default(), color: Color::BLACK };
+                    list.items.push(fill);
+                    list.items.push(DisplayItem::Pop);
+                } else {
+                    list.items.push(DisplayItem::Border {
+                        rect,
+                        radii,
+                        widths: [8.0; 4],
+                        colors: [Color::BLACK; 4],
+                        styles: [BorderStyle::Solid; 4],
+                    });
+                }
+                list.finish();
+                Scene::new(Arc::new(list), Color::WHITE, [0.0; 2])
+            };
+            let (old, new) = (scene(1.0), scene(f32::NEG_INFINITY));
+            let mut painter = Rasterizer::default().for_frames();
+            let mut pixels = vec![0; 100 * 70 * 4];
+            let mut expected = pixels.clone();
+            assert!(painter.draw(&old, &mut pixels, 100, 70, 1.0));
+            assert!(Rasterizer::default().draw(&new, &mut expected, 100, 70, 1.0));
+            assert!(pixels != expected);
+            assert!(painter.redraw(&old, &new, &mut pixels, 100, 70, 1.0));
+            assert!(pixels == expected, "clip: {clip}");
+        }
+    }
+
+    #[test]
     fn pages_scroll_under_a_dialog_without_being_drawn_again() {
         let color = |r, a| Color { r, g: 40, b: 90, a };
         let row = |y: f32, r| DisplayItem::Rect {
@@ -1377,7 +1413,7 @@ mod tests {
                 DisplayItem::PushClip { rect: [0.0, 0.0, 300.0, 300.0], radii: Radii::default() },
                 DisplayItem::Border {
                     rect: [0.0, 0.0, 300.0, 300.0],
-                    radii: [[6.0; 2]; 4],
+                    radii: Radii::round(6.0),
                     widths: [1.0, 0.0, 3.0, 2.0],
                     colors: [Color::BLACK; 4],
                     styles: [BorderStyle::Solid; 4],
@@ -1386,7 +1422,7 @@ mod tests {
                 DisplayItem::Rect { rect, radii: Radii::default(), color: color(0, 150) },
                 DisplayItem::Rect {
                     rect: [40.0, 30.0, 20.0, 20.0],
-                    radii: [[3.0; 2]; 4],
+                    radii: Radii::round(3.0),
                     color: Color::WHITE,
                 },
                 DisplayItem::Pop,
@@ -1456,7 +1492,7 @@ mod tests {
 
     #[test]
     fn what_floats_is_drawn_when_it_reaches_the_next_pixel() {
-        let (rect, radii) = ([20.0, 20.0, 60.0, 40.0], [[9.0; 2]; 4]);
+        let (rect, radii) = ([20.0, 20.0, 60.0, 40.0], Radii::round(9.0));
         let (red, black) = (Color { r: 255, g: 0, b: 0, a: 255 }, Color { r: 0, g: 0, b: 0, a: 99 });
         let scene = |y: f32, scroll: f32| {
             let mut list = DisplayList::default();
@@ -1554,7 +1590,7 @@ mod tests {
             let [width, height] = [400.0 * scale, 40.0 * scale];
             let place = [-width * frame as f32, 0.0, width * 150.0, height];
             let items = [
-                DisplayItem::PushClip { rect: [0.0, 0.0, width, height], radii: [[0.0; 2]; 4] },
+                DisplayItem::PushClip { rect: [0.0, 0.0, width, height], radii: Radii::default() },
                 DisplayItem::Image { bitmap: picture.clone(), rect: place, tiling: Tiling::once(place) },
                 DisplayItem::Pop,
             ];
@@ -1577,7 +1613,7 @@ mod tests {
         let picture = Bitmap::decode(&full.encode_png().unwrap()).unwrap();
         // Cropped at the sides, moved by half a pixel, and with a round corner.
         let items = [
-            DisplayItem::PushClip { rect: [10.0, 10.0, 80.0, 60.0], radii: [[9.0; 2]; 4] },
+            DisplayItem::PushClip { rect: [10.0, 10.0, 80.0, 60.0], radii: Radii::round(9.0) },
             DisplayItem::Image {
                 bitmap: picture.into(),
                 rect: [10.0, 10.5, 80.0, 60.0],
@@ -1636,8 +1672,9 @@ mod tests {
         let shapes = [([70.0, 60.0, 240.0, 150.0], 12.0), ([90.0, 95.0, 200.0, 120.0], 0.0)];
         for (shape, radius) in shapes {
             for blur in [0.0, 5.0, 40.0] {
-                let shape = (shape, [[radius; 2]; 4]);
-                let edge = ([80.0, 70.0, 200.0, 130.0], [[5.0, 9.0], [30.0, 40.0], [0.0; 2], [16.0; 2]]);
+                let shape = (shape, Radii::round(radius));
+                let radii = [[5.0, 9.0], [30.0, 40.0], [0.0; 2], [16.0; 2]];
+                let edge = ([80.0, 70.0, 200.0, 130.0], radii.into());
                 let draw = |in_parts: bool| {
                     let mut picture = Pixmap::new(400, 300).unwrap();
                     let mut canvas = Canvas::new(picture.as_mut(), 1.0, [0.0; 2], Arc::default());
@@ -1664,7 +1701,7 @@ mod tests {
     fn what_is_kept_looks_the_same() {
         let color = |r, g, b| Color { r, g, b, a: 255 };
         let rect = [10.0, 60.0, 80.0, 60.0];
-        let radii = [[9.0; 2]; 4];
+        let radii = Radii::round(9.0);
         let gradient = |line| {
             let stops = vec![(0.0, color(255, 0, 0)), (0.5, color(0, 200, 0)), (1.0, color(0, 0, 255))];
             Arc::new(Gradient { line, stops, repeating: false })

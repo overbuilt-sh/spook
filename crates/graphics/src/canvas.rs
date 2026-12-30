@@ -240,7 +240,7 @@ impl<'a> Canvas<'a> {
         let mut builder = PathBuilder::new();
         if self.is_upright() {
             if rect[2] > 0.0 && rect[3] > 0.0 {
-                let radii = radii.map(|[x, y]| [x * self.transform.sx, y * self.transform.sy]);
+                let radii = radii.scaled([self.transform.sx, self.transform.sy]);
                 rounded(&mut builder, self.snap(rect), radii);
             }
             return builder.finish();
@@ -264,7 +264,7 @@ impl<'a> Canvas<'a> {
     // State.
 
     pub fn push_clip(&mut self, rect: [f32; 4], radii: Radii) {
-        let sharp = radii.iter().flatten().all(|r| *r <= 0.0);
+        let sharp = radii.lengths.iter().flatten().all(|r| *r <= 0.0);
         let mut bounds;
         let mut clear;
         let mut shape = None;
@@ -275,13 +275,14 @@ impl<'a> Canvas<'a> {
                 bounds = [0.0; 4];
             }
             if !sharp {
-                let radii = radii.map(|[x, y]| [x * self.transform.sx, y * self.transform.sy]);
+                let radii = radii.scaled([self.transform.sx, self.transform.sy]);
                 let mut builder = PathBuilder::new();
                 rounded(&mut builder, bounds, radii);
                 shape = builder.finish();
                 let most = |list: [f32; 2]| list[0].max(list[1]);
-                clear[1] += most([radii[0][1], radii[1][1]]);
-                clear[3] -= most([radii[2][1], radii[3][1]]);
+                let [a, b, c, d] = radii.lengths;
+                clear[1] += most([a[1], b[1]]);
+                clear[3] -= most([c[1], d[1]]);
             }
         } else {
             bounds = self.device_bounds(self.transform, rect);
@@ -1022,7 +1023,7 @@ mod tests {
         let draw = |is_shared: bool| {
             let mut target = Pixmap::new(40, 40).unwrap();
             let mut canvas = Canvas::new(target.as_mut(), 1.0, [0.0; 2], Arc::default());
-            let clip = |canvas: &mut Canvas| canvas.push_clip([0.0, 0.0, 40.0, 40.0], [[20.0; 2]; 4]);
+            let clip = |canvas: &mut Canvas| canvas.push_clip([0.0, 0.0, 40.0, 40.0], Radii::round(20.0));
             clip(&mut canvas);
             for layer in layers {
                 if !is_shared {

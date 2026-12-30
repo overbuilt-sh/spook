@@ -736,6 +736,20 @@ fn text_flows_around_shapes() {
 }
 
 #[test]
+fn corner_shape_controls_where_text_starts_beside_a_float() {
+    let places = |shape: &str| {
+        let css = format!(
+            "#l {{ float: left; width: 80px; height: 80px; shape-outside: border-box;
+                   border-radius: 30px; corner-shape: {shape} }}"
+        );
+        texts(&css, "<div id=l></div><p>a<br>b<br>c<br>d").iter().map(|rect| rect[0]).collect::<Vec<_>>()
+    };
+    assert_eq!(places("notch"), [50.0, 80.0, 80.0, 50.0]);
+    assert_eq!(places("square notch bevel square"), [50.0, 80.0, 80.0, 70.0]);
+    assert_eq!(places("square"), [80.0; 4]);
+}
+
+#[test]
 fn a_taller_word_does_not_narrow_the_line_before_it() {
     let css = "#a{float:left;width:50px;height:20px} #b{float:left;clear:left;width:100px;height:40px} \
                u{display:inline-block;width:120px;height:20px} i{display:inline-block;width:90px;height:40px}";

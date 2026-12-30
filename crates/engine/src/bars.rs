@@ -5,7 +5,7 @@ use crate::view::View;
 use spook_css::Color;
 use spook_css::scroll::BarWidth;
 use spook_dom::NodeId;
-use spook_graphics::{DisplayItem, DisplayList};
+use spook_graphics::{DisplayItem, DisplayList, Radii};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -169,7 +169,7 @@ impl Bar {
             items.push(DisplayItem::Rect { rect, radii: Default::default(), color: track });
         }
         let rect = self.area(self.thumb, GAP, thickness);
-        items.push(DisplayItem::Rect { rect, radii: [[thickness / 2.0; 2]; 4], color: thumb });
+        items.push(DisplayItem::Rect { rect, radii: Radii::round(thickness / 2.0), color: thumb });
         items.push(DisplayItem::Pop);
     }
 }

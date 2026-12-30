@@ -45,7 +45,7 @@ impl Target for Canvas<'_> {
     }
 }
 
-/// The outline of a rectangle with elliptical corners, or `None` if there is
+/// The outline of a rectangle with shaped corners, or `None` if there is
 /// nothing in it.
 pub fn rectangle([x, y, width, height]: [f32; 4], radii: Radii) -> Option<Path> {
     let mut builder = PathBuilder::new();
@@ -66,7 +66,7 @@ pub fn border(
     const FINE: f32 = 64.0;
     let border = Border {
         outer: [x, y, x + width, y + height].map(|n| n * FINE),
-        radii: radii.map(|radius| radius.map(|n| n * FINE)),
+        radii: radii.scaled([FINE; 2]),
         widths: widths.map(|width| width * FINE),
         colors,
         styles,

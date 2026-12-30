@@ -136,6 +136,43 @@ fn text_emphasis_color_interpolates_from_currentcolor() {
 }
 
 #[test]
+fn corner_shape_cascades_independently_of_radii() {
+    let style = |css: &str| {
+        style_of(&format!("body {{ corner-shape: scoop notch }} #t {{ {css} }}"), "<div id=t>")
+    };
+    assert_eq!(style("").value_text("corner-shape").unwrap(), "superellipse(1)");
+    let inherited = style("corner-top-shape: inherit; corner-bottom-shape: unset");
+    assert_eq!(inherited.corner_shape, [-1.0, f32::NEG_INFINITY, 1.0, 1.0]);
+    assert_eq!(inherited.value_text("corner-top-right-shape").unwrap(), "superellipse(-infinity)");
+    let mixed = style(
+        "corner-shape: bevel superellipse(1) squircle round; border: 1px solid; border-radius: 25%;
+         corner-right-shape: superellipse(4) bogus",
+    );
+    assert_eq!(mixed.value_text("corner-shape").unwrap(), "superellipse(0) superellipse(1) superellipse(2)");
+    assert_eq!(mixed.corner_radii(120.0, 80.0).lengths, [[30.0, 20.0]; 4]);
+    let custom = style("--k: 1.25; corner-shape: superellipse(calc(2 * var(--k)))");
+    assert_eq!(custom.value_text("corner-shape").unwrap(), "superellipse(2.5)");
+    assert_eq!(style("corner-shape: bevel; all: initial").corner_shape, [1.0; 4]);
+}
+
+#[test]
+fn corner_shape_logical_sides_follow_both_axes() {
+    let style = style_of(
+        "#t { corner-top-left-shape: squircle !important; corner-shape: round;
+             --edge: scoop square; corner-block-start-shape: var(--edge);
+             corner-end-start-shape: bevel; writing-mode: vertical-rl; direction: rtl }",
+        "<div id=t>",
+    );
+    assert_eq!(style.corner_shape, [2.0, f32::INFINITY, -1.0, 0.0]);
+    assert_eq!(style.value_text("corner-start-start-shape").unwrap(), "superellipse(-1)");
+    assert_eq!(
+        style.value_text("corner-block-start-shape").unwrap(),
+        "superellipse(-1) superellipse(infinity)"
+    );
+    assert_eq!(style.value_text("corner-bottom-shape").unwrap(), "superellipse(0) superellipse(-1)");
+}
+
+#[test]
 fn white_space_and_wrapping() {
     let style = |css: &str| style_of(&format!("#t{{{css}}}"), "<div id=t>");
     let text = |css: &str, name: &str| style(css).value_text(name).unwrap();

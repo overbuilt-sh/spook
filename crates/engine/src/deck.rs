@@ -5,7 +5,7 @@
 use spook_bindings::media_controls::{Act, Look};
 use spook_css::{Color, ComputedStyle, FontFamily, FontRequest, FontStyle};
 use spook_dom::NodeId;
-use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
+use spook_graphics::{DisplayItem, LineCap, LineJoin, Radii, Stroke, StrokeShape};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -158,7 +158,8 @@ impl Deck {
             (_, true) => (Color::rgb(48, 49, 52), 8.0),
             _ => (Color::rgb(241, 243, 244), 8.0),
         };
-        items.push(DisplayItem::Rect { rect: moved(places.bar), radii: [[round * zoom; 2]; 4], color: back });
+        let radii = Radii::round(round * zoom);
+        items.push(DisplayItem::Rect { rect: moved(places.bar), radii, color: back });
 
         let play = if self.look.is_playing {
             vec![filled(&[
@@ -237,11 +238,11 @@ fn slider(area: Area, zoom: f32, colors: [Color; 3], [there, at]: [f64; 2], item
     let (middle, thick) = (area[1] + area[3] / 2.0, 4.0 * zoom);
     for (share, color) in [1.0, there, at].into_iter().zip(colors) {
         let rect = [start, middle - thick / 2.0, length * share as f32, thick];
-        items.push(DisplayItem::Rect { rect, radii: [[thick / 2.0; 2]; 4], color });
+        items.push(DisplayItem::Rect { rect, radii: Radii::round(thick / 2.0), color });
     }
     let radius = 6.0 * zoom;
     let rect = [start + length * at as f32 - radius, middle - radius, 2.0 * radius, 2.0 * radius];
-    items.push(DisplayItem::Rect { rect, radii: [[radius; 2]; 4], color: colors[2] });
+    items.push(DisplayItem::Rect { rect, radii: Radii::round(radius), color: colors[2] });
 }
 
 /// A shape on a field of 24 by 24, and whether it is only lines.

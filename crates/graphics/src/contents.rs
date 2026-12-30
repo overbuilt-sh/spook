@@ -4,7 +4,7 @@
 //! changed. So things are compared by what they look like.
 
 use crate::effects::Effect;
-use crate::{Brush, DisplayItem, TextRun, Tiling};
+use crate::{Brush, DisplayItem, Radii, TextRun, Tiling};
 use spook_css::Color;
 use spook_css::hash::FastHasher;
 use spook_text::ShapedText;
@@ -205,17 +205,21 @@ pub fn within(items: &[DisplayItem], hasher: &mut impl Hasher) {
     }
 }
 
+fn corners(radii: &Radii) -> impl Iterator<Item = &f32> {
+    radii.lengths.as_flattened().iter().chain(&radii.shapes)
+}
+
 /// Things that are only told apart by where they are in memory cannot be mixed
 /// up, as both lists still have them.
 fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
     std::mem::discriminant(item).hash(hasher);
     match item {
         DisplayItem::Rect { rect, radii, color: it } => {
-            numbers(rect.iter().chain(radii.as_flattened()), hasher);
+            numbers(rect.iter().chain(corners(radii)), hasher);
             color(*it, hasher);
         }
         DisplayItem::Border { rect, radii, widths, colors, styles } => {
-            numbers(rect.iter().chain(radii.as_flattened()).chain(widths), hasher);
+            numbers(rect.iter().chain(corners(radii)).chain(widths), hasher);
             colors.iter().for_each(|it| color(*it, hasher));
             styles.iter().for_each(|style| std::mem::discriminant(style).hash(hasher));
         }
@@ -241,8 +245,8 @@ fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
             numbers(rect, hasher);
         }
         DisplayItem::Shadow { shape, edge, color: it, blur, inset } => {
-            numbers(shape.0.iter().chain(shape.1.as_flattened()), hasher);
-            numbers(edge.0.iter().chain(edge.1.as_flattened()), hasher);
+            numbers(shape.0.iter().chain(corners(&shape.1)), hasher);
+            numbers(edge.0.iter().chain(corners(&edge.1)), hasher);
             color(*it, hasher);
             numbers([blur], hasher);
             inset.hash(hasher);
@@ -281,8 +285,8 @@ fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
         // Rectangles often grow without any effect on what is inside. So those
         // are compared later.
         DisplayItem::PushClip { rect, radii } => {
-            if radii.as_flattened().iter().any(|radius| *radius != 0.0) {
-                numbers(rect.iter().chain(radii.as_flattened()), hasher);
+            if radii.lengths.as_flattened().iter().any(|radius| *radius != 0.0) {
+                numbers(rect.iter().chain(corners(radii)), hasher);
             }
         }
         DisplayItem::PushClipText(runs) => runs.iter().for_each(|run| text(run, hasher)),
@@ -317,7 +321,7 @@ fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
         }
         DisplayItem::Backdrop { rect, radii, filters, groups, own } => {
             within(groups, hasher);
-            numbers(rect.iter().chain(radii.as_flattened()), hasher);
+            numbers(rect.iter().chain(corners(radii)), hasher);
             details(filters, hasher);
             own.hash(hasher);
         }
