@@ -2449,6 +2449,8 @@ impl View {
 
     /// Scrolls to the element that an address names. Returns whether there is one.
     pub fn show_fragment(&self, name: &str, behavior: Behavior) -> bool {
+        use spook_bindings::{FragmentTarget, fragment_target};
+
         // In pictures inside of pages, a fragment names a view and not a place:
         // <https://github.com/w3c/svgwg/issues/1219>
         let is_picture = {
@@ -2459,23 +2461,17 @@ impl View {
         if is_picture && self.around.is_some() {
             return true;
         }
-        let find = |name: &str| {
-            let document = self.document.borrow();
-            document.descendants(self.root).find(|n| {
-                document.element(*n).is_some_and(|e| {
-                    e.attr("id") == Some(name) || (e.name == "a" && e.attr("name") == Some(name))
-                })
-            })
-        };
-        if let Some(target) = find(name).or_else(|| find(&percent_decode(name))) {
-            self.scroll_into_view(target, [Alignment::Nearest, Alignment::Start], behavior);
-            return true;
+        let target = fragment_target(&self.document.borrow(), self.root, name);
+        match target {
+            FragmentTarget::Element(node) => {
+                self.scroll_into_view(node, [Alignment::Nearest, Alignment::Start], behavior);
+            }
+            FragmentTarget::Top => {
+                self.scroll_with(None, Scrolling { behavior, ..Scrolling::default() });
+            }
+            FragmentTarget::Missing => return false,
         }
-        if name.is_empty() || name.eq_ignore_ascii_case("top") {
-            self.scroll_with(None, Scrolling { behavior, ..Scrolling::default() });
-            return true;
-        }
-        false
+        true
     }
 
     /// The used value of a property that depends on the layout.
@@ -2743,29 +2739,6 @@ fn plain(value: f32) -> String {
 pub fn is_checking() -> bool {
     static CHECKS: OnceLock<bool> = OnceLock::new();
     *CHECKS.get_or_init(|| std::env::var_os("SPOOK_CHECK").is_some())
-}
-
-fn percent_decode(text: &str) -> String {
-    let decoded = url_decode(text.as_bytes());
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
-fn url_decode(bytes: &[u8]) -> Vec<u8> {
-    let digit = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
-    let (mut out, mut at) = (Vec::new(), 0);
-    while at < bytes.len() {
-        match (bytes[at], digit(at + 1), digit(at + 2)) {
-            (b'%', Some(high), Some(low)) => {
-                out.push((high * 16 + low) as u8);
-                at += 3;
-            }
-            (byte, ..) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    out
 }
 
 /// Loads for the workers of a page.
