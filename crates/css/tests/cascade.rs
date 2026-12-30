@@ -213,6 +213,33 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
 }
 
 #[test]
+fn fieldsets_and_legends_have_a_default_style() {
+    let value = |html: &str, name: &str| style_of("", html).value_text(name).unwrap();
+    let fieldset = "<fieldset id=t style='font-size: 20px'></fieldset>";
+    for (name, expected) in [
+        ("margin-left", "2px"),
+        ("margin-top", "0px"),
+        ("border-top-style", "groove"),
+        ("border-top-width", "2px"),
+        ("padding-top", "7px"),
+        ("padding-right", "15px"),
+        ("padding-bottom", "12.5px"),
+        ("min-width", "min-content"),
+    ] {
+        assert_eq!(value(fieldset, name), expected, "{name}");
+    }
+    let turned = "<fieldset id=t style='writing-mode: vertical-rl'></fieldset>";
+    assert_eq!(value(turned, "min-height"), "min-content");
+    assert_eq!(value("<legend id=t></legend>", "padding-left"), "2px");
+    for (align, expected) in [("lEfT", "left"), ("center", "center"), ("right", "right"), ("justify", "auto")]
+    {
+        let legend = format!("<legend id=t align={align}></legend>");
+        assert_eq!(value(&legend, "justify-self"), expected, "{align}");
+        assert_eq!(value(&legend, "text-align"), "start", "{align}");
+    }
+}
+
+#[test]
 fn text_indent_takes_keywords_in_any_order() {
     for (given, written) in [
         ("10px", "10px"),

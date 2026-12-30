@@ -143,7 +143,8 @@ pub fn hints(
                 Some(size) => write!(css, "font-size:{size};"),
                 None => Ok(()),
             },
-            "align" => {
+            // The one of a legend is about where it goes, not the text in it.
+            "align" if tag != "legend" => {
                 let value = value.to_ascii_lowercase();
                 match (value.as_str(), tag) {
                     ("left" | "right", _) if is_image || tag == "table" => write!(css, "float:{value};"),
