@@ -114,6 +114,46 @@ fn selectionchange_in_another_window_uses_the_owning_document() {
 }
 
 #[test]
+fn cloned_editors_start_without_the_sources_selection() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let log = page.run(
+        "for (const type of ['text','search','tel','url','password','textarea']) {
+           const field=document.createElement(type==='textarea'?'textarea':'input');
+           if (type!=='textarea') field.type=type;
+           field.value='abc'; field.setSelectionRange(1,3,'backward');
+           for (const copy of [field.cloneNode(true),document.importNode(field,true)]) {
+             if (copy.value!=='abc' || copy.selectionStart!==0 || copy.selectionEnd!==0 ||
+                 copy.selectionDirection!=='none') console.log('copied selection',type);
+             copy.onselect=()=>console.log(type,copy.selectionEnd);
+             copy.setSelectionRange(1,3,'backward');
+             copy.setSelectionRange(1,3,'backward');
+           }
+           if (field.selectionStart!==1 || field.selectionDirection!=='backward') console.log('changed');
+         }",
+    );
+    assert_eq!(
+        log,
+        "text 3\ntext 3\nsearch 3\nsearch 3\ntel 3\ntel 3\nurl 3\nurl 3\n\
+         password 3\npassword 3\ntextarea 3\ntextarea 3"
+    );
+}
+
+#[test]
+fn normalizing_empty_text_preserves_the_boundary_after_a_run() {
+    let mut page = Page::new("<!doctype html><p id=p></p>", &[]);
+    let log = page.run(
+        "p.append('a','','','bc','','');
+         const first=p.firstChild, inner=new Range(), tail=new Range();
+         inner.setStartBefore(p.childNodes[1]); inner.setEnd(p.childNodes[2],0);
+         tail.setStartBefore(p.childNodes[4]); tail.setEnd(p.lastChild,0);
+         getSelection().addRange(tail); p.normalize();
+         console.log(first.data,p.childNodes.length,inner.collapsed,inner.startContainer===first,inner.startOffset);
+         console.log(tail.collapsed,tail.startContainer===p,tail.startOffset,getSelection().focusNode===p);",
+    );
+    assert_eq!(log, "abc 1 true true 1\ntrue true 1 true");
+}
+
+#[test]
 fn composed_ranges_skip_detached_shadow_endpoints() {
     let mut page = Page::new("<!doctype html><body>before<div id=host></div>", &[]);
     let log = page.run(

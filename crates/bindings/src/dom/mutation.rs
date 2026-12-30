@@ -529,6 +529,9 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         extra.files = Box::default();
         // Copy the form value, leaving the original's unfinished edits behind.
         extra.date = None;
+        extra.selection = (0, 0);
+        extra.selection_direction = Default::default();
+        extra.composing = None;
         if element.name == "output" {
             extra.value = None;
         }
