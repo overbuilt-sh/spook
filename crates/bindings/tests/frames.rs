@@ -459,6 +459,32 @@ fn borrowed_navigation_methods_use_the_child_event_and_document() {
 }
 
 #[test]
+fn srcdoc_bases_resolve_independently_against_the_inherited_fallback() {
+    let mut page = Page::new(
+        "<base href='/outer/'><iframe srcdoc='<base href=one/><base href=two/><a href=next>go</a>'></iframe>",
+        &[],
+    );
+    page.settle();
+    page.run(
+        "const w = frames[0], d = w.document, [one,two] = d.querySelectorAll('base');
+         const a = d.querySelector('a'), seen = [];
+         document.querySelector('base').href = '/changed/';
+         w.navigation.onnavigate = e => { seen.push(e.destination.url); e.preventDefault() };
+         a.click();
+         one.before(two);
+         a.click();
+         two.removeAttribute('href');
+         a.click();
+         one.remove();
+         a.click();",
+    );
+    let root = "https://example.org/outer/";
+    assert_eq!(page.eval("one.href"), format!("{root}one/"));
+    assert_eq!(page.eval("d.baseURI"), root);
+    assert_eq!(page.eval("seen.join()"), format!("{root}one/next,{root}two/next,{root}one/next,{root}next"));
+}
+
+#[test]
 fn child_navigation_resolves_encoded_fragments_with_valid_and_forbidden_bases() {
     for href in ["./child.html#old", "data:text/plain,ignored", "JaVaScRiPt:void(0)"] {
         let child = format!("<base href='{href}'><base href='/wrong/'><body>child");

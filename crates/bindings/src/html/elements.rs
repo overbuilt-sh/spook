@@ -971,8 +971,8 @@ pub const BASE: Interface = html(
             |cx| {
                 let node = cx.this_node()?;
                 let href = mutation::attr(cx, node, "href").unwrap_or_default();
-                let document = cx.world.info(node).url.borrow().clone();
-                let url = document.join(&href);
+                let fallback = cx.world.info(node).fallback_base();
+                let url = cx.world.resolve_against(node, &fallback, &href);
                 cx.new_string(url.as_ref().map_or(&href, |url| url.as_str()))
             },
             |cx| super::reflect::set(cx, "href", Url),

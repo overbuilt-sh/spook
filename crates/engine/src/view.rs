@@ -769,7 +769,15 @@ impl View {
     }
 
     pub fn base(&self) -> Option<Url> {
-        loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref())
+        let fallback = self.url.borrow();
+        let document = self.document.borrow();
+        document
+            .base(self.root)
+            .and_then(|href| loader::resolve(fallback.as_ref(), href))
+            .filter(|url| {
+                !matches!(url.scheme(), "data" | "javascript") && self.network.policies.would_allow_base(url)
+            })
+            .or_else(|| fallback.clone())
     }
 
     // Work in the background.
