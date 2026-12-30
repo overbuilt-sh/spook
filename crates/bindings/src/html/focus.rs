@@ -297,12 +297,7 @@ pub fn for_selection(cx: &mut Cx, anchor: NodeId, end: NodeId) {
     let editor = {
         let tree = cx.world.document.borrow();
         let in_editor = |node| {
-            let mut host = crate::editing::host_of(&tree, node)?;
-            // A nested contenteditable is part of the surrounding editor
-            // unless there is a non-editable boundary between them.
-            while let Some(outer) = tree.parent(host).and_then(|n| crate::editing::host_of(&tree, n)) {
-                host = outer;
-            }
+            let host = crate::editing::outer_host(&tree, node)?;
             let element = if tree.element(node).is_some() { node } else { tree.parent_element(node)? };
             Some((host, element))
         };

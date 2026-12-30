@@ -2832,6 +2832,87 @@ fn text_after_a_link_is_not_part_of_it() {
 }
 
 #[test]
+fn repeated_script_steps_stop_at_the_editor_edges() {
+    let mut page = load(
+        "<div>Before</div><div contenteditable id=q>Editable</div>\
+         <div contenteditable id=other>After</div>",
+    );
+    run(&mut page, "const s=getSelection(), t=q.firstChild; s.collapse(q,0)");
+    for unit in ["word", "character"] {
+        for (start, way, end) in [(0, "forward", 8), (8, "backward", 0)] {
+            let script = format!(
+                "s.collapse(t,{start}); for(let i=0;i<10;i++)s.modify('extend','{way}','{unit}');\
+                 [s.anchorOffset,s.focusNode===t,s.focusOffset,String(s)].join()"
+            );
+            assert_eq!(run(&mut page, &script), format!("{start},true,{end},Editable"));
+        }
+    }
+    run(&mut page, "s.collapse(t,8);s.modify('move','right','character')");
+    write(&mut page, "!");
+    assert_eq!(run(&mut page, "q.textContent+'|'+other.textContent"), "Editable!|After");
+}
+
+#[test]
+fn arrow_keys_and_script_selections_cross_read_only_mentions_in_one_step() {
+    let mut page =
+        load("<div id=q contenteditable>ab<span id=mention contenteditable=false><b>@Lee</b></span>cd</div>");
+    let state = "[s.focusNode.data,s.focusOffset,String(s)].join('|')";
+    run(&mut page, "const s=getSelection();s.collapse(q.firstChild,2)");
+    press(&mut page, "ArrowRight", SHIFT);
+    assert_eq!(run(&mut page, state), "cd|0|@Lee");
+    press(&mut page, "ArrowLeft", SHIFT);
+    assert_eq!(run(&mut page, state), "ab|2|");
+    keys(&mut page, "ArrowRight ArrowRight ArrowLeft");
+    assert_eq!(run(&mut page, state), "cd|0|");
+    run(&mut page, "s.modify('extend','left','character')");
+    assert_eq!(run(&mut page, state), "ab|2|@Lee");
+    run(&mut page, "s.modify('extend','right','character')");
+    assert_eq!(run(&mut page, state), "cd|0|");
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "q.textContent+'|'+mention.textContent"), "ab@LeeKcd|@Lee");
+    run(&mut page, "s.collapse(q.lastChild,0);s.modify('move','backward','character')");
+    assert_eq!(run(&mut page, state), "ab|2|");
+}
+
+#[test]
+fn moving_to_another_paragraph_stops_before_its_read_only_label() {
+    for (start, after) in [("abc", "<br>"), ("<br>", "end")] {
+        let mut page = load(&format!(
+            "<div contenteditable id=q><p id=a>{start}</p><p id=b>\
+             <span contenteditable=false>@Lee</span>{after}</p></div>"
+        ));
+        run(&mut page, "const s=getSelection();s.collapse(a.firstChild,a.firstChild.length||0)");
+        let state = "[s.focusNode.id||s.focusNode.data,s.focusOffset].join()";
+        keys(&mut page, "ArrowRight");
+        assert_eq!(run(&mut page, state), "b,0");
+        keys(&mut page, "ArrowRight");
+        assert_eq!(run(&mut page, state), if after == "end" { "end,0" } else { "b,1" });
+        keys(&mut page, "ArrowLeft");
+        assert_eq!(run(&mut page, state), "b,0");
+        write(&mut page, "K");
+        assert_eq!(run(&mut page, "b.firstChild.data"), "K");
+        assert_eq!(run(&mut page, "b.querySelector('span').textContent"), "@Lee");
+    }
+}
+
+#[test]
+fn a_read_only_word_next_to_collapsed_spaces_is_one_step() {
+    let mut page = load(
+        "<div contenteditable id=q> <span contenteditable=false>first</span>abc\
+         <span contenteditable=false>last</span> </div>",
+    );
+    let state = "[s.focusNode.data,s.focusOffset].join()";
+    run(&mut page, "const s=getSelection();s.collapse(q.firstChild,1);s.modify('move','right','character')");
+    assert_eq!(run(&mut page, state), "abc,0");
+    run(&mut page, "s.modify('move','left','character')");
+    assert_eq!(run(&mut page, state), " ,1");
+    run(&mut page, "s.collapse(q.lastChild,0);s.modify('move','backward','character')");
+    assert_eq!(run(&mut page, state), "abc,3");
+    run(&mut page, "s.modify('move','forward','character')");
+    assert_eq!(run(&mut page, state), " ,0");
+}
+
+#[test]
 fn script_carets_focus_the_editor_before_the_next_key() {
     let mut page = load(
         "<button id=tool>Format</button><div contenteditable id=a>one</div>\

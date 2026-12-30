@@ -1076,7 +1076,7 @@ fn modify(cx: &mut Cx) -> JsResult {
             return Ok(Value::Undefined);
         }
     }
-    let Some(to) = cx.view_of(focus.0).text_step(focus, step, forward) else { return Ok(Value::Undefined) };
+    let Some(to) = crate::editing::next_caret(cx, focus, step, forward) else { return Ok(Value::Undefined) };
     match how.as_str() {
         "extend" => select(cx, anchor, to),
         "move" => select(cx, to, to),

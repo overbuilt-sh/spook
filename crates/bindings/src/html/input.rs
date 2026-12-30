@@ -769,13 +769,7 @@ fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
     let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
     let (anchor, focus) = visible_selection(cx, (anchor, focus));
     // Known gap: left is the way back also where text runs the other way.
-    let to = window.view.text_step(focus, step, forward).filter(|to| {
-        // Text that can be changed is not left.
-        let tree = cx.world.document.borrow();
-        *to != focus
-            && crate::editing::host_of(&tree, focus.0)
-                .is_none_or(|host| crate::editing::host_of(&tree, to.0) == Some(host))
-    });
+    let to = crate::editing::next_caret(cx, focus, step, forward).filter(|to| *to != focus);
     if let Some(to) = to {
         if anchor == focus && !may_select(cx, anchor.0) {
             return true;
@@ -1291,7 +1285,7 @@ fn move_caret(cx: &mut Cx, document: NodeId, host: NodeId, key: &Key) -> bool {
         return true;
     }
     let view = cx.view_of(host);
-    let to = view.text_step(focus, step, forward);
+    let to = crate::editing::next_caret(cx, focus, step, forward);
     let to = to.filter(|to| cx.world.document.borrow().is_inclusive_descendant(to.0, host));
     if let Some(to) = to {
         select_text(cx, document, to, to);
