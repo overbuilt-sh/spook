@@ -75,6 +75,31 @@ fn recover_at_timing_lines_and_reject_oversized_files() {
 }
 
 #[test]
+fn style_blocks_are_independent_and_only_collected_before_cues() {
+    let input = "WEBVTT\r\n\r\nNOTE\r\nSTYLE\r\nignored\r\n\r\n\
+        STYLE \t\r\n::cue {\r\n color: green;\r\n}\r\n\r\n\
+        STYLE\r\n::cue(.a) { color: blue }\r\n\r\n\
+        STYLE\r\n00:00.000 --> 00:01.000\r\ntext\r\n\r\n\
+        STYLE\r\n::cue { color: red }\r\n\r\n00:01.000 --> 00:02.000\r\nlast";
+    let file = parse_file(input.as_bytes()).unwrap();
+    assert_eq!(file.styles, ["::cue {\n color: green;\n}", "::cue(.a) { color: blue }"]);
+    assert_eq!(file.cues.len(), 2);
+    assert_eq!(file.cues[0].id, "STYLE");
+    assert_eq!(file.cues[1].text, "last");
+}
+
+#[test]
+fn style_limits_drop_whole_sheets_without_losing_cues() {
+    let large = format!("STYLE\n::cue {{ color: red }}\n{}\n\n", "x".repeat(16_384));
+    let small = "STYLE\n::cue { color: green }\n\n".repeat(20);
+    let input = format!("WEBVTT\n\n{large}{small}00:00.000 --> 00:01.000\nkept");
+    let file = parse_file(input.as_bytes()).unwrap();
+    assert_eq!(file.styles.len(), 16);
+    assert!(file.styles.iter().all(|sheet| sheet == "::cue { color: green }"));
+    assert_eq!(file.cues[0].text, "kept");
+}
+
+#[test]
 fn region_links_follow_setting_order_and_distinguish_missing_from_empty() {
     for (settings, expected) in [
         ("region:r region:missing", None),

@@ -230,7 +230,7 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
                         .and_then(|e| e.attr("srclang"))
                         .unwrap_or_default(),
                 };
-                for caption in &mut captions[first..] {
+                for (caption, _) in &mut captions[first..] {
                     caption.language = spook_html::webvtt::caption_language(language);
                 }
             }

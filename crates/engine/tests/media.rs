@@ -43,8 +43,16 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
                 );
                 continue;
             }
-            if matches!(path, "/closed.vtt" | "/open.vtt" | "/placed.vtt" | "/region.vtt") {
-                let body = if path == "/region.vtt" {
+            if matches!(
+                path,
+                "/closed.vtt" | "/open.vtt" | "/placed.vtt" | "/region.vtt" | "/styled.vtt" | "/plain.vtt"
+            ) {
+                let body = if path == "/styled.vtt" {
+                    "WEBVTT\n\nSTYLE\n::cue { color: green }\n\n\
+                     00:00.000 --> 00:01.000\nA <i>first</i> <b>cue</b>"
+                } else if path == "/plain.vtt" {
+                    "WEBVTT\n\n00:00.000 --> 00:01.000\nA <i>second</i> <b>cue</b>"
+                } else if path == "/region.vtt" {
                     "WEBVTT\n\nREGION\nid:r width:50% lines:1 regionanchor:0%,0% viewportanchor:50%,0%\n\n\
                      00:00.000 --> 00:01.000 region:r\nHi"
                 } else if path == "/placed.vtt" {
@@ -784,6 +792,43 @@ fn cue_channels(page: &mut Page, edit: &str) -> [bool; 2] {
         }
     }
     seen
+}
+
+#[test]
+fn embedded_style_multiple_tracks_matches_document_voice_reference() {
+    // As in the pinned WPT, the first track alone supplies a green ::cue.
+    // Compare on the same paused frame, then replace the styled resource.
+    const PAGE: &str = "<style>body { margin: 0 } video { display:block; width:128px }</style>
+        <video src=vp9.webm><track src=styled.vtt><track src=plain.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        window.a = v.querySelector('track'); window.b = v.lastElementChild;
+        const show = el => new Promise(done => {
+            el.onload = done; el.track.mode = 'showing';
+            if (el.readyState === 2) done();
+        });
+        await Promise.all([show(a), show(b)]);
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        await new Promise(done => setTimeout(done, 0));
+        return a.track.activeCues.length + b.track.activeCues.length";
+    assert_eq!(run(&mut page, setup), "2");
+    let render = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        pixels
+    };
+    let embedded = render(&mut page);
+    let green = |pixels: &[u8]| pixels.chunks_exact(4).any(|p| p[1] > 64 && p[0] < 32 && p[2] < 32);
+    assert!(green(&embedded));
+    let replace = "await new Promise(done => { a.onload = done; a.src = 'plain.vtt' });
+        await new Promise(done => setTimeout(done, 0)); return a.track.activeCues.length";
+    assert_eq!(run(&mut page, replace), "1");
+    assert!(!green(&render(&mut page)));
+    let reference = "document.querySelector('style').textContent += '::cue(v[voice=First]) { color:green }';
+        a.track.cues[0].text = '<v First>A <i>first</i> <b>cue</b>';
+        await new Promise(done => setTimeout(done, 0)); return b.track.activeCues.length";
+    assert_eq!(run(&mut page, reference), "1");
+    assert!(embedded == render(&mut page));
 }
 
 #[test]

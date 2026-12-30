@@ -713,7 +713,7 @@ fn parse_declaration(cursor: &mut Cursor, out: &mut Vec<Declaration>) -> bool {
     true
 }
 
-fn read_declaration(item: &mut Cursor, out: &mut Vec<Declaration>) {
+pub(crate) fn read_declaration(item: &mut Cursor, out: &mut Vec<Declaration>) {
     item.skip_whitespace();
     let Some(Token::Ident(name)) = item.next() else { return };
     item.skip_whitespace();

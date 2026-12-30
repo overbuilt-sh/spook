@@ -12,8 +12,10 @@ use std::sync::Arc;
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(super) type TrackCue = (webvtt::Caption, CueClasses);
+
 pub(super) struct Caption {
-    cues: Vec<webvtt::Caption>,
+    cues: Vec<TrackCue>,
     // Moving the controls or refreshing their clock needn't reshape the cue.
     layout: RefCell<Option<Lines>>,
     previous: RefCell<Option<Previous>>,
@@ -23,7 +25,7 @@ pub(super) struct Caption {
 /// A page may advance its timeline before the first paint. Keep at most one
 /// preceding sample so surviving cues can inherit their original positions.
 struct Previous {
-    cues: Vec<webvtt::Caption>,
+    cues: Vec<TrackCue>,
     layout: Option<Lines>,
     controls: bool,
 }
@@ -44,6 +46,7 @@ struct Lines {
 }
 
 struct CueBox {
+    root: CueStyle,
     span: Span,
     rows: Vec<Row>,
     placed: Option<Area>,
@@ -352,9 +355,9 @@ impl Lines {
         font: FontRequest,
         geometry: Geometry,
         fonts: &Fonts,
-        cues: &[webvtt::Caption],
+        cues: &[TrackCue],
         classes: &CueClasses,
-        previous: Option<(&[webvtt::Caption], &Lines)>,
+        previous: Option<(&[TrackCue], &Lines)>,
     ) -> Self {
         let Geometry { width, height, step, bar } = geometry;
         let available = height - bar;
@@ -371,7 +374,7 @@ impl Lines {
         let mut boxes = Vec::new();
         let mut used = Vec::new();
         let mut remaining = MAX_CAPTION_ROWS;
-        for cue in cues {
+        for (cue, track) in cues {
             if remaining == 0 {
                 break;
             }
@@ -388,12 +391,21 @@ impl Lines {
                 }
             }
             let limit = if region_clip.is_some() { remaining } else { remaining.min(capacity) };
-            let rows = Self::wrap(&font, span.width, fonts, cue, limit, classes);
+            let rules = classes.with_track(track);
+            let root = rules.root_style();
+            let local_font;
+            let face = if root.weight.is_some() || root.slant.is_some() {
+                local_font = styled_font(&font, CaptionStyle::default(), root);
+                &local_font
+            } else {
+                &font
+            };
+            let rows = Self::wrap(face, span.width, fonts, cue, limit, &rules);
             remaining -= rows.len();
             let placed = previous.filter(|_| region_clip.is_none()).and_then(|(earlier, old)| {
                 // A timestamp can change ink without moving a surviving cue.
                 // Recheck the row height below in case the font also changed.
-                let index = earlier.iter().position(|known| {
+                let index = earlier.iter().position(|(known, _)| {
                     known == cue
                         || cue.identity.is_some()
                             && known.region.is_none()
@@ -404,13 +416,13 @@ impl Lines {
                 let rect = old.boxes.get(index)?.placed?;
                 (rect[3] == rows.len() as f32 * step).then_some(rect)
             });
-            boxes.push(CueBox { span, rows, placed, region_clip });
+            boxes.push(CueBox { root, span, rows, placed, region_clip });
         }
         // Fill each region from its bottom edge. Later cues occupy the
         // lowest rows; an overflowing older cue can remain partly visible.
         // Both the number of stacks and the total rows are bounded.
         let mut occupied = std::collections::HashMap::new();
-        for (cue, layout) in cues.iter().zip(&mut boxes).rev() {
+        for ((cue, _), layout) in cues.iter().zip(&mut boxes).rev() {
             let (Some(region), Some([_, y, _, h])) = (cue.region, layout.region_clip) else { continue };
             let rows = occupied.entry(region.identity).or_insert(0usize);
             if *rows >= region.lines as usize || *rows as f32 * step >= h || layout.rows.is_empty() {
@@ -435,7 +447,7 @@ impl Lines {
                 }
             }
         }
-        for (cue, layout) in cues.iter().zip(&mut boxes) {
+        for ((cue, _), layout) in cues.iter().zip(&mut boxes) {
             if layout.region_clip.is_none() && layout.placed.is_none() && !layout.rows.is_empty() {
                 let h = layout.rows.len() as f32 * step;
                 layout.placed = layout.span.place(&cue.settings, step, h, [height, available], &used);
@@ -460,11 +472,15 @@ impl Lines {
             return rows;
         }
         // Resolve each bounded span once, outside width probes and balancing.
-        let base = classes.apply(CueStyle::default(), &cue.language, &[]);
+        let inherited = CueStyle {
+            underline: classes.root_style().underline.filter(|&under| under),
+            ..CueStyle::default()
+        };
+        let base = classes.apply(inherited, &cue.language, &[]);
         let resolve = |span: &webvtt::CaptionSpan| {
             let mut language = cue.language.as_str();
             let Some((inner, ancestors)) = span.scopes.split_last() else {
-                return classes.apply_timed(CueStyle::default(), language, &[], None, span.past);
+                return classes.apply_timed(inherited, language, &[], None, span.past);
             };
             let mut style = base;
             for scope in ancestors {
@@ -599,7 +615,7 @@ impl Lines {
 }
 
 impl Caption {
-    pub(super) fn new(cues: Vec<webvtt::Caption>) -> Self {
+    pub(super) fn new(cues: Vec<TrackCue>) -> Self {
         Self {
             cues,
             layout: RefCell::default(),
@@ -608,7 +624,7 @@ impl Caption {
         }
     }
 
-    pub(super) fn update(&mut self, cues: Vec<webvtt::Caption>, controls: bool) -> bool {
+    pub(super) fn update(&mut self, cues: Vec<TrackCue>, controls: bool) -> bool {
         if self.cues == cues {
             return false;
         }
@@ -696,6 +712,12 @@ impl Caption {
             let span = layout.span;
             let Some(rect) = layout.placed else { continue };
             let Some([left, visible_top, w, h]) = layout.visible() else { continue };
+            let background = layout.root.background.unwrap_or(background);
+            let ink = Ink {
+                color: layout.root.color.unwrap_or(ink.color),
+                decoration: ink.decoration.filter(|_| layout.root.underline.is_none()),
+                ..ink
+            };
             if !clipped {
                 items.push(DisplayItem::PushClip { rect: area, radii });
                 clipped = true;
@@ -729,6 +751,34 @@ impl Caption {
 mod tests {
     use super::*;
 
+    fn unstyled(cue: webvtt::Caption) -> TrackCue {
+        (cue, CueClasses::default())
+    }
+
+    #[test]
+    fn changing_only_track_rules_invalidates_cached_runs() {
+        let fonts = Fonts::new();
+        let style = ComputedStyle::default();
+        let cue = || webvtt::Caption::parse("<c.word>Hello</c>", Settings::default());
+        let mut caption = Caption::new(vec![unstyled(cue())]);
+        let draw = |caption: &Caption| {
+            let area = [0.0, 0.0, 240.0, 120.0];
+            caption.draw(area, Radii::default(), 0.0, &style, &fonts, &mut Vec::new());
+            let cache = caption.layout.borrow();
+            let layout = &cache.as_ref().unwrap().boxes[0];
+            (layout.root.background, layout.rows[0].runs[0].scoped.weight)
+        };
+        assert_eq!(draw(&caption), (None, None));
+        let rules = CueClasses::from_webvtt(&[
+            "::cue { background-color: blue } ::cue(.word) { font-weight: bold }".into(),
+        ]);
+        assert!(caption.update(vec![(cue(), rules.clone())], false));
+        assert_eq!(draw(&caption), (Some(Color::rgb(0, 0, 255)), Some(700)));
+        assert!(!caption.update(vec![(cue(), rules)], false));
+        assert!(caption.update(vec![unstyled(cue())], false));
+        assert_eq!(draw(&caption), (None, None));
+    }
+
     #[test]
     fn region_anchors_and_line_counts_bound_shared_stacks() {
         let geometry = Geometry { width: 400.0, height: 200.0, step: 20.0, bar: 0.0 };
@@ -743,7 +793,7 @@ mod tests {
         let make = |text: &str, identity| {
             let mut cue = webvtt::Caption::parse(text, Settings::default());
             cue.region = Some(webvtt::CaptionRegion { identity, ..region });
-            cue
+            unstyled(cue)
         };
         let cues = [make("A", 1), make("B\nC", 1), make("D", 2), make("E", 1)];
         let font = ComputedStyle::default().font();
@@ -772,7 +822,7 @@ mod tests {
                 region_anchor: [0.0, 100.0],
                 viewport_anchor: [0.0, y],
             });
-            [plain, anchored]
+            [plain, anchored].map(unstyled)
         };
         let cues = sample(50.0);
         let old = Lines::new(font.clone(), geometry, &fonts, &cues, &classes, None);
@@ -795,7 +845,7 @@ mod tests {
         let make = |region| {
             let mut cue = webvtt::Caption::parse("A", Settings::default());
             cue.region = Some(region);
-            cue
+            unstyled(cue)
         };
         let mut cues = vec![
             make(webvtt::CaptionRegion { width: 0.0, ..region }),
@@ -814,7 +864,7 @@ mod tests {
     fn cue_font_changes_refresh_layout_and_preserve_inline_emphasis() {
         let fonts = Fonts::new();
         let text = webvtt::Caption::parse("A<b>B</b><i>C</i>", Settings::default());
-        let caption = Caption::new(vec![text]);
+        let caption = Caption::new(vec![unstyled(text)]);
         let draw = |weight, slant| {
             let mut cue = ComputedStyle::default();
             cue.font_weight = weight;
@@ -937,7 +987,7 @@ mod tests {
         let text = "caption caption caption caption";
         let width = fonts.shape(&font, text).width + 1.0;
         let half = Settings { size: 50.0, ..Settings::default() };
-        let cues = [webvtt::Caption::parse(text, half), webvtt::Caption::parse(text, Settings::default())];
+        let cues = [half, Settings::default()].map(|s| unstyled(webvtt::Caption::parse(text, s)));
         let geometry = Geometry { width, height: 20.0, step: 20.0, bar: 0.0 };
         let layout = Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), None);
         assert!(layout.boxes[0].rows.is_empty());
@@ -949,7 +999,7 @@ mod tests {
         let fonts = Fonts::new();
         let style = ComputedStyle::default();
         let cue = webvtt::Caption::parse("first\nsecond\nthird", Settings::default());
-        let caption = Caption::new(vec![cue]);
+        let caption = Caption::new(vec![unstyled(cue)]);
         let draws = |bar| {
             let mut items = Vec::new();
             caption.draw([0.0, 0.0, 180.0, 90.0], Radii::default(), bar, &style, &fonts, &mut items);
@@ -1004,7 +1054,7 @@ mod tests {
     fn controls_displace_by_whole_lines_and_removal_preserves_the_box() {
         let fonts = Fonts::new();
         let style = ComputedStyle::default();
-        let caption = Caption::new(vec![webvtt::Caption::parse("test", Settings::default())]);
+        let caption = Caption::new(vec![unstyled(webvtt::Caption::parse("test", Settings::default()))]);
         let draw = |caption: &Caption, bar| {
             let area = [0.0, 0.0, 500.0, 300.0];
             caption.draw(area, Radii::default(), bar, &style, &fonts, &mut Vec::new());
@@ -1016,7 +1066,7 @@ mod tests {
         let raised = draw(&caption, step * 0.6).0;
         assert!((raised - (bottom - step)).abs() < 0.001);
         let settings = Settings { line: Some(-2.0), ..Settings::default() };
-        let reference = Caption::new(vec![webvtt::Caption::parse("test", settings)]);
+        let reference = Caption::new(vec![unstyled(webvtt::Caption::parse("test", settings))]);
         assert_eq!(draw(&reference, 0.0).0, raised);
         assert_eq!(draw(&caption, 0.0).0, raised);
     }
@@ -1028,7 +1078,7 @@ mod tests {
         let cue = |id| {
             let mut cue = webvtt::Caption::parse("same", Settings::default());
             cue.identity = Some((id, 0));
-            cue
+            unstyled(cue)
         };
         let draw = |caption: &Caption, width| {
             let area = [0.0, 0.0, width, 200.0];
@@ -1048,7 +1098,7 @@ mod tests {
         let mut caption = Caption::new(vec![cue(1), cue(2)]);
         let raised = draw(&caption, 300.0);
         let mut second = cue(2);
-        second.text = "edited".into();
+        second.0.text = "edited".into();
         caption.update(vec![second], false);
         assert!(draw(&caption, 300.0) > raised);
     }

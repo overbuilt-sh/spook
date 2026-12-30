@@ -9,7 +9,7 @@ pub(crate) use condition::{Condition, eat_word};
 pub use container::{Container, ContainerQueries};
 pub use import::{Import, imports};
 pub use media::MediaQueryList;
-pub(crate) use parser::is_supported;
+pub(crate) use parser::{is_supported, read_declaration};
 pub(crate) use parser::{
     CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, PageDeclarations, PageRule,
     PositionTryRule, PropertyRule, resolve_addresses,

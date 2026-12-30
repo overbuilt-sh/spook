@@ -4172,7 +4172,7 @@ impl Embedder for View {
         self.surface_resized();
     }
 
-    fn show_captions(&self, node: NodeId, cues: Vec<spook_html::webvtt::Caption>) {
+    fn show_captions(&self, node: NodeId, cues: Vec<(spook_html::webvtt::Caption, spook_css::CueClasses)>) {
         if self.decks.borrow_mut().set_captions(node, cues) {
             self.decks_version.set(self.decks_version.get() + 1);
             self.surface_changed();

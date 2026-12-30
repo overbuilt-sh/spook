@@ -347,6 +347,57 @@ fn cue_and_marker_cascades_stay_independent_on_restyle() {
 }
 
 #[test]
+fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
+    let page = Page::new(
+        "::cue { color: red; background-color: blue !important }
+         video::cue { font-weight: bold }
+         ::cue(.hot) { color: red }",
+        "<video></video>",
+    );
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let document = &video.parts.as_ref().unwrap().cue_classes;
+    let track = spook_css::CueClasses::from_webvtt(&[
+        "::cue { color: blue; font-weight: normal; background-color: yellow }
+         ::cue(.hot) { color: blue !important }".into(),
+        "::cue { color: green } ::cue(.hot) { color: lime }
+         ::cue(v[voice=Jo]) { font-style: italic }
+         ::cue(:future) { text-decoration: underline }".into(),
+    ]);
+    let rules = document.with_track(&track);
+    let root = rules.root_style();
+    assert_eq!(root.color, Some(Color::rgb(0, 128, 0)));
+    // None leaves the stronger computed document value intact.
+    assert_eq!((root.weight, root.background), (None, None));
+    let hot = rules.apply_timed(root, "", &["hot".into()], Some("Jo"), Some(false));
+    assert_eq!(hot.color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(hot.slant, Some(spook_css::FontStyle::Italic));
+    assert_eq!(hot.underline, Some(true));
+    assert_eq!(document.root_style(), Default::default());
+    assert_eq!(document.resolve(&[vec!["hot".into()]]).color, Some(Color::rgb(255, 0, 0)));
+}
+
+#[test]
+fn embedded_cue_parser_rejects_resources_and_bounds_selectors() {
+    let sheet = "@import 'foreign.css'; @font-face { font-family: test; src: url(font) }
+        body { color: red } video::cue { color: red }
+        @media all { ::cue { color: red } }
+        ::cue { background: url('image') blue; color: var(--page); font-weight: bold }
+        ::cue(.a), ::cue(.b) { color: lime }";
+    let rules = spook_css::CueClasses::from_webvtt(&[sheet.into()]);
+    let root = rules.root_style();
+    assert_eq!((root.color, root.background, root.weight), (None, None, Some(700)));
+    for class in ["a", "b"] {
+        assert_eq!(rules.resolve(&[vec![class.into()]]).color, Some(Color::rgb(0, 255, 0)));
+    }
+    let many = (0..40).map(|i| format!("::cue(.c{i}) {{ color: blue }}")).collect::<String>();
+    let rules = spook_css::CueClasses::from_webvtt(&[many]);
+    assert!(rules.resolve(&[vec!["c31".into()]]).color.is_some());
+    assert!(rules.resolve(&[vec!["c32".into()]]).color.is_none());
+    let huge = format!("::cue {{ color: red }}{}", ";".repeat(4096));
+    assert_eq!(spook_css::CueClasses::from_webvtt(&[huge]), Default::default());
+}
+
+#[test]
 fn timed_cue_styles_leave_the_current_phrase_alone() {
     let css = "video::cue(:PAST) { color: lime; font-weight: bold }
         video::cue(:future) { color: blue }
