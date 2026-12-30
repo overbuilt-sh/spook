@@ -1314,11 +1314,12 @@ impl<'a> Painter<'a, '_> {
         let area = sides(rect);
         // What is in an SVG element decides for itself.
         let is_svg = |node: &NodeId| fragment.is_replaced() && self.scene.svg(*node).is_some();
-        let can_hit = |node: &NodeId| style.pointer_events != PointerEvents::None || is_svg(node);
+        let can_hit = |node: &NodeId| {
+            !style.is_inert() && (style.pointer_events != PointerEvents::None || is_svg(node))
+        };
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();
-            let owner = style.generated.marker_owner;
-            self.hits.add(area, radii, owner.unwrap_or(node), owner.map(|_| node), around.flow, self.space);
+            self.hits.add(area, radii, node, style.generated.marker_owner, around.flow, self.space);
         }
         match &fragment.content {
             FragmentContent::Box if let Some(cut) = &fragment.cut => {

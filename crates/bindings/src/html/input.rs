@@ -249,12 +249,23 @@ fn target_of(cx: &mut Cx, mouse: Mouse) -> Option<NodeId> {
 
 /// Sends a mouse or pointer event to a node. Returns whether nothing canceled it.
 pub fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
+    send_mouse(cx, target, kind, mouse, extra, false)
+}
+
+fn send_mouse(
+    cx: &mut Cx,
+    target: NodeId,
+    kind: &str,
+    mouse: Mouse,
+    extra: &[(&'static str, Value)],
+    marker: bool,
+) -> bool {
     let Some(window) = cx.world.window_for(target) else { return true };
     let [x, y] = place_of(cx, &window);
     let before = cx.world.input.pointer.get().position().filter(|_| kind.ends_with("move"));
     let moved = before.map_or([0.0; 2], |before| [mouse.x - before.0, mouse.y - before.1]);
     let mouse = Mouse { x: mouse.x - x, y: mouse.y - y, ..mouse };
-    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, moved, extra))
+    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, moved, extra, marker))
 }
 
 /// Where a window is in that of the page.
@@ -277,6 +288,7 @@ fn send_here(
     mouse: Mouse,
     moved: [f64; 2],
     extra: &[(&'static str, Value)],
+    marker: bool,
 ) -> bool {
     let is_enter = kind.ends_with("enter") || kind.ends_with("leave");
     let is_capture = kind.ends_with("capture");
@@ -313,7 +325,11 @@ fn send_here(
     };
     let event =
         events::create(cx, interface, kind, [!is_enter, !is_enter && !is_capture, !is_enter], &fields);
-    events::dispatch(cx, object, event)
+    if marker {
+        events::dispatch_marker_click(cx, object, event)
+    } else {
+        events::dispatch(cx, object, event)
+    }
 }
 
 /// A disabled control gets no clicks and hides them from what is around it.
@@ -367,9 +383,9 @@ pub fn relative_motion(vm: &mut Vm, world: &Rc<World>, delta: (f64, f64), modifi
     let mouse = Mouse { x, y, modifiers, ..Mouse::default() };
     let moved = [delta.0, delta.1];
     world.task(vm, |cx| {
-        send_here(cx, target, "pointermove", mouse, moved, &[("button", (-1.0).into())]);
+        send_here(cx, target, "pointermove", mouse, moved, &[("button", (-1.0).into())], false);
         if world.input.pointer.get().target() == Some(target) && !world.input.is_handled.get() {
-            send_here(cx, target, "mousemove", mouse, moved, &[]);
+            send_here(cx, target, "mousemove", mouse, moved, &[], false);
         }
     });
 }
@@ -429,7 +445,7 @@ fn button_bit(button: u8) -> u16 {
 fn marker_at(cx: &Cx, target: NodeId, mouse: Mouse) -> Option<NodeId> {
     let window = cx.world.window_for(target)?;
     let [x, y] = place_of(cx, &window);
-    cx.view_of(target).marker_at(target, mouse.x - x, mouse.y - y)
+    cx.view_of(target).marker_owner_at(target, mouse.x - x, mouse.y - y)
 }
 
 /// `offset` is where in the text of a control the mouse is, if it is over one.
@@ -841,9 +857,9 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         };
         let count = press.map_or(1, |click| click.count);
         let marker = press.and_then(|click| {
-            let origin = click.marker?;
-            (under == Some(click.target) && marker_at(cx, click.target, mouse) == Some(origin))
-                .then_some((click.target, origin))
+            let host = click.marker?;
+            (under == Some(click.target) && marker_at(cx, click.target, mouse) == Some(host))
+                .then_some((host, click.target))
         });
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
@@ -885,9 +901,10 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 let Modifiers { shift, control, meta, .. } = mouse.modifiers;
                 let is_apart = if cfg!(target_os = "macos") { meta } else { control };
                 input.beside.set((is_apart || shift).then_some(shift));
-                let allowed = send(cx, clicked, "click", mouse, &button);
+                let marker = marker.filter(|(_, target)| *target == clicked);
+                let allowed = send_mouse(cx, clicked, "click", mouse, &button, marker.is_some());
                 input.beside.set(None);
-                if allowed && let Some((host, target)) = marker.filter(|(host, _)| *host == clicked) {
+                if allowed && let Some((host, target)) = marker {
                     focus::markers::click(cx, host, target);
                 }
                 if count == 2 && cx.world.document.borrow().is_connected(clicked) {

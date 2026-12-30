@@ -129,6 +129,8 @@ pub struct ComputedStyle {
     pub together: TogetherLines,
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
+    /// `None` defers inheritance on ::scroll-marker to its generated group.
+    pub interactivity_inert: Option<bool>,
     /// The computed value stays `auto` even when a parent prevents selection.
     pub user_select: UserSelect,
     pub used_user_select: UserSelect,
@@ -391,6 +393,7 @@ impl Default for ComputedStyle {
             text_indent: LengthPercentage::ZERO,
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
+            interactivity_inert: Some(false),
             user_select: UserSelect::Auto,
             used_user_select: UserSelect::Text,
             in_editor: false,
@@ -675,6 +678,7 @@ impl Longhand {
                 | Self::Visibility
                 | Self::TextIndent
                 | Self::PointerEvents
+                | Self::Interactivity
                 | Self::ColorScheme
                 | Self::Cursor
                 | Self::TextShadow
@@ -731,6 +735,7 @@ impl ComputedStyle {
             together: parent.together,
             table: parent.table,
             pointer_events: parent.pointer_events,
+            interactivity_inert: parent.interactivity_inert,
             used_user_select: match parent.used_user_select {
                 UserSelect::None | UserSelect::All => parent.used_user_select,
                 _ => UserSelect::Text,
@@ -1403,6 +1408,16 @@ impl ComputedStyle {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    pub fn is_inert(&self) -> bool {
+        self.interactivity_inert == Some(true)
+    }
+
+    /// Only interactivity follows the marker's generated parent here.
+    pub fn marker_is_inert(&self, marker: &Self) -> bool {
+        let group = self.parts.as_ref().and_then(|p| p.scroll_marker_group.as_deref());
+        marker.interactivity_inert.unwrap_or_else(|| group.unwrap_or(self).is_inert())
+    }
+
     /// The UA size containment of ::scroll-marker-group keeps the size of
     /// its contents from feeding back into the scroller's layout.
     pub fn contain_marker_group(&mut self) {
@@ -2027,6 +2042,7 @@ impl ComputedStyle {
             // This was the first thing to do.
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
+            (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
@@ -2524,6 +2540,7 @@ impl ComputedStyle {
             Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
             Longhand::WillChange => self.will_change = from.will_change,
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
+            Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,
             Longhand::UserSelect => self.user_select = from.user_select,
             // This was the first thing to do.
             Longhand::ColorScheme => {}

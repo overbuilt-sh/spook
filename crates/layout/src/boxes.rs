@@ -786,6 +786,7 @@ impl Builder<'_> {
             {
                 let marker = change(marker, |style| {
                     Rc::make_mut(&mut style.generated).marker_owner = Some(host);
+                    style.interactivity_inert = Some(scroller.marker_is_inert(style));
                     style.is_item = flex && !style.position.leaves_flow();
                     if style.is_item {
                         style.float = Float::None;

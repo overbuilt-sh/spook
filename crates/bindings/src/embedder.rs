@@ -971,8 +971,8 @@ pub trait Embedder {
         self.element_at(x, y)
     }
 
-    /// Originating element of a generated marker hit on this scroller.
-    fn marker_at(&self, _host: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
+    /// Scroller that owns a marker hit on this originating element.
+    fn marker_owner_at(&self, _target: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
         None
     }
 

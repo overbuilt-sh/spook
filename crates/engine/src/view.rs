@@ -1761,10 +1761,12 @@ impl View {
             then.unwrap_or_else(|| live.get().transform)
         };
         frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
-            if document.is_inert(node) || marker.is_some_and(|target| document.is_inert(target)) {
+            if document.is_inert(node) || marker.is_some_and(|host| document.is_inert(host)) {
                 return None;
             }
-            if document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg) {
+            if marker.is_some()
+                || document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg)
+            {
                 return Some((node, point, marker));
             }
             let fragment = frame.laid.find(&document, node)?;
@@ -3584,12 +3586,10 @@ impl Embedder for View {
         child.target_at(x.into(), y.into()).or(Some(inside))
     }
 
-    fn marker_at(&self, host: NodeId, x: f64, y: f64) -> Option<NodeId> {
-        if !self.style_of(host)?.scroll.marker_group.enabled() {
-            return None;
-        }
-        let (node, _, marker) = self.hit_detail(x as f32, y as f32)?;
-        marker.filter(|_| node == host)
+    fn marker_owner_at(&self, target: NodeId, x: f64, y: f64) -> Option<NodeId> {
+        self.style_of(target)?.parts.as_ref()?.scroll_marker.as_ref()?;
+        let (node, _, owner) = self.hit_detail(x as f32, y as f32)?;
+        owner.filter(|_| node == target)
     }
 
     fn current_marker(&self, targets: &[NodeId]) -> Option<NodeId> {
@@ -3621,8 +3621,10 @@ impl Embedder for View {
                     let style = styles.map().get(&ancestor)?;
                     (style.overflow_x.scrolls() || style.overflow_y.scrolls()).then_some(style)
                 });
-                if !owner.is_some_and(|s| s.scroll.marker_group.enabled()) {
-                    return None;
+                let owner = owner.filter(|s| s.scroll.marker_group.enabled())?;
+                if property == "interactivity" {
+                    let marker = style.parts.as_ref()?.scroll_marker.as_ref()?;
+                    return Some(if owner.marker_is_inert(marker) { "inert" } else { "auto" }.to_owned());
                 }
             }
             if matches!(property, "color" | "background-color")

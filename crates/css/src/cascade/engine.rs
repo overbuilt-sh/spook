@@ -996,8 +996,18 @@ impl StyleEngine {
                     return None;
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
+                let mut marker_parent;
+                let parent = if *part == PseudoElement::ScrollMarker {
+                    // The group may change independently of the originating
+                    // element. Resolve inherited interactivity when collected.
+                    marker_parent = style.clone();
+                    marker_parent.interactivity_inert = None;
+                    &marker_parent
+                } else {
+                    &style
+                };
                 let (mut computed, mut own) =
-                    compute(matched, Some(&style), &style, root, effects, Some(*part));
+                    compute(matched, Some(&style), parent, root, effects, Some(*part));
                 std::iter::once(&mut computed).chain(&mut own).for_each(|style| settle(style, Some(*part)));
                 let computed = Rc::new(computed);
                 *base = Some(own.map_or_else(|| computed.clone(), Rc::new));

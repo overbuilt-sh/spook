@@ -40,6 +40,7 @@ impl Group {
                 && marker.generated.content.is_some()
                 && marker.display != Display::None
                 && marker.visible
+                && !host.marker_is_inert(marker)
                 && !view.boxes(child).is_empty()
             {
                 targets.push(child);

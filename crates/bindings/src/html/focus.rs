@@ -136,7 +136,9 @@ fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
         }
         is_control(&document, node) || index_of(&document, node).is_some() || is_dialog()
     };
-    (intrinsic || cx.view_of(node).is_scroll_region(node)) && is_visible(cx, node)
+    (intrinsic || cx.view_of(node).is_scroll_region(node))
+        && !cx.view_of(node).layout_style(node).is_some_and(|s| s.is_inert())
+        && is_visible(cx, node)
 }
 
 /// Whether the user can see an element, if it is not too far down.

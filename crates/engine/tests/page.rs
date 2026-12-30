@@ -2879,6 +2879,70 @@ fn current_scroll_marker_style_tracks_scrolling_clicks_and_group_removal() {
 }
 
 #[test]
+fn marker_hits_expose_the_origin_without_activating_its_link() {
+    let mut page = Page::new(200.0, 120.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:20px; gap:10px}
+        a {display:block; height:40px}
+        a::scroll-marker {content:""; width:20px; height:20px}
+        </style><main id=panel><a></a><a id=slide href='#unexpected'></a></main>
+        <script>let seen = ''; panel.onclick = e => seen = e.target.id</script>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("document.elementFromPoint(35, 10).id").unwrap(), "slide");
+    assert_eq!(page.evaluate("document.elementFromPoint(25, 10).id").unwrap(), "panel");
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("[seen,panel.scrollTop,location.hash].join(':')").unwrap(), "slide:40:");
+}
+
+#[test]
+fn marker_interactivity_follows_the_group_instead_of_the_slide() {
+    let mut page = Page::new(200.0, 120.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:block; height:40px}
+        main.off::scroll-marker-group {interactivity:inert}
+        section {height:40px; interactivity:inert}
+        section::scroll-marker {content:"X"; display:block; width:20px; height:20px}
+        </style><main id=panel class=off><section></section><section id=slide></section></main>
+        <button id=last>Last</button>"#,
+        None,
+    );
+    page.wait();
+    let state = "getComputedStyle(slide,'::scroll-marker').interactivity";
+    assert_eq!(page.evaluate(state).unwrap(), "inert");
+    page.click(10.0, 30.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+    page.evaluate("panel.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "last");
+    page.evaluate("panel.className=''").unwrap();
+    assert_eq!(page.evaluate(state).unwrap(), "auto");
+    page.click(10.0, 30.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+}
+
+#[test]
+fn inherited_interactivity_can_be_overridden_live() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><div style='interactivity:inert'><button id=child>Button</button></div>",
+        None,
+    );
+    page.wait();
+    let check = "child.focus(); [getComputedStyle(child).interactivity,document.activeElement===child,
+        document.elementFromPoint(12,12)===child].join(':')";
+    assert_eq!(page.evaluate(check).unwrap(), "inert:false:false");
+    page.evaluate("child.style.interactivity='auto'").unwrap();
+    assert_eq!(page.evaluate(check).unwrap(), "auto:true:true");
+}
+
+#[test]
 fn carousel_marker_click_respects_cancellation_and_scrolls_the_originating_slide() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
