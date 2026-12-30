@@ -536,7 +536,7 @@ impl Builder<'_> {
             self.letter = None;
         }
         let mut node = self.filled(source, style, items, flex, (replaced, picture.flatten()), marker);
-        if replaced.is_some() && !style.skips_content() {
+        if replaced.is_some() && !style.skips_picture() {
             self.strangers(id, &mut node);
         }
         node
@@ -632,7 +632,7 @@ impl Builder<'_> {
         let Source::Element(id) = source else { return None };
         let contained = |natural: Natural| {
             let containment = style.containment(true);
-            let [width, height] = style.contain_intrinsic.map(|size| Some(size.unwrap_or(0.0)));
+            let [width, height] = [0, 1].map(|axis| Some(style.emptied_size(axis).unwrap_or(0.0)));
             let natural = if self.writing.is_vertical() { natural.turned() } else { natural };
             let natural = natural.zoomed(style.scale);
             Natural {

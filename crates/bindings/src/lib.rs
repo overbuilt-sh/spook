@@ -124,6 +124,7 @@ const MAIN: &[&Interface] = &[
     &dom::ui_events::FORM_DATA_EVENT,
     &dom::ui_events::TOGGLE_EVENT,
     &dom::ui_events::SNAP_EVENT,
+    &dom::ui_events::VISIBILITY_STATE_EVENT,
     &dom::ui_events::COMMAND_EVENT,
     &dom::ui_events::STORAGE_EVENT,
     &html::cookies::CHANGE_EVENT,

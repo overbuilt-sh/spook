@@ -30,6 +30,7 @@ pub const GLOBAL_HANDLERS: &[Member] = &[
     Handler("onclick"),
     Handler("onclose"),
     Handler("oncommand"),
+    Handler("oncontentvisibilityautostatechange"),
     Handler("oncontextlost"),
     Handler("oncontextmenu"),
     Handler("oncontextrestored"),

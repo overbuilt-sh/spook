@@ -1364,3 +1364,33 @@ fn zoom() {
     is(b, "border-top-width", "3px");
     is(c, "transform", "matrix(1, 0, 0, 1, 5, 0)");
 }
+
+#[test]
+fn containment_is_written_out() {
+    for (contain, specified, computed) in [
+        ("none", "none", "none"),
+        ("content", "content", "content"),
+        ("paint layout style", "layout style paint", "content"),
+        ("paint size layout style", "size layout style paint", "strict"),
+        ("layout inline-size", "inline-size layout", "inline-size layout"),
+    ] {
+        assert_eq!(value_text("contain", contain).as_deref(), Some(specified));
+        let style = style_of(&format!("p{{contain:{contain};content-visibility:auto}}"), "<p id=t>x</p>");
+        assert_eq!(style.value_text("contain").as_deref(), Some(computed));
+        assert_eq!(style.value_text("content-visibility").as_deref(), Some("auto"));
+    }
+    for (sizes, expected) in [
+        ("5px 5px", Some("5px")),
+        ("auto 1px auto 1px", Some("auto 1px")),
+        ("1px auto 1px", Some("1px auto 1px")),
+        ("auto none", Some("auto none")),
+        ("auto", None),
+        ("1px 1%", None),
+        ("none auto", None),
+    ] {
+        assert_eq!(value_text("contain-intrinsic-size", sizes).as_deref(), expected);
+        let style = style_of(&format!("p{{contain-intrinsic-size:{sizes}}}"), "<p id=t>x</p>");
+        let computed = style.value_text("contain-intrinsic-size");
+        assert_eq!(computed.as_deref(), expected.or(Some("none")));
+    }
+}

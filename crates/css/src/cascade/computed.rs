@@ -238,8 +238,14 @@ pub struct ComputedStyle {
     pub(super) content_visibility: ContentVisibility,
     pub container_type: ContainerType,
     pub container_name: ContainerNames,
-    /// The width and height of the content if it does not count.
-    pub contain_intrinsic: [Option<f32>; 2],
+    /// The width and height of the content if it does not count, as declared.
+    pub(crate) contain_intrinsic: [Option<f32>; 2],
+    /// Which of these an earlier size comes before.
+    pub(crate) remembers: [bool; 2],
+    /// Those earlier sizes, while they are in use.
+    pub(super) remembered: [Option<f32>; 2],
+    /// Whether it is too far away for its `content-visibility: auto`.
+    pub(super) is_far: bool,
     pub will_change: WillChange,
     pub margin: Edges<Size>,
     pub padding: Edges<LengthPercentage>,
@@ -582,6 +588,9 @@ impl Default for ComputedStyle {
             container_type: ContainerType::default(),
             container_name: None,
             contain_intrinsic: [None; 2],
+            remembers: [false; 2],
+            remembered: [None; 2],
+            is_far: false,
             will_change: WillChange::default(),
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
@@ -1501,6 +1510,8 @@ impl ComputedStyle {
         std::mem::swap(&mut style.max_width, &mut style.max_height);
         std::mem::swap(&mut style.overflow_x, &mut style.overflow_y);
         style.contain_intrinsic.reverse();
+        style.remembers.reverse();
+        style.remembered.reverse();
         style.aspect_ratio.ratio = style.aspect_ratio.ratio.map(|ratio| 1.0 / ratio);
         // Upright letters always go from top to bottom.
         style.rtl &= !(style.writing.stacks_letters() && style.text.orientation == Orientation::Upright);
@@ -1682,7 +1693,7 @@ impl ComputedStyle {
     fn declared_containment(&self) -> Containment {
         let mut contain = self.contain;
         if self.content_visibility != ContentVisibility::Visible {
-            contain = contain.and(self.content_visibility.containment());
+            contain = contain.and(self.content_visibility.containment(self.is_far));
         }
         if self.container_type != ContainerType::Normal {
             contain = contain.and(self.container_type.containment());
@@ -1701,9 +1712,36 @@ impl ComputedStyle {
         self.containment(false).layout
     }
 
+    /// What `contain` says, without other properties.
+    pub(crate) fn own_containment(&self) -> Containment {
+        self.contain
+    }
+
+    /// The width or height of the content of a box that is sized as if it were
+    /// empty.
+    pub fn emptied_size(&self, axis: usize) -> Option<f32> {
+        self.remembered[axis].or(self.contain_intrinsic[axis])
+    }
+
+    /// Whether the box remembers how large its content was.
+    pub fn remembers_size(&self) -> bool {
+        self.remembers != [false; 2]
+    }
+
     /// Whether what is inside does not show at all.
     pub fn skips_content(&self) -> bool {
         self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
+    }
+
+    /// The same for the picture or the like that a box shows.
+    pub fn skips_picture(&self) -> bool {
+        self.content_visibility == ContentVisibility::Hidden && self.containment(true).paint
+    }
+
+    /// Whether what is inside does not count for now, as it is far away. It has
+    /// boxes, but the one around them has the size of an empty one.
+    pub fn is_far(&self) -> bool {
+        self.is_far && self.containment(false).paint
     }
 
     /// Whether this is painted as a unit, with its own order of layers:
@@ -2300,9 +2338,10 @@ impl ComputedStyle {
             }
             (
                 Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight,
-                Value::ContainIntrinsic(size),
+                Value::ContainIntrinsic(remembers, size),
             ) => {
                 let axis = usize::from(property == Longhand::ContainIntrinsicHeight);
+                self.remembers[axis] = *remembers;
                 self.contain_intrinsic[axis] =
                     size.as_ref().map(|size| context.length(size, font_size).resolve(0.0).max(0.0));
             }
@@ -2853,8 +2892,11 @@ impl ComputedStyle {
             Longhand::ContainerType => self.container_type = from.container_type,
             Longhand::ContainerName => self.container_name.clone_from(&from.container_name),
             Longhand::ContentVisibility => self.content_visibility = from.content_visibility,
-            Longhand::ContainIntrinsicWidth => self.contain_intrinsic[0] = from.contain_intrinsic[0],
-            Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
+            Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight => {
+                let axis = usize::from(property == Longhand::ContainIntrinsicHeight);
+                self.contain_intrinsic[axis] = from.contain_intrinsic[axis];
+                self.remembers[axis] = from.remembers[axis];
+            }
             Longhand::WillChange => self.will_change = from.will_change,
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
             Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,

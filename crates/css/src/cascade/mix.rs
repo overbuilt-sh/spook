@@ -485,6 +485,11 @@ impl ComputedStyle {
             }
             L::ContainIntrinsicWidth | L::ContainIntrinsicHeight => {
                 let at = usize::from(property == L::ContainIntrinsicHeight);
+                if a.remembers[at] != b.remembers[at] {
+                    self.copy(property, how.either(a, b));
+                    return Mixed::Discrete;
+                }
+                self.remembers[at] = a.remembers[at];
                 let sizes = [a, b].map(|style| &style.contain_intrinsic[at]);
                 put(&mut self.contain_intrinsic[at], sizes[0], sizes[1], how, |a, b| {
                     both(*a, *b, |a, b| how.number(a, b).max(0.0))

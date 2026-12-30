@@ -404,6 +404,14 @@ fn inner_text(cx: &mut Cx) -> JsResult {
         let text = cx.world.document.borrow().text_content(root);
         return cx.new_string(&text);
     }
+    let is_skipped = |cx: &Cx, node| {
+        let style = cx.view_of(node).layout_style(node);
+        style.is_some_and(|style| style.skips_content() || style.is_far())
+    };
+    let around: Vec<NodeId> = cx.world.document.borrow().flat_ancestors(root).collect();
+    if around.into_iter().any(|node| is_skipped(cx, node)) {
+        return cx.new_string("");
+    }
     enum Work {
         Enter(NodeId),
         Break(usize),
@@ -488,7 +496,9 @@ fn inner_text(cx: &mut Cx) -> JsResult {
         if display == "table-cell" && !out.is_empty() && !out.ends_with('\n') && breaks == 0 {
             out.push('\t');
         }
-        work.extend(children(cx, node));
+        if !is_skipped(cx, node) {
+            work.extend(children(cx, node));
+        }
     }
     cx.new_string(out.trim_end_matches(' '))
 }

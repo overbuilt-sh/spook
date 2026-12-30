@@ -298,6 +298,29 @@ fn scroll_into_view(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
+/// Tells elements with `content-visibility: auto` whether their content counts:
+/// <https://drafts.csswg.org/css-contain/#content-visibility-auto-state-changed>
+pub fn nearness_changed(cx: &mut Cx, changes: Vec<(NodeId, bool)>) {
+    for (node, is_far) in changes {
+        let Ok(target) = cx.wrap(node) else { continue };
+        cx.queue(vec![target], move |cx, values| {
+            if !cx.world.document.borrow().is_connected(node) {
+                return;
+            }
+            let fields = [("skipped", is_far.into())];
+            let kind = "contentvisibilityautostatechange";
+            let event = events::create(
+                cx,
+                "ContentVisibilityAutoStateChangeEvent",
+                kind,
+                [true, false, false],
+                &fields,
+            );
+            events::dispatch(cx, values[0], event);
+        });
+    }
+}
+
 pub const ELEMENT_GEOMETRY: &[Member] = &[
     Method("getClientRects", 0, |cx| {
         let node = cx.this_node()?;
@@ -330,7 +353,13 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
             let document = cx.world.document.borrow();
             document.flat_ancestors(node).filter(|n| document.element(*n).is_some()).collect()
         };
-        let is_visible = !matches!(display.as_str(), "" | "none" | "contents")
+        let checks_nearness = cx.member_bool(options, "contentVisibilityAuto")?;
+        let is_skipped = around.iter().skip(1).any(|n| {
+            let style = cx.view_of(*n).layout_style(*n);
+            style.is_some_and(|style| style.skips_content() || checks_nearness && style.is_far())
+        });
+        let is_visible = !is_skipped
+            && !matches!(display.as_str(), "" | "none" | "contents")
             && around.iter().all(|n| style(cx, *n, "display") != "none")
             && !(checks_opacity && around.iter().any(|n| style(cx, *n, "opacity") == "0"))
             && !(checks_visibility && style(cx, node, "visibility") != "visible");

@@ -435,7 +435,8 @@ pub enum Value {
     PointerEvents(PointerEvents),
     UserSelect(UserSelect),
     ColorScheme(ColorScheme),
-    ContainIntrinsic(Option<Length>),
+    /// Whether it remembers an earlier size, and the size until then.
+    ContainIntrinsic(bool, Option<Length>),
     Svg(SvgValue<Length>),
     Scroll(ScrollValue),
     /// What announced changes do already.

@@ -30,6 +30,7 @@ use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
+use crate::values::contain;
 use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
@@ -440,6 +441,18 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 && first == second
             {
                 return Some(first.to_owned());
+            }
+        }
+        "contain" if !matches!(text.as_str(), "strict" | "content") => {
+            if let Some(Value::Contain(contain)) = declarations.first().map(|d| &d.value) {
+                return Some(contain.words());
+            }
+        }
+        "contain-intrinsic-size" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            let words = parts::words(&text);
+            let first = if words[0] == "auto" { 2 } else { 1 };
+            if first < words.len() {
+                return Some(contain::join_sizes(&words[..first].join(" "), &words[first..].join(" ")));
             }
         }
         "scrollbar-gutter" if text == "both-edges stable" => return Some("stable both-edges".to_owned()),
@@ -1641,10 +1654,17 @@ impl ComputedStyle {
                     kind => format!("{name} / {}", kind.word()),
                 }
             }
+            "contain" => self.own_containment().text(),
+            "content-visibility" => word(self.content_visibility.name()),
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
-                let size = self.contain_intrinsic[usize::from(name.ends_with("height"))];
-                size.map_or_else(|| word("none"), px)
+                let axis = usize::from(name.ends_with("height"));
+                let size = self.contain_intrinsic[axis].map_or_else(|| word("none"), px);
+                if self.remembers[axis] { format!("auto {size}") } else { size }
             }
+            "contain-intrinsic-size" => contain::join_sizes(
+                &self.value_text("contain-intrinsic-width")?,
+                &self.value_text("contain-intrinsic-height")?,
+            ),
             "isolation" => on(self.isolated, "isolate", "auto"),
             "flex-direction" => word(match (flex.column, flex.reverse) {
                 (false, false) => "row",
@@ -1814,7 +1834,7 @@ impl ComputedStyle {
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "perspective" | "resize" | "contain" | "grid-template-areas" | "float-reference" => "none",
+                "perspective" | "resize" | "grid-template-areas" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
                 "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
                 | "column-count" | "column-width" => "auto",

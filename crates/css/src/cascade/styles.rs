@@ -5,6 +5,7 @@ use super::containers::{self, Containers, Lookup};
 use super::custom::Substitutions;
 use super::effects::{Effect, Effects};
 use super::engine::{Context, HighlightDecoration, Matches, PARTS, Samples, Shared};
+use super::nearness::Nearness;
 use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::PseudoElement;
@@ -353,6 +354,7 @@ pub struct Styles {
     /// Elements with other effects than their styles have.
     affected: Vec<NodeId>,
     containers: Containers,
+    nearness: Nearness,
 }
 
 /// All that has to happen to an element before anything is matched.
@@ -543,6 +545,7 @@ impl Styles {
         fresh.map.current_markers.clone_from(&self.map.current_markers);
         fresh.map.marker_columns.clone_from(&self.map.marker_columns);
         fresh.containers = self.containers.copy();
+        fresh.nearness = self.nearness.clone();
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);
         fresh.learn(input.engine, document, root);
@@ -969,6 +972,41 @@ impl Styles {
         self.containers.resize(sizes.into_iter().collect(), fallbacks)
     }
 
+    /// The elements with `content-visibility: auto`.
+    pub fn autos(&self) -> Vec<NodeId> {
+        self.nearness.autos()
+    }
+
+    /// Takes in which of these are near. Those that were stay so unless
+    /// `can_leave`. Returns whether any style has to change.
+    pub fn set_near(&mut self, found: Vec<(NodeId, bool)>, can_leave: bool) -> bool {
+        let changed = self.nearness.set(found, can_leave);
+        let has_changed = !changed.is_empty();
+        self.affected.extend(changed);
+        has_changed
+    }
+
+    /// The elements that were found near or far since the last time, with
+    /// whether they are far.
+    pub fn take_near_changes(&mut self) -> Vec<(NodeId, bool)> {
+        self.nearness.take_news()
+    }
+
+    pub fn has_near_changes(&self) -> bool {
+        self.nearness.has_news()
+    }
+
+    /// The elements that remember how large their content was, or did.
+    pub fn rememberers(&self) -> Vec<NodeId> {
+        self.nearness.rememberers()
+    }
+
+    /// Has them remember these sizes the next time that their content does not
+    /// count.
+    pub fn remember(&mut self, sizes: Vec<(NodeId, [f32; 2])>) {
+        self.nearness.remember(sizes);
+    }
+
     /// Whether effects wait for an update.
     pub fn is_affected(&self) -> bool {
         !self.affected.is_empty()
@@ -1071,6 +1109,7 @@ impl Styles {
         }
         self.marks.clear(id);
         self.containers.forget(id);
+        self.nearness.forget(id);
         self.map.remove(id);
     }
 
@@ -1971,6 +2010,7 @@ impl Styles {
                 }
                 let (mut style, base) =
                     engine.compute((&context, &self.map), id, &matches, parent, top.as_deref());
+                self.nearness.apply(id, &mut style, viewport.paper.is_some());
                 self.counts_siblings |= style.counts_siblings;
                 let before =
                     before.map(|before| (before.base.unwrap_or_else(|| before.style.clone()), before.style));

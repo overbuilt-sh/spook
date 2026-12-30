@@ -796,7 +796,7 @@ impl Layout<'_> {
         if node.replaced.is_some() || node.across().is_some() || !style.containment(false).height {
             return None;
         }
-        let height = style.contain_intrinsic[1].unwrap_or_else(|| match &node.content {
+        let height = style.emptied_size(1).unwrap_or_else(|| match &node.content {
             BoxContent::Grid(_) => self.grid(&[], style, width, None, limits).height,
             _ => 0.0,
         });
@@ -1281,7 +1281,7 @@ impl Layout<'_> {
         let emptied = node.replaced.is_none() && !is_turned && node.style.containment(false).width;
         let alone = |measure: &dyn Fn() -> f32| self.within(None, false, measure);
         let width = match (&node.content, node.replaced) {
-            _ if emptied => node.style.contain_intrinsic[0].unwrap_or_else(|| match &node.content {
+            _ if emptied => node.style.emptied_size(0).unwrap_or_else(|| match &node.content {
                 BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
                 _ => 0.0,
             }),

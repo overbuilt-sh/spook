@@ -13,6 +13,7 @@ mod functions;
 mod hints;
 mod mathml;
 mod mix;
+mod nearness;
 mod pages;
 mod presentation;
 mod registry;

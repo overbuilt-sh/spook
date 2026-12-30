@@ -1173,7 +1173,7 @@ impl<'a> Painter<'a, '_> {
     /// Draws what an element shows in place of its children.
     fn picture(&mut self, placed: Placed<'a>, content: Rect, address: Option<&str>) {
         let Placed { fragment, around, .. } = placed;
-        let Some(node) = fragment.node.filter(|_| !fragment.style.skips_content()) else { return };
+        let Some(node) = fragment.node.filter(|_| !fragment.style.skips_picture()) else { return };
         if address.is_none() {
             match self.document.element(node) {
                 Some(element) if element.is_html("img") => {

@@ -165,3 +165,68 @@ fn rules_say_what_they_ask() {
     let right = "CSSContainerRule|card (min-width: 10px)|card|(min-width: 10px)";
     assert_eq!(page.evaluate(script).as_deref(), Ok(right));
 }
+
+const FAR: &str = "<!doctype html><style>
+    body { margin: 0 }
+    #space { height: 3000px }
+    #far { content-visibility: auto; contain-intrinsic-size: auto 100px }
+    #inside { height: 250px }
+    </style><div id=space tabindex=0></div><div id=far tabindex=0><div id=inside>text</div></div>
+    <div style='height:3000px'></div>
+    <script>
+    const log = [];
+    far.oncontentvisibilityautostatechange = e => log.push(e.skipped);
+    const look = () => [far.offsetHeight, inside.offsetHeight, far.innerText,
+        inside.checkVisibility(), inside.checkVisibility({contentVisibilityAuto: true})].join();
+    </script>";
+
+#[test]
+fn boxes_far_away_are_sized_as_if_empty_until_they_are_near() {
+    let mut page = page(FAR);
+    // What is inside still has a place, for scripts that ask for it.
+    assert_eq!(page.evaluate("look()").as_deref(), Ok("100,250,,true,false"));
+    page.evaluate("scrollTo(0, 2900)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("look()").as_deref(), Ok("250,250,text,true,true"));
+    // Away again, it is as large as it was.
+    page.evaluate("scrollTo(0, 0)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("look()").as_deref(), Ok("250,250,,true,false"));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok("true,false,true"));
+}
+
+#[test]
+fn the_focus_and_the_selection_make_a_far_box_count() {
+    for (on, off) in [
+        ("far.focus({preventScroll: true})", "space.focus({preventScroll: true})"),
+        ("getSelection().selectAllChildren(inside)", "getSelection().empty()"),
+    ] {
+        let mut page = page(FAR);
+        page.evaluate(on).unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("[far.offsetHeight, scrollY].join()").as_deref(), Ok("250,0"), "{on}");
+        page.evaluate(off).unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("far.innerText").as_deref(), Ok(""), "{off}");
+    }
+}
+
+#[test]
+fn hidden_content_leaves_the_last_size_of_its_box() {
+    let mut page = page(
+        "<!doctype html><div id=box style='width:max-content;contain-intrinsic-size:auto 1px auto none'>
+         <div id=inside style='width:70px;height:30px'>text</div></div>",
+    );
+    let size = "[box.clientWidth, box.clientHeight].join()";
+    let hide = |page: &mut Page| page.evaluate("box.style.contentVisibility = 'hidden'").unwrap();
+    hide(&mut page);
+    assert_eq!(page.evaluate(size).as_deref(), Ok("70,30"));
+    assert_eq!(page.evaluate("document.body.innerText + inside.innerText").as_deref(), Ok(""));
+    assert_eq!(page.evaluate("inside.checkVisibility()").as_deref(), Ok("false"));
+    // Without the `auto`, it forgets that in the next frame.
+    page.evaluate("box.style.cssText = 'width:max-content'").unwrap();
+    page.wait();
+    page.evaluate("box.style.containIntrinsicSize = 'auto 5px'").unwrap();
+    hide(&mut page);
+    assert_eq!(page.evaluate(size).as_deref(), Ok("5,5"));
+}
