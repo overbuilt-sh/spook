@@ -1791,14 +1791,21 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
             (e.input_type(), e.attr("multiple").is_some(), document.owner(node), document.control_value(node))
         })
     };
+    let inserting = matches!(kind, "insertText" | "insertFromPaste" | "insertLineBreak");
+    // Number and email editors already snapshot their raw values above.
+    let insertion = (inserting && before_edit.is_none()).then(|| {
+        let document = cx.world.document.borrow();
+        (document.element(node).map(Element::input_type), forms::editing_value(&document, node))
+    });
     if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
         return;
     }
     // A handler may have replaced the field, moved focus, or locked it
     // (including by disabling an ancestor fieldset).
-    if editable_part(cx, node).is_none() {
-        return;
-    }
+    let Some((selection, _)) = editable_part(cx, node) else { return };
+    // A listener can redirect an insertion without replacing the value.
+    // Composition and replacement edits have their own explicit ranges.
+    let (start, end) = if inserting { selection } else { (start, end) };
     // A cut handler may have moved the selection out of this field. Even
     // when it stays, only delete what is still selected after beforeinput.
     let (start, end) = if kind == "deleteByCut" {
@@ -1817,6 +1824,12 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     let moved = {
         let mut document = cx.world.document.borrow_mut();
         let old = forms::editing_value(&document, node);
+        // A nested edit or a switch to another editor supersedes this insertion.
+        if insertion.is_some_and(|(ty, value)| {
+            ty != document.element(node).map(Element::input_type) || value != old
+        }) {
+            return;
+        }
         let owner = document.owner(node);
         let Some(element) = document.element_mut(node) else { return };
         let number = element.is_number_input();
