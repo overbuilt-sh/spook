@@ -158,6 +158,7 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
             cx.world.window_for(document).is_some_and(|window| !window.editing.history.is_empty(forward))
         }
         _ if command.is_general() => true,
+        Command::List(_) => Editor::new(cx, document).is_some_and(|editor| editor.can_toggle_list()),
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
             command.is_plain() || !super::nodes::takes_only_text(&cx.world.document.borrow(), host)
