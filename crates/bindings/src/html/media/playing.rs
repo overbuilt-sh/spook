@@ -273,10 +273,15 @@ impl Media {
 
     /// It stops here, or goes on elsewhere.
     fn note_played(&self, is_playing: bool) {
-        if let Some(from) = self.played_from.take() {
+        if is_playing {
+            // Repeated play() calls and delayed readiness notifications do
+            // not split one continuous interval into two clock samples.
+            if self.played_from.get().is_none() {
+                self.played_from.set(Some(self.position()));
+            }
+        } else if let Some(from) = self.played_from.take() {
             add_range(&mut self.played.borrow_mut(), [from, self.position()]);
         }
-        self.played_from.set(is_playing.then(|| self.position()));
     }
 
     pub fn shown_size(&self) -> [f64; 2] {
@@ -790,6 +795,7 @@ fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
     player.set_watched(is_seen && !cx.world.embedder.is_hidden());
     player.set_unseen(cx.world.embedder.is_hidden());
     if !media.is_paused.get() {
+        media.played_from.set(Some(media.start.get()));
         player.play();
     }
     media.player.replace(Some(player.into()));
@@ -1339,6 +1345,9 @@ fn start(cx: &mut Cx, media: &Rc<Media>) {
         tell_soon(cx, media);
     }
     media.can_start.set(false);
+    if media.ready.get() != Ready::Nothing {
+        media.note_played(true);
+    }
     media.with(Player::play);
     hear_it(cx, media);
     fetch_on(cx, media);
@@ -1422,6 +1431,9 @@ pub fn seek(cx: &mut Cx, media: &Rc<Media>, to: f64) {
     let to = nanos(to);
     timeline::seeking(media, seconds(to));
     media.with(|player| player.seek(to));
+    if !media.is_paused.get() {
+        media.played_from.set(Some(seconds(to)));
+    }
     fetch_on(cx, media);
 }
 

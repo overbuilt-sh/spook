@@ -423,6 +423,33 @@ fn terminal_cues_run_before_ended_and_can_restart_playback() {
 }
 
 #[test]
+fn played_ranges_start_at_play_and_seek_positions_without_notification_gaps() {
+    let mut page = load(serve("<video muted loop></video>"), None);
+    let script = r#"
+        const v = document.querySelector('video');
+        const next = type => new Promise(resolve => v.addEventListener(type, resolve, {once:true}));
+        v.src = 'vp9.webm';
+        await next('loadedmetadata');
+        v.playbackRate = 4;
+        await v.play();
+        await v.play();
+        await next('seeked');
+        v.pause();
+        const whole = v.played;
+        v.loop = false;
+        v.load();
+        await next('loadeddata');
+        v.currentTime = 0.75;
+        await next('seeked');
+        await v.play();
+        await next('ended');
+        return [whole.length, whole.start(0), whole.end(0) === v.duration,
+                v.played.length, v.played.start(0), v.played.end(0) === v.duration].join();
+    "#;
+    assert_eq!(run(&mut page, script), "1,0,true,1,0.75,true");
+}
+
+#[test]
 fn looping_resamples_cues_from_the_beginning() {
     let script = "add(track, 0, film.duration, 'whole');
         film.loop = true; film.playbackRate = 4;
