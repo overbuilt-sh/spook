@@ -246,7 +246,16 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 clicked.is_some_and(|t| cx.world.document.borrow().is_inclusive_descendant(t, control));
             if !is_inside && !cx.world.document.borrow().is_disabled(control) {
                 if let Some(field) = focus::delegate(cx, control) {
-                    focus::set(cx, Some(field), false);
+                    // Trusted non-pointer activations carry the synthetic pointer ID.
+                    let keyboard = is_user
+                        && cx.state_of::<events::Event>(event)
+                            .is_some_and(|e| e.field("pointerId").as_number() == Some(-1.0));
+                    focus::set(cx, Some(field), keyboard);
+                    // Focus listeners may have changed `for` or replaced the
+                    // implicit control. Do not click either control in that case.
+                    if forms::labeled(&cx.world.document.borrow(), node) != Some(control) {
+                        return;
+                    }
                 }
                 // It is as real as the click on the label.
                 synthetic_click(cx, control, Some(event), is_user);

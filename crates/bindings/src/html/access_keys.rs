@@ -58,6 +58,9 @@ pub fn press(cx: &mut Cx, key: &Key) -> bool {
     match found[..] {
         [] => return false,
         [one] => {
+            // Access keys use modifiers that normally leave pointer modality
+            // alone. A matched command can move focus again from a listener.
+            cx.world.input.focused_by_mouse.set(false);
             assist::take_focus(cx, one);
             // Focus handlers can remove the command or hide its container.
             let available = {
@@ -73,6 +76,7 @@ pub fn press(cx: &mut Cx, key: &Key) -> bool {
             let at = found.iter().position(|node| Some(*node) == focused).map_or(0, |at| at + 1);
             let next = found.iter().cycle().skip(at).take(found.len()).copied();
             if let Some(next) = next.into_iter().find(|node| focus::is_focusable(cx, *node)) {
+                cx.world.input.focused_by_mouse.set(false);
                 assist::take_focus(cx, next);
             }
         }

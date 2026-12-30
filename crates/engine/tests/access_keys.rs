@@ -14,6 +14,38 @@ fn press(page: &mut Page, modifiers: Modifiers) -> bool {
 }
 
 #[test]
+fn keyboard_label_activation_tracks_click_mutations_and_stops_on_focus_reassociation() {
+    let mut page = Page::new(400.0, 240.0);
+    page.load_html(
+        "<style>body{margin:0} button{display:block;width:100px;height:40px}</style>
+         <button id=start>Start</button><label id=caption accesskey=l for=a>Choose</label>
+         <input type=checkbox id=a><input type=checkbox id=b>",
+        None,
+    );
+    page.wait();
+    let setup = "const log = [], ring = el => el.matches(':focus-visible');
+        caption.onclick = () => { caption.htmlFor = 'b' };
+        b.onfocus = () => log.push('focus:' + ring(b));
+        b.onclick = () => log.push('click');
+        const state = () => [document.activeElement.id,a.checked,b.checked,...log].join()";
+    page.evaluate(setup).unwrap();
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("ring(start)").unwrap(), "false");
+    assert!(!press(&mut page, access()));
+    assert_eq!(page.evaluate("state()").unwrap(), "b,false,true,focus:true,click");
+    assert_eq!(page.evaluate("start.focus(); ring(start)").unwrap(), "true");
+
+    page.evaluate(
+        "log.length = 0; b.checked = false; caption.htmlFor = 'a';
+         b.addEventListener('focus', () => { caption.htmlFor = 'a' })",
+    )
+    .unwrap();
+    assert!(!press(&mut page, access()));
+    assert_eq!(page.evaluate("state()").unwrap(), "b,false,false,focus:true");
+    assert_eq!(page.evaluate("caption.control === a").unwrap(), "true");
+}
+
+#[test]
 fn hidden_commands_keep_their_labels_but_do_not_compete_for_activation() {
     let mut page = Page::new(400.0, 240.0);
     page.load_html(
