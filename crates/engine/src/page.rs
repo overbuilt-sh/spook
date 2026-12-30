@@ -146,11 +146,9 @@ type Target = (Rc<View>, crate::scroll::WheelTarget);
 /// takes the same address.
 fn is_elsewhere(place: &Place, url: &Url) -> bool {
     let origin = url.origin();
-    let is_same_file = || {
-        !origin.is_tuple()
-            && !place.origin.is_tuple()
-            && place.url[..url::Position::AfterQuery] == url[..url::Position::AfterQuery]
-    };
+    let resource = |url: &Url| url.as_str().split('#').next().map(str::to_owned);
+    let is_same_file =
+        || !origin.is_tuple() && !place.origin.is_tuple() && resource(&place.url) == resource(url);
     place.origin != origin && !is_same_file()
 }
 
