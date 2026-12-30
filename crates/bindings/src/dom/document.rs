@@ -149,6 +149,11 @@ pub fn root_element(document: &Document, node: NodeId) -> Option<NodeId> {
     document.children(node).find(|n| document.element(*n).is_some())
 }
 
+/// The element of a document that scrolls the viewport.
+pub fn scrolling_element(document: &Document, node: NodeId) -> Option<NodeId> {
+    if document.kind(node).mode == Mode::Quirks { body(document, node) } else { root_element(document, node) }
+}
+
 fn child_named(document: &Document, node: NodeId, names: &[&str]) -> Option<NodeId> {
     let html = html_element(document, node)?;
     document
@@ -224,14 +229,7 @@ pub const DOCUMENT: Interface = interface("Document")
         Get("rootElement", crate::svg::queries::root_element),
         Get("scrollingElement", |cx| {
             let node = cx.this_node()?;
-            let found = {
-                let document = cx.world.document.borrow();
-                if document.kind(node).mode == Mode::Quirks {
-                    body(&document, node)
-                } else {
-                    root_element(&document, node)
-                }
-            };
+            let found = scrolling_element(&cx.world.document.borrow(), node);
             cx.wrap_opt(found)
         }),
         Method("getElementsByTagName", 1, element::by_tag_name),
@@ -454,7 +452,7 @@ pub const DOCUMENT: Interface = interface("Document")
             })
         }),
         Get("fonts", fonts::of_document),
-        Get("timeline", crate::animations::timeline),
+        Get("timeline", crate::animations::timeline::of_document),
         Method("getAnimations", 0, crate::animations::all_in_tree),
         Get("styleSheets", sheets::sheet_list),
         Attr("adoptedStyleSheets", sheets::adopted, sheets::set_adopted),

@@ -600,7 +600,7 @@ impl Tree {
     }
 
     /// Where a box shows its content, or the window for the page.
-    fn port(&self, scroller: Option<u32>) -> Rect {
+    pub fn port(&self, scroller: Option<u32>) -> Rect {
         match scroller.map(|index| &self.movers[index as usize].kind) {
             Some(Kind::Scroller(scroller)) => scroller.port,
             _ => Rect { x: 0.0, y: 0.0, width: self.window[0], height: self.window[1] },
@@ -980,7 +980,7 @@ fn is_scroller(document: &Document, fragment: &Fragment) -> bool {
 }
 
 /// Whether scrolling starts at the right, and at the bottom.
-fn ends(style: &ComputedStyle) -> [bool; 2] {
+pub fn ends(style: &ComputedStyle) -> [bool; 2] {
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
     let is_reversed = is_flex && style.flex.reverse;
     let along_lines = style.rtl != (is_reversed && !style.flex.column);

@@ -12,7 +12,7 @@ use crate::html::tabs::Tab;
 use crate::post::Post;
 use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
-use spook_animation::{Animations, Handle, Target};
+use spook_animation::{Animations, Handle, Line, Target};
 use spook_css::font::FontFace;
 use spook_css::{ComputedStyle, CueClasses, Declaration};
 use spook_dom::{Element, Namespace, NodeId};
@@ -778,6 +778,19 @@ pub trait Embedder {
 
     /// The style of an element with an animation and those that it is on top of.
     fn style_up_to(&self, _node: NodeId, _animation: &Handle) -> Option<Rc<ComputedStyle>> {
+        None
+    }
+
+    /// Finds out what the styles of animations have them follow, though not yet
+    /// how far that is.
+    fn settle_timelines(&self) {}
+
+    /// Finds out how far something is that a script wants to follow, now and
+    /// with each frame.
+    fn add_timeline(&self, _line: &Rc<Line>) {}
+
+    /// The element that is scrolled for a timeline, or `Some(None)` for the page.
+    fn timeline_source(&self, _line: &Line) -> Option<Option<NodeId>> {
         None
     }
 

@@ -212,6 +212,8 @@ pub struct World {
 
     // Collection.
     visited: RefCell<HashSet<NodeId>>,
+    /// Animations that this collection only keeps along with an element.
+    loose_animations: RefCell<crate::animations::Loose>,
     /// Trees that nothing could reach the last time.
     doomed: RefCell<HashSet<NodeId>>,
     /// Nodes that running algorithms need.
@@ -366,6 +368,7 @@ impl World {
             ports: RefCell::default(),
             channels: RefCell::default(),
             visited: RefCell::default(),
+            loose_animations: RefCell::default(),
             doomed: RefCell::default(),
             held: RefCell::default(),
         });
@@ -729,6 +732,12 @@ impl World {
         } else {
             self.visited.borrow_mut().clear();
             self.watchers.start_tracing();
+            let mut loose = self.loose_animations.borrow_mut();
+            loose.clear();
+            let document = self.document.try_borrow().ok();
+            for window in self.windows.borrow().iter().flatten() {
+                window.animations.sort_out(document.as_deref(), &mut loose);
+            }
         }
         for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
@@ -795,12 +804,16 @@ impl World {
                 roots.push(inert);
             }
             let wrappers = self.wrappers.borrow();
+            let loose = self.loose_animations.borrow();
             let mut bytes = 0;
             for id in std::iter::once(root).chain(document.descendants(root)) {
                 if let Some(object) = wrappers.get(id) {
                     tracer.object(object);
                     self.reactions.trace_node(id, tracer);
                     self.players.trace_node(id, tracer);
+                }
+                if !loose.is_empty() {
+                    loose.get(&id).into_iter().flatten().for_each(|object| tracer.value(*object));
                 }
                 self.observers.trace_node(id, tracer);
                 self.watchers.trace_node(id, tracer);
@@ -827,6 +840,9 @@ impl World {
         self.sockets.collected(is_live);
         self.sources.collected(is_live);
         self.players.collected(is_live);
+        for window in self.windows.borrow().iter().flatten() {
+            window.animations.collected(is_live);
+        }
         for window in self.windows.borrow_mut().iter_mut() {
             if window.as_ref().is_some_and(|w| w.is_closed.get() && !is_live(w.global)) {
                 *window = None;

@@ -330,6 +330,7 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             }
             (Some(value), Field::Any | Field::Promise) => value,
             (Some(value), Field::Time) if value.is_nullish() => Value::Null,
+            (Some(value), Field::Time) if crate::cssom::typed::numeric_of(cx, value).is_some() => value,
             (Some(value), Field::Time) => cx.finite(value)?.into(),
             (Some(value), Field::Required) if name == "gamepad" && !cx.is(value, "Gamepad") => {
                 return cx.type_error("Expected a Gamepad");

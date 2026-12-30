@@ -1,12 +1,13 @@
 //! `Animation`: <https://drafts.csswg.org/web-animations/#the-animation-interface>
 
 use super::effect::{self, Effect};
-use super::{Line, Told, home, own_timeline, with};
+use super::{Told, home, timeline, with};
 use crate::embedder::Embedder;
 use crate::streams::queue_microtask;
 use crate::webidl::Member::{AsyncGet, Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_animation::{Animation, Content, Fault, Handle, News, PlayState, Source, Timing};
+use spook_animation::{Animation, Content, Fault, Handle, News, PlayState, Source, Target, Timing};
+use spook_css::timeline::{RangeEdge, zoomed_edge};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
 
@@ -16,6 +17,8 @@ pub struct Player {
     pub effect: Cell<Option<Value>>,
     /// Its timeline, or null. `None` for that of the document.
     timeline: Cell<Option<Value>>,
+    /// The part of its timeline that it takes, as far as scripts said so.
+    range: RefCell<[Option<RangeEdge>; 2]>,
     id: RefCell<String>,
     /// Promises are only made if someone asks for them.
     ready: Cell<Option<ObjectId>>,
@@ -38,6 +41,7 @@ impl Player {
             handle,
             effect: Cell::new(None),
             timeline: Cell::new(None),
+            range: RefCell::default(),
             id: RefCell::default(),
             ready: Cell::new(None),
             finished: Cell::new(None),
@@ -169,7 +173,10 @@ fn plan(
 ) {
     let (target, order) = (player.handle.borrow().target, player.handle.borrow().order());
     let window = home(cx, target);
-    window.animations.waiting.borrow_mut().push(Told { animation, kind, at, current, order });
+    let line = player.handle.borrow().line().cloned();
+    let (is_percent, timeline) = (line.is_some(), line.map_or(at, |line| line.time()));
+    let told = Told { animation, kind, at, current, timeline, is_percent, order };
+    window.animations.waiting.borrow_mut().push(told);
     window.view.wake_for_frame();
 }
 
@@ -206,13 +213,95 @@ fn act(
     Ok(Value::Undefined)
 }
 
-fn time(value: Option<f64>) -> Value {
-    value.map_or(Value::Null, Value::from)
+/// Reads one of the times of this animation.
+fn read_time(cx: &mut Cx, run: impl FnOnce(&Animation, f64) -> Option<f64>) -> JsResult {
+    let (time, is_percent) = read(cx, |animation, now| (run(animation, now), animation.line().is_some()))?;
+    timeline::time(cx, time, is_percent)
 }
 
-fn nullable_time(cx: &mut Cx) -> JsResult<Option<f64>> {
-    let value = cx.arg(0);
-    if value.is_nullish() { Ok(None) } else { cx.finite(value).map(Some) }
+/// The time that a script wants to set.
+fn given_time(cx: &mut Cx) -> JsResult<Option<f64>> {
+    let is_percent = read(cx, |animation, _| animation.line().is_some())?;
+    timeline::read_time(cx, cx.arg(0), is_percent)
+}
+
+/// The timeline of the document of this window.
+fn of_document(cx: &mut Cx) -> JsResult {
+    let document = cx.window().document.get();
+    let document = cx.wrap(document)?;
+    let this = std::mem::replace(&mut cx.this, document);
+    let line = timeline::of_document(cx);
+    cx.this = this;
+    line
+}
+
+fn get_timeline(cx: &mut Cx) -> JsResult {
+    let player = cx.state::<Player>()?;
+    if let Some(timeline) = player.timeline.get() {
+        return Ok(timeline);
+    }
+    settle_styles(cx, cx.this, &player);
+    let window = home(cx, player.handle.borrow().target);
+    if player.is_styled() {
+        window.view.settle_timelines();
+    }
+    let line = player.handle.borrow().line().cloned();
+    match line {
+        Some(line) => timeline::of_line(cx, &window, &line),
+        None if player.handle.borrow().has_timeline() => of_document(cx),
+        None => Ok(Value::Null),
+    }
+}
+
+/// Where the part of the timeline starts or ends that this animation takes.
+fn get_edge(cx: &mut Cx, side: usize) -> JsResult {
+    let player = cx.state::<Player>()?;
+    let given = player.range.borrow()[side].clone();
+    let edge = match given {
+        Some(edge) => edge,
+        None => {
+            let (edge, target) =
+                read(cx, |animation, _| (animation.range()[side].clone(), animation.target))?;
+            zoomed_edge(&edge, (1.0 / zoom(cx, target)) as f32)
+        }
+    };
+    timeline::write_edge(cx, &edge)
+}
+
+fn zoom(cx: &Cx, target: Option<Target>) -> f64 {
+    target.map_or(1.0, |(node, _)| cx.view_of(node).zoom(node))
+}
+
+fn set_edges(cx: &mut Cx, object: Value, player: &Player, new: [Option<RangeEdge>; 2]) -> JsResult<()> {
+    let target = player.handle.borrow().target;
+    let zoom = zoom(cx, target) as f32;
+    change(cx, object, player, |animation, now| {
+        let mut range = animation.range().clone();
+        for (side, edge) in new.iter().enumerate() {
+            if let Some(edge) = edge {
+                range[side] = zoomed_edge(edge, zoom);
+                animation.set_by_script.range[side] = true;
+            }
+        }
+        animation.set_range(range, now);
+        Ok(())
+    })?;
+    let mut given = player.range.borrow_mut();
+    given.iter_mut().zip(new).for_each(|(own, new)| *own = new.or(own.take()));
+    Ok(())
+}
+
+/// What the ends are if only the name of a part is given.
+const USUAL: [f32; 2] = [0.0, 100.0];
+
+fn set_edge(cx: &mut Cx, side: usize) -> JsResult {
+    let player = cx.state::<Player>()?;
+    let edge = timeline::read_edge(cx, cx.arg(0), USUAL[side])?;
+    settle_styles(cx, cx.this, &player);
+    let mut new = [None, None];
+    new[side] = Some(edge);
+    set_edges(cx, cx.this, &player, new)?;
+    Ok(Value::Undefined)
 }
 
 fn effect_of(cx: &mut Cx, player: &Player) -> JsResult {
@@ -244,15 +333,11 @@ fn blank(cx: &mut Cx) -> JsResult<Player> {
 }
 
 fn set_timeline(cx: &mut Cx, object: Value, player: &Player, timeline: Value) -> JsResult<()> {
-    let origin = match cx.state_of::<Line>(timeline) {
-        Some(line) => Some(line.origin),
-        None if timeline.is_nullish() => None,
-        None => return cx.type_error("That is not a timeline"),
-    };
-    player.timeline.set(Some(if origin.is_some() { timeline } else { Value::Null }));
+    let clock = timeline::clock(cx, timeline)?;
+    player.timeline.set(Some(if timeline.is_nullish() { Value::Null } else { timeline }));
     change(cx, object, player, |animation, now| {
         animation.set_by_script.timeline = true;
-        animation.set_timeline(origin, now);
+        animation.set_timeline(clock, now);
         Ok(())
     })
 }
@@ -303,11 +388,16 @@ pub fn animate(cx: &mut Cx) -> JsResult {
     let (this, options) = (cx.this, cx.arg(1));
     let node = cx.this_node()?;
     let effect = effect::new(cx, this, cx.arg(0), options)?;
-    let (mut id, mut timeline) = (None, None);
+    let (mut id, mut timeline, mut range) = (None, None, [None, None]);
     if options.as_object().is_some() {
         let options = cx.to_dict(options)?;
         id = cx.member_string(options, "id")?;
         timeline = cx.member(options, "timeline")?;
+        for (side, name) in ["rangeStart", "rangeEnd"].into_iter().enumerate() {
+            if let Some(edge) = cx.member(options, name)? {
+                range[side] = Some(timeline::read_edge(cx, edge, USUAL[side])?);
+            }
+        }
     }
     let player = blank(cx)?;
     *player.id.borrow_mut() = id.unwrap_or_default();
@@ -319,6 +409,9 @@ pub fn animate(cx: &mut Cx) -> JsResult {
     cx.hold(&[effect, object]);
     make(cx, object, effect, timeline)?;
     if let Some(player) = cx.state_of::<Player>(object) {
+        if range != [None, None] {
+            set_edges(cx, object, &player, range)?;
+        }
         change(cx, object, &player, |animation, now| animation.play(true, now))?;
     }
     Ok(object)
@@ -376,27 +469,18 @@ pub const ANIMATION: Interface = interface("Animation")
                 Ok(Value::Undefined)
             },
         ),
-        Attr(
-            "timeline",
-            |cx| {
-                let player = cx.state::<Player>()?;
-                match player.timeline.get() {
-                    Some(timeline) => Ok(timeline),
-                    None if player.handle.borrow().has_timeline() => own_timeline(cx),
-                    None => Ok(Value::Null),
-                }
-            },
-            |cx| {
-                let player = cx.state::<Player>()?;
-                set_timeline(cx, cx.this, &player, cx.arg(0))?;
-                Ok(Value::Undefined)
-            },
-        ),
+        Attr("timeline", get_timeline, |cx| {
+            let player = cx.state::<Player>()?;
+            set_timeline(cx, cx.this, &player, cx.arg(0))?;
+            Ok(Value::Undefined)
+        }),
+        Attr("rangeStart", |cx| get_edge(cx, 0), |cx| set_edge(cx, 0)),
+        Attr("rangeEnd", |cx| get_edge(cx, 1), |cx| set_edge(cx, 1)),
         Attr(
             "startTime",
-            |cx| read(cx, |animation, _| time(animation.start_time())),
+            |cx| read_time(cx, |animation, _| animation.start_time()),
             |cx| {
-                let to = nullable_time(cx)?;
+                let to = given_time(cx)?;
                 act(cx, false, |animation, now| {
                     animation.set_start_time(to, now);
                     Ok(())
@@ -405,9 +489,9 @@ pub const ANIMATION: Interface = interface("Animation")
         ),
         Attr(
             "currentTime",
-            |cx| read(cx, |animation, now| time(animation.current_time(now))),
+            |cx| read_time(cx, Animation::current_time),
             |cx| {
-                let to = nullable_time(cx)?;
+                let to = given_time(cx)?;
                 act(cx, false, |animation, now| animation.set_current_time(to, now))
             },
         ),
@@ -444,11 +528,12 @@ pub const ANIMATION: Interface = interface("Animation")
             read(cx, |animation, now| {
                 let (end, current) = (animation.end(), animation.current_time(now));
                 let has_effect = !matches!(animation.content, Content::None);
-                time(current.filter(|_| has_effect).map(|current| match end {
+                let progress = current.filter(|_| has_effect).map(|current| match end {
                     0.0 if current < 0.0 => 0.0,
                     0.0 => 1.0,
                     _ => (current / end).clamp(0.0, 1.0),
-                }))
+                });
+                progress.map_or(Value::Null, Value::from)
             })
         }),
         AsyncGet("ready", |cx| {
