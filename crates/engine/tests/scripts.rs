@@ -2445,3 +2445,12 @@ fn computed_grid_lines_round_what_is_worked_out() {
     assert_eq!(read("calc(1.1) -a-"), "1 -a-");
     assert_eq!(read("span calc(-1)"), "span 1");
 }
+
+#[test]
+fn calculated_grid_tracks_are_not_negative() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g style='font-size:40px'></div>")]));
+    let read = "g.style.gridAutoRows='calc(10px - 0.5em) minmax(calc(10px - 0.5em), max-content)';\
+                g.style.gridTemplateColumns='fit-content(calc(10px - 0.5em))';\
+                [getComputedStyle(g).gridAutoRows,getComputedStyle(g).gridTemplateColumns].join('|')";
+    assert_eq!(page.evaluate(read).unwrap(), "0px minmax(0px, max-content)|fit-content(0px)");
+}
