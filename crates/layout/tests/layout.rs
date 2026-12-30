@@ -2601,6 +2601,24 @@ fn stretched_boxes_use_up_their_room_at_breaks() {
 }
 
 #[test]
+fn last_margins_end_with_the_column() {
+    let css = format!(
+        "{COLUMNS} #t{{display:flow-root}} #a{{height:70px;margin-bottom:50px}}\
+         #n{{break-before:column;height:30px}}"
+    );
+    let body = "<div id=m><div id=t><div id=a></div></div><div id=n></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 100.0, 100.0]]);
+    assert_eq!(boxes(&css, body, "n"), [[100.0, 0.0, 100.0, 30.0]]);
+    for display in ["flex", "grid", "grid-lanes"] {
+        let css = format!(
+            "{COLUMNS} #f{{display:{display}}} #a{{height:50px;margin-bottom:150px}} #n{{height:30px}}"
+        );
+        let body = "<div id=m><div id=f><div id=a></div></div><div id=n></div></div>";
+        assert_eq!(boxes(&css, body, "n"), [[100.0, 0.0, 100.0, 30.0]], "{display}");
+    }
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

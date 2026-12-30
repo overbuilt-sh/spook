@@ -1046,6 +1046,18 @@ impl<'a> Planner<'a> {
             } else {
                 (new - room.max(old)).max(0.0)
             };
+            // A margin below the last child ends with the column.
+            let stacks = fragment.node.is_some()
+                && plan.filled.is_none()
+                && fragment.style.display != Display::Cell
+                && (breaking.is_some_and(|breaking| breaking.stacks && breaking.lines.is_empty())
+                    || fragment.style.display.is_grid_lanes());
+            let gap = room - old;
+            if is_free && !is_given && stacks && old > 0.0 && gap > SLACK && plan.over.is_empty() {
+                let bottom = top + new;
+                let rest = (self.end(bottom - 3.0 * SLACK) - bottom).max(0.0);
+                plan.growth -= (gap - rest).max(0.0);
+            }
             // What is left empty at the end of a column counts as well.
             let past: f32 = plan.over.iter().map(|[_, by]| by).sum();
             if let Some(limit) = breaking.and_then(|breaking| breaking.limit)
@@ -1416,6 +1428,9 @@ impl<'a> Planner<'a> {
             start_of_last = y;
             let mut end = y + row.bottom - row.top;
             let mut lowest = f32::NEG_INFINITY;
+            // Where the last one ends without margins, and whether one reaches
+            // the end of the row.
+            let (mut filled, mut has_margin) = (y, false);
             let past = plan.over.len();
             let before = self.forced;
             let mut forced = before;
@@ -1440,11 +1455,19 @@ impl<'a> Planner<'a> {
                 } else if growth > 0.0 || own > y + child.rect.y - row.top + SLACK {
                     end = end.max(new + below);
                 }
+                if old <= row.bottom + SLACK || !row.is_spanned {
+                    filled = filled.max(new);
+                    has_margin |= below > 0.0 && old + below >= row.bottom - SLACK;
+                }
                 lowest = lowest.max(new + below);
                 plan.moves[index] = (own - top - child.rect.y, inner);
             }
             if plan.over.len() > past {
                 end = lowest;
+            }
+            if has_margin && end > filled + SLACK {
+                // Margins below end with the column.
+                end = end.min(self.end((filled - 3.0 * SLACK).max(y))).max(filled);
             }
             self.forced = forced;
             ends.add(row.bottom, end - top);
