@@ -91,11 +91,15 @@ fn current_state(cx: &mut Cx) -> JsResult {
 
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#shared-history-push/replace-state-steps>
 fn change(cx: &mut Cx, replace: bool) -> JsResult {
+    // Web IDL converts both strings before the algorithm serializes data.
+    // Even the unused title can run script or throw during conversion.
+    cx.string(1)?;
+    let address = cx.nullable_string(2)?;
     let state = structured_clone::store_for_storage(cx, cx.arg(0))?;
     let document = cx.window().document.get();
     let current = cx.world.info(document).url.borrow().clone();
     let mut url = current.clone();
-    if let Some(address) = cx.nullable_string(2)?
+    if let Some(address) = address
         && !address.is_empty()
     {
         let new = cx.world.resolve(document, &address);
