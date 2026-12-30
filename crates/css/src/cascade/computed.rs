@@ -5,7 +5,7 @@ use super::effects::Overlay;
 use super::functions::Facts;
 use super::rollback::{self, Cascaded, Whole};
 use crate::corners::Radii;
-use crate::selectors::PseudoElement;
+use crate::selectors::{CueSelector, PseudoElement, speaks};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::anchor::AnchorStyle;
@@ -303,29 +303,33 @@ pub struct CueStyle {
     pub underline: Option<bool>,
 }
 
-type CueRules = Rc<[(Rc<str>, CueStyle)]>;
+type CueRules = Rc<[(CueSelector, CueStyle)]>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CueClasses(pub(super) Option<CueRules>);
 
 impl CueClasses {
-    pub fn resolve(&self, groups: &[Vec<String>]) -> CueStyle {
-        let mut result = CueStyle::default();
+    /// Apply matching declarations to one node, after inheriting from its parent.
+    pub fn apply(&self, mut result: CueStyle, language: &str, classes: &[String]) -> CueStyle {
         let Some(rules) = &self.0 else { return result };
-        // Weakest declarations first within each tag; children inherit the
-        // result before applying their own declarations.
-        for group in groups {
-            for (name, value) in rules.iter() {
-                if group.iter().any(|class| class.as_str() == name.as_ref()) {
-                    result.color = value.color.or(result.color);
-                    result.background = value.background.or(result.background);
-                    result.weight = value.weight.or(result.weight);
-                    result.slant = value.slant.or(result.slant);
-                    result.underline = value.underline.or(result.underline);
-                }
+        for (selector, value) in rules.iter() {
+            let matches = match selector {
+                CueSelector::Class(name) => classes.iter().any(|class| class.as_str() == name.as_ref()),
+                CueSelector::Language(ranges) => ranges.iter().any(|range| speaks(language, range)),
+            };
+            if matches {
+                result.color = value.color.or(result.color);
+                result.background = value.background.or(result.background);
+                result.weight = value.weight.or(result.weight);
+                result.slant = value.slant.or(result.slant);
+                result.underline = value.underline.or(result.underline);
             }
         }
         result
+    }
+
+    pub fn resolve(&self, groups: &[Vec<String>]) -> CueStyle {
+        groups.iter().fold(CueStyle::default(), |parent, group| self.apply(parent, "", group))
     }
 }
 

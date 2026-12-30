@@ -19,7 +19,7 @@ use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
-    Compound, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
+    Compound, CueSelector, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
     matches_states,
 };
 use crate::syntax::{
@@ -967,8 +967,8 @@ impl StyleEngine {
         std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
 
         let cue_defaults = std::cell::OnceCell::new();
-        type ClassRules<'a> = (&'a Rc<str>, Vec<(Key, &'a Declaration)>);
-        let mut classes: Vec<ClassRules<'_>> = Vec::new();
+        type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
+        let mut classes: Vec<CueRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
@@ -979,7 +979,7 @@ impl StyleEngine {
                     continue;
                 }
             }
-            if let Some(name) = &subject.cue_class {
+            if let Some(name) = &subject.cue_selector {
                 // Bound the number of additional cascades per video, including
                 // selectors that do not occur in the current timeline sample.
                 let index = classes.iter().position(|(known, _)| *known == name);
@@ -1067,8 +1067,7 @@ impl StyleEngine {
                 }
                 let part = Some(PseudoElement::Cue);
                 let (computed, _) = compute(&mut matched, Some(&style), parent, root, &[], part);
-                // Keep the winning key per property, so class order in the
-                // cue text never determines which declaration wins.
+                // Class and language rules compete in the same cascade.
                 for property in [
                     Longhand::Color,
                     Longhand::BackgroundColor,

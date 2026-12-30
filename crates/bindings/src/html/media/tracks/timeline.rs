@@ -200,7 +200,23 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
         let mut remaining = 4096;
         if cx.world.document.borrow().element(media.node).is_some_and(|e| e.is_html("video")) {
             for (track, line) in showing {
+                let first = captions.len();
                 track.cues.borrow().append_captions(&mut captions, &mut remaining, line);
+                if first == captions.len() {
+                    continue;
+                }
+                let document = cx.world.document.borrow();
+                let language = match &track.from {
+                    From::Script { language, .. } => language.as_str(),
+                    From::Element(element) => cx
+                        .node_of(*element)
+                        .and_then(|node| document.element(node))
+                        .and_then(|e| e.attr("srclang"))
+                        .unwrap_or_default(),
+                };
+                for caption in &mut captions[first..] {
+                    caption.language = spook_html::webvtt::caption_language(language);
+                }
             }
         }
         let had_captions = media.cues.has_captions.replace(!captions.is_empty());

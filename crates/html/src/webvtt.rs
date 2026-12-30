@@ -13,6 +13,8 @@ use spook_dom::{Attribute, Document, NodeData, NodeId};
 pub struct Caption {
     /// Opaque cue and insertion identifiers. Equal text may occupy different lines.
     pub identity: Option<(u64, u64)>,
+    /// The text track's fallback language, independent of the document.
+    pub language: String,
     pub text: String,
     pub settings: Settings,
     /// Sorted, non-overlapping byte ranges in the decoded text. Gaps are plain.
@@ -30,8 +32,23 @@ pub struct CaptionStyle {
 pub struct CaptionSpan {
     pub range: std::ops::Range<usize>,
     pub style: CaptionStyle,
-    /// Tags from outermost to innermost. Classes on one tag cascade together.
-    pub classes: Vec<Vec<String>>,
+    /// Tags from outermost to innermost. A language and classes on the same
+    /// tag participate in one cascade.
+    pub scopes: Vec<CaptionScope>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CaptionScope {
+    pub classes: Vec<String>,
+    pub language: Option<String>,
+}
+
+/// Do not truncate a language into a different, potentially matching tag.
+pub fn caption_language(language: &str) -> String {
+    if language.len() > 255 {
+        return String::new();
+    }
+    language.trim_ascii().to_ascii_lowercase()
 }
 
 /// Shared budget across all showing tracks in a single video.
@@ -40,6 +57,13 @@ pub const MAX_CAPTION_ROWS: usize = 16;
 /// After this many styled spans per cue, keep displaying the remaining text plain.
 pub const MAX_CAPTION_SPANS: usize = 32;
 const MAX_CLASSES_PER_SPAN: usize = 8;
+const MAX_SCOPES_PER_SPAN: usize = 8;
+
+struct OpenCaption<'a> {
+    style: CaptionStyle,
+    classes: &'a str,
+    language: Option<String>,
+}
 
 fn mapped_tag<'a>(name: &'a str, top: Option<&str>) -> Option<&'a str> {
     match name {
@@ -64,12 +88,18 @@ impl Caption {
     /// Keep the cue parser's nesting rules without allocating nodes in the
     /// playing document. Decode only data, so escaped tags stay literal.
     pub fn parse(mut input: &str, settings: Settings) -> Self {
-        let mut cue = Self { identity: None, text: String::new(), settings, spans: Vec::new() };
-        let mut open: Vec<(&str, (CaptionStyle, &str))> = Vec::new();
+        let mut cue = Self {
+            identity: None,
+            language: String::new(),
+            text: String::new(),
+            settings,
+            spans: Vec::new(),
+        };
+        let mut open: Vec<(&str, OpenCaption<'_>)> = Vec::new();
         let mut after_cr = false;
         loop {
             let (data, tag) = input.split_once('<').unwrap_or((input, ""));
-            let style = open.last().map(|&(_, (style, _))| style).unwrap_or_default();
+            let style = open.last().map(|(_, tag)| tag.style).unwrap_or_default();
             let start = cue.text.len();
             // WebVTT uses white-space: pre-line. Normalize before recording
             // style ranges, including whitespace split by tags or references.
@@ -91,31 +121,36 @@ impl Caption {
                 after_cr = c == '\r';
             }
             if start < cue.text.len() && !open.is_empty() && cue.spans.len() < MAX_CAPTION_SPANS {
-                let mut classes = Vec::new();
+                let mut scopes = Vec::new();
                 let mut left = MAX_CLASSES_PER_SPAN;
-                for &(_, (_, names)) in open.iter().rev() {
-                    if names.is_empty() {
+                for (_, tag) in open.iter().rev() {
+                    if (left == 0 || tag.classes.is_empty()) && tag.language.is_none() {
                         continue;
                     }
-                    let group: Vec<_> =
-                        names.split('.').filter(|s| !s.is_empty()).take(left).map(str::to_owned).collect();
-                    if !group.is_empty() {
-                        left -= group.len();
-                        classes.push(group);
+                    let classes: Vec<_> = tag
+                        .classes
+                        .split('.')
+                        .filter(|s| !s.is_empty())
+                        .take(left)
+                        .map(str::to_owned)
+                        .collect();
+                    if !classes.is_empty() || tag.language.is_some() {
+                        left -= classes.len();
+                        scopes.push(CaptionScope { classes, language: tag.language.clone() });
                     }
-                    if left == 0 {
+                    if scopes.len() == MAX_SCOPES_PER_SPAN {
                         break;
                     }
                 }
-                classes.reverse();
+                scopes.reverse();
                 if let Some(last) = cue.spans.last_mut()
                     && last.range.end == start
                     && last.style == style
-                    && last.classes == classes
+                    && last.scopes == scopes
                 {
                     last.range.end = cue.text.len();
-                } else if style != CaptionStyle::default() || !classes.is_empty() {
-                    cue.spans.push(CaptionSpan { range: start..cue.text.len(), style, classes });
+                } else if style != CaptionStyle::default() || !scopes.is_empty() {
+                    cue.spans.push(CaptionSpan { range: start..cue.text.len(), style, scopes });
                 }
             }
             let Some((tag, rest)) = tag.split_once('>') else { return cue };
@@ -123,7 +158,8 @@ impl Caption {
             if let Some(end) = tag.strip_prefix('/') {
                 close(&mut open, end);
             } else if open.len() < MAX_DEPTH {
-                let head = tag.split(|c: char| c.is_ascii_whitespace()).next().unwrap_or_default();
+                let (head, annotation) =
+                    tag.split_once(|c: char| c.is_ascii_whitespace()).unwrap_or((tag, ""));
                 let (name, classes) = head.split_once('.').unwrap_or((head, ""));
                 if mapped_tag(name, open.last().map(|&(name, _)| name)).is_some() {
                     let mut nested = style;
@@ -133,7 +169,8 @@ impl Caption {
                         "u" => nested.underline = true,
                         _ => {}
                     }
-                    open.push((name, (nested, classes)));
+                    let language = (name == "lang").then(|| caption_language(&decode(annotation, false)));
+                    open.push((name, OpenCaption { style: nested, classes, language }));
                 }
             }
         }

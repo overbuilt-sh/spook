@@ -207,7 +207,8 @@ fn caption_ink_decodes_only_cue_data() {
     let text = "<v A &amp; B><lang fr><b>été</b>\n<00:01.250>&lt;i&gt; &#x1f30d;</lang></v><unfinished";
     let cue = spook_html::webvtt::Caption::parse(text, Default::default());
     assert_eq!(cue.text, "été\n<i> 🌍");
-    assert_eq!(cue.spans.len(), 1);
+    assert_eq!(cue.spans.len(), 2);
+    assert_eq!(cue.spans[1].scopes[0].language.as_deref(), Some("fr"));
     assert_eq!(&cue.text[cue.spans[0].range.clone()], "été");
     assert!(cue.spans[0].style.bold);
 }
@@ -245,16 +246,36 @@ fn caption_classes_follow_nested_tags_and_remain_bounded() {
     let cue = Caption::parse(source, Default::default());
     assert_eq!(cue.text, "Aé&BC");
     assert_eq!(cue.spans.len(), 3);
-    assert_eq!(cue.spans[0].classes[0], ["Hero", "hot"]);
-    assert_eq!(cue.spans[1].classes[1], ["soft"]);
+    assert_eq!(cue.spans[0].scopes[0].classes, ["Hero", "hot"]);
+    assert_eq!(cue.spans[1].scopes[1].classes, ["soft"]);
     assert!(cue.spans[1].style.italic);
     assert_eq!(&cue.text[cue.spans[1].range.clone()], "é&");
-    assert_eq!(cue.spans[2].classes, cue.spans[0].classes);
+    assert_eq!(cue.spans[2].scopes, cue.spans[0].scopes);
     let data = "<c.a.b.c.d.e.f.g.h.i.j>X</c>Y".repeat(MAX_CAPTION_SPANS + 1);
     let cue = Caption::parse(&data, Default::default());
     assert_eq!(cue.text, "XY".repeat(MAX_CAPTION_SPANS + 1));
     assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
-    assert_eq!(cue.spans[0].classes[0].len(), 8);
+    assert_eq!(cue.spans[0].scopes[0].classes.len(), 8);
+}
+
+#[test]
+fn caption_language_scopes_restore_the_parent_and_bound_nesting() {
+    use spook_html::webvtt::{Caption, caption_language};
+    let data = "<lang.hot EN&#45;gb>A<lang fr><i>B</i></lang>C</lang>D";
+    let cue = Caption::parse(data, Default::default());
+    assert_eq!(cue.text, "ABCD");
+    assert_eq!(cue.spans.len(), 3);
+    assert_eq!(cue.spans[0].scopes[0].classes, ["hot"]);
+    assert_eq!(cue.spans[0].scopes[0].language.as_deref(), Some("en-gb"));
+    assert_eq!(cue.spans[1].scopes[1].language.as_deref(), Some("fr"));
+    assert!(cue.spans[1].style.italic);
+    assert_eq!(cue.spans[2].scopes, cue.spans[0].scopes);
+    assert_eq!(cue.spans[2].range, 2..3);
+    let deep = format!("{}<lang de>X", "<lang en>".repeat(16));
+    let cue = Caption::parse(&deep, Default::default());
+    assert_eq!(cue.spans[0].scopes.len(), 8);
+    assert_eq!(cue.spans[0].scopes[7].language.as_deref(), Some("de"));
+    assert!(caption_language(&"x".repeat(256)).is_empty());
 }
 
 #[test]

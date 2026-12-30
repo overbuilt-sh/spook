@@ -264,6 +264,28 @@ fn effects_can_be_added_up() {
 }
 
 #[test]
+fn cue_language_ranges_match_the_cue_and_cascade_with_classes() {
+    let css = "video::cue(:lang(EN)) { color: lime; font-weight: bold }
+        video::cue(:lang('en-GB', fr)) { color: blue }
+        video::cue(.hot) { color: red }
+        ::cue(:lang(de)) { font-style: italic }
+        ::cue(:lang(en, fr, de, it, es, pt, nl, ja, ko)) { color: black !important }";
+    let page = Page::new(css, "<video lang=de></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    assert!(parts.cue.is_none());
+    let apply = |lang| parts.cue_classes.apply(Default::default(), lang, &[]);
+    assert_eq!(apply("en-us").color, Some(Color::rgb(0, 255, 0)));
+    assert_eq!(apply("en-gb").color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(apply("fr-ca").color, apply("en-gb").color);
+    assert_eq!(apply("eng").color, None);
+    assert_eq!(apply("").slant, None);
+    let hot = parts.cue_classes.apply(Default::default(), "en-gb", &["hot".into()]);
+    assert_eq!(hot.color, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(hot.weight, Some(700));
+}
+
+#[test]
 fn cue_classes_cascade_per_property_within_the_selected_video() {
     let css = "video.live::cue(.Hero) { color: lime; font-weight: bold }
         video::cue(.quiet) { color: red; font-style: italic; text-decoration: underline }

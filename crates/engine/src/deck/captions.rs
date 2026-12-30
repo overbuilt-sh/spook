@@ -73,6 +73,7 @@ fn styled_font(base: &FontRequest, style: CaptionStyle, scoped: CueStyle) -> Fon
 #[derive(Clone, Copy)]
 struct Styled<'a> {
     cue: &'a webvtt::Caption,
+    base: CueStyle,
     spans: &'a [CueStyle],
 }
 
@@ -132,7 +133,7 @@ impl Row {
     fn shape(
         fonts: &Fonts,
         base: &FontRequest,
-        Styled { cue, spans }: Styled<'_>,
+        Styled { cue, spans, base: bare }: Styled<'_>,
         start: usize,
         ends: &[usize],
     ) -> Self {
@@ -161,7 +162,6 @@ impl Row {
             ends.get(i).copied().unwrap_or(len)
         };
         let plain = CaptionStyle::default();
-        let bare = CueStyle::default();
         for (span, &scoped) in cue.spans.iter().zip(spans) {
             if span.range.start >= start + len {
                 break;
@@ -389,8 +389,18 @@ impl Lines {
             return rows;
         }
         // Resolve each bounded span once, outside width probes and balancing.
-        let spans: Vec<_> = cue.spans.iter().map(|span| classes.resolve(&span.classes)).collect();
-        let styled = Styled { cue, spans: &spans };
+        let base = classes.apply(CueStyle::default(), &cue.language, &[]);
+        let resolve = |span: &webvtt::CaptionSpan| {
+            let mut language = cue.language.as_str();
+            let mut style = base;
+            for scope in &span.scopes {
+                language = scope.language.as_deref().unwrap_or(language);
+                style = classes.apply(style, language, &scope.classes);
+            }
+            style
+        };
+        let spans: Vec<_> = cue.spans.iter().map(resolve).collect();
+        let styled = Styled { cue, base, spans: &spans };
         let mut offset = 0;
         for line in cue.text.split_inclusive('\n') {
             let line_end = offset + line.trim_ascii_end().len();

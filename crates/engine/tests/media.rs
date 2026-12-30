@@ -618,6 +618,62 @@ fn pictures_of_films_are_drawn() {
     assert!(pixel(&mut page, [100, 90]).iter().all(|value| *value > 250));
 }
 
+/// Detect green and blue within a centered half-width cue over black video.
+fn cue_channels(page: &mut Page, edit: &str) -> [bool; 2] {
+    let script = format!(
+        "{edit}; await new Promise(done => setTimeout(done, 0));
+        return document.elementFromPoint(64, 88) === v"
+    );
+    assert_eq!(run(page, &script), "true");
+    let mut pixels = vec![0; 200 * 100 * 4];
+    page.render(&mut pixels, 200, 100, 1.0);
+    let mut seen = [false; 2];
+    for y in 0..96 {
+        for x in 0..128 {
+            let at = 4 * (y * 200 + x);
+            if pixels[at + 1] > 64 || pixels[at + 2] > 64 {
+                assert!((32..96).contains(&x));
+                seen[0] |= pixels[at + 1] > 64;
+                seen[1] |= pixels[at + 2] > 64;
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn cue_language_follows_the_track_nested_markup_and_live_edits() {
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        video { display: block; width: 128px }
+        video::cue { background: transparent; color: transparent }
+        video::cue(:lang(en)) { color: lime }
+        video::cue(:lang(fr)) { color: blue }
+        </style><video lang=fr src=vp9.webm>
+        <track default kind=captions srclang=EN-US src=closed.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video'); window.el = v.querySelector('track');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.c = el.track.activeCues[0]; c.size = 50; return c.text";
+    assert_eq!(run(&mut page, setup), "speech");
+    let paint = cue_channels;
+    assert_eq!(paint(&mut page, ""), [true, false]);
+    assert_eq!(paint(&mut page, "el.srclang = 'fr-CA'"), [false, true]);
+    assert_eq!(paint(&mut page, "el.removeAttribute('srclang')"), [false, false]);
+    let nested = "c.text = '<lang en><b>A</b><lang fr>B</lang>C</lang>D'";
+    assert_eq!(paint(&mut page, nested), [true, true]);
+    assert_eq!(paint(&mut page, "c.text = '<lang FR>ABCD</lang>'"), [false, true]);
+    let change = "document.querySelector('style').textContent +=
+        'video::cue(:lang(fr)) { color: lime }'";
+    assert_eq!(paint(&mut page, change), [true, false]);
+    assert_eq!(paint(&mut page, "c.text = 'ABCD'"), [false, false]);
+    let script = "el.track.mode = 'hidden';
+        const t = v.addTextTrack('captions', 'test', 'en-GB');
+        const next = new VTTCue(0, 1, 'Hi'); next.size = 50;
+        t.addCue(next); t.mode = 'showing'";
+    assert_eq!(paint(&mut page, script), [true, false]);
+}
+
 #[test]
 fn scoped_cue_classes_follow_live_video_and_cue_edits() {
     const PAGE: &str = "<style>
@@ -635,25 +691,7 @@ fn scoped_cue_classes_follow_live_video_and_cue_edits() {
         c.size = 50; t.addCue(c); t.mode = 'showing';
         await new Promise(done => setTimeout(done, 0)); return t.activeCues.length";
     assert_eq!(run(&mut page, setup), "1");
-    let paint = |page: &mut Page, change: &str| {
-        let edit = format!("{change}; await new Promise(done => setTimeout(done, 0));
-            return document.elementFromPoint(64, 88) === v");
-        assert_eq!(run(page, &edit), "true");
-        let mut pixels = vec![0; 200 * 100 * 4];
-        page.render(&mut pixels, 200, 100, 1.0);
-        let mut seen = [false; 2];
-        for y in 0..96 {
-            for x in 0..128 {
-                let i = (y * 200 + x) * 4;
-                if pixels[i + 1] > 64 || pixels[i + 2] > 64 {
-                    assert!((32..96).contains(&x));
-                    seen[0] |= pixels[i + 1] > 64;
-                    seen[1] |= pixels[i + 2] > 64;
-                }
-            }
-        }
-        seen
-    };
+    let paint = cue_channels;
     assert_eq!(paint(&mut page, "v.className = ''"), [false, false]);
     assert_eq!(paint(&mut page, "v.className = 'live'"), [true, true]);
     assert_eq!(paint(&mut page, "c.text = '<c.Hot>Hi</c><c.cold>Hi</c>'"), [false, true]);

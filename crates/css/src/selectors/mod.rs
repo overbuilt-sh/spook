@@ -7,6 +7,7 @@ pub mod names;
 mod parser;
 pub mod scope;
 
+pub(crate) use matching::speaks;
 pub use matching::{
     Facts, Having, Known, Sought, Tree, having_state, matches, matches_around, matches_states,
 };
@@ -170,6 +171,12 @@ pub enum PseudoElement {
     Other,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CueSelector {
+    Class(Rc<str>),
+    Language(Rc<[String]>),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Compound {
     /// The numbers of the tag, ids, classes and attributes, once they have any.
@@ -183,8 +190,8 @@ pub struct Compound {
     /// Only in the subject of a selector.
     pub reach: Option<Box<Reach>>,
     pub pseudo_element: Option<PseudoElement>,
-    /// A WebVTT class is matched against cue tags, never the host element.
-    pub cue_class: Option<Rc<str>>,
+    /// Matched against WebVTT nodes, independently of the video element.
+    pub cue_selector: Option<CueSelector>,
 }
 
 /// Elements of another tree, which the rest of a compound leads to.
