@@ -4097,11 +4097,7 @@ fn rich_insertions_do_not_follow_beforeinput_into_another_editor() {
         ("Enter", Modifiers::default(), "insertParagraph"),
         ("Enter", SHIFT, "insertLineBreak"),
     ] {
-        for action in [
-            "s.collapse(other.firstChild,1)",
-            "s.collapse(inner.firstChild,1)",
-            "tool.focus()",
-        ] {
+        for action in ["s.collapse(other.firstChild,1)", "s.collapse(inner.firstChild,1)", "tool.focus()"] {
             let mut page = load(
                 "<button id=tool>Tool</button><div id=q contenteditable>abc\
                  <span contenteditable=false><span id=inner contenteditable>xyz</span></span></div>\
