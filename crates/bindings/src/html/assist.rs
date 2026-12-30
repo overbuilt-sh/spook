@@ -93,7 +93,18 @@ pub(super) fn focus_for_write(cx: &mut Cx, node: NodeId, kind: &str) -> bool {
 }
 
 fn write(cx: &mut Cx, node: NodeId, text: &str) {
-    let kind = cx.world.document.borrow().element(node).map(|e| e.input_type());
+    let kind = cx.world.document.borrow().element(node).map(|e| {
+        if e.is_html("textarea") { "textarea" } else { e.input_type() }
+    });
+    if kind == Some("textarea") {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if focus_for_write(cx, node, "textarea") {
+            input::replace_field(cx, node, &text, "insertText", &|cx| {
+                writable_kind(cx, node) == Some("textarea")
+            });
+        }
+        return;
+    }
     if kind == Some("date") {
         input::date::replace(cx, node, text);
         return;
@@ -102,7 +113,7 @@ fn write(cx: &mut Cx, node: NodeId, text: &str) {
         if !focus_for_write(cx, node, "number") {
             return;
         }
-        input::replace_number(cx, node, text, "insertText", &|cx| writable_kind(cx, node) == Some("number"));
+        input::replace_field(cx, node, text, "insertText", &|cx| writable_kind(cx, node) == Some("number"));
         return;
     }
     take_focus(cx, node);
@@ -161,7 +172,13 @@ fn select(cx: &mut Cx, [from, to]: [Point; 2]) {
 pub(super) fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
     let document = cx.world.document.borrow();
     let element = document.element(node)?;
-    let kind = element.input_type();
+    let kind = if element.is_html("textarea") {
+        "textarea"
+    } else if element.is_html("input") && matches!(element.input_type(), "number" | "range" | "date") {
+        element.input_type()
+    } else {
+        return None;
+    };
     let disabled = std::iter::once(node).chain(document.ancestors(node)).find_map(|n| {
         match document.element(n)?.attr("aria-disabled")?.trim().to_ascii_lowercase().as_str() {
             "true" => Some(true),
@@ -169,9 +186,7 @@ pub(super) fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
             _ => None,
         }
     });
-    if !element.is_html("input")
-        || !matches!(kind, "number" | "range" | "date")
-        || !document.is_connected(node)
+    if !document.is_connected(node)
         || document.is_disabled(node)
         || document.is_inert(node)
         || disabled == Some(true)
@@ -185,7 +200,7 @@ pub(super) fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
 
 fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
     let Some(kind) = writable_kind(cx, node) else { return };
-    if kind == "date" {
+    if matches!(kind, "date" | "textarea") {
         return;
     }
     if kind == "number"
@@ -216,7 +231,7 @@ fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
             && focus_for_write(cx, node, kind)
             && let Some(next) = bounded(cx)
         {
-            input::replace_number(cx, node, &next, "insertReplacementText", &|cx| {
+            input::replace_field(cx, node, &next, "insertReplacementText", &|cx| {
                 writable_kind(cx, node) == Some(kind) && bounded(cx).as_ref() == Some(&next)
             });
         }
