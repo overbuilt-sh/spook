@@ -40,6 +40,7 @@ use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
 use crate::values::position_try;
+use crate::values::route;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
@@ -405,9 +406,17 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         {
             return Some(layers::longhand("mask-image", &text).unwrap_or(text));
         }
-        "clip-path" | "shape-outside" => {
+        "offset-rotate" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            let mut words = parts::words(&text);
+            words.sort_by_key(|word| !matches!(*word, "auto" | "reverse"));
+            return Some(words.join(" "));
+        }
+        "offset" => {
+            return Some(parts::offset(&text).map_or(text, |values| parts::join_offset(&values)));
+        }
+        "clip-path" | "shape-outside" | "offset-path" => {
             shapes::with_units(&mut tokens);
-            let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
+            let usual = if own == "shape-outside" { "margin-box" } else { "border-box" };
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
@@ -1216,6 +1225,12 @@ impl ComputedStyle {
                     OffsetPosition::Normal => word("normal"),
                     OffsetPosition::At(at) => sums::coordinates([at.each_ref()])?,
                 }
+            }
+            "offset-path" => self.route().map_or_else(|| word("none"), |(route, _)| shapes::route(route)),
+            "offset-rotate" => shapes::facing(self.origins().facing),
+            "offset" => {
+                let values = route::PARTS.iter().map(|name| self.value_text(name));
+                parts::join_offset(&values.collect::<Option<Vec<_>>>()?)
             }
             "offset-distance" => sums::coordinates([[&self.origins().distance]])?,
             "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,

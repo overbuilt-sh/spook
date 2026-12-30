@@ -32,6 +32,7 @@ pub mod path;
 pub mod position_try;
 mod property;
 pub mod registered;
+pub mod route;
 pub mod scheme;
 pub mod scroll;
 pub mod shape;

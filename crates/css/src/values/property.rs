@@ -24,6 +24,7 @@ use super::link::{self, LinkParameter};
 use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
 use super::position_try;
+use super::route::{self, Facing, Route};
 use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
@@ -59,7 +60,9 @@ pub enum Longhand {
     ObjectPosition,
     OffsetAnchor,
     OffsetDistance,
+    OffsetPath,
     OffsetPosition,
+    OffsetRotate,
     PerspectiveOrigin,
     FontSize,
     FontWeight,
@@ -408,6 +411,9 @@ pub enum Value {
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
     LinkParameters(Option<Rc<[LinkParameter]>>),
+    /// The same for `offset-path`.
+    Route(Option<Rc<Route<Length>>>),
+    Facing(Facing),
     /// A picture that text flows around.
     FlowPicture(Image<Length>),
     Filters(Rc<[Filter<Length>]>),
@@ -661,6 +667,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
         "position-try" => position_try::shorthand(cursor, &targets),
+        "offset" => route::shorthand(cursor),
         "container" => {
             container::container(cursor).map(|values| targets.iter().copied().zip(values).collect())
         }
@@ -906,7 +913,16 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "object-position" => vec![Longhand::ObjectPosition],
         "offset-anchor" => vec![Longhand::OffsetAnchor],
         "offset-distance" => vec![Longhand::OffsetDistance],
+        "offset-path" => vec![Longhand::OffsetPath],
         "offset-position" => vec![Longhand::OffsetPosition],
+        "offset-rotate" => vec![Longhand::OffsetRotate],
+        "offset" => vec![
+            Longhand::OffsetPosition,
+            Longhand::OffsetPath,
+            Longhand::OffsetDistance,
+            Longhand::OffsetRotate,
+            Longhand::OffsetAnchor,
+        ],
         "perspective-origin" => vec![Longhand::PerspectiveOrigin],
         "background" => {
             let layers = LayerPart::BACKGROUND.map(Longhand::Background);
@@ -1341,6 +1357,8 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 .or_else(|| image::position(&mut cursor).map(|at| Value::Point(at.into())))?
         }
         Longhand::OffsetDistance => Value::Length(length(&mut cursor)?),
+        Longhand::OffsetPath => Value::Route(route::route(&mut cursor)?.map(Rc::new)),
+        Longhand::OffsetRotate => Value::Facing(route::facing(&mut cursor)?),
         Longhand::BoxShadow => return background::shadows(cursor, false).map(Value::Shadows),
         Longhand::TextShadow => return background::shadows(cursor, true).map(Value::Shadows),
         Longhand::OutlineColor => {
@@ -2684,7 +2702,8 @@ fn will_change(cursor: Cursor) -> Option<Value> {
             "filter" | "backdrop-filter" | "opacity" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image"
         );
         match &*word {
-            "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective" => {
+            "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective"
+            | "offset-path" | "offset" => {
                 (stacks, contains) = (true, true);
             }
             "z-index" => z_index = true,

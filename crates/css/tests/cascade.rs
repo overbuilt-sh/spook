@@ -169,6 +169,50 @@ fn positions_alone_do_not_transform_a_box() {
 }
 
 #[test]
+fn paths_transform_a_box() {
+    let html = "<div id=t></div>";
+    let still = style_of("#t { offset-path: path('M 0 0 H 9') }", html);
+    let moved = style_of("#t { offset-path: path('M 0 0 H 9'); offset-distance: 10% }", html);
+    let other = style_of("#t { offset-path: url(#a) }", html);
+    let none = style_of("#t { offset-distance: 10% }", html);
+    assert!(still.is_transformed() && still.contains_fixed() && still.is_stacking_context());
+    assert!(!none.is_transformed());
+    assert!(!still.takes_same_room(&moved) && !still.is_as_turned(&moved));
+    assert_eq!(still.turned_parts(&moved), Some(vec![None]));
+    assert!(still.turned_parts(&other).is_none() && none.turned_parts(&still).is_none());
+    assert_eq!(still.value_text("transform").as_deref(), Some("none"));
+}
+
+#[test]
+fn offset_sets_all_of_a_path() {
+    let is = |css: &str, expected: Option<&str>| {
+        assert_eq!(value_text("offset", css).as_deref(), expected, "{css}");
+    };
+    is("100px none auto 90deg", Some("100px center none auto 90deg"));
+    is("none calc(20% + 10px) auto", Some("none calc(20% + 10px)"));
+    is("path('m 20 0 h 100') -7rad 8px / auto", Some("path(\"m 20 0 h 100\") 8px -7rad"));
+    is("ray(farthest-corner 90deg) 1%", Some("ray(90deg farthest-corner) 1%"));
+    is("center top circle(3px) content-box / left", Some("center top circle(3px) content-box / left center"));
+    is("auto", Some("auto"));
+    is("none", Some("none"));
+    for wrong in ["100px 0deg", "none /", "/ left", "none 1px 2px", "ray(0)", "ray(sides)", "ray(1deg 2deg)"]
+    {
+        is(wrong, None);
+    }
+    let css = "#t { offset: left bottom ray(0rad closest-corner) 10px reverse 30deg / right bottom }";
+    let style = style_of(css, "<div id=t></div>");
+    for (name, value) in [
+        ("offset-position", "0% 100%"),
+        ("offset-path", "ray(0deg closest-corner)"),
+        ("offset-distance", "10px"),
+        ("offset-rotate", "auto 210deg"),
+        ("offset-anchor", "100% 100%"),
+    ] {
+        assert_eq!(style.value_text(name).as_deref(), Some(value));
+    }
+}
+
+#[test]
 fn explicit_and_animated_initial_positions_compare_equal() {
     let style = |css: &str| style_of(&format!("#t {{ {css} }}"), "<div id=t></div>");
     let initial = style("");

@@ -26,6 +26,7 @@ use crate::values::inline::Shift;
 use crate::values::link::{self, LinkParameter};
 use crate::values::math::{self, MathStyle};
 use crate::values::motion::MotionStyle;
+use crate::values::route::Route;
 use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
@@ -951,7 +952,9 @@ impl ComputedStyle {
         like.color = other.color;
         like.background_color = other.background_color;
         like.background.clone_from(&other.background);
-        like.origins.clone_from(&other.origins);
+        if self.route().is_none() && other.route().is_none() {
+            like.origins.clone_from(&other.origins);
+        }
         like.border_color = other.border_color;
         like.background_follows = other.background_follows;
         like.borders_follow = other.borders_follow;
@@ -1010,7 +1013,7 @@ impl ComputedStyle {
             }
         }
         let look = |style: &Self| (style.opacity, style.transform.clone(), style.filters.clone());
-        if look(self) == look(other) {
+        if look(self) == look(other) && self.has_same_route(other) {
             let mut like = self.clone();
             like.custom.clone_from(&other.custom);
             like.parts.clone_from(&other.parts);
@@ -1018,6 +1021,16 @@ impl ComputedStyle {
         }
         turned.push(None);
         self.is_only_turned(other).then_some(turned)
+    }
+
+    /// Whether a path puts both in the same place, if one does.
+    fn has_same_route(&self, other: &Self) -> bool {
+        self.route().is_none() && other.route().is_none() || self.origins == other.origins
+    }
+
+    /// Whether transforms and paths put both in the same place.
+    pub fn is_as_turned(&self, other: &Self) -> bool {
+        self.transform == other.transform && self.has_same_route(other)
     }
 
     /// The same without pseudo-elements.
@@ -1029,7 +1042,9 @@ impl ComputedStyle {
         };
         let group = |style: &Self| {
             let roots = [style.is_stacking_context(), style.is_backdrop_root(), style.contains_fixed()];
-            (style.transform.is_some(), style.filters.is_some(), roots)
+            // Layout looks up other elements, and where paths are.
+            let route = style.route().map(|(route, _)| route.url().cloned());
+            (style.transform.is_some(), style.filters.is_some(), roots, route)
         };
         if self.is_root || group(self) != group(other) || !is_simple(self) || !is_simple(other) {
             return false;
@@ -1037,6 +1052,9 @@ impl ComputedStyle {
         let mut like = self.clone();
         like.opacity = other.opacity;
         like.transform.clone_from(&other.transform);
+        if self.route().is_some() {
+            like.origins.clone_from(&other.origins);
+        }
         like.filters.clone_from(&other.filters);
         like.custom.clone_from(&other.custom);
         like.parts.clone_from(&other.parts);
@@ -1749,7 +1767,7 @@ impl ComputedStyle {
     }
 
     pub fn is_transformed(&self) -> bool {
-        self.transform.as_ref().is_some_and(|transform| !transform.is_none())
+        self.route().is_some() || self.transform.as_ref().is_some_and(|transform| !transform.is_none())
     }
 
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
@@ -2140,6 +2158,18 @@ impl ComputedStyle {
             }
             (Longhand::OffsetAnchor, Value::Auto) => self.edit_origins(|o| o.anchor = OffsetPosition::Auto),
             (Longhand::OffsetPosition, Value::Auto) => self.edit_origins(|o| o.offset = OffsetPosition::Auto),
+            (Longhand::OffsetPath, Value::Route(route)) => {
+                let compute = |route: &Rc<Route<Length>>| {
+                    let mut route = route.map(&|l| context.length(l, font_size));
+                    if context.zoom != 1.0 {
+                        route.zoom_path(context.zoom);
+                    }
+                    route
+                };
+                let route = route.as_ref().map(compute);
+                self.edit_origins(|o| o.route = route);
+            }
+            (Longhand::OffsetRotate, Value::Facing(facing)) => self.edit_origins(|o| o.facing = *facing),
             (Longhand::OffsetDistance, _) => self.edit_origins(|o| o.distance = length()),
             (Longhand::ColumnCount, Value::Number(n)) => self.columns_mut().count = Some(*n as u32),
             (Longhand::ColumnCount, _) => self.columns_mut().count = None,
@@ -2500,7 +2530,17 @@ impl ComputedStyle {
         } else if self.origins.is_none() {
             self.origins = Some(initial.into());
         }
+        if self.route().is_some() {
+            // What a path does is a transform for everybody else.
+            self.transform.get_or_insert_default();
+        }
         result
+    }
+
+    /// The path that this is placed along, and all that says where.
+    pub fn route(&self) -> Option<(&Route<LengthPercentage>, &Origins)> {
+        let origins = self.origins.as_deref()?;
+        Some((origins.route.as_ref()?, origins))
     }
 
     /// The perspective origin in the element's reference box, in layout pixels.
@@ -2724,6 +2764,8 @@ impl ComputedStyle {
             Longhand::OffsetAnchor
             | Longhand::OffsetPosition
             | Longhand::OffsetDistance
+            | Longhand::OffsetPath
+            | Longhand::OffsetRotate
             | Longhand::PerspectiveOrigin => {
                 if self.origins.is_some() || from.origins.is_some() {
                     let from = from.origins();
@@ -2731,6 +2773,8 @@ impl ComputedStyle {
                         Longhand::OffsetAnchor => to.anchor.clone_from(&from.anchor),
                         Longhand::OffsetPosition => to.offset.clone_from(&from.offset),
                         Longhand::OffsetDistance => to.distance.clone_from(&from.distance),
+                        Longhand::OffsetPath => to.route.clone_from(&from.route),
+                        Longhand::OffsetRotate => to.facing = from.facing,
                         _ => to.perspective.clone_from(&from.perspective),
                     });
                 }

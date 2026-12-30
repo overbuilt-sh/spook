@@ -12,6 +12,7 @@ use crate::values::font::{self, Setting};
 use crate::values::grid::{Breadth, Section, Template, Track};
 use crate::values::inline::Shift;
 use crate::values::mix::{How, positive};
+use crate::values::route::Facing;
 use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::text::{TabSize, TextIndent};
@@ -393,7 +394,12 @@ impl ComputedStyle {
                     Some(Some(how.lengths(a, b).into()))
                 })
             }
-            L::OffsetAnchor | L::OffsetPosition | L::OffsetDistance | L::PerspectiveOrigin => {
+            L::OffsetAnchor
+            | L::OffsetPosition
+            | L::OffsetDistance
+            | L::OffsetPath
+            | L::OffsetRotate
+            | L::PerspectiveOrigin => {
                 if a.origins.is_none() && b.origins.is_none() && matches!(how, How::Between(_)) {
                     self.copy(property, a);
                     return Mixed::Same;
@@ -409,6 +415,13 @@ impl ComputedStyle {
                     L::OffsetAnchor => put(&mut own.anchor, &a.anchor, &b.anchor, how, point),
                     L::OffsetPosition => put(&mut own.offset, &a.offset, &b.offset, how, point),
                     L::OffsetDistance => put(&mut own.distance, &a.distance, &b.distance, how, length),
+                    L::OffsetPath => put(&mut own.route, &a.route, &b.route, how, |a, b| {
+                        Some(Some(a.as_ref()?.mix(b.as_ref()?, how)?))
+                    }),
+                    L::OffsetRotate => put(&mut own.facing, &a.facing, &b.facing, how, |a, b| {
+                        let angle = how.number(a.angle, b.angle);
+                        (a.follows == b.follows).then_some(Facing { angle, ..*a })
+                    }),
                     _ => put(&mut own.perspective, &a.perspective, &b.perspective, how, |a, b| {
                         Some(how.lengths(a, b))
                     }),

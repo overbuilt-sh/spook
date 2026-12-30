@@ -119,7 +119,7 @@ fn stays(old: &ComputedStyle, new: &ComputedStyle) -> bool {
         && old.inset == new.inset
         && old.margin == new.margin
         && old.padding == new.padding
-        && old.transform == new.transform
+        && old.is_as_turned(new)
         && old.scroll.can_anchor == new.scroll.can_anchor
         && sizes(old) == sizes(new)
 }

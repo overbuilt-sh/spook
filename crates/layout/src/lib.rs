@@ -30,8 +30,10 @@ pub mod pages;
 mod position;
 mod replaced;
 mod reuse;
+pub mod route;
 mod shapes;
 mod table;
+pub mod track;
 mod turn;
 
 pub use anchors::{Known, Remembered, Scrolls, has_room};
@@ -258,6 +260,7 @@ pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> Layo
     if has_vertical {
         turn::upright(&mut root, writing, [page.width, page.height]);
     }
+    route::note(&mut root, window, document);
     let bottom = if writing.is_vertical() { 0.0 } else { bottom };
     let end = position::end(&root, 0.0, 0.0, position::Reach::default());
     let height = bottom.max(end).max(viewport.height);

@@ -130,6 +130,10 @@ impl ComputedStyle {
         if let Some(origins) = &mut style.origins {
             let origins = Rc::make_mut(origins);
             change(&mut origins.distance);
+            if let Some(route) = &mut origins.route {
+                *route = route.map(&length);
+                route.zoom_path(by);
+            }
             origins.perspective.iter_mut().for_each(change);
             for position in [&mut origins.anchor, &mut origins.offset] {
                 if let OffsetPosition::At(at) = position {

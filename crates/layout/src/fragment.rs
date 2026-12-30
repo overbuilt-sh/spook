@@ -1,6 +1,7 @@
 use crate::boxes::BoxNode;
 use crate::breaks::Breaking;
 use crate::grid::GridLines;
+use crate::route::{Around, place};
 use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
@@ -185,6 +186,8 @@ pub struct Summary {
     pub has_layers: bool,
     /// Whether any box inside has lines that are not horizontal.
     pub(crate) has_turned: bool,
+    /// Whether any box inside goes along a path.
+    pub(crate) has_routes: bool,
 }
 
 static NOTHING: Summary = Summary {
@@ -196,6 +199,7 @@ static NOTHING: Summary = Summary {
     has_floats: false,
     has_layers: false,
     has_turned: false,
+    has_routes: false,
 };
 
 impl Fragments {
@@ -278,6 +282,7 @@ impl Summary {
             all.has_floats |= inside.has_floats || painted == Painted::Float;
             all.has_layers |= inside.has_layers || painted == Painted::Layer;
             all.has_turned |= inside.has_turned || child.is_turned();
+            all.has_routes |= inside.has_routes || child.style.route().is_some();
             let [left, top, right, bottom] = inside.reach;
             all.reach = [
                 all.reach[0].min(rect.x + left.min(0.0)),
@@ -360,6 +365,8 @@ pub struct Scrolling {
     pub area: Option<Rect>,
     /// Set for boxes that are placed next to another one.
     pub anchored: Option<Anchored>,
+    /// What the path is in that the box goes along.
+    pub(crate) route: Option<Box<Around>>,
 }
 
 /// How a box was placed next to another one.
@@ -418,6 +425,9 @@ impl Fragment {
     pub fn shell(&self) -> Self {
         let mut shell = Self { content: self.content.clone(), ..Self::plain(self.style.clone(), self.rect) };
         (shell.node, shell.border, shell.ends) = (self.node, self.border, self.ends);
+        if let Some(route) = self.scrolling.as_ref().and_then(|scrolling| scrolling.route.clone()) {
+            shell.scrolling.get_or_insert_default().route = Some(route);
+        }
         shell
     }
 
@@ -506,9 +516,15 @@ impl Fragment {
             return None;
         }
         let Rect { width, height, .. } = self.rect;
+        let around = self.scrolling.as_ref().and_then(|scrolling| scrolling.route.as_deref());
+        let placed = self
+            .style
+            .route()
+            .zip(around)
+            .map(|((route, origins), around)| place(route, origins, around, [width, height]));
         Some(match self.style.svg.word(SvgProperty::TransformBox) {
-            "content-box" | "fill-box" => transform.matrix_in(self.content_area()),
-            _ => transform.matrix(width, height),
+            "content-box" | "fill-box" => transform.matrix_along(self.content_area(), placed.as_ref()),
+            _ => transform.matrix_along([0.0, 0.0, width, height], placed.as_ref()),
         })
     }
 

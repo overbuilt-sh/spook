@@ -79,7 +79,7 @@ impl Group {
 
     /// Whether another style has the same transform.
     pub fn is_still(&self, style: &ComputedStyle) -> bool {
-        self.shell.style.transform == style.transform
+        self.shell.style.is_as_turned(style)
     }
 
     /// Whether all of this is surely in one of these areas of the page, if only

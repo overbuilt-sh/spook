@@ -2837,3 +2837,62 @@ fn blocks_are_aligned() {
         boxes("#c{width:100px} #t{display:block;justify-self:stretch}", "<div id=c><img id=t></div>", "t");
     assert_eq!(image[0][2..], [100.0, 50.0]);
 }
+
+#[test]
+fn paths_place_boxes_in_their_containing_blocks() {
+    // Where the middle of the box goes, and which way its lines go.
+    let middle = |css: &str| {
+        let css = format!(
+            "#o {{ width: 80px; height: 60px; padding: 10px; border: 10px solid }}
+             #t {{ width: 20px; height: 20px; {css} }}"
+        );
+        let html = "<div id=o><div id=t></div></div><svg><path id=p d='M 5 5 V 45' /></svg>";
+        let (doc, tree) = run(&css, html);
+        let mut at = None;
+        fn find(
+            fragment: &Fragment,
+            [x, y]: [f32; 2],
+            is: &dyn Fn(NodeId) -> bool,
+            at: &mut Option<[f32; 4]>,
+        ) {
+            let corner = [x + fragment.rect.x, y + fragment.rect.y];
+            if fragment.node.is_some_and(is) {
+                let [a, b, c, d, e, f] = fragment.transform().unwrap();
+                *at = Some([corner[0] + a * 10.0 + c * 10.0 + e, corner[1] + b * 10.0 + d * 10.0 + f, a, b]);
+            }
+            fragment.children.iter().for_each(|child| find(child, corner, is, at));
+        }
+        let is = |node: NodeId| doc.element(node).is_some_and(|e| e.attr("id") == Some("t"));
+        find(tree.root.as_ref().unwrap(), [0.0; 2], &is, &mut at);
+        at.unwrap().map(|n| (n * 100.0).round() / 100.0 + 0.0)
+    };
+    assert_eq!(middle("offset-path: ray(90deg); offset-distance: 20px"), [80.0, 50.0, 1.0, 0.0]);
+    assert_eq!(middle("offset-path: ray(180deg) padding-box; offset-distance: 100%"), [60.0, 90.0, 0.0, 1.0]);
+    let rest = "offset-distance: 20px; offset-rotate: 0deg";
+    assert_eq!(
+        middle(&format!("offset-path: ray(90deg at 0 0) content-box; {rest}")),
+        [40.0, 20.0, 1.0, 0.0]
+    );
+    assert_eq!(
+        middle(&format!("offset-path: ray(90deg); offset-position: auto; {rest}")),
+        [40.0, 20.0, 1.0, 0.0]
+    );
+    // These start at the corner of the box itself.
+    assert_eq!(middle("offset-path: path('M 0 0 H 40'); offset-distance: 50%"), [40.0, 20.0, 1.0, 0.0]);
+    assert_eq!(middle("offset-path: url(#p); offset-distance: 10px"), [25.0, 35.0, 0.0, 1.0]);
+    assert_eq!(middle("offset-path: url(#nothing); offset-distance: 10px"), [20.0, 20.0, 1.0, 0.0]);
+    // Others are in the box around it.
+    assert_eq!(middle("offset-path: circle(30px); offset-distance: 25%"), [60.0, 80.0, -1.0, 0.0]);
+    assert_eq!(middle("offset-path: border-box; offset-distance: 130px"), [120.0, 10.0, 0.0, 1.0]);
+    assert_eq!(
+        middle("offset-path: border-box; position: absolute; offset-distance: 10px"),
+        [10.0, 0.0, 1.0, 0.0]
+    );
+    // An anchor goes there instead of the middle, and the list comes last.
+    let line = "offset-path: path('M 0 0 H 40'); offset-anchor: left top";
+    assert_eq!(middle(line), [30.0, 30.0, 1.0, 0.0]);
+    assert_eq!(
+        middle(&format!("{line}; transform: translateX(5px); translate: 0 7px")),
+        [35.0, 37.0, 1.0, 0.0]
+    );
+}
