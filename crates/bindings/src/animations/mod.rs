@@ -198,7 +198,8 @@ fn send_styled(cx: &mut Cx, event: &Event) {
         EventKind::Cancel => kinds[4],
     };
     let name = cx.vm.new_string(&name);
-    let part = cx.vm.new_string(part.map_or("", part_name));
+    let part = part.map(|part| part_name(cx, part)).unwrap_or_default();
+    let part = cx.vm.new_string(&part);
     let fields = [
         (field, name),
         ("elapsedTime", (event.elapsed / 1000.0).into()),
@@ -210,12 +211,8 @@ fn send_styled(cx: &mut Cx, event: &Event) {
     events::dispatch(cx, target, event);
 }
 
-const PARTS: [(&str, PseudoElement); 10] = [
+const PARTS: [(&str, PseudoElement); 6] = [
     ("::view-transition", PseudoElement::ViewTransition),
-    ("::view-transition-group(root)", PseudoElement::ViewGroup(0)),
-    ("::view-transition-image-pair(root)", PseudoElement::ViewPair(0)),
-    ("::view-transition-old(root)", PseudoElement::ViewOld(0)),
-    ("::view-transition-new(root)", PseudoElement::ViewNew(0)),
     ("::before", PseudoElement::Before),
     ("::after", PseudoElement::After),
     ("::marker", PseudoElement::Marker),
@@ -223,19 +220,97 @@ const PARTS: [(&str, PseudoElement); 10] = [
     ("::first-letter", PseudoElement::FirstLetter),
 ];
 
-fn part_name(part: PseudoElement) -> &'static str {
-    PARTS.iter().find(|(_, known)| *known == part).map_or("", |(name, _)| name)
+// Effects can outlive a transition and move between elements. Keep the
+// indices stable within their JS world, with zero reserved for the viewport.
+#[derive(Default)]
+pub(crate) struct ViewNames {
+    indices: HashMap<Rc<str>, u16>,
+    names: Vec<Rc<str>>,
+    bytes: usize,
 }
 
-/// Reads the name of a pseudo-element, or null for the element itself.
-fn part(cx: &mut Cx, name: Option<Value>) -> JsResult<Option<PseudoElement>> {
-    let Some(name) = name.filter(|name| !name.is_nullish()) else { return Ok(None) };
-    let name = cx.text(name)?.to_ascii_lowercase();
+impl ViewNames {
+    fn lookup(&self, name: &str) -> Option<u16> {
+        if name == "root" {
+            return Some(0);
+        }
+        self.indices.get(name).copied()
+    }
+
+    fn index(&mut self, name: String) -> Option<u16> {
+        if let Some(index) = self.lookup(&name) {
+            return Some(index);
+        }
+        let index = u16::try_from(self.names.len() + 1).ok()?;
+        // Bound retained script input independently of the number of targets.
+        if name.len() > (1 << 20) - self.bytes {
+            return None;
+        }
+        self.bytes += name.len();
+        let name: Rc<str> = name.into();
+        self.names.push(name.clone());
+        self.indices.insert(name, index);
+        Some(index)
+    }
+}
+
+fn part_name(cx: &Cx, part: PseudoElement) -> String {
+    let (kind, index) = match part {
+        PseudoElement::ViewGroup(i) => ("group", i),
+        PseudoElement::ViewPair(i) => ("image-pair", i),
+        PseudoElement::ViewOld(i) => ("old", i),
+        PseudoElement::ViewNew(i) => ("new", i),
+        _ => return PARTS.iter().find(|(_, known)| *known == part).map_or("", |(name, _)| *name).into(),
+    };
+    let names = cx.world.view_names.borrow();
+    let name = if index == 0 {
+        "root"
+    } else if let Some(name) = names.names.get(usize::from(index - 1)) {
+        name.as_ref()
+    } else {
+        return String::new();
+    };
+    format!("::view-transition-{kind}({})", crate::cssom::css::escaped(name))
+}
+
+enum Part {
+    Known(Option<PseudoElement>),
+    Named(fn(u16) -> PseudoElement, String),
+}
+
+fn parse_part(cx: &mut Cx, name: Option<Value>) -> JsResult<Part> {
+    let Some(name) = name.filter(|name| !name.is_nullish()) else { return Ok(Part::Known(None)) };
+    let name = cx.text(name)?;
+    if let Some((kind, argument)) = spook_css::named_view_pseudo(&name) {
+        let make: fn(u16) -> PseudoElement = match kind.as_str() {
+            "view-transition-group" => PseudoElement::ViewGroup,
+            "view-transition-image-pair" => PseudoElement::ViewPair,
+            "view-transition-old" => PseudoElement::ViewOld,
+            "view-transition-new" => PseudoElement::ViewNew,
+            _ => return cx.throw("SyntaxError", "Unsupported view transition pseudo-element"),
+        };
+        return Ok(Part::Named(make, argument));
+    }
+    let name = name.to_ascii_lowercase();
     let is_old = matches!(name.as_str(), ":before" | ":after" | ":first-letter");
     let name = if is_old { format!(":{name}") } else { name };
     match PARTS.iter().find(|(known, _)| *known == name) {
-        Some((_, part)) => Ok(Some(*part)),
+        Some((_, part)) => Ok(Part::Known(Some(*part))),
         None => cx.throw("SyntaxError", "There is no such pseudo-element to animate"),
+    }
+}
+
+/// Only effects allocate indices. Queries for absent targets retain no names.
+fn part(cx: &mut Cx, name: Option<Value>) -> JsResult<Option<PseudoElement>> {
+    match parse_part(cx, name)? {
+        Part::Known(part) => Ok(part),
+        Part::Named(make, argument) => {
+            let index = cx.world.view_names.borrow_mut().index(argument);
+            let Some(index) = index else {
+                return cx.throw("QuotaExceededError", "Too many view transition names");
+            };
+            Ok(Some(make(index)))
+        }
     }
 }
 
@@ -290,8 +365,17 @@ pub const ANIMATABLE: &[Member] = &[
     Method("getAnimations", 0, |cx| {
         let (node, options) = (cx.this_node()?, cx.dict(0)?);
         let name = cx.member(options, "pseudoElement")?;
-        let only = part(cx, name)?;
+        let only = parse_part(cx, name)?;
         let has_all = cx.member_bool(options, "subtree")?;
+        let only = match only {
+            Part::Known(part) => part,
+            Part::Named(make, name) => {
+                let Some(index) = cx.world.view_names.borrow().lookup(&name) else {
+                    return Ok(cx.vm.new_array(Vec::new()).into());
+                };
+                Some(make(index))
+            }
+        };
         list(cx, node, |cx, (target, part)| {
             if target == node {
                 return has_all && only.is_none() || part == only;

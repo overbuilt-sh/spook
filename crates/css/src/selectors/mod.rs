@@ -11,8 +11,8 @@ pub use matching::{
     Facts, Having, Known, Sought, Tree, having_state, matches, matches_around, matches_states,
 };
 pub use parser::{
-    parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors, supports_selector,
-    uses_has, valid_view_type,
+    named_view_pseudo, parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors,
+    supports_selector, uses_has, valid_view_type,
 };
 use spook_dom::{Element, Namespace, NodeId};
 use std::rc::Rc;

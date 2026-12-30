@@ -30,7 +30,8 @@ pub use cssom::{
     share, side_names, unquoted, value_text, write_declarations, write_rule,
 };
 pub use selectors::{
-    PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list, valid_view_type,
+    PseudoElement, SelectorList, Specificity, Tree as SelectorTree, named_view_pseudo, parse_selector_list,
+    valid_view_type,
 };
 pub use source_set::{SourceChoice, choose_source};
 pub use syntax::{
