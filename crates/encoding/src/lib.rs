@@ -144,6 +144,13 @@ pub fn decode(bytes: &[u8], fallback: Encoding) -> String {
     encoding.decode(&bytes[start..])
 }
 
+/// The query of an address in the encoding of a document. Characters that it
+/// does not have become references, which are in percent signs already:
+/// <https://url.spec.whatwg.org/#string-percent-encode-after-encoding>
+pub fn encode_query(encoding: Encoding, query: &str) -> Vec<u8> {
+    encode(encoding, query, &mut |c, out| out.extend(format!("%26%23{}%3B", u32::from(c)).bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

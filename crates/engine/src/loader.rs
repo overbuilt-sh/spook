@@ -281,7 +281,7 @@ fn stream(
     let refresh = response.header("refresh").map(str::to_owned);
     let plain = response.mime_type() == "text/plain";
     let content_type = if plain { "text/plain" } else { "text/html" };
-    let mut ahead = Lookahead::new(Some(response.url.clone()), network.clone());
+    let mut ahead = Lookahead::new(Some(response.url.clone()), Encoding::Utf8, network.clone());
     ahead.links(&response);
     let mut decoder: Option<(Encoding, Decoder)> = None;
     // What was read before anyone needed it.
@@ -307,6 +307,7 @@ fn stream(
             let start = spook_encoding::sniff(&response.body).map_or(0, |(_, length)| length);
             response.body.drain(..start);
             decoder = Some((encoding, Decoder::new(encoding, false)));
+            ahead.set_encoding(encoding);
         }
         let Some((encoding, decoder)) = &mut decoder else { continue };
         started = started.or_else(|| Some(Instant::now()));
@@ -326,7 +327,6 @@ fn stream(
         if feed.as_ref().is_some_and(|feed| !feed.is_read()) {
             return;
         }
-        ahead.encoding = *encoding;
         ahead.push(&text);
         match &feed {
             Some(feed) => {
@@ -406,12 +406,11 @@ fn parse_as(
     let network = network.at(url.as_ref().map(Place::top).unwrap_or_default());
     network.set_document(url.clone());
     let ahead = if content_type == "text/html" {
-        let mut ahead = Lookahead::new(url.clone(), network.clone());
-        ahead.encoding = encoding;
+        let mut ahead = Lookahead::new(url.clone(), encoding, network.clone());
         ahead.push(&markup);
         ahead
     } else {
-        Lookahead::of_xml(spook_html::parse_xml(&markup), url.clone(), network.clone())
+        Lookahead::of_xml(spook_html::parse_xml(&markup), url.clone(), encoding, network.clone())
     };
     finish(ahead, markup, url, content_type, encoding, network, refresh)
 }
@@ -454,10 +453,16 @@ fn finish(
 }
 
 /// What addresses in a document are relative to.
-pub fn base(document: &Document, root: NodeId, url: Option<&Url>) -> Option<Url> {
-    document.base(root).and_then(|href| resolve(url, href)).or_else(|| url.cloned())
+pub fn base(document: &Document, root: NodeId, url: Option<&Url>, encoding: Encoding) -> Option<Url> {
+    document.base(root).and_then(|href| resolve_in(encoding, url, href)).or_else(|| url.cloned())
 }
 
+/// An address in an attribute, whose query is in the document's encoding.
+pub fn resolve_in(encoding: Encoding, base: Option<&Url>, href: &str) -> Option<Url> {
+    spook_bindings::resolve_in(encoding, base, href.trim())
+}
+
+/// An address in a style sheet, which is in UTF-8 whatever the document is in.
 pub fn resolve(base: Option<&Url>, href: &str) -> Option<Url> {
     let href = href.trim();
     match base {

@@ -2,7 +2,7 @@
 //! scripts still run or wait: <https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing>
 
 use crate::link_header;
-use crate::loader::resolve;
+use crate::loader::resolve_in;
 use crate::network::Network;
 use crate::responsive::{self, Screen};
 use crate::sheets;
@@ -51,7 +51,7 @@ pub struct Lookahead {
     client: Option<Url>,
     bases: Bases,
     /// That of the document.
-    pub encoding: Encoding,
+    encoding: Encoding,
     /// What the document allows itself as far as it was read. The page finds
     /// out by itself, but what is not allowed should not be sent either.
     policies: Arc<Policies>,
@@ -63,7 +63,7 @@ pub struct Lookahead {
 }
 
 impl Lookahead {
-    pub fn new(client: Option<Url>, network: Network) -> Self {
+    pub fn new(client: Option<Url>, encoding: Encoding, network: Network) -> Self {
         let document = Document::new();
         // What is in a `<noscript>` is text, and not something to load.
         let options = Options { shadow_roots: true, scripting: true };
@@ -76,7 +76,7 @@ impl Lookahead {
             parser: Some(parser),
             bases: Bases { fallback: client.clone(), now: client.clone(), is_final: false },
             client,
-            encoding: Encoding::Utf8,
+            encoding,
             policies,
             network,
             mark: 0,
@@ -85,8 +85,8 @@ impl Lookahead {
         }
     }
 
-    pub fn of_xml(document: Document, client: Option<Url>, network: Network) -> Self {
-        let mut ahead = Self { document, parser: None, ..Self::new(client, network) };
+    pub fn of_xml(document: Document, client: Option<Url>, encoding: Encoding, network: Network) -> Self {
+        let mut ahead = Self { document, parser: None, ..Self::new(client, encoding, network) };
         ahead.look(&|_| false);
         ahead
     }
@@ -102,7 +102,12 @@ impl Lookahead {
         // The page itself sees to the elements that are open.
         let (_, mark) = document.created_since(usize::MAX);
         let parser = Some(parser);
-        Self { document, parser, bases, encoding, mark, ..Self::new(network.client(), network) }
+        Self { document, parser, bases, mark, ..Self::new(network.client(), encoding, network) }
+    }
+
+    /// Sets the encoding of a document that has only now told it.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.encoding = encoding;
     }
 
     /// Reads what there is and then more, without asking for much more than was
@@ -199,7 +204,8 @@ impl Lookahead {
                     let is_allowed = |url: &Url| {
                         !matches!(url.scheme(), "data" | "javascript") && self.policies.would_allow_base(url)
                     };
-                    let base = resolve(self.bases.fallback.as_ref(), href).filter(is_allowed);
+                    let fallback = self.bases.fallback.as_ref();
+                    let base = resolve_in(self.encoding, fallback, href).filter(is_allowed);
                     self.bases.now = base.or(self.bases.fallback.clone());
                     self.bases.is_final = true;
                 }
@@ -336,13 +342,11 @@ impl Lookahead {
     }
 
     fn resolve(&self, address: &str) -> Option<Url> {
-        // Queries are in the encoding of the document, which only the page sees to.
-        let is_same = self.encoding == Encoding::Utf8
-            || address.split_once('?').is_none_or(|(_, query)| query.is_ascii());
-        if !is_same || address.trim().is_empty() {
+        if address.trim().is_empty() {
             return None;
         }
-        resolve(self.bases.now.as_ref(), address).filter(|url| matches!(url.scheme(), "http" | "https"))
+        resolve_in(self.encoding, self.bases.now.as_ref(), address)
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
     }
 
     /// Returns whether this is the first to ask for it.
