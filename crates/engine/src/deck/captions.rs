@@ -2,6 +2,7 @@
 //! display items have no hit regions and are never part of the decoded frame.
 
 use super::Area;
+use spook_css::LineHeight;
 use spook_css::decoration::{LineStyle, TextDecoration, Thickness};
 use spook_css::{Color, ComputedStyle, CueClasses, CueStyle, FontFamily, FontRequest, FontStyle, Viewport};
 use spook_graphics::{DisplayItem, Radii};
@@ -715,7 +716,18 @@ impl Caption {
             decoration: cue.and_then(ComputedStyle::own_decoration),
         };
         let background = cue.map_or(Color { r: 0, g: 0, b: 0, a: 204 }, |c| c.background_color);
-        let step = (metrics.ascent + metrics.descent).max(1.25 * size);
+        let step = match parts.filter(|p| p.cue_line_height).and(cue).map(|c| c.line_height) {
+            Some(LineHeight::Px(px)) => px,
+            Some(LineHeight::Number(n)) => n * size,
+            _ => (metrics.ascent + metrics.descent).max(1.25 * size),
+        };
+        // Placement divides by the row advance and must always make progress.
+        if !step.is_finite() || step <= 0.0 || !(height / step).is_finite() {
+            self.layout.take();
+            self.previous.take();
+            self.pending_controls.set(false);
+            return;
+        }
         let geometry = Geometry { width, height, step, bar };
         let mut cache = self.layout.borrow_mut();
         let hidden = self.pending_controls.take();

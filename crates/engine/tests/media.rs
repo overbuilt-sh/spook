@@ -45,7 +45,12 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
             }
             if matches!(
                 path,
-                "/closed.vtt" | "/open.vtt" | "/placed.vtt" | "/region.vtt" | "/styled.vtt" | "/plain.vtt"
+                "/closed.vtt"
+                    | "/open.vtt"
+                    | "/placed.vtt"
+                    | "/region.vtt"
+                    | "/styled.vtt"
+                    | "/plain.vtt"
                     | "/media.vtt"
             ) {
                 let body = if path == "/media.vtt" {
@@ -1057,6 +1062,8 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
         video.ink::cue { color: lime; background: transparent }
         video.faded::cue { color: rgba(0, 255, 0, .5); background: transparent }
         video.tint::cue { color: transparent; background-color: rgba(255, 0, 0, .5) }
+        video.tall::cue { color: transparent; background: red; font-size: 12px; line-height: 2 }
+        video.fixed::cue { color: transparent; background: red; font-size: 12px; line-height: 24px }
         video.clear::cue { color: transparent; background: transparent }
         video.emphasis::cue { font-weight: bold; font-style: italic; text-decoration: none }
         video.none::cue { text-decoration: none }
@@ -1098,6 +1105,10 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
     assert!(faded.iter().any(|&(_, [r, g, b])| r < 10 && (120..=136).contains(&g) && b < 10));
     assert!(faded.iter().all(|&(_, [_, g, _])| g < 210));
     let tint = paint(&mut page, "tint");
+    let tall = paint(&mut page, "tall");
+    assert!(tall.len() > tint.len());
+    assert_eq!(paint(&mut page, "fixed"), tall);
+    assert_eq!(paint(&mut page, "tint"), tint);
     assert!(tint.len() > ink.len());
     assert!(tint.iter().any(|&(_, [r, g, b])| (120..=136).contains(&r) && g < 10 && b < 10));
     assert!(tint.iter().all(|&(_, [_, g, b])| g < 10 && b < 10));
