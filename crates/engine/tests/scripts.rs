@@ -2523,3 +2523,16 @@ fn grid_shorthands_are_readable() {
         "|max-content"
     );
 }
+
+#[test]
+fn reversed_flex_lines_scroll_towards_the_far_ones() {
+    let mut page = load(serve(&[(
+        "/",
+        "text/html",
+        "<div id=a style='display:flex;flex-flow:row wrap-reverse;overflow:auto;width:50px;height:50px'>\
+         <p style='flex:none;margin:0;width:50px;height:100px'></p>\
+         <p style='flex:none;margin:0;width:50px;height:100px'></p></div>",
+    )]));
+    assert_eq!(page.evaluate("`${a.scrollHeight} ${a.scrollTop}`").unwrap(), "200 0");
+    assert_eq!(page.evaluate("a.scrollTop = -500; `${a.scrollTop < -100}`").unwrap(), "true");
+}
