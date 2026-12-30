@@ -3,7 +3,7 @@
 
 use crate::cascade::Viewport;
 use crate::syntax::{Cursor, MediaQueryList, Token, eat_word, tokenize};
-use crate::values::length_in;
+use crate::values::{Length, length_in};
 
 /// What an address in a `srcset` says about its picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,7 +149,11 @@ fn source_size(sizes: &str, viewport: Viewport, auto: Option<f64>) -> f64 {
         let size = if eat_word(&mut value, "auto") {
             auto? as f32
         } else {
-            length_in(&mut value, [viewport.width, viewport.height])?
+            let length = Length::without_percentages(&mut value)?;
+            if length.has_anchor() {
+                return None;
+            }
+            length_in(&length, [viewport.width, viewport.height])
         };
         let size = match size {
             size if !size.is_finite() => return None,
@@ -237,6 +241,22 @@ mod tests {
         assert_eq!(addresses(",a, data:,x 2x ,b,"), ["a", "data:,x", "b"]);
         assert_eq!(addresses("a 1w 1x, b 1h, c 1x 1x, d -1x, e 0w, f +1x, g 1.x, h 1q, i (,) , j"), ["j"]);
         assert_eq!(parse("a 1e1x 	"), [("a", Descriptor::Density(10.0))]);
+    }
+
+    #[test]
+    fn sizes_resolve_calculated_media_limits_in_the_current_view() {
+        let tokens = tokenize("(min-width: calc(50vw + 150px))");
+        let query = MediaQueryList::parse(Cursor::new(&tokens));
+        assert!(!query.matches(Viewport::screen(299.0, 200.0)));
+        assert!(query.matches(Viewport::screen(300.0, 200.0)));
+        assert!(!query.matches(Viewport::screen(200.0, 200.0)));
+
+        let sizes = "(calc(100vh + 100px) < width <= 150vh) calc(50vw - 20px), 100px";
+        assert_eq!(source_size(sizes, VIEW, None), 380.0);
+        assert_eq!(source_size(sizes, Viewport::screen(800.0, 700.0), None), 100.0);
+        assert_eq!(source_size(sizes, Viewport::screen(800.0, 500.0), None), 100.0);
+        assert_eq!(source_size("calc(50% + 20px), 80px", VIEW, None), 80.0);
+        assert_eq!(source_size("(min-width: calc(10% + 1px)) 40px, 80px", VIEW, None), 80.0);
     }
 
     #[test]

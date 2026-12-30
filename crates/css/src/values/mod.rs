@@ -183,17 +183,20 @@ pub enum FontUnit {
 
 /// Reads a length in a media query, where only the initial font size and no
 /// element is known.
-pub fn media_length(cursor: &mut Cursor) -> Option<f32> {
-    let mut ahead = *cursor;
-    if let Some(length) = length_in(&mut ahead, [0.0; 2]) {
-        *cursor = ahead;
-        return Some(calc::finite(length));
+pub(crate) fn media_length(cursor: &mut Cursor) -> Option<Length> {
+    if let Some(length) = Length::without_percentages(cursor) {
+        return (!length.has_anchor()).then_some(length);
     }
-    calc::parse_number(cursor).filter(|number| *number == 0.0)
+    calc::parse_number(cursor).filter(|number| *number == 0.0).map(Length::Px)
 }
 
-/// The same in a view of some size. It may not be finite.
-pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Option<f32> {
+/// Query lists survive resizes, so resolve viewport units only when matching.
+pub(crate) fn media_pixels(length: &Length, viewport: [f32; 2]) -> f32 {
+    calc::finite(length_in(length, viewport))
+}
+
+/// Source sizes discard non-finite results instead of clamping them.
+pub(crate) fn length_in(length: &Length, [width, height]: [f32; 2]) -> f32 {
     let absolute = |length: &Length| match *length {
         Length::Px(n) => n,
         Length::Em(n) | Length::Rem(n) => n * 16.0,
@@ -212,11 +215,10 @@ pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Optio
         Length::Container(n, unit) => n / 100.0 * unit.of([width, height], false),
         Length::Percent(_) | Length::Anchor(_) | Length::Calc(_) => 0.0,
     };
-    Some(match property::length(cursor)? {
+    match length {
         Length::Calc(calc) => calc.compute(&absolute),
-        Length::Percent(_) | Length::Anchor(_) => return None,
-        length => absolute(&length),
-    })
+        length => absolute(length),
+    }
 }
 
 /// A length that says nothing about an element, in a window of this size. Units
