@@ -125,7 +125,9 @@ fn stays(old: &ComputedStyle, new: &ComputedStyle) -> bool {
 }
 
 fn excluded(style: &ComputedStyle) -> bool {
-    style.is_on_top || !style.scroll.can_anchor || matches!(style.position, Position::Fixed | Position::Sticky)
+    style.is_on_top
+        || !style.scroll.can_anchor
+        || matches!(style.position, Position::Fixed | Position::Sticky)
 }
 
 /// Finds the first box in `outer` that is seen, and adds the way to it to
