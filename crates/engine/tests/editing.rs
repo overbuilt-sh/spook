@@ -3463,6 +3463,68 @@ fn nested_paste_undo_supersedes_keyboard_deletion_and_preserves_redo() {
 }
 
 #[test]
+fn rich_list_paste_splits_inline_markup_and_rejoins_the_suffix_in_one_step() {
+    for tag in ["ul", "ol"] {
+        let mut page = load(&format!(
+            "<div id=q contenteditable><{tag}><li><em>abcd</em></li><li>tail</li></{tag}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), t=q.querySelector('em').firstChild, original=q.innerHTML;
+             s.setBaseAndExtent(t,1,t,3); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+        );
+        let html = format!("<{tag}><li><b onclick='bad()'>X</b></li>\n<li>Y</li><li>Z</li></{tag}>");
+        page.paste(&Clip { text: "ignored".into(), html: Some(html) });
+        let joined = format!(
+            "<{tag}><li><em>a</em><b>X</b></li><li>Y</li><li>Z<em>d</em></li><li>tail</li></{tag}>"
+        );
+        assert_eq!(run(&mut page, "q.innerHTML"), joined);
+        assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "[q.innerHTML===original,String(s)].join()"), "true,bc");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), joined);
+        write(&mut page, "!");
+        assert_eq!(run(&mut page, "q.textContent"), "aXYZ!dtail");
+    }
+}
+
+#[test]
+fn bare_list_paste_and_history_respect_a_newly_locked_suffix() {
+    let mut page = load(
+        "<div id=q contenteditable><ul><li>ab<b><span id=tail>cd</span></b></li></ul></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); getSelection().collapse(q.querySelector('li').firstChild,1);
+         const original=q.innerHTML, lock=()=>q.addEventListener('beforeinput',()=>{
+             tail.contentEditable='false'
+         },{once:true}), unlock=()=>tail.removeAttribute('contenteditable');
+         let edits=0; q.oninput=()=>edits++; lock()",
+    );
+    let clip = Clip { text: "ignored".into(), html: Some("<li>X</li><li>Y</li>".into()) };
+    page.paste(&clip);
+    run(&mut page, "unlock()");
+    assert_eq!(run(&mut page, "[q.innerHTML===original,edits].join()"), "true,0");
+    page.paste(&clip);
+    let joined = "<ul><li>aX</li><li>Yb<b><span id=\"tail\">cd</span></b></li></ul>";
+    assert_eq!(run(&mut page, "q.innerHTML"), joined);
+    for redo in [false, true] {
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        run(&mut page, "lock()");
+        press(&mut page, "z", modifiers);
+        run(&mut page, "unlock()");
+        assert_eq!(run(&mut page, "edits"), if redo { "2" } else { "1" });
+        press(&mut page, "z", modifiers);
+        if redo {
+            assert_eq!(run(&mut page, "q.innerHTML"), joined);
+        } else {
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        }
+    }
+}
+
+#[test]
 fn heading_joins_keep_styled_nodes_and_recheck_descendants_on_undo_and_redo() {
     for (first, last) in [("h2", "p"), ("p", "h3")] {
         for key in ["Backspace", "Delete"] {
