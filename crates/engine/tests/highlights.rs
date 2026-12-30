@@ -113,6 +113,128 @@ fn transformed_svg_combining_marks_share_one_highlight_after_live_edits() {
 }
 
 #[test]
+fn custom_decoration_styles_match_ordinary_text_lines() {
+    // Mirror css-highlight-api/painting/custom-highlight-painting-text-decoration-001.
+    let base = "p{margin-top:16px;color:transparent;text-decoration-skip-ink:none}";
+    let plain = draw(&mut load(&format!("<style>{base}</style><p>MMMMMMMM</p>")));
+    for lines in ["underline", "overline", "line-through", "underline overline line-through"] {
+        for style in ["solid", "double", "dotted", "dashed", "wavy"] {
+            let value = format!("{style} red {lines}");
+            let mut page = load(&format!(
+                "<style>{base}p::highlight(note){{text-decoration:{value}}}</style>\
+                 <p id=word>MMMMMMMM</p>"
+            ));
+            page.evaluate(
+                "const r = new Range(); r.selectNodeContents(word);
+                 CSS.highlights.set('note',new Highlight(r))",
+            )
+            .unwrap();
+            let actual = draw(&mut page);
+            let mut reference =
+                load(&format!("<style>{base}p{{text-decoration:{value}}}</style><p>MMMMMMMM</p>"));
+            let expected = draw(&mut reference);
+            assert!(expected != plain, "empty reference for {value}");
+            assert!(actual == expected, "custom decoration differs for {value}");
+        }
+    }
+}
+
+#[test]
+fn wavy_current_color_keeps_its_phase_across_lower_ink_changes() {
+    let mut page = load(
+        "<style>p{color:blue;text-decoration-skip-ink:none;margin-top:16px}
+         ::highlight(ink){color:red}
+         ::highlight(line){text-decoration:overline wavy 2px}</style><p id=word>MMMMMMMM</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild, r = new Range(), all = new Range();
+         r.setStart(t,1); r.setEnd(t,5); all.selectNodeContents(t);
+         const ink = new Highlight(r);
+         CSS.highlights.set('ink',ink); CSS.highlights.set('line',new Highlight(all))",
+    )
+    .unwrap();
+    let split = draw(&mut page);
+    page.evaluate("ink.priority=2").unwrap();
+    let uniform = draw(&mut page);
+    // Only the wave changes color: the glyphs have identical ink in both frames.
+    // The columns where the ink changes can have some of both colors.
+    let mut changed = false;
+    for (i, (a, b)) in split.as_chunks::<4>().0.iter().zip(uniform.as_chunks::<4>().0).enumerate() {
+        let x = i % WIDTH as usize;
+        if a != b && !(11..=13).contains(&x) && !(59..=61).contains(&x) {
+            assert_eq!(*a, [b[2], b[1], b[0], b[3]]);
+            changed = true;
+        }
+    }
+    assert!(changed);
+}
+
+#[test]
+fn custom_strikes_cross_selected_glyphs_in_priority_order() {
+    let mut page = load(
+        "<style>p{margin-top:12px}::highlight(a){text-decoration:line-through red 2px}
+         ::highlight(b){text-decoration:line-through lime 2px}
+         ::selection{color:white;background:blue}</style><p id=word>████</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         const a = new Highlight(span(0,2)), b = new Highlight(span(1,3));
+         CSS.highlights.set('a',a); CSS.highlights.set('b',b);
+         getSelection().setBaseAndExtent(t,1,t,3)",
+    )
+    .unwrap();
+    let y = (16..36).find(|&y| row::<4>(&mut page, y)[0] == RED).unwrap();
+    assert_eq!(row::<4>(&mut page, y), [RED, GREEN, GREEN, BLACK]);
+    assert_eq!(row::<4>(&mut page, 14), [WHITE, BLUE, BLUE, WHITE]);
+    assert_eq!(row::<4>(&mut page, y + 4), [BLACK, WHITE, WHITE, BLACK]);
+    page.evaluate("a.priority=3").unwrap();
+    assert_eq!(row::<4>(&mut page, y), [RED, RED, GREEN, BLACK]);
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert_eq!(row::<4>(&mut page, y), [BLACK, WHITE, WHITE, BLACK]);
+}
+
+#[test]
+fn inherited_double_overline_uses_the_highlight_ink_on_a_partial_range() {
+    let mut page = load(
+        "<style>p{margin-top:16px;text-decoration-skip-ink:none}
+         p::highlight(note){text-decoration-line:overline;color:lime}
+         span::highlight(note){text-decoration-style:double;text-decoration-thickness:2px}
+         span.off::highlight(note){text-decoration-line:none}</style>\
+         <p><span id=word>MMMM</span></p>",
+    );
+    page.evaluate(
+        "const r = new Range(); r.setStart(word.firstChild,1); r.setEnd(word.firstChild,3);
+         CSS.highlights.set('note',new Highlight(r))",
+    )
+    .unwrap();
+    let decorated = draw(&mut page);
+    page.evaluate("word.className='off'").unwrap();
+    let reset = draw(&mut page);
+    let mut bands = 0;
+    let mut previous = false;
+    for (a, b) in decorated
+        .as_chunks::<{ WIDTH as usize * 4 }>()
+        .0
+        .iter()
+        .zip(reset.as_chunks::<{ WIDTH as usize * 4 }>().0)
+    {
+        let changed = a != b;
+        if changed {
+            // An edge between pixels can touch the next column.
+            assert_eq!(&a[..11 * 4], &b[..11 * 4]);
+            assert_eq!(&a[37 * 4..], &b[37 * 4..]);
+            assert!(a[18 * 4] < 255 && a[18 * 4 + 1] == 255);
+        }
+        if changed && !previous {
+            bands += 1;
+        }
+        previous = changed;
+    }
+    assert_eq!(bands, 2);
+}
+
+#[test]
 fn underline_longhands_inherit_separately_and_none_stops_the_parent_line() {
     let mut page = load(
         "<style>p{color:blue}p::highlight(note){text-decoration:underline red 2px}

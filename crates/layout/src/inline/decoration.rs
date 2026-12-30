@@ -55,15 +55,12 @@ pub(super) fn emphasis(
 
 /// A highlight decorates the covered text at its own baseline without
 /// introducing a layout box or changing the line height.
-pub fn highlight_underline(
+pub fn highlight_lines(
     style: &ComputedStyle,
     decoration: &TextDecoration,
     ink: Option<spook_css::Color>,
     shaper: &dyn TextShaper,
-) -> Option<TextLine> {
-    if !decoration.lines.under || decoration.style != LineStyle::Solid {
-        return None;
-    }
+) -> TextLines {
     let font = style.font();
     let metrics = shaper.metrics(&font);
     let line = AppliedDecoration {
@@ -76,7 +73,7 @@ pub fn highlight_underline(
         skips_ink: style.text.skips_ink,
         font,
     };
-    lines(&[line], &[], (style, 0.0), (0.0, &metrics), shaper).below.first().copied()
+    lines(&[line], &[], (style, 0.0), (0.0, &metrics), shaper)
 }
 
 /// The lines on a text in a box. `open` are the boxes around it on this line,
@@ -123,7 +120,8 @@ pub fn lines(
                 thickness,
                 style,
                 color: decoration.color,
-                skips_ink: decoration.skips_ink,
+                // Lines through the letters never stop around them.
+                skips_ink: away != 0.0 && decoration.skips_ink,
             };
             match decoration.style {
                 LineStyle::Double if away == 0.0 => {
@@ -149,7 +147,7 @@ pub fn lines(
             add(&mut lines.below, base + y, 1.0);
         }
         if decoration.lines.over {
-            add(&mut lines.below, base - own.ascent - thickness, -1.0);
+            add(&mut lines.overlines, base - own.ascent - thickness, -1.0);
         }
         if decoration.lines.through {
             // This one is about the letters that it goes through.
