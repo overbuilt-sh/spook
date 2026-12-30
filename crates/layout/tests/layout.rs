@@ -2707,6 +2707,21 @@ fn floats_stay_below_earlier_ones_in_other_columns() {
 }
 
 #[test]
+fn repeated_footers_follow_rows_before_forced_breaks() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #f{{display:table;width:100%}} #b{{height:160px}}\
+         .r{{display:table-row;break-after:column}} .r>*{{height:130px}} #t{{height:20px}}\
+         #g{{display:table-footer-group;break-inside:avoid}}"
+    );
+    let body = "<div id=m><div id=f><div class=r><div></div></div><div id=b></div>\
+                <div id=g><div id=t></div></div></div></div>";
+    let mut found = boxes(&css, body, "t");
+    found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let at = |x: f32, y: f32| [x, y, 100.0, 20.0];
+    assert_eq!(found, [at(0.0, 80.0), at(100.0, 50.0), at(200.0, 80.0), at(300.0, 80.0)]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

@@ -66,7 +66,8 @@ impl Cutter {
 
     /// The header and the footer of a table that starts at `top`, for the pieces
     /// that do not have them already.
-    fn repeat(&self, repeated: &Repeated, top: f32) -> Vec<(usize, Fragment)> {
+    /// `ended` is where rows end before breaks that are forced.
+    fn repeat(&self, repeated: &Repeated, top: f32, ended: &[f32]) -> Vec<(usize, Fragment)> {
         let last = |y: f32| self.index(top + y - 3.0 * SLACK);
         let [start, end] = repeated.body;
         let first = self.index(top + start);
@@ -89,7 +90,10 @@ impl Cutter {
             for at in first..last(end) {
                 let next = self.starts[at + 1];
                 let bottom = next - self.starts[at] - self.clones.at(next)[1];
-                add(at, footer, bottom - footer.rect.height);
+                let lowest = bottom - footer.rect.height;
+                // After a forced break, it follows what there is.
+                let end = ended.iter().find(|end| self.index(**end - 3.0 * SLACK) == at);
+                add(at, footer, end.map_or(lowest, |end| (end - self.starts[at]).min(lowest)));
             }
         }
         out
@@ -263,7 +267,8 @@ impl Cutter {
         if clones {
             self.clones.pop();
         }
-        let copies = repeated.map(|repeated| self.repeat(&repeated, start));
+        let ended = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.ended));
+        let copies = repeated.map(|repeated| self.repeat(&repeated, start, &ended.unwrap_or_default()));
         for (at, piece) in copies.unwrap_or_default() {
             self.pieces += size(&piece);
             parts.entry(at).or_default().0.push(piece);

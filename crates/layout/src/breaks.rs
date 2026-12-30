@@ -58,6 +58,8 @@ pub struct Breaking {
     /// Where this goes past the end of a column, and how far, because of
     /// something in it that cannot be cut.
     pub over: Vec<[f32; 2]>,
+    /// Where the rows of a table end in the strip before breaks that are forced.
+    pub ended: Vec<f32>,
     /// Content in columns, until there is a place for them.
     pub columns: Option<Box<Strips>>,
 }
@@ -287,6 +289,8 @@ pub struct Plan {
     /// Where columns end that something too tall goes past, and how far. What
     /// follows starts at the top of the next one.
     over: Vec<[f32; 2]>,
+    /// Where the rows of a table end before breaks that are forced.
+    ended: Vec<f32>,
     /// What is in the box, if its columns have found their place.
     filled: Option<Filled>,
 }
@@ -448,6 +452,8 @@ pub struct Planner<'a> {
     origin: f32,
     /// The floats in the same formatting context so far.
     floats: Vec<FloatEnd>,
+    /// Where the rows of the current table end before breaks that are forced.
+    ended: Vec<f32>,
 }
 
 /// Where a float ends, margins included.
@@ -653,6 +659,7 @@ impl<'a> Planner<'a> {
             follower: 0.0,
             origin: 0.0,
             floats: Vec::new(),
+            ended: Vec::new(),
         }
     }
 
@@ -1712,6 +1719,7 @@ impl<'a> Planner<'a> {
         let repeats = Repeats::new(fragment, self.pages.is_some(), end - start);
         let mut keeps = false;
         let mut start_of_last = top;
+        let ended = display.is_table().then(|| std::mem::take(&mut self.ended));
         for (at, index) in order.iter().copied().enumerate() {
             let child = &children[index];
             let rest = if stacks { &order[at..] } else { &order[at..=at] };
@@ -1741,6 +1749,7 @@ impl<'a> Planner<'a> {
             let forcing = last.filter(|last| self.rules.is_forced_between(last, child));
             y = match (before, forcing) {
                 (Some(before), Some(last)) => {
+                    self.ended.push(before.bottom);
                     let next = self.turn_over(before, &[last], &[child]);
                     if fragment.style.display.is_grid_lanes() {
                         // A forced break drops the gutter but keeps the item's start margin.
@@ -1765,6 +1774,9 @@ impl<'a> Planner<'a> {
         }
         if keeps {
             self.clones.pop();
+        }
+        if let Some(outer) = ended {
+            plan.ended = std::mem::replace(&mut self.ended, outer);
         }
         ends.align(children, &mut plan.moves);
         reach
@@ -1994,6 +2006,7 @@ pub fn apply(fragment: &mut Fragment, plan: Plan) {
     fragment.rect.height = (fragment.rect.height + growth).max(0.0);
     if let Some(breaking) = &mut fragment.breaking {
         breaking.over = plan.over;
+        breaking.ended = plan.ended;
         for line in &mut breaking.lines {
             let dy = plan.moves.get(line.children.start).map_or(0.0, |(dy, _)| *dy);
             (line.top, line.bottom) = (line.top + dy, line.bottom + dy);
