@@ -211,11 +211,13 @@ fn send_styled(cx: &mut Cx, event: &Event) {
     events::dispatch(cx, target, event);
 }
 
-const PARTS: [(&str, PseudoElement); 6] = [
+const PARTS: [(&str, PseudoElement); 8] = [
     ("::view-transition", PseudoElement::ViewTransition),
     ("::before", PseudoElement::Before),
     ("::after", PseudoElement::After),
     ("::marker", PseudoElement::Marker),
+    ("::scroll-marker", PseudoElement::ScrollMarker),
+    ("::scroll-marker-group", PseudoElement::ScrollMarkerGroup),
     ("::backdrop", PseudoElement::Backdrop),
     ("::first-letter", PseudoElement::FirstLetter),
 ];

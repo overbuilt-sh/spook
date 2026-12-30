@@ -116,7 +116,7 @@ pub fn order_text(order: Option<MostSpace>) -> String {
 }
 
 impl Try {
-    fn parse(mut entry: Cursor) -> Option<Self> {
+    pub(crate) fn parse(mut entry: Cursor) -> Option<Self> {
         entry.trim();
         let mut area = entry;
         if let Some((area, _)) = PositionArea::parse(&mut area).filter(|_| area.is_empty()) {

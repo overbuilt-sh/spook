@@ -154,6 +154,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
         super::range::inserting(&cx.world, parent, child, 1);
     }
     cx.world.document.borrow_mut().insert_before(parent, node, before);
+    crate::html::forms::prune_past_names(cx);
     let new_previous = cx.world.document.borrow().previous_sibling(node);
     observer::add_transient(cx, node, old);
     observer::queue_tree_record(cx, old, &[], &[node], previous, next);
@@ -203,6 +204,7 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
         }
         cx.world.document.borrow_mut().insert_before(parent, *child, before);
     }
+    crate::html::forms::prune_past_names(cx);
     if records {
         observer::queue_tree_record(cx, parent, &nodes, &[], previous, before);
     }
@@ -252,6 +254,9 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
     while let Some((root, old, new)) = trees.pop() {
         let all = cx.world.document.borrow().shadow_including_descendants(root);
         for id in all {
+            if cx.world.document.borrow().element(id).is_some_and(|e| e.is_html("img")) {
+                loads::leaving_document(cx, id);
+            }
             {
                 let mut tree = cx.world.document.borrow_mut();
                 tree.set_owner(id, new);
@@ -271,9 +276,11 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
                     }
                 }
             }
+            crate::html::policy::adopted_style(cx, id);
             crate::html::custom_elements::adopted(cx, id, old, new);
             match crate::html::html_name(cx, id).as_str() {
                 "img" => loads::image_changed(cx, id),
+                "audio" | "video" => crate::html::media::adopted(cx, id),
                 "track" => crate::html::media::tracks::adopted(cx, id),
                 _ => {}
             }
@@ -304,6 +311,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     super::shadow::slots_moved(cx, node);
     cx.world.document.borrow_mut().detach(node);
     crate::html::forms::detached(&mut cx.world.document.borrow_mut(), node, parent);
+    crate::html::forms::prune_past_names(cx);
     spook_dom::forms::radio::tree_changed(&mut cx.world.document.borrow_mut(), node, false);
     for id in &removed {
         crate::html::custom_elements::disconnected(cx, *id);
@@ -505,6 +513,9 @@ fn changed(
             new,
         );
     }
+    if namespace.is_none() && matches!(local, "form" | "id") {
+        crate::html::forms::prune_past_names(cx);
+    }
     crate::html::custom_elements::attribute_changed(cx, element, namespace, local, old, new);
     let is_address = || {
         let document = cx.world.document.borrow();
@@ -603,6 +614,9 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
     }
     let is_document = matches!(data, NodeData::Document(_));
     let copy = create_in(cx, target, data);
+    if cx.world.document.borrow().owner(node) != cx.world.document.borrow().owner(copy) {
+        crate::html::policy::adopted_style(cx, copy);
+    }
     if is_document {
         let (from, to) = (cx.world.info(node), cx.world.info(copy));
         to.copy(&from);

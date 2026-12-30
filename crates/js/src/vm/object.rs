@@ -129,6 +129,11 @@ impl Vm {
         Ok(self.ordinary_own_property(object, key))
     }
 
+    /// Check for an expando without invoking the host's property hooks.
+    pub fn has_ordinary_own_property(&mut self, object: ObjectId, key: PropertyKey) -> bool {
+        self.ordinary_own_property(object, key).is_some()
+    }
+
     /// An own property that can be found without running any script.
     pub(crate) fn ordinary_own_property(&mut self, object: ObjectId, key: PropertyKey) -> Option<Property> {
         let (value, flags) = match key {

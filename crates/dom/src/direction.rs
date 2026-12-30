@@ -15,6 +15,27 @@ pub fn first_strong(text: impl Iterator<Item = char>) -> Option<bool> {
     })
 }
 
+impl Element {
+    /// <https://html.spec.whatwg.org/multipage/dom.html#auto-directionality-form-associated-element>
+    pub fn is_auto_directionality_control(&self) -> bool {
+        self.is_html("textarea")
+            || (self.is_html("input")
+                && matches!(
+                    self.input_type(),
+                    "hidden"
+                        | "text"
+                        | "search"
+                        | "tel"
+                        | "url"
+                        | "email"
+                        | "password"
+                        | "submit"
+                        | "reset"
+                        | "button"
+                ))
+    }
+}
+
 impl Document {
     /// Whether the text of an element runs from right to left.
     pub fn is_rtl(&self, id: NodeId) -> bool {
@@ -39,7 +60,7 @@ impl Document {
     }
 
     fn text_is_rtl(&self, id: NodeId, element: &Element) -> bool {
-        if element.is_text_control() {
+        if element.is_auto_directionality_control() {
             return first_strong(self.control_value(id).chars()).unwrap_or(false);
         }
         let (mut next, end) = (self.first_child(id), self.next_outside(id));
