@@ -756,6 +756,73 @@ impl Editor<'_, '_> {
         self.caret_after(rule);
     }
 
+    // Insert whole sanitized quotes beside the paragraph. Lifting a quote
+    // after insertion can leave the caret in the wrong half of a split.
+    pub(super) fn paste_quotes(&mut self, fragment: NodeId) -> bool {
+        let (start, end) = self.ends();
+        let Some(p) = self.block_of(start.0).filter(|n| self.is(*n, &["p"])) else { return false };
+        if self.block_of(end.0) != Some(p) {
+            return false;
+        }
+        let mut quotes = Vec::new();
+        for node in self.children(fragment) {
+            if self.is(node, &["blockquote"]) {
+                quotes.push(node);
+            } else if !self.is_text(node) || !self.text(node).trim_ascii().is_empty() {
+                return false;
+            }
+        }
+        let Some(&last) = quotes.last() else { return false };
+        let Some(parent) = self.parent(p) else { return true };
+        if !self.is_editable(p) || !self.in_same_host(p, parent) || !self.takes(parent, "blockquote") {
+            return true;
+        }
+        // Splitting can reparent unselected inline nodes. Reject the paste
+        // before replacing any text if an island has been locked.
+        {
+            let tree = self.tree();
+            if tree.descendants(p).any(|n| {
+                tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(p, n))
+            }) {
+                return true;
+            }
+        }
+        if start != end {
+            self.delete_selection(PLAIN);
+        }
+        let empty = match self.children(p).as_slice() {
+            [] => true,
+            [only] => self.is_collapsed_prop(*only) || self.is_text(*only) && self.length(*only) == 0,
+            _ => false,
+        };
+        let before = if empty {
+            let next = self.next(p);
+            self.remove(p);
+            next
+        } else {
+            self.leave_text();
+            let (mut at, _) = self.ends();
+            if self.is_text(at.0) {
+                let Some([_, after]) = self.around(at.0) else { return true };
+                self.split_text(at.0, at.1);
+                at = after;
+            }
+            let (_, offset) = self.split_up_to(at, parent);
+            self.child(parent, offset)
+        };
+        for quote in quotes {
+            mutation::remove(self.cx, quote, true);
+            self.insert(quote, parent, before);
+        }
+        if before == Some(p) {
+            let inner = self.first_inside(p);
+            self.place((inner, 0), (inner, 0));
+        } else {
+            self.caret_after(last);
+        }
+        true
+    }
+
     // Splice a matching list or bare items into the current item. The
     // clipboard fragment has already been sanitized. A handled but unsafe
     // paste must not fall through to generic insertion.

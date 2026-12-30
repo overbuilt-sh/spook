@@ -4112,6 +4112,62 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn rich_quote_paste_splits_styled_paragraphs_and_restores_the_replaced_selection() {
+    let mut page = load("<div id=q contenteditable><p><em>abcd</em></p></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), text=q.querySelector('em').firstChild, original=q.innerHTML;
+         s.setBaseAndExtent(text,3,text,1); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+    );
+    let html = "<blockquote cite='/private'><p onclick='bad()'>one</p>\
+                <blockquote><p><b>two</b></p></blockquote><script>bad()</script></blockquote>";
+    page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+    let expected = "<p><em>a</em></p><blockquote><p>one</p><blockquote><p><b>two</b></p>\
+                    </blockquote></blockquote><p><em>d</em></p>";
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+    assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "[q.innerHTML===original,s.direction,String(s)].join()"), "true,backward,bc");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+    write(&mut page, "!");
+    assert_eq!(run(&mut page, "q.lastChild.innerHTML"), "<em>!d</em>");
+}
+
+#[test]
+fn rich_quote_paste_at_paragraph_edges_does_not_create_empty_halves() {
+    let quote = "<blockquote><p>one</p><p>two</p></blockquote>";
+    for (body, caret, expected) in [
+        ("abc", "s.collapse(p.firstChild,0)", format!("{quote}<p>abc</p>")),
+        ("abc", "s.collapse(p.firstChild,3)", format!("<p>abc</p>{quote}")),
+        ("<br>", "s.collapse(p,0)", quote.to_owned()),
+        ("abc", "s.selectAllChildren(p)", quote.to_owned()),
+    ] {
+        let mut page = load(&format!("<div id=q contenteditable><p>{body}</p><p>tail</p></div>"));
+        run(&mut page, "q.focus(); const s=getSelection(), p=q.firstChild, original=q.innerHTML");
+        run(&mut page, caret);
+        page.paste(&Clip { text: "ignored".into(), html: Some(quote.into()) });
+        assert_eq!(run(&mut page, "q.innerHTML"), format!("{expected}<p>tail</p>"), "{caret}");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{caret}");
+    }
+}
+
+#[test]
+fn rich_quote_paste_checks_protected_siblings_before_splitting() {
+    let mut page = load("<div id=q contenteditable><p>abc<span id=t>fixed</span></p></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), text=q.firstChild.firstChild; s.setBaseAndExtent(text,1,text,2);
+         let edits=0; q.oninput=()=>edits++; q.onbeforeinput=()=>{t.contentEditable='false'}",
+    );
+    let html = "<blockquote><p>one</p><p>two</p></blockquote>";
+    page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+    let state = "[q.childNodes.length,q.textContent,t.parentNode===q.firstChild,String(s),edits].join()";
+    assert_eq!(run(&mut page, state), "1,abcfixed,true,b,0");
+}
+
+#[test]
 fn partial_quoted_paragraphs_keep_shared_quote_depth_on_rich_paste() {
     for editable in ["", "contenteditable"] {
         let mut source = load(&format!(
