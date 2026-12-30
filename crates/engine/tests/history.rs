@@ -26,7 +26,33 @@ fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
 }
 
 #[test]
-fn forward_to_pruned_entry_aborts_before_dispatch_and_keeps_the_new_branch_traversable() {
+fn traverse_to_the_original_key_resolves_to_the_replacement() {
+    let mut page = load("/start");
+    page.evaluate(
+        "const old = navigation.currentEntry, key = old.key;
+         history.replaceState(1,'','#replacement');
+         const replacement = navigation.currentEntry;
+         log.push(old.index,old.id !== replacement.id,key === replacement.key);
+         navigation.onnavigate = e => log.push(e.navigationType,e.destination.id === replacement.id);
+         function check() {
+             const result = navigation.traverseTo(key);
+             result.committed.then(entry => log.push(entry === replacement));
+             result.finished.then(entry => log.push(entry === replacement));
+         }
+         check(); 0",
+    )
+    .unwrap();
+    page.wait();
+    // At call time the reused key is current, so no navigate event fires.
+    assert_eq!(page.evaluate("log.join()").unwrap(), "-1,true,true,true,true");
+    page.evaluate("history.pushState(2,'','#later'); log.length=0; check(); 0").unwrap();
+    page.wait();
+    let state = "[log.join(),location.hash,navigation.currentEntry === replacement].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "traverse,true,true,true,#replacement,true");
+}
+
+#[test]
+fn forward_to_pruned_entry_rejects_before_dispatch_and_keeps_the_new_branch_traversable() {
     let mut page = load("/start");
     page.evaluate("navigation.navigate('#foo'); 0").unwrap();
     page.wait();
@@ -44,7 +70,7 @@ fn forward_to_pruned_entry_aborts_before_dispatch_and_keeps_the_new_branch_trave
     .unwrap();
     page.wait();
     let state = "[log.join(),location.hash,navigation.currentEntry.index].join()";
-    assert_eq!(page.evaluate(state).unwrap(), "push,AbortError,AbortError,#clobber,1");
+    assert_eq!(page.evaluate(state).unwrap(), "push,InvalidStateError,InvalidStateError,#clobber,1");
     page.evaluate(
         "log.length=0;
          navigation.back().finished.then(entry=>{
