@@ -9,7 +9,7 @@ use super::{ComputedStyle, FontUnits};
 use crate::hash::{FastMap, FastSet};
 use crate::syntax::container::{Numeric, OwnStyle};
 use crate::syntax::{Container, ContainerQueries, Cursor, Token};
-use crate::values::container::ContainerType;
+use crate::values::position_try::Try;
 use crate::values::typed::Measure;
 use crate::values::{Length, wide_keyword};
 use spook_dom::{Namespace, NodeId};
@@ -21,6 +21,8 @@ use std::rc::Rc;
 pub(super) struct Containers {
     /// The sizes of content boxes in the last layout.
     sizes: FastMap<NodeId, [f32; 2]>,
+    /// Only the final placement of each queried container, never a trial.
+    fallbacks: FastMap<NodeId, Try>,
     /// Those that something asked about.
     asked: RefCell<FastSet<NodeId>>,
     /// Containers whose position or sibling count has been queried, even by
@@ -72,22 +74,24 @@ impl Containers {
             self.asked.get_mut().remove(&node);
             self.counted.get_mut().remove(&node);
             self.sizes.remove(&node);
+            self.fallbacks.remove(&node);
             self.fresh.remove(&node);
         }
     }
 
-    /// Takes in the sizes in a layout. Returns whether any are different.
-    pub fn resize(&mut self, sizes: FastMap<NodeId, [f32; 2]>) -> bool {
+    /// A winning fallback can change without changing the container size.
+    pub fn resize(&mut self, sizes: FastMap<NodeId, [f32; 2]>, fallbacks: FastMap<NodeId, Try>) -> bool {
         for node in self.asked.get_mut().iter() {
             let (before, now) = (self.sizes.get(node), sizes.get(node));
-            if before != now {
+            if before != now || self.fallbacks.get(node) != fallbacks.get(node) {
                 self.resized.push(*node);
-                if before.is_none() {
+                if before.is_none() && now.is_some() {
                     self.fresh.insert(*node);
                 }
             }
         }
         self.sizes = sizes;
+        self.fallbacks = fallbacks;
         !self.resized.is_empty()
     }
 
@@ -106,7 +110,7 @@ impl Containers {
 
     /// The same sizes for another set of styles.
     pub fn copy(&self) -> Self {
-        Self { sizes: self.sizes.clone(), ..Self::default() }
+        Self { sizes: self.sizes.clone(), fallbacks: self.fallbacks.clone(), ..Self::default() }
     }
 }
 
@@ -182,7 +186,16 @@ impl Container for Found<'_> {
     }
 
     fn has_size(&self) -> [bool; 2] {
-        [self.style.container_type != ContainerType::Normal, self.style.container_type == ContainerType::Size]
+        let containment = self.style.container_type.containment();
+        [containment.width, containment.height]
+    }
+
+    fn is_anchored(&self) -> bool {
+        self.style.container_type.anchored()
+    }
+
+    fn fallback(&self) -> Option<&Try> {
+        self.lookup.context.containers.fallbacks.get(&self.lookup.node)
     }
 
     fn size(&self) -> Option<[f32; 2]> {

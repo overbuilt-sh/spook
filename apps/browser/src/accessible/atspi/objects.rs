@@ -419,7 +419,7 @@ impl Objects<'_> {
             ("Value", "MinimumValue") => Variant::from(node?.range?.min.unwrap_or(f64::MIN)),
             ("Value", "MaximumValue") => Variant::from(node?.range?.max.unwrap_or(f64::MAX)),
             ("Value", "CurrentValue") => Variant::from(node?.range?.now.unwrap_or(0.0)),
-            ("Value", "MinimumIncrement") => Variant::from(0.0),
+            ("Value", "MinimumIncrement") => Variant::from(node?.range?.increment.unwrap_or(0.0)),
             ("Value", "Text") => text(&node?.value),
             ("Hyperlink", "NAnchors") => Variant::from(1),
             ("Hyperlink", "StartIndex") => number(self.place_in_text(key)?),
@@ -495,6 +495,14 @@ impl Objects<'_> {
                 if let ("org.a11y.atspi.Value", "CurrentValue", Variant::F64(value)) =
                     (&*interface, &*name, value)
                 {
+                    if self.scene.node(call.key).is_some_and(|node| {
+                        node.states.has(State::Disabled) || node.states.has(State::ReadOnly)
+                    }) {
+                        return Err(Refusal(
+                            "org.freedesktop.DBus.Error.PropertyReadOnly",
+                            "CurrentValue is read-only".to_owned(),
+                        ));
+                    }
                     self.act(call.key, Act::SetValue(value));
                 }
                 // Our own number is the only one there can be.

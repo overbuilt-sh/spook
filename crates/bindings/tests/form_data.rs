@@ -135,6 +135,78 @@ fn textarea_wrap_keeps_combining_characters_and_joined_emoji_together() {
 }
 
 #[test]
+fn textarea_dirname_follows_the_live_value_without_changing_edits_or_selection() {
+    let mut page = Page::new(
+        "<form id=f dir=ltr></form><div dir=rtl>\
+         <textarea form=f id=t name=note dirname=flow wrap=hard cols=2 dir=auto></textarea></div>",
+        &[],
+    );
+    let log = page.run(
+        r"const read = () => new FormData(f);
+          t.value = '🙂1אבג\r\nab';
+          t.setSelectionRange(2, 4, 'backward');
+          const data = read();
+          console.log(data.get('note') === '🙂1\nאב\nג\nab', data.get('flow'));
+          console.log(t.value === '🙂1אבג\nab', t.selectionStart, t.selectionEnd, t.selectionDirection);
+          t.value = '123 Latin ثم';
+          console.log(read().get('flow'), data.get('flow'));
+          t.removeAttribute('dir');
+          console.log(read().get('flow'));
+          t.dir = 'ltr';
+          console.log(read().get('flow'));
+          t.dirName = '';
+          console.log(read().has('flow'), read().has(''));",
+    );
+    assert_eq!(log, "true rtl\ntrue 2 4 backward\nltr rtl\nrtl\nltr\nfalse false");
+}
+
+#[test]
+fn textarea_dirname_follows_the_wrapped_entry_in_native_submission() {
+    for method in ["get", "post"] {
+        let mut page = Page::new(
+            "<form id=f><textarea id=t name=note dirname=flow dir=auto wrap=hard cols=2></textarea>\
+             <input name=end value=yes></form>",
+            &[],
+        );
+        let log = page.run(&format!(
+            r"t.value = 'אבג\r\nZ';
+              f.method = '{method}';
+              f.onformdata = e => console.log(e.formData.get('note') === 'אב\nג\nZ',
+                                              e.formData.get('flow'));
+              f.submit();"
+        ));
+        assert_eq!(log, "true rtl");
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        let encoded = "note=%D7%90%D7%91%0D%0A%D7%92%0D%0AZ&flow=rtl&end=yes";
+        if method == "get" {
+            assert_eq!(request.url.query(), Some(encoded));
+        } else {
+            assert_eq!(request.body.as_deref(), Some(encoded.as_bytes()));
+        }
+    }
+}
+
+#[test]
+fn dirname_uses_eligible_input_states_and_only_the_selected_submitter() {
+    let mut page = Page::new(
+        "<form id=f dir=rtl><input name=num type=number dirname=ignored>\
+         <input name=tel type=tel dirname=phone>\
+         <input name=h type=hidden dir=auto value=مرحبا dirname=flow>\
+         <input id=send name=send type=submit dir=auto value=שלח dirname=flow></form>",
+        &[],
+    );
+    let log = page.run(
+        "const data = new FormData(f);
+         console.log(data.has('ignored'), data.get('phone'), data.getAll('flow').join(','));
+         console.log(new FormData(f, send).getAll('flow').join(','));
+         send.value = 'Send';
+         console.log(new FormData(f, send).getAll('flow').join(','));",
+    );
+    assert_eq!(log, "false ltr rtl\nrtl,rtl\nrtl,ltr");
+}
+
+#[test]
 fn textarea_wrap_precedes_formdata_and_native_line_ending_conversion() {
     for (method, submit) in [("get", "submit"), ("post", "requestSubmit")] {
         let mut page =
@@ -183,6 +255,152 @@ fn form_data_filename_overloads_preserve_files_and_stamp_new_blobs() {
 }
 
 #[test]
+fn request_submit_rechecks_overrides_after_handlers_without_rebuilding_entries() {
+    for control in ["button type=submit", "input type=submit", "input type=image"] {
+        for event in ["submit", "formdata"] {
+            let mut page = Page::new(
+                &format!(
+                    "<form id=f method=post action=/save><input name=q value=one></form>\
+                     <{control} id=send form=f name=mode value=publish \
+                     formaction=/publish formmethod=get formenctype=text/plain>"
+                ),
+                &[],
+            );
+            let log = page.run(&format!(
+                "f.onsubmit = e => console.log(e.submitter === send);
+                 f.addEventListener('{event}', () => {{ send.type = 'button'; send.name = ''; }});
+                 f.requestSubmit(send);"
+            ));
+            assert_eq!(log, "true");
+            let navigations = page.host.navigations.take();
+            let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+            assert_eq!(request.url.path(), "/save");
+            assert_eq!(request.method, "POST");
+            let expected = match (event, control) {
+                ("submit", _) => "q=one",
+                (_, "input type=image") => "q=one&mode.x=0&mode.y=0",
+                _ => "q=one&mode=publish",
+            };
+            assert_eq!(request.body.as_deref(), Some(expected.as_bytes()));
+        }
+    }
+}
+
+#[test]
+fn submission_resolves_the_live_action_after_both_callbacks() {
+    for (edit, path) in [
+        ("go.formAction = 'send'", "/last/send"),
+        ("go.removeAttribute('formaction')", "/last/fallback"),
+        ("go.formAction = ''", "/dir/page.html"),
+        ("frames[0].document.body.append(go)", "/child/changed"),
+    ] {
+        let mut page = Page::new(
+            "<base href='/first/'><base href='/last/'><iframe srcdoc='<base href=/child/><body>'></iframe>
+             <form id=f action=fallback><button id=go formaction=old name=q value=yes>Go</button></form>",
+            &[],
+        );
+        page.settle();
+        page.host.navigations.take();
+        let log = page.run(&format!(
+            "const base = document.querySelector('base'), button = go;
+             f.onsubmit = e => {{
+                 base.href = '/middle/';
+                 e.submitter.formAction = 'changed';
+                 console.log(button.formAction);
+             }};
+             f.onformdata = e => {{
+                 console.log(e.formData.get('q'));
+                 base.remove();
+                 {edit};
+                 f.requestSubmit();
+             }};
+             f.requestSubmit(button);"
+        ));
+        assert_eq!(log, "https://example.org/middle/changed\nyes", "{edit}");
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.url.path(), path, "{edit}");
+        assert_eq!(request.url.query(), Some("q=yes"));
+    }
+}
+
+#[test]
+fn empty_action_keeps_the_original_form_document_after_adoption() {
+    for (action, path) in [("", "/dir/child.html"), ("send", "/parent/send")] {
+        let mut page = Page::new(
+            "<base href='/parent/'><iframe src='/dir/child.html'></iframe>",
+            &[("child.html", "<base href='/child/'><form><button>Go</button></form>")],
+        );
+        page.settle();
+        page.host.navigations.take();
+        page.run(&format!(
+            "const form = frames[0].document.forms[0], button = form.querySelector('button');
+             form.onsubmit = e => {{
+                 document.body.append(form);
+                 e.submitter.formAction = '{action}';
+             }};
+             form.requestSubmit(button);"
+        ));
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.url.path(), path);
+    }
+}
+
+#[test]
+fn cancelled_or_disconnected_forms_stop_before_navigation() {
+    for (stop, expected) in
+        [("e.preventDefault()", "submit"), ("f.remove()", "submit"), ("", "submit\nformdata")]
+    {
+        let mut page = Page::new("<form id=f action=send><button id=go>Go</button></form>", &[]);
+        let log = page.run(&format!(
+            "f.onsubmit = e => {{ console.log('submit'); {stop} }};
+             f.onformdata = () => {{ console.log('formdata'); f.remove() }};
+             f.requestSubmit(go);"
+        ));
+        assert_eq!(log, expected);
+        assert!(page.host.navigations.borrow().is_empty());
+    }
+}
+
+#[test]
+fn sandboxed_forms_stop_before_submission_callbacks() {
+    let mut page = Page::new(
+        "<iframe sandbox='allow-scripts allow-same-origin' srcdoc='<form action=send></form>'></iframe>",
+        &[],
+    );
+    page.settle();
+    let log = page.run(
+        "const f = frames[0].document.forms[0];
+         f.onsubmit = () => console.log('submit');
+         f.onformdata = () => console.log('formdata');
+         f.requestSubmit();
+         f.submit();
+         console.log('done');",
+    );
+    assert_eq!(log, "done");
+}
+
+#[test]
+fn request_submit_uses_live_action_and_an_empty_action_ignores_base_href() {
+    for (action, expected) in [("send", "/api/send"), ("", "/dir/page.html")] {
+        let mut page = Page::new(
+            "<base href=/api/><form id=f action=/fallback method=post>\
+             <button id=go formaction=old name=q value=yes>Go</button></form>",
+            &[],
+        );
+        page.run(&format!(
+            "f.onformdata = () => {{ go.formAction = '{action}'; go.formMethod = 'get'; }};
+             f.requestSubmit(go);"
+        ));
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.url.path(), expected);
+        assert_eq!(request.url.query(), Some("q=yes"));
+    }
+}
+
+#[test]
 fn form_data_rejects_invalid_submitters_before_running_listeners() {
     let mut page = Page::new(
         "<button id=outside form=f name=action value=save></button>\
@@ -212,6 +430,136 @@ fn form_data_rejects_invalid_submitters_before_running_listeners() {
          action=save&city=Paris city=Paris&s=go city=Paris&at.x=0&at.y=0\n\
          city=Paris city=Paris 5\nNotFoundError 5"
     );
+}
+
+#[test]
+fn form_scheme_and_method_select_the_query_without_losing_the_fragment() {
+    for (action, method, expected) in [
+        ("/save", "get", "https://example.org/save?q=a+b%2Bc#end"),
+        ("data:,page", "get", "data:,page?q=a+b%2Bc#end"),
+        ("data:,page", "post", "data:,page?old#end"),
+        ("ftp://example.org/save", "get", "ftp://example.org/save?old#end"),
+        ("mailto:a@example.org", "get", "mailto:a@example.org?q=a%20b%2Bc#end"),
+        ("mailto:a@example.org", "post", "mailto:a@example.org?old&body=q=a+b%2Bc#end"),
+    ] {
+        let mut page = Page::new(
+            &format!("<form action='{action}?old#end' method={method}><input name=q value='a b+c'></form>"),
+            &[],
+        );
+        page.run("document.forms[0].submit()");
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.url.as_str(), expected);
+        assert!(request.body.is_none());
+    }
+}
+
+#[test]
+fn plain_mail_body_uses_utf8_path_escaping_without_an_entity_body() {
+    let mut page = Page::new(
+        "<form action='mailto:a@example.org' method=post enctype=text/plain accept-charset=windows-1252>
+         <input name=q value='é ?#'></form>",
+        &[],
+    );
+    page.run("document.forms[0].submit()");
+    let navigations = page.host.navigations.take();
+    let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+    assert_eq!(request.url.query(), Some("body=q=%C3%A9%20%3F%23%0D%0A"));
+    assert!(request.body.is_none());
+}
+
+#[test]
+fn post_overrides_use_the_selected_charset_and_normalize_names_values_and_filenames() {
+    for (enctype, mime, expected) in [
+        (
+            "invalid",
+            "application/x-www-form-urlencoded",
+            &b"_charset_=windows-1252&a%0D%0Ab=%E9%0D%0A%26%239731%3B&file=x%0D%0Ay"[..],
+        ),
+        (
+            "TeXt/PlAiN",
+            "text/plain",
+            &b"_charset_=windows-1252\r\na\r\nb=\xe9\r\n&#9731;\r\nfile=x\r\ny\r\n"[..],
+        ),
+    ] {
+        let mut page = Page::new(
+            "<form id=f action='/save?keep#end' method=get enctype=multipart/form-data
+                   accept-charset='bogus windows-1252 utf-8'>
+             <input type=hidden name=_charset_><button id=go>Go</button></form>",
+            &[],
+        );
+        page.run(&format!(
+            r"f.onformdata = e => {{
+                  f.acceptCharset = 'utf-8';
+                  go.formMethod = 'PoSt';
+                  go.formEnctype = '{enctype}';
+                  e.formData.append('a\rb', 'é\n☃');
+                  e.formData.append('file', new File([], 'x\ny'));
+              }};
+              f.requestSubmit(go);"
+        ));
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url.as_str(), "https://example.org/save?keep#end");
+        assert!(request.headers.iter().any(|(k, v)| k == "Content-Type" && v == mime));
+        assert_eq!(request.body.as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn multipart_escapes_encoded_header_bytes_without_normalizing_filenames_or_file_bytes() {
+    let mut page = Page::new(
+        "<form id=f accept-charset=iso-2022-jp>
+         <button id=go formmethod=post formenctype=multipart/form-data>Go</button></form>",
+        &[],
+    );
+    page.run(
+        r#"f.onformdata = e => {
+               e.formData.append('a\n"b', 'one\rtwo');
+               e.formData.append('あ', new File(['raw\nbytes'], 'あ\n"\r.txt'));
+           };
+           f.requestSubmit(go);"#,
+    );
+    let navigations = page.host.navigations.take();
+    let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+    let (_, mime) = request.headers.iter().find(|(k, _)| k == "Content-Type").unwrap();
+    let boundary = mime.strip_prefix("multipart/form-data; boundary=").unwrap();
+    // JIS X 0208 encodes あ as 0x24 0x22 between the mode switches.
+    let escaped = "\x1b$B$%22\x1b(B";
+    let expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"a%0D%0A%22b\"\r\n\r\none\r\ntwo\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"{escaped}\"; \
+         filename=\"{escaped}%0A%22%0D.txt\"\r\nContent-Type: application/octet-stream\r\n\r\n\
+         raw\nbytes\r\n--{boundary}--\r\n"
+    );
+    assert_eq!(request.body.as_deref(), Some(expected.as_bytes()));
+}
+
+#[test]
+fn dialog_submission_uses_live_submitter_kind_and_no_toggle_source() {
+    for (control, edit, expected) in [
+        ("input type=image formmethod=dialog", "f.method = 'post'", "0,0"),
+        ("input type=submit", "", "yes"),
+        ("button", "go.type = 'button'", "old"),
+        ("button", "go.removeAttribute('value')", "old"),
+        ("button", "go.value = ''", ""),
+    ] {
+        let end = if control == "button" { "</button>" } else { "" };
+        let markup = format!(
+            "<dialog id=d open><form id=f method=dialog><{control} id=go value=yes>{end}</form></dialog>"
+        );
+        let mut page = Page::new(&markup, &[]);
+        let log = page.run(&format!(
+            "d.returnValue = 'old';
+             d.onbeforetoggle = e => console.log(e.source === null);
+             f.onformdata = () => {{ {edit} }};
+             f.requestSubmit(go);
+             console.log(d.open, '[' + d.returnValue + ']');"
+        ));
+        assert_eq!(log, format!("true\nfalse [{expected}]"), "{control} {edit}");
+        assert!(page.host.navigations.borrow().is_empty());
+    }
 }
 
 #[test]

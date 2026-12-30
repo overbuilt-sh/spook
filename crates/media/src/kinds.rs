@@ -41,6 +41,14 @@ pub fn can_play(kind: &str) -> Answer {
                 Some(_) => Answer::No,
             };
         }
+        "audio/ogg" => {
+            // Files with several streams, FLAC, Speex or Theora are not read.
+            return match codecs {
+                None => Answer::Maybe,
+                Some(codec) if is_sound(codec) => Answer::Probably,
+                Some(_) => Answer::No,
+            };
+        }
         _ => return Answer::No,
     };
     // Without a word about it, MP4 has H.264 or AAC in it.
@@ -161,6 +169,26 @@ mod tests {
             }
         }
         assert_eq!(can_append("audio/wav; codecs=1; other=audio/webm"), Answer::No);
+    }
+
+    #[test]
+    fn ogg_is_for_files_with_one_known_codec() {
+        for (kind, answer) in [
+            ("audio/ogg", Answer::Maybe),
+            ("Audio/OGG; codecs=vorbis", Answer::Probably),
+            ("audio/ogg; codecs=\"opus\"", Answer::Probably),
+            ("audio/ogg; codecs=\"\"", Answer::No),
+            ("audio/ogg; codecs=\"vorbis, opus\"", Answer::No),
+            ("audio/ogg; codecs=flac", Answer::No),
+            ("audio/ogg; codecs=speex", Answer::No),
+            ("audio/ogg; codecs=\"theora, vorbis\"", Answer::No),
+            ("video/ogg", Answer::No),
+            ("video/ogg; codecs=\"theora, vorbis\"", Answer::No),
+            ("application/ogg", Answer::No),
+        ] {
+            assert_eq!(can_play(kind), answer, "{kind}");
+            assert_eq!(can_append(kind), Answer::No, "{kind}");
+        }
     }
 
     #[test]

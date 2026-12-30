@@ -5,6 +5,65 @@ use spook_css::scroll::{ScrollStyle, SnapAlign, SnapAxis};
 use spook_css::{ComputedStyle, Edges, LengthPercentage, WritingMode};
 use spook_dom::NodeId;
 use spook_layout::Rect;
+use std::collections::HashMap;
+
+type Targets = [Option<NodeId>; 2];
+
+/// Last delivered predictions and settled targets. Keep only the final
+/// destination of repeated scroll requests within a rendering update.
+#[derive(Default)]
+pub struct Events {
+    seen: HashMap<Option<NodeId>, [Targets; 2]>,
+    pending: Vec<(Option<NodeId>, Targets, bool)>,
+}
+
+impl Events {
+    pub fn clear_missing(&mut self, tree: &crate::scroll::Tree) {
+        let missing = |node| match node {
+            Some(node) => tree.of_node(node).is_none_or(|(_, s)| s.snaps.is_none()),
+            None => tree.snaps.is_none(),
+        };
+        self.pending.retain(|item| !missing(item.0));
+        for &node in self.seen.keys() {
+            if missing(node) {
+                self.pending.push((node, [None; 2], true));
+            }
+        }
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn update(&mut self, node: Option<NodeId>, targets: Targets, settled: bool) {
+        if let Some(item) = self.pending.iter_mut().find(|item| item.0 == node) {
+            *item = (node, targets, settled);
+            return;
+        }
+        let [prediction, actual] = self.seen.get(&node).copied().unwrap_or_default();
+        if prediction != targets || (settled && actual != targets) {
+            self.pending.push((node, targets, settled));
+        }
+    }
+
+    pub fn take(&mut self) -> Vec<spook_bindings::SnapChange> {
+        let mut changes = Vec::new();
+        for (container, targets, settled) in self.pending.drain(..) {
+            let [prediction, actual] = self.seen.get(&container).copied().unwrap_or_default();
+            let changing = prediction != targets;
+            let changed = settled && actual != targets;
+            if changing || changed {
+                changes.push(spook_bindings::SnapChange { container, targets, changing, changed });
+            }
+            if settled && targets == [None; 2] {
+                self.seen.remove(&container);
+            } else {
+                self.seen.insert(container, [targets, if settled { targets } else { actual }]);
+            }
+        }
+        changes
+    }
+}
 
 /// Which part of the view something has to be away at most, to attract it
 /// without having to.
@@ -46,6 +105,7 @@ struct Stop {
 
 /// Where a box likes to be scrolled to.
 pub struct Snaps {
+    vertical: bool,
     /// Whether it has to end at one of them, for axes that care at all.
     is_mandatory: [Option<bool>; 2],
     /// The size of the view.
@@ -64,6 +124,12 @@ pub struct Aim {
 }
 
 impl Snaps {
+    /// Column markers share a node, so resolve the individual box before
+    /// normal snap collection merges fragments by node.
+    pub fn marker(group: &ComputedStyle, port: Rect, range: [[f32; 2]; 2], area: Area) -> [Option<f32>; 2] {
+        Self::new(group, port, range, vec![area]).map_or([None; 2], |s| s.stops[0].at)
+    }
+
     /// Returns `None` if the box does not care.
     pub fn new(style: &ComputedStyle, port: Rect, range: [[f32; 2]; 2], areas: Vec<Area>) -> Option<Self> {
         let kind = style.scroll.snap_type.filter(|_| !areas.is_empty())?;
@@ -121,7 +187,13 @@ impl Snaps {
             Stop { node, at, span, always }
         };
         let stops = whole.into_iter().map(stop).collect();
-        Some(Self { is_mandatory: axes.map(|cares| cares.then_some(kind.is_mandatory)), size, stops })
+        let is_mandatory = axes.map(|cares| cares.then_some(kind.is_mandatory));
+        Some(Self { vertical: is_vertical, is_mandatory, size, stops })
+    }
+
+    pub fn targets(&self, at: [f32; 2], rank: &dyn Fn(NodeId) -> u8) -> Targets {
+        let axes = if self.vertical { [0, 1] } else { [1, 0] };
+        axes.map(|axis| self.snapped(axis, at, rank).map(|(node, _)| node))
     }
 
     /// Where scrolling should end instead.

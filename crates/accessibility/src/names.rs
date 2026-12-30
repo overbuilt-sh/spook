@@ -182,7 +182,7 @@ impl Reader<'_> {
                     first.filter(|first| self.is_html(*first, "legend")).and_then(|_| part("legend"));
                 legend.or_else(|| element.attr("label").map(str::to_owned))
             }
-            "option" => element.attr("label").map(str::to_owned),
+            "option" => element.attr("label").filter(|label| !label.is_empty()).map(str::to_owned),
             "input" | "button" | "meter" | "output" | "progress" | "select" | "textarea" => {
                 walk.seen.insert(node);
                 let mut found = Vec::new();

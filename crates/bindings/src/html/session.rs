@@ -173,6 +173,51 @@ fn all_in(cx: &Cx, top: &Rc<Navigable>) -> Vec<Rc<Navigable>> {
     inside
 }
 
+fn known_steps(inside: &[Rc<Navigable>]) -> Vec<u64> {
+    let mut steps = Vec::new();
+    for navigable in inside {
+        steps.extend(navigable.entries.all.borrow().iter().map(|entry| entry.step));
+    }
+    steps.sort_unstable();
+    steps.dedup();
+    steps
+}
+
+/// A frame starts on an existing step. Only its subsequent entries added
+/// steps to the joint history. Keep step numbers stable for other documents.
+pub(super) fn discard_frame(cx: &Cx, frame: &Rc<Navigable>) {
+    let top = frame.top();
+    if frame.is_top() || top.is_closed.get() {
+        return;
+    }
+    let steps: Vec<_> = frame.entries.all.borrow().iter().skip(1).map(|entry| entry.step).collect();
+    if steps.is_empty() {
+        return;
+    }
+    let current = step_of(cx, &top);
+    let inside = all_in(cx, &top);
+    let mut live = known_steps(&inside);
+    live.retain(|step| steps.binary_search(step).is_err());
+    let previous = |step| {
+        let end = live.partition_point(|&known| known <= step);
+        live[..end].last().copied().unwrap_or(step)
+    };
+    // A sibling may have been inserted while the removed frame was current.
+    for other in &inside {
+        if let Some(first) = other.entries.all.borrow_mut().first_mut() {
+            first.step = previous(first.step);
+        }
+    }
+    if is_page(cx, &top) {
+        cx.world.step.set(previous(current));
+        cx.world.embedder.navigate(Navigation::ForgetInside { steps, current });
+    } else {
+        let mut joint = top.entries.steps.borrow_mut();
+        joint.0.retain(|step| steps.binary_search(step).is_err());
+        joint.1 = joint.0.partition_point(|&step| step <= current).saturating_sub(1);
+    }
+}
+
 /// Gives a new document its entry.
 pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
     let (navigable, Coming { kind, own, past }) = (&window.navigable, coming);
@@ -200,9 +245,10 @@ pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
             from
         }
     };
-    let state = navigable.entries.current().and_then(|entry| entry.state);
-    *cx.world.info(window.document.get()).state.borrow_mut() = state;
-    window.navigation.began(&kind, from.filter(|from| from.origin == window.origin));
+    if let Some(entry) = navigable.entries.current() {
+        *cx.world.info(window.document.get()).state.borrow_mut() = entry.state.clone();
+        navigation::began(window, &kind, from, entry);
+    }
 }
 
 /// Adds or replaces the entry of a window: `entry` has everything but its step.
@@ -216,6 +262,15 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
         Kind::New if is_new => {
             // What was ahead is gone, in all windows.
             let inside = all_in(cx, &top);
+            let observed: Vec<_> = inside
+                .iter()
+                .filter(|other| !Rc::ptr_eq(other, navigable))
+                .filter_map(|other| {
+                    let window = other.window()?;
+                    let before = navigation::observed(&window);
+                    (!before.is_empty()).then_some((window, before))
+                })
+                .collect();
             for other in &inside {
                 let kept = if Rc::ptr_eq(other, navigable) { entries.at.get() + 1 } else { usize::MAX };
                 let mut all = other.entries.all.borrow_mut();
@@ -239,15 +294,14 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
                 steps.0.drain(..over);
                 steps.1 = at + 1 - over;
             }
-            // Each step is one more than the last.
-            let oldest = (entry.step + 1).saturating_sub(MAX_STEPS as u64);
+            // Discarded frames can leave gaps between consecutive steps.
+            let used = known_steps(&inside);
+            let oldest = used.get((used.len() + 1).saturating_sub(MAX_STEPS)).copied().unwrap_or(0);
             for other in &inside {
                 other.entries.forget_before(oldest);
             }
-            for other in inside.iter().filter(|other| !Rc::ptr_eq(other, navigable)) {
-                if let Some(window) = other.window() {
-                    navigation::forget(cx, &window);
-                }
+            for (window, before) in observed {
+                navigation::forget(cx, &window, &before);
             }
             entries.at.get() + 1
         }
@@ -257,8 +311,10 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
     let mut all = entries.all.borrow_mut();
     if let Some(old) = all.get(place).cloned() {
         entry.step = old.step;
-        entry.key.clone_from(&old.key);
-        if matches!(kind, Kind::Traverse(_) | Kind::Reload) {
+        if entry.origin == old.origin {
+            entry.key.clone_from(&old.key);
+        }
+        if entry.origin == old.origin && matches!(kind, Kind::Traverse(_) | Kind::Reload) {
             // Other entries of the same document now mean the new one.
             for other in all.iter_mut().filter(|other| other.document == old.document) {
                 other.document = entry.document;
@@ -287,12 +343,7 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
 
 /// The step that is some steps away from now, if the page knows it.
 fn known_step(cx: &Cx, top: &Rc<Navigable>, by: i32) -> Option<u64> {
-    let mut steps: Vec<u64> = Vec::new();
-    for navigable in all_in(cx, top) {
-        steps.extend(navigable.entries.all.borrow().iter().map(|entry| entry.step));
-    }
-    steps.sort_unstable();
-    steps.dedup();
+    let steps = known_steps(&all_in(cx, top));
     let now = step_of(cx, top);
     let at = steps.iter().rposition(|step| *step <= now)?;
     steps.get(at.checked_add_signed(isize::try_from(by).ok()?)?).copied()
@@ -407,9 +458,13 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         if !navigation::is_wanted(&window, &entry.id) {
             continue;
         }
+        // navigate and earlier popstate handlers can truncate forward history.
+        // Never apply a discarded snapshot or load its URL in a surviving frame.
+        let Some(place) = navigable.entries.place_of(&entry.id) else { continue };
+        let entry = navigable.entries.all.borrow()[place].clone();
         if entry.document == window.serial {
             let from = navigable.entries.current();
-            navigable.entries.at.set(navigable.entries.place_of(&entry.id).unwrap_or(0));
+            navigable.entries.at.set(place);
             cx.in_realm(window.realm, |cx| history::traversed(cx, &entry, from.as_ref()));
         } else {
             let trip = Trip { kind: Some(Kind::Traverse(entry.id.clone())), ..Trip::default() };
@@ -428,18 +483,65 @@ pub fn may_traverse(cx: &mut Cx, entry: &Entry) -> bool {
             && main.window().is_none_or(|window| navigation::is_wanted(&window, &entry.id)))
 }
 
+/// Child entries stay with the cached document. A push can cut off their
+/// forward history, and the joint history limit can remove earlier steps.
+/// Keep the entry covering the first surviving step, even if it began earlier.
+pub fn restore_children(cx: &Cx, first: u64, last: u64) {
+    let main = cx.world.main();
+    for child in all_in(cx, &main).into_iter().filter(|n| !Rc::ptr_eq(n, &main)) {
+        let Some(window) = child.window() else { continue };
+        let entries = &child.entries;
+        let before = navigation::observed(&window);
+        entries.forget_before(first);
+        {
+            let mut all = entries.all.borrow_mut();
+            let count = all.partition_point(|entry| entry.step <= last).max(entries.at.get() + 1);
+            if count < all.len() {
+                all.truncate(count);
+                entries.prune_edits(&all);
+            }
+        }
+        navigation::forget(cx, &window, &before);
+    }
+}
+
 /// The host went to another entry of the page itself, or of something in it.
-pub fn traversed(cx: &mut Cx, past: Past) {
+pub fn traversed(cx: &mut Cx, past: Past, reactivated: bool) {
     let main = cx.world.main();
     let from = main.entries.current();
-    let Past { entries, at, step, .. } = past;
+    let Past { entries, at, step, from: outgoing } = past;
+    let window = cx.window();
+    let before = navigation::observed(&window);
     main.entries.all.replace(entries);
     main.entries.at.set(at);
+    // A listener can push a new branch synchronously. It must branch from
+    // the destination step, not from the entry we just left.
+    cx.world.step.set(step);
     let current = main.entries.current();
-    let window = cx.window();
-    navigation::forget(cx, &window);
-    if let Some(entry) = current.filter(|entry| from.as_ref().is_none_or(|from| from.id != entry.id)) {
-        history::traversed(cx, &entry, from.as_ref());
+    navigation::forget(cx, &window, &before);
+    let changed = current.as_ref().filter(|entry| from.as_ref().is_none_or(|from| from.id != entry.id));
+    if reactivated {
+        // Reuse the cached History object state for the same entry, including
+        // child-only steps. A different entry must be visible during pageshow.
+        let restored = changed.map(|entry| (entry, history::restore_entry(cx, entry)));
+        if let Some(entry) = &current {
+            navigation::restore_activation(cx, &window, outgoing, entry.clone());
+        }
+        crate::window::page_transition(cx, true);
+        // A pageshow listener can replace the destination or start a branch.
+        if !navigation::is_active(&window)
+            || main.entries.current().as_ref().map(|e| &e.id) != current.as_ref().map(|e| &e.id)
+        {
+            return;
+        }
+        // The restored list already owns its wrappers and queued disposals.
+        if let Some((entry, change)) = restored {
+            history::finish_traversal(cx, entry, change);
+        }
+    } else if let Some(entry) = changed {
+        history::traversed(cx, entry, from.as_ref());
     }
-    go_to(cx, &main, step);
+    if cx.world.step.get() == step {
+        go_to(cx, &main, step);
+    }
 }
