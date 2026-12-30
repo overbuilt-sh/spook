@@ -1518,7 +1518,11 @@ impl<'a> Painter<'a, '_> {
                     }
                 }
                 let color = style.svg.color(SvgProperty::TextFillColor, style.text_paint());
-                text_fill(&mut self.list.items, &run, rect, color, custom);
+                // Selection ink replaces custom ink, including when translucent.
+                // Keep the separate selection pass above find results.
+                let combined = !custom.is_empty() && marks.is_empty();
+                let top = selected.filter(|_| combined).map(|(_, mark)| mark);
+                text_fill(&mut self.list.items, &run, rect, color, custom, top);
                 self.list.items.extend(stroke);
                 let caret = self.selected.and_then(|selected| selected.caret(fragment));
                 // On whole pixels, to be sharp.
@@ -1547,7 +1551,7 @@ impl<'a> Painter<'a, '_> {
                         DisplayItem::Pop,
                     ]);
                 }
-                if let Some((rect, Mark { ink: Some(color), .. })) = selected {
+                if !combined && let Some((rect, Mark { ink: Some(color), .. })) = selected {
                     self.list.items.extend([
                         DisplayItem::PushClip { rect, radii },
                         DisplayItem::Text {
@@ -1681,7 +1685,14 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
 /// Use the ink of the highest layer that specifies it. Clip the original
 /// shaped run into disjoint spans so translucent ink replaces the normal ink
 /// and ligatures keep their positions.
-fn text_fill(items: &mut Vec<DisplayItem>, run: &TextRun, rect: Rect, color: Color, custom: &[Mark]) {
+fn text_fill(
+    items: &mut Vec<DisplayItem>,
+    run: &TextRun,
+    rect: Rect,
+    color: Color,
+    custom: &[Mark],
+    selection: Option<Mark>,
+) {
     let text = |color| DisplayItem::Text {
         shaped: run.shaped.clone(),
         origin: run.origin,
@@ -1693,12 +1704,13 @@ fn text_fill(items: &mut Vec<DisplayItem>, run: &TextRun, rect: Rect, color: Col
     // coverage. Keep the original run intact when every layer uses its ink.
     // Otherwise a top layer matching the base color can still cover another
     // highlight, so keep all of the edges in that case.
-    if !custom.iter().any(|mark| mark.ink.is_some_and(|ink| ink != color) && mark.from < mark.to) {
+    let layers = || custom.iter().chain(selection.iter());
+    if !layers().any(|mark| mark.ink.is_some_and(|ink| ink != color) && mark.from < mark.to) {
         items.push(text(color));
         return;
     }
     let mut edges = Vec::new();
-    for (layer, mark) in custom.iter().enumerate() {
+    for (layer, mark) in layers().enumerate() {
         if mark.ink.is_some() && mark.from < mark.to {
             edges.extend([(mark.from, layer, true), (mark.to, layer, false)]);
         }
@@ -1721,7 +1733,8 @@ fn text_fill(items: &mut Vec<DisplayItem>, run: &TextRun, rect: Rect, color: Col
     let mut active = BTreeSet::<usize>::new();
     let mut from = 0.0;
     for (at, layer, starts) in edges {
-        let ink = active.last().and_then(|&index| custom[index].ink).unwrap_or(color);
+        let top = active.last().and_then(|&index| custom.get(index).or(selection.as_ref()));
+        let ink = top.and_then(|mark| mark.ink).unwrap_or(color);
         span(from, at, ink);
         if starts {
             active.insert(layer);
