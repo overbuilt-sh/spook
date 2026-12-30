@@ -1660,10 +1660,21 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     }
     match key.key.as_str() {
         "Enter" if !is_area => {
+            // A change listener may replace the default button, but the
+            // pending Enter must not submit a newly associated form.
+            let owner = forms::owner(&cx.world.document.borrow(), node);
             if commit(cx) && cx.world.document.borrow().interaction().focused == Some(node) {
                 remember_value(cx);
                 date::finish_part(cx, node);
-                if !cx.world.document.borrow().is_disabled(node) {
+                let same_field = {
+                    let document = cx.world.document.borrow();
+                    document.interaction().focused == Some(node)
+                        && document.is_connected(node)
+                        && !document.is_disabled(node)
+                        && document.element(node).is_some_and(Element::is_text_control)
+                        && forms::owner(&document, node) == owner
+                };
+                if same_field && reachable(cx, node) {
                     submit_implicitly(cx, node);
                 }
             }

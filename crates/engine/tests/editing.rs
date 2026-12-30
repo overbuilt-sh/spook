@@ -2900,6 +2900,77 @@ fn enter_without_a_submit_button_only_submits_from_the_sole_implicit_field() {
 }
 
 #[test]
+fn enter_resolves_the_live_default_button_after_change() {
+    for (action, expected) in [
+        ("go.disabled=true", "change"),
+        ("f.id='renamed'", "change,click:go,submit:go"),
+        ("go.remove()", "change,click:backup,submit:backup"),
+        ("go.outerHTML='<button id=fresh>New</button>'", "change,click:fresh,submit:fresh"),
+        ("go.setAttribute('form','other')", "change,click:backup,submit:backup"),
+        ("go.remove(); backup.remove()", "change,submit:none"),
+        ("q.type='button'", "change"),
+        ("q.hidden=true", "change"),
+    ] {
+        let mut page = load(
+            "<form id=f><input id=q><button id=go>Go</button><button id=backup>Next</button></form>\
+             <form id=other></form>",
+        );
+        let setup = format!(
+            "const log=[];
+             document.onclick=e=>log.push('click:'+e.target.id);
+             document.onsubmit=e=>{{e.preventDefault(); log.push('submit:'+(e.submitter?.id||'none'))}};
+             q.onchange=()=>{{log.push('change'); {action}}}; q.focus()"
+        );
+        run(&mut page, &setup);
+        keys(&mut page, "x Enter");
+        assert_eq!(run(&mut page, "log.join()"), expected, "{action}");
+    }
+}
+
+#[test]
+fn enter_does_not_follow_a_change_listener_to_another_form() {
+    for initial in ["form=first", ""] {
+        let mut page = load(&format!(
+            "<input id=q {initial}><form id=first><button id=one>One</button></form>\
+             <form id=second><button id=two>Two</button></form>"
+        ));
+        run(
+            &mut page,
+            "const log=[];
+             document.onclick=e=>log.push(e.target.id);
+             document.onsubmit=e=>{e.preventDefault(); log.push(e.target.id)};
+             q.onchange=()=>{log.push('change'); q.setAttribute('form','second')}; q.focus()",
+        );
+        keys(&mut page, "x Enter");
+        let state = "[q.form.id,document.activeElement.id,q.value,log].join()";
+        assert_eq!(run(&mut page, state), "second,q,x,change", "{initial}");
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "log.join()"), "change,two,second");
+        run(&mut page, "q.setAttribute('form','first')");
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "log.join()"), "change,two,second,one,first");
+    }
+}
+
+#[test]
+fn moving_the_field_during_change_does_not_activate_either_form() {
+    let mut page = load(
+        "<form id=first><input id=q><button>One</button></form>\
+         <form id=second><button>Two</button></form>",
+    );
+    run(
+        &mut page,
+        "const sent=[]; document.onsubmit=e=>{e.preventDefault(); sent.push(e.target.id)};
+         q.onchange=()=>second.appendChild(q); q.focus()",
+    );
+    keys(&mut page, "x Enter");
+    assert_eq!(run(&mut page, "[q.form.id,q.value,sent.length].join()"), "second,x,0");
+    run(&mut page, "q.focus()");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "sent.join()"), "second");
+}
+
+#[test]
 fn enter_and_live_default_styles_follow_the_same_button() {
     let mut page = load(
         "<style>:default {opacity:0.5} form:has(:default) + aside {opacity:0.4}</style>
