@@ -425,8 +425,16 @@ fn finish(cx: &mut Cx, window: &Rc<Window>, ongoing: &Ongoing, went_well: bool) 
     ongoing.stage.set(Stage::Finished);
 }
 
-/// Window.stop() can interrupt a navigation ID, but not a history traversal.
+/// Window.stop() requires a navigation ID. A top-level back() fires navigate
+/// during the cancellation check, before setting "traversal". Interception
+/// returns false there; commit resumes history application after precommit.
+/// The wait itself assigns no ID, unlike an intercepted fragment navigation.
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#nav-stop>
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#checking-if-unloading-is-canceled>
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#inner-navigate-event-firing-algorithm>
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#commit-a-navigate-event>
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#apply-the-history-step>
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid>
 pub fn can_stop(window: &Window) -> bool {
     !window.is_leaving.get() && window.navigation.ongoing.borrow().as_ref().is_none_or(|n| n.entry.is_none())
 }
