@@ -237,11 +237,13 @@ fn operator_errors_and_notifiers_only_close_their_branch() {
          const notifier = new Observable(s => { stop = s; s.addTeardown(() => seen.push('stop')) });
          stream.map(() => { throw 'map' }).subscribe({error: e => seen.push(e)});
          stream.takeUntil(notifier).subscribe({next: x => seen.push(x), complete: () => seen.push('end')});
-         source.next(5); stop.next(); source.next(6);
+         source.next(5);
+         try { stop.next() } catch (error) { seen.push(error.name, stop.active) }
+         stop.next(undefined); source.next(6);
          new Observable(() => seen.push('unexpected')).takeUntil(Observable.from([0]))
              .subscribe({complete: () => seen.push('immediate')});
          console.log(seen.join())");
-    assert_eq!(log, "map,5,stop,source,end,immediate");
+    assert_eq!(log, "map,5,TypeError,true,stop,source,end,immediate");
 }
 
 #[test]
