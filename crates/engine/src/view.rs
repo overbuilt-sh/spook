@@ -3273,6 +3273,10 @@ impl Embedder for View {
         self.step_from(from, step, forward)
     }
 
+    fn caret_beside(&self, host: NodeId, hidden: NodeId) -> Option<Point> {
+        self.beside_hidden(host, hidden)
+    }
+
     fn selected_text(&self, start: Point, end: Point) -> Option<String> {
         Some(self.text_between(start, end))
     }
