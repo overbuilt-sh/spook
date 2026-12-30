@@ -604,6 +604,9 @@ impl StyleEngine {
         let mut found = Matches::default();
         let mut add = |index: u32, depth: u32, proximity: u32| {
             let rule = &self.rules[index as usize];
+            if rule.selector.subject.pseudo_element == Some(PseudoElement::Cue) && !element.is_html("video") {
+                return;
+            }
             let is_part = rule.selector.subject.pseudo_element.is_some();
             if !is_part && !rule.containers.is_empty() && !lookup.matches(&rule.containers) {
                 return;
@@ -981,6 +984,11 @@ impl StyleEngine {
             let root = Some(root.unwrap_or(&style));
             let mut bases: [Option<Rc<ComputedStyle>>; PARTS.len()] = Default::default();
             let styles = PARTS.iter().zip(&mut parts).zip(&mut bases).map(|((part, matched), base)| {
+                // Only explicit font sizing is consumed by the caption painter.
+                // Other declarations must not replace its video-relative default.
+                if *part == PseudoElement::Cue {
+                    matched.retain(|(_, d)| d.property == Longhand::FontSize);
+                }
                 // Without content there is no box, whatever else is set.
                 let boxless = context.instead.is_none()
                     && matches!(part, PseudoElement::Before | PseudoElement::After)
@@ -1138,20 +1146,21 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 6] = [
+pub const PARTS: [PseudoElement; 7] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
     PseudoElement::FirstLetter,
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
+    PseudoElement::Cue,
 ];
 
 impl Parts {
     /// In the order of [`PARTS`].
     fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()]) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop] = styles;
-        let parts = Self { before, after, marker, first_letter, placeholder, backdrop };
+        let [before, after, marker, first_letter, placeholder, backdrop, cue] = styles;
+        let parts = Self { before, after, marker, first_letter, placeholder, backdrop, cue };
         (parts != Self::default()).then(|| parts.into())
     }
 
@@ -1164,6 +1173,7 @@ impl Parts {
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
+            PseudoElement::Cue => self.cue.as_ref(),
             _ => None,
         }
     }

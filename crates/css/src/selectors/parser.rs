@@ -382,9 +382,9 @@ fn parse_pseudo_element(
             "backdrop" if double => PseudoElement::Backdrop,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
+            "cue" if double => PseudoElement::Cue,
             "backdrop"
             | "file-selector-button"
-            | "cue"
             | "target-text"
             | "spelling-error"
             | "grammar-error"

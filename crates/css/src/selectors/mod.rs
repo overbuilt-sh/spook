@@ -154,6 +154,7 @@ pub enum PseudoElement {
     Marker,
     FirstLetter,
     Placeholder,
+    Cue,
     /// What is between something on top of the page and the page.
     Backdrop,
     /// This is not among the parts of a style, but made for what is selected.
@@ -165,7 +166,7 @@ pub enum PseudoElement {
     ViewPair(u16),
     ViewOld(u16),
     ViewNew(u16),
-    /// Valid, but not supported yet: `::cue` and so on.
+    /// Valid, but not supported yet: `::cue(selector)` and so on.
     Other,
 }
 

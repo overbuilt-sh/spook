@@ -3864,7 +3864,8 @@ impl Embedder for View {
     }
 
     fn show_controls(&self, node: NodeId, look: Option<Look>) {
-        let decks = &mut self.decks.borrow_mut().controls;
+        let mut overlays = self.decks.borrow_mut();
+        let decks = &mut overlays.controls;
         let old = decks.get(&node).copied();
         let new = look.map(|look| {
             let used = old.and_then(|deck| deck.used);
@@ -3879,6 +3880,9 @@ impl Embedder for View {
             None => _ = decks.remove(&node),
         }
         let is_seen = |deck: Option<Deck>| deck.filter(|deck| deck.shows).map(|deck| deck.look);
+        if is_seen(old).is_some() && is_seen(new).is_none() {
+            overlays.controls_hidden(node);
+        }
         if is_seen(new) != is_seen(old) {
             self.decks_version.set(self.decks_version.get() + 1);
             self.surface_changed();

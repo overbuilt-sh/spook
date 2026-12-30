@@ -264,6 +264,18 @@ fn effects_can_be_added_up() {
 }
 
 #[test]
+fn cue_font_size_cascades_only_on_video() {
+    let css = "video::cue { font-size: 37px } ::cue { font-size: 20px }";
+    let page = Page::new(css, "<video></video><p>");
+    let size = |tag| {
+        let style = page.styles.map().get(&page.node(tag))?;
+        Some(style.parts.as_ref()?.cue.as_ref()?.font_size)
+    };
+    assert_eq!(size("video"), Some(37.0));
+    assert_eq!(size("p"), None);
+}
+
+#[test]
 fn transitions_are_stronger_than_important_declarations() {
     let mut page = Page::new("p { opacity: 1 !important } p::before { content: 'a'; left: 10px }", "<p>");
     let node = page.node("p");

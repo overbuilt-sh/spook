@@ -648,6 +648,8 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
     edit(&mut page, "v.controls = true");
     assert!(ink(&mut page, 30..55) > 0);
     edit(&mut page, "v.controls = false");
+    assert!(ink(&mut page, 30..55) > 0);
+    assert_eq!(ink(&mut page, 70..96), 0);
     // Equal decoded text with different markup must invalidate cached rows.
     edit(&mut page, "c.text = 'I&nbsp;&nbsp;&nbsp;&nbsp;I'");
     let plain = ink(&mut page, 70..96);

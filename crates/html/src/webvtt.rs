@@ -11,6 +11,8 @@ use spook_dom::{Attribute, Document, NodeData, NodeId};
 /// One active cue for presentation. Keep its box separate from adjacent cues.
 #[derive(Debug, PartialEq)]
 pub struct Caption {
+    /// Opaque cue and insertion identifiers. Equal text may occupy different lines.
+    pub identity: Option<(u64, u64)>,
     pub text: String,
     pub settings: Settings,
     /// Sorted, non-overlapping byte ranges in the decoded text. Gaps are plain.
@@ -59,7 +61,7 @@ impl Caption {
     /// Keep the cue parser's nesting rules without allocating nodes in the
     /// playing document. Decode only data, so escaped tags stay literal.
     pub fn parse(mut input: &str, settings: Settings) -> Self {
-        let mut cue = Self { text: String::new(), settings, spans: Vec::new() };
+        let mut cue = Self { identity: None, text: String::new(), settings, spans: Vec::new() };
         let mut open: Vec<(&str, CaptionStyle)> = Vec::new();
         let mut after_cr = false;
         loop {
