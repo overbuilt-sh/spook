@@ -26,6 +26,38 @@ fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
 }
 
 #[test]
+fn forward_to_pruned_entry_aborts_before_dispatch_and_keeps_the_new_branch_traversable() {
+    let mut page = load("/start");
+    page.evaluate("navigation.navigate('#foo'); 0").unwrap();
+    page.wait();
+    page.evaluate("navigation.back(); 0").unwrap();
+    page.wait();
+    page.evaluate(
+        "navigation.onnavigateerror = () => log.push('error');
+         navigation.onnavigate = e => log.push(e.navigationType);
+         const forward = navigation.forward();
+         let reason;
+         forward.committed.catch(e => {reason=e; log.push(e.name)});
+         forward.finished.catch(e => log.push(e===reason && e.name));
+         navigation.navigate('#clobber'); 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "[log.join(),location.hash,navigation.currentEntry.index].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "push,AbortError,AbortError,#clobber,1");
+    page.evaluate(
+        "log.length=0;
+         navigation.back().finished.then(entry=>{
+             log.push(entry.index);
+             return navigation.forward().finished;
+         }).then(entry=>log.push(entry.index)); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate(state).unwrap(), "traverse,0,traverse,1,#clobber,1");
+}
+
+#[test]
 fn back_waits_for_precommit_then_allows_manual_scroll_once() {
     let url = serve(|path| html(path, "<div style='height:3000px'></div><div id=frag></div>"));
     let mut page = at(url);

@@ -216,10 +216,26 @@ fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsRes
     let tracker = Tracker::new(cx, window, info);
     api.traversing.borrow_mut().push((key.clone(), tracker.clone()));
     let own = window.clone();
+    let queued = Rc::downgrade(&tracker);
     cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
-        let is_there = is_active(&own) && session::traverse_to(cx, &own.navigable, &key);
-        if !is_there {
-            super::ongoing::not_there(cx, &own, &key, "InvalidStateError");
+        // A different traversal may already have consumed this tracker.
+        let Some(queued) = queued.upgrade() else { return };
+        if !own.navigation.traversing.borrow().iter().any(|(_, t)| Rc::ptr_eq(t, &queued)) {
+            return;
+        }
+        let active = is_active(&own);
+        let pruned = active && {
+            let entries = &own.navigable.entries;
+            let all = entries.all.borrow();
+            let (visible, _) = super::visible(&own, &all, entries.at.get());
+            !visible.iter().any(|entry| entry.key == key)
+        };
+        // The key was valid at call time. A synchronous push can prune it
+        // before dispatch, so reject only this request without navigateerror.
+        if pruned {
+            super::ongoing::not_there(cx, &own, &queued, "AbortError");
+        } else if !active || !session::traverse_to(cx, &own.navigable, &key) {
+            super::ongoing::not_there(cx, &own, &queued, "InvalidStateError");
         }
     });
     tracker.result(cx)

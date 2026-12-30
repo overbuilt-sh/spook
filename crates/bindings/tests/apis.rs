@@ -107,6 +107,48 @@ fn reentrant_branch_disposes_in_order_and_preserves_the_activation_wrapper() {
 }
 
 #[test]
+fn queued_forward_survives_gc_and_rejects_both_promises_when_pruned() {
+    use spook_bindings::{Past, traversed};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run("history.pushState(1,'','#old')");
+    let entries = page.world.main().entries.all.borrow().clone();
+    let past = Past { step: entries[0].step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    page.settle();
+    // Leave the traversal task queued, with no script references to its promises.
+    page.world.clone().task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const log = [], key = navigation.entries()[1].key;
+             navigation.onnavigateerror = () => log.push('unexpected');
+             (() => {
+                 const a = navigation.forward({info:{n:1}});
+                 const b = navigation.traverseTo(key);
+                 log.push(a.committed===b.committed,a.finished===b.finished);
+                 let reason;
+                 a.committed.catch(e=>{reason=e; log.push(e instanceof DOMException,e.name)});
+                 b.finished.catch(e=>log.push(e===reason,e.name));
+             })();
+             history.pushState(2,'','#branch')",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("log.join()"), "true,true,true,AbortError,true,AbortError");
+    page.run(
+        "log.length=0;
+         const missing = navigation.traverseTo(key);
+         missing.committed.catch(e=>log.push(e.name));
+         missing.finished.catch(e=>log.push(e.name))",
+    );
+    assert_eq!(page.eval("log.join()"), "InvalidStateError,InvalidStateError");
+}
+
+#[test]
 fn retained_replaced_entry_keeps_its_document_but_loses_its_index_after_gc() {
     common::STRESS.set(7);
     let mut page = Page::new("<!doctype html><body>", &[]);
