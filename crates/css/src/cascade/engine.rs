@@ -33,6 +33,7 @@ use crate::values::position_try::Try;
 use crate::values::registered::Registration;
 use crate::values::{Color, Declaration, Language, Longhand, UserSelect, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
+use spook_encoding::Encoding;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -215,6 +216,8 @@ pub struct StyleEngine {
     properties: Vec<PropertyRule>,
     /// What scripts said about others, which is stronger.
     registrations: Vec<Rc<Registration>>,
+    /// That of the document, for addresses in its attributes.
+    encoding: Encoding,
     /// What is around the root element in a window of some size.
     outermost: RefCell<Option<(Viewport, Rc<ComputedStyle>)>>,
     /// Each with how strong its layer is.
@@ -399,6 +402,7 @@ impl StyleEngine {
             font_palettes: Vec::new(),
             properties: Vec::new(),
             registrations: Vec::new(),
+            encoding: Encoding::Utf8,
             outermost: RefCell::default(),
             pages: Vec::new(),
             keyframes: Vec::new(),
@@ -460,6 +464,11 @@ impl StyleEngine {
             .parts
             .iter()
             .any(|rule| matches!(part(rule), Some(PseudoElement::Selection | PseudoElement::Highlight)))
+    }
+
+    /// Sets the encoding of the document, before anything has a style.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.encoding = encoding;
     }
 
     /// Sets what scripts registered. The next style is the first to have it.
@@ -801,7 +810,7 @@ impl StyleEngine {
         let Some(element) = document.element(id) else {
             return (ComputedStyle::inheriting(parent).into(), None);
         };
-        let hints = hints(document, id, element, container);
+        let hints = hints(document, id, element, container, self.encoding);
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
