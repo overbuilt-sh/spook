@@ -85,6 +85,38 @@ fn corner_shape_draws_bevels_and_notches_through_the_border() {
 }
 
 #[test]
+fn corner_shape_inset_shadow_spreads_inside_a_fixed_padding_clip() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 }
+         div { width: 160px; height: 100px; box-sizing: border-box; background: red;
+               border: 8px solid transparent; border-left-width: 14px;
+               border-radius: 28px; corner-shape: notch bevel scoop round;
+               box-shadow: inset 4px -3px 0 10px blue }</style><div></div>",
+        None,
+    );
+    let (white, red, blue) = ([255; 4], [255, 0, 0, 255], [0, 0, 255, 255]);
+    for (x, y, color) in [
+        // The transparent border exposes any shadow leaking past the padding notch at (36, 42).
+        (12, 12, white),
+        (31, 25, red),
+        // Spread and offset move the notch of the hole to (36 + 10 + 4, 42 + 10 - 3).
+        (48, 25, blue),
+        (52, 25, red),
+        (31, 47, blue),
+        (31, 50, red),
+        // The inset bevel crosses (160 - x) + y = 28 + 18 * sqrt(2) before translation.
+        (136, 20, blue),
+        (130, 20, red),
+        // Points on either side of the scoop at the bottom right.
+        (132, 66, blue),
+        (126, 60, red),
+    ] {
+        assert_eq!(pixel(&mut page, x, y), color, "{x},{y}");
+    }
+}
+
+#[test]
 fn corner_shape_dashes_follow_the_notch() {
     for style in ["dashed", "dotted"] {
         let mut page = Page::new(200.0, 100.0);

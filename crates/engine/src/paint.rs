@@ -1082,16 +1082,26 @@ impl<'a> Painter<'a, '_> {
             .collect()
     }
 
-    /// The shadows on one side of an edge, from the lowest to the topmost.
-    fn shadows(&mut self, current: Color, shadows: &[Shadow], edge: ([f32; 4], Radii), inset: bool) {
+    /// Draws shadows from the lowest to the topmost. For inner shadows,
+    /// `border` gives the insets from the border box to the padding edge.
+    fn shadows(&mut self, areas: &Areas, radii: Radii, shadows: &[Shadow], border: Option<[f32; 4]>) {
+        let current = areas.fragment.style.color;
+        let inset = border.is_some();
+        let edge = match border {
+            Some(widths) => (sides(areas.rect(BoxArea::Padding)), radii.inset(widths)),
+            None => (sides(areas.border_box), radii),
+        };
+        let (rect, edge_radii) = edge;
         for shadow in shadows.iter().rev().filter(|shadow| shadow.inset == inset) {
-            let (rect, radii) = edge;
             let spread = if inset { -shadow.spread } else { shadow.spread };
             let [x, y, width, height] = grow(rect, spread);
-            let shape = (
-                [x + shadow.offset[0], y + shadow.offset[1], width, height],
-                grow_radii(radii, [rect[2], rect[3]], spread),
-            );
+            // Spread moves the hole, leaving the clip at the padding edge. Take
+            // the full inset from the outer contour, as for a thicker border.
+            let corners = match border {
+                Some(widths) if shadow.spread > 0.0 => radii.inset(widths.map(|w| w + shadow.spread)),
+                _ => grow_radii(edge_radii, [rect[2], rect[3]], spread),
+            };
+            let shape = ([x + shadow.offset[0], y + shadow.offset[1], width, height], corners);
             let (color, blur) = (shadow.color.unwrap_or(current), shadow.blur);
             self.list.items.push(DisplayItem::Shadow { shape, edge, color, blur, inset });
         }
@@ -1345,21 +1355,20 @@ impl<'a> Painter<'a, '_> {
                 };
                 let shown = !self.canvas.is_some_and(is_own);
                 let shadows = style.shadows.as_deref().unwrap_or_default();
+                let areas = Areas { fragment, border_box: rect };
                 if !shadows.is_empty() {
                     self.use_link(around.flow);
-                    self.shadows(style.color, shadows, (area, radii), false);
+                    self.shadows(&areas, radii, shadows, None);
                 }
                 if shown && rect.width > 0.0 && rect.height > 0.0 {
                     self.background(placed, rect);
                 }
-                if shadows.iter().any(|shadow| shadow.inset) {
-                    self.use_link(around.flow);
-                    let areas = Areas { fragment, border_box: rect };
-                    let edge = (sides(areas.rect(BoxArea::Padding)), areas.radii(BoxArea::Padding));
-                    self.shadows(style.color, shadows, edge, true);
-                }
                 let (widths, colors, styles) = (fragment.border, style.border_color, style.border_style);
                 let widths = [widths.top, widths.right, widths.bottom, widths.left];
+                if shadows.iter().any(|shadow| shadow.inset) {
+                    self.use_link(around.flow);
+                    self.shadows(&areas, radii, shadows, Some(widths));
+                }
                 let mut has_picture = false;
                 if let Some(image) = &style.border_image
                     && image.source != image::Image::None
