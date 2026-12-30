@@ -1051,8 +1051,23 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
                 if !element.is_html(&element.name)
                     || !matches!(
                         element.name.as_str(),
-                        "a" | "b" | "strong" | "i" | "em" | "u" | "s" | "strike" | "del" | "ins"
-                            | "span" | "font" | "mark" | "sub" | "sup" | "code" | "small" | "big"
+                        "a" | "b"
+                            | "strong"
+                            | "i"
+                            | "em"
+                            | "u"
+                            | "s"
+                            | "strike"
+                            | "del"
+                            | "ins"
+                            | "span"
+                            | "font"
+                            | "mark"
+                            | "sub"
+                            | "sup"
+                            | "code"
+                            | "small"
+                            | "big"
                     )
                 {
                     break;
