@@ -128,7 +128,11 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
             shadow_roots,
             scripting: cx.world.window_for(context).is_some_and(|w| w.scripts_run()),
         };
-        spook_html::parse_fragment(&mut cx.world.document.borrow_mut(), &element, markup, options)
+        let mut tree = cx.world.document.borrow_mut();
+        let outer = tree.set_current(owner);
+        let fragment = spook_html::parse_fragment(&mut tree, &element, markup, options);
+        tree.set_current(outer);
+        fragment
     };
     settle(cx, fragment, owner);
     if cx.world.info(owner).policies().has_csp() {

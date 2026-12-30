@@ -235,6 +235,12 @@ fn define(cx: &mut Cx) -> JsResult {
     own.all.borrow_mut().push(definition.clone());
     own.by_name.borrow_mut().insert(definition.name.clone(), definition.clone());
     let document = window.document.get();
+    cx.world.document.borrow_mut().register_element(
+        document,
+        &definition.name,
+        &definition.local,
+        definition.disabled.iter().any(|feature| feature == "shadow"),
+    );
     for node in elements_called(cx, document, &definition.local) {
         try_upgrade(cx, node);
     }
@@ -534,6 +540,13 @@ fn react(cx: &mut Cx, node: NodeId, element: Value, reaction: Reaction) {
 fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition>) -> JsResult {
     if is_defined(cx, node) || cx.world.reactions.failed.borrow().contains(&node) {
         return Ok(Value::Undefined);
+    }
+    if definition.disabled.iter().any(|feature| feature == "shadow")
+        && cx.world.document.borrow().shadow_root(node).is_some()
+    {
+        cx.world.reactions.failed.borrow_mut().insert(node);
+        cx.world.reactions.queues.borrow_mut().remove(&node);
+        return cx.throw("NotSupportedError", "The custom element disables its existing shadow root");
     }
     cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
     let (attributes, connected) = {

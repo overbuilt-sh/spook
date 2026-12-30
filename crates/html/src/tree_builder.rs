@@ -927,6 +927,7 @@ impl TreeBuilder {
             .is_some_and(|e| e.can_host_shadow() && e.extra.as_ref().is_none_or(|e| e.shadow_root.is_none()));
         if !(self.options.shadow_roots && can_host && self.open.len() > 1)
             || !(is_open || mode.eq_ignore_ascii_case("closed"))
+            || document.disables_shadow(host)
         {
             self.insert_element(document, element);
             return;

@@ -41,6 +41,14 @@ struct Slot {
     node: Option<Node>,
 }
 
+/// The part of a custom element definition the parser can use while it
+/// owns the tree. Script objects stay in the window's registry.
+#[derive(Clone, Debug)]
+struct Definition {
+    local: String,
+    disable_shadow: bool,
+}
+
 /// A tree of nodes, and any that are not in it at the moment. Other documents
 /// that share scripts with this one live in here too, each below a document
 /// node of its own.
@@ -71,6 +79,7 @@ pub struct Document {
     pub(crate) journals: Journals,
     /// The elements that were made since someone wanted to know.
     created: Option<Vec<NodeId>>,
+    definitions: HashMap<NodeId, Arc<HashMap<String, Definition>>>,
     pub(crate) names: Mutex<Names>,
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
@@ -110,6 +119,7 @@ impl Document {
             slots_cache: Mutex::default(),
             journals: Journals::default(),
             created: None,
+            definitions: HashMap::new(),
             names: Mutex::default(),
             has_radios: false,
             has_options: false,
@@ -151,6 +161,7 @@ impl Document {
             bases: self.bases.clone(),
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             single_selections: self.single_selections.clone(),
+            definitions: self.definitions.clone(),
             created: None,
             ..*self
         }
@@ -438,6 +449,24 @@ impl Document {
         if let Some(node) = self.node_mut(id) {
             node.owner = owner;
         }
+    }
+
+    pub fn register_element(&mut self, document: NodeId, name: &str, local: &str, disable_shadow: bool) {
+        let map = self.definitions.entry(document).or_default();
+        Arc::make_mut(map).insert(name.to_owned(), Definition { local: local.to_owned(), disable_shadow });
+    }
+
+    fn definition(&self, node: NodeId) -> Option<&Definition> {
+        if self.definitions.is_empty() {
+            return None;
+        }
+        let element = self.element(node).filter(|e| e.namespace == Namespace::Html)?;
+        let name = if element.name.contains('-') { &element.name } else { element.attr("is")? };
+        self.definitions.get(&self.owner(node))?.get(name).filter(|d| d.local == element.name)
+    }
+
+    pub fn disables_shadow(&self, node: NodeId) -> bool {
+        self.definition(node).is_some_and(|d| d.disable_shadow)
     }
 
     /// What kind of document a node belongs to.
@@ -870,6 +899,9 @@ impl Document {
             }
             if !self.single_selections.is_empty() {
                 self.single_selections.remove(&id);
+            }
+            if !self.definitions.is_empty() && matches!(self.data(id), Some(NodeData::Document(_))) {
+                self.definitions.remove(&id);
             }
             let slot = &mut self.slots[id.index as usize];
             slot.node = None;

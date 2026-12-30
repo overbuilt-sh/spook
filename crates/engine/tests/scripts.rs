@@ -1837,6 +1837,91 @@ fn parser_observers_follow_xml_elements_and_text_at_each_depth() {
 }
 
 #[test]
+fn disabled_shadow_declarations_leave_an_ordinary_template() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const features=['shadow'];
+         class Box extends HTMLElement { static get disabledFeatures(){return features} }
+         class Heading extends HTMLHeadingElement { static get disabledFeatures(){return ['shadow']} }
+         customElements.define('x-box',Box);
+         customElements.define('x-title',Heading,{extends:'h2'});
+         customElements.define('x-other',class extends HTMLElement {
+           static get disabledFeatures(){return ['SHADOW']}
+         });
+         features.length=0;
+         </script><x-box id=box><template shadowrootmode=open>one</template></x-box>\
+         <h2 id=h is=x-title><template shadowrootmode=closed>two</template></h2>\
+         <x-other id=other><template shadowrootmode=open>three</template></x-other>\
+         <div id=plain is=x-title><template shadowrootmode=open>four</template></div>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate(
+        "[box instanceof Box,h instanceof Heading,!!box.shadowRoot,box.firstChild.content.textContent,
+          h.firstChild.content.textContent,other.shadowRoot.textContent,plain.shadowRoot.textContent].join()",
+    );
+    assert_eq!(result.unwrap(), "true,true,false,one,two,three,four");
+}
+
+#[test]
+fn unsafe_markup_uses_the_registry_of_its_document() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><iframe id=frame srcdoc='<body>'></iframe><script>
+         class Box extends HTMLElement { static get disabledFeatures(){return ['shadow']} }
+         customElements.define('x-box',Box);
+         const html='<x-box><template shadowrootmode=open>inside</template></x-box>';
+         const holder=document.createElement('div');
+         holder.setHTMLUnsafe(html);
+         const elsewhere=Document.parseHTMLUnsafe(html);
+         </script>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate(
+        "const foreign=frame.contentDocument.createElement('div');
+         foreign.setHTMLUnsafe(html);
+         const local=holder.firstChild;
+         [local instanceof Box,!!local.shadowRoot,local.firstChild.content.textContent,
+          elsewhere.body.firstChild.shadowRoot.textContent,foreign.firstChild.shadowRoot.textContent,
+          foreign.firstChild.ownerDocument===frame.contentDocument].join()",
+    );
+    assert_eq!(result.unwrap(), "true,false,inside,inside,inside,true");
+}
+
+#[test]
+fn an_existing_root_prevents_upgrade_once_without_losing_its_contents() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><x-box id=box><template shadowrootmode=open>one</template></x-box><script>
+         const log=[];
+         window.onerror=(m,s,l,c,e)=>{log.push(e.name);return true};
+         const other=document.createElement('x-box');
+         const root=other.attachShadow({mode:'closed'});
+         root.textContent='two';
+         class Box extends HTMLElement {
+           static get disabledFeatures(){return ['shadow']}
+           static get observedAttributes(){return ['id']}
+           constructor(){super();log.push('made')}
+           attributeChangedCallback(){log.push('attr')}
+           connectedCallback(){log.push('connected')}
+         }
+         customElements.define('x-box',Box);
+         customElements.upgrade(other);
+         customElements.upgrade(other);
+         document.body.append(other,box);
+         </script>",
+        None,
+    );
+    page.wait();
+    let result = page.evaluate(
+        "[box instanceof Box,other instanceof Box,box.shadowRoot.textContent,root.textContent,log].join()",
+    );
+    assert_eq!(result.unwrap(), "false,false,one,two,NotSupportedError,NotSupportedError");
+}
+
+#[test]
 fn what_the_parser_adds_is_found_wherever_it_ends_up() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html(
