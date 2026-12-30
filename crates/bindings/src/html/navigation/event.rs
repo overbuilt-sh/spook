@@ -166,7 +166,22 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
     if !is_enabled(window) || !is_used(window) {
         return true;
     }
+    if let Some(tracker) = &tracker {
+        tracker.hold(cx);
+    }
     ongoing::abort(cx, window, None);
+    // An abort or navigateerror listener may have started a newer navigation.
+    // Its tracker and transition must not be overwritten by this request.
+    if !is_active(window) || api.ongoing.borrow().is_some() {
+        if let Some(tracker) = tracker {
+            let error = cx.new_exception("AbortError", "The navigation was superseded");
+            tracker.failed(cx, error);
+        }
+        return false;
+    }
+    // A non-intercepted navigation started inside a completion listener has
+    // no transition of its own, even while the outer event is dispatching.
+    api.transition.set(None);
     *api.tracker.borrow_mut() = tracker.clone();
     let url = cx.world.info(window.document.get()).url.borrow().clone();
     let is_traversal = matches!(going.kind, Kind::Traverse(_));
@@ -188,7 +203,9 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
                 stays: going.stays,
             },
         )?;
+        cx.hold(&[destination]);
         let signal = abort::new_signal(cx)?;
+        cx.hold(&[signal]);
         let kind = cx.new_string(name_of(&going.kind))?;
         let download = cx.nullable(going.download.as_deref())?;
         let element = match going.cause.element {

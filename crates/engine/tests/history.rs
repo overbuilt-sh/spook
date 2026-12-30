@@ -1828,6 +1828,143 @@ fn navigation_update_targets_the_entry_selected_before_serialization() {
 }
 
 #[test]
+fn navigation_finished_reactions_bracket_the_completion_listeners_microtask() {
+    for fail in [false, true] {
+        let mut page = load("/start");
+        page.evaluate(if fail { "const fail = true" } else { "const fail = false" }).unwrap();
+        page.evaluate(
+            "const reason = new Error('handler failed');
+             navigation.onnavigate = e => e.intercept({handler() { if (fail) throw reason }});
+             const result = navigation.navigate('#next');
+             const transition = navigation.transition;
+             const entry = navigation.currentEntry;
+             navigation.onnavigatesuccess = navigation.onnavigateerror = e => {
+                 log.push(e.type, navigation.transition === transition);
+                 queueMicrotask(() => log.push('listener'));
+             };
+             result.finished.then(v => log.push('method', v === entry),
+                                  e => log.push('method', e === reason));
+             transition.finished.then(v => log.push('transition', v === undefined),
+                                      e => log.push('transition', e === reason)); 0",
+        )
+        .unwrap();
+        page.wait();
+        let event = if fail { "navigateerror" } else { "navigatesuccess" };
+        let expected = format!("{event},true,method,true,listener,transition,true");
+        assert_eq!(page.evaluate("log.join()").unwrap(), expected);
+        assert_eq!(page.evaluate("navigation.transition === null").unwrap(), "true");
+    }
+}
+
+#[test]
+fn an_abort_listener_can_start_a_transition_without_losing_its_promises() {
+    let mut page = load("/start");
+    page.evaluate(
+        "let release, late, winner, signal;
+         navigation.onnavigate = e => {
+             const hash = new URL(e.destination.url).hash;
+             if (hash === '#one') {
+                 signal = e.signal;
+                 signal.onabort = () => {
+                     const next = navigation.navigate('#winner');
+                     winner = navigation.transition;
+                     next.finished.then(v => log.push('won',v === navigation.currentEntry));
+                     winner.finished.then(() => log.push('complete'));
+                 };
+             }
+             e.intercept({handler:() => new Promise(resolve => {
+                 if (hash === '#one') late = resolve;
+                 if (hash === '#winner') release = resolve;
+             })});
+         };
+         const first = navigation.navigate('#one');
+         const previous = navigation.transition;
+         const committed = navigation.currentEntry;
+         first.committed.then(v => log.push(v === committed));
+         first.finished.catch(e => log.push(e === signal.reason));
+         previous.finished.catch(e => log.push(e === signal.reason));
+         const interrupted = navigation.navigate('#middle');
+         interrupted.committed.catch(e => log.push(e.name));
+         interrupted.finished.catch(e => log.push(e.name));
+         late(); 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "[location.hash,navigation.transition === winner,signal.aborted,log.join()].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "#winner,true,true,true,true,true,AbortError,AbortError");
+    page.evaluate("release(); 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.slice(-3).join()").unwrap(), "won,true,complete");
+    assert_eq!(page.evaluate("navigation.transition === null").unwrap(), "true");
+}
+
+#[test]
+fn success_listener_starting_a_plain_fragment_does_not_inherit_a_transition() {
+    let mut page = load("/start");
+    page.evaluate(
+        "navigation.onnavigate = e => e.intercept();
+         navigation.onnavigatesuccess = () => {
+             navigation.onnavigatesuccess = null;
+             navigation.onnavigate = null;
+             const next = navigation.navigate('#plain');
+             log.push(navigation.transition === null);
+             next.finished.then(v => log.push(v === navigation.currentEntry));
+         };
+         const result = navigation.navigate('#intercepted');
+         const first = navigation.currentEntry;
+         result.finished.then(v => log.push(v === first));
+         navigation.transition.finished.then(() => log.push('done')); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,true,done,true");
+}
+
+#[test]
+fn a_foreign_destination_cannot_create_a_transition() {
+    let mut page = load("/start");
+    page.evaluate(
+        "navigation.onnavigate = e => {
+             log.push(e.canIntercept,navigation.transition === null);
+             try { e.intercept() } catch (error) { log.push(error.name) }
+             e.preventDefault();
+         };
+         const result = navigation.navigate('https://other.example/away');
+         result.committed.catch(e => log.push(e.name));
+         result.finished.catch(e => log.push(e.name)); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "false,true,SecurityError,AbortError,AbortError");
+}
+
+#[test]
+fn detaching_an_intercepting_frame_rejects_both_finished_promises() {
+    let mut page = load("/parent");
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "const nav = frame.contentWindow.navigation;
+         let release;
+         nav.onnavigate = e => e.intercept({handler:() => new Promise(r => release = r)});
+         nav.onnavigatesuccess = () => log.push('stale');
+         const result = nav.navigate('#pending');
+         result.finished.catch(e => log.push('method',e.name));
+         nav.transition.finished.catch(e => log.push('transition',e.name)); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.evaluate("frame.remove(); release(); 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "method,AbortError,transition,AbortError");
+}
+
+#[test]
 fn listeners_navigate_themselves() {
     let mut page = load("/top");
     let script = "navigation.onnavigate = event => {

@@ -87,17 +87,33 @@ pub struct Tracker {
     entry: Cell<Option<Value>>,
 }
 
+fn promises(cx: &mut Cx) -> [Value; 2] {
+    let committed = new_promise(cx);
+    cx.hold(&[committed]);
+    let finished = new_promise(cx);
+    cx.hold(&[finished]);
+    // A caller awaiting only committed need not handle a second rejection.
+    set_handled(cx, finished);
+    [committed, finished]
+}
+
 impl Tracker {
     pub fn new(cx: &mut Cx, window: &Window, info: Value) -> Rc<Self> {
-        let [committed, finished] = cx.in_realm(window.realm, |cx| [new_promise(cx), new_promise(cx)]);
-        // Who only looks at one of them does not have to handle the other.
-        set_handled(cx, finished);
+        let [committed, finished] = cx.in_realm(window.realm, promises);
         Rc::new(Self { info, committed, finished, entry: Cell::new(None) })
     }
 
     pub fn trace(&self, tracer: &mut Tracer) {
         [self.info, self.committed, self.finished].into_iter().for_each(|value| tracer.value(value));
         self.entry.get().iter().for_each(|entry| tracer.value(*entry));
+    }
+
+    /// A Rust reference alone does not root JS values during listener dispatch.
+    pub(super) fn hold(&self, cx: &mut Cx) {
+        cx.hold(&[self.info, self.committed, self.finished]);
+        if let Some(entry) = self.entry.get() {
+            cx.hold(&[entry]);
+        }
     }
 
     pub fn result(&self, cx: &mut Cx) -> JsResult {
@@ -118,7 +134,7 @@ impl Tracker {
         resolve(cx, self.finished, self.entry.get().unwrap_or_default());
     }
 
-    fn failed(&self, cx: &mut Cx, error: Value) {
+    pub(super) fn failed(&self, cx: &mut Cx, error: Value) {
         if self.entry.get().is_none() {
             reject(cx, self.committed, error);
         }
@@ -161,9 +177,8 @@ fn transition(cx: &Cx, window: &Window) -> Option<Rc<Transition>> {
 pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> bool {
     let from = current(cx, window).unwrap_or(Value::Null);
     let made = cx.in_realm(window.realm, |cx| {
-        let [committed, finished] = [new_promise(cx), new_promise(cx)];
+        let [committed, finished] = promises(cx);
         set_handled(cx, committed);
-        set_handled(cx, finished);
         let kind = name_of(&ongoing.kind.borrow());
         let to = ongoing.destination;
         cx.create("NavigationTransition", Transition { kind, from, to, committed, finished })
@@ -177,14 +192,18 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
         return is_traversal;
     }
     let held = ongoing.precommit.take();
+    cx.hold(&held);
     let promises = cx.in_realm(window.realm, |cx| {
         let controller =
             cx.create("NavigationPrecommitController", Controller(ongoing.clone(), window.clone()));
         let controller = controller.unwrap_or_default();
+        cx.hold(&[controller]);
         held.iter()
             .map(|handler| {
                 let result = cx.vm.call(*handler, Value::Undefined, &[controller]);
-                promise_of(cx, result)
+                let promise = promise_of(cx, result);
+                cx.hold(&[promise]);
+                promise
             })
             .collect()
     });
@@ -251,10 +270,13 @@ pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
 
 pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     let handlers = ongoing.handlers.borrow().clone();
+    cx.hold(&handlers);
     let promises: Vec<Value> = cx.in_realm(window.realm, |cx| {
         let call = |handler: &Value| {
             let result = cx.vm.call(*handler, Value::Undefined, &[]);
-            promise_of(cx, result)
+            let promise = promise_of(cx, result);
+            cx.hold(&[promise]);
+            promise
         };
         handlers.iter().map(call).collect()
     });
@@ -266,8 +288,11 @@ pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
         match result {
             Ok(()) => succeed(cx, &own, &now),
             Err(error) => {
+                cx.hold(&[error]);
                 finish(cx, &own, &now, false);
-                abort(cx, &own, Some(error));
+                if is_ongoing(&own, &now) {
+                    abort(cx, &own, Some(error));
+                }
             }
         }
     });
@@ -277,24 +302,39 @@ fn is_ongoing(window: &Window, ongoing: &Rc<Ongoing>) -> bool {
     window.navigation.ongoing.borrow().as_ref().is_some_and(|now| Rc::ptr_eq(now, ongoing))
 }
 
+/// Capture both promise owners before focus, abort or completion listeners
+/// can start another navigation. Keep the transition observable during dispatch.
+fn take_completion(cx: &mut Cx, window: &Window) -> (Option<Rc<Tracker>>, Option<Value>) {
+    let tracker = window.navigation.tracker.take();
+    if let Some(tracker) = &tracker {
+        tracker.hold(cx);
+    }
+    let transition = window.navigation.transition.get();
+    if let Some(object) = transition {
+        cx.hold(&[object]);
+    }
+    (tracker, transition)
+}
+
 fn succeed(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     let api = &window.navigation;
     api.ongoing.take();
+    let (tracker, completed) = take_completion(cx, window);
     finish(cx, window, ongoing, true);
-    let (tracker, transition) = (api.tracker.take(), transition(cx, window));
-    let object = object(cx, window);
     cx.in_realm(window.realm, |cx| {
-        if let Ok(target) = object {
-            events::fire(cx, target, "navigatesuccess", false, false);
-        }
         if let Some(tracker) = tracker {
             tracker.finished(cx);
         }
-        if let Some(transition) = &transition {
+        if is_active(window)
+            && let Ok(target) = object(cx, window)
+        {
+            events::fire(cx, target, "navigatesuccess", false, false);
+        }
+        if let Some(transition) = completed.and_then(|value| cx.state_of::<Transition>(value)) {
             resolve(cx, transition.finished, Value::Undefined);
         }
     });
-    if api.ongoing.borrow().is_none() {
+    if api.transition.get() == completed {
         api.transition.set(None);
     }
 }
@@ -317,7 +357,12 @@ fn finish(cx: &mut Cx, window: &Rc<Window>, ongoing: &Ongoing, went_well: bool) 
             }
         });
     }
-    if went_well && stage == Stage::Committed && ongoing.scrolls.get() != Some(false) {
+    if went_well
+        && stage == Stage::Committed
+        && ongoing.scrolls.get() != Some(false)
+        && is_active(window)
+        && window.navigation.ongoing.borrow().is_none()
+    {
         ongoing.scroll(cx, window);
     }
     ongoing.stage.set(Stage::Finished);
@@ -327,10 +372,9 @@ fn finish(cx: &mut Cx, window: &Rc<Window>, ongoing: &Ongoing, went_well: bool) 
 pub fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
     let api = &window.navigation;
     let Some(ongoing) = api.ongoing.take() else { return };
-    let (tracker, transition) = (api.tracker.take(), transition(cx, window));
+    let (tracker, completed) = take_completion(cx, window);
     api.focus_moved.set(false);
     cx.hold(&[ongoing.event, ongoing.signal]);
-    let object = object(cx, window);
     cx.in_realm(window.realm, |cx| {
         let error = error.unwrap_or_else(|| cx.new_exception("AbortError", "The navigation was aborted"));
         cx.hold(&[error]);
@@ -338,25 +382,30 @@ pub fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
             event.canceled.set(true);
         }
         signals::abort(cx, ongoing.signal, error);
-        if let Ok(target) = object {
+        if let Some(tracker) = tracker {
+            tracker.failed(cx, error);
+        }
+        if is_active(window)
+            && let Ok(target) = object(cx, window)
+        {
             let message = cx.text(error).unwrap_or_default();
             let fields = [
                 ("error", error),
                 ("message", cx.vm.new_string(&message)),
                 ("filename", cx.vm.new_string("")),
             ];
-            let event = events::create(cx, "ErrorEvent", "navigateerror", [false; 3], &fields);
-            events::dispatch(cx, target, event);
+            // Stringifying a thrown object can itself remove the frame.
+            if is_active(window) {
+                let event = events::create(cx, "ErrorEvent", "navigateerror", [false; 3], &fields);
+                events::dispatch(cx, target, event);
+            }
         }
-        if let Some(tracker) = tracker {
-            tracker.failed(cx, error);
-        }
-        if let Some(transition) = &transition {
+        if let Some(transition) = completed.and_then(|value| cx.state_of::<Transition>(value)) {
             reject(cx, transition.committed, error);
             reject(cx, transition.finished, error);
         }
     });
-    if api.ongoing.borrow().is_none() {
+    if api.transition.get() == completed {
         api.transition.set(None);
     }
 }

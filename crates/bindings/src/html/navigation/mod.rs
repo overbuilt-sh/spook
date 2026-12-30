@@ -191,7 +191,13 @@ pub const NAVIGATION: Interface = interface("Navigation").extends("EventTarget")
         Ok(current(cx, &window).unwrap_or(Value::Null))
     }),
     Method("updateCurrentEntry", 1, methods::update_current_entry),
-    Get("transition", |cx| Ok(own(cx)?.navigation.transition.get().unwrap_or(Value::Null))),
+    Get("transition", |cx| {
+        let window = own(cx)?;
+        if !is_enabled(&window) || window.origin != cx.window().origin {
+            return Ok(Value::Null);
+        }
+        Ok(window.navigation.transition.get().unwrap_or(Value::Null))
+    }),
     Get("activation", |cx| {
         let window = own(cx)?;
         ongoing::activation(cx, &window)
