@@ -7,7 +7,7 @@ mod ongoing;
 
 pub use entry::{DESTINATION, ENTRY};
 pub use event::{CHANGE_EVENT, CONTROLLER, NAVIGATE_EVENT};
-pub use ongoing::{ACTIVATION, TRANSITION, abort_all, arrived, gone};
+pub use ongoing::{ACTIVATION, TRANSITION, abort_all, arrived, can_stop, gone};
 
 use super::navigable::{Navigable, Trip};
 use super::{form_data, structured_clone};

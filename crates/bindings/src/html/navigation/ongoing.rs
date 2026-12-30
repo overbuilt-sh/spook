@@ -414,6 +414,12 @@ fn finish(cx: &mut Cx, window: &Rc<Window>, ongoing: &Ongoing, went_well: bool) 
     ongoing.stage.set(Stage::Finished);
 }
 
+/// Window.stop() can interrupt a navigation ID, but not a history traversal.
+/// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#nav-stop>
+pub fn can_stop(window: &Window) -> bool {
+    !window.is_leaving.get() && window.navigation.ongoing.borrow().as_ref().is_none_or(|n| n.entry.is_none())
+}
+
 /// Supersession includes navigations started synchronously by abort and
 /// navigateerror listeners. Canceling a single dispatched event does not.
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#inform-the-navigation-api-about-aborting-navigation>
@@ -431,6 +437,13 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
     let (tracker, completed) = take_completion(cx, window);
     api.focus_moved.set(false);
     cx.hold(&[ongoing.event, ongoing.signal]);
+    // Capture the initiating script before abort listeners can reenter.
+    // Rejected handlers instead report the original exception's location.
+    let caller = if error.is_none() && cx.vm.caller_realm() == window.realm {
+        cx.vm.reportable_position()
+    } else {
+        None
+    };
     cx.in_realm(window.realm, |cx| {
         let error = error.unwrap_or_else(|| cx.new_exception("AbortError", "The navigation was aborted"));
         cx.hold(&[error]);
@@ -453,7 +466,10 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
             // Rejection can arrive long after the throw. The current script
             // and the VM's last exception can both belong to other work.
             let trace = cx.vm.error_trace(error);
-            let (file, line, column) = trace.map(crate::html::error::place).unwrap_or_default();
+            let (file, line, column) = trace
+                .map(crate::html::error::place)
+                .or_else(|| caller.map(|(file, line, column)| (file, line.into(), column.into())))
+                .unwrap_or_default();
             let message = cx.vm.new_string(&message);
             cx.hold(&[message]);
             let fields = [

@@ -478,6 +478,53 @@ fn navigation_converts_options_before_parsing_and_keeps_both_rejection_reasons_a
 }
 
 #[test]
+fn window_stop_cancels_only_during_dispatch_and_keeps_one_abort_reason() {
+    for phase in ["dispatch", "precommit", "handler"] {
+        common::STRESS.set(7);
+        let mut page = Page::new("<!doctype html><body>", &[]);
+        common::STRESS.set(0);
+        page.run(&format!("const phase = '{phase}'"));
+        page.run(
+            "const checks = [], during = phase === 'dispatch', committed = phase === 'handler';
+             let event, reason, release, errors = 0, successes = 0;
+             const pending = () => new Promise(r => release = r);
+             navigation.onnavigate = e => {
+                 event = e;
+                 e.signal.onabort = () => {
+                     reason = e.signal.reason;
+                     checks.push(reason.name === 'AbortError',e.defaultPrevented === during);
+                 };
+                 e.intercept(phase === 'precommit' ? {precommitHandler:pending} : {handler:pending});
+                 if (during) window.stop();
+             };
+             navigation.addEventListener('navigate', e => checks.push(e.defaultPrevented === during));
+             navigation.onnavigateerror = e => {
+                 errors++;
+                 checks.push(e.error === reason,e.filename === 'test.js',e.lineno > 0,e.colno > 0);
+             };
+             navigation.onnavigatesuccess = () => successes++;
+             const result = navigation.navigate('?stopped');
+             const transition = navigation.transition;
+             const watch = pair => {
+                 pair.committed.then(()=>checks.push(committed),e=>checks.push(!committed && e===reason));
+                 pair.finished.then(()=>checks.push(false),e=>checks.push(e===reason));
+             };
+             watch(result);
+             if (transition) watch(transition);
+             if (!during) window.stop();
+             window.stop();",
+        );
+        page.vm.collect_garbage();
+        page.run("if (release) release()");
+        let state = "[event.defaultPrevented,event.signal.reason===reason,errors,successes,
+                      navigation.transition===null,checks.length,checks.every(Boolean)].join()";
+        let expected =
+            if phase == "dispatch" { "true,true,1,0,true,9,true" } else { "false,true,1,0,true,11,true" };
+        assert_eq!(page.eval(state), expected, "{phase}");
+    }
+}
+
+#[test]
 fn navigateerror_uses_the_original_error_site_and_preserves_rejection_order() {
     for precommit in [true, false] {
         let mut page = Page::new("<!doctype html><body>", &[]);

@@ -126,6 +126,14 @@ impl Vm {
         Some((source.label().to_owned(), line, column))
     }
 
+    /// A source location suitable for a script-visible error event.
+    pub fn reportable_position(&self) -> Option<(String, u32, u32)> {
+        if self.frames.last()?.code.source.is_muted() {
+            return None;
+        }
+        self.position()
+    }
+
     /// The running functions, innermost first, one per line.
     pub(crate) fn stack_trace(&self) -> String {
         let mut out = String::new();
