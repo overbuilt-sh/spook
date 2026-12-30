@@ -318,14 +318,27 @@ impl CueClasses {
 
     pub fn apply_node(
         &self,
-        mut result: CueStyle,
+        result: CueStyle,
         language: &str,
         classes: &[String],
         voice: Option<&str>,
     ) -> CueStyle {
+        self.apply_timed(result, language, classes, voice, None)
+    }
+
+    pub fn apply_timed(
+        &self,
+        mut result: CueStyle,
+        language: &str,
+        classes: &[String],
+        voice: Option<&str>,
+        past: Option<bool>,
+    ) -> CueStyle {
         let Some(rules) = &self.0 else { return result };
         for (selector, value) in rules.iter() {
             let matches = match selector {
+                CueSelector::Past => past == Some(true),
+                CueSelector::Future => past == Some(false),
                 CueSelector::Class(name) => classes.iter().any(|class| class.as_str() == name.as_ref()),
                 CueSelector::Language(ranges) => ranges.iter().any(|range| speaks(language, range)),
                 CueSelector::Voice { name, ignore_case } => voice.is_some_and(|speaker| {

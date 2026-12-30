@@ -784,6 +784,38 @@ fn cue_channels(page: &mut Page, edit: &str) -> [bool; 2] {
 }
 
 #[test]
+fn timestamp_styles_follow_playback_seeks_and_edits_without_cue_events() {
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        video { display: block; width: 128px }
+        video::cue { color: transparent; background: transparent }
+        video::cue(:past) { color: lime }
+        video::cue(:future) { color: blue }
+        </style><video muted src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.t = v.addTextTrack('captions');
+        window.c = new VTTCue(0, 1, 'Hi<00:00.250><b>Jo</b>');
+        const ready = new Promise(done => t.oncuechange = done);
+        c.size = 50; t.addCue(c); t.mode = 'showing'; await ready;
+        window.changes = 0; t.oncuechange = c.onenter = c.onexit = () => changes++;
+        window.seek = time => new Promise(done => { v.onseeked = done; v.currentTime = time });
+        return t.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    assert_eq!(cue_channels(&mut page, ""), [false, true]);
+    let play = "await v.play();
+        while (v.currentTime < 0.35 && !v.ended) await new Promise(done => setTimeout(done, 10));
+        v.pause()";
+    assert_eq!(cue_channels(&mut page, play), [true, false]);
+    assert_eq!(cue_channels(&mut page, "await seek(0.25)"), [false, false]);
+    assert_eq!(cue_channels(&mut page, "await seek(0.125)"), [false, true]);
+    assert_eq!(cue_channels(&mut page, "c.text = 'Hi<00:00.100>Jo'"), [true, false]);
+    assert_eq!(cue_channels(&mut page, "c.text = 'Hi Jo'"), [false, false]);
+    assert_eq!(run(&mut page, "return changes"), "0");
+}
+
+#[test]
 fn voice_styles_follow_live_speaker_and_selector_edits_inside_the_cue_clip() {
     const PAGE: &str = r#"<style>
         body { margin: 0 }

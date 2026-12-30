@@ -186,7 +186,7 @@ impl Settings {
     }
 }
 
-fn seconds(s: &str) -> Option<f64> {
+pub(super) fn seconds(s: &str) -> Option<f64> {
     let (h, m, s, ms) = clock_parts(s)?;
     let hours = if h.is_empty() { 0 } else { h.parse::<u64>().ok()? };
     let minutes = m.parse::<u64>().ok()?;

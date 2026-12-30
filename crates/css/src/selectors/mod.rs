@@ -177,6 +177,8 @@ pub enum PseudoElement {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CueSelector {
+    Past,
+    Future,
     Class(Rc<str>),
     Language(Rc<[String]>),
     Voice { name: Rc<str>, ignore_case: bool },

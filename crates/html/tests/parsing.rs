@@ -219,6 +219,46 @@ fn caption_and_dom_agree_on_raw_cr_in_cue_tags() {
 }
 
 #[test]
+fn timestamp_phrases_use_absolute_time_and_strict_boundaries() {
+    use spook_html::webvtt::Caption;
+    let data = "<v Jo>é&amp;<00:02.000><b>B</b><00:00:03.500>C</v>";
+    let sample = |time| Caption::sample(data, Default::default(), 1.0..4.0, time);
+    let (cue, wake) = sample(1.5);
+    assert_eq!(cue.text, "é&BC");
+    assert_eq!(cue.spans[0].range, 0..3);
+    assert_eq!(cue.spans[1].scopes[0].voice.as_deref(), Some("Jo"));
+    assert!(cue.spans[1].style.bold);
+    assert_eq!(wake, Some(2.0));
+    let states = |time| {
+        let (cue, wake) = sample(time);
+        (cue.spans.iter().map(|s| s.past).collect::<Vec<_>>(), wake)
+    };
+    assert_eq!(states(1.5), (vec![None, Some(false), Some(false)], Some(2.0)));
+    assert_eq!(states(2.0), (vec![None, None, Some(false)], Some(2.0_f64.next_up())));
+    assert_eq!(states(2.1), (vec![Some(true), None, Some(false)], Some(3.5)));
+    assert_eq!(states(3.9), (vec![Some(true), Some(true), None], None));
+}
+
+#[test]
+fn timestamp_limits_ignore_invalid_tags_and_keep_all_text() {
+    use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
+    let data = "A<00:01.000>B<00:60.000>C<00:02.000>D<00:01.900>E<00:03.000>F";
+    let (cue, wake) = Caption::sample(data, Default::default(), 1.0..3.0, 1.5);
+    assert_eq!(cue.text, "ABCDEF");
+    assert_eq!(cue.spans.len(), 2);
+    assert_eq!(cue.spans[1].range, 3..6);
+    assert_eq!(wake, Some(2.0));
+    let data = (1..=50).map(|i| format!("X<00:{i:02}.000>")).collect::<String>();
+    let (cue, wake) = Caption::sample(&data, Default::default(), 0.0..60.0, 32.0);
+    assert_eq!(cue.text, "X".repeat(50));
+    assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
+    assert_eq!(wake, None);
+    let (cue, wake) = Caption::sample("&lt;00:01.000&gt;", Default::default(), 0.0..2.0, 0.0);
+    assert!(cue.spans.is_empty());
+    assert_eq!(wake, None);
+}
+
+#[test]
 fn caption_ink_decodes_only_cue_data() {
     let text = "<v A &amp; B><lang fr><b>été</b>\n<00:01.250>&lt;i&gt; &#x1f30d;</lang></v><unfinished";
     let cue = spook_html::webvtt::Caption::parse(text, Default::default());

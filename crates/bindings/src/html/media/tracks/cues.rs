@@ -90,6 +90,8 @@ impl Collection {
         out: &mut Vec<webvtt::Caption>,
         remaining: &mut usize,
         auto_line: f64,
+        time: f64,
+        next: &mut Option<f64>,
     ) {
         let Some(sampled) = &self.sampled else { return };
         for &index in sampled {
@@ -112,9 +114,13 @@ impl Collection {
             if settings.snap_to_lines && settings.line.is_none() {
                 settings.line = Some(auto_line);
             }
-            let mut caption = webvtt::Caption::parse(&data, settings);
+            let interval = cue.start.get()..cue.end.get();
+            let (mut caption, wake) = webvtt::Caption::sample(&data, settings, interval, time);
             caption.identity = entry.object.as_object().map(|object| (object.to_bits(), entry.order));
             if caption.settings.size > 0.0 && !caption.text.trim_ascii().is_empty() {
+                if let Some(at) = wake {
+                    *next = Some(next.map_or(at, |old| old.min(at)));
+                }
                 out.push(caption);
             }
         }
