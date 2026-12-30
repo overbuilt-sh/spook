@@ -217,6 +217,12 @@ fn edit(
     let document = cx.world.document.borrow().owner(host);
     let insert = matches!(kind, "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste");
     let Some(ends) = input.range.or_else(|| selected(cx, document)) else { return false };
+    let formatting = if kind.starts_with("format") {
+        let Some(boundary) = super::commands::formatting_host(cx, document) else { return false };
+        Some(boundary)
+    } else {
+        None
+    };
     let Some(target) = edit_range(cx, host, ends, insert, true) else { return false };
     let redirected = target != ends;
     let target = if input.range.is_none() { input::visible_selection(cx, target) } else { target };
@@ -226,6 +232,11 @@ fn edit(
     }
     // Scripts may have changed anything.
     let original = host;
+    if let Some(boundary) = formatting
+        && (host_in_use(cx).is_none() || super::commands::formatting_host(cx, document) != Some(boundary))
+    {
+        return false;
+    }
     let Some(host) = host_around(cx, document) else { return false };
     if input.is_composing && (host != original || !can_compose(cx, host, ends)) {
         return false;
