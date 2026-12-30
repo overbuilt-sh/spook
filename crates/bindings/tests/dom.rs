@@ -703,6 +703,118 @@ fn the_content_of_a_template_outlives_it() {
 }
 
 #[test]
+fn custom_state_sets_are_live_ordered_and_preserve_dom_strings() {
+    let mut page = page("<x-row id=row></x-row>");
+    let log = page.run(
+        r"customElements.define('x-row',class extends HTMLElement{
+            constructor(){super();this.i=this.attachInternals()}
+          });
+          const s=row.i.states;
+          console.log(s instanceof CustomStateSet,s===row.i.states,String(s),s.size,
+                      s.keys===s.values,s[Symbol.iterator]===s.values);
+          console.log(s.add('a')===s,s.add('a').add('b').add('c').size,s.has('A'),s.delete('z'));
+          const it=s.entries();
+          console.log(it.next().value.join(),s.delete('a'),s.delete('b'));
+          s.add('b');console.log(it.next().value.join(),it.next().value.join());
+          s.clear();s.add('after');console.log(it.next().value.join(),it.next().done);
+          s.add('later');console.log(it.next().done);
+          const calls=[];
+          s.forEach(function(v,k,set){
+            calls.push(v===k && set===s && this===calls && v);
+            if(v==='after'){s.delete(v);s.add('last')}
+          },calls);
+          console.log(calls.join(),[...s].join());
+          s.clear();s.add('').add(null).add(12).add({toString(){s.add('inner');return 'outer'}});
+          console.log([...s.keys()].join());
+          s.clear();s.add('\ud800').add('\ufffd');
+          console.log([...s].map(n=>n.charCodeAt(0)).join(),s.delete('\ufffd'),
+            s.has('\ud800'),row.matches(':state(\ufffd)'));",
+    );
+    assert_eq!(
+        log,
+        "true true [object CustomStateSet] 0 true true\ntrue 3 false false\na,a true true\nc,c b,b\n\
+         after,after true\ntrue\nafter,later,last later,last\n,null,12,inner,outer\n55296,65533 true true false"
+    );
+}
+
+#[test]
+fn custom_state_exceptions_do_not_change_the_set_or_expose_built_in_internals() {
+    let mut page = page("");
+    let log = page.run(
+        "customElements.define('x-row',class extends HTMLElement{});
+         const s=document.createElement('x-row').attachInternals().states;
+         const name=f=>{try{f();return 'allowed'}catch(e){return e.name}};
+         const attempts=[()=>s.add(),()=>s.add(Symbol()),()=>s.delete(),()=>s.has(),
+           ()=>s.add.call({},'ok'),()=>s.forEach({}),()=>new CustomStateSet(),
+           ()=>s.add({toString(){throw new RangeError()}})];
+         console.log(attempts.map(name).join(),s.size);
+         customElements.define('x-btn',class extends HTMLButtonElement{},{extends:'button'});
+         const b=document.createElement('button',{is:'x-btn'});
+         b.removeAttribute('is');console.log(name(()=>b.attachInternals()));
+         const a=document.createElement('x-late',{is:'other-name'});
+         customElements.define('x-late',class extends HTMLElement{});
+         customElements.upgrade(a);console.log(name(()=>a.attachInternals()));",
+    );
+    assert_eq!(
+        log,
+        "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,RangeError 0\n\
+         NotSupportedError\nNotSupportedError"
+    );
+}
+
+#[test]
+fn custom_states_match_exact_identifiers_and_stay_with_the_original_on_moves_and_copies() {
+    let mut page = page("<x-row id=row></x-row><iframe id=frame></iframe>");
+    let log = page.run(
+        r"customElements.define('x-row',class extends HTMLElement{
+            constructor(){super();this.states=this.attachInternals().states}
+          });
+          const n=row,s=n.states;
+          s.add('Ready');s.add('--');s.add('two words');s.add('initial');
+          console.log(document.querySelector(':STATE( Ready )')===n,n.matches(':state(ready)'),
+            n.matches(':is(:state(--))'),n.matches(':state(two\\ words)'),n.matches(':state(initial)'));
+          const invalid=[':state',':state()',':state(=)',':state(a b)',':state(16px)',':state(a=b)'];
+          console.log(invalid.every(sel=>{try{n.matches(sel)}catch(e){return e.name==='SyntaxError'}}));
+          const copy=n.cloneNode(true);
+          console.log(copy.states!==s,copy.states.size,copy.matches(':state(Ready)'));
+          frame.contentDocument.adoptNode(n);
+          console.log(n.matches(':state(Ready)'),n.states===s);
+          document.body.append(n);
+          console.log(n.states===s,document.querySelectorAll(':state(Ready)').length);
+          const style=document.createElement('style');style.textContent=':STATE( \\(escaped\\ state  ) {}';
+          document.head.append(style);console.log(style.sheet.cssRules[0].selectorText);",
+    );
+    assert_eq!(
+        log,
+        "true false true true true\ntrue\ntrue 0 false\ntrue true\ntrue 1\n:state(\\(escaped\\ state)"
+    );
+}
+
+#[test]
+fn custom_state_iterator_keeps_a_detached_component_alive_only_while_needed() {
+    let mut page = page("");
+    page.run(
+        "customElements.define('x-row',class extends HTMLElement{});
+         {const n=document.createElement('x-row'),s=n.attachInternals().states;
+          document.body.append(n);s.add('one');n.remove();globalThis.held=s;}",
+    );
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    assert_eq!(page.eval("held.add('two');globalThis.it=held.values();held=null;it.next().value"), "one");
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    assert_eq!(page.eval("it.next().value"), "two");
+    assert_eq!(page.world.document.borrow().loose_roots().count(), 2);
+    page.run("it=null");
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    assert_eq!(page.world.document.borrow().loose_roots().count(), 1);
+}
+
+#[test]
 fn defined_changes_after_upgrade_and_before_connected_callbacks() {
     let mut page = page("<my-item id=item></my-item><button is=my-button id=save>Save</button>");
     let log = page.run(

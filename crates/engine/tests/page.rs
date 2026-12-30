@@ -43,6 +43,59 @@ fn pixel(page: &mut Page, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+fn custom_state_updates_restyle_the_host_its_siblings_and_ancestors() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body { margin:0 }
+         x-row { display:block; background:red; height:10px; width:10px }
+         x-row:state(on) { background:lime }
+         :nth-child(2 of :state(on)) { width:20px }
+         x-row:state(on) + x-row { height:15px }
+         main:has(:state(on)) { width:100px }
+         </style><main id=box><x-row id=a></x-row><x-row id=b></x-row><x-row id=c></x-row></main>
+         <script>customElements.define('x-row',class extends HTMLElement{
+             constructor(){super();this.s=this.attachInternals().states}
+         });
+         function sizes(){return [a,b,c,box].map(n=>n.offsetWidth).join()+'/'+b.offsetHeight}
+         </script>",
+        None,
+    );
+    assert_eq!(page.evaluate("sizes()").unwrap(), "10,10,10,200/10");
+    assert_eq!(page.evaluate("b.s.add('on');c.s.add('on');sizes()").unwrap(), "10,10,20,100/10");
+    assert_eq!(page.evaluate("a.s.add('on');sizes()").unwrap(), "10,20,10,100/15");
+    assert_eq!(pixel(&mut page, 5, 5), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("a.s.delete('on');sizes()").unwrap(), "10,10,20,100/10");
+    assert_eq!(pixel(&mut page, 5, 5), [255, 0, 0, 255]);
+    assert_eq!(page.evaluate("b.s.clear();c.s.clear();sizes()").unwrap(), "10,10,10,200/10");
+}
+
+#[test]
+fn custom_state_on_a_shadow_host_and_its_part_restyle_independently() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>
+           #box::part(row):state(Active) { opacity:.5 }
+           #box:state(outer)::part(row) { opacity:.25 }
+         </style><x-box id=box></x-box>
+         <script>customElements.define('x-box',class extends HTMLElement{
+           constructor(){super();this.s=this.attachInternals().states}
+         });
+         const root=box.attachShadow({mode:'open'});
+         root.innerHTML='<style>:host(:state(tall)) x-box {height:30px} x-box {display:block;height:10px}</style><x-box part=row></x-box>';
+         const inner=root.lastChild;
+         function read(){return [inner.offsetHeight,getComputedStyle(inner).opacity].join()}
+         </script>",
+        None,
+    );
+    assert_eq!(page.evaluate("read()").unwrap(), "10,1");
+    assert_eq!(page.evaluate("inner.s.add('Active');read()").unwrap(), "10,0.5");
+    assert_eq!(page.evaluate("box.s.add('tall');read()").unwrap(), "30,0.5");
+    assert_eq!(page.evaluate("inner.s.delete('Active');inner.s.add('active');read()").unwrap(), "30,1");
+    assert_eq!(page.evaluate("box.s.add('outer');read()").unwrap(), "30,0.25");
+    assert_eq!(page.evaluate("box.s.clear();read()").unwrap(), "10,1");
+}
+
+#[test]
 fn pages_do_not_ask_for_scripts_that_run() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html(
