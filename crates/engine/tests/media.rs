@@ -469,6 +469,43 @@ fn films_come_in_parts_of_one_file() {
 }
 
 #[test]
+fn wav_pcm_plays_from_a_typed_audio_source() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<audio></audio>", Some(Url::parse("https://wav.test/").unwrap()));
+    // One second of 16-bit stereo PCM, entirely in memory.
+    let script = r#"const audio = document.querySelector('audio'), source = document.createElement('source');
+        const short = n => new Uint8Array([n, n >> 8]);
+        const word = n => new Uint8Array([n, n >> 8, n >> 16, n >> 24]);
+        const pcm = new Uint8Array(44100 * 4);
+        const blob = new Blob(['RIFF', word(36 + pcm.length), 'WAVEfmt ', word(16), short(1), short(2),
+            word(44100), word(44100 * 4), short(4), short(16), 'data', word(pcm.length), pcm],
+            {type: 'audio/wav'});
+        source.type = 'audio/x-wav; codecs="1"';
+        source.src = URL.createObjectURL(blob);
+        const next = name => new Promise((resolve, reject) => {
+            audio.addEventListener(name, resolve, {once: true});
+            source.onerror = audio.onerror = reject;
+        });
+        const ready = next('canplaythrough');
+        audio.append(source); await ready;
+        const all = [audio.canPlayType('audio/wav'), audio.canPlayType(source.type),
+            MediaSource.isTypeSupported('audio/wav'), audio.currentSrc === source.src,
+            audio.duration, audio.buffered.length, audio.buffered.start(0), audio.buffered.end(0)];
+        const track = audio.addTextTrack('metadata');
+        track.addCue(new VTTCue(.25, .75, 'middle'));
+        const sought = next('seeked');
+        audio.currentTime = .5; await sought;
+        all.push(audio.currentTime, track.activeCues.length);
+        audio.playbackRate = 4;
+        const ended = next('ended');
+        await audio.play(); await ended;
+        URL.revokeObjectURL(source.src);
+        return [...all, audio.playbackRate, audio.ended, audio.paused,
+            audio.currentTime === audio.duration, track.activeCues.length]"#;
+    assert_eq!(run(&mut page, script), "maybe,probably,false,true,1,1,0,1,0.5,1,4,true,true,true,0");
+}
+
+#[test]
 fn mp3_plays_from_files_and_scripts() {
     let mut page = load(serve("<video>"), None);
     let script = format!(
