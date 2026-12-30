@@ -428,6 +428,20 @@ struct Around {
     holds_fixed: bool,
 }
 
+impl Around {
+    /// The same for what a box contains, if the clips and shifts in `flow` are
+    /// those of its content.
+    fn held_by(mut self, fragment: &Fragment) -> Self {
+        if fragment.is_box() && fragment.style.contains_absolute() {
+            self.absolute = self.flow;
+            if fragment.style.contains_fixed() {
+                (self.fixed, self.holds_fixed) = (self.flow, true);
+            }
+        }
+        self
+    }
+}
+
 /// A fragment and where its parent is.
 #[derive(Clone, Copy)]
 struct Placed<'a> {
@@ -512,6 +526,8 @@ struct Painter<'a, 's> {
     editing: Option<Editing>,
     /// These are painted on their own, after the page.
     tops: Vec<*const Fragment>,
+    /// Where the border of the next box does not show, as its legend is there.
+    gap: Option<Rect>,
 }
 
 /// The box that clips and masks are placed in, when this is a part of it. Clips
@@ -526,8 +542,6 @@ fn whole_box<'a>(placed: &Placed<'a>, pieces: &[Placed<'a>], goes_on: bool) -> A
         let border_box = Rect { x: border_box.x - x, y: border_box.y - y, width, height };
         return Areas { fragment: &cut.whole, border_box };
     }
-    /// Where the border of the next box does not show, as its legend is there.
-    gap: Option<Rect>,
     let Some(first) = pieces.first() else { return Areas { fragment, border_box } };
     if !goes_on {
         return Areas { fragment, border_box: first.fragment.rect.translate(first.x, first.y) };
@@ -581,7 +595,12 @@ impl<'a> Painter<'a, '_> {
                 children = short;
             }
         }
-        children.iter().map(move |child| Placed { fragment: child, x, y, around })
+        // A fieldset neither clips nor scrolls its legend.
+        let outer = parent.around.held_by(fragment);
+        children.iter().map(move |child| {
+            let around = if fragment.is_legend(child) { outer } else { around };
+            Placed { fragment: child, x, y, around }
+        })
     }
 
     /// Where the children of a fragment are placed from, and what applies to them.
@@ -598,14 +617,8 @@ impl<'a> Painter<'a, '_> {
         {
             around.flow = Some(self.shift(fragment, Part::Scrolled, around.flow, scroller));
         }
-        if fragment.is_box() && fragment.style.contains_absolute() {
-            around.absolute = around.flow;
-            if fragment.style.contains_fixed() {
-                (around.fixed, around.holds_fixed) = (around.flow, true);
-            }
-        }
         let Rect { x, y, .. } = fragment.rect.translate(x, y);
-        ([x, y], around)
+        ([x, y], around.held_by(fragment))
     }
 
     /// Notes that something was painted that depends on more than its fragment,
@@ -620,7 +633,10 @@ impl<'a> Painter<'a, '_> {
         let children = &parent.fragment.children;
         let address = children.address().filter(|_| {
             // Then all that is inside has the same links.
-            self.parts.setting.is_some() && children.summary().is_simple && !parent.fragment.is_replaced()
+            self.parts.setting.is_some()
+                && children.summary().is_simple
+                && !parent.fragment.is_replaced()
+                && parent.fragment.legend().is_none()
         });
         let Some(address) = address else { return run(self) };
         let (at, Around { flow: link, .. }) = self.inside(parent);
@@ -1397,22 +1413,6 @@ impl<'a> Painter<'a, '_> {
         }
     }
 
-    /// Paints a box itself, without its children.
-    fn decorate(&mut self, placed: Placed<'a>) {
-        let Placed { fragment, mut x, mut y, around } = placed;
-        let style = &fragment.style;
-        if let (FragmentContent::Text { .. }, Some(editing)) = (&fragment.content, &self.editing)
-            && fragment.node == Some(editing.node)
-        {
-            (x, y) = (x - editing.shift[0], y - editing.shift[1]);
-            self.note_odd();
-        }
-        let rect = fragment.rect.translate(x, y);
-        if !style.visible {
-            // What is in an SVG element can still show.
-            if let FragmentContent::Replaced { area, .. } = &fragment.content
-                && fragment.node.is_some_and(|node| self.scene.svg(node).is_some())
-            {
     /// Draws all items from `start` on only around the legend of a fieldset.
     fn leave_out(&mut self, gap: Rect, start: usize) {
         let drawn = self.list.items.split_off(start);
@@ -1434,6 +1434,22 @@ impl<'a> Painter<'a, '_> {
         }
     }
 
+    /// Paints a box itself, without its children.
+    fn decorate(&mut self, placed: Placed<'a>) {
+        let Placed { fragment, mut x, mut y, around } = placed;
+        let style = &fragment.style;
+        if let (FragmentContent::Text { .. }, Some(editing)) = (&fragment.content, &self.editing)
+            && fragment.node == Some(editing.node)
+        {
+            (x, y) = (x - editing.shift[0], y - editing.shift[1]);
+            self.note_odd();
+        }
+        let rect = fragment.rect.translate(x, y);
+        if !style.visible {
+            // What is in an SVG element can still show.
+            if let FragmentContent::Replaced { area, .. } = &fragment.content
+                && fragment.node.is_some_and(|node| self.scene.svg(node).is_some())
+            {
                 self.picture(placed, area.translate(rect.x, rect.y), None);
             }
             return;
@@ -1507,6 +1523,11 @@ impl<'a> Painter<'a, '_> {
                     self.use_link(around.flow);
                     self.shadows(&areas, radii, shadows, Some(widths));
                 }
+                let gap = self.gap.take().filter(|gap| gap.width > 0.0);
+                if gap.is_some() {
+                    self.use_link(around.flow);
+                }
+                let border = self.list.items.len();
                 let mut has_picture = false;
                 if let Some(image) = &style.border_image
                     && image.source != image::Image::None
@@ -1523,13 +1544,11 @@ impl<'a> Painter<'a, '_> {
                         radii,
                         widths,
                         colors: [colors.top, colors.right, colors.bottom, colors.left],
-                let gap = self.gap.take().filter(|gap| gap.width > 0.0);
-                if gap.is_some() {
-                    self.use_link(around.flow);
-                }
-                let border = self.list.items.len();
                         styles: [styles.top, styles.right, styles.bottom, styles.left],
                     });
+                }
+                if let Some(gap) = gap {
+                    self.leave_out(gap, border);
                 }
                 self.control(placed, rect);
                 if let Some(outline) = style.outline.as_deref().filter(|o| o.style != BorderStyle::None) {
@@ -1547,9 +1566,6 @@ impl<'a> Painter<'a, '_> {
                         styles: [outline.style; 4],
                     };
                     if outline.width > 0.0 {
-                if let Some(gap) = gap {
-                    self.leave_out(gap, border);
-                }
                         self.note_odd();
                         self.outlines.push((around.flow, item));
                     }

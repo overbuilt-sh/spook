@@ -601,9 +601,9 @@ impl Texts {
             });
             return;
         }
-        around.go_inside(movers, fragment, link);
+        let inside = around.inside(movers, fragment, link);
         for child in fragment.children.iter().filter(|child| leads(child)) {
-            self.walk(child, movers, around, leads);
+            self.walk(child, movers, inside(child), leads);
         }
         if let Some(node) = fragment.node.filter(|_| self.runs.len() > first) {
             let own = first..self.runs.len();

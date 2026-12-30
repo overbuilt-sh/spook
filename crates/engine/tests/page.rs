@@ -835,6 +835,16 @@ fn borders_leave_room_for_a_legend() {
 }
 
 #[test]
+fn legends_stay_where_they_are_when_their_fieldset_scrolls() {
+    let mut page = with_legend("overflow:scroll;height:50px", 40);
+    page.evaluate("l.style.background = 'lime'; f.scrollTop = 30").unwrap();
+    assert_eq!(pixel(&mut page, 40, 10), [0, 255, 0, 255]);
+    let tops = "[f.scrollTop, l.getBoundingClientRect().top, p.getBoundingClientRect().top].join()";
+    assert_eq!(page.evaluate(tops).unwrap(), "30,0,10");
+    assert_eq!(page.evaluate("[f.scrollHeight, getComputedStyle(f).height].join()").unwrap(), "200,50px");
+}
+
+#[test]
 fn draws_shadows() {
     let mut page = styled("box-shadow:10px 10px red,inset 0 0 0 5px blue");
     assert_eq!(pixel(&mut page, 125, 90), [255, 0, 0, 255]);

@@ -310,7 +310,7 @@ impl<'a> Finder<'a> {
             }
             return;
         }
-        around.go_inside(self.movers, fragment, link);
+        let inside = around.inside(self.movers, fragment, link);
         let is_apart = !is_in_line(fragment);
         if is_apart {
             self.block_edge();
@@ -319,7 +319,7 @@ impl<'a> Finder<'a> {
             self.walk_hidden(fragment, around, link);
         }
         for child in &fragment.children {
-            self.walk(child, around);
+            self.walk(child, inside(child));
             if self.remaining == 0 {
                 return;
             }
