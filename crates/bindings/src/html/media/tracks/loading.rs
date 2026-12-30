@@ -171,9 +171,13 @@ pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str) {
-    if name == "srclang" {
-        if let Some(media) = parent(cx, node) {
-            timeline::children_changed(cx, media);
+    if matches!(name, "srclang" | "kind") {
+        // Pending initial selection reads the current attributes. Later edits
+        // only affect the overlay, including when a cue stops being visual.
+        if let Some(media) = parent(cx, node)
+            && known(cx, node).is_some_and(|track| track.mode.get() == "showing")
+        {
+            timeline::redraw_video(cx, media);
         }
         return;
     }

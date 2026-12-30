@@ -1468,6 +1468,10 @@ fn cue_channels(page: &mut Page, edit: &str) -> [bool; 2] {
         return document.elementFromPoint(64, 88) === v"
     );
     assert_eq!(run(page, &script), "true");
+    rendered_cue_channels(page)
+}
+
+fn rendered_cue_channels(page: &mut Page) -> [bool; 2] {
     let mut pixels = vec![0; 200 * 100 * 4];
     page.render(&mut pixels, 200, 100, 1.0);
     let mut seen = [false; 2];
@@ -1985,6 +1989,50 @@ fn voice_styles_follow_live_speaker_and_selector_edits_inside_the_cue_clip() {
         'video.live::cue(v[voice=bob]) { color: lime }'";
     assert_eq!(cue_channels(&mut page, edit), [true, false]);
     assert_eq!(cue_channels(&mut page, "v.className = ''"), [false, false]);
+}
+
+#[test]
+fn paused_track_metadata_repaints_without_reselecting_or_advancing_video() {
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        video { display: block; width: 128px }
+        video::cue { background: transparent; color: transparent }
+        video::cue(:lang(en)) { color: lime }
+        video::cue(:lang(fr)) { color: blue }
+        </style><video src=vp9.webm>
+        <track default kind=captions srclang=en src=closed.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video'); window.el = v.querySelector('track');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.t = el.track; t.mode = 'showing'; window.c = t.activeCues[0]; c.size = 50;
+        await new Promise(done => setTimeout(done, 0));
+        window.changes = 0; v.textTracks.onchange = t.oncuechange = el.onload = () => changes++;
+        return v.getVideoPlaybackQuality().totalVideoFrames";
+    let before = run(&mut page, setup);
+    assert_eq!(rendered_cue_channels(&mut page), [true, false]);
+    let mut check = |edit: &str, expected: [bool; 2]| {
+        page.evaluate(edit).unwrap();
+        // No timer or media task between the mutation and this paint.
+        assert_eq!(rendered_cue_channels(&mut page), expected);
+    };
+    check("el.srclang = 'fr-CA'", [false, true]);
+    check("el.label = 'French'", [false, true]);
+    check("el.kind = 'metadata'", [false, false]);
+    check("el.srclang = 'en'", [false, false]);
+    check("el.kind = 'subtitles'", [true, false]);
+    let state = "await new Promise(done => setTimeout(done, 0));
+        return [v.paused, t === el.track, t.activeCues[0] === c,
+            t.mode, t.kind, t.label, t.language, changes]";
+    assert_eq!(run(&mut page, state), "true,true,true,showing,subtitles,French,en,0");
+    for mode in ["hidden", "disabled"] {
+        let edit = format!(
+            "t.mode = '{mode}'; el.kind = 'metadata'; el.label = ''; el.srclang = 'fr';
+            el.kind = 'captions'; await new Promise(done => setTimeout(done, 0)); return t.mode"
+        );
+        assert_eq!(run(&mut page, &edit), mode);
+        assert_eq!(rendered_cue_channels(&mut page), [false, false]);
+    }
+    assert_eq!(page.evaluate("v.getVideoPlaybackQuality().totalVideoFrames").unwrap(), before);
 }
 
 #[test]
