@@ -265,6 +265,36 @@ fn range_slider_overflow_follows_the_page_when_specified() {
 }
 
 #[test]
+fn range_slider_centers_the_thumb_in_a_stretched_flex_item() {
+    let mut page = load(
+        "<div style='display:flex;height:200px'>
+           <input id=q type=range style='flex:1'>
+         </div>",
+    );
+    assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 400.0, 200.0]));
+    let pixels = drawn(&mut page);
+    let red = |y: u32| pixels[((y * WIDTH + 200) * 4) as usize];
+    assert_eq!(red(8), 255);
+    assert!(red(94) < 255 && red(106) < 255);
+}
+
+#[test]
+fn range_slider_stretches_to_grid_tracks_including_zero() {
+    for appearance in ["auto", "none"] {
+        for alignment in ["auto", "normal"] {
+            let mut page = load(&format!(
+                "<style>div{{display:inline-grid;place-items:stretch;grid:80px / 300px}}
+                 input{{place-self:{alignment};appearance:{appearance}}}</style>
+                 <div><input type=range id=q></div><br>
+                 <div style='grid:0/0'><input type=range id=z></div>"
+            ));
+            let sizes = "[q,z].map(e=>[e.offsetWidth,e.offsetHeight]).join()";
+            assert_eq!(run(&mut page, sizes), "300,80,0,0", "{appearance} {alignment}");
+        }
+    }
+}
+
+#[test]
 fn range_slider_native_paint_moves_with_the_value_and_respects_appearance() {
     let mut page = load("<input type=range id=q style='display:block'>");
     assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 130.0, 16.0]));
@@ -325,6 +355,7 @@ fn slider(attributes: &str) -> Page {
 #[test]
 fn range_slider_thumb_and_track_drags_after_text_selection_commit_once() {
     let mut page = slider("");
+    assert_eq!(run(&mut page, "f.offsetHeight"), "16");
     let none = Modifiers::default();
     page.mouse_pressed(1.0, 31.0, 0, none);
     page.mouse_moved(95.0, 31.0, none);

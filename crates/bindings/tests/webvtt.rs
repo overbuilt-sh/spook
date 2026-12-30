@@ -109,6 +109,25 @@ fn cue_markup_maps_to_fresh_nodes_in_its_document() {
 }
 
 #[test]
+fn cue_annotations_distinguish_tag_delimiters_from_decoded_whitespace() {
+    let script = r#"
+        const cue = new VTTCue(0, 5, '<lang\rfr>plain</lang>' +
+            '<v.host\rguest\tAda&#13;&amp;\n Bob><lang\npt&#45;BR>Olá' +
+            '<00:01.025><lang\fja>日</lang>!</lang></v>');
+        const f = cue.getCueAsHTML();
+        const [plain, voice] = f.childNodes;
+        console.log(plain.data, voice.className === 'host\rguest', voice.title);
+        const outer = voice.firstChild;
+        const [text, time, inner, tail] = outer.childNodes;
+        console.log(outer.lang, text.data, time.target, time.data, inner.lang, tail.data);
+    "#;
+    assert_eq!(
+        Page::new("", &[]).run(script),
+        "plain true Ada & Bob\npt-BR Olá timestamp 00:00:01.025 ja !"
+    );
+}
+
+#[test]
 fn a_cue_keeps_its_document_on_another_windows_track() {
     let script = "const frame = document.querySelector('iframe'), from = frame.contentWindow;
         const track = document.createElement('video').addTextTrack('captions');

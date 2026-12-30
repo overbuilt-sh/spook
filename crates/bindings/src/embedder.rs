@@ -767,6 +767,15 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// Elements with a nonempty scroll range accessible to the user.
+    fn scroll_regions(&self) -> Vec<NodeId> {
+        Vec::new()
+    }
+
+    fn is_scroll_region(&self, node: NodeId) -> bool {
+        self.scroll_regions().contains(&node)
+    }
+
     /// Sequential navigation scopes and their ordered flat-tree children.
     fn reading_scopes(&self) -> Vec<(NodeId, Vec<NodeId>)> {
         Vec::new()

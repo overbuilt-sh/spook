@@ -326,6 +326,23 @@ fn cue_events_on_seeks_skip_intermediate_cues_and_do_not_pause() {
 }
 
 #[test]
+fn enabling_a_paused_track_notifies_the_list_before_cue_events() {
+    let script = "await seek(.5);
+        const list = film.textTracks, t = element.track;
+        add(t, 0, 1, 'speech');
+        list.onchange = () => log.push('mode', t.mode, t.activeCues.length);
+        t.oncuechange = () => log.push('cues', t.activeCues.length);
+        const active = next(element, 'cuechange');
+        t.mode = 'hidden'; t.mode = 'showing';
+        await active;
+        const changed = next(list, 'change');
+        t.mode = 'hidden'; await changed;
+        await seek(1.25);
+        return log";
+    assert_eq!(cue_script(script), "mode,showing,1,+speech,cues,1,mode,hidden,1,-speech,cues,0");
+}
+
+#[test]
 fn cue_edits_and_transfers_update_paused_tracks() {
     let script = "await seek(.5);
         const other = film.addTextTrack('subtitles'), active = track.activeCues;

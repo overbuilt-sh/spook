@@ -2,7 +2,7 @@
 //! again. All tabs share one limit, and those that were left first go first.
 
 use super::Shown;
-use spook_bindings::{Filled, Spot, fill_in, filled};
+use spook_bindings::{Filled, FormSource, Spot, fill_in, filled, has_custom_state, restore_custom};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -123,6 +123,7 @@ pub struct Remains {
     pub title: String,
     /// What the user filled in, and how far boxes were scrolled.
     filled: Vec<Filled>,
+    source: Option<FormSource>,
     scrolled: Vec<(Spot, [f32; 2])>,
 }
 
@@ -142,6 +143,7 @@ impl Shown {
         self.remains.replace(Remains {
             title: self.title.clone(),
             filled: filled(&document, root),
+            source: self.scripts.as_ref().and_then(|s| FormSource::of(&s.world.window(&s.vm))),
             scrolled: offsets.into_iter().filter_map(spot).collect(),
         });
     }
@@ -158,11 +160,20 @@ impl Shown {
     pub(super) fn fill_in(&mut self, is_complete: bool) {
         let root = self.view.root;
         if !std::mem::replace(&mut self.is_filled, true) || is_complete {
-            let mut left = self.remains.borrow_mut();
-            fill_in(&mut self.view.document.borrow_mut(), root, &mut left.filled);
+            let mut controls = std::mem::take(&mut self.remains.borrow_mut().filled);
+            fill_in(&mut self.view.document.borrow_mut(), root, &mut controls);
+            if has_custom_state(&controls)
+                && let Some(scripts) = &mut self.scripts
+                && let Some(source) = FormSource::of(&scripts.world.window(&scripts.vm))
+                && self.remains.borrow().source == Some(source)
+            {
+                scripts.world.task(&mut scripts.vm, |cx| restore_custom(cx, root, &mut controls));
+            }
+            if !is_complete {
+                self.remains.borrow_mut().filled = controls;
+            }
         }
         if is_complete {
-            self.remains.borrow_mut().filled = Vec::new();
             let scrolled = std::mem::take(&mut self.remains.borrow_mut().scrolled);
             for (spot, offset) in scrolled {
                 let node = spot.find(&self.view.document.borrow(), root);

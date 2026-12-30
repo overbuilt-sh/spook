@@ -2843,6 +2843,44 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn keyboard_scroll_regions_follow_overflow_and_child_focusability() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<button id=start>Start</button>
+        <div id=panel style="height:40px;overflow:scroll"><div id=item style="height:25px"></div></div>
+        <button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    let press = |page: &mut Page, shift| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        page.evaluate("document.activeElement.id").unwrap()
+    };
+    let focus = "start.focus(); panel.focus(); document.activeElement.id";
+    assert_eq!(page.evaluate(focus).unwrap(), "start");
+    page.evaluate("item.style.height='120px'").unwrap();
+    assert_eq!(page.evaluate(focus).unwrap(), "panel");
+    assert_eq!(page.evaluate("panel.tabIndex").unwrap(), "-1");
+    assert_eq!(press(&mut page, false), "end");
+    assert_eq!(press(&mut page, true), "panel");
+    page.evaluate("item.innerHTML='<button id=child>Go</button>'; panel.style.overflow='auto'").unwrap();
+    assert_eq!(page.evaluate(focus).unwrap(), "panel");
+    page.evaluate("start.focus()").unwrap();
+    assert_eq!(press(&mut page, false), "child");
+    assert_eq!(press(&mut page, true), "start");
+    page.evaluate("child.disabled=true").unwrap();
+    assert_eq!(press(&mut page, false), "panel");
+    for mode in ["hidden", "clip"] {
+        page.evaluate(&format!("panel.style.overflow='{mode}'")).unwrap();
+        assert_eq!(page.evaluate(focus).unwrap(), "start");
+        assert_eq!(press(&mut page, false), "end");
+    }
+}
+
+#[test]
 fn reading_order_tracks_live_layout_without_moving_controls() {
     let mut page = Page::new(700.0, 600.0);
     page.load_html(
@@ -2870,6 +2908,49 @@ fn reading_order_tracks_live_layout_without_moving_controls() {
     assert_eq!(page.evaluate("a.getBoundingClientRect().left === leftBefore").unwrap(), "true");
     for expected in ["d", "a", "b", "c", "start"] {
         assert_eq!(press(&mut page, true), expected);
+    }
+}
+
+#[test]
+fn grid_lanes_reads_overlapping_spanner_through_its_second_lane() {
+    for (axis, size, cross) in [("column", "block", "inline"), ("row", "inline", "block")] {
+        let mut page = Page::new(700.0, 600.0);
+        page.load_html(
+            &format!(
+                r#"<style>
+                main {{ display:grid-lanes; reading-flow:grid-lanes-flow; place-content:start;
+                        grid-template-{axis}s:repeat(3,60px); {cross}-size:180px }}
+                div {{ {size}-size:20px }}
+                </style>
+                <div id=before tabindex=0></div>
+                <main>
+                  <div id=a tabindex=0 style="grid-{axis}:1"></div>
+                  <div id=b tabindex=0 style="grid-{axis}:1; {size}-size:100px"></div>
+                  <div id=s tabindex=0 style="grid-{axis}:1/span 2; margin-{size}-start:-100px"></div>
+                  <div id=c tabindex=0 style="grid-{axis}:3"></div>
+                  <div id=d tabindex=0 style="grid-{axis}:3"></div>
+                  <div id=e tabindex=0 style="grid-{axis}:2"></div>
+                </main>
+                <div id=after tabindex=0></div>"#
+            ),
+            None,
+        );
+        page.wait();
+        page.evaluate("document.getElementById('before').focus()").unwrap();
+        for shift in [false, true] {
+            let modifiers = Modifiers { shift, ..Modifiers::default() };
+            let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+            let order = if shift {
+                ["e", "b", "d", "c", "s", "a", "before"]
+            } else {
+                ["a", "s", "c", "d", "b", "e", "after"]
+            };
+            for expected in order {
+                page.key_pressed(&key);
+                page.key_released(&key);
+                assert_eq!(page.evaluate("document.activeElement.id").unwrap(), expected, "{axis}");
+            }
+        }
     }
 }
 
