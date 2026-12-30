@@ -452,9 +452,9 @@ impl Offsets {
         unit + units(&text[at..], offset - at)
     }
 
-    /// A nonempty range touching either UTF-16 half covers the SVG letter.
+    /// A nonempty range touching either UTF-16 half covers the letter.
     /// `byte` already rounds starts down; round only split ends up.
-    fn svg_end(&self, text: &str, offset: u32) -> usize {
+    fn highlight_end(&self, text: &str, offset: u32) -> usize {
         let at = self.byte(text, offset);
         if let Some(c) = text[at..].chars().next()
             && c.len_utf16() == 2
@@ -1211,8 +1211,8 @@ impl View {
             let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
             let mut to_byte = |node, text: &str, offset, is_end: bool| {
                 let index = offsets.entry(node).or_insert_with(|| Offsets::new(text));
-                if is_end && !texts.of_node.contains_key(&node) && text_around(document, node).is_some() {
-                    index.svg_end(text, offset)
+                if is_end {
+                    index.highlight_end(text, offset)
                 } else {
                     index.byte(text, offset)
                 }
@@ -1298,9 +1298,34 @@ impl View {
                     }
                     let places = sources(&run.text, run.source(document));
                     let last = first + places.last().map_or(0, |(_, source)| *source);
+                    // A combining mark can share all its ink with the base.
+                    // Expand in displayed text (after text-transform), then
+                    // union again so one translucent layer paints only once.
+                    let boundaries = (!run.text.is_ascii()).then(|| {
+                        run.text
+                            .grapheme_indices(true)
+                            .map(|(at, _)| at)
+                            .chain(std::iter::once(run.text.len()))
+                            .collect::<Vec<_>>()
+                    });
+                    let mut pending = 0..0;
                     for part in parts[start..].iter().take_while(|part| part.start <= last) {
-                        add(run.shown_in(&places, part));
+                        let mut shown = run.shown_in(&places, part);
+                        if shown.is_empty() {
+                            continue;
+                        }
+                        if let Some(edges) = &boundaries {
+                            shown.start = edges[edges.partition_point(|&at| at <= shown.start) - 1];
+                            shown.end = edges[edges.partition_point(|&at| at < shown.end)];
+                        }
+                        if shown.start > pending.end {
+                            add(pending);
+                            pending = shown;
+                        } else {
+                            pending.end = pending.end.max(shown.end);
+                        }
                     }
+                    add(pending);
                 }
             }
         });
@@ -1615,9 +1640,9 @@ mod tests {
             let unit = i as u32 * 6;
             assert_eq!(offsets.byte(&text, unit + 2), start + 3);
             assert_eq!(offsets.byte(&text, unit + 3), start + 3);
-            assert_eq!(offsets.svg_end(&text, unit + 2), start + 3);
-            assert_eq!(offsets.svg_end(&text, unit + 3), start + 7);
-            assert_eq!(offsets.svg_end(&text, unit + 4), start + 7);
+            assert_eq!(offsets.highlight_end(&text, unit + 2), start + 3);
+            assert_eq!(offsets.highlight_end(&text, unit + 3), start + 7);
+            assert_eq!(offsets.highlight_end(&text, unit + 4), start + 7);
             assert_eq!(offsets.units(&text, start + 7), unit + 4);
         }
         assert_eq!(offsets.byte(&text, u32::MAX), text.len());

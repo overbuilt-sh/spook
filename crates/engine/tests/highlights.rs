@@ -113,6 +113,71 @@ fn transformed_svg_combining_marks_share_one_highlight_after_live_edits() {
 }
 
 #[test]
+fn html_highlights_cover_either_surrogate_half_without_tinting_neighbors() {
+    let mut page = load(
+        "<style>::highlight(note){background:rgba(255,0,0,.5)}</style><p id=word>A😀B</p>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         const r = span(1,3), h = new Highlight(r); CSS.highlights.set('note', h)",
+    )
+    .unwrap();
+    let whole = draw(&mut page);
+    assert!(whole != plain);
+    page.evaluate("r.setEnd(t,2)").unwrap();
+    assert!(draw(&mut page) == whole);
+    page.evaluate("h.add(span(2,3))").unwrap();
+    assert!(draw(&mut page) == whole);
+    page.evaluate("h.delete(r)").unwrap();
+    assert!(draw(&mut page) == whole);
+    page.evaluate("h.clear(); h.add(span(2,2))").unwrap();
+    assert!(draw(&mut page) == plain);
+    page.evaluate("h.clear(); h.add(span(0,2)); h.add(span(2,4))").unwrap();
+    let adjacent = draw(&mut page);
+    page.evaluate("h.clear(); h.add(span(0,4))").unwrap();
+    assert!(draw(&mut page) == adjacent);
+    assert!(adjacent != whole);
+}
+
+#[test]
+fn html_combining_ranges_union_after_expansion_but_distinct_layers_still_blend() {
+    let mut page = load(
+        "<style>::highlight(a){background:rgba(255,0,0,.5);color:blue}
+         ::highlight(b){background:rgba(0,255,0,.5)}</style><p id=word>Xa\u{301}\u{323}Y</p>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => new StaticRange({
+             startContainer:t, startOffset:i, endContainer:t, endOffset:j
+         });
+         const a = new Highlight(span(1,4)); CSS.highlights.set('a',a)",
+    )
+    .unwrap();
+    let whole = draw(&mut page);
+    assert!(whole != plain);
+    let [left, single, right] = row(&mut page, 2);
+    assert_eq!([left, right], [WHITE; 2]);
+    assert!(single[0] == 255 && (126..=129).contains(&single[1]));
+    page.evaluate("a.clear(); a.add(span(3,4))").unwrap();
+    assert!(draw(&mut page) == whole);
+    page.evaluate("a.add(span(1,2))").unwrap();
+    assert!(draw(&mut page) == whole);
+    page.evaluate("a.add(span(2,4)); a.add(span(1,3))").unwrap();
+    assert!(draw(&mut page) == whole);
+    page.evaluate("CSS.highlights.set('b',new Highlight(span(2,3)))").unwrap();
+    let mixed = row::<3>(&mut page, 2)[1];
+    assert!((126..=129).contains(&mixed[0]) && (189..=193).contains(&mixed[1]));
+    assert!((62..=65).contains(&mixed[2]));
+    page.evaluate("CSS.highlights.delete('b')").unwrap();
+    assert!(draw(&mut page) == whole);
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert!(draw(&mut page) == plain);
+}
+
+#[test]
 fn many_disjoint_svg_highlights_keep_fill_and_selection_on_a_long_label() {
     let mut page = load(
         "<style>text::highlight(tags){fill:red}text::selection{background:white;color:lime}</style>\
