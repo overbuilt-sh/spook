@@ -9,10 +9,14 @@ use crate::svg_selecting::text_around;
 use crate::view::View;
 use spook_accessibility::{Shown as ShownLine, Way};
 use spook_bindings::{Point, Rect, TextPlace, TextStep, TextUnit};
-use spook_css::{Color, ComputedStyle, Display, Float, LineHeight, UserSelect, Viewport, WritingMode};
+use spook_css::background::Shadow;
+use spook_css::decoration::TextDecoration;
+use spook_css::{
+    Color, ComputedStyle, Display, Float, HighlightPaint, LineHeight, UserSelect, Viewport, WritingMode,
+};
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, Origin};
-use spook_svg::Highlights;
+use spook_svg::{Highlight, Highlights};
 use spook_text::{Fonts, TextShaper};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -23,8 +27,110 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Behind selected text, unless the page wants something else.
 pub const SELECTION: Color = Color { r: 76, g: 159, b: 254, a: 110 };
 
+/// Private paint data, never a DOM Range or a registered CSS highlight.
+/// Keep source bytes so rewrapping works without searching for the directive
+/// again or transferring a match to different text after an edit.
+pub(crate) struct Article {
+    nodes: HashMap<NodeId, (String, Vec<Range<usize>>)>,
+}
+
+const ARTICLE_BYTES: usize = 256 * 1024;
+
+impl Article {
+    pub fn capture(document: &Document, laid: &Laid, found: &crate::find::Finds) -> Option<Self> {
+        let mut left = found.matched.len();
+        if left == 0 {
+            return None;
+        }
+        let mut budget = ARTICLE_BYTES;
+        let mut nodes = HashMap::new();
+        for run in &laid.texts().runs {
+            let Some(part) = found.matched.get(&run.address) else { continue };
+            left = left.checked_sub(1)?;
+            let node = run.origin.node;
+            let Some(text) = document.text(node) else { continue };
+            if let std::collections::hash_map::Entry::Vacant(entry) = nodes.entry(node) {
+                budget = budget.checked_sub(text.len())?;
+                entry.insert((text.to_owned(), Vec::new()));
+            }
+            budget = budget.checked_sub(run.text.len())?;
+            let places = sources(&run.text, run.source(document));
+            budget = budget.checked_sub(places.last()?.1)?;
+            let at = |byte| {
+                let index = places.partition_point(|&(shown, _)| shown < byte);
+                run.origin.at as usize + places[index].1
+            };
+            let span = at(part.start)..at(part.end);
+            if !span.is_empty() {
+                nodes.get_mut(&node)?.1.push(span);
+            }
+        }
+        for (_, parts) in nodes.values_mut() {
+            parts.sort_unstable_by_key(|part| part.start);
+            parts.dedup_by(|next, previous| {
+                if next.start > previous.end {
+                    return false;
+                }
+                previous.end = previous.end.max(next.end);
+                true
+            });
+        }
+        (left == 0 && !nodes.is_empty()).then_some(Self { nodes })
+    }
+
+    pub fn paint(&self, view: &View, laid: &Laid, selected: &mut Selected) -> Option<()> {
+        let document = view.document.borrow();
+        let texts = laid.texts();
+        let mut marks = Vec::new();
+        let mut budget = ARTICLE_BYTES;
+        for (&node, (original, parts)) in &self.nodes {
+            if document.text(node)? != original.as_str() {
+                return None;
+            }
+            for &index in texts.of_node.get(&node)? {
+                let run = &texts.runs[index];
+                budget = budget.checked_sub(run.text.len() + 16)?;
+                let first = run.origin.at as usize;
+                let start = parts.partition_point(|part| part.end <= first);
+                if start == parts.len() {
+                    continue;
+                }
+                let places = sources(&run.text, run.source(&document));
+                budget = budget.checked_sub(places.last()?.1)?;
+                let last = first + places.last()?.1;
+                for part in parts[start..].iter().take_while(|part| part.start < last) {
+                    let shown = run.shown_in(&places, part);
+                    if !shown.is_empty() {
+                        if marks.len() == crate::find::MAX_ARTICLE_MARKS {
+                            return None;
+                        }
+                        let mark = run.mark(&view.fonts, shown, crate::find::MARK, Some(crate::find::INK));
+                        marks.push((run.address, mark));
+                    }
+                }
+            }
+        }
+        for (address, mark) in marks {
+            selected.custom.entry(address).or_default().push(mark);
+        }
+        Some(())
+    }
+}
+
 /// Words are looked for in this much text around a place.
 const NEAR: usize = 1000;
+
+/// What a layer does to the lines and emphasis marks that the text has itself:
+/// <https://drafts.csswg.org/css-pseudo-4/#highlight-text>
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OwnLines {
+    /// They look as in the layer below, as the text does.
+    Below,
+    /// They have their own colors, whatever is below.
+    Original,
+    /// They have the color of the text in this layer.
+    Ink(Color),
+}
 
 /// Part of a text that is selected, along its line.
 #[derive(Clone, Copy, Debug)]
@@ -34,8 +140,21 @@ pub struct Mark {
     /// How far it goes beyond the letters above and below, to fill the line.
     pub beyond: f32,
     pub background: Color,
+    /// Whether this is the color of the text below this layer, if that has one.
+    pub background_follows: bool,
     /// The color of the text, if it is another one.
     pub ink: Option<Color>,
+    /// What becomes of the lines that the text has without it.
+    pub own_lines: OwnLines,
+    /// Lines that it adds, as an index into [`Selected::decorations`].
+    pub decoration: Option<usize>,
+    /// Whether these lines have the color of the text below this layer.
+    pub follows_ink: bool,
+    /// Shadows that it adds, as an index into [`Selected::shadows`]. Only the
+    /// intervals of one highlight in a run share them.
+    pub shadow: Option<usize>,
+    /// Whether one of these has the color of the text below this layer.
+    pub shadow_follows: bool,
 }
 
 /// What is selected in a layout, by the address of the text.
@@ -45,6 +164,10 @@ pub struct Selected {
     /// Named highlights, from the lowest layer to the highest. Selection
     /// and find results are still drawn on top of these.
     custom: HashMap<*const Fragment, Vec<Mark>>,
+    /// All intervals of the same highlight in a run share line geometry.
+    pub decorations: Vec<spook_layout::TextLines>,
+    /// The same for shadows, with the color of those that do not say one.
+    pub shadows: Vec<(Rc<[Shadow]>, Color)>,
     /// The same for the text in SVG elements.
     pub highlights: Highlights,
     /// Which text the caret is in, and how far along its line.
@@ -86,6 +209,21 @@ impl Selected {
     pub fn composing(&self, fragment: &Fragment) -> Option<[f32; 2]> {
         self.composing.get(&std::ptr::from_ref(fragment)).copied()
     }
+}
+
+/// The color behind a highlight whose text has the color `ink`.
+fn background_of(paint: &HighlightPaint, ink: Color) -> Color {
+    if paint.background_follows { ink } else { paint.background.unwrap_or(Color::TRANSPARENT) }
+}
+
+/// Whether some of the shadows have the color of the text.
+fn has_ink(shadows: &[Shadow]) -> bool {
+    shadows.iter().any(|shadow| shadow.color.is_none())
+}
+
+/// The lines that a highlight adds, if it has any.
+fn added_lines(paint: &HighlightPaint) -> Option<&TextDecoration> {
+    paint.decoration.as_ref().filter(|own| own.lines.under || own.lines.over || own.lines.through)
 }
 
 /// A piece of the text of a document in a line.
@@ -182,7 +320,10 @@ impl Run {
     }
 
     fn mark(&self, fonts: &Fonts, shown: Range<usize>, background: Color, ink: Option<Color>) -> Mark {
-        let [from, to] = self.extent(fonts, shown);
+        self.mark_at(self.extent(fonts, shown), background, ink)
+    }
+
+    fn mark_at(&self, [from, to]: [f32; 2], background: Color, ink: Option<Color>) -> Mark {
         let line = match self.style.line_height {
             LineHeight::Normal => 0.0,
             LineHeight::Number(n) => n * self.style.font_size,
@@ -191,7 +332,20 @@ impl Run {
         // Not so far that it looks as if other lines were selected.
         let height = self.sides()[1];
         let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
-        Mark { from, to, beyond, background, ink }
+        let own_lines = OwnLines::Original;
+        Mark {
+            from,
+            to,
+            beyond,
+            background,
+            background_follows: false,
+            ink,
+            own_lines,
+            decoration: None,
+            follows_ink: false,
+            shadow: None,
+            shadow_follows: false,
+        }
     }
 
     /// The end of a letter that is nearest to a place on the line, and the
@@ -287,7 +441,9 @@ fn sources(text: &str, source: &str) -> Vec<(usize, usize)> {
         if at < covered {
             continue;
         }
-        let is_same = |s: char| s == c || (s.is_whitespace() && c.is_whitespace());
+        // A discarded space cannot be the source of a following NBSP.
+        // Layout converts tabs and segment breaks to ordinary or full-width spaces.
+        let is_same = |s: char| s == c || (s.is_ascii_whitespace() && matches!(c, ' ' | '\u{3000}'));
         while rest.next_if(|(_, s)| !is_same(*s) && (s.is_ascii_whitespace() || *s == '\u{ad}')).is_some() {}
         places.push((at, here(&mut rest)));
         // A hyphen at the end of a line is not in the source.
@@ -302,6 +458,32 @@ fn sources(text: &str, source: &str) -> Vec<(usize, usize)> {
     }
     places.push((text.len(), here(&mut rest)));
     places
+}
+
+/// Index the same positions as Run::until at displayed grapheme boundaries.
+/// Multiple ranges and layers share the shaping and cluster traversal.
+fn highlight_positions(run: &Run, fonts: &Fonts) -> BTreeMap<usize, f32> {
+    let (shaped, clusters) = &*fonts.clusters(&run.style.font(), &run.text, Some(run.rtl));
+    let mut bounds = BTreeMap::new();
+    for own in clusters {
+        let [left, right] = bounds.entry(own.start).or_insert([own.left, own.right]);
+        *left = left.min(own.left);
+        *right = right.max(own.right);
+    }
+    let mut positions = BTreeMap::new();
+    let mut parts = bounds.into_iter().peekable();
+    while let Some((start, [left, right])) = parts.next() {
+        let end = parts.peek().map_or(run.text.len(), |p| p.0);
+        let part = &run.text[start..end];
+        let count = part.graphemes(true).count() as f32;
+        let before = if run.rtl { shaped.width - right } else { left };
+        for (i, (at, _)) in part.grapheme_indices(true).enumerate() {
+            positions.insert(start + at, before + (right - left) * i as f32 / count);
+        }
+    }
+    positions.insert(0, 0.0);
+    positions.insert(run.text.len(), run.sides()[0]);
+    positions
 }
 
 /// How many UTF-16 units come before a byte.
@@ -322,6 +504,58 @@ fn byte(text: &str, offset: u32) -> usize {
         is_there
     };
     text.char_indices().find(is_it).map_or(text.len(), |(at, _)| at)
+}
+
+/// Sparse UTF-8/UTF-16 checkpoints shared by all ranges on a node during
+/// one paint. ASCII needs no table; other lookups scan at most one block.
+struct Offsets(Vec<(usize, u32)>);
+
+impl Offsets {
+    fn new(text: &str) -> Self {
+        let mut checkpoints = Vec::new();
+        if !text.is_ascii() {
+            let mut unit = 0;
+            for (i, (at, c)) in text.char_indices().enumerate() {
+                if i % 128 == 0 {
+                    checkpoints.push((at, unit));
+                }
+                unit += c.len_utf16() as u32;
+            }
+        }
+        Self(checkpoints)
+    }
+
+    fn byte(&self, text: &str, offset: u32) -> usize {
+        let i = self.0.partition_point(|&(_, unit)| unit <= offset);
+        if i == 0 {
+            return (offset as usize).min(text.len());
+        }
+        let (at, unit) = self.0[i - 1];
+        let end = self.0.get(i).map_or(text.len(), |p| p.0);
+        at + byte(&text[at..end], offset - unit)
+    }
+
+    fn units(&self, text: &str, offset: usize) -> u32 {
+        let i = self.0.partition_point(|&(at, _)| at <= offset);
+        if i == 0 {
+            return offset as u32;
+        }
+        let (at, unit) = self.0[i - 1];
+        unit + units(&text[at..], offset - at)
+    }
+
+    /// A nonempty range touching either UTF-16 half covers the letter.
+    /// `byte` already rounds starts down; round only split ends up.
+    fn highlight_end(&self, text: &str, offset: u32) -> usize {
+        let at = self.byte(text, offset);
+        if let Some(c) = text[at..].chars().next()
+            && c.len_utf16() == 2
+            && self.units(text, at) < offset
+        {
+            return at + c.len_utf8();
+        }
+        at
+    }
 }
 
 impl Texts {
@@ -565,6 +799,16 @@ fn next_after(document: &Document, mut node: NodeId, leave: &mut dyn FnMut(NodeI
 /// Goes through everything between two places, in the order of the tree.
 /// Shadow trees come before what else is in their hosts.
 fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(Visit)) {
+    visit_with(document, start, end, |_, text, offset, _| byte(text, offset), visitor);
+}
+
+fn visit_with(
+    document: &Document,
+    start: Point,
+    end: Point,
+    mut to_byte: impl FnMut(NodeId, &str, u32, bool) -> usize,
+    visitor: &mut dyn FnMut(Visit),
+) {
     let after = |(node, offset): Point| {
         if offset == 0 {
             return first_inside(document, node).or_else(|| next_after(document, node, &mut |_| {}));
@@ -576,7 +820,8 @@ fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(
         })
     };
     let length = |node: NodeId| document.text(node).map(str::len);
-    let place = |(node, offset): Point| document.text(node).map(|text| byte(text, offset));
+    let from = document.text(start.0).map(|text| to_byte(start.0, text, start.1, false));
+    let to = document.text(end.0).map(|text| to_byte(end.0, text, end.1, true));
     let first = if length(start.0).is_some() { Some(start.0) } else { after(start) };
     // The end of a text is in it, and that of anything else is after it.
     let (last, stop) = if length(end.0).is_some() { (Some(end.0), None) } else { (None, after(end)) };
@@ -587,8 +832,8 @@ fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(
     loop {
         match length(node) {
             Some(length) => {
-                let from = place(start).filter(|_| node == start.0).unwrap_or(0);
-                let to = place(end).filter(|_| node == end.0).unwrap_or(length);
+                let from = from.filter(|_| node == start.0).unwrap_or(0);
+                let to = to.filter(|_| node == end.0).unwrap_or(length);
                 visitor(Visit::Text(node, from..to.max(from)));
             }
             None => visitor(Visit::Enter(node)),
@@ -1051,16 +1296,24 @@ impl View {
         let registry = self.custom_highlights.borrow();
         let Some(registry) = registry.as_ref() else { return };
         let styles = self.styles.borrow();
-        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let font_units = |font: &_, unit| self.fonts.unit(font, unit);
+        let has_text = |node| texts.of_node.contains_key(&node) || text_around(document, node).is_some();
+        let mut offsets = HashMap::new();
+        let mut positions = HashMap::new();
+        let mut mappings = HashMap::new();
         registry.for_each_layer(document, self.root, |name, ranges| {
             let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
+            let mut to_byte = |node, text: &str, offset, is_end: bool| {
+                let index = offsets.entry(node).or_insert_with(|| Offsets::new(text));
+                if is_end { index.highlight_end(text, offset) } else { index.byte(text, offset) }
+            };
             for &(start, end) in ranges {
                 // Most editor annotations stay within one text node.
                 if start.0 == end.0
                     && let Some(text) = document.text(start.0)
                 {
-                    let part = byte(text, start.1)..byte(text, end.1);
-                    if !part.is_empty() && texts.of_node.contains_key(&start.0) {
+                    let part = to_byte(start.0, text, start.1, false)..to_byte(end.0, text, end.1, true);
+                    if !part.is_empty() && has_text(start.0) {
                         spans.entry(start.0).or_default().push(part);
                     }
                     continue;
@@ -1068,15 +1321,16 @@ impl View {
                 // A DOM range cannot select the contents of a shadow root
                 // merely by spanning its host.
                 let tree = document.root_of(start.0);
-                visit(document, start, end, &mut |visit| {
+                visit_with(document, start, end, &mut to_byte, &mut |visit| {
                     let Visit::Text(node, part) = visit else { return };
-                    let visible = !part.is_empty() && texts.of_node.contains_key(&node);
+                    let visible = !part.is_empty() && has_text(node);
                     if visible && document.root_of(node) == tree {
                         spans.entry(node).or_default().push(part);
                     }
                 });
             }
             let mut colors = HashMap::new();
+            let mut svg_colors = HashMap::new();
             for (node, mut parts) in spans {
                 parts.sort_unstable_by_key(|part| part.start);
                 parts.dedup_by(|next, previous| {
@@ -1086,24 +1340,83 @@ impl View {
                     previous.end = previous.end.max(next.end);
                     true
                 });
+                let Some(indices) = texts.of_node.get(&node) else {
+                    // SVG positions glyphs in its own coordinate system. Keep
+                    // offsets in the same units as the SVG letter origins.
+                    let Some(element) = document.parent(node) else { continue };
+                    let own = svg_colors
+                        .entry(element)
+                        .or_insert_with(|| styles.svg_highlight(document, element, Some(name), &font_units));
+                    let Some([background, ink]) = *own else { continue };
+                    let background = background.unwrap_or(Color::TRANSPARENT);
+                    if background.a != 0 || ink.is_some() {
+                        let text = document.text(node).unwrap_or("");
+                        let index = offsets.entry(node).or_insert_with(|| Offsets::new(text));
+                        let at = |offset| index.units(text, offset);
+                        let ranges = parts.iter().map(|p| at(p.start)..at(p.end)).collect();
+                        let layer = Highlight { ranges, background, ink, selection: false };
+                        selected.highlights.entry(node).or_default().push(layer);
+                    }
+                    continue;
+                };
                 let length = document.text(node).map_or(0, str::len);
-                for &index in &texts.of_node[&node] {
+                for &index in indices {
                     let run = &texts.runs[index];
                     let Some(element) = run.element else { continue };
                     let own = colors.entry(element).or_insert_with(|| {
                         if document.element(element)?.is_text_control() {
                             return None;
                         }
-                        styles.highlight(document, element, name, &units)
+                        styles.highlight_paint(document, element, Some(name), &font_units)
                     });
-                    let Some([background, ink]) = *own else { continue };
-                    let background = background.unwrap_or(Color::TRANSPARENT);
-                    if background.a == 0 && ink.is_none() {
+                    let Some(paint) = own.as_ref() else { continue };
+                    // currentColor is the color of whichever layer is below.
+                    let ink = paint.ink.filter(|_| !paint.follows);
+                    let background = background_of(paint, ink.unwrap_or(run.style.color));
+                    let background_follows = paint.background_follows && ink.is_none();
+                    let decoration = added_lines(paint);
+                    let shadows = paint.shadows.as_ref();
+                    let is_seen = background.a != 0 || background_follows || ink.is_some();
+                    if !is_seen && decoration.is_none() && shadows.is_none() {
                         continue;
                     }
+                    let (mut geometry, mut shadow) = (None, None);
                     let mut add = |shown: Range<usize>| {
                         if !shown.is_empty() {
-                            let mark = run.mark(&self.fonts, shown, background, ink);
+                            if let Some(own) = decoration
+                                && geometry.is_none()
+                            {
+                                let fonts = &*self.fonts;
+                                let lines = spook_layout::highlight_lines(&run.style, own, ink, fonts);
+                                geometry = Some(selected.decorations.len());
+                                selected.decorations.push(lines);
+                            }
+                            if let Some(list) = shadows
+                                && shadow.is_none()
+                            {
+                                shadow = Some(selected.shadows.len());
+                                selected.shadows.push((list.clone(), ink.unwrap_or(run.style.color)));
+                            }
+                            let length = run.sides()[0];
+                            let extent = if shown == (0..run.text.len()) {
+                                [0.0, length]
+                            } else {
+                                let edges = positions
+                                    .entry(index)
+                                    .or_insert_with(|| highlight_positions(run, &self.fonts));
+                                // Leading invisible characters can have no glyph.
+                                let at = |i| edges.range(..=i).next_back().map_or(0.0, |(_, x)| *x);
+                                let (from, to) = (at(shown.start), at(shown.end));
+                                if run.rtl { [length - to, length - from] } else { [from, to] }
+                            };
+                            let mut mark = run.mark_at(extent, background, ink);
+                            mark.background_follows = background_follows;
+                            mark.own_lines = ink.map_or(OwnLines::Below, OwnLines::Ink);
+                            mark.decoration = geometry;
+                            mark.follows_ink =
+                                ink.is_none() && decoration.is_some_and(|own| own.color.is_none());
+                            mark.shadow = shadow;
+                            mark.shadow_follows = ink.is_none() && shadows.is_some_and(|own| has_ink(own));
                             selected.custom.entry(run.address).or_default().push(mark);
                         }
                     };
@@ -1114,11 +1427,39 @@ impl View {
                         add(0..run.text.len());
                         continue;
                     }
-                    let places = sources(&run.text, run.source(document));
+                    let (places, boundaries) = mappings.entry(index).or_insert_with(|| {
+                        let places = sources(&run.text, run.source(document));
+                        let boundaries = (!run.text.is_ascii()).then(|| {
+                            run.text
+                                .grapheme_indices(true)
+                                .map(|(at, _)| at)
+                                .chain(std::iter::once(run.text.len()))
+                                .collect::<Vec<_>>()
+                        });
+                        (places, boundaries)
+                    });
                     let last = first + places.last().map_or(0, |(_, source)| *source);
+                    // A combining mark can share all its ink with the base.
+                    // Expand in displayed text (after text-transform), then
+                    // union again so one translucent layer paints only once.
+                    let mut pending = 0..0;
                     for part in parts[start..].iter().take_while(|part| part.start <= last) {
-                        add(run.shown_in(&places, part));
+                        let mut shown = run.shown_in(places, part);
+                        if shown.is_empty() {
+                            continue;
+                        }
+                        if let Some(edges) = boundaries.as_ref() {
+                            shown.start = edges[edges.partition_point(|&at| at <= shown.start) - 1];
+                            shown.end = edges[edges.partition_point(|&at| at < shown.end)];
+                        }
+                        if shown.start > pending.end {
+                            add(pending);
+                            pending = shown;
+                        } else {
+                            pending.end = pending.end.max(shown.end);
+                        }
                     }
+                    add(pending);
                 }
             }
         });
@@ -1151,14 +1492,7 @@ impl View {
         }
         let Some((start, end)) = shown.range else { return selected };
         let styles = self.styles.borrow();
-        let mut colors: HashMap<Option<NodeId>, (Color, Option<Color>)> = HashMap::new();
-        let mut color_of = |element: Option<NodeId>| {
-            *colors.entry(element).or_insert_with(|| {
-                let units = |font: &_, unit| self.fonts.unit(font, unit);
-                let own = element.and_then(|node| styles.selection(document, node, &units));
-                own.map_or((SELECTION, None), |[behind, ink]| (behind, Some(ink)))
-            })
-        };
+        let mut paints: HashMap<Option<NodeId>, Option<HighlightPaint>> = HashMap::new();
         visit(document, start, end, &mut |visit| {
             let Visit::Text(node, part) = visit else { return };
             if document.is_inert(node) {
@@ -1170,9 +1504,16 @@ impl View {
                 let is_off = |style: &Rc<ComputedStyle>| style.used_user_select == UserSelect::None;
                 if !part.is_empty() && !styles.map().get(&parent).is_none_or(is_off) {
                     let text = document.text(node).unwrap_or("");
-                    let (background, _) = color_of(Some(parent));
+                    let font_units = |font: &_, unit| self.fonts.unit(font, unit);
+                    let own = styles.svg_highlight(document, parent, None, &font_units);
+                    let [background, ink] = own.unwrap_or([Some(SELECTION), None]);
                     let units = units(text, part.start)..units(text, part.end);
-                    selected.highlights.insert(node, (units, background));
+                    selected.highlights.entry(node).or_default().push(Highlight {
+                        ranges: vec![units],
+                        background: background.unwrap_or(Color::TRANSPARENT),
+                        ink,
+                        selection: true,
+                    });
                 }
                 return;
             }
@@ -1181,11 +1522,52 @@ impl View {
                 if shown.is_empty() {
                     continue;
                 }
-                let (background, ink) = color_of(run.element);
+                let paint = paints.entry(run.element).or_insert_with(|| {
+                    let units = |font: &_, unit| self.fonts.unit(font, unit);
+                    styles.highlight_paint(document, run.element?, None, &units)
+                });
+                let Some(paint) = paint else {
+                    let mut mark = run.mark(&self.fonts, shown, SELECTION, None);
+                    mark.own_lines = OwnLines::Below;
+                    selected.marks.insert(run.address, mark);
+                    continue;
+                };
                 let custom = selected.custom.get(&run.address);
                 let colored = custom.is_some_and(|marks| marks.iter().any(|mark| mark.ink.is_some()));
-                let ink = ink.filter(|ink| *ink != run.style.color || colored);
-                selected.marks.insert(run.address, run.mark(&self.fonts, shown, background, ink));
+                // A rule with neither color leaves both as they are by default.
+                let is_default = paint.background.is_none() && paint.ink.is_none();
+                let follows = paint.follows || is_default;
+                // Without a color of its own it shows that of the element, even
+                // above a highlight. Only currentColor asks for what is below.
+                let (ink, own_lines) = match paint.ink {
+                    _ if follows => (None, OwnLines::Below),
+                    Some(ink) => (Some(ink), OwnLines::Ink(ink)),
+                    None => {
+                        let own = run.element.and_then(|node| styles.map().get(&node));
+                        (own.map(|style| style.color), OwnLines::Original)
+                    }
+                };
+                let shown_ink = ink.filter(|ink| *ink != run.style.color || colored);
+                let background = match is_default {
+                    true => SELECTION,
+                    false => background_of(paint, ink.unwrap_or(run.style.color)),
+                };
+                let mut mark = run.mark(&self.fonts, shown, background, shown_ink);
+                mark.background_follows = paint.background_follows && follows;
+                mark.own_lines = own_lines;
+                if let Some(added) = added_lines(paint) {
+                    let ink = paint.ink.filter(|_| !follows);
+                    mark.decoration = Some(selected.decorations.len());
+                    mark.follows_ink = follows && added.color.is_none();
+                    let lines = spook_layout::highlight_lines(&run.style, added, ink, &*self.fonts);
+                    selected.decorations.push(lines);
+                }
+                if let Some(list) = &paint.shadows {
+                    mark.shadow = Some(selected.shadows.len());
+                    mark.shadow_follows = follows && has_ink(list);
+                    selected.shadows.push((list.clone(), ink.unwrap_or(run.style.color)));
+                }
+                selected.marks.insert(run.address, mark);
             }
         });
         selected
@@ -1417,7 +1799,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn highlight_offsets_round_trip_across_multilingual_blocks() {
+        let text = "aé🙂界b".repeat(4096);
+        let offsets = Offsets::new(&text);
+        assert_eq!(offsets.0.len(), 160);
+        for i in (0..4096).rev() {
+            let start = i * 11;
+            let unit = i as u32 * 6;
+            assert_eq!(offsets.byte(&text, unit + 2), start + 3);
+            assert_eq!(offsets.byte(&text, unit + 3), start + 3);
+            assert_eq!(offsets.highlight_end(&text, unit + 2), start + 3);
+            assert_eq!(offsets.highlight_end(&text, unit + 3), start + 7);
+            assert_eq!(offsets.highlight_end(&text, unit + 4), start + 7);
+            assert_eq!(offsets.units(&text, start + 7), unit + 4);
+        }
+        assert_eq!(offsets.byte(&text, u32::MAX), text.len());
+    }
+
+    #[test]
     fn letters_know_where_they_come_from() {
+        assert_eq!(sources("a \u{a0}b", "a  \u{a0}b"), [(0, 0), (1, 1), (2, 3), (4, 5), (5, 6)]);
         assert_eq!(sources("ab", "abc"), [(0, 0), (1, 1), (2, 2)]);
         assert_eq!(sources("a b", "a \n  b"), [(0, 0), (1, 1), (2, 5), (3, 6)]);
         assert_eq!(sources("AB", "a\u{ad}b"), [(0, 0), (1, 3), (2, 4)]);

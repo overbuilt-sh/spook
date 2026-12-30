@@ -121,6 +121,9 @@ pub struct World {
     /// What stands for pages in other tabs.
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<FastMap<NodeId, Rc<DocumentInfo>>>,
+    pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
+    /// Weak references: a live list holds its form, never the reverse.
+    pub(crate) form_lists: RefCell<HashMap<(NodeId, bool, String), ObjectId>>,
     wrappers: RefCell<Wrappers>,
     /// Those made since the last collection. Collections of new objects keep
     /// all of them, so that they need not look through whole documents.
@@ -299,6 +302,8 @@ impl World {
             nothing: Rc::new(()),
             windows: RefCell::default(),
             documents: RefCell::default(),
+            form_past_names: RefCell::default(),
+            form_lists: RefCell::default(),
             wrappers: RefCell::default(),
             new_wrappers: RefCell::default(),
             is_partial: Cell::default(),
@@ -565,6 +570,7 @@ impl World {
         self.sockets.close(|realm| realm == window.realm);
         self.sources.close(|realm| realm == window.realm);
         self.players.close(|realm| realm == window.realm);
+        self.players.discard_callbacks(|callback| vm.realm_of(callback) == Some(window.realm));
         vm.release_realm(window.realm);
     }
 
@@ -609,8 +615,13 @@ impl World {
             let owner = document.owner(node);
             (owner, document.base(owner).map(str::to_owned))
         };
-        let base = base.and_then(|href| address.join(&href).ok());
-        let is_allowed = |base: &Url| self.info(owner).policies().would_allow_base(base);
+        // Parse the first href against the fallback, never against itself.
+        // https://html.spec.whatwg.org/multipage/semantics.html#set-the-frozen-base-url
+        let base = base.and_then(|href| self.resolve_against(owner, &address, &href));
+        let is_allowed = |base: &Url| {
+            !matches!(base.scheme(), "data" | "javascript")
+                && self.info(owner).policies().would_allow_base(base)
+        };
         base.filter(is_allowed).unwrap_or(address)
     }
 
@@ -618,6 +629,10 @@ impl World {
     /// document's encoding:
     /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#encoding-parsing-a-url>
     pub fn resolve(&self, node: NodeId, address: &str) -> Option<Url> {
+        self.resolve_against(node, &self.base_url(node), address)
+    }
+
+    pub(crate) fn resolve_against(&self, node: NodeId, base: &Url, address: &str) -> Option<Url> {
         let encoding = self.info(node).encoding.get().for_output();
         if encoding != Encoding::Utf8 {
             let encode: &dyn Fn(&str) -> Cow<'_, [u8]> = &|query| {
@@ -626,10 +641,9 @@ impl World {
                 };
                 Cow::Owned(spook_encoding::encode(encoding, query, replace))
             };
-            let base = self.base_url(node);
-            return Url::options().base_url(Some(&base)).encoding_override(Some(encode)).parse(address).ok();
+            return Url::options().base_url(Some(base)).encoding_override(Some(encode)).parse(address).ok();
         }
-        self.resolve_utf8(node, address)
+        base.join(address).ok()
     }
 
     /// An address for an interface that does not care about the document's
@@ -786,6 +800,7 @@ impl World {
                 if let Some(object) = wrappers.get(id) {
                     tracer.object(object);
                     self.reactions.trace_node(id, tracer);
+                    self.players.trace_node(id, tracer);
                 }
                 self.observers.trace_node(id, tracer);
                 self.watchers.trace_node(id, tracer);
@@ -802,6 +817,7 @@ impl World {
 
     fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
         self.new_wrappers.borrow_mut().clear();
+        self.form_lists.borrow_mut().retain(|_, list| is_live(*list));
         if !self.is_partial.get() {
             self.reactions.collected(is_live);
             self.wrappers.borrow_mut().retain(is_live);
@@ -838,6 +854,7 @@ impl World {
             self.documents.borrow_mut().remove(root);
         }
         *doomed = unused;
+        self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);
@@ -1110,7 +1127,14 @@ impl World {
                     next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
                 let timeout = vm.next_timeout().map(|end| end.saturating_duration_since(Instant::now()));
                 let idle = self.idle.next(self).map(|wait| Duration::from_secs_f64(wait / 1000.0));
-                return timer.into_iter().chain(timeout).chain(idle).chain(self.scheduler.next(self)).min();
+                let stall = self.players.check_stalls(self);
+                return timer
+                    .into_iter()
+                    .chain(timeout)
+                    .chain(idle)
+                    .chain(stall)
+                    .chain(self.scheduler.next(self))
+                    .min();
             }
             if is_enough() {
                 return Some(Duration::ZERO);
@@ -1123,9 +1147,18 @@ impl World {
     pub fn visibility_changed(&self) {
         for window in self.open_windows() {
             let document = window.document.get();
+            let visible = !window.view.is_hidden();
+            if visible {
+                window.pending_visibility.set(window.pending_visibility.get() + 1);
+            }
             self.queue_for(Some(&window), Vec::new(), move |cx, _| {
                 crate::animations::transition::visibility_changed(cx);
                 crate::dom::events::fire_at(cx, document, "visibilitychange", true, false);
+                if visible {
+                    let window = cx.window();
+                    window.pending_visibility.set(window.pending_visibility.get().saturating_sub(1));
+                    crate::html::media::visibility_changed(cx, document);
+                }
             });
         }
     }
@@ -1191,11 +1224,14 @@ impl World {
         if self.document.borrow().has_animations() {
             crate::svg::smil::update(self);
         }
-        if !self.frames.borrow().is_empty() {
+        if !self.frames.borrow().is_empty() || self.wants_video_frame() {
             self.task(vm, crate::html::timers::run_frames);
         }
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);
+        }
+        if self.players.may_have_to_pause(self) {
+            self.task(vm, crate::html::media::pause_hidden);
         }
         for window in &windows {
             if window.loads.has_lazy() {
@@ -1276,7 +1312,13 @@ impl World {
             has_new |= !has_begun && !rendering::is_blocked(self, &window);
             has_any |= has_begun;
         }
-        has_new || has_any && !self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now())
+        has_new
+            || has_any && (!self.frames.borrow().is_empty() || self.wants_video_frame())
+            || self.smil.is_due(self.precise_now())
+    }
+
+    pub(crate) fn wants_video_frame(&self) -> bool {
+        !self.embedder.is_hidden() && self.players.wants_video_frame(self)
     }
 
     /// How long the animations of SVG can wait for a frame, unless they want
@@ -1419,6 +1461,18 @@ impl Cx<'_> {
             }
             Err(_) => None,
         }
+    }
+
+    /// Does several things as one script would: microtasks wait until all of
+    /// them are done, and then run unless a script is still running.
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#prepare-to-run-script>
+    pub fn as_script<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let depth = self.world.depth.get();
+        self.world.depth.set(depth + 1);
+        let result = f(self);
+        self.world.depth.set(depth);
+        self.checkpoint_if_done();
+        result
     }
 
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#clean-up-after-running-script>

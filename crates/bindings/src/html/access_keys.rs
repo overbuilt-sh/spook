@@ -4,7 +4,7 @@
 use super::input::{Key, window_in_use};
 use super::{activation, assist, focus};
 use crate::webidl::Cx;
-use spook_dom::{Document, Element, NodeId};
+use spook_dom::{Document, Element, Namespace, NodeId};
 
 /// The character that such a key stands for, if it is pressed with what
 /// [`Element::access_key_label`] says.
@@ -35,6 +35,16 @@ pub fn is_one(document: &Document, root: NodeId, key: &Key) -> bool {
     letter(key).is_some_and(|letter| all_for(document, root, letter).next().is_some())
 }
 
+/// The hidden attribute blocks access keys even when author CSS displays the
+/// element. It does not change the assigned key or its label.
+fn eligible(document: &Document, node: NodeId) -> bool {
+    !document.is_disabled(node)
+        && !document.is_inert(node)
+        && !std::iter::once(node).chain(document.ancestors(node)).any(|id| {
+            document.element(id).is_some_and(|e| e.namespace == Namespace::Html && e.attr("hidden").is_some())
+        })
+}
+
 /// Presses what a key is for. If that is more than one thing, it only goes from
 /// one to the next.
 pub fn press(cx: &mut Cx, key: &Key) -> bool {
@@ -42,21 +52,31 @@ pub fn press(cx: &mut Cx, key: &Key) -> bool {
     let root = window_in_use(cx).document.get();
     let mut found: Vec<NodeId> = {
         let document = cx.world.document.borrow();
-        let can = |node: &NodeId| !document.is_disabled(*node) && !document.is_inert(*node);
-        all_for(&document, root, letter).filter(can).collect()
+        all_for(&document, root, letter).filter(|node| eligible(&document, *node)).collect()
     };
     found.retain(|node| focus::is_visible(cx, *node));
     match found[..] {
         [] => return false,
         [one] => {
+            // Access keys use modifiers that normally leave pointer modality
+            // alone. A matched command can move focus again from a listener.
+            cx.world.input.focused_by_mouse.set(false);
             assist::take_focus(cx, one);
-            activation::press(cx, one);
+            // Focus handlers can remove the command or hide its container.
+            let available = {
+                let document = cx.world.document.borrow();
+                document.root_of(one) == root && eligible(&document, one)
+            };
+            if available && focus::is_visible(cx, one) {
+                activation::press(cx, one);
+            }
         }
         _ => {
             let focused = cx.world.document.borrow().interaction().focused;
             let at = found.iter().position(|node| Some(*node) == focused).map_or(0, |at| at + 1);
             let next = found.iter().cycle().skip(at).take(found.len()).copied();
             if let Some(next) = next.into_iter().find(|node| focus::is_focusable(cx, *node)) {
+                cx.world.input.focused_by_mouse.set(false);
                 assist::take_focus(cx, next);
             }
         }

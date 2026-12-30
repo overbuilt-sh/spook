@@ -162,17 +162,20 @@ pub fn is_same_document(a: &Url, b: &Url) -> bool {
 /// Goes to another part of this window's document:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid>
 ///
-/// `asks` says whether its scripts may hear of that before.
-pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, asks: bool) {
+/// `is_own` says whether a document of the same origin asks for that. Others must
+/// not find out from the length of the history that they guessed the address.
+pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, is_own: bool) {
     let Trip { kind, own, .. } = trip.clone();
     let window = cx.window();
     // Loading what is shown already gets no entry of its own.
-    let is_same = url == self::url(cx) || window.navigable.is_initial.get();
+    let is_same = (is_own && url == self::url(cx)) || window.navigable.is_initial.get();
     let kind = kind.unwrap_or(if is_same { Kind::Replace } else { Kind::New });
+    // Links and Location carry Navigation API state, but not classic history
+    // state. navigation.navigate supplies its own serialized value.
+    let own = own.or_else(|| window.navigable.entries.current()?.own);
     let going = Going { own: own.clone(), ..Going::to(url.clone(), kind.clone(), true) }.by(&trip);
-    if !asks || navigation::may_go(cx, &window, going) {
+    if navigation::may_go(cx, &window, going) {
         history::update(cx, url, &kind, None, own, true);
-        focus_target(cx);
     }
 }
 
@@ -183,13 +186,21 @@ pub fn navigate(cx: &mut Cx, url: Url, replace: bool) {
 }
 
 /// The document has another address now, which may differ in its fragment.
-pub fn moved(cx: &mut Cx, url: Url) {
+pub fn moved(cx: &mut Cx, url: Url) -> (Url, Url) {
     let window = cx.window();
     let document = window.document.get();
     let old = cx.world.info(document).url.replace(url.clone());
-    set_target(cx, &url);
+    set_target(cx, document, &url);
+    (old, url)
+}
+
+pub fn queue_hashchange(cx: &Cx, (old, url): (Url, Url)) {
     if old.fragment() != url.fragment() {
+        let stream = cx.window().scripts.rewrites.get();
         cx.queue(Vec::new(), move |cx, _| {
+            if cx.window().scripts.rewrites.get() != stream {
+                return;
+            }
             let fields =
                 [("oldURL", cx.vm.new_string(old.as_str())), ("newURL", cx.vm.new_string(url.as_str()))];
             let event = events::create(cx, "HashChangeEvent", "hashchange", [false; 3], &fields);
@@ -199,37 +210,65 @@ pub fn moved(cx: &mut Cx, url: Url) {
     }
 }
 
-/// The part of a document that an address points at:
+pub enum FragmentTarget {
+    Element(NodeId),
+    Top,
+    Missing,
+}
+
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#find-a-potential-indicated-element>
-pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId> {
-    let fragment = url.fragment().filter(|fragment| !fragment.is_empty())?;
-    let is_anchor = |node: &NodeId, name: &str| {
-        document.element(*node).is_some_and(|e| e.is_html("a") && e.attr("name") == Some(name))
-    };
+pub fn fragment_target(document: &Document, root: NodeId, fragment: &str) -> FragmentTarget {
+    if fragment.is_empty() {
+        return FragmentTarget::Top;
+    }
+    // Within each spelling any ID beats even an earlier named anchor. Use
+    // the name index so a parser waiting for a target needn't scan the page.
     let find = |name: &str| {
-        let by_id = document.element_by_id(root, name);
-        by_id.or_else(|| document.descendants(root).find(|node| is_anchor(node, name)))
+        let mut anchor = None;
+        for node in document.elements_named(root, name) {
+            let Some(element) = document.element(node) else { continue };
+            if element.attr("id") == Some(name) {
+                return Some(node);
+            }
+            if anchor.is_none() && element.is_html("a") && element.attr("name") == Some(name) {
+                anchor = Some(node);
+            }
+        }
+        anchor
     };
-    find(fragment).or_else(|| find(&percent_decode(fragment)))
+    if let Some(node) = find(fragment) {
+        return FragmentTarget::Element(node);
+    }
+    let decoded = fragment.contains('%').then(|| percent_decode(fragment));
+    if let Some(node) = decoded.as_deref().and_then(find) {
+        return FragmentTarget::Element(node);
+    }
+    let name = decoded.as_deref().unwrap_or(fragment);
+    if name.eq_ignore_ascii_case("top") { FragmentTarget::Top } else { FragmentTarget::Missing }
+}
+
+pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId> {
+    match fragment_target(document, root, url.fragment()?) {
+        FragmentTarget::Element(node) => Some(node),
+        FragmentTarget::Top | FragmentTarget::Missing => None,
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#scrolling-to-a-fragment>
-fn set_target(cx: &Cx, url: &Url) {
-    let root = cx.window().document.get();
+pub(super) fn set_target(cx: &Cx, root: NodeId, url: &Url) -> bool {
     let mut document = cx.world.document.borrow_mut();
     let target = indicated(&document, root, url);
     let interaction = Interaction { target, ..document.interaction() };
     document.set_interaction(interaction);
+    target.is_some()
 }
 
 /// Has the keyboard go on from there, which is what links that skip something
 /// are for.
-fn focus_target(cx: &mut Cx) {
+pub(super) fn focus_target(cx: &mut Cx, entry: &str) {
     let target = cx.world.document.borrow().interaction().target;
     let Some(target) = target else { return };
-    let to = focus::delegate(cx, target);
-    focus::set(cx, to, !cx.world.input.focused_by_mouse.get());
-    cx.world.input.start.set(to.or(Some(target)));
+    focus::fragment(cx, target, entry);
 }
 
 pub fn percent_decode(text: &str) -> String {

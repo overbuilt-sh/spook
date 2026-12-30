@@ -42,6 +42,7 @@ struct Run<'a> {
 
 /// A control that is laid out, with the text it shows.
 struct Control<'a> {
+    step_width: f32,
     fonts: &'a Fonts,
     fragment: &'a Fragment,
     text: String,
@@ -52,7 +53,8 @@ impl<'a> Control<'a> {
     fn new(document: &Document, fonts: &'a Fonts, fragment: &'a Fragment, node: NodeId) -> Option<Self> {
         let shown = control_text(document, node)?;
         let text = if shown.is_placeholder { String::new() } else { shown.text };
-        let mut control = Self { fonts, fragment, text, runs: Vec::new() };
+        let step_width = number_step_width(document, fragment);
+        let mut control = Self { fonts, fragment, text, runs: Vec::new(), step_width };
         for child in &fragment.children {
             control.collect(child, 0.0, 0.0);
         }
@@ -108,9 +110,12 @@ impl<'a> Control<'a> {
         let Fragment { rect, border, style, .. } = self.fragment;
         let padding = |length: &spook_css::LengthPercentage| length.resolve(rect.width);
         [
-            border.left + padding(&style.padding.left),
+            border.left + padding(&style.padding.left) + if style.rtl { self.step_width } else { 0.0 },
             border.top + padding(&style.padding.top),
-            rect.width - border.right - padding(&style.padding.right),
+            rect.width
+                - border.right
+                - padding(&style.padding.right)
+                - if style.rtl { 0.0 } else { self.step_width },
             rect.height - border.bottom - padding(&style.padding.bottom),
         ]
     }
@@ -164,6 +169,41 @@ impl<'a> Control<'a> {
         let is_short = bottom - top < height;
         [if right > left { across } else { 0.0 }, if is_short { 0.0 } else { down }]
     }
+}
+
+/// In border-box coordinates, shared by drawing and pointer hit testing.
+pub fn stepper(fragment: &Fragment) -> Option<Rect> {
+    let style = &fragment.style;
+    let border = &fragment.border;
+    let width = 16.0 * style.scale;
+    let height = fragment.rect.height - border.top - border.bottom;
+    if !style.appearance
+        || style.writing.is_vertical()
+        || height < 12.0 * style.scale
+        || fragment.rect.width - border.left - border.right < 2.0 * width
+    {
+        return None;
+    }
+    let x = if style.rtl { border.left } else { fragment.rect.width - border.right - width };
+    Some(Rect { x, y: border.top, width, height })
+}
+
+fn number_step_width(document: &Document, fragment: &Fragment) -> f32 {
+    if fragment.style.appearance
+        && fragment.node.and_then(|id| document.element(id)).is_some_and(|e| e.is_number_input())
+    {
+        return stepper(fragment).map_or(0.0, |area| area.width);
+    }
+    0.0
+}
+
+pub fn text_clip(document: &Document, fragment: &Fragment, mut rect: Rect) -> Rect {
+    let width = number_step_width(document, fragment);
+    rect.width = (rect.width - width).max(0.0);
+    if fragment.style.rtl {
+        rect.x += width;
+    }
+    rect
 }
 
 /// The value of a control and its selection, in bytes.
@@ -405,6 +445,25 @@ pub fn draw(
         return;
     }
     let kind = if element.is_html("input") { element.input_type() } else { return };
+    if kind == "number"
+        && let Some(area) = stepper(fragment)
+    {
+        let x = rect.x + area.x + area.width / 2.0;
+        let mut color = style.color;
+        if document.is_disabled(node) || element.attr("readonly").is_some() {
+            color.a /= 2;
+        }
+        for (fraction, sign) in [(0.25, 1.0), (0.75, -1.0)] {
+            let y = rect.y + area.y + area.height * fraction;
+            items.push(line(
+                [[-3.0, 1.5], [0.0, -1.5], [3.0, 1.5]],
+                color,
+                1.4,
+                [zoom, 0.0, 0.0, sign * zoom, x, y],
+            ));
+        }
+        return;
+    }
     if kind == "range" {
         let slider = Slider::new(element);
         let value = slider.sanitize(&document.control_value(node));

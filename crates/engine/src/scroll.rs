@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 /// How far each box is scrolled. Those that are not shown stay in here.
 pub type Offsets = FastMap<NodeId, [f32; 2]>;
 
+#[derive(Clone, Copy)]
+pub enum WheelTarget {
+    Group(NodeId),
+    Box(Option<NodeId>),
+}
+
 /// `[left, top, right, bottom]`
 pub type Bounds = [f32; 4];
 
@@ -151,6 +157,7 @@ impl<T> Gesture<T> {
 
 /// Something that moves what is in it.
 pub struct Mover {
+    group: Option<NodeId>,
     pub node: Option<NodeId>,
     pub around: Link,
     pub shift: Arc<Shift>,
@@ -186,19 +193,82 @@ pub struct Scroller {
     pub snaps: Option<Snaps>,
 }
 
+impl Scroller {
+    /// A gesture starting against a contained edge belongs to this box
+    /// even before it moves. A reversal can then scroll it back.
+    fn accepts(&self, axis: usize, from: f32, by: f32, latch: bool) -> bool {
+        let [min, max] = self.range[axis];
+        self.overflow[axis].is_user_scrollable()
+            && ((from + by).clamp(min, max) != from || (latch && self.overscroll[axis] != Overscroll::Auto))
+    }
+
+    pub fn allows_user_scroll(&self) -> bool {
+        (0..2).any(|axis| {
+            let [min, max] = self.range[axis];
+            max > min && self.overflow[axis].is_user_scrollable()
+        })
+    }
+}
+
 pub struct Sticky {
     rect: Rect,
     margin: Edges<f32>,
     /// What it never leaves. Set if that is all that a box scrolls.
     inside: Rect,
     fills: Option<u32>,
+    /// First mover inside the table grid. Earlier movers shift the grid too.
+    table_start: Option<u32>,
     /// How far from the edges it wants to be at least.
     insets: Edges<Option<f32>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct MarkerArea {
+    node: NodeId,
+    column: Option<usize>,
+    edges: [[f32; 2]; 2],
+    snap: [Option<f32>; 2],
+}
+
+fn marker_areas(group: &Fragment, rect: Rect, port: Rect, range: [[f32; 2]; 2]) -> Vec<MarkerArea> {
+    let mut result = Vec::new();
+    let mut open = vec![(group, rect)];
+    let padding = &group.style.scroll.padding;
+    let inset = |side, size| padding.get(side).as_ref().map_or(0.0, |p| p.resolve(size));
+    while let Some((parent, at)) = open.pop() {
+        for child in &parent.children {
+            let box_rect = child.rect.translate(at.x, at.y);
+            let generated = &child.style.generated;
+            let Some(node) = child.node.filter(|_| generated.marker_owner == group.node) else {
+                open.push((child, box_rect));
+                continue;
+            };
+            let scroll = &child.style.scroll;
+            let margin = scroll.margin.map(|m| m.resolve(0.0));
+            let [x, y, right, bottom] = bounds(box_rect.translate(-port.x, -port.y));
+            let edges = [
+                [
+                    x - margin.left - inset(3, port.width),
+                    right + margin.right + inset(1, port.width) - port.width,
+                ],
+                [
+                    y - margin.top - inset(0, port.height),
+                    bottom + margin.bottom + inset(2, port.height) - port.height,
+                ],
+            ];
+            let snap = Area::new(Some(node), scroll, bounds(box_rect))
+                .map_or([None; 2], |area| Snaps::marker(&group.style, port, range, area));
+            result.push(MarkerArea { node, column: generated.marker_column, edges, snap });
+        }
+    }
+    result
 }
 
 /// Everything that moves in a document, from the outside in.
 #[derive(Default)]
 pub struct Tree {
+    groups: FastMap<NodeId, (u32, Vec<MarkerArea>)>,
+    revealed: RwLock<FastMap<NodeId, MarkerArea>>,
     pub movers: Vec<Mover>,
     scrollers: FastMap<usize, u32>,
     /// What moves by itself, and not what is in it.
@@ -240,8 +310,8 @@ struct Around {
     content: Rect,
     /// Set if that is all that a box scrolls.
     fills: Option<u32>,
-    /// That of a table for its parts.
-    table: Option<Rect>,
+    /// The table grid and the first mover belonging to its contents.
+    table: Option<(Rect, u32)>,
     linear: [f32; 4],
 }
 
@@ -369,7 +439,7 @@ impl Tree {
                 height: (port.height - top - bottom).max(0.0),
             };
             if style.display.is_table() || !style.display.is_table_part() {
-                around.table = style.display.is_table().then_some(port);
+                around.table = style.display.is_table().then_some((port, self.movers.len() as u32));
             }
         }
 
@@ -417,6 +487,11 @@ impl Tree {
         let mut shown = if fragment.is_piece() { NOTHING } else { bounds(rect) };
         if let Some(index) = scroller {
             let range = range(fragment, port, rect, content);
+            if style.generated.is_marker_group
+                && let Some(host) = fragment.node
+            {
+                self.groups.insert(host, (index, marker_areas(fragment, rect, port, range)));
+            }
             if let Kind::Scroller(scroller) = &mut self.movers[index as usize].kind {
                 scroller.range = range;
                 scroller.snaps = Snaps::new(style, port, range, std::mem::take(&mut areas));
@@ -476,17 +551,24 @@ impl Tree {
 
     fn add(&mut self, fragment: &Fragment, around: Link, linear: [f32; 4], kind: Kind) {
         let index = self.movers.len() as u32;
-        if let (Some(node), Kind::Scroller(_)) = (fragment.node, &kind) {
+        let node = fragment.node.filter(|_| !fragment.style.generated.is_marker_group);
+        if let (Some(node), Kind::Scroller(_)) = (node, &kind) {
             self.nodes.entry(node).or_insert(index);
         }
-        self.movers.push(Mover { node: fragment.node, around, shift: Arc::default(), linear, kind });
+        let group = fragment.node.filter(|_| fragment.style.generated.is_marker_group);
+        self.movers.push(Mover { node, group, around, shift: Arc::default(), linear, kind });
     }
 
     fn new_sticky(&self, fragment: &Fragment, rect: Rect, link: Link, around: Around) -> Sticky {
         let style = &fragment.style;
         let port = self.port(self.scroller_around(link.mover));
         let width = around.content.width;
-        let margin = style.margin.map(|margin| margin.resolve(width).unwrap_or(0.0));
+        // Margins do not apply to internal table boxes (CSS 2 §8.3).
+        let margin = if style.display.is_table_part() && style.display != Display::Caption {
+            Edges::all(0.0)
+        } else {
+            style.margin.map(|margin| margin.resolve(width).unwrap_or(0.0))
+        };
         let Edges { top, right, bottom, left } = &style.inset;
         let insets = Edges {
             top: top.resolve(port.height),
@@ -495,12 +577,14 @@ impl Tree {
             left: left.resolve(port.width),
         };
         let (mut inside, mut fills) = (around.content, around.fills);
+        let mut table_start = None;
         if let Some(area) = fragment.scrolling.as_ref().and_then(|scrolling| scrolling.area) {
             (inside, fills) = (area.translate(rect.x, rect.y), None);
-        } else if let Some(table) = around.table.filter(|_| style.display.is_table_part()) {
+        } else if let Some((table, first)) = around.table.filter(|_| style.display.is_table_part()) {
             (inside, fills) = (table, None);
+            table_start = Some(first);
         }
-        Sticky { rect, margin, inside, fills, insets }
+        Sticky { rect, margin, inside, fills, table_start, insets }
     }
 
     /// The box that scrolls the content of a mover, itself included.
@@ -549,6 +633,75 @@ impl Tree {
         self.movers.get(index as usize)?.scroller()
     }
 
+    pub fn group(&self, host: NodeId) -> Option<(u32, &Scroller)> {
+        let index = self.groups.get(&host)?.0;
+        Some((index, self.scroller_at(index)?))
+    }
+
+    pub fn group_offsets(&self) -> Offsets {
+        self.groups
+            .iter()
+            .map(|(&host, &(index, _))| (host, self.movers[index as usize].shift.get().map(|v| -v)))
+            .collect()
+    }
+
+    /// The group is a sibling of its host. At a boundary start chaining
+    /// outside the group, never through the originating slide or deck.
+    pub fn group_wheel(
+        &self,
+        host: NodeId,
+        axis: usize,
+        by: f32,
+        latch: bool,
+        offsets: Option<&Offsets>,
+    ) -> Result<WheelTarget, Overscroll> {
+        let (index, scroller) = self.group(host).ok_or(Overscroll::Auto)?;
+        let mover = &self.movers[index as usize];
+        let from = offsets.and_then(|o| o.get(&host)).map_or_else(|| -mover.shift.get()[axis], |o| o[axis]);
+        if scroller.accepts(axis, from, by, latch) {
+            Ok(WheelTarget::Group(host))
+        } else {
+            Err(scroller.overscroll[axis])
+        }
+    }
+
+    /// Preserve the group's own position across layout. A change of current
+    /// marker can also occur without any change to computed styles or layout.
+    pub fn reveal_markers(&self, styles: &spook_css::StyleMap, previous: &Tree) {
+        for (&host, (index, markers)) in &self.groups {
+            let mover = &self.movers[*index as usize];
+            let Some(scroller) = mover.scroller() else { continue };
+            let from = previous
+                .groups
+                .get(&host)
+                .map_or([0.0; 2], |(old, _)| previous.movers[*old as usize].shift.get().map(|v| -v));
+            let column = styles.get(&host).and_then(|s| s.parts.as_ref()?.marker_columns.1);
+            let current = markers.iter().find(|m| match m.column {
+                Some(i) => column == Some(i),
+                None => styles.is_current_marker(m.node),
+            });
+            // A wheel turn can deliberately take the active marker offscreen.
+            // Reveal again only for a new target or changed reveal geometry.
+            let last = previous.revealed.read().unwrap_or_else(PoisonError::into_inner).get(&host).copied();
+            {
+                let mut revealed = self.revealed.write().unwrap_or_else(PoisonError::into_inner);
+                if let Some(area) = current {
+                    revealed.insert(host, *area);
+                } else {
+                    revealed.remove(&host);
+                }
+            }
+            let to = current.filter(|m| Some(**m) != last).map_or(from, |m| {
+                [0, 1].map(|axis| {
+                    let [start, end] = m.edges[axis];
+                    // Nearest edge, including oversized boxes covering the port.
+                    m.snap[axis].unwrap_or_else(|| from[axis].clamp(start.min(end), start.max(end)))
+                })
+            });
+            mover.shift.set(clamp(to, scroller.range).map(|v| -v));
+        }
+    }
+
     /// Puts everything where it belongs after something scrolled.
     pub fn place(&self, page: [f32; 2], offsets: &mut Offsets) {
         for (mover, shift) in self.movers.iter().zip(self.shifts(page, offsets)) {
@@ -558,9 +711,21 @@ impl Tree {
 
     /// Where everything belongs, in the order of [`Self::movers`].
     pub fn shifts(&self, page: [f32; 2], offsets: &mut Offsets) -> Vec<[f32; 2]> {
+        self.shifts_with_groups(page, offsets, None)
+    }
+
+    pub fn shifts_with_groups(
+        &self,
+        page: [f32; 2],
+        offsets: &mut Offsets,
+        groups: Option<&Offsets>,
+    ) -> Vec<[f32; 2]> {
         let mut shifts = Vec::with_capacity(self.movers.len());
         for mover in &self.movers {
             let shift = match &mover.kind {
+                Kind::Scroller(_) if mover.node.is_none() => groups
+                    .and_then(|offsets| offsets.get(&mover.group?))
+                    .map_or_else(|| mover.shift.get(), |at| at.map(|v| -v)),
                 Kind::Scroller(scroller) => {
                     let offset = mover.node.and_then(|node| offsets.get_mut(&node));
                     offset.map_or([0.0; 2], |offset| {
@@ -662,13 +827,13 @@ impl Tree {
         mut mover: Option<u32>,
         axis: usize,
         by: f32,
+        latch: bool,
         offset: impl Fn(NodeId) -> [f32; 2],
     ) -> Result<NodeId, Overscroll> {
         while let Some(index) = self.scroller_around(mover) {
             let Mover { node, around, kind, .. } = &self.movers[index as usize];
             if let (Some(node), Kind::Scroller(scroller)) = (node, kind) {
-                let ([least, most], from) = (scroller.range[axis], offset(*node)[axis]);
-                if scroller.overflow[axis].is_user_scrollable() && (from + by).clamp(least, most) != from {
+                if scroller.accepts(axis, offset(*node)[axis], by, latch) {
                     return Ok(*node);
                 }
                 if scroller.overscroll[axis] != Overscroll::Auto {
@@ -691,15 +856,23 @@ impl Tree {
         };
         // Others around it may have moved it already.
         let mut moved = [0.0; 2];
+        let mut within_table = [0.0; 2];
         let mut next = link.mover;
         while next != scroller
             && let Some(index) = next
         {
             let by = shifts[index as usize];
             moved = [moved[0] + by[0], moved[1] + by[1]];
+            if sticky.table_start.is_some_and(|first| index >= first) {
+                within_table = moved;
+            }
             next = self.movers[index as usize].around.mover;
         }
         let Sticky { rect, margin, inside, insets, .. } = sticky;
+        // Rows, row groups and cells share the table's containing block.
+        // Account for movement already supplied by enclosing tracks when
+        // limiting the extra shift. Movement of the table itself cancels out.
+        let inside = inside.translate(-within_table[0], -within_table[1]);
         let axis = |start: f32, size: f32, area: [f32; 2], view: [f32; 2], margins: [f32; 2], wanted| {
             let [before, after]: [Option<f32>; 2] = wanted;
             let least = (area[0] - (start - margins[0])).min(0.0);
@@ -744,14 +917,25 @@ impl Tree {
         if link.is_pinned { [x, y] } else { [x - page[0], y - page[1]] }
     }
 
-    /// How far a node is from its place because it is sticky itself.
-    pub fn stuck_by(&self, node: NodeId, link: Link) -> [f32; 2] {
-        let own = link.mover.map(|index| &self.movers[index as usize]);
-        let own = own.filter(|mover| mover.node == Some(node) && matches!(mover.kind, Kind::Sticky(_)));
-        own.map_or([0.0; 2], |Mover { shift, linear: [a, b, c, d], .. }| {
-            let [x, y] = shift.get();
-            [a * x + c * y, b * x + d * y]
-        })
+    /// Sticky offsets affecting a target (including a descendant of a sticky
+    /// box) that belong to this scrollport, never the next one outside it.
+    pub fn stuck_by(&self, mut next: Option<u32>, shifts: Option<&[[f32; 2]]>) -> [f32; 2] {
+        let mut total = [0.0; 2];
+        while let Some(index) = next {
+            let mover = &self.movers[index as usize];
+            match &mover.kind {
+                Kind::Scroller(_) => break,
+                Kind::Sticky(_) => {
+                    let [a, b, c, d] = mover.linear;
+                    let [x, y] = shifts.map_or_else(|| mover.shift.get(), |all| all[index as usize]);
+                    total[0] += a * x + c * y;
+                    total[1] += b * x + d * y;
+                }
+                Kind::Anchored(..) => {}
+            }
+            next = mover.around.mover;
+        }
+        total
     }
 
     /// How far something is from where layout put it, without the page's own

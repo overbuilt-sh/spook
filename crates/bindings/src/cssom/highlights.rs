@@ -8,6 +8,7 @@ use spook_dom::{Document, NodeId};
 use spook_js::{JsResult, JsString, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -56,7 +57,17 @@ impl Bounds {
     }
 
     /// Static ranges can become valid or invalid again after a DOM edit.
+    #[cfg(test)]
     fn in_document(&self, document: &Document, root: NodeId) -> Option<(Point, Point)> {
+        self.checked(document, root, &mut |node| range::length(document, node))
+    }
+
+    fn checked(
+        &self,
+        document: &Document,
+        root: NodeId,
+        length: &mut impl FnMut(NodeId) -> u32,
+    ) -> Option<(Point, Point)> {
         let (start, end) = self.points();
         if start == end || document.shadow_including_root(start.0) != root {
             return None;
@@ -64,9 +75,7 @@ impl Bounds {
         if start.0 != end.0 && document.root_of(start.0) != document.root_of(end.0) {
             return None;
         }
-        if matches!(self, Self::Static(..))
-            && (start.1 > range::length(document, start.0) || end.1 > range::length(document, end.0))
-        {
+        if matches!(self, Self::Static(..)) && (start.1 > length(start.0) || end.1 > length(end.0)) {
             return None;
         }
         (range::compare(document, start, end) == Ordering::Less).then_some((start, end))
@@ -267,13 +276,19 @@ impl HighlightRegistry {
         let mut layers: Vec<_> = entries.items.iter().collect();
         layers.sort_unstable_by_key(|(_, (_, entry))| (entry.highlight.priority.get(), entry.order));
         let mut points = Vec::new();
+        // Static ranges need revalidation after edits, but the document is
+        // immutable throughout this traversal, including across layers.
+        let mut lengths = HashMap::new();
+        let mut length = |node| *lengths.entry(node).or_insert_with(|| range::length(document, node));
         for (name, (_, entry)) in layers {
             if !name.is_well_formed() {
                 continue;
             }
             points.clear();
             let ranges = entry.highlight.ranges.borrow();
-            points.extend(ranges.items.values().filter_map(|(_, bounds)| bounds.in_document(document, root)));
+            points.extend(
+                ranges.items.values().filter_map(|(_, bounds)| bounds.checked(document, root, &mut length)),
+            );
             if !points.is_empty() {
                 show(&String::from(name), &points);
             }

@@ -220,7 +220,7 @@ impl Surroundings<'_> {
             sources,
         });
         let movers = Tree::new(self.document, &tree, viewport);
-        let decks = Decks::new();
+        let decks = Decks::default();
         let source = paint::Source {
             decks: &decks,
             tree: &tree,
