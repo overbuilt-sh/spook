@@ -261,6 +261,71 @@ fn corner_shape_overlapping_writes_keep_only_the_unaffected_corners() {
 }
 
 #[test]
+fn embedded_svg_inherits_the_used_foreground_but_preserves_explicit_artwork() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><body style='margin:0;color:red'>
+         <svg id='art' width='200' height='100' style='display:block' fill='currentColor'>
+           <rect width='40' height='40'/>
+           <rect x='40' width='40' height='40' fill='blue'/>
+           <rect x='80' width='40' height='40' color='lime'/>
+           <foreignObject id='foreign' x='120' width='40' height='40'></foreignObject>
+         </svg>",
+        None,
+    );
+    let colors = |page: &mut Page| [20, 60, 100].map(|x| pixel(page, x, 20));
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let green = [0, 255, 0, 255];
+    let black = [0, 0, 0, 255];
+    assert_eq!(colors(&mut page), [red, blue, green]);
+    page.set_needs(Needs { forced_colors: true, ..Needs::default() });
+    let modes = "['art','foreign'].map(id => getComputedStyle(document.getElementById(id))
+                 .forcedColorAdjust).join()";
+    assert_eq!(page.evaluate(modes).unwrap(), "preserve-parent-color,auto");
+    assert_eq!(colors(&mut page), [black, blue, green]);
+    page.evaluate("document.getElementById('art').style.forcedColorAdjust = 'none'").unwrap();
+    assert_eq!(colors(&mut page), [red, blue, green]);
+    page.evaluate("document.getElementById('art').style.forcedColorAdjust = 'auto'").unwrap();
+    assert_eq!(colors(&mut page), [black; 3]);
+    page.set_needs(Needs::default());
+    assert_eq!(colors(&mut page), [red, blue, green]);
+}
+
+#[test]
+fn forced_svg_preserves_inherited_system_paints_and_distinguishes_equal_author_rgb() {
+    let mut page = Page::new(200.0, 100.0);
+    page.set_needs(Needs { forced_colors: true, ..Needs::default() });
+    page.load_html(
+        "<!doctype html><body style='margin:0;color:LinkText'>
+         <svg width='200' height='100' style='display:block;forced-color-adjust:auto'>
+           <g fill='Highlight' stroke='LinkText' stroke-width='8'>
+             <rect x='10' y='10' width='40' height='40'/>
+             <rect x='60' y='10' width='40' height='40' fill='#b5d5ff' stroke='#0000ee'/>
+             <rect x='110' y='10' width='40' height='40' style='forced-color-adjust:none'
+                   fill='#b5d5ff' stroke='#0000ee'/>
+           </g>
+           <g color='currentColor' fill='currentColor' stroke='currentColor' stroke-width='8'>
+             <rect x='10' y='60' width='40' height='30'/>
+             <rect x='60' y='60' width='40' height='30' fill='none'/>
+           </g>
+         </svg>",
+        None,
+    );
+    let link = [0, 0, 238, 255];
+    let highlight = [181, 213, 255, 255];
+    let black = [0, 0, 0, 255];
+    let paints = |page: &mut Page, x, y| [pixel(page, x, y), pixel(page, x - 20, y)];
+    assert_eq!(paints(&mut page, 30, 30), [highlight, link]);
+    assert_eq!(paints(&mut page, 80, 30), [black; 2]);
+    assert_eq!(paints(&mut page, 130, 30), [highlight, link]);
+    assert_eq!(paints(&mut page, 30, 75), [link; 2]);
+    assert_eq!(paints(&mut page, 80, 75), [[255; 4], link]);
+    page.set_needs(Needs::default());
+    assert_eq!(paints(&mut page, 80, 30), [highlight, link]);
+}
+
+#[test]
 fn forced_colors_paint_text_and_backgrounds_without_changing_inherited_author_colors() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
@@ -345,6 +410,15 @@ fn forced_colors_adjust_grid_rules_at_paint_and_respect_inherited_opt_out() {
     assert_eq!(rules(&mut page), forced);
     page.set_needs(Needs::default());
     assert_eq!(rules(&mut page), author);
+    page.evaluate(
+        "document.body.style.color = 'LinkText'; grid.style.color = 'currentColor';
+         grid.style.columnRuleColor = 'currentColor'; grid.style.rowRuleColor = '#0000ee'; 0",
+    )
+    .unwrap();
+    let link = [0, 0, 238, 255];
+    assert_eq!(rules(&mut page), [link; 2]);
+    page.set_needs(Needs { forced_colors: true, ..Needs::default() });
+    assert_eq!(rules(&mut page), [link, forced[1]]);
 }
 
 #[test]
