@@ -1097,11 +1097,24 @@ impl Caption {
         self.pending_controls.set(true);
     }
 
-    pub(super) fn draw(
+    #[cfg(test)]
+    fn draw(
+        &self,
+        area: Area,
+        film: (Radii, Viewport),
+        bar: f32,
+        style: &ComputedStyle,
+        fonts: &Fonts,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        self.draw_fitted(area, film, (bar, super::HEIGHT * style.scale), style, fonts, items);
+    }
+
+    pub(super) fn draw_fitted(
         &self,
         area: Area,
         (radii, viewport): (Radii, Viewport),
-        bar: f32,
+        (bar, overlap): (f32, f32),
         style: &ComputedStyle,
         fonts: &Fonts,
         items: &mut Vec<DisplayItem>,
@@ -1174,7 +1187,7 @@ impl Caption {
             let reconstructed;
             let old = if saved.is_none() && (previous.is_some() || hidden) {
                 let controls = hidden || previous.as_ref().is_some_and(|old| old.controls);
-                let bar = if controls { super::HEIGHT * style.scale } else { 0.0 };
+                let bar = if controls { overlap } else { 0.0 };
                 let old_area = Geometry { bar, ..geometry };
                 reconstructed = Lines::new(font.clone(), old_area, fonts, prior, &classes, viewport, None);
                 Some(&reconstructed)

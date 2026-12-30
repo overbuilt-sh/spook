@@ -25,6 +25,13 @@ const LETTER: f32 = 6.6;
 /// `[x, y, width, height]`
 type Area = [f32; 4];
 
+#[derive(Clone, Copy)]
+pub struct Film {
+    pub picture: Area,
+    pub radii: Radii,
+    pub viewport: spook_css::Viewport,
+}
+
 #[derive(Default)]
 pub struct Decks {
     pub controls: HashMap<NodeId, Deck>,
@@ -55,7 +62,7 @@ impl Decks {
         node: NodeId,
         area: Area,
         style: &ComputedStyle,
-        film: Option<(Radii, spook_css::Viewport)>,
+        film: Option<Film>,
         fonts: &Fonts,
         items: &mut Vec<DisplayItem>,
     ) {
@@ -63,8 +70,23 @@ impl Decks {
         if let Some(film) = film
             && let Some(caption) = self.captions.get(&node)
         {
-            let bar = if deck.is_some_and(|deck| deck.shows) { HEIGHT * style.scale } else { 0.0 };
-            caption.draw(area, film, bar, style, fonts, items);
+            // Native controls span the element. Letterboxing can put some or
+            // all of their height below the actual video viewport.
+            let [_, y, _, height] = film.picture;
+            let bottom = area[1] + area[3];
+            let bar_top = bottom - (HEIGHT * style.scale).min(area[3]);
+            let overlap = (y + height - bar_top).max(0.0).min(height);
+            let bar = if deck.is_some_and(|deck| deck.shows) { overlap } else { 0.0 };
+            // Rounded corners belong to the element, not the inset picture.
+            let inset = film.picture != area;
+            if inset {
+                items.push(DisplayItem::PushClip { rect: area, radii: film.radii });
+            }
+            let radii = if inset { Radii::default() } else { film.radii };
+            caption.draw_fitted(film.picture, (radii, film.viewport), (bar, overlap), style, fonts, items);
+            if inset {
+                items.push(DisplayItem::Pop);
+            }
         }
         if let Some(deck) = deck {
             deck.draw(area, style, fonts, items);

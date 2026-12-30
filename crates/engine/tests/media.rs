@@ -1757,6 +1757,53 @@ fn overlapping_file_regions_reanchor_on_resize_and_reveal_the_surviving_track() 
 }
 
 #[test]
+fn paused_captions_follow_the_contained_picture_through_fullscreen_and_resize() {
+    const PAGE: &str = "<style>body { margin:0; background:black }
+        video { display:block; width:320px; height:180px; object-fit:contain }
+        ::cue { color:transparent; background:lime; white-space:pre; font:20px/1 monospace }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    page.resize(320.0, 400.0);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        v.onclick = () => v.requestFullscreen();
+        const t = v.addTextTrack('captions');
+        window.c = new VTTCue(0, 3, 'M'.repeat(64));
+        t.addCue(c); t.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0));
+        return [v.videoWidth, v.videoHeight, v.paused]";
+    assert_eq!(run(&mut page, setup), "64,48,true");
+    let check = |page: &mut Page, height: u32, left: usize, right: usize, bottom: usize| {
+        let mut pixels = vec![0; 320 * height as usize * 4];
+        page.render(&mut pixels, 320, height, 1.0);
+        for (i, p) in pixels.chunks_exact(4).enumerate() {
+            let (x, y) = (i % 320, i / 320);
+            let inside = (left..right).contains(&x) && (bottom - 20..bottom).contains(&y);
+            assert_eq!(p[1] > 200 && p[0] < 30 && p[2] < 30, inside, "at {x},{y} bottom={bottom}");
+        }
+    };
+    // Pillarboxes are outside the caption clip, including on a retained redraw.
+    check(&mut page, 400, 40, 280, 180);
+    page.evaluate("c.size = 50").unwrap();
+    check(&mut page, 400, 100, 220, 180);
+    page.evaluate("c.size = 100; v.style.objectPosition = 'right center'").unwrap();
+    check(&mut page, 400, 80, 320, 180);
+    page.evaluate("v.style.objectPosition = 'center'").unwrap();
+    page.click(160.0, 60.0);
+    assert!(page.fullscreen_element().is_some());
+    check(&mut page, 400, 0, 320, 320);
+    // The bar fits below the picture, then overlaps its last 20 pixels.
+    page.evaluate("v.controls = true").unwrap();
+    check(&mut page, 400, 0, 320, 320);
+    page.resize(320.0, 280.0);
+    check(&mut page, 280, 0, 320, 240);
+    page.exit_fullscreen();
+    assert!(page.fullscreen_element().is_none());
+    check(&mut page, 280, 40, 280, 140);
+    assert_eq!(page.evaluate("v.paused && v.currentTime === 0").unwrap(), "true");
+}
+
+#[test]
 fn paused_control_toggles_keep_region_and_ordinary_captions_visible() {
     const PAGE: &str = "<style>body { margin:0; background:black }
         video { display:block; width:400px; height:300px }
