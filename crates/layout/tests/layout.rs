@@ -2619,6 +2619,27 @@ fn last_margins_end_with_the_column() {
 }
 
 #[test]
+fn table_columns_have_boxes_in_each_column() {
+    let css = format!(
+        "{COLUMNS} table{{border-spacing:0}} td{{padding:0}} b{{display:block;width:50px;height:150px}}"
+    );
+    let (doc, tree) = run(&css, "<div id=m><table><col id=t><tr><td><b></b></table></div>");
+    let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+    let mut out = Vec::new();
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+    assert_eq!(out, [[0.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 50.0]]);
+    // They have no say in breaks.
+    let css = format!("{COLUMNS} #a{{height:20px}} #t{{break-before:column}} td{{height:20px}}");
+    let body = "<div id=m><div id=a></div><table><col><tbody id=t><tr><td></table></div>";
+    assert_eq!(boxes(&css, body, "a"), [[0.0, 0.0, 100.0, 20.0]]);
+    let (doc, tree) = run(&css, body);
+    let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+    let mut out = Vec::new();
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+    assert!(out[0][0] >= 100.0);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

@@ -496,7 +496,7 @@ fn row_heights(table: &Table, cells: &[Measured], height: f32) -> Vec<Row> {
     rows
 }
 
-/// Adds what is behind the cells of each column.
+/// Adds the columns, with what is behind the cells of each.
 fn column_backgrounds(
     table: &Table,
     column_area: &dyn Fn(usize, usize) -> Rect,
@@ -505,12 +505,13 @@ fn column_backgrounds(
 ) {
     let shows = |node: &BoxNode| node.style.background_color.a > 0 || node.style.background.is_visible();
     let mut add = |node: &Rc<BoxNode>, from: usize, to: usize| {
-        if from == to || !shows(node) {
+        if from == to {
             return;
         }
         let area = column_area(from, to);
         let inside = |cell: &&Cell| (from..to).contains(&cell.column) && !cell.hidden;
-        let cells = table.cells.iter().filter(inside);
+        // Scripts can ask where a column is, even if there is nothing to see.
+        let cells = table.cells.iter().filter(|cell| shows(node) && inside(cell));
         let rects = cells.map(|cell| cell_area(cell).translate(-area.x, -area.y)).collect();
         contents.fragments.push(track(node, area, rects, Vec::new()));
     };

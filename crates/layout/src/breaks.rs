@@ -510,7 +510,9 @@ fn keeps_floats(fragment: &Fragment) -> bool {
 fn in_flow(fragment: &Fragment) -> impl DoubleEndedIterator<Item = &Fragment> {
     let has_lines = fragment.breaking.as_ref().is_some_and(|breaking| !breaking.lines.is_empty());
     let children = if has_lines || is_solid(fragment) { &[] } else { &*fragment.children };
-    children.iter().filter(|child| goes_on(child))
+    // Columns of tables are only behind the rows.
+    let is_column = |child: &&Fragment| matches!(child.style.display, Display::Column | Display::ColumnGroup);
+    children.iter().filter(move |child| goes_on(child) && !is_column(child))
 }
 
 /// Whether there is anything that decides how high a box gets.
