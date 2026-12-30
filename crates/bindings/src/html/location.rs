@@ -4,6 +4,7 @@ use super::focus;
 use super::history;
 use super::navigable::{self, Navigable, Trip};
 use super::navigation::{self, Going};
+use super::reveal;
 use crate::dom::events;
 use crate::dom::mutation;
 use crate::embedder::{CacheMode, Kind, Mode, Navigation, Request, Revisit, State};
@@ -261,6 +262,16 @@ pub(super) fn set_target(cx: &Cx, root: NodeId, url: &Url) -> bool {
     let interaction = Interaction { target, ..document.interaction() };
     document.set_interaction(interaction);
     target.is_some()
+}
+
+/// Opens what hides the place that a fragment names until it is looked for.
+/// Returns false if a listener stopped that.
+pub(super) fn reveal_target(cx: &mut Cx, window: &Window, fragment: &str) -> bool {
+    let target = fragment_target(&cx.world.document.borrow(), window.document.get(), fragment);
+    match target {
+        FragmentTarget::Element(node) => cx.in_realm(window.realm, |cx| reveal::uncover(cx, node)),
+        FragmentTarget::Top | FragmentTarget::Missing => true,
+    }
 }
 
 /// Has the keyboard go on from there, which is what links that skip something

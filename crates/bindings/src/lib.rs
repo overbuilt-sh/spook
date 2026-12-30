@@ -68,6 +68,7 @@ pub use html::policy::{nonce_of, read_meta};
 pub use html::reflect::linked as linked_elements;
 pub use html::rendering::blocks as blocks_rendering;
 pub use html::reporting::test as report_test;
+pub use html::reveal::{is_covered, show as reveal};
 pub use html::script::ReadyState;
 pub use html::session::{Coming, MAX_STEPS, next_serial};
 pub use html::storage::{SessionAreas, StorageArea};

@@ -462,6 +462,13 @@ impl Element {
                 ))
     }
 
+    /// Whether this hides what is in it, but only until somebody looks for that:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#attr-hidden-until-found>
+    pub fn is_until_found(&self) -> bool {
+        self.namespace == Namespace::Html
+            && self.attr("hidden").is_some_and(|value| value.eq_ignore_ascii_case("until-found"))
+    }
+
     /// Whether a checkbox or radio button is checked.
     pub fn is_checked(&self) -> bool {
         self.extra.as_ref().and_then(|e| e.checked).unwrap_or_else(|| self.attr("checked").is_some())

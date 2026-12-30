@@ -1009,6 +1009,12 @@ pub trait Embedder {
 
     fn restore_traversal_scroll(&self, _id: &str) {}
 
+    /// Whether nothing else has scrolled since the document was to go to a
+    /// fragment.
+    fn awaits_fragment(&self) -> bool {
+        true
+    }
+
     /// Finish a same-document fragment after popstate. A handler may already
     /// have selected a different scroll position or focus target.
     fn finish_fragment(&self, fragment: &str) -> bool {

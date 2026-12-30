@@ -3462,6 +3462,10 @@ impl Embedder for View {
         self.show_fragment(fragment, Behavior::Auto);
     }
 
+    fn awaits_fragment(&self) -> bool {
+        self.fragment_pending.get()
+    }
+
     fn finish_fragment(&self, fragment: &str) -> bool {
         if !self.fragment_pending.get() {
             return false;
