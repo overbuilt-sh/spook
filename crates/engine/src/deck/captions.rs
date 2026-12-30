@@ -1768,7 +1768,7 @@ mod tests {
             assert_eq!(layout.placed.unwrap()[3], cost as f32 * lines.geometry.step);
             assert!(matches!(items[0], DisplayItem::PushClip { .. }));
             assert!(matches!(items[1], DisplayItem::PushClip { .. }));
-            assert!(matches!(&items[2], DisplayItem::PushOpacity(a) if (*a - 128.0 / 255.0).abs() < 0.001));
+            assert!(matches!(&items[2], DisplayItem::PushOpacity(0.5)));
             let group = &items[3..items.len() - 3];
             assert!(matches!(group[0], DisplayItem::Rect { .. }));
             assert!(
