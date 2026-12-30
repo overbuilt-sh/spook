@@ -216,14 +216,7 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
             cx.create("NavigationPrecommitController", Controller(ongoing.clone(), window.clone()));
         let controller = controller.unwrap_or_default();
         cx.hold(&[controller]);
-        held.iter()
-            .map(|handler| {
-                let result = cx.vm.call(*handler, Value::Undefined, &[controller]);
-                let promise = promise_of(cx, result);
-                cx.hold(&[promise]);
-                promise
-            })
-            .collect()
+        held.iter().map(|handler| invoke_handler(cx, *handler, &[controller])).collect()
     });
     let (own, now) = (window.clone(), ongoing.clone());
     wait_for_all(cx, promises, move |cx, result| {
@@ -309,17 +302,28 @@ pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
     }
 }
 
+fn invoke_handler(cx: &mut Cx, handler: Value, arguments: &[Value]) -> Value {
+    // An earlier handler can detach the next callback's document. Reject in
+    // the navigation's realm so the error survives removal of the frame.
+    let result = if cx
+        .vm
+        .realm_of(handler)
+        .is_some_and(|realm| cx.world.window_in(realm).is_none_or(|window| !is_active(&window)))
+    {
+        cx.type_error("The navigation handler's document is no longer active")
+    } else {
+        cx.vm.call(handler, Value::Undefined, arguments)
+    };
+    let promise = promise_of(cx, result);
+    cx.hold(&[promise]);
+    promise
+}
+
 pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     let handlers = ongoing.handlers.borrow().clone();
     cx.hold(&handlers);
     let promises: Vec<Value> = cx.in_realm(window.realm, |cx| {
-        let call = |handler: &Value| {
-            let result = cx.vm.call(*handler, Value::Undefined, &[]);
-            let promise = promise_of(cx, result);
-            cx.hold(&[promise]);
-            promise
-        };
-        handlers.iter().map(call).collect()
+        handlers.iter().map(|handler| invoke_handler(cx, *handler, &[])).collect()
     });
     let (own, now) = (window.clone(), ongoing.clone());
     wait_for_all(cx, promises, move |cx, result| {

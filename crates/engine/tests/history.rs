@@ -26,6 +26,37 @@ fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
 }
 
 #[test]
+fn detached_navigation_handlers_reject_in_the_navigating_window() {
+    let url = serve(|path| html(path, "<iframe id=frame></iframe>"));
+    for (option, detach, expected) in [
+        ("handler", true, "committed,true,true,true,#next"),
+        ("precommitHandler", true, "rejected,true,true,true,"),
+        ("handler", false, "committed,finished,#next"),
+    ] {
+        let mut page = at(url.clone());
+        page.evaluate(&format!(
+            "const child=frame.contentWindow, ChildError=child.Error;
+             const fn=new child.Function('return Promise.resolve()');
+             let signal,reported;
+             navigation.onnavigate=e=>{{
+                 signal=e.signal;
+                 e.intercept({{{option}:fn}});
+                 if({detach}) frame.remove();
+             }};
+             navigation.onnavigateerror=e=>reported=e.error;
+             const result=navigation.navigate('#next');
+             result.committed.then(()=>log.push('committed'),()=>log.push('rejected'));
+             result.finished.then(()=>log.push('finished'),err=>log.push(
+                 err instanceof Error && !(err instanceof ChildError),
+                 reported===err,signal.aborted && signal.reason===err));0"
+        ))
+        .unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("[...log,location.hash].join()").unwrap(), expected, "{option}");
+    }
+}
+
+#[test]
 fn initial_fragment_reveals_target_before_measuring_and_survives_push_state() {
     let url = serve(|path| {
         html(
