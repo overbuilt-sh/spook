@@ -1212,7 +1212,7 @@ impl StyleEngine {
         root: Option<&ComputedStyle>,
         name: Option<&str>,
         svg: bool,
-    ) -> [Option<Color>; 2] {
+    ) -> ([Option<Color>; 2], Option<crate::decoration::TextDecoration>) {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
         let part = if name.is_some() { PseudoElement::Highlight } else { PseudoElement::Selection };
@@ -1243,8 +1243,9 @@ impl StyleEngine {
                     .find(|d| d.property == Longhand::Color)
                     .is_some_and(|d| matches!(d.value, Value::CurrentColor)));
         let has_background = is_set(Longhand::BackgroundColor);
-        if !has_ink && !has_background && !has_fill {
-            return [None; 2];
+        let has_line = !svg && name.is_some() && is_set(Longhand::DecorationLine);
+        if !has_ink && !has_background && !has_fill && !has_line {
+            return ([None; 2], None);
         }
         let root = Some(root.unwrap_or(style));
         let cascaded = Cascaded {
@@ -1266,7 +1267,8 @@ impl StyleEngine {
         } else {
             has_ink.then_some(own.color)
         };
-        [has_background.then_some(own.background_color), ink]
+        let line = has_line.then(|| own.own_decoration().cloned().unwrap_or_default());
+        ([has_background.then_some(own.background_color), ink], line)
     }
 
     fn declarations<'a>(&'a self, (index, depth, near): Match, out: &mut Vec<(Key, &'a Declaration)>) {

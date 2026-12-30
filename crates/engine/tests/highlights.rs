@@ -113,6 +113,65 @@ fn transformed_svg_combining_marks_share_one_highlight_after_live_edits() {
 }
 
 #[test]
+fn decoration_only_highlight_underlines_the_live_range_without_recoloring_text() {
+    let mut page = load(
+        "<style>::highlight(note){text-decoration:underline red;text-decoration-thickness:2px}</style>\
+         <p id=word>MMMM</p>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild, r = new Range();
+         r.setStart(t,1); r.setEnd(t,3); CSS.highlights.set('note',new Highlight(r))",
+    )
+    .unwrap();
+    let marked = draw(&mut page);
+    let mut rows = Vec::new();
+    for (y, pixels) in marked.chunks_exact(WIDTH as usize * 4).enumerate() {
+        if pixels[18 * 4..19 * 4] == RED {
+            rows.push(y as u32);
+        }
+    }
+    // A fractional baseline can put the two edges on partially covered rows.
+    assert!((1..=2).contains(&rows.len()));
+    for y in rows {
+        assert_eq!(row::<4>(&mut page, y), [WHITE, RED, RED, WHITE]);
+    }
+    for (old, new) in plain.chunks_exact(4).zip(marked.chunks_exact(4)) {
+        if old != WHITE {
+            assert_eq!(new, old);
+        }
+    }
+    page.evaluate("r.setStart(t,3); r.setEnd(t,4)").unwrap();
+    let moved = draw(&mut page);
+    assert!(moved != plain && moved != marked);
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert!(draw(&mut page) == plain);
+}
+
+#[test]
+fn selection_keeps_its_ink_and_background_above_a_custom_highlight() {
+    let mut page = load(
+        "<style>::highlight(note){color:red;background:lime;text-decoration-line:underline;
+         text-decoration-thickness:2px}
+         ::selection{color:white;background:blue}</style><p id=word>█ █</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild, r = new Range();
+         r.selectNodeContents(t); CSS.highlights.set('note',new Highlight(r));
+         getSelection().setBaseAndExtent(t,0,t,2)",
+    )
+    .unwrap();
+    assert_eq!(row::<3>(&mut page, 2), [BLUE, BLUE, GREEN]);
+    assert_eq!(row::<3>(&mut page, 15), [WHITE, BLUE, RED]);
+    let selected = draw(&mut page);
+    let line = (16..30).find(|&y| row::<3>(&mut page, y)[1] == RED).unwrap();
+    page.evaluate("getSelection().removeAllRanges()").unwrap();
+    assert_eq!(row::<3>(&mut page, 15), [RED, GREEN, RED]);
+    assert_eq!(row::<3>(&mut page, line)[1], RED);
+    assert!(draw(&mut page) != selected);
+}
+
+#[test]
 fn wrapped_rtl_highlights_follow_logical_offsets_on_each_line() {
     let mut page = load(
         "<style>p{width:42px;text-align:left;direction:rtl;unicode-bidi:bidi-override}

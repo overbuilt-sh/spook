@@ -42,7 +42,7 @@ pub use fragment::{
     TextLine, TextLines,
 };
 pub use generated::{Part, Spoken, spoken};
-pub use inline::transform::push as push_transformed;
+pub use inline::{highlight_underline, transform::push as push_transformed};
 pub use replaced::{Natural, svg_size};
 pub use reuse::{Boxes, Pending};
 pub use table::Segment;

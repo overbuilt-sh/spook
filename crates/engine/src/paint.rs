@@ -1507,6 +1507,12 @@ impl<'a> Painter<'a, '_> {
                     color: mark.background,
                 }));
                 self.text_lines(below, across, &run, None);
+                for mark in custom {
+                    if let Some(line) = &mark.underline {
+                        let span = [rect.x + mark.from, mark.to - mark.from];
+                        self.text_lines(std::slice::from_ref(line), span, &run, None);
+                    }
+                }
                 let mut stroke = self.text_stroke(style, &run);
                 if stroke.is_some() {
                     let parts = spook_svg::order(style).into_iter();
