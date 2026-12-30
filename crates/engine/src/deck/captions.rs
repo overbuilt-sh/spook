@@ -79,9 +79,9 @@ impl Span {
         let bottom = available - height;
         let overlaps = |&[x, _, w, _]: &Area| self.left < x + w && x < self.left + self.width;
         let fit = |top: f32| {
-            let free = used.iter().all(|rect| {
-                !overlaps(rect) || top + height <= rect[1] || rect[1] + rect[3] <= top
-            });
+            let free = used
+                .iter()
+                .all(|rect| !overlaps(rect) || top + height <= rect[1] || rect[1] + rect[3] <= top);
             (top >= 0.0 && top <= bottom && free).then_some([self.left, top, self.width, height])
         };
         if s.snap_to_lines {
@@ -90,9 +90,9 @@ impl Span {
             let top = if from_end { available + step * line } else { step * line };
             let top = top.clamp(0.0, bottom.max(0.0));
             let delta = if from_end { -step } else { step };
-            return [delta, -delta].into_iter().find_map(|dy| {
-                (0..=MAX_CAPTION_ROWS).find_map(|i| fit(top + dy * i as f32))
-            });
+            return [delta, -delta]
+                .into_iter()
+                .find_map(|dy| (0..=MAX_CAPTION_ROWS).find_map(|i| fit(top + dy * i as f32)));
         }
         let line = s.line.filter(|v| (0.0..=100.0).contains(v)).unwrap_or(100.0) as f32;
         let offset = match s.line_align {
@@ -127,13 +127,7 @@ impl Lines {
         Self { font, width, boxes }
     }
 
-    fn wrap(
-        font: &FontRequest,
-        width: f32,
-        fonts: &Fonts,
-        text: &str,
-        limit: usize,
-    ) -> Vec<Arc<ShapedText>> {
+    fn wrap(font: &FontRequest, width: f32, fonts: &Fonts, text: &str, limit: usize) -> Vec<Arc<ShapedText>> {
         let mut rows = Vec::new();
         if width <= 0.0 {
             return rows;

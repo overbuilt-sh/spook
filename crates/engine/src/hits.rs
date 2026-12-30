@@ -135,9 +135,8 @@ impl HitMap {
 
     /// Whether both have the same areas, to check one that was made in parts.
     pub fn is_like(&self, other: &Self) -> bool {
-        let look = |area: &Area| {
-            (area.rect, area.radii.clone(), area.node, area.marker, area.link, area.space)
-        };
+        let look =
+            |area: &Area| (area.rect, area.radii.clone(), area.node, area.marker, area.link, area.space);
         self.areas.iter().map(look).eq(other.areas.iter().map(look))
             && [self.links.len(), self.spaces.len()] == [other.links.len(), other.spaces.len()]
     }
