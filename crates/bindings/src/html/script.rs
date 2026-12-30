@@ -47,7 +47,7 @@ impl ReadyState {
 
 pub enum AnyParser {
     Html(Box<Parser>),
-    Xml(XmlParser),
+    Xml(Box<XmlParser>),
 }
 
 #[derive(Clone, Debug)]

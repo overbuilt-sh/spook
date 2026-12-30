@@ -341,7 +341,7 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
             Input::Arriving(feed) => (String::new(), Some(feed)),
         };
         let parser = if is_xml {
-            AnyParser::Xml(spook_html::XmlParser::new(&text, document))
+            AnyParser::Xml(Box::new(spook_html::XmlParser::new(&text, document)))
         } else {
             let scripting = window.scripts_run();
             let options = spook_html::Options { shadow_roots: true, scripting };

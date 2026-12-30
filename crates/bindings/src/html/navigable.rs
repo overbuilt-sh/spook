@@ -683,7 +683,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     let parser = if is_blank {
         None
     } else if is_xml {
-        Some(AnyParser::Xml(spook_html::XmlParser::new(&markup.text, document)))
+        Some(AnyParser::Xml(Box::new(spook_html::XmlParser::new(&markup.text, document))))
     } else {
         Some(AnyParser::Html(Box::new(spook_html::Parser::new(&markup.text, document, options))))
     };
