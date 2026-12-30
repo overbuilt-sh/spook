@@ -113,6 +113,51 @@ fn transformed_svg_combining_marks_share_one_highlight_after_live_edits() {
 }
 
 #[test]
+fn collapsed_spaces_do_not_borrow_the_following_nonbreaking_space() {
+    let mut page = load("<style>::highlight(note){background:lime}</style><p id=word>A  &nbsp;B</p>");
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild, r = new Range();
+         const move = (i,j) => { r.setStart(t,i); r.setEnd(t,j) };
+         move(2,3); CSS.highlights.set('note',new Highlight(r))",
+    )
+    .unwrap();
+    assert!(draw(&mut page) == plain);
+    page.evaluate("move(3,4)").unwrap();
+    assert_eq!(row::<4>(&mut page, 2), [WHITE, WHITE, GREEN, WHITE]);
+    page.evaluate("move(1,3)").unwrap();
+    assert_eq!(row::<4>(&mut page, 2), [WHITE, GREEN, WHITE, WHITE]);
+    page.evaluate("move(4,5)").unwrap();
+    assert_eq!(row::<4>(&mut page, 2), [WHITE, WHITE, WHITE, GREEN]);
+}
+
+#[test]
+fn wrapped_highlight_skips_trimmed_spaces_and_follows_graphemes_after_reflow() {
+    let mut page = load(
+        "<style>::highlight(note){background:lime}p{width:32px}</style>\
+         <p id=word>AB   a\u{301}D</p>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild, r = new Range();
+         r.setStart(t,2); r.setEnd(t,5); CSS.highlights.set('note',new Highlight(r))",
+    )
+    .unwrap();
+    assert!(draw(&mut page) == plain);
+    page.evaluate("r.setStart(t,1); r.setEnd(t,6)").unwrap();
+    assert_eq!(row::<4>(&mut page, 2), [WHITE, GREEN, WHITE, WHITE]);
+    assert_eq!(row::<4>(&mut page, 32), [GREEN, WHITE, WHITE, WHITE]);
+    let wrapped = draw(&mut page);
+    page.evaluate("r.setEnd(t,7)").unwrap();
+    assert!(draw(&mut page) == wrapped);
+    page.evaluate("word.style.width='120px'").unwrap();
+    assert_eq!(row::<5>(&mut page, 2), [WHITE, GREEN, GREEN, GREEN, WHITE]);
+    assert_eq!(row::<5>(&mut page, 32), [WHITE; 5]);
+    page.evaluate("word.style.width='32px'").unwrap();
+    assert!(draw(&mut page) == wrapped);
+}
+
+#[test]
 fn html_highlights_cover_either_surrogate_half_without_tinting_neighbors() {
     let mut page = load(
         "<style>::highlight(note){background:rgba(255,0,0,.5)}</style><p id=word>A😀B</p>",

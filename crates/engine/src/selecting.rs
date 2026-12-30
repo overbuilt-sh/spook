@@ -272,7 +272,10 @@ impl Run {
     }
 
     fn mark(&self, fonts: &Fonts, shown: Range<usize>, background: Color, ink: Option<Color>) -> Mark {
-        let [from, to] = self.extent(fonts, shown);
+        self.mark_at(self.extent(fonts, shown), background, ink)
+    }
+
+    fn mark_at(&self, [from, to]: [f32; 2], background: Color, ink: Option<Color>) -> Mark {
         let line = match self.style.line_height {
             LineHeight::Normal => 0.0,
             LineHeight::Number(n) => n * self.style.font_size,
@@ -377,7 +380,9 @@ fn sources(text: &str, source: &str) -> Vec<(usize, usize)> {
         if at < covered {
             continue;
         }
-        let is_same = |s: char| s == c || (s.is_whitespace() && c.is_whitespace());
+        // A discarded space cannot be the source of a following NBSP.
+        // Layout converts tabs and segment breaks to ordinary or full-width spaces.
+        let is_same = |s: char| s == c || (s.is_ascii_whitespace() && matches!(c, ' ' | '\u{3000}'));
         while rest.next_if(|(_, s)| !is_same(*s) && (s.is_ascii_whitespace() || *s == '\u{ad}')).is_some() {}
         places.push((at, here(&mut rest)));
         // A hyphen at the end of a line is not in the source.
@@ -392,6 +397,32 @@ fn sources(text: &str, source: &str) -> Vec<(usize, usize)> {
     }
     places.push((text.len(), here(&mut rest)));
     places
+}
+
+/// Index the same positions as Run::until at displayed grapheme boundaries.
+/// Multiple ranges and layers share the shaping and cluster traversal.
+fn highlight_positions(run: &Run, fonts: &Fonts) -> BTreeMap<usize, f32> {
+    let (shaped, clusters) = &*fonts.clusters(&run.style.font(), &run.text, Some(run.rtl));
+    let mut bounds = BTreeMap::new();
+    for own in clusters {
+        let [left, right] = bounds.entry(own.start).or_insert([own.left, own.right]);
+        *left = left.min(own.left);
+        *right = right.max(own.right);
+    }
+    let mut positions = BTreeMap::new();
+    let mut parts = bounds.into_iter().peekable();
+    while let Some((start, [left, right])) = parts.next() {
+        let end = parts.peek().map_or(run.text.len(), |p| p.0);
+        let part = &run.text[start..end];
+        let count = part.graphemes(true).count() as f32;
+        let before = if run.rtl { shaped.width - right } else { left };
+        for (i, (at, _)) in part.grapheme_indices(true).enumerate() {
+            positions.insert(start + at, before + (right - left) * i as f32 / count);
+        }
+    }
+    positions.insert(0, 0.0);
+    positions.insert(run.text.len(), run.sides()[0]);
+    positions
 }
 
 /// How many UTF-16 units come before a byte.
@@ -1207,6 +1238,8 @@ impl View {
         let font_units = |font: &_, unit| self.fonts.unit(font, unit);
         let has_text = |node| texts.of_node.contains_key(&node) || text_around(document, node).is_some();
         let mut offsets = HashMap::new();
+        let mut positions = HashMap::new();
+        let mut mappings = HashMap::new();
         registry.for_each_layer(document, self.root, |name, ranges| {
             let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
             let mut to_byte = |node, text: &str, offset, is_end: bool| {
@@ -1285,7 +1318,19 @@ impl View {
                     }
                     let mut add = |shown: Range<usize>| {
                         if !shown.is_empty() {
-                            let mark = run.mark(&self.fonts, shown, background, ink);
+                            let length = run.sides()[0];
+                            let extent = if shown == (0..run.text.len()) {
+                                [0.0, length]
+                            } else {
+                                let edges = positions
+                                    .entry(index)
+                                    .or_insert_with(|| highlight_positions(run, &self.fonts));
+                                // Leading invisible characters can have no glyph.
+                                let at = |i| edges.range(..=i).next_back().map_or(0.0, |(_, x)| *x);
+                                let (from, to) = (at(shown.start), at(shown.end));
+                                if run.rtl { [length - to, length - from] } else { [from, to] }
+                            };
+                            let mark = run.mark_at(extent, background, ink);
                             selected.custom.entry(run.address).or_default().push(mark);
                         }
                     };
@@ -1296,25 +1341,28 @@ impl View {
                         add(0..run.text.len());
                         continue;
                     }
-                    let places = sources(&run.text, run.source(document));
+                    let (places, boundaries) = mappings.entry(index).or_insert_with(|| {
+                        let places = sources(&run.text, run.source(document));
+                        let boundaries = (!run.text.is_ascii()).then(|| {
+                            run.text
+                                .grapheme_indices(true)
+                                .map(|(at, _)| at)
+                                .chain(std::iter::once(run.text.len()))
+                                .collect::<Vec<_>>()
+                        });
+                        (places, boundaries)
+                    });
                     let last = first + places.last().map_or(0, |(_, source)| *source);
                     // A combining mark can share all its ink with the base.
                     // Expand in displayed text (after text-transform), then
                     // union again so one translucent layer paints only once.
-                    let boundaries = (!run.text.is_ascii()).then(|| {
-                        run.text
-                            .grapheme_indices(true)
-                            .map(|(at, _)| at)
-                            .chain(std::iter::once(run.text.len()))
-                            .collect::<Vec<_>>()
-                    });
                     let mut pending = 0..0;
                     for part in parts[start..].iter().take_while(|part| part.start <= last) {
-                        let mut shown = run.shown_in(&places, part);
+                        let mut shown = run.shown_in(places, part);
                         if shown.is_empty() {
                             continue;
                         }
-                        if let Some(edges) = &boundaries {
+                        if let Some(edges) = boundaries.as_ref() {
                             shown.start = edges[edges.partition_point(|&at| at <= shown.start) - 1];
                             shown.end = edges[edges.partition_point(|&at| at < shown.end)];
                         }
@@ -1650,6 +1698,7 @@ mod tests {
 
     #[test]
     fn letters_know_where_they_come_from() {
+        assert_eq!(sources("a \u{a0}b", "a  \u{a0}b"), [(0, 0), (1, 1), (2, 3), (4, 5), (5, 6)]);
         assert_eq!(sources("ab", "abc"), [(0, 0), (1, 1), (2, 2)]);
         assert_eq!(sources("a b", "a \n  b"), [(0, 0), (1, 1), (2, 5), (3, 6)]);
         assert_eq!(sources("AB", "a\u{ad}b"), [(0, 0), (1, 3), (2, 4)]);
