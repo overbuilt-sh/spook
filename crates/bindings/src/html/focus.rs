@@ -385,11 +385,16 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     tell(cx, &windows[0], "blur");
     // A listener may have moved it elsewhere.
     let now = cx.world.document.borrow().interaction();
-    let is_there = new.is_some_and(|n| cx.world.document.borrow().is_connected(n));
     if now.focused.is_some() {
         return;
     }
-    if !is_there {
+    // A blur listener can disable the destination after Tab chose it.
+    // Do not install focus (or select its text) even for a single frame.
+    let available = new.is_some_and(|node| {
+        let document = cx.world.document.borrow();
+        document.is_connected(node) && !document.is_disabled(node)
+    });
+    if !available {
         service_workers::focus_moved(&cx.world);
         if new.is_none() {
             tell(cx, &windows[1], "focus");
@@ -414,6 +419,15 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     service_workers::focus_moved(&cx.world);
     tell(cx, &windows[1], "focus");
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
+}
+
+/// A page waiting only for blur may have no animation callbacks or timers.
+/// Schedule rendering, leaving the final decision to fixup after scripts run.
+pub(super) fn disabled_changed(cx: &Cx) {
+    let document = cx.world.document.borrow();
+    if document.interaction().focused.is_some_and(|node| document.is_disabled(node)) {
+        cx.world.embedder.wake_for_frame();
+    }
 }
 
 /// Recheck effective disabledness here: a fieldset's first legend can change

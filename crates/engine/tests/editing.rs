@@ -1476,7 +1476,7 @@ fn disabling_the_active_field_prevents_edits_but_tab_still_works() {
                  <button id=after>After</button></form>{SCRIPT}"
             ));
             run(&mut page, "onsubmit=e=>{e.preventDefault(); log.push('submit')}; q.focus(); q.select()");
-            let script = format!("{disable}; requestAnimationFrame(()=>{{}}); document.activeElement === q");
+            let script = format!("{disable}; document.activeElement === q");
             assert_eq!(run(&mut page, &script), "true");
             page.wait();
             keys(&mut page, "x Backspace Delete Enter");
@@ -1710,7 +1710,7 @@ fn a_disabled_choice_does_not_accept_keys_or_submit() {
         let script = "onsubmit=e=>{e.preventDefault(); log.push('submit')};
             onclick=()=>log.push('click'); q.focus(); q.disabled=true;
             const state=()=>[q.value,q.checked,take()].join();
-            requestAnimationFrame(()=>{}); document.activeElement === q";
+            document.activeElement === q";
         assert_eq!(run(&mut page, script), "true", "{field}");
         let before = run(&mut page, "state()");
         page.wait();
@@ -1720,6 +1720,49 @@ fn a_disabled_choice_does_not_accept_keys_or_submit() {
         page.key_pressed(&space);
         page.key_released(&space);
         assert_eq!(run(&mut page, "state()"), before, "{field}");
+    }
+}
+
+#[test]
+fn tab_after_disabled_or_removed_focus_preserves_document_selection() {
+    for (change, blurs) in [("middle.disabled = true", 1), ("middle.remove()", 0)] {
+        let mut page = load(
+            "<button id=one>First</button><button id=middle>Second</button><button id=last>Third</button>",
+        );
+        run(
+            &mut page,
+            "let changed = 0, blurred = 0;
+             document.onselectionchange = () => changed++;
+             middle.onblur = () => blurred++;
+             one.focus()",
+        );
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, "document.activeElement === middle"), "true");
+        run(&mut page, change);
+        page.wait();
+        assert_eq!(run(&mut page, "document.activeElement === document.body"), "true", "{change}");
+        keys(&mut page, "Tab");
+        page.wait();
+        let state = "[document.activeElement.id,blurred,changed,getSelection().rangeCount].join()";
+        assert_eq!(run(&mut page, state), format!("last,{blurs},0,0"), "{change}");
+    }
+}
+
+#[test]
+fn tab_does_not_select_an_editor_disabled_during_blur() {
+    for field in ["<input id=q value=draft>", "<textarea id=q>draft</textarea>"] {
+        let mut page = load(&format!("<button id=start>Start</button>{field}"));
+        run(
+            &mut page,
+            "start.focus(); start.onblur = () => q.disabled = true;
+             let seen = []; q.onfocus = () => seen.push('focus');
+             document.onselectionchange = () => seen.push('selectionchange')",
+        );
+        keys(&mut page, "Tab");
+        page.wait();
+        let state =
+            "[document.activeElement === document.body,q.selectionStart,q.selectionEnd,...seen].join()";
+        assert_eq!(run(&mut page, state), "true,0,0", "{field}");
     }
 }
 
