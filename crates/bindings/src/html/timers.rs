@@ -203,7 +203,7 @@ pub fn cancel_frame(cx: &mut Cx) -> JsResult {
 /// <https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#run-the-animation-frame-callbacks>
 pub fn run_frames(cx: &mut Cx) {
     // An animation callback requested by a video callback belongs to this frame.
-    if cx.world.players.wants_video_frame() {
+    if cx.world.wants_video_frame() {
         super::media::run_video_frames(cx);
     }
     let (mut frames, waiting): (Vec<_>, Vec<_>) =
