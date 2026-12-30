@@ -419,7 +419,7 @@ impl Layout<'_> {
             if !across && height.is_none() && item.node.across().is_some() {
                 area.height = self.measure(item.node, space).height;
             }
-            let laid = self.grid_item(item, space, area, 0.0);
+            let laid = self.grid_item(item, space, area);
             let mut fragment = laid.fragment;
             super::keep_basis(&mut fragment, &item.node.style, area.width);
             let rect = &mut fragment.rect;

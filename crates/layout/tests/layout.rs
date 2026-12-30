@@ -1176,6 +1176,59 @@ fn grid_last_baselines_share_descent_at_the_end_of_each_row() {
 }
 
 #[test]
+fn grid_items_share_baselines_in_columns() {
+    let lefts = |css: &str| {
+        let css = format!("grid-template-columns:120px;justify-items:baseline}} {css}");
+        grid(&css, 2).iter().map(|item| item[0]).collect::<Vec<_>>()
+    };
+    let lr = "i{writing-mode:vertical-lr} #t0{margin-left:10px;padding-left:20px}";
+    let rl = "i{writing-mode:vertical-rl} #t0{margin-right:10px;padding-right:20px}";
+    assert_eq!(lefts(lr), [10.0, 30.0]);
+    assert_eq!(lefts(rl), [70.0, 70.0]);
+    // Each item keeps to the side where its own lines start.
+    assert_eq!(lefts(&format!("{lr} #g{{direction:rtl;width:120px}}")), [10.0, 30.0]);
+    // Items without lines along the column use their left edge.
+    let last = "#g{justify-items:last baseline} #t0{width:30px} #t1{width:50px}";
+    assert_eq!(lefts(last), [70.0, 70.0]);
+    assert_eq!(lefts(&format!("{lr} #t1{{margin-left:auto}}")), [10.0, 100.0]);
+    // A group is in the column at the edge that it keeps to.
+    let spanning = "#g{grid-template-columns:repeat(3,50px)} i{writing-mode:vertical-rl}\
+                    #t0{grid-column:3;margin-right:10px} #t1{grid-column:span 3}";
+    assert_eq!(lefts(spanning), [120.0, 120.0]);
+}
+
+#[test]
+fn shared_baselines_widen_grid_columns() {
+    let css = "#g{display:grid;width:max-content;justify-items:baseline} i{writing-mode:vertical-lr}\
+               #a{margin-left:10px;padding-left:20px} #b{padding-right:15px}";
+    let place = |id| boxes(css, "<div id=g><i id=a>a</i><i id=b>b</i></div>", id)[0];
+    assert_eq!(place("g")[2], 65.0);
+    assert_eq!([place("a")[0], place("b")[0]], [10.0, 30.0]);
+}
+
+#[test]
+fn grid_baselines_follow_the_writing_mode_of_the_grid() {
+    let css = "writing-mode:vertical-lr;grid-template-columns:120px;justify-items:baseline}\
+               i{writing-mode:horizontal-tb} #t1{font-size:40px}";
+    let tops: Vec<_> = grid(css, 2).iter().map(|item| item[1]).collect();
+    assert_eq!(tops, [15.0, 0.0]);
+}
+
+#[test]
+fn grid_row_baselines_skip_auto_margins_and_cyclic_percentages() {
+    let tops = |css: &str| {
+        let css = format!("#g{{display:grid;grid-template-columns:50px 50px;align-items:baseline}} {css}");
+        ["a", "b"].map(|id| boxes(&css, "<div id=g><i id=a></i><i id=b>b</i></div>", id)[0][1])
+    };
+    assert_eq!(tops("#a{height:30px}"), [0.0, 15.0]);
+    assert_eq!(tops("#a{height:30px;margin-bottom:auto}"), [0.0, 0.0]);
+    // The height of the row depends on where this one would be.
+    assert_eq!(tops("#a{height:200%}"), [0.0, 0.0]);
+    // In a row with a height of its own, the final height counts.
+    assert_eq!(tops("#g{grid-template-rows:100px} #a{height:50%}"), [0.0, 35.0]);
+}
+
+#[test]
 fn orthogonal_grid_items_wrap_at_the_final_row_height() {
     let body = "<div><p id=t>abc def</p></div>";
     let place = |mode, row, rules| {

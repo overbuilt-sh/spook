@@ -3,6 +3,7 @@
 //! Known gaps: intrinsic contributions across subgrids and dense lane packing.
 
 mod areas;
+mod baselines;
 mod packing;
 mod place;
 mod rules;
@@ -10,7 +11,7 @@ mod subgrid;
 mod tracks;
 
 use crate::Rect;
-use crate::align::own_ends;
+use crate::align::{Baseline, clamp_baseline, own_ends};
 use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
@@ -174,7 +175,8 @@ fn collapsed(explicit: &Explicit, before: usize, count: usize, places: &[Place],
 
 #[derive(Clone)]
 struct Item<'a> {
-    last_baseline: bool,
+    /// What it shares with others in its row and in its column.
+    baselines: [Option<Baseline>; 2],
     index: usize,
     node: &'a Rc<BoxNode>,
     place: Place,
@@ -328,10 +330,8 @@ impl<'a> Grid<'a> {
             let ends = own_ends(&node.style, style.writing);
             let down = Direction { item_rtl: ends[1], ..Direction::default() };
             let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
-            Item {
-                last_baseline: align.place == spook_css::align::Place::LastBaseline
-                    && node.style.margin.top != Size::Auto
-                    && node.style.margin.bottom != Size::Auto,
+            let mut item = Item {
+                baselines: [None; 2],
                 index,
                 node,
                 place,
@@ -343,7 +343,11 @@ impl<'a> Grid<'a> {
                 },
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
+            };
+            if !lanes {
+                item.find_baselines([align, justify], style);
             }
+            item
         });
         Self { items: items.collect(), rows, columns, placement, row_lanes: across }
     }
@@ -401,6 +405,7 @@ impl Layout<'_> {
         });
         let mut inherited_columns = Vec::new();
         let mut grid = Grid::new(nodes, style, [row_repeats, column_repeats]);
+        grid.skip_cycles(1, &style.grid.auto_columns, |item| item.node.across().is_none());
         let inherited = style.grid.inherited_tracks;
         let Placement { before, count, .. } = grid.placement;
 
@@ -453,38 +458,13 @@ impl Layout<'_> {
                 [&margin.top, &margin.bottom].map(|m| m.resolve(basis).unwrap_or(0.0))
             })
             .collect();
-        // Items that share a baseline are pushed down to meet the lowest.
-        let baseline =
-            |index: usize| margins[index][0] + measured[index].baseline.unwrap_or(measured[index].height);
-        let mut lowest = vec![0.0f32; count[0]];
-        for (index, item) in grid.items.iter().enumerate().filter(|(_, item)| item.align == Align::Baseline) {
-            let row = &mut lowest[item.place[0].start];
-            *row = row.max(baseline(index));
-        }
-        // Last baselines share the row where an item ends. Reserve the
-        // greatest descent in that group, measuring from the margin edge.
-        let descent = |index: usize| {
-            let size = measured[index];
-            margins[index][1] + size.height - size.last_baseline.unwrap_or(size.height)
-        };
-        let mut deepest = Vec::new();
-        for (index, item) in grid.items.iter().enumerate().filter(|(_, item)| item.last_baseline) {
-            if deepest.is_empty() {
-                deepest.resize(count[0], f32::NEG_INFINITY);
-            }
-            let group = &mut deepest[item.place[0].end - 1];
-            *group = group.max(descent(index));
-        }
-        let shims: Vec<f32> = grid
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| match item.align {
-                Align::Baseline => lowest[item.place[0].start] - baseline(index),
-                _ if item.last_baseline => deepest[item.place[0].end - 1] - descent(index),
-                _ => 0.0,
-            })
-            .collect();
+        let mut made_up = measured.iter().map(|size| size.baseline.is_none());
+        grid.skip_cycles(0, &style.grid.auto_rows, |_| made_up.next() == Some(true));
+        let shims = baselines::shims(&grid.items, 0, |index, baseline| {
+            let (item, size) = (&grid.items[index], measured[index]);
+            let width = columns.length(&item.place[1]);
+            baselines::reach_down((baseline, baseline.select(size)), item, style, width, size.height)
+        });
         let mut spans: Vec<Range<usize>> = grid.items.iter().map(|item| item.place[0].clone()).collect();
         let mut extra = Vec::new();
         for (item, space) in grid.items.iter().zip(&spaces) {
@@ -585,7 +565,7 @@ impl Layout<'_> {
             rows.used(before[0], row_repeats, inherited[0]),
             columns.used(before[1], column_repeats, inherited[1]),
         ]));
-        let mut fragments = Vec::with_capacity(nodes.len());
+        let mut boxes = Vec::with_capacity(grid.items.len());
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let item_rows = &spans[..grid.items.len()];
         let first_row = item_rows.iter().map(|span| span.start).min();
@@ -601,7 +581,6 @@ impl Layout<'_> {
                 width: columns.length(&item.place[1]),
                 height: rows.length(&item.place[0]),
             };
-            let shim = if item.last_baseline { -shims[index] } else { shims[index] };
             let axes = [Some((&rows, &grid.rows, before[0])), None];
             let inherited = subgrid::inherit(item, area.width, axes);
             let bound = inherited.as_ref().map(|node| Item { node, ..item.clone() });
@@ -609,29 +588,47 @@ impl Layout<'_> {
                 Some(item) if !item.stretches_across() => self.item_space(item, area.width),
                 _ => spaces[index],
             };
-            let laid = self.grid_item(bound.as_ref().unwrap_or(item), space, area, shim);
+            boxes.push((area, self.grid_item(bound.as_ref().unwrap_or(item), space, area)));
             if self.cutting.get() {
                 let start = item.place[0].start;
                 let [_, end] = rows.span(&(start..start + 1));
                 let row = || Row { children: Vec::new(), top, bottom: end, is_spanned: true };
                 groups.entry(start).or_insert_with(row).children.push(item.index);
             }
+        }
+        // Percentages may only have got their final size now, so that is what
+        // the items are moved by.
+        let down = baselines::shims(&grid.items, 0, |index, baseline| {
+            let (area, laid) = &boxes[index];
+            let at = if baseline.last { laid.last_baseline } else { laid.first_baseline };
+            let height = laid.fragment.rect.height;
+            baselines::reach_down((baseline, at), &grid.items[index], style, area.width, height)
+        });
+        let across = baselines::shims(&grid.items, 1, |index, baseline| {
+            let (area, laid) = &boxes[index];
+            let Rect { width, height, .. } = laid.fragment.rect;
+            self.reach_across(baseline, &grid.items[index], style, area.width, [width, height])
+        });
+        let mut fragments = Vec::with_capacity(nodes.len());
+        for (index, (item, (area, mut laid))) in grid.items.iter().zip(boxes).enumerate() {
+            laid.fragment.rect.x += item.shift(1, across[index]);
+            laid.fragment.rect.y += item.shift(0, down[index]);
             let rect = laid.fragment.rect;
             let export = |baseline: Option<f32>| {
                 let scrolls = item.node.style.overflow_y.scrolls();
-                rect.y + crate::align::clamp_baseline(baseline.unwrap_or(rect.height), rect.height, scrolls)
+                rect.y + clamp_baseline(baseline.unwrap_or(rect.height), rect.height, scrolls)
             };
             if Some(item.place[0].start) == first_row {
                 // The first row decides, and in it those aligned by baseline.
-                let aligned = item.align == Align::Baseline;
+                let aligned = item.shares_baseline(0);
                 if first.is_none_or(|(known, _)| aligned && !known) {
                     first = Some((aligned, export(laid.first_baseline)));
                 }
             }
             if Some(item.place[0].end) == last_row
-                && last.is_none_or(|(aligned, _)| !aligned || item.last_baseline)
+                && last.is_none_or(|(aligned, _)| !aligned || item.shares_baseline(1))
             {
-                last = Some((item.last_baseline, export(laid.last_baseline)));
+                last = Some((item.shares_baseline(1), export(laid.last_baseline)));
             }
             let mut fragment = laid.fragment;
             keep_basis(&mut fragment, &item.node.style, area.width);
@@ -731,7 +728,8 @@ impl Layout<'_> {
         let repeats = repetitions(&style.grid.columns, most.or(least), gap, most.is_none(), |room| {
             self.repeat_size(nodes, style, 1, room, gap)
         });
-        let grid = Grid::new(nodes, style, [1, repeats]);
+        let mut grid = Grid::new(nodes, style, [1, repeats]);
+        grid.skip_cycles(1, &style.grid.auto_columns, |item| item.node.across().is_none());
         if grid.row_lanes {
             return self.packed_width(&grid, style, gap, intrinsic);
         }
@@ -803,7 +801,7 @@ impl Layout<'_> {
             let axes = [Some((rows, &grid.rows, before[0])), None];
             grid.items.iter().map(|item| subgrid::inherit(item, 0.0, axes)).collect::<Vec<_>>()
         });
-        let outer = |i: usize, kind| {
+        let own = |i: usize, kind| {
             if let Some(rows) = &rows {
                 let item = &grid.items[i];
                 if let Some(node) = inherited.as_ref().and_then(|items| items[i].as_ref()) {
@@ -841,6 +839,16 @@ impl Layout<'_> {
             }
             demand(i, kind) + contributions.get(i).map_or(0.0, |item| item.extra)
         };
+        let shims = [Intrinsic::Min, Intrinsic::Max].map(|kind| {
+            // What a subgrid adds is not for one item.
+            let items = if contributions.is_empty() { &grid.items[..] } else { &[] };
+            baselines::shims(items, 1, |index, baseline| {
+                self.natural_reach(baseline, &items[index], style, kind)
+            })
+        });
+        let outer = |i: usize, kind| {
+            own(i, kind) + shims[usize::from(kind == Demand::Max)].get(i).copied().unwrap_or(0.0)
+        };
         if style.display.is_grid_lanes()
             && !grid.row_lanes
             && contributions.is_empty()
@@ -877,7 +885,7 @@ impl Layout<'_> {
     }
 
     /// Lays out an item for good and puts it in its area.
-    fn grid_item(&self, item: &Item, mut space: Space, area: Rect, shim: f32) -> crate::block::LaidOut {
+    fn grid_item(&self, item: &Item, mut space: Space, area: Rect) -> crate::block::LaidOut {
         let style = &item.node.style;
         let inset = inset(style, area.width);
         let vertical = inset.top + inset.bottom;
@@ -941,7 +949,7 @@ impl Layout<'_> {
         let down = item.safe[0].then_some(Align::Start);
         let start = item.safe[1].then_some(if item.rtl { Align::End } else { Align::Start });
         rect.x = area.x + position([left, right], justify, area.width - rect.width, start);
-        rect.y = area.y + shim + position([top, bottom], item.align, area.height - rect.height, down);
+        rect.y = area.y + position([top, bottom], item.align, area.height - rect.height, down);
         laid
     }
 }
