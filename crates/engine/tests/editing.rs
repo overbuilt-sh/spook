@@ -462,6 +462,118 @@ fn pasted_dates_and_whole_date_cut_use_the_iso_value() {
 }
 
 #[test]
+fn email_edits_preserve_visible_spaces_and_copy_while_submitting_ascii() {
+    let mut page = load("<form id=f><input name=user type=email id=q required></form>");
+    run(&mut page, "q.focus()");
+    write(&mut page, "  Test+1@");
+    page.compose("お", None, true);
+    write(&mut page, ".com  ");
+    let summary = "[q.value,q.validity.valid,new FormData(f).get('user'),q.selectionStart===null].join('|')";
+    assert_eq!(run(&mut page, summary), "Test+1@xn--t8j.com|true|Test+1@xn--t8j.com|true");
+    let visible = "  Test+1@お.com  ";
+    assert_eq!(run(&mut page, "q.select();String(getSelection())"), visible);
+    assert_eq!(page.copy(false).unwrap().text, visible);
+    run(&mut page, "q.value=q.value; q.select()");
+    assert_eq!(page.copy(false).unwrap().text, "Test+1@xn--t8j.com");
+    assert_eq!(run(&mut page, "String(getSelection())"), "Test+1@xn--t8j.com");
+}
+
+#[test]
+fn email_paste_and_undo_retain_the_address_list_as_typed() {
+    let mut page = load("<input id=q type=email multiple>");
+    run(&mut page, "q.focus()");
+    let pasted = "  a@お.com , Test@EXAMPLE.com  ";
+    page.paste(&Clip::from(pasted.to_owned()));
+    assert_eq!(run(&mut page, "q.value"), "a@xn--t8j.com,Test@EXAMPLE.com");
+    assert_eq!(run(&mut page, "q.validity.valid"), "true");
+    page.replay_edit(false);
+    assert_eq!(run(&mut page, "q.value"), "");
+    page.replay_edit(true);
+    page.select_all();
+    assert_eq!(page.copy(false).unwrap().text, pasted);
+    let script = "const clone=q.cloneNode();clone.type='text';clone.value";
+    assert_eq!(run(&mut page, script), "a@xn--t8j.com,Test@EXAMPLE.com");
+    assert_eq!(run(&mut page, "String(getSelection())"), pasted);
+    assert_eq!(run(&mut page, "q.multiple=false;q.value"), "a@xn--t8j.com,Test@EXAMPLE.com");
+    assert_eq!(run(&mut page, "q.validity.typeMismatch"), "true");
+    run(&mut page, "q.type='text';q.select()");
+    assert_eq!(page.copy(false).unwrap().text, "a@xn--t8j.com,Test@EXAMPLE.com");
+}
+
+#[test]
+fn email_edits_respect_replacements_during_beforeinput() {
+    let mut page = load("<input id=q type=email>");
+    run(&mut page, "q.focus(); q.onbeforeinput=()=>q.value='new@site.com'");
+    write(&mut page, "x");
+    assert_eq!(run(&mut page, "q.value"), "new@site.com");
+    run(&mut page, "q.onbeforeinput=()=>q.type='text'");
+    write(&mut page, "y");
+    assert_eq!(run(&mut page, "q.value"), "new@site.com");
+}
+
+#[test]
+fn selected_field_text_stays_with_its_document_and_yields_to_an_explicit_range() {
+    let mut page = load(
+        "<p id=p>outside</p><input id=q value=123><textarea id=a>complete</textarea>
+         <iframe srcdoc='<input id=inside type=email value=one@two>'></iframe>",
+    );
+    for kind in ["text", "url", "tel", "search", "number"] {
+        let select = format!("q.type='{kind}';q.focus();q.select();String(getSelection())");
+        assert_eq!(run(&mut page, &select), "123", "{kind}");
+    }
+    assert_eq!(run(&mut page, "getSelection().removeAllRanges();String(getSelection())"), "");
+    assert_eq!(run(&mut page, "q.select();String(getSelection())"), "123");
+    run(&mut page, "getSelection().selectAllChildren(p)");
+    assert_eq!(run(&mut page, "String(getSelection())"), "outside");
+    assert_eq!(run(&mut page, "a.focus();a.setSelectionRange(1,3);String(getSelection())"), "om");
+    assert_eq!(run(&mut page, "q.type='password';q.focus();q.select();String(getSelection())"), "");
+    let select = "q.type='date';q.value='2028-01-02';q.focus();q.select();String(getSelection())";
+    assert_eq!(run(&mut page, select), "");
+    let child = "const frame=frames[0], child=frame.document.querySelector('input');
+        child.focus();child.select();[getSelection(),frame.getSelection()].join('|')";
+    assert_eq!(run(&mut page, child), "|one@two");
+}
+
+#[test]
+fn a_selected_control_has_a_public_boundary_but_no_public_text_node() {
+    for kind in ["text", "search", "url", "tel", "email", "password", "number", "textarea"] {
+        let field = match kind {
+            "textarea" => "<textarea id=q>123</textarea>".to_owned(),
+            _ => format!("<input id=q type={kind} value=123>"),
+        };
+        let mut page = load(&format!("<section id=box>{field}</section><input id=other>"));
+        let state = "q.select(); const s=getSelection();
+            [document.activeElement===q,s.anchorNode===box,s.anchorOffset,s.type,s.direction,
+             s.isCollapsed,s.rangeCount,s.getRangeAt(0).collapsed].join('|')";
+        assert_eq!(run(&mut page, state), "true|true|0|Range|forward|true|1|true", "{kind}");
+        let shown = if kind == "password" { "" } else { "123" };
+        assert_eq!(run(&mut page, "String(s)"), shown);
+        assert_eq!(run(&mut page, "s.collapse(box,0); String(s)"), "");
+        let redirect = "other.focus();q.onfocus=()=>other.focus();q.select();
+            [document.activeElement===other,String(s)].join('|')";
+        assert_eq!(run(&mut page, redirect), "true|");
+    }
+}
+
+#[test]
+fn focus_restores_the_controls_selection_before_listeners_run() {
+    let mut page = load("<input id=q value=example><button id=b>Copy</button><textarea id=a></textarea>");
+    let script = "const s=getSelection(), seen=[];a.focus();q.setSelectionRange(1,4);
+        seen.push(String(s));q.onfocus=()=>seen.push(String(s));q.focus();
+        b.focus();seen.push(String(s));a.focus();seen.push(String(s));seen.join('|')";
+    assert_eq!(run(&mut page, script), "|xam|xam|");
+}
+
+#[test]
+fn field_selection_does_not_expose_a_closed_shadow_editor() {
+    let mut page = load("<div id=host></div><p id=p>outside</p>");
+    let inside = "const root=host.attachShadow({mode:'closed'}), q=document.createElement('input');
+        q.value='private';root.append(q);q.select();[root.activeElement===q,String(getSelection())].join('|')";
+    assert_eq!(run(&mut page, inside), "true|");
+    assert_eq!(run(&mut page, "getSelection().selectAllChildren(p);String(getSelection())"), "outside");
+}
+
+#[test]
 fn clicking_after_typing_an_email_keeps_the_local_part() {
     let mut page = load(
         "<form id=f><fieldset id=g style='border:none'><input id=mail type=email

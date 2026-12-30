@@ -60,6 +60,7 @@ icu_locale_core = "~2.2.0"
 icu_plurals = { version = "~2.2.0", features = ["unstable"] }
 icu_properties = "~2.2.0"
 icu_segmenter = { version = "~2.2.0", features = ["auto"] }
+idna = "1.1"
 indexmap = "2"
 krilla = { version = "0.7", default-features = false, features = ["raster-images"] }
 jiff-tzdb = "1"

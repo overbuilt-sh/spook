@@ -10,7 +10,7 @@ use spook_accessibility::{
     Host, Id, Node, Reader, Shown, Source, Spot, State, Steady, Tree, Update, source_of,
 };
 use spook_bindings::{
-    Assist, Embedder, World, assist, control_value, default_of, labeled_control, linked_elements, takes_focus,
+    Assist, Embedder, World, assist, default_of, editing_value, labeled_control, linked_elements, takes_focus,
 };
 use spook_dom::{Document, Namespace, NodeId};
 use spook_net::Url;
@@ -66,7 +66,7 @@ impl Host for Surroundings<'_> {
     }
 
     fn value(&self, node: NodeId) -> String {
-        control_value(self.document, node)
+        editing_value(self.document, node)
     }
 
     fn default_of(&self, node: NodeId, attribute: &str) -> Option<String> {
@@ -270,7 +270,7 @@ impl Page {
             }
             if document.element(node)?.is_text_control() {
                 let is_secret = known.states.has(State::Protected);
-                let source = if is_secret { known.value.clone() } else { control_value(&document, node) };
+                let source = if is_secret { known.value.clone() } else { editing_value(&document, node) };
                 return Some((node, source_of(&known.value, &source, spot.at)));
             }
             // Nothing is in it yet.

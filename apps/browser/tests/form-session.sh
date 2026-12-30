@@ -17,7 +17,7 @@ login = b"""<!doctype html><title>Loading</title>
 <style>button:default { opacity: 0.6 }</style>
 <button id=enter form=login name=action value=login disabled>Sign in</button>
 <form id=login method=post action=/login>
-  <input name=user id=user required><input name=pin type=password id=pin required>
+  <input name=user id=user type=email required><input name=pin type=password id=pin required>
   <button name=action value=other>Other action</button>
 </form>
 <script>
@@ -151,7 +151,8 @@ class Site(BaseHTTPRequestHandler):
         posts.append(self.path)
         body = parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode(),
                          keep_blank_values=True)
-        if self.path == "/login" and body == [("action", "login"), ("user", "demo"), ("pin", "1234")]:
+        if self.path == "/login" and body == [
+                ("action", "login"), ("user", "demo@example.org"), ("pin", "1234")]:
             self.reply(303, headers=[("Location", "/checkout"),
                                      ("Set-Cookie", "orderSession=fixture; HttpOnly; Path=/")])
         elif self.path == "/confirm" and self.signed_in() and body == [
@@ -182,7 +183,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
                    env={**os.environ, "SPOOK_PROFILE": profile})
     try:
         expect("Ready")
-        x("type", "--delay", "40", "demo")
+        x("type", "--delay", "40", "  demo@example.org  ")
         x("key", "Tab")
         expect("Pin")
         x("type", "--delay", "40", "1234")

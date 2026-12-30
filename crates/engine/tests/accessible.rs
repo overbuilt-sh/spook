@@ -1,4 +1,4 @@
-use spook_engine::accessibility::{Role, Tree};
+use spook_engine::accessibility::{Role, Spot, Tree};
 use spook_engine::{Assist, Page};
 
 /// Takes in what changed, and says how many nodes that were.
@@ -25,6 +25,32 @@ fn is_right(page: &mut Page, tree: &Tree) {
         assert_eq!(tree.get(node.id), Some(node));
     }
     assert_eq!((all.len(), all.selection), (tree.len(), tree.selection));
+}
+
+#[test]
+fn assistive_text_actions_use_editing_offsets_and_mask_passwords() {
+    for (kind, typed, replacement) in [
+        ("email", "  me@work.org  ", "you@site.org"),
+        ("number", "12e-", "7"),
+        ("password", "secret", "changed"),
+    ] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(&format!("<input id=q type={kind} aria-label=Field>"), None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|node| node.name == "Field").unwrap().id;
+        page.assist(id, &Assist::Write(typed.into()));
+        follow(&mut page, &mut tree);
+        let shown = if kind == "password" { "••••••" } else { typed };
+        assert_eq!(tree.get(id).unwrap().value, shown, "{kind}");
+        let end = shown.chars().count() as u32;
+        page.select_accessible([Spot { id, at: 1 }, Spot { id, at: end }]);
+        let selected = page.evaluate("String(getSelection())").unwrap();
+        assert_eq!(selected, if kind == "password" { "" } else { &typed[1..] }, "{kind}");
+        page.assist(id, &Assist::Write(replacement.into()));
+        assert_eq!(page.evaluate("q.value").unwrap(), replacement, "{kind}");
+    }
 }
 
 #[test]

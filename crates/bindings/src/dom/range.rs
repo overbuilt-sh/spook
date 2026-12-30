@@ -812,6 +812,9 @@ pub struct Selection {
     document: NodeId,
     range: Cell<Value>,
     backwards: Cell<bool>,
+    /// Text inside a native editor is not a child text node. Its public
+    /// range is collapsed immediately before the field in the page.
+    control: Cell<Option<NodeId>>,
 }
 
 impl State for Selection {
@@ -821,7 +824,12 @@ impl State for Selection {
 }
 
 pub fn new_selection(cx: &mut Cx, document: NodeId) -> JsResult {
-    let state = Selection { document, range: Cell::new(Value::Null), backwards: Cell::new(false) };
+    let state = Selection {
+        document,
+        range: Cell::new(Value::Null),
+        backwards: Cell::new(false),
+        control: Cell::new(None),
+    };
     cx.create("Selection", state)
 }
 
@@ -836,6 +844,64 @@ fn selected(cx: &mut Cx) -> JsResult<Option<Rc<LiveRange>>> {
 fn end_point(cx: &mut Cx, focus: bool) -> JsResult<Option<Point>> {
     let backwards = cx.state::<Selection>()?.backwards.get();
     Ok(selected(cx)?.map(|r| if focus != backwards { r.end.get() } else { r.start.get() }))
+}
+
+/// A script replacing or clearing the document range takes precedence
+/// over the selection the control remembers for the next edit.
+pub fn select_control(cx: &mut Cx, node: NodeId) {
+    let owner = {
+        let tree = cx.world.document.borrow();
+        let owner = tree.owner(node);
+        if tree.interaction().focused != Some(node) || tree.root_of(node) != owner {
+            return;
+        }
+        owner
+    };
+    with_selection(cx, owner, |cx| {
+        let selection = cx.state::<Selection>().ok()?;
+        if selection.control.get() == Some(node)
+            && let Some(range) = selected(cx).ok()?
+            && at_control(&cx.world.document.borrow(), &range, node)
+        {
+            return Some(());
+        }
+        let point = {
+            let tree = cx.world.document.borrow();
+            (tree.parent(node)?, tree.index_of(node))
+        };
+        let range = create(cx, point, point).ok()?;
+        selection.range.set(range);
+        selection.control.set(Some(node));
+        selection.backwards.set(false);
+        // The editor paints the selection itself. Retire any page highlight.
+        cx.view_of(owner).set_selection(None);
+        Some(())
+    });
+}
+
+fn at_control(tree: &Document, range: &LiveRange, node: NodeId) -> bool {
+    let (parent, at) = range.start.get();
+    range.end.get() == (parent, at) && tree.parent(node) == Some(parent) && tree.index_of(node) == at
+}
+
+fn selected_control(cx: &Cx, range: &LiveRange) -> Option<NodeId> {
+    let selection = cx.state_of::<Selection>(cx.this)?;
+    let node = selection.control.get()?;
+    let tree = cx.world.document.borrow();
+    // Moving focus to a toolbar button preserves the selection. Entering
+    // another editor, even in a child frame, makes its own selection current.
+    if let Some(other) = tree.interaction().focused
+        && other != node
+        && (tree.owner(other) != selection.document || tree.element(other)?.is_text_control())
+    {
+        return None;
+    }
+    if tree.root_of(node) != selection.document || !at_control(&tree, range, node) {
+        return None;
+    }
+    let element = tree.element(node)?;
+    let (start, end) = element.extra.as_ref()?.selection;
+    (start != end && element.is_text_control()).then_some(node)
 }
 
 /// Selects from one point to another, in whatever order they are.
@@ -888,7 +954,10 @@ pub fn ends_of(cx: &mut Cx, document: NodeId) -> Option<(Point, Point)> {
 }
 
 fn changed(cx: &mut Cx, document: NodeId) {
-    let range = cx.state::<Selection>().ok().map(|selection| selection.range.get());
+    let range = cx.state::<Selection>().ok().map(|selection| {
+        selection.control.set(None);
+        selection.range.get()
+    });
     let live = range.and_then(|range| cx.state_of::<RangeState>(range)).map(|range| range.live.clone());
     cx.view_of(document).set_selection(live);
     if let Ok(target) = cx.wrap(document) {
@@ -1009,7 +1078,7 @@ pub const SELECTION: Interface = interface("Selection").members(&[
     Get("type", |cx| {
         let kind = match selected(cx)? {
             None => "None",
-            Some(r) if r.start.get() == r.end.get() => "Caret",
+            Some(r) if r.start.get() == r.end.get() && selected_control(cx, &r).is_none() => "Caret",
             Some(_) => "Range",
         };
         cx.new_string(kind)
@@ -1018,7 +1087,7 @@ pub const SELECTION: Interface = interface("Selection").members(&[
         let backwards = cx.state::<Selection>()?.backwards.get();
         let direction = match selected(cx)? {
             None => "none",
-            Some(r) if r.start.get() == r.end.get() => "none",
+            Some(r) if r.start.get() == r.end.get() && selected_control(cx, &r).is_none() => "none",
             Some(_) if backwards => "backward",
             Some(_) => "forward",
         };
@@ -1117,7 +1186,19 @@ pub const SELECTION: Interface = interface("Selection").members(&[
         Ok(found.into())
     }),
     Method("toString", 0, |cx| {
-        let text = selected(cx)?.map(|range| to_text(&cx.world.document.borrow(), &range));
+        let text = selected(cx)?.and_then(|range| {
+            if let Some(node) = selected_control(cx, &range) {
+                let document = cx.world.document.borrow();
+                let field = document.element(node)?;
+                if field.is_html("textarea")
+                    || matches!(field.input_type(), "text" | "search" | "url" | "tel" | "email" | "number")
+                {
+                    return crate::html::input::selected_field_text(&document, node);
+                }
+                return None;
+            }
+            Some(to_text(&cx.world.document.borrow(), &range))
+        });
         cx.new_string(text.as_deref().unwrap_or(""))
     }),
 ]);

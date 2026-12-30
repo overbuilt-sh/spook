@@ -3,6 +3,7 @@
 use crate::{Document, Element, Namespace, NodeId};
 
 pub mod date;
+pub mod email;
 pub mod number;
 pub mod radio;
 

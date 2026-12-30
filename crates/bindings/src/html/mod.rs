@@ -303,8 +303,30 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
+    if name == "multiple"
+        && old.is_some() != new.is_some()
+        && let Some(element) = cx.world.document.borrow_mut().element_mut(node).filter(|e| e.is_email_input())
+    {
+        cx.world.input.forget_edits(node);
+        if let Some(extra) = element.extra.as_deref_mut() {
+            // Complete the previous edit before applying the new list mode.
+            spook_dom::forms::email::finish(extra, old.is_some());
+            if new.is_some() {
+                spook_dom::forms::email::finish(extra, true);
+            }
+        }
+    }
     if name == "type" && old != new && html_name(cx, node) == "input" {
         cx.world.input.forget_edits(node);
+        let email = |kind: Option<&str>| kind.is_some_and(|k| k.eq_ignore_ascii_case("email"));
+        if email(old) != email(new)
+            && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
+        {
+            let multiple = element.attr("multiple").is_some();
+            if let Some(extra) = element.extra.as_deref_mut() {
+                spook_dom::forms::email::finish(extra, multiple);
+            }
+        }
         let number = |kind: Option<&str>| kind.is_some_and(|k| k.eq_ignore_ascii_case("number"));
         if number(old) != number(new)
             && let Some(extra) =

@@ -717,6 +717,41 @@ fn radio_groups_follow_nested_insertions_and_duplicate_form_ids() {
 }
 
 #[test]
+fn email_values_normalize_domains_without_changing_default_attributes() {
+    let mut page = page(
+        "<form id=f><input name=user type=email id=q value=' Test+1@お.com '>
+         <input id=cc name=copy type=email multiple value=' A@exämle.com , B@EXAMPLE.org '></form>",
+    );
+    let output = page.run(
+        "console.log(q.value,q.validity.valid,q.defaultValue===' Test+1@お.com ');
+         console.log(cc.value,cc.validity.valid,new FormData(f).get('copy'));
+         q.setAttribute('value','user@お.com'); console.log(q.value);
+         q.value='  local@EXAMPLE.org  '; console.log(q.value);
+         f.reset(); console.log(q.value);
+         const t=document.createElement('input');t.setAttribute('value','C@お.com');t.type='email';
+         console.log(t.value,t.validity.valid);
+         cc.value=' x@お.com, y@お.com '; console.log(cc.value);",
+    );
+    assert_eq!(
+        output,
+        "Test+1@xn--t8j.com true true\nA@xn--exmle-hra.com,B@EXAMPLE.org true A@xn--exmle-hra.com,B@EXAMPLE.org\n\
+         user@xn--t8j.com\nlocal@EXAMPLE.org\nuser@xn--t8j.com\nC@xn--t8j.com true\nx@xn--t8j.com,y@xn--t8j.com"
+    );
+}
+
+#[test]
+fn email_conversion_preserves_invalid_addresses_for_correction() {
+    let mut page = page("<input type=email id=q>");
+    let output = page.run(
+        "for(const value of ['é@お.com','bad name@ö.com','a@b@ö.com','a@\\u200d.com','a@-ö.com',
+                              'a@b%2eö.com','a@お.com,','a@お..com']){
+             q.value=value;console.log(q.value===value,q.validity.typeMismatch);
+         }",
+    );
+    assert_eq!(output, ["true true"; 8].join("\n"));
+}
+
+#[test]
 fn radio_groups_follow_id_targets_and_detached_forms() {
     let mut page = page(
         "<form id=target></form><form id=target><input type=radio name=g id=a checked></form>

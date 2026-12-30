@@ -703,6 +703,9 @@ impl Document {
                 if element.is_number_input() && crate::forms::number::parse(value).is_none() {
                     return String::new();
                 }
+                if element.is_email_input() {
+                    return crate::forms::email::sanitize(value, element.attr("multiple").is_some());
+                }
                 value.to_owned()
             }
         }

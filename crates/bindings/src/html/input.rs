@@ -1621,11 +1621,16 @@ const COMPOSED: &str = "insertCompositionText";
 pub fn selected_text(world: &World) -> Option<String> {
     let document = world.document.borrow();
     let node = document.interaction().focused?;
-    let element = document.element(node).filter(|e| e.is_text_control() && e.input_type() != "password")?;
+    let element = document.element(node)?;
     if let Some(date) = spook_dom::forms::date::DateEdit::get(element) {
         return date::selected(date);
     }
-    let text = forms::editing_value(&document, node);
+    selected_field_text(&document, node)
+}
+
+pub(crate) fn selected_field_text(document: &Document, node: NodeId) -> Option<String> {
+    let element = document.element(node).filter(|e| e.is_text_control() && e.input_type() != "password")?;
+    let text = forms::editing_value(document, node);
     let (start, end) = forms::selected_bytes(&text, element.extra.as_ref()?.selection);
     text.get(start..end).filter(|t| !t.is_empty()).map(str::to_owned)
 }
@@ -1646,9 +1651,11 @@ fn edit_event(cx: &mut Cx, target: Value, name: &str, kind: &str, new: &str) -> 
 fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &'static str) {
     let Ok(target) = cx.wrap(node) else { return };
     let is_composing = kind == COMPOSED;
-    let number_before = {
+    let before_edit = {
         let document = cx.world.document.borrow();
-        document.element(node).filter(|e| e.is_number_input()).map(|_| document.control_value(node))
+        document.element(node).filter(|e| e.is_number_input() || e.is_email_input()).map(|e| {
+            (e.input_type(), e.attr("multiple").is_some(), document.owner(node), document.control_value(node))
+        })
     };
     if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
         return;
@@ -1664,7 +1671,14 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let owner = document.owner(node);
         let Some(element) = document.element_mut(node) else { return };
         let number = element.is_number_input();
-        if number != number_before.is_some() || number_before.is_some_and(|text| text != old) {
+        if (number || element.is_email_input()) != before_edit.is_some()
+            || before_edit.is_some_and(|(kind, multiple, root, text)| {
+                kind != element.input_type()
+                    || multiple != element.attr("multiple").is_some()
+                    || root != owner
+                    || text != old
+            })
+        {
             return;
         }
         // Letters that become one in the end may take more room until then.
@@ -1719,8 +1733,10 @@ fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
 
 /// A newly focused date starts on the first part. Committing with Enter
 /// while focus stays put must leave the selected part in place.
-pub fn remember(cx: &Cx) {
+pub fn remember(cx: &mut Cx) {
     if let Some(node) = remember_value(cx) {
+        cx.world.input.selecting.set(None);
+        range::select_control(cx, node);
         date::enter(cx, node, false);
     }
 }

@@ -75,7 +75,7 @@ fn write(cx: &mut Cx, node: NodeId, text: &str) {
         if document.is_editing_host(node) {
             None
         } else {
-            let end = crate::dom::text::length(&forms::value(&document, node));
+            let end = crate::dom::text::length(&forms::editing_value(&document, node));
             let field = document.element_mut(node).filter(|element| element.is_text_control());
             let Some(field) = field else { return };
             field.extra_mut().selection = (0, end);
@@ -100,10 +100,8 @@ fn select(cx: &mut Cx, [from, to]: [Point; 2]) {
     };
     if is_field {
         take_focus(cx, from.0);
-        let mut document = cx.world.document.borrow_mut();
-        let length = crate::dom::text::length(&forms::value(&document, from.0));
-        if let Some(field) = document.element_mut(from.0).filter(|_| from.0 == to.0) {
-            field.extra_mut().selection = (from.1.min(length), to.1.min(length));
+        if from.0 == to.0 && cx.world.document.borrow().interaction().focused == Some(from.0) {
+            forms::select(cx, from.0, from.1.min(to.1), from.1.max(to.1));
         }
         return;
     }

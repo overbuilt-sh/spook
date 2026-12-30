@@ -381,6 +381,10 @@ impl Element {
         self.is_html("input") && self.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("number"))
     }
 
+    pub fn is_email_input(&self) -> bool {
+        self.is_html("input") && self.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("email"))
+    }
+
     /// Whether this is a control people type text into.
     pub fn is_text_control(&self) -> bool {
         self.is_html("textarea")

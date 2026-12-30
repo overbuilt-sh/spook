@@ -499,6 +499,14 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         spook_dom::forms::number::finish(extra);
     }
     if let NodeData::Element(element) = &mut data
+        && element.is_email_input()
+    {
+        let multiple = element.attr("multiple").is_some();
+        if let Some(extra) = element.extra.as_deref_mut() {
+            spook_dom::forms::email::finish(extra, multiple);
+        }
+    }
+    if let NodeData::Element(element) = &mut data
         && let Some(extra) = element.extra.as_deref_mut()
     {
         content = extra.content.take();

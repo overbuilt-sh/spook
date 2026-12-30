@@ -10,6 +10,7 @@ use crate::embedder::{Kind, ReferrerPolicy, Request};
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::Window;
+use spook_dom::forms::email::valid as is_email;
 use spook_dom::forms::implicit_owner;
 use spook_dom::forms::number::parse as number;
 pub use spook_dom::forms::radio::group as radio_group;
@@ -415,10 +416,10 @@ fn access(kind: &str) -> Access {
     }
 }
 
-/// Editing and selection use the full number, including a decimal point
-/// or sign that the user has yet to follow with digits.
-pub(super) fn editing_value(document: &Document, node: NodeId) -> String {
-    if document.element(node).is_some_and(Element::is_number_input) {
+/// Offsets refer to the text on screen, including a trailing decimal
+/// point, whitespace in an address or an international domain.
+pub fn editing_value(document: &Document, node: NodeId) -> String {
+    if document.element(node).is_some_and(|e| e.is_number_input() || e.is_email_input()) {
         return document.control_value(node);
     }
     value(document, node)
@@ -435,6 +436,10 @@ pub fn value(document: &Document, node: NodeId) -> String {
             }
             document.control_value(node)
         }
+        "input" if element.is_email_input() => match element.extra.as_ref().and_then(|e| e.value.as_ref()) {
+            Some(text) => sanitize(element, text),
+            None => document.control_value(node),
+        },
         "input" => match access(element.input_type()) {
             Access::Value => sanitize(element, &document.control_value(node)),
             Access::Attribute => attribute.to_owned(),
@@ -458,10 +463,7 @@ fn sanitize(element: &Element, value: &str) -> String {
     match element.input_type() {
         "text" | "search" | "tel" | "password" => line(),
         "url" => trimmed(&line()),
-        "email" if element.attr("multiple").is_some() => {
-            line().split(',').map(trimmed).collect::<Vec<_>>().join(",")
-        }
-        "email" => trimmed(&line()),
+        "email" => spook_dom::forms::email::sanitize(value, element.attr("multiple").is_some()),
         "number" => checked(number(value).is_some()),
         "range" => {
             let (min, max) = range_limits(element);
@@ -934,6 +936,7 @@ pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
     if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
         element.extra_mut().selection = new;
     }
+    crate::dom::range::select_control(cx, node);
     if old != new
         && let Ok(target) = cx.wrap(node)
     {
@@ -956,6 +959,21 @@ fn selection_end(cx: &mut Cx, end: bool) -> JsResult {
 pub const TEXT_SELECTION: &[Member] = &[
     Method("select", 0, |cx| {
         let node = cx.this_node()?;
+        let focus = {
+            let document = cx.world.document.borrow();
+            document.interaction().focused != Some(node)
+                && document.is_connected(node)
+                && document.element(node).is_some_and(|e| {
+                    e.is_html("textarea")
+                        || matches!(
+                            e.input_type(),
+                            "text" | "search" | "tel" | "url" | "email" | "password" | "number"
+                        )
+                })
+        };
+        if focus {
+            super::focus::run(cx, node);
+        }
         if cx.world.document.borrow().element(node).is_some_and(Element::is_text_control) {
             select(cx, node, 0, u32::MAX);
         }
@@ -1548,18 +1566,6 @@ pub(super) fn is_candidate(document: &Document, node: NodeId) -> bool {
         && !document.is_disabled(node)
         && !(element.is_text_control() && element.attr("readonly").is_some())
         && !in_list()
-}
-
-fn is_email(text: &str) -> bool {
-    let Some((local, domain)) = text.split_once('@') else { return false };
-    let is_atom = |c: char| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c);
-    let is_label = |label: &str| {
-        (1..=63).contains(&label.len())
-            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-    };
-    !local.is_empty() && local.chars().all(is_atom) && domain.split('.').all(is_label)
 }
 
 /// Only the first option can be a placeholder label, and only as a direct
