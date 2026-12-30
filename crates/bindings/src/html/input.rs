@@ -1963,7 +1963,18 @@ fn change_with_key(
     }
     // A handler may have replaced the field, moved focus, or locked it
     // (including by disabling an ancestor fieldset).
-    let Some((selection, _)) = editable_part(cx, node) else { return };
+    let Some((mut selection, composing)) = editable_part(cx, node) else { return };
+    if composing && matches!(kind, "deleteByCut" | "insertFromPaste") {
+        // A canceled clipboard edit leaves the preedit live. Otherwise commit
+        // it as its own undo step before replacing the actual selection.
+        if kind == "deleteByCut" && selected_text(&cx.world).is_none() {
+            return;
+        }
+        end_composing(cx, node);
+        // compositionend may redirect focus, lock the field or start another edit.
+        let Some((live, false)) = editable_part(cx, node) else { return };
+        selection = live;
+    }
     // A listener can redirect an insertion without replacing the value.
     // Composition and replacement edits have their own explicit ranges.
     let (start, end) = if inserting { selection } else { (start, end) };
