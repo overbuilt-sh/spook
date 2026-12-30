@@ -483,8 +483,11 @@ impl Document {
     }
 
     pub fn set_design(&mut self, id: NodeId, design: bool) {
-        if let Some(NodeData::Document(kind)) = self.data_mut(id) {
+        if self.is_design(id) != design
+            && let Some(NodeData::Document(kind)) = self.data_mut(id)
+        {
             kind.design = design;
+            self.note_design_mode(id);
         }
     }
 

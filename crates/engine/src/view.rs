@@ -1150,7 +1150,7 @@ impl View {
         if self.turning.borrow().spreads { self.settled() } else { self.laid() }
     }
 
-    fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
+    pub(super) fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
         self.update_styles();
         self.lay_out_once(is_shown)
     }

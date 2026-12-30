@@ -313,9 +313,29 @@ fn slot_styles_and_dom_editability_are_independent() {
                  const s=getSelection();s.selectAllChildren(child);String(s)";
     assert_eq!(page.evaluate(setup).as_deref(), Ok("editable"));
     assert_eq!(page.evaluate("s.selectAllChildren(root.querySelector('span'));String(s)").as_deref(), Ok(""));
+    let toggle = "s.selectAllChildren(child);h.contentEditable='false';String(s)";
+    assert_eq!(page.evaluate(toggle).as_deref(), Ok(""));
+    assert_eq!(page.evaluate("h.contentEditable='true';String(s)").as_deref(), Ok("editable"));
     let invert = "h.contentEditable='false';root.firstChild.contentEditable='true';\
                   child.style.userSelect='none';s.selectAllChildren(child);String(s)";
     assert_eq!(page.evaluate(invert).as_deref(), Ok(""));
+}
+
+#[test]
+fn a_live_selection_tracks_visibility_and_document_editing_before_paint() {
+    let mut page = load(
+        "<style>#q:read-write {color: red}#q, #fixed {user-select:none}</style>\
+         <div id=q>abc<span contenteditable=false id=fixed>def</span></div>",
+    );
+    let init = "const s=getSelection();s.selectAllChildren(q);String(s)";
+    assert_eq!(page.evaluate(init).as_deref(), Ok(""));
+    let edit = "document.designMode='on';[String(s),getComputedStyle(q).color].join('|')";
+    assert_eq!(page.evaluate(edit).as_deref(), Ok("abc|rgb(255, 0, 0)"));
+    assert_eq!(page.evaluate("q.style.visibility='hidden';String(s)").as_deref(), Ok(""));
+    page.evaluate("q.style.visibility='visible'").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "abc");
+    assert_eq!(page.evaluate("document.designMode='off';String(s)").as_deref(), Ok(""));
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("abcdef"));
 }
 
 #[test]

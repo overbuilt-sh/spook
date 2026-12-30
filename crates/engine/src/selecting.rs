@@ -709,7 +709,7 @@ impl View {
 
     /// Whether a point is over text of an element that the user can select.
     pub fn is_over_text(&self, node: NodeId, point: [f32; 2]) -> bool {
-        let laid = self.laid();
+        let laid = self.lay_out(true);
         let document = self.document.borrow();
         if text_around(&document, node).is_some() {
             return self.allows_selecting(node);
@@ -760,7 +760,7 @@ impl View {
 
     /// Where a place in the text goes with a key.
     pub fn step_from(&self, from: Point, step: TextStep, forward: bool) -> Option<Point> {
-        let laid = self.laid();
+        let laid = self.lay_out(true);
         let texts = laid.texts();
         let document = &*self.document.borrow();
         // Those next to nodes that are not text start from the text there.
@@ -1039,7 +1039,8 @@ impl View {
     /// The text between two places as it looks: with a line for each block, and
     /// without what the page does not show or keeps from being selected.
     pub fn text_between(&self, start: Point, end: Point) -> String {
-        let laid = self.laid();
+        // Both visibility and user-select can change without moving a box.
+        let laid = self.lay_out(true);
         let texts = laid.texts();
         let document = &*self.document.borrow();
         let styles = self.styles.borrow();
