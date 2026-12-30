@@ -1122,6 +1122,154 @@ fn custom_elements_and_shadow_trees_work() {
 }
 
 #[test]
+fn shadow_children_are_only_visible_to_internals_when_attached_for_the_component() {
+    let mut page = page(
+        "<x-card id=a></x-card><x-card id=b></x-card><x-card id=c></x-card>\
+         <x-card id=d><template shadowrootmode=closed shadowrootclonable>from server</template></x-card>",
+    );
+    let log = page.run(
+        "const first=a.attachShadow({mode:'open',clonable:true});
+         b.attachShadow({mode:'closed',clonable:true});
+         const late=document.createElement('x-card');
+         customElements.define('x-card',class extends HTMLElement {
+           constructor(){super();this.i=this.attachInternals();this.seen=this.i.shadowRoot}
+         });
+         late.attachShadow({mode:'open'});customElements.upgrade(late);
+         console.log(a.shadowRoot===first,a.seen,b.seen,b.shadowRoot,late.seen);
+         console.log(a.cloneNode(true).seen,b.cloneNode(true).seen);
+         const root=c.attachShadow({mode:'closed',clonable:true});root.textContent='new';
+         console.log(c.seen,c.i.shadowRoot===root,c.shadowRoot,c.cloneNode(false).seen.textContent);
+         const copy=d.cloneNode(true);
+         console.log(d.seen.textContent,copy.seen!==d.seen,copy.i.shadowRoot.textContent);
+         const reused=d.attachShadow({mode:'closed'});
+         console.log(reused===d.seen,reused===d.i.shadowRoot,reused.childNodes.length);
+         customElements.define('x-now',class extends HTMLElement{
+           constructor(){super();this.s=this.attachShadow({mode:'closed'});this.i=this.attachInternals()}
+         });
+         const now=document.createElement('x-now');console.log(now.s===now.i.shadowRoot);",
+    );
+    assert_eq!(
+        log,
+        "true null null null null\nnull null\nnull true null new\nfrom server true from server\ntrue true 0\ntrue"
+    );
+}
+
+#[test]
+fn shadow_children_upgrade_after_the_host_and_its_light_tree_when_cloned() {
+    let mut page = page("<x-c id=outer><x-c id=light></x-c></x-c>");
+    let log = page.run(
+        "const order=[];
+         customElements.define('x-c',class extends HTMLElement{
+           constructor(){super();order.push(this.id)}
+         });
+         const options={mode:'open',clonable:true};
+         const r=outer.attachShadow(options);
+         r.innerHTML='<x-c id=inner></x-c><x-c id=last></x-c>';
+         r.firstChild.attachShadow(options).innerHTML='<x-c id=nested></x-c>';
+         order.length=0;
+         const a=outer.cloneNode(true);
+         console.log(order.join(),a.shadowRoot.firstChild.shadowRoot.firstChild.id);
+         order.length=0;
+         const b=outer.cloneNode(false);
+         console.log(order.join(),b.children.length,b.shadowRoot.host===b);
+         const other=document.implementation.createHTMLDocument();
+         const c=other.importNode(outer,true),sub=c.shadowRoot.firstChild.shadowRoot;
+         console.log(sub.ownerDocument===other,sub.firstChild.ownerDocument===other);",
+    );
+    assert_eq!(log, "outer,light,inner,nested,last nested\nouter,inner,nested,last 0 true\ntrue true");
+}
+
+#[test]
+fn shadow_children_cross_documents_without_moving_their_root_or_host() {
+    let mut page = page("<div id=h></div><iframe id=f></iframe>");
+    let log = page.run(
+        "const root=h.attachShadow({mode:'closed'}),dest=f.contentDocument,log=[];
+         customElements.define('x-here',class extends HTMLElement{
+           connectedCallback(){log.push('+')}
+           disconnectedCallback(){log.push('-')}
+           adoptedCallback(a,b){log.push(a===document,b===dest)}
+         });
+         const n=document.createElement('x-here');n.id='child';root.append(n,'tail');
+         const attr=n.getAttributeNode('id');
+         log.length=0;
+         const result=dest.body.appendChild(root);
+         console.log(result===root,root.host===h,root.parentNode,root.ownerDocument===document);
+         console.log(root.childNodes.length,n===dest.body.firstChild,attr.ownerDocument===dest,
+                     n.isConnected,n.ownerDocument===dest,log.join());
+         root.innerHTML='<b>ok</b>';h.append(root);console.log(h.innerHTML,root.host===h);",
+    );
+    assert_eq!(log, "true true null true\n0 true true true true -,true,true,+\n<b>ok</b> true");
+}
+
+#[test]
+fn shadow_children_preserve_replacement_records_and_live_range_boundaries() {
+    let mut page = page("<div id=h></div><main id=m><em>old</em></main>");
+    let log = page.run(
+        "const root=h.attachShadow({mode:'open'}),watch=new MutationObserver(()=>{});
+         const view=()=>watch.takeRecords().map(r=>[r.target===root,r.removedNodes.length,
+           r.addedNodes.length,r.previousSibling===null,r.nextSibling===null].join()).join('/');
+         root.innerHTML='<b>a</b><i>b</i>';
+         const range=new Range(),old=new Range();old.selectNodeContents(root.lastChild);
+         range.setStart(m,0);range.collapse(true);range.insertNode(root);
+         console.log(range.startOffset,range.endOffset,range.toString(),old.startContainer===root,
+                     old.startOffset,old.collapsed);
+         range.collapse(true);range.insertNode(root);console.log(range.collapsed,range.endOffset);
+         for(const n of [root,m])watch.observe(n,{childList:true});
+         for(const replace of [()=>m.replaceChild(root,m.firstChild),()=>m.replaceChildren(root)]){
+           m.innerHTML='<em>old</em>';root.innerHTML='<b>one</b><i>two</i>';
+           watch.takeRecords();replace();console.log(m.textContent,view());
+         }
+         m.replaceChild(root,m.firstChild);console.log(m.textContent,root.host===h);",
+    );
+    let record = "onetwo true,2,0,true,true/false,1,2,true,true";
+    assert_eq!(log, format!("0 2 ab true 0 true\ntrue 0\n{record}\n{record}\ntwo true"));
+}
+
+#[test]
+fn shadow_children_check_cycles_and_document_structure_before_removal() {
+    let mut page = page("<div id=h></div>");
+    let log = page.run(
+        "const root=h.attachShadow({mode:'open'}),doc=document.implementation.createHTMLDocument();
+         root.innerHTML='<div></div><i></i>';
+         const sub=root.firstChild.attachShadow({mode:'closed'}),temp=document.createElement('template');
+         sub.append(temp);
+         function error(fn){try{fn();return false}catch(e){return e.name}}
+         console.log([()=>root.cloneNode(),()=>doc.importNode(root,true),()=>doc.adoptNode(root)].map(error).join());
+         const blocked=[()=>root.appendChild(root),()=>root.append(h),()=>root.firstChild.append(root),
+           ()=>sub.append(root),()=>temp.content.append(root),()=>h.moveBefore(root,null),
+           ()=>doc.replaceChildren(root),()=>doc.appendChild(root)];
+         console.log(blocked.every(f=>error(f)==='HierarchyRequestError'),root.children.length,doc.children.length);
+         const first=root.firstChild;root.lastChild.remove();doc.replaceChildren(root);
+         console.log(doc.documentElement===first,doc.doctype,root.host===h,sub.ownerDocument===doc);
+         root.append('text');console.log(error(()=>doc.replaceChildren(root)),root.textContent);
+         const frag=document.createDocumentFragment();frag.append(document.createElement('span'));
+         doc.replaceChildren(frag);console.log(doc.documentElement.localName);
+         doc.replaceChildren(document.doctype.cloneNode());console.log(doc.doctype.name,doc.documentElement);",
+    );
+    assert_eq!(
+        log,
+        "NotSupportedError,NotSupportedError,HierarchyRequestError\ntrue 2 1\ntrue null true true\n\
+         HierarchyRequestError text\nspan\nhtml null"
+    );
+}
+
+#[test]
+fn shadow_children_reassign_slots_only_in_the_destination_tree() {
+    let mut page = page("<div id=h><i>old</i></div><div id=m><i>new</i></div>");
+    page.run(
+        "const a=h.attachShadow({mode:'open'}),b=m.attachShadow({mode:'open'});
+         const slot=document.createElement('slot');a.append(slot);",
+    );
+    assert_eq!(page.eval("slot.assignedNodes()[0].textContent"), "old");
+    let log = page.run(
+        "slot.onslotchange=()=>console.log('change',slot.assignedNodes()[0].textContent);
+         b.appendChild(a);
+         console.log(h.firstChild.parentNode===h,h.firstChild.assignedSlot,m.firstChild.assignedSlot===slot);",
+    );
+    assert_eq!(log, "true null true\nchange new");
+}
+
+#[test]
 fn declarative_shadow_templates_reflect_slot_assignment() {
     let log = page("").run(
         "const t = document.createElement('template'), attr = 'shadowrootslotassignment';
