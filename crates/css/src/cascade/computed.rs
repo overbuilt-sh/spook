@@ -303,6 +303,8 @@ pub struct Parts {
     /// Only of something that is on top of the page.
     pub backdrop: Option<Rc<ComputedStyle>>,
     pub cue: Option<Rc<ComputedStyle>>,
+    /// Without an explicit size, WebVTT sizes text relative to the video.
+    pub cue_sized: bool,
 }
 
 /// A line around a box that takes up no space.
@@ -761,7 +763,8 @@ impl ComputedStyle {
     pub fn takes_same_room(&self, other: &Self) -> bool {
         let parts = |style: &Self| {
             let of = |parts: &Parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop, cue } = parts.clone();
+                let Parts { before, after, marker, first_letter, placeholder, backdrop, cue, .. } =
+                    parts.clone();
                 [before, after, marker, first_letter, placeholder, backdrop, cue]
             };
             style.parts.as_deref().map(of).unwrap_or_default()
@@ -805,6 +808,12 @@ impl ComputedStyle {
     /// or filters, if nothing else is different. These can change without
     /// another layout or display list.
     pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
+        // An explicit size may equal the inherited font size while replacing
+        // a different video-relative size in the caption painter.
+        let sized = |s: &Self| s.parts.as_ref().is_some_and(|parts| parts.cue_sized);
+        if sized(self) != sized(other) {
+            return None;
+        }
         let mut turned = Vec::new();
         let part = |style: &Self, part| style.parts.as_deref().and_then(|parts| parts.get(part).cloned());
         for name in PARTS {
@@ -1193,7 +1202,7 @@ impl ComputedStyle {
                 .as_ref()
                 .is_some_and(|content| content.items.iter().any(|item| matches!(item, ContentItem::Image(_))))
             || self.parts.as_ref().is_some_and(|parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop, cue } = &**parts;
+                let Parts { before, after, marker, first_letter, placeholder, backdrop, cue, .. } = &**parts;
                 [before, after, marker, first_letter, placeholder, backdrop, cue]
                     .into_iter()
                     .flatten()

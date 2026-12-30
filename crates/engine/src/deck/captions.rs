@@ -131,20 +131,30 @@ impl Row {
         width
     }
 
-    fn draw(&self, [mut left, baseline]: [f32; 2], size: f32, bottom: f32, items: &mut Vec<DisplayItem>) {
+    fn draw(
+        &self,
+        [mut left, baseline]: [f32; 2],
+        size: f32,
+        bottom: f32,
+        color: Color,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        if color.a == 0 {
+            return;
+        }
         for run in &self.runs {
             items.push(DisplayItem::Text {
                 shaped: run.shaped.clone(),
                 origin: [left, baseline],
                 size,
-                color: Color::WHITE,
+                color,
                 blur: None,
             });
             if let Some([offset, thickness]) = run.underline {
                 let thickness = thickness.max(1.0);
                 let y = (baseline + offset.max(1.0)).round().min(bottom - thickness);
                 let rect = [left, y, run.shaped.width, thickness];
-                items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: Color::WHITE });
+                items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
             }
             left += run.shaped.width;
         }
@@ -467,8 +477,15 @@ impl Caption {
             return;
         }
         let default = (height * 0.05).max(12.0 * style.scale).min(height * 0.6);
-        let cue = style.parts.as_ref().and_then(|parts| parts.cue.as_ref());
-        let size = cue.map_or(default, |cue| cue.font_size);
+        // Colors can change independently of the shaped runs and placement.
+        let (size, ink, background) = if let Some(parts) = &style.parts
+            && let Some(cue) = &parts.cue
+        {
+            let size = if parts.cue_sized { cue.font_size } else { default };
+            (size, cue.color, cue.background_color)
+        } else {
+            (default, Color::WHITE, Color { r: 0, g: 0, b: 0, a: 204 })
+        };
         if size <= 0.0 || size > height {
             self.layout.take();
             self.previous.take();
@@ -526,10 +543,11 @@ impl Caption {
                 }
                 let left = clip[0] + (span.width - row.width) * span.align;
                 let rect = [left - size * 0.25, top, row.width + size * 0.5, step];
-                let color = Color { r: 0, g: 0, b: 0, a: 204 };
-                items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
+                if background.a != 0 {
+                    items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
+                }
                 let baseline = top + (step + metrics.ascent - metrics.descent) * 0.5;
-                row.draw([left, baseline.round()], size, top + step, items);
+                row.draw([left, baseline.round()], size, top + step, ink, items);
                 top += step;
             }
             items.push(DisplayItem::Pop);
@@ -559,10 +577,12 @@ mod tests {
         assert_eq!(row.width, start + middle + fonts.shape(&font, "z").width);
         assert_eq!(row.prefix_width(&fonts, &font, "aH"), start + fonts.shape(&emphasis, "H").width);
         let mut items = Vec::new();
-        row.draw([0.0, 20.0], font.size, 25.0, &mut items);
+        let ink = Color { r: 31, g: 63, b: 127, a: 100 };
+        row.draw([0.0, 20.0], font.size, 25.0, ink, &mut items);
         assert_eq!(items.len(), 4);
+        assert!(matches!(&items[1], DisplayItem::Text { color, .. } if *color == ink));
         let DisplayItem::Rect { rect, color, .. } = &items[2] else { panic!("missing underline") };
-        assert_eq!((rect[0], rect[2], *color), (start, middle, Color::WHITE));
+        assert_eq!((rect[0], rect[2], *color), (start, middle, ink));
         assert!(rect[1] >= 20.0 && rect[1] + rect[3] <= 25.0);
     }
 
