@@ -491,6 +491,8 @@ pub(crate) fn eligibility_changed(cx: &Cx) {
     if let Some(node) = document.interaction().focused
         && (document.is_disabled(node) || document.is_inert(node))
     {
+        // Re-enabling before the next frame must not revive a drag.
+        cx.world.input.cancel_slider(node);
         cx.world.embedder.wake_for_frame();
     }
 }
