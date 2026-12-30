@@ -1506,7 +1506,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::TextTransform => return text_transform(cursor),
         Longhand::TabSize => match number(&mut cursor) {
             Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
-            None => non_negative(&mut cursor)?,
+            None => Value::Length(non_negative_from(&mut cursor, Length::without_percentages)?),
         },
         Longhand::OverflowWrap => {
             let wrap = Value::OverflowWrap;
@@ -1878,8 +1878,14 @@ pub(super) fn non_negative(cursor: &mut Cursor) -> Option<Value> {
 }
 
 pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
+    non_negative_from(cursor, length)
+}
+
+/// Apply the same range to `<length>` and `<length-percentage>` after
+/// checking the units allowed by the property.
+fn non_negative_from(cursor: &mut Cursor, parse: fn(&mut Cursor) -> Option<Length>) -> Option<Length> {
     let mut ahead = *cursor;
-    let length = length(&mut ahead)?;
+    let length = parse(&mut ahead)?;
     // A negative literal is invalid. A math function is valid and its
     // result is clamped. parse_length can already have folded the function
     // down to a single negative length or percentage.

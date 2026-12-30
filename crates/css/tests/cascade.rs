@@ -102,6 +102,56 @@ fn angle_products_reject_incompatible_sums_and_results() {
 }
 
 #[test]
+fn percentages_in_math_require_a_percentage_basis() {
+    for value in [
+        "25%",
+        "abs(-25%)",
+        "calc(3px + 0%)",
+        "max(3px, 25% * 2rad / 1rad)",
+        "calc(6px * sign(25%))",
+        "calc(6px * sign(abs(-25%)))",
+    ] {
+        for property in ["tab-size", "-moz-tab-size", "scroll-margin-top"] {
+            assert_eq!(value_text(property, value), None, "{property}: {value}");
+        }
+        for property in ["width", "line-height", "scroll-padding-top"] {
+            assert!(value_text(property, value).is_some(), "{property}: {value}");
+        }
+    }
+
+    // After substitution the invalid tab size inherits, while width keeps
+    // the percentage until its basis is known.
+    let style = style_of(
+        "section { tab-size: 5 }
+         #t { --part: 25%; tab-size: 7; tab-size: calc(6px * sign(var(--part)));
+              width: abs(var(--part)); line-height: calc(6px * sign(var(--part))) }",
+        "<section><div id=t></div></section>",
+    );
+    assert_eq!(style.text.tab_size, text::TabSize::Spaces(5.0));
+    assert_eq!(style.width.resolve(200.0), Some(50.0));
+    assert_eq!(style.line_height, LineHeight::Px(6.0));
+}
+
+#[test]
+fn tab_size_accepts_calculated_lengths_and_space_counts() {
+    use spook_css::text::TabSize::{Px, Spaces};
+
+    for (value, expected) in [
+        ("abs(-2.5)", Spaces(2.5)),
+        ("abs(-1.5em)", Px(15.0)),
+        ("calc(3px * 60deg / 30deg)", Px(6.0)),
+        ("calc(4px * sign(1em - 8px))", Px(4.0)),
+        ("calc(-2em)", Px(0.0)),
+        ("-2em", Spaces(7.0)),
+        ("abs(-25%)", Spaces(7.0)),
+        ("calc(4px * sign(25%))", Spaces(7.0)),
+    ] {
+        let css = format!("#t {{ font-size: 10px; tab-size: 7; tab-size: {value} }}");
+        assert_eq!(style_of(&css, "<div id=t>").text.tab_size, expected, "{value}");
+    }
+}
+
+#[test]
 fn positions_alone_do_not_transform_a_box() {
     let html = "<div id=t></div>";
     let initial = style_of("", html);
