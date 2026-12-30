@@ -1552,6 +1552,18 @@ fn stretched_flex_items_move_their_children_by_percentages() {
 }
 
 #[test]
+fn stretched_pictures_fill_their_box() {
+    let (_, tree) = run("#f{display:flex;height:50px}", "<div id=f><img></div>");
+    let mut found = Vec::new();
+    let pick = |f: &Fragment| match &f.content {
+        FragmentContent::Replaced { area, .. } => area.height == 50.0,
+        _ => false,
+    };
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut found);
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

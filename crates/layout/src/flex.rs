@@ -214,7 +214,8 @@ pub fn height_matters(node: &BoxNode) -> bool {
             }
     };
     match &node.content {
-        _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,
+        _ if node.is_centered || node.replaced.is_some() => true,
+        _ if !node.style.flex.align_content.is_normal() => true,
         BoxContent::Inlines(items) => items.iter().any(|item| match item {
             InlineItem::Atomic(node) | InlineItem::Float(node) => is_relative(node),
             InlineItem::Open { style, .. } => asks(style),
