@@ -972,7 +972,7 @@ pub trait Embedder {
     }
 
     /// Scroller that owns a marker hit on this originating element.
-    fn marker_owner_at(&self, _target: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
+    fn marker_owner_at(&self, _target: NodeId, _x: f64, _y: f64) -> Option<(NodeId, Option<usize>)> {
         None
     }
 
@@ -981,6 +981,8 @@ pub trait Embedder {
     }
 
     fn activate_marker(&self, _host: NodeId, _target: NodeId) {}
+
+    fn activate_column(&self, _host: NodeId, _index: usize) {}
 
     /// The computed or used value of a property, serialized.
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;

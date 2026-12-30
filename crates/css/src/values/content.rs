@@ -46,6 +46,7 @@ pub struct GeneratedStyle {
     /// Set on layout copies of ::scroll-marker styles to identify the
     /// scroller separately from the originating element of the hit.
     pub marker_owner: Option<spook_dom::NodeId>,
+    pub marker_column: Option<usize>,
     pub view_name: Option<Rc<str>>,
     pub view_classes: Option<Rc<[Rc<str>]>>,
     /// `None` is `normal` or `none`.

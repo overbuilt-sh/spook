@@ -330,6 +330,9 @@ pub struct Fragment {
 /// What layout knows about a box that scrolling needs.
 #[derive(Clone, Debug, Default)]
 pub struct Scrolling {
+    /// Column box relative to this child, and number of siblings in the piece
+    /// (including this one). Recorded on the first child of each column.
+    pub column: Option<(Rect, usize)>,
     /// Alternate display for an idle text control. Its actual children
     /// always retain the full value for scrolling and caret positioning.
     pub abbreviated: Option<Fragments>,

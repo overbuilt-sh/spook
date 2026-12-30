@@ -49,7 +49,7 @@ pub struct Mouse {
 struct Click {
     time: Instant,
     target: NodeId,
-    marker: Option<NodeId>,
+    marker: Option<(NodeId, Option<usize>)>,
     mouse: Mouse,
     count: u32,
 }
@@ -442,7 +442,7 @@ fn button_bit(button: u8) -> u16 {
     [1, 4, 2].get(usize::from(button)).copied().unwrap_or(0)
 }
 
-fn marker_at(cx: &Cx, target: NodeId, mouse: Mouse) -> Option<NodeId> {
+fn marker_at(cx: &Cx, target: NodeId, mouse: Mouse) -> Option<(NodeId, Option<usize>)> {
     let window = cx.world.window_for(target)?;
     let [x, y] = place_of(cx, &window);
     cx.view_of(target).marker_owner_at(target, mouse.x - x, mouse.y - y)
@@ -904,8 +904,12 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 let marker = marker.filter(|(_, target)| *target == clicked);
                 let allowed = send_mouse(cx, clicked, "click", mouse, &button, marker.is_some());
                 input.beside.set(None);
-                if allowed && let Some((host, target)) = marker {
-                    focus::markers::click(cx, host, target);
+                if allowed && let Some(((host, column), target)) = marker {
+                    if let Some(index) = column {
+                        cx.view_of(host).activate_column(host, index);
+                    } else {
+                        focus::markers::click(cx, host, target);
+                    }
                 }
                 if count == 2 && cx.world.document.borrow().is_connected(clicked) {
                     send(cx, clicked, "dblclick", mouse, &button);

@@ -2879,6 +2879,115 @@ fn current_scroll_marker_style_tracks_scrolling_clicks_and_group_removal() {
 }
 
 #[test]
+fn column_markers_follow_fragmentation_and_scroll_destination() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:120px; height:40px; columns:2; column-gap:0; column-fill:auto;
+              overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:16px; background:blue}
+        main::column::scroll-marker:target-current {background:lime}
+        main::column::scroll-marker {content:""; width:16px; height:16px; background:red}
+        section {height:40px; break-inside:avoid}
+        </style><main id=deck><section></section><section></section><section></section>
+        <section id=tail></section></main>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(pixel(&mut page, 8, 8), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 56, 8), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 72, 8), [0, 0, 255, 255]);
+    page.evaluate("deck.scrollLeft = 60").unwrap();
+    assert_eq!(pixel(&mut page, 24, 8), [0, 255, 0, 255]);
+    page.evaluate("tail.remove()").unwrap();
+    assert_eq!(pixel(&mut page, 56, 8), [0, 0, 255, 255]);
+}
+
+#[test]
+fn targeted_inline_boxes_share_their_column_marker() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {
+            width:120px; height:40px; overflow:auto; columns:2; column-gap:0; column-fill:auto;
+            scroll-marker-group:after; font-size:0;
+            &::scroll-marker-group {display:flex; height:16px}
+            &::column::scroll-marker {content:""; width:16px; height:16px; background:red}
+            &::column::scroll-marker:target-current {background:lime}
+        }
+        span {display:inline-block; width:30px; height:40px; vertical-align:top}
+        </style><main id=deck><span></span><span></span><span></span><span></span>
+        <span></span><span></span></main>"#,
+        None,
+    );
+    page.wait();
+    for index in [2, 3, 4, 5, 1] {
+        let script = format!("deck.children[{index}].scrollIntoView({{inline:'center'}})");
+        page.evaluate(&script).unwrap();
+        for column in 0..3 {
+            let color = if column == index / 2 { [0, 255, 0, 255] } else { [255, 0, 0, 255] };
+            assert_eq!(pixel(&mut page, 8 + 16 * column, 48), color, "item {index}, column {column}");
+        }
+    }
+}
+
+#[test]
+fn column_clicks_distinguish_targets_with_the_same_clamped_offset() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; columns:2; column-gap:0; column-fill:auto;
+              overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:20px}
+        main::column::scroll-marker {content:""; width:20px; height:20px; background:red}
+        main::column::scroll-marker:target-current {background:lime}
+        section {height:40px}
+        </style><main id=deck><section></section><section></section><section></section></main>"#,
+        None,
+    );
+    page.wait();
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "50");
+    assert_eq!(pixel(&mut page, 30, 10), [0, 255, 0, 255]);
+    page.click(50.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "50");
+    assert_eq!(pixel(&mut page, 50, 10), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
+}
+
+#[test]
+fn targeted_scroll_prefers_a_preceding_element_marker_only_in_its_column() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:120px; height:40px; columns:2; column-gap:0; column-fill:auto;
+              overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {height:16px; display:flex}
+        section {height:20px}
+        main::column::scroll-marker, .marked::scroll-marker {
+            content:""; width:16px; height:16px; background:red
+        }
+        main::column::scroll-marker:target-current {background:lime}
+        .marked::scroll-marker:target-current {background:blue}
+        </style><main><section></section><section></section>
+        <section id=markedSlide class=marked></section><section id=next></section>
+        <section id=other></section><section class=marked></section></main>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("next.scrollIntoView()").unwrap();
+    let color = "getComputedStyle(markedSlide,'::scroll-marker').backgroundColor";
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(0, 0, 255)");
+    page.evaluate("other.scrollIntoView()").unwrap();
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(255, 0, 0)");
+    assert_eq!(pixel(&mut page, 40, 8), [0, 255, 0, 255]);
+}
+
+#[test]
 fn marker_hits_expose_the_origin_without_activating_its_link() {
     let mut page = Page::new(200.0, 120.0);
     page.load_html(

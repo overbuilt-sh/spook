@@ -24,7 +24,7 @@ struct Area {
     radii: Option<Box<Radii>>,
     node: NodeId,
     /// For a marker, `node` is the originating element exposed to the DOM.
-    marker_owner: Option<NodeId>,
+    marker_owner: Option<(NodeId, Option<usize>)>,
     link: Option<u32>,
     space: Option<u32>,
 }
@@ -111,7 +111,7 @@ impl HitMap {
         rect: Rect,
         radii: Radii,
         node: NodeId,
-        marker_owner: Option<NodeId>,
+        marker_owner: Option<(NodeId, Option<usize>)>,
         link: Option<u32>,
         space: Option<u32>,
     ) {
@@ -177,7 +177,7 @@ impl HitMap {
         scroll: [f32; 2],
         shifts: impl Fn(u32, &Shift) -> [f32; 2],
         turn: impl Fn(&Live) -> [f32; 6],
-        resolve: impl Fn(NodeId, [f32; 2], Option<u32>, Option<NodeId>) -> Option<T>,
+        resolve: impl Fn(NodeId, [f32; 2], Option<u32>, Option<(NodeId, Option<usize>)>) -> Option<T>,
     ) -> Option<T> {
         // How far each link and those around it move things.
         let mut moved: Vec<[f32; 2]> = Vec::with_capacity(self.links.len());

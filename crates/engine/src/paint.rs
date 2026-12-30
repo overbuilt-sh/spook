@@ -1319,7 +1319,8 @@ impl<'a> Painter<'a, '_> {
         };
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();
-            self.hits.add(area, radii, node, style.generated.marker_owner, around.flow, self.space);
+            let marker = style.generated.marker_owner.map(|host| (host, style.generated.marker_column));
+            self.hits.add(area, radii, node, marker, around.flow, self.space);
         }
         match &fragment.content {
             FragmentContent::Box if let Some(cut) = &fragment.cut => {

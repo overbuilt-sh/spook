@@ -302,6 +302,10 @@ pub struct Parts {
     pub marker: Option<Rc<ComputedStyle>>,
     pub scroll_marker: Option<Rc<ComputedStyle>>,
     pub scroll_marker_group: Option<Rc<ComputedStyle>>,
+    pub column_marker: Option<Rc<ComputedStyle>>,
+    pub current_column_marker: Option<Rc<ComputedStyle>>,
+    /// Number of generated columns and the selected zero-based index.
+    pub marker_columns: (usize, Option<usize>),
     pub first_letter: Option<Rc<ComputedStyle>>,
     pub placeholder: Option<Rc<ComputedStyle>>,
     /// Only of something that is on top of the page.
@@ -765,6 +769,9 @@ impl ComputedStyle {
     /// Whether boxes come out the same with both, though they may look
     /// different.
     pub fn takes_same_room(&self, other: &Self) -> bool {
+        if self.marker_columns() != other.marker_columns() {
+            return false;
+        }
         let parts = |style: &Self| {
             let of = |parts: &Parts| PARTS.map(|part| parts.get(part).cloned());
             style.parts.as_deref().map(of).unwrap_or_default()
@@ -804,10 +811,19 @@ impl ComputedStyle {
         like == *other && parts(self).into_iter().zip(parts(other)).all(is_same)
     }
 
+    fn marker_columns(&self) -> (usize, Option<usize>) {
+        self.parts.as_ref().map(|p| p.marker_columns).unwrap_or_default()
+    }
+
     /// What of an element and its pseudo-elements has another transform, opacity
     /// or filters, if nothing else is different. These can change without
     /// another layout or display list.
     pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
+        // The two cascaded styles can be identical across passes even when
+        // the number of boxes or which one uses the selected style changes.
+        if self.marker_columns() != other.marker_columns() {
+            return None;
+        }
         let mut turned = Vec::new();
         let part = |style: &Self, part| style.parts.as_deref().and_then(|parts| parts.get(part).cloned());
         for name in PARTS {

@@ -786,6 +786,7 @@ impl StyleEngine {
         };
         let is_shared = animated.is_empty()
             && !styles.is_current_marker(id)
+            && !styles.marker_columns.contains_key(&id)
             && in_editor == parent.in_editor
             && language.is_none()
             && effects.is_none()
@@ -971,7 +972,8 @@ impl StyleEngine {
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
                 &self.rules[rule.0 as usize];
-            if subject.current_marker && !styles.is_current_marker(id) {
+            let column = subject.pseudo_element == Some(PseudoElement::ColumnMarker);
+            if !column && subject.current_marker && !styles.is_current_marker(id) {
                 continue;
             }
             if !containers.is_empty() {
@@ -980,7 +982,13 @@ impl StyleEngine {
                     continue;
                 }
             }
-            if let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part)) {
+            // Cascade the selected variant with all ordinary declarations too.
+            if column {
+                self.declarations(*rule, &mut parts[PARTS.len() - 1]);
+            }
+            if (!column || !subject.current_marker)
+                && let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part))
+            {
                 self.declarations(*rule, &mut parts[part]);
             }
         }
@@ -997,7 +1005,8 @@ impl StyleEngine {
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
                 let mut marker_parent;
-                let parent = if *part == PseudoElement::ScrollMarker {
+                let parent = if matches!(part, PseudoElement::ScrollMarker | PseudoElement::ColumnMarker
+                    | PseudoElement::CurrentColumnMarker) {
                     // The group may change independently of the originating
                     // element. Resolve inherited interactivity when collected.
                     marker_parent = style.clone();
@@ -1020,6 +1029,11 @@ impl StyleEngine {
             style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(Parts::of);
         }
         for style in std::iter::once(&mut style).chain(&mut base) {
+            if let Some(parts) = &mut style.parts
+                && let Some(columns) = styles.marker_columns.get(&id)
+            {
+                Rc::make_mut(parts).marker_columns = *columns;
+            }
             style.asks_attributes = asks_attributes.get();
             style.counts_siblings = counts_siblings.get();
         }
@@ -1155,7 +1169,7 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 8] = [
+pub const PARTS: [PseudoElement; 10] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
@@ -1164,13 +1178,15 @@ pub const PARTS: [PseudoElement; 8] = [
     PseudoElement::Backdrop,
     PseudoElement::ScrollMarker,
     PseudoElement::ScrollMarkerGroup,
+    PseudoElement::ColumnMarker,
+    PseudoElement::CurrentColumnMarker,
 ];
 
 impl Parts {
     /// In the order of [`PARTS`].
     fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()]) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop, scroll_marker, scroll_marker_group] =
-            styles;
+        let [before, after, marker, first_letter, placeholder, backdrop, scroll_marker, scroll_marker_group,
+            column_marker, current_column_marker] = styles;
         let parts = Self {
             before,
             after,
@@ -1180,6 +1196,9 @@ impl Parts {
             backdrop,
             scroll_marker,
             scroll_marker_group,
+            column_marker,
+            current_column_marker,
+            marker_columns: (0, None),
         };
         (parts != Self::default()).then(|| parts.into())
     }
@@ -1192,6 +1211,8 @@ impl Parts {
             PseudoElement::Marker => self.marker.as_ref(),
             PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
             PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
+            PseudoElement::ColumnMarker => self.column_marker.as_ref(),
+            PseudoElement::CurrentColumnMarker => self.current_column_marker.as_ref(),
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),

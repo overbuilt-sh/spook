@@ -214,7 +214,7 @@ pub struct View {
     /// them that were.
     contained: Cell<(u64, u64)>,
     marker_stamp: Cell<Option<(u64, u64, u64)>>,
-    marker_targets: RefCell<HashMap<NodeId, (NodeId, [f32; 2])>>,
+    marker_targets: RefCell<HashMap<NodeId, (markers::Marker, [f32; 2])>>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
     /// What screen readers know of the document, once there are any.
@@ -1751,7 +1751,7 @@ impl View {
         self.hit_detail(x, y).map(|(node, point, _)| (node, point))
     }
 
-    fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<NodeId>)> {
+    fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<(NodeId, Option<usize>)>)> {
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
@@ -1761,7 +1761,7 @@ impl View {
             then.unwrap_or_else(|| live.get().transform)
         };
         frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
-            if document.is_inert(node) || marker.is_some_and(|host| document.is_inert(host)) {
+            if document.is_inert(node) || marker.is_some_and(|(host, _)| document.is_inert(host)) {
                 return None;
             }
             if marker.is_some()
@@ -2355,6 +2355,7 @@ impl View {
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
         self.bring(link, snaps.then_some(node), &rect, margin, place, behavior);
+        self.target_column(&laid, node);
     }
 
     /// Scrolls everything around something that `link` moves.
@@ -3586,8 +3587,10 @@ impl Embedder for View {
         child.target_at(x.into(), y.into()).or(Some(inside))
     }
 
-    fn marker_owner_at(&self, target: NodeId, x: f64, y: f64) -> Option<NodeId> {
-        self.style_of(target)?.parts.as_ref()?.scroll_marker.as_ref()?;
+    fn marker_owner_at(&self, target: NodeId, x: f64, y: f64) -> Option<(NodeId, Option<usize>)> {
+        let style = self.style_of(target)?;
+        let parts = style.parts.as_ref()?;
+        parts.scroll_marker.as_ref().or(parts.column_marker.as_ref())?;
         let (node, _, owner) = self.hit_detail(x as f32, y as f32)?;
         owner.filter(|_| node == target)
     }
@@ -3599,10 +3602,11 @@ impl Embedder for View {
     }
 
     fn activate_marker(&self, host: NodeId, target: NodeId) {
-        let destination = self.destination(Some(host));
-        self.marker_targets.borrow_mut().insert(host, (target, destination));
-        self.marker_stamp.set(None);
-        self.signal.wake();
+        self.pin(host, markers::Marker::Element(target));
+    }
+
+    fn activate_column(&self, host: NodeId, index: usize) {
+        self.click_column(host, index);
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
