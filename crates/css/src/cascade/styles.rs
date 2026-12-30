@@ -28,6 +28,7 @@ pub struct StyleMap {
     reading: FastSet<NodeId>,
     marker_hosts: FastSet<NodeId>,
     current_markers: FastSet<NodeId>,
+    pub(super) marker_columns: FastMap<NodeId, (usize, Option<usize>)>,
 }
 
 #[derive(Clone)]
@@ -67,7 +68,7 @@ impl StyleMap {
     }
 
     pub fn has_marker_groups(&self) -> bool {
-        !self.marker_hosts.is_empty() || !self.current_markers.is_empty()
+        !self.marker_hosts.is_empty() || !self.current_markers.is_empty() || !self.marker_columns.is_empty()
     }
 
     /// The style without what animations and transitions do.
@@ -385,10 +386,20 @@ impl Styles {
 
     /// Selector matching caches the originating element's rules. Only the
     /// pseudo-element cascade needs another pass when selection changes.
-    pub fn select_markers(&mut self, selected: Vec<NodeId>) -> bool {
+    pub fn select_markers(&mut self, selected: Vec<NodeId>, columns: Vec<(NodeId, (usize, Option<usize>))>) -> bool {
+        let columns: FastMap<_, _> = columns.into_iter().collect();
+        let changed = columns != self.map.marker_columns;
+        if changed {
+            for id in columns.keys().chain(self.map.marker_columns.keys()) {
+                if columns.get(id) != self.map.marker_columns.get(id) {
+                    self.affected.push(*id);
+                }
+            }
+            self.map.marker_columns = columns;
+        }
         let current: FastSet<_> = selected.into_iter().collect();
         if current == self.map.current_markers {
-            return false;
+            return changed;
         }
         self.affected.extend(self.map.current_markers.symmetric_difference(&current).copied());
         self.map.current_markers = current;
@@ -452,6 +463,7 @@ impl Styles {
                 self.update_interaction(document);
                 let mut old = std::mem::take(&mut self.map);
                 self.map.current_markers = std::mem::take(&mut old.current_markers);
+                self.map.marker_columns = std::mem::take(&mut old.marker_columns);
                 self.ask_all(document, root, Task::Rules);
                 self.restyle(input, &mut old, &mut result);
                 result.all = true;
@@ -509,6 +521,7 @@ impl Styles {
         let mut fresh = Self { engine: Some(input.engine.clone()), ..Self::default() };
         fresh.effects.clone_from(&self.effects);
         fresh.map.current_markers.clone_from(&self.map.current_markers);
+        fresh.map.marker_columns.clone_from(&self.map.marker_columns);
         fresh.containers = self.containers.copy();
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);

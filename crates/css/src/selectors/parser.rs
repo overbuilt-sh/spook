@@ -220,7 +220,7 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
             }
             Some(Token::Colon) => {
                 cursor.next();
-                if compound.pseudo_element == Some(PseudoElement::ScrollMarker)
+                if matches!(compound.pseudo_element, Some(PseudoElement::ScrollMarker | PseudoElement::ColumnMarker))
                     && matches!(cursor.peek(), Some(Token::Ident(name)) if name.eq_ignore_ascii_case("target-current"))
                 {
                     cursor.next();
@@ -386,6 +386,14 @@ fn parse_pseudo_element(
             "first-letter" => PseudoElement::FirstLetter,
             "first-line" => PseudoElement::Other,
             "marker" if double => PseudoElement::Marker,
+            "column" if double => {
+                if !ahead.eat(&Token::Colon) || !ahead.eat(&Token::Colon)
+                    || !matches!(ahead.next(), Some(Token::Ident(n)) if n.eq_ignore_ascii_case("scroll-marker"))
+                {
+                    return None;
+                }
+                PseudoElement::ColumnMarker
+            }
             "scroll-marker" if double => PseudoElement::ScrollMarker,
             "scroll-marker-group" if double => PseudoElement::ScrollMarkerGroup,
             "backdrop" if double => PseudoElement::Backdrop,

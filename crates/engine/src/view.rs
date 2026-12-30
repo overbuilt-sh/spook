@@ -219,7 +219,7 @@ pub struct View {
     /// them that were.
     contained: Cell<(u64, u64)>,
     marker_stamp: Cell<Option<(u64, u64, u64)>>,
-    marker_targets: RefCell<HashMap<NodeId, (NodeId, [f32; 2])>>,
+    marker_targets: RefCell<HashMap<NodeId, (markers::Marker, [f32; 2])>>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
     /// What screen readers know of the document, once there are any.
@@ -1760,7 +1760,7 @@ impl View {
         self.hit_detail(x, y).map(|(node, point, _)| (node, point))
     }
 
-    fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<NodeId>)> {
+    fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<(NodeId, Option<usize>)>)> {
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
@@ -1770,10 +1770,12 @@ impl View {
             then.unwrap_or_else(|| live.get().transform)
         };
         frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
-            if document.is_inert(node) || marker.is_some_and(|target| document.is_inert(target)) {
+            if document.is_inert(node) || marker.is_some_and(|(host, _)| document.is_inert(host)) {
                 return None;
             }
-            if document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg) {
+            if marker.is_some()
+                || document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg)
+            {
                 return Some((node, point, marker));
             }
             let fragment = frame.laid.find(&document, node)?;
@@ -2378,6 +2380,7 @@ impl View {
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
         self.bring(link, snaps.then_some(node), &rect, margin, place, behavior);
+        self.target_column(&laid, node, place == [Alignment::CenterIfHidden; 2]);
     }
 
     /// Scrolls everything around something that `link` moves.
@@ -3599,12 +3602,12 @@ impl Embedder for View {
         child.target_at(x.into(), y.into()).or(Some(inside))
     }
 
-    fn marker_at(&self, host: NodeId, x: f64, y: f64) -> Option<NodeId> {
-        if !self.style_of(host)?.scroll.marker_group.enabled() {
-            return None;
-        }
-        let (node, _, marker) = self.hit_detail(x as f32, y as f32)?;
-        marker.filter(|_| node == host)
+    fn marker_owner_at(&self, target: NodeId, x: f64, y: f64) -> Option<(NodeId, Option<usize>)> {
+        let style = self.style_of(target)?;
+        let parts = style.parts.as_ref()?;
+        parts.scroll_marker.as_ref().or(parts.column_marker.as_ref())?;
+        let (node, _, owner) = self.hit_detail(x as f32, y as f32)?;
+        owner.filter(|_| node == target)
     }
 
     fn current_marker(&self, targets: &[NodeId]) -> Option<NodeId> {
@@ -3614,10 +3617,15 @@ impl Embedder for View {
     }
 
     fn activate_marker(&self, host: NodeId, target: NodeId) {
-        let destination = self.destination(Some(host));
-        self.marker_targets.borrow_mut().insert(host, (target, destination));
-        self.marker_stamp.set(None);
-        self.signal.wake();
+        self.pin(host, markers::Marker::Element(target));
+    }
+
+    fn marker_columns(&self, host: NodeId) -> Vec<Vec<NodeId>> {
+        self.column_members(host)
+    }
+
+    fn activate_column(&self, host: NodeId, index: usize) -> bool {
+        self.scroll_to_column(host, index)
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
@@ -3636,8 +3644,10 @@ impl Embedder for View {
                     let style = styles.map().get(&ancestor)?;
                     (style.overflow_x.scrolls() || style.overflow_y.scrolls()).then_some(style)
                 });
-                if !owner.is_some_and(|s| s.scroll.marker_group.enabled()) {
-                    return None;
+                let owner = owner.filter(|s| s.scroll.marker_group.enabled())?;
+                if property == "interactivity" {
+                    let marker = style.parts.as_ref()?.scroll_marker.as_ref()?;
+                    return Some(if owner.marker_is_inert(marker) { "inert" } else { "auto" }.to_owned());
                 }
             }
             if matches!(property, "color" | "background-color")

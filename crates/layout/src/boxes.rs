@@ -773,6 +773,20 @@ impl Builder<'_> {
             add(items, InlineItem::Open { node: host, style: group.clone(), start: true });
             open.push((host, group.clone()));
         }
+        let mut markers = Vec::new();
+        if let Some(parts) = &scroller.parts {
+            let (count, current) = parts.marker_columns;
+            for index in 0..count {
+                let marker = if current == Some(index) {
+                    &parts.current_column_marker
+                } else {
+                    &parts.column_marker
+                };
+                if let Some(marker) = marker {
+                    markers.push((host, Some(index), marker.clone()));
+                }
+            }
+        }
         let mut pending: Vec<_> = self.document.flat_children(host).collect();
         pending.reverse();
         while let Some(id) = pending.pop() {
@@ -780,28 +794,34 @@ impl Builder<'_> {
             if style.display == Display::None {
                 continue;
             }
-            if let Some(marker) = style.parts.as_ref().and_then(|p| p.scroll_marker.as_ref())
-                && marker.generated.content.is_some()
-                && marker.display != Display::None
-            {
-                let marker = change(marker, |style| {
-                    Rc::make_mut(&mut style.generated).marker_owner = Some(host);
-                    style.is_item = flex && !style.position.leaves_flow();
-                    if style.is_item {
-                        style.float = Float::None;
-                        style.display = style.display.blockify();
-                    }
-                });
-                if inline || group.display == Display::Contents {
-                    self.child(Source::Generated(id), &marker, open, items);
-                } else {
-                    self.child(Source::Generated(id), &marker, &mut nested, &mut children);
-                }
+            if let Some(marker) = style.parts.as_ref().and_then(|p| p.scroll_marker.as_ref()) {
+                markers.push((id, None, marker.clone()));
             }
             if !style.skips_content() && !style.overflow_x.scrolls() && !style.overflow_y.scrolls() {
                 let from = pending.len();
                 pending.extend(self.document.flat_children(id));
                 pending[from..].reverse();
+            }
+        }
+        for (id, column, marker) in markers {
+            if marker.generated.content.is_none() || marker.display == Display::None {
+                continue;
+            }
+            let marker = change(&marker, |style| {
+                let generated = Rc::make_mut(&mut style.generated);
+                generated.marker_owner = Some(host);
+                generated.marker_column = column;
+                style.interactivity_inert = Some(scroller.marker_is_inert(style));
+                style.is_item = flex && !style.position.leaves_flow();
+                if style.is_item {
+                    style.float = Float::None;
+                    style.display = style.display.blockify();
+                }
+            });
+            if inline || group.display == Display::Contents {
+                self.child(Source::Generated(id), &marker, open, items);
+            } else {
+                self.child(Source::Generated(id), &marker, &mut nested, &mut children);
             }
         }
         self.counters.ascend(around);
