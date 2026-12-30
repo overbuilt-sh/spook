@@ -867,38 +867,80 @@ fn set_number(cx: &mut Cx, node: NodeId, kind: &str, number: f64) -> JsResult {
 pub fn step(cx: &mut Cx, direction: f64) -> JsResult {
     let node = cx.this_node()?;
     let count = if cx.has(0) { f64::from(cx.long(0)?) } else { 1.0 };
-    let (kind, step, base, limits, current) = {
+    let (kind, next) = {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return Ok(Value::Undefined) };
-        let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
-        let current = as_number(element, &value(&document, node)).unwrap_or(0.0);
-        (element.input_type(), step_of(element), step_base(element), (read("min"), read("max")), current)
+        let kind = element.input_type();
+        let Some(step) = step_of(element).filter(|_| has_number(kind)) else {
+            drop(document);
+            return cx.throw("InvalidStateError", "This input has no steps");
+        };
+        let current = as_number(element, &value(&document, node));
+        (kind, stepped(element, current, Some(step), count * direction))
     };
-    let Some(step) = step.filter(|_| has_number(kind)) else {
-        return cx.throw("InvalidStateError", "This input has no steps");
-    };
-    let (min, max) = limits;
-    if min.zip(max).is_some_and(|(min, max)| min > max) {
-        return Ok(Value::Undefined);
+    let Some(next) = next else { return Ok(Value::Undefined) };
+    set_number(cx, node, kind, next)
+}
+
+/// A keyboard step on step="any" changes the current value by one, without
+/// requiring alignment to an integer. Scripted stepUp/Down reject that mode.
+pub(super) fn number_step(element: &Element, text: &str, direction: f64) -> Option<f64> {
+    let current = number(&spook_dom::forms::number::submitted(text));
+    stepped(element, current, step_of(element), direction).filter(|n| Some(*n) != current)
+}
+
+/// Return the point on the decimal step grid, without accumulating binary
+/// rounding error on repeated key presses. Precision comes from the shortest
+/// representations of finite numbers, so page text cannot set a huge width.
+fn step_point(base: f64, step: f64, index: f64) -> f64 {
+    let result = step.mul_add(index, base);
+    if !result.is_finite() || (base.fract() == 0.0 && step.fract() == 0.0) {
+        return result;
     }
-    let change = count * direction;
-    let steps = (current - base) / step;
-    let is_between = (steps - steps.round()).abs() > 1e-9;
-    let mut new = if is_between {
-        base + if change < 0.0 { steps.floor() } else { steps.ceil() } * step
+    let places = |n: f64| n.to_string().split_once('.').map_or(0, |(_, fraction)| fraction.len());
+    let precision = places(base).max(places(step));
+    format!("{result:.precision$}").parse().unwrap_or(result)
+}
+
+fn stepped(element: &Element, current: Option<f64>, step: Option<f64>, change: f64) -> Option<f64> {
+    let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
+    let (min, max) = (read("min"), read("max"));
+    if min.zip(max).is_some_and(|(min, max)| min > max) {
+        return None;
+    }
+    let start = current.unwrap_or(0.0);
+    let mut new = if let Some(step) = step {
+        let base = step_base(element);
+        let position = |number: f64| {
+            let n = (number - base) / step;
+            if (n - n.round()).abs() <= 1e-9 { n.round() } else { n }
+        };
+        let index = position(start);
+        let next = if index.fract() == 0.0 {
+            index + change
+        } else if change < 0.0 {
+            index.floor()
+        } else {
+            index.ceil()
+        };
+        let next = max.map_or(next, |limit| next.min(position(limit).floor()));
+        step_point(base, step, next)
     } else {
-        current + change * step
+        let next = step_point(start, 1.0, change);
+        max.map_or(next, |limit| next.min(limit))
     };
     if let Some(min) = min.filter(|min| new < *min) {
         new = min;
     }
-    if let Some(max) = max.filter(|max| new > *max) {
-        new = base + ((max - base) / step).floor() * step;
+    // An empty field has no previous value to move away from. For example,
+    // stepDown() with min=7 starts at the minimum even though 7 exceeds 0.
+    if !new.is_finite()
+        || max.is_some_and(|max| new > max)
+        || current.is_some_and(|old| (change < 0.0 && new > old) || (change > 0.0 && new < old))
+    {
+        return None;
     }
-    if (change < 0.0 && new > current) || (change > 0.0 && new < current) {
-        return Ok(Value::Undefined);
-    }
-    set_number(cx, node, kind, new)
+    Some(new)
 }
 
 // Selected text in controls.

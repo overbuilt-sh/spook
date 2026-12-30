@@ -1313,6 +1313,27 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     let modifiers = key.modifiers;
     let is_command = modifiers.meta || modifiers.control;
     let by_word = modifiers.alt || modifiers.control;
+    if matches!(key.key.as_str(), "ArrowUp" | "ArrowDown")
+        && !is_command
+        && !modifiers.alt
+        && !modifiers.shift
+    {
+        let document = cx.world.document.borrow();
+        if let Some(element) = document.element(node).filter(|e| e.is_number_input()) {
+            if readonly || element.extra.as_ref().is_some_and(|e| e.composing.is_some()) {
+                return false;
+            }
+            let direction = if key.key == "ArrowUp" { 1.0 } else { -1.0 };
+            let next = forms::number_step(element, &text, direction);
+            drop(document);
+            if let Some(next) = next
+                && let Ok(value) = cx.text(next.into())
+            {
+                change(cx, node, (0, length(&text)), &value, "insertReplacementText");
+            }
+            return true;
+        }
+    }
     let line_start = |at: u32| {
         let offset = crate::dom::text::byte(&text, at);
         text[..offset].rfind('\n').map_or(0, |n| length(&text[..=n]))

@@ -99,6 +99,8 @@ amount.oninvalid = () => {
 amount.oninput = () => {
     if (amount.value === '-12.50' && amount.valueAsNumber === -12.5 && amount.validity.valid)
         document.title = 'AmountCorrect';
+    if (amount.value === '-12.49') document.title = 'Raised';
+    if (amount.value === '-12.51') document.title = 'Lowered';
 };
 onload = () => {
     mailField.focus();
@@ -142,7 +144,7 @@ class Site(BaseHTTPRequestHandler):
             self.reply(303, headers=[("Location", "/checkout"),
                                      ("Set-Cookie", "orderSession=fixture; HttpOnly; Path=/")])
         elif self.path == "/confirm" and self.signed_in() and body == [
-                ("city", "paris"), ("delivery", "2028-02-29"), ("adjustment", "-12.50")]:
+                ("city", "paris"), ("delivery", "2028-02-29"), ("adjustment", "-12.51")]:
             self.reply(200, b"<!doctype html><title>Confirmed</title>")
         else:
             self.reply(400, b"<!doctype html><title>Unexpected</title>")
@@ -197,6 +199,10 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
         assert posts == ["/login"], posts
         x("key", "BackSpace")
         expect("AmountCorrect")
+        x("key", "Up")
+        expect("Raised")
+        x("key", "Down", "Down")
+        expect("Lowered")
         x("key", "Return")
         expect("Confirmed")
         x("key", "ctrl+q")

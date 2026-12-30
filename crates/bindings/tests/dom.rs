@@ -605,6 +605,42 @@ fn expressions_find_nodes() {
 }
 
 #[test]
+fn numeric_steps_follow_decimal_precision_with_silent_script_updates() {
+    let mut page = page("<input id=n type=number>");
+    let result = page.run(
+        "let events = 0;
+         n.oninput = n.onchange = () => events++;
+         n.step = '0.3'; n.value = '1.2'; n.stepDown(); console.log(n.value);
+         n.min = '-0.01'; n.step = '1e-2'; n.value = '0';
+         for (let i=0; i<100; ++i) n.stepUp();
+         console.log(n.value,n.validity.valid);
+         n.stepDown(101); console.log(n.value);
+         n.min = '0.01'; n.max = '0.31'; n.step = '0.1'; n.value = '0.17';
+         n.stepUp(); console.log(n.value); n.stepUp(9); console.log(n.value);
+         n.step = '5e-12'; n.min=''; n.value='1.5e-11'; n.stepDown(); console.log(n.value);
+         console.log(events);",
+    );
+    assert_eq!(result, "0.9\n1 true\n-0.01\n0.21\n0.31\n1e-11\n0");
+}
+
+#[test]
+fn numeric_steps_distinguish_empty_fields_from_numbers_outside_the_bounds() {
+    check(
+        "<input id=n type=number min=7><input id=m type=number max=-5>",
+        &[
+            ("(n.stepDown(),n.value)", "7"),
+            ("(n.value='3',n.stepDown(),n.value)", "3"),
+            ("(n.stepUp(),n.value)", "7"),
+            ("(n.max='2',n.stepUp(),n.value)", "7"),
+            ("(m.stepUp(),m.value)", "-5"),
+            ("(m.value='0',m.stepUp(),m.value)", "0"),
+            ("(m.stepDown(),m.value)", "-5"),
+            ("(m.max='1e308',m.step='1e308',m.value='1e308',m.stepUp(),m.valueAsNumber)", "1e+308"),
+        ],
+    );
+}
+
+#[test]
 fn calendar_fields_expose_utc_dates_and_iso_weeks() {
     let mut page = page(
         "<form id=f><input id=d name=day type=date><input id=m type=month>

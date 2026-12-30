@@ -58,6 +58,52 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
+    let mut page = load(
+        "<form id=f><input id=n name=amount type=number min=-2 max=0.95 step=0.1 value=0.8>
+         <input id=after></form>",
+    );
+    run(
+        &mut page,
+        "let steps=[], changes=[]; n.oninput = () => steps.push(n.value);
+         n.onchange = () => changes.push(n.value); n.focus()",
+    );
+    keys(&mut page, "ArrowUp ArrowUp ArrowDown ArrowDown");
+    assert_eq!(run(&mut page, "steps.join()"), "0.9,0.8,0.7");
+    assert_eq!(run(&mut page, "changes.length"), "0");
+    keys(&mut page, "Tab");
+    assert_eq!(
+        run(&mut page, "[changes.join(),new FormData(f).get('amount'),document.activeElement.id].join()"),
+        "0.7,0.7,after"
+    );
+    run(&mut page, "n.value='-1.95'; n.focus()");
+    keys(&mut page, "ArrowDown ArrowDown");
+    assert_eq!(run(&mut page, "n.value"), "-2");
+    run(&mut page, "n.step='any'; n.value='-1.25'");
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "n.value"), "-0.25");
+}
+
+#[test]
+fn keyboard_number_steps_stop_when_the_page_cancels_redirects_or_locks_them() {
+    let mut page = load("<input id=n type=number value=42><input id=q>");
+    run(&mut page, "let count=0; n.oninput=()=>count++; n.focus(); n.onkeydown=e=>e.preventDefault()");
+    keys(&mut page, "ArrowDown");
+    run(&mut page, "n.onkeydown=null; n.onbeforeinput=e=>e.preventDefault()");
+    keys(&mut page, "ArrowUp");
+    run(&mut page, "n.onbeforeinput=()=>q.focus()");
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "document.activeElement.id"), "q");
+    run(&mut page, "n.focus(); n.onbeforeinput=()=>{ n.readOnly=true }");
+    keys(&mut page, "ArrowUp ArrowDown");
+    run(&mut page, "n.readOnly=false; n.onbeforeinput=null");
+    press(&mut page, "ArrowUp", COMMAND);
+    run(&mut page, "n.disabled=true");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "[n.value,count].join()"), "42,0");
+}
+
+#[test]
 fn number_fields_keep_amounts_and_only_submit_complete_values() {
     let mut page = load(
         "<form id=f><input type=number id=n name=amount step=0.01 minlength=12 maxlength=1 required></form>",
