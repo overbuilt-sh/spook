@@ -744,14 +744,25 @@ impl Tree {
         if link.is_pinned { [x, y] } else { [x - page[0], y - page[1]] }
     }
 
-    /// How far a node is from its place because it is sticky itself.
-    pub fn stuck_by(&self, node: NodeId, link: Link) -> [f32; 2] {
-        let own = link.mover.map(|index| &self.movers[index as usize]);
-        let own = own.filter(|mover| mover.node == Some(node) && matches!(mover.kind, Kind::Sticky(_)));
-        own.map_or([0.0; 2], |Mover { shift, linear: [a, b, c, d], .. }| {
-            let [x, y] = shift.get();
-            [a * x + c * y, b * x + d * y]
-        })
+    /// Sticky offsets affecting a target (including a descendant of a sticky
+    /// box) that belong to this scrollport, never the next one outside it.
+    pub fn stuck_by(&self, mut next: Option<u32>) -> [f32; 2] {
+        let mut total = [0.0; 2];
+        while let Some(index) = next {
+            let mover = &self.movers[index as usize];
+            match &mover.kind {
+                Kind::Scroller(_) => break,
+                Kind::Sticky(_) => {
+                    let [a, b, c, d] = mover.linear;
+                    let [x, y] = mover.shift.get();
+                    total[0] += a * x + c * y;
+                    total[1] += b * x + d * y;
+                }
+                Kind::Anchored(..) => {}
+            }
+            next = mover.around.mover;
+        }
+        total
     }
 
     /// How far something is from where layout put it, without the page's own

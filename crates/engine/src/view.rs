@@ -2329,12 +2329,10 @@ impl View {
         let Some(link) = link.filter(|_| !self.boxes(node).is_empty()) else { return };
         let margin = style.map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
         let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
-        // A sticky box is wanted where it belongs, not where it sticks.
-        let rect = || {
-            let rect = spook_bindings::union(&self.boxes(node));
-            let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
-            Rect { x: rect.x - x, y: rect.y - y, ..rect }
-        };
+        // Visibility is relative to the offset position, including for an
+        // outer scrollport looking at a header stuck inside a nested panel.
+        // https://drafts.csswg.org/css-position-3/#stickypos-scroll
+        let rect = || spook_bindings::union(&self.boxes(node));
         self.bring(link, snaps.then_some(node), &rect, margin, place, behavior);
     }
 
@@ -2387,6 +2385,7 @@ impl View {
                 ]
             });
             let padding = padding.unwrap_or_default();
+            let stuck = laid.movers.stuck_by(next);
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
                 let (start, end) = (start - margins[0], start + size + margins[1]);
                 let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
@@ -2403,7 +2402,17 @@ impl View {
                     _ if (start < from) == (end - start <= to - from) => start - from,
                     _ => end - to,
                 };
-                by as f32
+                let by = by as f32;
+                // Moving away from a stuck edge first has to release the
+                // sticky offset. Scrolling further into that edge would just
+                // move the content behind an already visible target.
+                if by * stuck[axis] < 0.0 {
+                    by - stuck[axis]
+                } else if stuck[axis] != 0.0 && start >= from && end <= to {
+                    0.0
+                } else {
+                    by
+                }
             };
             let by = [
                 along(0, rect.x, rect.width, port.x, port.width, [margin.left, margin.right]),
@@ -2441,7 +2450,13 @@ impl View {
                 }
             }
             let (now, then) = (self.offset(target), self.destination(target));
-            (0..2).for_each(|axis| ahead[axis] += f64::from(then[axis] - now[axis]));
+            for axis in 0..2 {
+                let delta = then[axis] - now[axis];
+                // During a smooth reveal, scrolling back through the sticky
+                // distance leaves the painted box stationary for that part.
+                let held = stuck[axis].clamp((-delta).min(0.0), (-delta).max(0.0));
+                ahead[axis] += f64::from(delta + held);
+            }
             let Some(index) = scroller else { return };
             next = laid.movers.movers[index as usize].around.mover;
         }
