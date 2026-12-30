@@ -74,6 +74,89 @@ fn assistive_list_press_rechecks_the_current_group_and_option() {
 }
 
 #[test]
+fn textarea_writes_normalize_before_limiting_and_round_trip_selection_offsets() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<textarea id=q maxlength=6>old</textarea>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|n| n.role == Role::TextBox).unwrap().id;
+    page.assist(id, &Assist::Write("a\r\n🦀\rbX".into()));
+    follow(&mut page, &mut tree);
+    assert_eq!(tree.get(id).unwrap().value, "a\n🦀\nb");
+    assert_eq!(page.evaluate("[q.selectionStart,q.selectionEnd].join()").unwrap(), "6,6");
+    let spots = [Spot { id, at: 2 }, Spot { id, at: 4 }];
+    page.select_accessible(spots);
+    follow(&mut page, &mut tree);
+    assert_eq!(tree.selection, Some(spots));
+    assert_eq!(page.evaluate("[q.selectionStart,q.selectionEnd].join()").unwrap(), "2,5");
+    page.evaluate("q.onbeforeinput=e=>e.preventDefault()").unwrap();
+    page.assist(id, &Assist::Write("ignored".into()));
+    assert_eq!(page.evaluate("[q.selectionStart,q.selectionEnd].join()").unwrap(), "2,5");
+    page.evaluate("q.onbeforeinput=null").unwrap();
+    page.assist(id, &Assist::Write(String::new()));
+    assert_eq!(page.evaluate("q.value").unwrap(), "");
+}
+
+#[test]
+fn textarea_replacement_rechecks_the_editor_after_composition_and_beforeinput() {
+    for (handler, expected) in [
+        ("", "replacement"),
+        ("q.value='listener'", "listener"),
+        ("q.readOnly=true", "漢"),
+        ("q.blur(); q.focus()", "漢"),
+        ("q.onbeforeinput=()=>q.setAttribute('aria-readonly','true')", "漢"),
+        ("q.onbeforeinput=()=>q.value='newer'", "newer"),
+    ] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html("<textarea id=q></textarea>", None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|n| n.role == Role::TextBox).unwrap().id;
+        page.assist(id, &Assist::Focus);
+        page.compose("漢", None, false);
+        let setup = format!("let ends=0; q.oncompositionend=()=>{{ends++; {handler}}}");
+        page.evaluate(&setup).unwrap();
+        page.assist(id, &Assist::Write("replacement".into()));
+        assert_eq!(page.evaluate("ends").unwrap(), "1", "{handler}");
+        assert_eq!(page.evaluate("q.value").unwrap(), expected, "{handler}");
+    }
+}
+
+#[test]
+fn textarea_writes_do_not_overwrite_blur_edits_or_follow_redirected_focus() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<input id=a><textarea id=q></textarea><input id=b type=password>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|n| n.states.has(State::Multiline)).unwrap().id;
+    page.evaluate("a.focus(); a.onblur=()=>q.value='listener'").unwrap();
+    page.assist(id, &Assist::Write("stale".into()));
+    page.evaluate("a.focus(); a.onblur=()=>b.focus()").unwrap();
+    page.assist(id, &Assist::Write("redirected".into()));
+    assert_eq!(page.evaluate("[q.value,b.value,document.activeElement.id].join()").unwrap(), "listener,,b");
+}
+
+#[test]
+fn protected_selection_counts_masks_without_exposing_astral_characters() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<input id=q type=password value='a🦀b'>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|n| n.states.has(State::Protected)).unwrap().id;
+    let spots = [Spot { id, at: 1 }, Spot { id, at: 2 }];
+    page.select_accessible(spots);
+    follow(&mut page, &mut tree);
+    assert_eq!(tree.selection, Some(spots));
+    assert_eq!(tree.get(id).unwrap().value, "•••");
+    let selection = "[q.selectionStart,q.selectionEnd,String(getSelection())].join()";
+    assert_eq!(page.evaluate(selection).unwrap(), "1,3,");
+}
+
+#[test]
 fn assistive_text_actions_use_editing_offsets_and_mask_passwords() {
     for (kind, typed, replacement) in [
         ("email", "  me@work.org  ", "you@site.org"),

@@ -1907,7 +1907,7 @@ pub fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) -> b
     events::dispatch(cx, target, event)
 }
 
-/// Whether a pending clipboard edit can continue after compositionend.
+/// Whether a pending edit can continue after compositionend.
 fn end_composing(cx: &mut Cx, node: NodeId) -> bool {
     let text = {
         let mut document = cx.world.document.borrow_mut();
@@ -1977,15 +1977,27 @@ fn change(cx: &mut Cx, node: NodeId, range: (u32, u32), new: &str, kind: &'stati
     change_with_key(cx, node, range, new, kind, None, None);
 }
 
-pub(super) fn replace_number(
+pub(super) fn replace_field(
     cx: &mut Cx,
     node: NodeId,
     new: &str,
     kind: &'static str,
     allowed: &dyn Fn(&Cx) -> bool,
 ) {
-    if !matches!(editable_part(cx, node), Some((_, false))) {
-        return;
+    let Some((_, composing)) = editable_part(cx, node) else { return };
+    if composing {
+        if !cx.world.document.borrow().element(node).is_some_and(|e| e.is_html("textarea")) {
+            return;
+        }
+        let Some(mut original) = composition_target(cx, node) else { return };
+        original.marked = None;
+        if !end_composing(cx, node)
+            || !allowed(cx)
+            || editable_part(cx, node).is_none()
+            || composition_target(cx, node).as_ref() != Some(&original)
+        {
+            return;
+        }
     }
     let end = length(&forms::editing_value(&cx.world.document.borrow(), node));
     change_with_key(cx, node, (0, end), new, kind, None, Some(allowed));
@@ -2017,7 +2029,7 @@ fn change_with_key(
         (document.owner(node), forms::editing_value(&document, node))
     });
     let clipboard = matches!(kind, "deleteByCut" | "insertFromPaste");
-    let history = clipboard.then(|| undo::revisions(cx, node));
+    let history = (clipboard || allowed.is_some()).then(|| undo::revisions(cx, node));
     let focus = cx.world.input.focus_revision.get();
     // compose dispatches beforeinput before installing the IME selection.
     if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {

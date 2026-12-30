@@ -125,6 +125,23 @@ impl Host for Surroundings<'_> {
                 return Some([(node, start as u32), (node, end as u32)]);
             }
             let (start, end) = field.extra.as_ref().map_or((0, 0), |extra| extra.selection);
+            if field.is_html("input") && field.input_type() == "password" {
+                // Each mask is one character even when the underlying
+                // character occupies two UTF-16 units. Only pass counts on.
+                let value = editing_value(self.document, node);
+                return Some([start, end.max(start)].map(|offset| {
+                    let mut units = 0;
+                    let mut masks = 0;
+                    for c in value.chars() {
+                        if units >= offset {
+                            break;
+                        }
+                        units += c.len_utf16() as u32;
+                        masks += 1;
+                    }
+                    (node, masks)
+                }));
+            }
             return Some([(node, start), (node, end.max(start))]);
         }
         let (start, end) = self.view.selected_range()?;
@@ -279,8 +296,20 @@ impl Page {
                 return Some((node, source_of(&known.name, source, spot.at)));
             }
             if document.element(node)?.is_text_control() {
-                let is_secret = known.states.has(State::Protected);
-                let source = if is_secret || document.element(node).and_then(DateEdit::get).is_some() {
+                let field = document.element(node)?;
+                let secret = field.is_html("input") && field.input_type() == "password";
+                if secret != known.states.has(State::Protected) {
+                    return None;
+                }
+                if secret {
+                    let units = editing_value(&document, node)
+                        .chars()
+                        .take(spot.at as usize)
+                        .map(|c| c.len_utf16() as u32)
+                        .sum();
+                    return Some((node, units));
+                }
+                let source = if DateEdit::get(field).is_some() {
                     known.value.clone()
                 } else {
                     editing_value(&document, node)
