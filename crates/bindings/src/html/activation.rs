@@ -177,6 +177,10 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 match kind {
                     "reset" => reset(cx, node),
                     "button" => {}
+                    "image" => {
+                        select_coordinate(cx, node, event);
+                        submit(cx, node);
+                    }
                     _ => submit(cx, node),
                 }
                 popover::activate(cx, node, clicked);
@@ -287,6 +291,37 @@ pub fn target_of(cx: &Cx, node: NodeId, own: Option<String>) -> String {
             .and_then(|e| e.attr("target").map(str::to_owned))
     });
     target.unwrap_or_default()
+}
+
+/// Keep a selected coordinate on the image button itself. Submission
+/// listeners can construct a fresh FormData before the form is sent.
+fn select_coordinate(cx: &mut Cx, node: NodeId, event: Value) {
+    let Some(event) = cx.state_of::<events::Event>(event) else { return };
+    let (Some(x), Some(y)) = (event.field("clientX").as_number(), event.field("clientY").as_number()) else {
+        return;
+    };
+    if forms::owner(&cx.world.document.borrow(), node).is_none() || !super::is_shown(cx, node) {
+        return;
+    }
+    let Some(source) = super::loads::image_source(cx, node) else { return };
+    let view = cx.view_of(node);
+    if !matches!(view.picture(&source), crate::embedder::Picture::Loaded(..)) {
+        return;
+    }
+    let Some([x, y]) = view.image_coordinate(node, x, y) else { return };
+    if let Ok(object) = cx.wrap(node) {
+        cx.set_cached_in(object, "imageX", f64::from(x).into());
+        cx.set_cached_in(object, "imageY", f64::from(y).into());
+    }
+}
+
+pub(super) fn selected_coordinate(cx: &Cx, node: NodeId) -> [i32; 2] {
+    let Some(object) = cx.world.wrapper(node) else { return [0; 2] };
+    let Some(platform) = cx.world.platform(cx.vm, object.into()) else { return [0; 2] };
+    let cache = platform.cache.borrow();
+    ["imageX", "imageY"].map(|name| {
+        cache.iter().find(|(key, _)| *key == name).and_then(|(_, v)| v.as_number()).unwrap_or(0.0) as i32
+    })
 }
 
 fn submit(cx: &mut Cx, button: NodeId) {

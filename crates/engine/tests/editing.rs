@@ -58,23 +58,63 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn image_submit_coordinates_are_relative_to_its_content_and_available_in_submit() {
+    let mut page = load(
+        "<form id=f><input id=send type=image name=point
+         style='display:block;margin:10px;border:2px solid;padding:3px;width:90px;height:70px'
+         src='data:image/svg+xml,%3Csvg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"70\"/%3E'></form>",
+    );
+    let clicks = "const log = [];
+        const read = () => new URLSearchParams(new FormData(f, send)).toString();
+        f.addEventListener('submit', e => { e.preventDefault(); log.push(read()) });
+        send.click();
+        log.join()";
+    assert_eq!(run(&mut page, clicks), "point.x=0&point.y=0");
+    page.click(34.0, 42.0);
+    assert_eq!(run(&mut page, "log[1]"), "point.x=19&point.y=27");
+    assert_eq!(run(&mut page, "read()"), "point.x=19&point.y=27");
+    let dispatch = "const press = () => send.dispatchEvent(new MouseEvent('click', {
+            clientX:21, clientY:37, cancelable:true
+        }));
+        send.addEventListener('click', e => e.preventDefault(), {once:true});
+        press();
+        [log.length, read()].join()";
+    assert_eq!(run(&mut page, dispatch), "2,point.x=19&point.y=27");
+    assert_eq!(run(&mut page, "press(); log[2]"), "point.x=6&point.y=22");
+    assert_eq!(run(&mut page, "send.removeAttribute('name'); read()"), "x=6&y=22");
+    assert_eq!(run(&mut page, "send.click(); log[3]"), "x=6&y=22");
+    run(&mut page, "send.focus()");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "log[4]"), "x=6&y=22");
+    page.click(11.0, 13.0);
+    assert_eq!(run(&mut page, "log[5]"), "x=-4&y=-2");
+    let outside = "send.dispatchEvent(new MouseEvent('click', {clientX:300, clientY:200})); log[6]";
+    assert_eq!(run(&mut page, outside), "x=-4&y=-2");
+    assert_eq!(run(&mut page, "send.removeAttribute('src'); press(); log[7]"), "x=-4&y=-2");
+}
+
+#[test]
 fn copy_closes_the_live_transfer_file_list_after_the_event() {
     let mut page = load("<input id=field value=draft>");
     run(
         &mut page,
         "field.focus();
-         let data, files, during;
+         let data, files, during, textItem, fileItem;
          document.addEventListener('copy', event => {
            event.preventDefault();
            data = event.clipboardData;
            data.setData('text/plain', 'receipt');
-           data.items.add(new File(['abc'], 'receipt.txt'));
+           textItem = data.items[0];
+           fileItem = data.items.add(new File(['abc'], 'receipt.txt'));
            files = data.files;
            during = files[0].name;
          });",
     );
     assert_eq!(page.copy(false).unwrap().text, "receipt");
     assert_eq!(run(&mut page, "[during, files.length, data.files.length].join()"), "receipt.txt,0,0");
+    let expired = "textItem.kind === '' && fileItem.type === '' && fileItem.getAsFile() === null &&
+                   data.items.length === 0 && data.getData('text') === ''";
+    assert_eq!(run(&mut page, expired), "true");
 }
 
 #[test]

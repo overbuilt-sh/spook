@@ -3158,6 +3158,28 @@ impl Embedder for View {
         self.text_offset(node, x as f32, y as f32)
     }
 
+    fn image_coordinate(&self, node: NodeId, x: f64, y: f64) -> Option<[i32; 2]> {
+        let (x, y) = (x as f32, y as f32);
+        let hit = self.hit_in(x, y).filter(|(target, _)| *target == node);
+        let laid = self.laid();
+        let place = laid.place(&self.document.borrow(), node)?;
+        let style = self.styles.borrow().map().get(&node).cloned()?;
+        let ([left, top], _) = content_box(&place, &style);
+        let [across, down] = match hit {
+            Some((_, point)) => point,
+            None => {
+                // A dispatched event need not be on the topmost element.
+                let rect = laid.on_window(&place, self.scroll.get());
+                let (u, v) = (x - rect.x as f32, y - rect.y as f32);
+                if !(0.0..=place.size[0]).contains(&u) || !(0.0..=place.size[1]).contains(&v) {
+                    return None;
+                }
+                [u, v]
+            }
+        };
+        Some([across - left, down - top].map(|n| (n / style.whole_zoom()).round() as i32))
+    }
+
     fn can_select(&self, node: NodeId) -> bool {
         self.allows_selecting(node)
     }

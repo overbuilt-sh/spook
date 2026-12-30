@@ -4,7 +4,7 @@ use crate::dom::{aria, mutation};
 use crate::webidl::{Cx, Reflect};
 use crate::world::World;
 use spook_dom::{Document, NodeId};
-use spook_js::{JsResult, PropertyKey, Value};
+use spook_js::{JsResult, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -128,27 +128,6 @@ pub fn array_of(cx: &mut Cx, elements: &[NodeId]) -> JsResult {
     let values = elements.iter().map(|n| cx.wrap(*n)).collect::<JsResult<Vec<_>>>()?;
     let array = cx.vm.new_array(values);
     cx.freeze(array)?;
-    Ok(array.into())
-}
-
-/// A frozen array of texts, the same one until they change.
-pub fn frozen_strings(cx: &mut Cx, name: &'static str, texts: Vec<String>) -> JsResult {
-    let known = cx.cached(name, |_| Ok(Value::Null))?;
-    if let Some(array) = known.as_object() {
-        let mut now = Vec::new();
-        while let value = cx.vm.get(array, PropertyKey::Index(now.len() as u32))?
-            && !value.is_undefined()
-        {
-            now.push(cx.text(value)?);
-        }
-        if now == texts {
-            return Ok(known);
-        }
-    }
-    let values = texts.iter().map(|text| cx.vm.new_string(text)).collect();
-    let array = cx.vm.new_array(values);
-    cx.freeze(array)?;
-    cx.set_cached(name, array.into());
     Ok(array.into())
 }
 

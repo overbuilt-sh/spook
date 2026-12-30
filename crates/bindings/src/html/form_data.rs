@@ -42,12 +42,18 @@ impl State for FormData {
 /// The second argument of `append` and `set`, with the file name after it.
 fn entry_argument(cx: &mut Cx) -> JsResult<Entry> {
     let value = cx.arg(1);
-    let Some(blob) = cx.state_of::<Blob>(value) else { return Ok(Entry::Text(cx.string(1)?)) };
+    let Some(blob) = cx.state_of::<Blob>(value) else {
+        if cx.arg_count() >= 3 {
+            return cx.type_error("A filename requires a Blob or File");
+        }
+        return Ok(Entry::Text(cx.string(1)?));
+    };
     if blob.name.is_some() && !cx.has(2) {
         return Ok(Entry::File(value));
     }
     let name = cx.string_or(2, "blob")?;
-    Ok(Entry::File(blob::object(cx, Blob { name: Some(name), ..(*blob).clone() })?))
+    let modified = if blob.name.is_some() { blob.modified } else { blob::modified_now() };
+    Ok(Entry::File(blob::object(cx, Blob { name: Some(name), modified, ..(*blob).clone() })?))
 }
 
 /// The files, which have to be kept.
@@ -187,8 +193,9 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding)
         }
         if kind == "image" {
             let prefix = if name.is_empty() { String::new() } else { format!("{name}.") };
-            entries.push((format!("{prefix}x"), Entry::Text("0".to_owned())));
-            entries.push((format!("{prefix}y"), Entry::Text("0".to_owned())));
+            let [x, y] = super::activation::selected_coordinate(cx, node);
+            entries.push((format!("{prefix}x"), Entry::Text(x.to_string())));
+            entries.push((format!("{prefix}y"), Entry::Text(y.to_string())));
             continue;
         }
         if name.is_empty() {
