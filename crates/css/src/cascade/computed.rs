@@ -304,6 +304,9 @@ pub struct Parts {
     pub placeholder: Option<Rc<ComputedStyle>>,
     /// Only of something that is on top of the page.
     pub backdrop: Option<Rc<ComputedStyle>>,
+    pub cue: Option<Rc<ComputedStyle>>,
+    /// Without an explicit size, WebVTT sizes text relative to the video.
+    pub cue_sized: bool,
 }
 
 /// A line around a box that takes up no space.
@@ -803,6 +806,12 @@ impl ComputedStyle {
     /// or filters, if nothing else is different. These can change without
     /// another layout or display list.
     pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
+        // An explicit size may equal the inherited font size while replacing
+        // a different video-relative size in the caption painter.
+        let sized = |s: &Self| s.parts.as_ref().is_some_and(|parts| parts.cue_sized);
+        if sized(self) != sized(other) {
+            return None;
+        }
         let mut turned = Vec::new();
         let part = |style: &Self, part| style.parts.as_deref().and_then(|parts| parts.get(part).cloned());
         for name in PARTS {
@@ -2132,6 +2141,12 @@ impl ComputedStyle {
 
     pub(super) fn mask_mut(&mut self) -> &mut BackgroundStyle {
         Rc::make_mut(self.mask.get_or_insert_with(|| BackgroundStyle::mask().into()))
+    }
+
+    /// Excludes lines propagated from surrounding boxes, which do not extend
+    /// into a video's independently painted WebVTT cues.
+    pub fn own_decoration(&self) -> Option<&TextDecoration> {
+        self.decoration.as_deref()
     }
 
     pub(super) fn decoration_mut(&mut self) -> &mut TextDecoration {

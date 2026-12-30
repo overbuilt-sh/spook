@@ -36,11 +36,18 @@ impl Decks {
         if cues.is_empty() {
             return self.captions.remove(&node).is_some();
         }
-        if self.captions.get(&node).is_some_and(|known| known.cues == cues) {
-            return false;
+        if let Some(caption) = self.captions.get_mut(&node) {
+            let controls = self.controls.get(&node).is_some_and(|deck| deck.shows);
+            return caption.update(cues, controls);
         }
         self.captions.insert(node, captions::Caption::new(cues));
         true
+    }
+
+    pub fn controls_hidden(&self, node: NodeId) {
+        if let Some(caption) = self.captions.get(&node) {
+            caption.controls_hidden();
+        }
     }
 
     pub fn draw(

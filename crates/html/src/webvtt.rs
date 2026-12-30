@@ -11,6 +11,8 @@ use spook_dom::{Attribute, Document, NodeData, NodeId};
 /// One active cue for presentation. Keep its box separate from adjacent cues.
 #[derive(Debug, PartialEq)]
 pub struct Caption {
+    /// Opaque cue and insertion identifiers. Equal text may occupy different lines.
+    pub identity: Option<(u64, u64)>,
     pub text: String,
     pub settings: Settings,
     /// Sorted, non-overlapping byte ranges in the decoded text. Gaps are plain.
@@ -59,16 +61,31 @@ impl Caption {
     /// Keep the cue parser's nesting rules without allocating nodes in the
     /// playing document. Decode only data, so escaped tags stay literal.
     pub fn parse(mut input: &str, settings: Settings) -> Self {
-        let mut cue = Self { text: String::new(), settings, spans: Vec::new() };
+        let mut cue = Self { identity: None, text: String::new(), settings, spans: Vec::new() };
         let mut open: Vec<(&str, CaptionStyle)> = Vec::new();
+        let mut after_cr = false;
         loop {
             let (data, tag) = input.split_once('<').unwrap_or((input, ""));
             let style = open.last().map(|&(_, style)| style).unwrap_or_default();
             let start = cue.text.len();
-            if data.contains('&') {
-                cue.text.push_str(&decode(data, false));
+            // WebVTT uses white-space: pre-line. Normalize before recording
+            // style ranges, including whitespace split by tags or references.
+            let decoded;
+            let data = if data.contains('&') {
+                decoded = decode(data, false);
+                &decoded
             } else {
-                cue.text.push_str(data);
+                data
+            };
+            for c in data.chars() {
+                match c {
+                    '\n' if after_cr => {}
+                    '\r' | '\n' => cue.text.push('\n'),
+                    ' ' | '\t' if !cue.text.ends_with(' ') => cue.text.push(' '),
+                    ' ' | '\t' => {}
+                    _ => cue.text.push(c),
+                }
+                after_cr = c == '\r';
             }
             if start < cue.text.len() && style != CaptionStyle::default() {
                 if let Some(last) = cue.spans.last_mut()

@@ -733,6 +733,73 @@ fn pictures_of_films_are_drawn() {
 }
 
 #[test]
+fn live_cue_styles_repaint_inside_the_same_caption_box() {
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        video { display: block; width: 128px; font-size: 32px }
+        video.ink::cue { color: lime; background: transparent }
+        video.faded::cue { color: rgba(0, 255, 0, .5); background: transparent }
+        video.tint::cue { color: transparent; background-color: rgba(255, 0, 0, .5) }
+        video.clear::cue { color: transparent; background: transparent }
+        video.emphasis::cue { font-weight: bold; font-style: italic; text-decoration: none }
+        video.none::cue { text-decoration: none }
+        video.lines::cue { color: transparent; background: transparent;
+            text-decoration: overline line-through solid lime 2px }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        const t = v.addTextTrack('captions');
+        const c = new VTTCue(0, 1, '<u>Wide</u>');
+        c.size = 50; t.addCue(c); t.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0)); return t.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let paint = |page: &mut Page, class: &str| {
+        let edit = format!("v.className = '{class}'; return document.elementFromPoint(64, 88) === v");
+        assert_eq!(run(page, &edit), "true");
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        let mut visible = Vec::new();
+        for y in 0..96 {
+            for x in 0..128 {
+                let i = (y * 200 + x) * 4;
+                let rgb = [pixels[i], pixels[i + 1], pixels[i + 2]];
+                if rgb.iter().any(|&v| v > 20) {
+                    assert!((32..96).contains(&x));
+                    visible.push((i, rgb));
+                }
+            }
+        }
+        visible
+    };
+    let plain = paint(&mut page, "");
+    assert!(!plain.is_empty());
+    let ink = paint(&mut page, "ink");
+    assert!(ink.iter().map(|p| p.0).eq(plain.iter().map(|p| p.0)));
+    assert!(ink.iter().all(|&(_, [r, g, b])| r < 10 && g > 20 && b < 10));
+    let faded = paint(&mut page, "faded");
+    assert!(faded.iter().any(|&(_, [r, g, b])| r < 10 && (120..=136).contains(&g) && b < 10));
+    assert!(faded.iter().all(|&(_, [_, g, _])| g < 210));
+    let tint = paint(&mut page, "tint");
+    assert!(tint.len() > ink.len());
+    assert!(tint.iter().any(|&(_, [r, g, b])| (120..=136).contains(&r) && g < 10 && b < 10));
+    assert!(tint.iter().all(|&(_, [_, g, b])| g < 10 && b < 10));
+    assert!(paint(&mut page, "clear").is_empty());
+    let lines = paint(&mut page, "lines");
+    assert!(!lines.is_empty());
+    assert!(lines.iter().all(|&(_, [r, g, b])| r < 10 && g > 20 && b < 10));
+    assert_eq!(paint(&mut page, "none"), plain);
+    let emphasis = paint(&mut page, "emphasis");
+    assert!(!emphasis.is_empty());
+    assert_eq!(paint(&mut page, ""), plain);
+    let inline = "v.textTracks[0].activeCues[0].text = '<b><i><u>Wide</u></i></b>';
+        await new Promise(done => setTimeout(done, 0)); return v.textTracks[0].activeCues.length";
+    assert_eq!(run(&mut page, inline), "1");
+    // Repeating the same emphasis inline must not paint it a second time.
+    assert_eq!(paint(&mut page, "emphasis"), emphasis);
+}
+
+#[test]
 fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
     const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
         <video src=vp9.webm><track default kind=captions src=closed.vtt></video>";
@@ -762,12 +829,14 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
     edit(&mut page, "v.controls = true");
     assert!(ink(&mut page, 30..55) > 0);
     edit(&mut page, "v.controls = false");
+    assert!(ink(&mut page, 30..55) > 0);
+    assert_eq!(ink(&mut page, 70..96), 0);
     // Equal decoded text with different markup must invalidate cached rows.
-    edit(&mut page, "c.text = 'I        I'");
+    edit(&mut page, "c.text = 'I&nbsp;&nbsp;&nbsp;&nbsp;I'");
     let plain = ink(&mut page, 70..96);
-    edit(&mut page, "c.text = '<u>I        I</u>'");
+    edit(&mut page, "c.text = '<u>I&nbsp;&nbsp;&nbsp;&nbsp;I</u>'");
     assert!(ink(&mut page, 70..96) > plain);
-    edit(&mut page, "c.text = 'I        I'");
+    edit(&mut page, "c.text = 'I&nbsp;&nbsp;&nbsp;&nbsp;I'");
     assert_eq!(ink(&mut page, 70..96), plain);
     edit(&mut page, "c.text = '<00:00.100><b></b>'");
     assert_eq!(ink(&mut page, 0..96), 0);
@@ -778,6 +847,13 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
         const data = ctx.getImageData(0, 0, 128, 96).data;
         return data.some((value, i) => i % 4 === 0 && value > 100)";
     assert_eq!(run(&mut page, isolated), "false");
+    // A too-tall half-width cue stays active, but no prefix should appear.
+    edit(&mut page, "c.size = 50; c.text = 'A long caption with several words. '.repeat(30)");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "c.text = 'prefix' + ' '.repeat(5000)");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "c.text = 'short'");
+    assert!(ink(&mut page, 70..96) > 0);
     let metadata = "const m = v.addTextTrack('metadata'); m.mode = 'showing';
         m.addCue(new VTTCue(0, 2, 'private')); t.mode = 'disabled';
         await new Promise(done => setTimeout(done, 0)); return m.activeCues.length";

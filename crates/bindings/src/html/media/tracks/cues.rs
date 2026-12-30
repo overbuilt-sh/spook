@@ -96,17 +96,24 @@ impl Collection {
             if *remaining == 0 || out.len() >= webvtt::MAX_CAPTION_ROWS {
                 break;
             }
-            let cue = &self.ordered[index].cue;
+            let entry = &self.ordered[index];
+            let cue = &entry.cue;
             let text = cue.text.borrow();
-            let length = text.len().min(*remaining);
-            // Charge empty cues too, so large overlapping lists stay bounded.
+            // A prefix could look like a complete cue that fits. Skip it and
+            // charge one unit so even a list of rejected cues is bounded.
+            let length = text.len();
+            if length > *remaining {
+                *remaining -= 1;
+                continue;
+            }
             *remaining -= length.max(1);
-            let data = String::from_utf16_lossy(&text.units().take(length).collect::<Vec<_>>());
+            let data = text.to_string();
             let mut settings = cue.settings();
             if settings.snap_to_lines && settings.line.is_none() {
                 settings.line = Some(auto_line);
             }
-            let caption = webvtt::Caption::parse(&data, settings);
+            let mut caption = webvtt::Caption::parse(&data, settings);
+            caption.identity = entry.object.as_object().map(|object| (object.to_bits(), entry.order));
             if caption.settings.size > 0.0 && !caption.text.trim_ascii().is_empty() {
                 out.push(caption);
             }
