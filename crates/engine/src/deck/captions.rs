@@ -89,7 +89,9 @@ impl Geometry {
         // Only the bottom-aligned rows can paint. Bound their window after
         // anchoring, independently of the number of other regions.
         let slots = (region.lines as usize).min(MAX_CAPTION_ROWS);
-        let start = (bottom - h).max(end - f64::from(self.step) * slots as f64);
+        // Move both edges above the controls. Keeping the authored top while
+        // raising only the bottom can erase a region shorter than the bar.
+        let start = end - h.min(f64::from(self.step) * slots as f64);
         [x as f32, start as f32, w as f32, (end - start).max(0.0) as f32]
     }
 
@@ -136,6 +138,13 @@ struct Styled<'a> {
     spans: &'a [CueStyle],
 }
 
+#[derive(Clone, Copy)]
+enum Pass<'a> {
+    Background,
+    Shadow(&'a Shadow),
+    Foreground,
+}
+
 struct Ink<'a> {
     shadows: &'a [Shadow],
     size: f32,
@@ -145,6 +154,12 @@ struct Ink<'a> {
 }
 
 impl Ink<'_> {
+    fn passes(&self) -> impl Iterator<Item = Pass<'_>> {
+        std::iter::once(Pass::Background)
+            .chain(self.shadows.iter().take(CueClasses::MAX_SHADOWS).rev().map(Pass::Shadow))
+            .chain(std::iter::once(Pass::Foreground))
+    }
+
     /// Keep patterns continuous across inline style changes. The cue clip
     /// bounds the strokes, including the peaks of wavy lines.
     fn decorate(&self, [x, top, width, height]: Area, baseline: f32, items: &mut Vec<DisplayItem>) {
@@ -307,10 +322,41 @@ impl Row {
         width
     }
 
+    fn backgrounds(&self, [x, y, _, step]: Area, items: &mut Vec<DisplayItem>) {
+        let visible = self.runs.iter().filter(|r| r.scoped.visible != Some(false));
+        // A shaping break inside a span is not a painted edge. Join only
+        // contiguous fragments of the same row and ruby level.
+        let mut backgrounds = visible
+            .filter_map(|run| {
+                let color = run.scoped.background.filter(|c| c.a != 0)?;
+                Some((run, color))
+            })
+            .peekable();
+        while let Some((run, color)) = backgrounds.next() {
+            let (top, height) = if run.annotation { (y - step * 0.5, step * 0.5) } else { (y, step) };
+            let mut end = run.x + run.shaped.width;
+            while let Some((next, _)) = backgrounds.next_if(|(next, fill)| {
+                *fill == color && next.annotation == run.annotation && next.x == end
+            }) {
+                end = next.x + next.shaped.width;
+            }
+            let rect = [x + run.x, top, end - run.x, height];
+            items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
+        }
+    }
+
+    #[cfg(test)]
     fn draw(&self, area: Area, baseline: f32, ink: &Ink, items: &mut Vec<DisplayItem>) {
+        for pass in ink.passes() {
+            self.draw_pass(area, baseline, ink, pass, items);
+        }
+    }
+
+    fn draw_pass(&self, area: Area, baseline: f32, ink: &Ink, pass: Pass, items: &mut Vec<DisplayItem>) {
+        if matches!(pass, Pass::Background) {
+            return self.backgrounds(area, items);
+        }
         let [x, y, _, step] = area;
-        let underlined = ink.decoration.is_some_and(|d| d.lines.under);
-        let gaps = self.runs.iter().any(|r| !r.annotation && r.scoped.visible == Some(false));
         let geometry = |run: &Run| {
             if run.annotation {
                 let height = step * 0.5;
@@ -321,34 +367,12 @@ impl Row {
             }
         };
         let visible = self.runs.iter().filter(|r| r.scoped.visible != Some(false));
-        // A shaping break inside a span is not a painted edge. Join only
-        // contiguous fragments of the same row and ruby level.
-        let mut backgrounds = visible
-            .clone()
-            .filter_map(|run| {
-                let color = run.scoped.background.filter(|c| c.a != 0)?;
-                Some((run, color))
-            })
-            .peekable();
-        while let Some((run, color)) = backgrounds.next() {
-            let (top, height, _, _) = geometry(run);
-            let mut end = run.x + run.shaped.width;
-            while let Some((next, _)) = backgrounds
-                .next_if(|(next, fill)| *fill == color && next.annotation == run.annotation && next.x == end)
-            {
-                end = next.x + next.shaped.width;
-            }
-            let rect = [x + run.x, top, end - run.x, height];
-            items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
-        }
-        // Paint each layer across all runs before any foreground glyphs.
-        // Reuse shaping and bound both the number and radius of blur passes.
-        for shadow in ink.shadows.iter().take(CueClasses::MAX_SHADOWS).rev() {
+        if let Pass::Shadow(shadow) = pass {
             let [dx, dy] = shadow.offset;
             if !dx.is_finite() || !dy.is_finite() || !shadow.blur.is_finite() {
-                continue;
+                return;
             }
-            for run in visible.clone() {
+            for run in visible {
                 let color = shadow.color.or(run.scoped.color).unwrap_or(ink.color);
                 if color.a == 0 {
                     continue;
@@ -362,7 +386,10 @@ impl Row {
                     blur: Some(shadow.blur.clamp(0.0, 16.0)),
                 });
             }
+            return;
         }
+        let underlined = ink.decoration.is_some_and(|d| d.lines.under);
+        let gaps = self.runs.iter().any(|r| !r.annotation && r.scoped.visible == Some(false));
         for run in visible {
             let left = x + run.x;
             if gaps && !run.annotation {
@@ -1184,32 +1211,33 @@ impl Caption {
                 items.push(DisplayItem::PushClip { rect: area, radii });
                 clipped = true;
             }
-            let mut top = y + rect[1];
             let clip = [x + left, y + visible_top, w, h];
             items.push(DisplayItem::PushClip { rect: clip, radii: Radii::default() });
             // Composite text and its background together, including overlaps.
             if opacity < 1.0 {
                 items.push(DisplayItem::PushOpacity(opacity));
             }
-            for row in &layout.rows {
-                if row.runs.is_empty() {
-                    top += step;
-                    continue;
+            // Shadows can cross a line boundary. Finish each layer for the
+            // entire cue inside the same clip and opacity group.
+            for pass in ink.passes() {
+                let mut top = y + rect[1];
+                for row in &layout.rows {
+                    if row.runs.is_empty() {
+                        top += step;
+                        continue;
+                    }
+                    // Clipping a shifted region child must not realign its text.
+                    let left = x + rect[0] + span.offset(row);
+                    let height = if row.ruby { step * 2.0 } else { step };
+                    if matches!(pass, Pass::Background) && visible && background.a != 0 {
+                        let rect = [left, top, row.width, height];
+                        items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
+                    }
+                    let base = if row.ruby { top + step * 0.75 } else { top };
+                    let baseline = base + (step + metrics.ascent - metrics.descent) * 0.5;
+                    row.draw_pass([left, base, row.width, step], baseline.round(), &ink, pass, items);
+                    top += height;
                 }
-                // Clipping a shifted region child must not realign its text.
-                let left = x + rect[0] + span.offset(row);
-                // Reserve two grid slots for ruby. Center the half-size
-                // annotation and full-size base together within those slots.
-                let height = if row.ruby { step * 2.0 } else { step };
-                // WebVTT's anonymous inline background box has no padding.
-                let rect = [left, top, row.width, height];
-                if visible && background.a != 0 {
-                    items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
-                }
-                let base = if row.ruby { top + step * 0.75 } else { top };
-                let baseline = base + (step + metrics.ascent - metrics.descent) * 0.5;
-                row.draw([left, base, row.width, step], baseline.round(), &ink, items);
-                top += height;
             }
             if opacity < 1.0 {
                 items.push(DisplayItem::Pop);
@@ -1393,6 +1421,33 @@ mod tests {
         assert_eq!(new.boxes[0].visible().unwrap()[1], 80.0);
         assert_eq!(new.boxes[1].placed.unwrap()[1], 100.0);
         assert!((new.boxes[1].visible().unwrap()[1] - 112.8).abs() < 0.001);
+    }
+
+    #[test]
+    fn short_regions_keep_their_clip_and_move_ordinary_cues_clear_of_controls() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let mut region = webvtt::Caption::parse("A", Settings::default());
+        region.region = Some(webvtt::CaptionRegion {
+            identity: 1,
+            width: 50.0,
+            lines: 1,
+            region_anchor: [50.0, 100.0],
+            viewport_anchor: [0.0, 100.0],
+        });
+        let cues = [unstyled(region), unstyled(webvtt::Caption::parse("B", Settings::default()))];
+        let classes = CueClasses::default();
+        let mut prior = None;
+        for bar in [0.0, 40.0, 0.0, 40.0] {
+            let geometry = Geometry { width: 400.0, height: 300.0, step: 20.0, bar };
+            let previous = prior.as_ref().map(|lines| (cues.as_slice(), lines));
+            let lines = Lines::new(font.clone(), geometry, &fonts, &cues, &classes, VIEW, previous);
+            let end = geometry.height - bar;
+            assert_eq!(lines.boxes[0].visible(), Some([0.0, end - 18.0, 100.0, 18.0]));
+            let [_, y, _, h] = lines.boxes[1].visible().unwrap();
+            assert!(y >= 0.0 && y + h <= end - 18.0);
+            prior = Some(lines);
+        }
     }
 
     #[test]
