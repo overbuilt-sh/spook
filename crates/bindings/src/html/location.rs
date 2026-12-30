@@ -8,18 +8,62 @@ use super::reveal;
 use crate::dom::events;
 use crate::dom::mutation;
 use crate::embedder::{CacheMode, Kind, Mode, Navigation, Request, Revisit, State};
-use crate::webidl::Member::{Attr, Method};
+use crate::indexed_db::names;
+use crate::webidl::Member::{Attr, Get, Method, Unforgeable};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
+use crate::world::World;
 use spook_dom::{Document, Interaction, NodeId};
-use spook_js::{JsResult, Value};
+use spook_js::{Flags, HostClass, JsResult, Value, Vm};
+use std::rc::Rc;
 use url::Url;
 
 pub fn object(cx: &mut Cx, window: &Window) -> JsResult {
     let outer = std::mem::replace(&mut cx.this, window.this.into());
-    let location = cx.cached("location", |cx| cx.create("Location", ()));
+    let location = cx.cached("location", |cx| cx.in_realm(window.realm, create));
     cx.this = outer;
     location
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-location-interface>
+fn create(cx: &mut Cx) -> JsResult {
+    let location = cx.create("Location", ())?;
+    if let Value::Object(object) = location {
+        // What converts it to text cannot be replaced either.
+        let value_of = cx.vm.builtin("Object.prototype.valueOf").unwrap_or_default();
+        let key = cx.vm.key("valueOf");
+        cx.vm.define_value(object, key, value_of, Flags::NONE);
+        let key = cx.vm.symbol_to_primitive();
+        cx.vm.define_value(object, key, Value::Undefined, Flags::NONE);
+    }
+    Ok(location)
+}
+
+/// Nobody can change what a location inherits from, or keep it from getting
+/// more properties.
+struct Fixed;
+
+impl HostClass for Fixed {
+    fn is_fixed(&self) -> bool {
+        true
+    }
+
+    fn only_indexes(&self) -> bool {
+        true
+    }
+}
+
+/// The window that a location is of, as long as that shows its document.
+fn window(cx: &Cx) -> Option<Rc<Window>> {
+    let realm = cx.platform()?.realm;
+    cx.world.window_in(realm).filter(|window| !window.is_closed.get())
+}
+
+fn address(cx: &Cx) -> Url {
+    match window(cx) {
+        Some(window) => cx.world.info(window.document.get()).url.borrow().clone(),
+        None => Url::parse("about:blank").expect("this is a valid address"),
+    }
 }
 
 fn url(cx: &Cx) -> Url {
@@ -28,12 +72,13 @@ fn url(cx: &Cx) -> Url {
 }
 
 fn part(cx: &mut Cx, name: &str) -> JsResult {
-    let text = crate::url_api::part(&url(cx), name);
+    let text = crate::url_api::part(&address(cx), name);
     cx.new_string(&text)
 }
 
 fn set_part(cx: &mut Cx, name: &str) -> JsResult {
-    let (value, mut new) = (cx.string(0)?, url(cx));
+    let (value, mut new) = (cx.string(0)?, address(cx));
+    let Some(window) = window(cx) else { return Ok(Value::Undefined) };
     let can_have = match name {
         "host" | "hostname" | "pathname" => !new.cannot_be_a_base(),
         "port" => new.host_str().is_some_and(|host| !host.is_empty()) && new.scheme() != "file",
@@ -61,7 +106,7 @@ fn set_part(cx: &mut Cx, name: &str) -> JsResult {
     if name == "protocol" && !matches!(new.scheme(), "http" | "https") {
         return Ok(Value::Undefined);
     }
-    let (navigable, source) = (cx.window().navigable.clone(), cx.world.window_of(cx.vm.caller_realm()));
+    let (navigable, source) = (window.navigable.clone(), cx.world.window_of(cx.vm.caller_realm()));
     let replace = replaces(cx, &source, &navigable);
     cx.in_realm(source.realm, |cx| navigable::navigate(cx, &navigable, new, replace));
     Ok(Value::Undefined)
@@ -84,22 +129,43 @@ fn replaces(cx: &Cx, source: &Window, navigable: &Navigable) -> bool {
 
 macro_rules! part {
     ($name:literal) => {
-        Attr($name, |cx| part(cx, $name), |cx| set_part(cx, $name))
+        Unforgeable(&Attr($name, |cx| part(cx, $name), |cx| set_part(cx, $name)))
     };
 }
 
-pub const LOCATION: Interface = interface("Location").members(&[
-    Attr(
-        "href",
-        |cx| part(cx, "href"),
-        |cx| {
-            let address = cx.string(0)?;
-            let window = cx.window();
-            go(cx, &window, &address, false)
-        },
-    ),
-    Method("toString", 0, |cx| part(cx, "href")),
-    crate::webidl::Member::Get("origin", |cx| part(cx, "origin")),
+fn assign(cx: &mut Cx, replace: bool) -> JsResult {
+    let address = cx.string(0)?;
+    match window(cx) {
+        Some(window) => go(cx, &window, &address, replace),
+        None => Ok(Value::Undefined),
+    }
+}
+
+const ANCESTORS: &str = "ancestorOrigins";
+
+fn ancestor_origins(cx: &mut Cx) -> JsResult {
+    let Some(window) = window(cx) else {
+        return cx.cached("noAncestorOrigins", |cx| names::in_order(cx, Vec::new()));
+    };
+    cx.cached(ANCESTORS, |cx| {
+        let origins = window.ancestors.iter().map(|origin| origin.encode_utf16().collect());
+        names::in_order(cx, origins.collect())
+    })
+}
+
+/// Another document may get the window, and its location.
+pub fn forget_ancestors(vm: &Vm, world: &World, window: &Window) {
+    let cache = window.platform.cache.borrow();
+    let location = cache.iter().find(|(name, _)| *name == "location").map(|(_, location)| *location);
+    if let Some(platform) = location.and_then(|location| world.platform(vm, location)) {
+        platform.cache.borrow_mut().retain(|(name, _)| *name != ANCESTORS);
+    }
+}
+
+pub const LOCATION: Interface = interface("Location").class(|| Rc::new(Fixed)).members(&[
+    Unforgeable(&Attr("href", |cx| part(cx, "href"), |cx| assign(cx, false))),
+    Unforgeable(&Method("toString", 0, |cx| part(cx, "href"))),
+    Unforgeable(&Get("origin", |cx| part(cx, "origin"))),
     part!("protocol"),
     part!("host"),
     part!("hostname"),
@@ -107,25 +173,15 @@ pub const LOCATION: Interface = interface("Location").members(&[
     part!("pathname"),
     part!("search"),
     part!("hash"),
-    Method("assign", 1, |cx| {
-        let address = cx.string(0)?;
-        let window = cx.window();
-        go(cx, &window, &address, false)
-    }),
-    Method("replace", 1, |cx| {
-        let address = cx.string(0)?;
-        let window = cx.window();
-        go(cx, &window, &address, true)
-    }),
-    Method("reload", 0, |cx| {
-        reload(cx);
+    Unforgeable(&Method("assign", 1, |cx| assign(cx, false))),
+    Unforgeable(&Method("replace", 1, |cx| assign(cx, true))),
+    Unforgeable(&Method("reload", 0, |cx| {
+        if let Some(window) = window(cx) {
+            cx.in_realm(window.realm, reload);
+        }
         Ok(Value::Undefined)
-    }),
-    crate::webidl::Member::Get("ancestorOrigins", |cx| {
-        let window = cx.window();
-        let origins = window.ancestors.iter().map(|origin| cx.vm.new_string(origin)).collect();
-        Ok(cx.vm.new_array(origins).into())
-    }),
+    })),
+    Unforgeable(&Get(ANCESTORS, ancestor_origins)),
 ]);
 
 /// The origins of the documents around a new one, from the inside out. Frames can
@@ -134,7 +190,8 @@ pub fn ancestors(cx: &Cx, navigable: &Navigable, own: &url::Origin) -> Vec<Strin
     let Some(around) = navigable.parent.as_ref().and_then(|parent| parent.window()) else {
         return Vec::new();
     };
-    let policy = navigable.container.and_then(|node| mutation::attr(cx, node, "referrerpolicy"));
+    let frame = navigable.container.filter(|node| super::html_name(cx, *node) == "iframe");
+    let policy = frame.and_then(|node| mutation::attr(cx, node, "referrerpolicy"));
     let mut is_hidden = match policy.unwrap_or_default().to_ascii_lowercase().as_str() {
         "no-referrer" => true,
         "same-origin" => around.origin != *own,
@@ -158,7 +215,7 @@ pub fn reload(cx: &mut Cx) {
 pub fn reload_with(cx: &mut Cx, own: Option<State>) {
     let (window, url) = (cx.window(), url(cx));
     // The host only sees the page itself, not windows that it opened.
-    if std::rc::Rc::ptr_eq(&window.navigable, &cx.world.main()) {
+    if Rc::ptr_eq(&window.navigable, &cx.world.main()) {
         let now = own.clone().or_else(|| window.navigable.entries.current()?.own);
         if navigation::may_go(cx, &window, Going { own: now, ..Going::to(url, Kind::Reload, false) }) {
             window.view.navigate(Navigation::Reload { own });

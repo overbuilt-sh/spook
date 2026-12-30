@@ -256,6 +256,10 @@ impl Vm {
         self.names.sym_is_concat_spreadable.into()
     }
 
+    pub fn symbol_to_primitive(&self) -> PropertyKey {
+        self.names.sym_to_primitive.into()
+    }
+
     pub fn symbol_unscopables(&self) -> PropertyKey {
         self.names.sym_unscopables.into()
     }
@@ -605,6 +609,12 @@ impl Vm {
         let key = self.key("globalThis");
         let global = self.global();
         self.heap.put(global, key, object.into(), Flags::HIDDEN);
+    }
+
+    /// Lets no script keep the global object from getting more properties, as
+    /// it is with windows.
+    pub fn keep_extensible(&mut self) {
+        self.realms[self.realm as usize].stays_extensible = true;
     }
 
     // The host's own state.

@@ -27,8 +27,8 @@ use crate::html::{
 use crate::html::{permissions, policy};
 use crate::performance::Timeline;
 use crate::service_workers::{self, Reserved, Services};
-use crate::webidl::Member::{self, Attr, Get, Method, Secure};
-use crate::webidl::{Cx, Interface, Platform, interface, world_of};
+use crate::webidl::Member::{self, Attr, Get, Method, Secure, Unforgeable};
+use crate::webidl::{self, Cx, Interface, Platform, interface, world_of};
 use crate::world::{MAX_STOPS, World};
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -107,6 +107,8 @@ pub struct Window {
     pub services: Services,
     /// Prototypes of iterators by interface, and others that are made once.
     pub iterators: RefCell<HashMap<u16, ObjectId>>,
+    /// The functions of unforgeable members by interface.
+    pub unforgeable: RefCell<HashMap<u16, Rc<[webidl::Own]>>>,
     /// What it got for windows of other origins: whose, its name and value.
     pub elsewhere: RefCell<Vec<(ObjectId, &'static str, Value)>>,
     /// The bytes of its requests that may outlive it and have no answer yet.
@@ -185,6 +187,7 @@ impl Window {
         self.services.trace(tracer);
         self.loads.trace(tracer);
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
+        self.unforgeable.borrow().values().flat_map(|own| own.iter()).for_each(|own| own.trace(tracer));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
         let world = &self.platform.world;
         world.watchers.trace_queries(self.realm, tracer);
@@ -561,6 +564,7 @@ struct Inside {
 /// Puts a window in the place of another, whose global object it keeps.
 fn replace(vm: &mut Vm, world: &Rc<World>, parts: Parts, old: &Window) -> Rc<Window> {
     // These are about the document.
+    location::forget_ancestors(vm, world, old);
     old.platform.cache.borrow_mut().retain(|(name, _)| {
         !matches!(*name, "activation" | "activeViewTransition" | "customElements" | "history" | "status")
     });
@@ -596,6 +600,10 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     vm.set_prototype(global, Some(prototype));
     // <https://webidl.spec.whatwg.org/#platform-object-setprototypeof>
     vm.settle_prototypes(global);
+    if !world.is_worker() {
+        // <https://html.spec.whatwg.org/multipage/nav-history-apis.html#windowproxy-preventextensions>
+        vm.keep_extensible();
+    }
     let platform = Platform {
         world: world.clone(),
         realm: vm.current_realm(),
@@ -659,6 +667,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         timeline: Timeline::default(),
         reports: Reports::default(),
         iterators: RefCell::new(inside.iterators),
+        unforgeable: RefCell::default(),
         elsewhere: RefCell::default(),
         kept_alive: Cell::default(),
         seen: Cell::new(None),
@@ -819,12 +828,15 @@ impl HostClass for Named {
 /// An attribute that scripts may replace with a value of their own.
 macro_rules! replaceable {
     ($name:literal, $get:expr) => {
-        Attr($name, $get, |cx| {
-            let (global, value) = (cx.vm.global(), cx.arg(0));
-            cx.put(global, $name, value);
-            Ok(Value::Undefined)
-        })
+        Attr($name, $get, |cx| replace_attribute(cx, $name))
     };
+}
+
+/// <https://webidl.spec.whatwg.org/#Replaceable>
+fn replace_attribute(cx: &mut Cx, name: &str) -> JsResult {
+    let (global, key, value) = (cx.vm.global(), cx.vm.key(name), cx.arg(0));
+    cx.vm.create_property_or_throw(global, key, value)?;
+    Ok(Value::Undefined)
 }
 
 fn this_window(cx: &mut Cx) -> JsResult {
@@ -913,25 +925,24 @@ pub const SHARED: &[Member] = &[
 pub const WINDOW: Interface = interface("Window")
     .extends("EventTarget")
     .members(&[
-        Get("window", this_window),
+        Unforgeable(&Get("window", this_window)),
         replaceable!("self", this_window),
         replaceable!("frames", this_window),
         replaceable!("parent", |cx| Ok(cross_origin::parent(cx, &cx.window().navigable.clone()))),
-        Get("top", |cx| Ok(cx.window().navigable.top().value(cx))),
+        Unforgeable(&Get("top", |cx| Ok(cross_origin::top(cx, &cx.window().navigable.clone())))),
         Attr(
             "opener",
             |cx| {
-                let opener = cx.window().navigable.opener.borrow().clone();
+                let window = cx.window();
+                let opener = window.navigable.opener.borrow().clone().filter(|_| !window.is_closed.get());
                 Ok(opener.filter(|o| !o.is_gone()).map_or(Value::Null, |opener| opener.value(cx)))
             },
             |cx| {
-                let (global, value) = (cx.vm.global(), cx.arg(0));
-                if value == Value::Null {
+                if cx.arg(0) == Value::Null {
                     cx.window().navigable.opener.take();
-                } else {
-                    cx.put(global, "opener", value);
+                    return Ok(Value::Undefined);
                 }
-                Ok(Value::Undefined)
+                replace_attribute(cx, "opener")
             },
         ),
         Get("frameElement", |cx| {
@@ -941,18 +952,23 @@ pub const WINDOW: Interface = interface("Window")
             cx.wrap_opt(container.filter(|_| around.is_some_and(|a| a.origin == window.origin)))
         }),
         replaceable!("length", |cx| Ok((cx.world.children(&cx.window().navigable).len() as f64).into())),
-        Get("document", |cx| {
+        Unforgeable(&Get("document", |cx| {
             let document = document(cx);
             cx.wrap(document)
-        }),
+        })),
         Attr(
             "name",
             |cx| {
-                let name = cx.window().navigable.name.borrow().clone();
-                cx.new_string(&name)
+                // Windows that are gone have none anymore.
+                let window = cx.window();
+                let name = window.navigable.name.borrow().clone();
+                cx.new_string(if window.is_closed.get() { "" } else { &name })
             },
             |cx| {
                 let name = cx.string(0)?;
+                if cx.window().is_closed.get() {
+                    return Ok(Value::Undefined);
+                }
                 let navigable = cx.window().navigable.clone();
                 if let Some(tab) = cx.world.embedder.own_tab().filter(|_| navigable.is_top()) {
                     tab.set_name(&name);
@@ -971,7 +987,7 @@ pub const WINDOW: Interface = interface("Window")
                 Ok(Value::Undefined)
             },
         ),
-        Attr(
+        Unforgeable(&Attr(
             "location",
             |cx| {
                 let window = cx.window();
@@ -980,9 +996,12 @@ pub const WINDOW: Interface = interface("Window")
             |cx| {
                 let address = cx.string(0)?;
                 let window = cx.window();
+                if window.is_closed.get() {
+                    return Ok(Value::Undefined);
+                }
                 location::go(cx, &window, &address, false)
             },
-        ),
+        )),
         Get("history", crate::html::history::of_window),
         Get("navigation", navigation::of_window),
         Get("customElements", custom_elements::registry),
@@ -1071,22 +1090,32 @@ pub const WINDOW: Interface = interface("Window")
         Method("captureEvents", 0, |_| Ok(Value::Undefined)),
         Method("releaseEvents", 0, |_| Ok(Value::Undefined)),
         Get("external", |cx| cx.cached("external", |cx| Ok(cx.vm.new_object().into()))),
-        replaceable!("locationbar", bar),
-        replaceable!("menubar", bar),
-        replaceable!("personalbar", bar),
-        replaceable!("scrollbars", bar),
-        replaceable!("statusbar", bar),
-        replaceable!("toolbar", bar),
+        replaceable!("locationbar", |cx| bar(cx, "locationbar")),
+        replaceable!("menubar", |cx| bar(cx, "menubar")),
+        replaceable!("personalbar", |cx| bar(cx, "personalbar")),
+        replaceable!("scrollbars", |cx| bar(cx, "scrollbars")),
+        replaceable!("statusbar", |cx| bar(cx, "statusbar")),
+        replaceable!("toolbar", |cx| bar(cx, "toolbar")),
     ])
     .mixins(&[SHARED, handlers::GLOBAL_HANDLERS, handlers::WINDOW_HANDLERS]);
 
-fn bar(cx: &mut Cx) -> JsResult {
-    cx.cached("bar", |cx| {
-        let bar = cx.vm.new_object();
-        cx.put(bar, "visible", Value::TRUE);
-        Ok(bar.into())
+/// A part of the browser around a window:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#barprop>
+struct Bar(Rc<Navigable>);
+
+impl webidl::State for Bar {}
+
+fn bar(cx: &mut Cx, name: &'static str) -> JsResult {
+    cx.cached(name, |cx| {
+        let navigable = cx.window().navigable.clone();
+        cx.create("BarProp", Bar(navigable))
     })
 }
+
+pub const BAR: Interface = interface("BarProp").members(&[Get("visible", |cx| {
+    let window = cx.state::<Bar>()?.0.window();
+    Ok(window.is_some_and(|window| !window.is_closed.get()).into())
+})]);
 
 /// The element that stands for the viewport when a page is scrolled.
 pub fn scrolls_page(cx: &Cx, node: NodeId) -> bool {

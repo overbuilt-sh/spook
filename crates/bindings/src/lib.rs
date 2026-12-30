@@ -341,6 +341,7 @@ const MAIN: &[&Interface] = &[
     &html::plugins::PLUGIN_ARRAY,
     &html::plugins::MIME_TYPE_ARRAY,
     &html::navigator::SCREEN,
+    &window::BAR,
     &cssom::visual_viewport::VISUAL_VIEWPORT,
     &caches::CACHE,
     &caches::CACHE_STORAGE,

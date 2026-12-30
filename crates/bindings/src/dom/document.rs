@@ -7,7 +7,7 @@ use crate::cssom::{fonts, sheets};
 use crate::editing;
 use crate::html::trusted_types::{self, Kind};
 use crate::html::{cookies, focus, handlers, parsing, script};
-use crate::webidl::Member::{Attr, Get, Handler, Method};
+use crate::webidl::Member::{self, Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
 use spook_dom::{Attribute, Document, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
@@ -353,7 +353,7 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("createNSResolver", 1, xpath::create_resolver),
         Method("evaluate", 2, xpath::evaluate),
         // HTML
-        Attr(
+        Member::Unforgeable(&Attr(
             "location",
             |cx| {
                 let node = cx.this_node()?;
@@ -368,7 +368,7 @@ pub const DOCUMENT: Interface = interface("Document")
                     None => Ok(Value::Undefined),
                 }
             },
-        ),
+        )),
         Attr(
             "domain",
             |cx| {

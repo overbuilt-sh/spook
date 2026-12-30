@@ -86,6 +86,8 @@ pub struct Realm {
     /// The key under which old uses of `Intl` keep their object.
     pub intl_fallback: Option<Atom>,
     pub status: RealmStatus,
+    /// Whether nobody can keep its global object from getting more properties.
+    pub stays_extensible: bool,
     /// What the host keeps along with it.
     pub host: HostPart,
 }
@@ -124,6 +126,7 @@ impl Realm {
             scripted: Vec::new(),
             intl_fallback: None,
             status: RealmStatus::Kept,
+            stays_extensible: false,
             host: HostPart::default(),
         }
     }

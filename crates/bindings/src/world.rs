@@ -30,7 +30,7 @@ use crate::html::timers::Timers;
 use crate::post::{self, Commons, Post, Rest};
 use crate::svg::smil::Smil;
 use crate::wasm::{self, Machine};
-use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
+use crate::webidl::{self, Cx, Interface, Listener, Member, Platform, State, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use crate::workers::{Inside, Running};
 use crate::wrappers::Wrappers;
@@ -121,6 +121,8 @@ pub struct World {
     tables: &'static Tables,
     /// How objects of each interface behave, its own way or that of its parent.
     classes: Vec<Option<Rc<dyn HostClass>>>,
+    /// The interface whose unforgeable members its objects have, if any.
+    unforgeable: Vec<Option<u16>>,
     /// The state of objects that have none, which are most nodes.
     nothing: Rc<dyn State>,
     /// By their realms.
@@ -299,7 +301,12 @@ impl World {
     ) -> (Vm, Rc<Self>) {
         let interfaces: &'static [&'static Interface] = &crate::INTERFACES;
         let mut classes: Vec<Option<Rc<dyn HostClass>>> = Vec::with_capacity(interfaces.len());
+        let mut unforgeable: Vec<Option<u16>> = Vec::with_capacity(interfaces.len());
         for (interface, parent) in interfaces.iter().zip(&TABLES.parents) {
+            let has_own = interface.members.iter().any(|member| matches!(member, Member::Unforgeable(_)));
+            let inherited = || unforgeable.get(usize::from((*parent)?)).copied().flatten();
+            let from = if has_own { Some(unforgeable.len() as u16) } else { inherited() };
+            unforgeable.push(from);
             let inherited = || classes.get(usize::from((*parent)?)).cloned().flatten();
             let class = interface.class.map(|class| class()).or_else(inherited);
             classes.push(class);
@@ -313,6 +320,7 @@ impl World {
             interfaces,
             tables: &TABLES,
             classes,
+            unforgeable,
             nothing: Rc::new(()),
             windows: RefCell::default(),
             documents: RefCell::default(),
@@ -682,7 +690,11 @@ impl World {
             state,
         };
         let class = self.classes[interface as usize].clone();
-        vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype))
+        let object = vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype));
+        if let Some(from) = self.unforgeable[interface as usize] {
+            webidl::add_unforgeable(vm, self, object, from, realm);
+        }
+        object
     }
 
     /// The object for a node. It lives at least as long as the node can be

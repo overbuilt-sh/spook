@@ -44,6 +44,55 @@ fn frames_have_windows_of_their_own() {
 }
 
 #[test]
+fn nobody_can_replace_what_a_window_and_its_location_are() {
+    let mut page = Page::new("<iframe id=a></iframe>", &[]);
+    let log = page.run(
+        "const flags = (object, name) => {
+             const d = Object.getOwnPropertyDescriptor(object, name);
+             return d && [d.enumerable, d.configurable, !!d.writable].map(Number).join('');
+         };
+         const fails = f => { try { f(); return false } catch (e) { return e instanceof TypeError } };
+         console.log(['window', 'document', 'location', 'top', 'self'].map(n => flags(window, n)).join());
+         console.log(['href', 'hash', 'assign', 'toString', 'valueOf', Symbol.toPrimitive]
+             .map(n => flags(location, n)).join());
+         console.log(Object.getOwnPropertyNames(Location.prototype).join(), String(location) === location.href,
+             location.valueOf === Object.prototype.valueOf);
+         const other = new Document, get = o => Object.getOwnPropertyDescriptor(o, 'location').get;
+         console.log(flags(other, 'location'), get(other) === get(document), other.location);
+         console.log([() => Object.setPrototypeOf(location, {}), () => Object.preventExtensions(location),
+             () => Object.freeze(window), () => Object.defineProperty(location, 'href', {value: 1})].map(fails).join(),
+             Reflect.setPrototypeOf(location, Location.prototype), Object.isExtensible(window));
+         const inner = a.contentWindow, name = Object.getOwnPropertyDescriptor(window, 'name');
+         name.set.call(inner, 'theirs');
+         console.log(inner.name, window.name === 'theirs', name.get.call(inner));",
+    );
+    assert_eq!(
+        log,
+        "100,100,100,100,110\n100,100,100,100,000,000\nconstructor true true\n100 true null\n\
+         true,true,true,true true true\ntheirs false theirs"
+    );
+}
+
+#[test]
+fn windows_that_are_gone_go_nowhere() {
+    let mut page = Page::new("<iframe id=a name=one></iframe>", &[]);
+    let log = page.run(
+        "const w = a.contentWindow, l = w.location, before = l.ancestorOrigins, bar = w.menubar;
+         console.log(before.length, before[0] === origin, before === l.ancestorOrigins,
+             bar instanceof w.BarProp, bar === w.menubar, bar !== w.toolbar, bar.visible, w.top === window);
+         a.remove();
+         l.href = 'https://elsewhere.example/'; l.protocol = 'no scheme'; l.hash = 'x'; l.assign('http://['); l.reload();
+         w.name = 'two';
+         console.log(w.location === l, l.href, l.origin, l.ancestorOrigins.length,
+             l.ancestorOrigins === l.ancestorOrigins, before.length, bar.visible, w.top, w.opener, w.name === '');",
+    );
+    assert_eq!(
+        log,
+        "1 true true true true true true true\ntrue about:blank null 0 true 1 false null null true"
+    );
+}
+
+#[test]
 fn adopted_controls_keep_their_original_event_constructors() {
     let mut page = Page::new("<iframe id=a></iframe><iframe id=b></iframe>", &[]);
     let log = page.run(

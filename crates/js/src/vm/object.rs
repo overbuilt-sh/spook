@@ -864,7 +864,10 @@ impl Vm {
 
     pub fn prevent_extensions(&mut self, object: ObjectId) -> JsResult<bool> {
         // What a window's proxy stands for may change.
-        if self.stand_in(object).is_some() || self.is_fixed(object) {
+        if self.stand_in(object).is_some()
+            || self.is_fixed(object)
+            || self.realms.iter().any(|realm| realm.stays_extensible && realm.global == object)
+        {
             return Ok(false);
         }
         match self.heap[object].kind {
@@ -930,7 +933,7 @@ impl Vm {
     }
 
     /// `CreateDataPropertyOrThrow`
-    pub(crate) fn create_property_or_throw(
+    pub fn create_property_or_throw(
         &mut self,
         object: ObjectId,
         key: impl Into<PropertyKey>,

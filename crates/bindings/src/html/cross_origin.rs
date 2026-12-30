@@ -93,7 +93,7 @@ impl WindowProxy {
         Ok(Some(match name {
             "window" | "self" | "frames" => proxy.into(),
             "parent" => parent(cx, navigable),
-            "top" => navigable.top().value(cx),
+            "top" => top(cx, navigable),
             "opener" => {
                 let opener = navigable.opener.borrow().clone();
                 opener.map_or(Value::Null, |opener| opener.value(cx))
@@ -115,6 +115,10 @@ pub fn parent(cx: &Cx, navigable: &Rc<Navigable>) -> Value {
         return Value::Null;
     }
     navigable.parent.as_ref().unwrap_or(navigable).value(cx)
+}
+
+pub fn top(cx: &Cx, navigable: &Rc<Navigable>) -> Value {
+    if navigable.is_closed.get() { Value::Null } else { navigable.top().value(cx) }
 }
 
 /// Shows the tab that a window is in, as the user asked a service worker for it.
