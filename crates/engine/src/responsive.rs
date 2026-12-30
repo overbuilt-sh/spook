@@ -96,7 +96,7 @@ pub struct Choices {
     layout_screen: Option<Screen>,
     changed: bool,
     /// How wide elements are that pictures are chosen by.
-    widths: HashMap<NodeId, f64>,
+    widths: HashMap<NodeId, (f64, Screen)>,
 }
 
 impl Choices {
@@ -114,15 +114,23 @@ impl Choices {
 
     /// There are no intrinsic dimensions to invalidate until a resource
     /// arrives. The caller handles an already cached image separately.
-    pub fn initial_width(&mut self, node: NodeId, width: f64) {
-        self.widths.insert(node, width);
+    pub fn initial_width(&mut self, node: NodeId, width: f64, screen: Screen) {
+        self.widths.insert(node, (width, screen));
         self.chosen.remove(&node);
     }
 
     /// Says how wide an element is.
-    pub fn fit(&mut self, node: NodeId, width: f64) {
-        if self.widths.insert(node, width) != Some(width) {
+    pub fn fit(&mut self, node: NodeId, width: f64, screen: Screen) {
+        let old = self.widths.insert(node, (width, screen));
+        if old.is_none_or(|(w, _)| w != width) {
             self.changed = true;
+            // Layout can query the old width on the new screen before the
+            // content box is measured. Preserve the resize for selection.
+            if let Some((_, previous)) = old
+                && let Some(chosen) = self.chosen.get_mut(&node)
+            {
+                chosen.screen = previous;
+            }
         }
     }
 
@@ -151,7 +159,7 @@ impl Choices {
             None => Status::Failed,
         };
         let known = self.chosen.remove(&node);
-        let width = self.widths.get(&node).copied();
+        let width = self.widths.get(&node).map(|&(w, _)| w);
         let mut chosen = match known {
             Some(known) if known.screen == screen && known.width == width => known,
             known => {
@@ -160,14 +168,15 @@ impl Choices {
                 // only after a resize. Initial selection is handled by the
                 // element's ordinary load task.
                 let had_no_source = known.as_ref().is_some_and(|known| known.now.is_none());
+                // A CSS-only resize updates the natural dimensions without
+                // replaying load for bytes already presented at this URL.
+                let resized = known.as_ref().is_some_and(|old| old.screen != screen);
                 let shown = known.and_then(|known| known.before.or(known.now));
-                // A density-only change updates the presentation and fires
-                // load, but the same resource needs no temporary fallback.
                 let is_news = now.as_ref().is_some_and(|next| {
                     had_no_source
                         || shown
                             .as_ref()
-                            .is_some_and(|old| old.address != next.address || old.density != next.density)
+                            .is_some_and(|old| old.address != next.address || resized && old.density != next.density)
                 });
                 let before = shown.filter(|old| now.as_ref().is_some_and(|next| old.address != next.address));
                 let is_there = |shown: &PictureChoice| matches!(status(shown, images), Status::Loaded(..));

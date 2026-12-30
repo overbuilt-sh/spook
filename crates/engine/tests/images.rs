@@ -96,6 +96,8 @@ fn lazy_auto_sizes_follow_the_content_box_after_layout_changes() {
     page.evaluate("photo.style.width = '100px'").unwrap();
     wait_for(&mut page, state, "true,false,80");
     wait_for(&mut page, "log.join()", "180,80");
+    page.evaluate("photo.style.width = '110px'").unwrap();
+    wait_for(&mut page, state, "true,false,90");
     page.evaluate("photo.style.height = '70px'").unwrap();
     page.wait();
     assert_eq!(page.evaluate("log.join()").unwrap(), "180,80");
