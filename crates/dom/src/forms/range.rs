@@ -55,16 +55,32 @@ impl Slider {
         (self.min..=self.max).contains(&value).then_some(value)
     }
 
+    fn percent(&self) -> f64 {
+        let span = self.max - self.min;
+        if span.is_finite() { span / 100.0 } else { self.max / 100.0 - self.min / 100.0 }
+    }
+
+    /// One keyboard or assistive step, including continuous sliders.
+    pub fn increment(&self) -> f64 {
+        self.step.unwrap_or_else(|| self.percent())
+    }
+
     /// A key moves by one step (1% for a continuous scale), or about a
     /// tenth of the scale for a page. Always move by at least one step.
     pub fn advance(&self, value: f64, increase: bool, page: bool) -> f64 {
-        let span = self.max - self.min;
-        let percent = if span.is_finite() { span / 100.0 } else { self.max / 100.0 - self.min / 100.0 };
-        let step = self.step.unwrap_or(percent);
+        let step = self.increment();
         if step == 0.0 {
             return value;
         }
-        let count = if page { (10.0 * percent / step).round().max(1.0) } else { 1.0 };
+        let count = if page {
+            // As in nearest(), allow for decimal ties falling just below
+            // half a step after subtracting the bounds and scaling.
+            let steps = 10.0 * self.percent() / step;
+            let error = 4.0 * f64::EPSILON * steps;
+            (steps + error.min(1e-9)).round().max(1.0)
+        } else {
+            1.0
+        };
         self.snap(step_point(value, step, if increase { count } else { -count }))
     }
 

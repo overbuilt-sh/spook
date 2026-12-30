@@ -65,6 +65,23 @@ fn look(from: Option<Key>, way: &str, kind: &str) -> Value {
 }
 
 #[test]
+fn locked_sliders_report_values_without_offering_adjustments() {
+    for lock in ["disabled", "aria-readonly=true", "aria-disabled=true"] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(&format!("<input type=range value=23 {lock}>"), None);
+        let (scene, _) = scene(&mut page);
+        let outline = Outline(&scene);
+        let slider = find(outline, "AXSlider");
+        assert_eq!(outline.attribute(slider, "AXValue"), Some(Value::Number(23.0)));
+        assert!(!outline.can_set(slider, "AXValue"));
+        for action in ["AXIncrement", "AXDecrement"] {
+            assert!(!outline.actions(slider).contains(&action));
+            assert_eq!(outline.action(slider, action), None);
+        }
+    }
+}
+
+#[test]
 fn things_have_attributes() {
     let mut page = page();
     let (scene, _) = scene(&mut page);
@@ -85,7 +102,8 @@ fn things_have_attributes() {
     assert_eq!(outline.attribute(button, "AXValue"), Some(Value::Count(1)));
     assert_eq!(outline.action(button, "AXPress"), Some(Act::Press));
     let slider = find(outline, "AXSlider");
-    assert_eq!(outline.action(slider, "AXIncrement"), Some(Act::SetValue(45.0)));
+    assert_eq!(outline.action(slider, "AXIncrement"), Some(Act::StepRange { increase: true }));
+    assert_eq!(outline.action(slider, "AXDecrement"), Some(Act::StepRange { increase: false }));
     // What is listed is there, and nothing else is.
     for key in [web, nav, link, button, slider] {
         assert!(outline.names(key).contains(&"AXRole"));

@@ -180,6 +180,7 @@ const COMPUTED: &[&str] = &[
     "font-size",
     "font-style",
     "font-weight",
+    "forced-color-adjust",
     "grid-auto-columns",
     "grid-auto-flow",
     "grid-auto-rows",

@@ -66,6 +66,8 @@ pub struct Host {
     pub requests: RefCell<Vec<(u64, Request)>>,
     pub seen: RefCell<Vec<Request>>,
     pub navigations: RefCell<Vec<Navigation>>,
+    pub frame_requested: Cell<bool>,
+    pub picture_choices: Cell<usize>,
     pub scroll: Cell<[f64; 2]>,
     pub width: Cell<f64>,
     pub under_mouse: Cell<Option<NodeId>>,
@@ -126,7 +128,9 @@ impl Embedder for Host {
         self
     }
     fn wake_after(&self, _: Duration) {}
-    fn wake_for_frame(&self) {}
+    fn wake_for_frame(&self) {
+        self.frame_requested.set(true);
+    }
     fn fonts(&self) -> Rc<spook_text::Fonts> {
         self.fonts.clone()
     }
@@ -181,6 +185,10 @@ impl Embedder for Host {
     }
     fn matches_media(&self, query: &str) -> bool {
         query == "(min-width: 700px)" && self.width.get() >= 700.0
+    }
+    fn picture_choice(&self, _: NodeId) -> Option<spook_bindings::PictureChoice> {
+        self.picture_choices.set(self.picture_choices.get() + 1);
+        None
     }
     fn picture(&self, _: &spook_bindings::PictureSource) -> Picture {
         Picture::Loaded(3, 4)
