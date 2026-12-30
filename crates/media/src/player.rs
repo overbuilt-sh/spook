@@ -797,9 +797,18 @@ impl Player {
     }
 
     pub fn set_rate(&self, rate: f64) {
-        let rate = rate.clamp(self.limits.rates[0], self.limits.rates[1]);
-        self.shared.change(|state| state.rate = rate);
-        self.shared.clock.set_rate(rate, Instant::now());
+        // Zero holds the presentation without changing the element's paused
+        // state. Keep the decoder and clock on a positive time scale.
+        self.shared.change(|state| {
+            let now = Instant::now();
+            if rate == 0.0 {
+                self.shared.clock.run(false, now);
+                state.rate = 0.0;
+            } else {
+                state.rate = rate.clamp(self.limits.rates[0], self.limits.rates[1]);
+                self.shared.clock.set_rate(state.rate, now);
+            }
+        });
     }
 
     /// From 0 to 1.
@@ -1451,7 +1460,7 @@ impl Main {
         clock.set_limit(limit);
         // With little left, it waits until there is more.
         let is_going = state.is_playing && !is_over && state.seeking.is_none();
-        let is_running = is_going && ready >= Ready::Future;
+        let is_running = is_going && state.rate != 0.0 && ready >= Ready::Future;
         clock.run(is_running, now);
         if is_going && state.cue.is_some_and(|time| time <= at) {
             state.cue = None;
@@ -1502,7 +1511,7 @@ impl Main {
                 clock.use_no_sound(Instant::now());
                 return Ok(());
             };
-            if !state.is_playing || state.seeking.is_some() {
+            if !state.is_playing || state.rate == 0.0 || state.seeking.is_some() {
                 return Ok(());
             }
             let is_right =

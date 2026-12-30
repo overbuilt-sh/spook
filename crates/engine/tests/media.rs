@@ -241,6 +241,34 @@ fn video_callbacks_registered_during_playback_wait_for_the_next_picture() {
 }
 
 #[test]
+fn zero_rate_holds_the_timeline_without_pausing_or_blocking_seeks() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = r#"
+        const v = document.querySelector('video');
+        let pauses = 0;
+        v.onpause = () => pauses++;
+        v.src = 'vp9.webm';
+        await v.play();
+        v.playbackRate = 0;
+        const held = v.currentTime;
+        await new Promise(resolve => setTimeout(resolve, 150));
+        const stopped = v.currentTime === held && !v.paused;
+        const seek = new Promise(resolve => v.onseeked = resolve);
+        v.currentTime = 0.7;
+        await seek;
+        const after = v.currentTime;
+        await new Promise(resolve => setTimeout(resolve, 150));
+        const sought = Math.abs(after - 0.7) < 0.001 && v.currentTime === after;
+        v.playbackRate = 1;
+        await new Promise(resolve => v.ontimeupdate = () => {
+            if (v.currentTime > after) resolve();
+        });
+        return [stopped, sought, pauses, v.paused].join();
+    "#;
+    assert_eq!(run(&mut page, script), "true,true,0,false");
+}
+
+#[test]
 fn films_play_to_the_end() {
     for name in ["vp9.webm", "vp8.webm"] {
         let mut page = load(serve("<style>body { margin: 0 } video { display: block }</style><video>"), None);
