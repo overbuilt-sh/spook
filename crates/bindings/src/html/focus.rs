@@ -1,5 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/interaction.html#focus>
 
+pub(super) mod markers;
+
 use super::navigable::Navigable;
 use super::overlays;
 use crate::dom::{events, mutation};
@@ -331,6 +333,7 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
         cx.world.document.borrow_mut().set_interaction(Interaction { focus_visible: visible, ..before });
         return;
     }
+    cx.world.input.marker.set(None);
     let targets = [old, new].map(|n| n.and_then(|n| cx.wrap(n).ok()));
     cx.hold(&targets.iter().flatten().copied().collect::<Vec<_>>());
     super::input::commit(cx);
@@ -537,6 +540,8 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         invoked: overlays::popover::invoked(cx),
         reading: FastMap::default(),
         regions: FastSet::default(),
+        groups: FastMap::default(),
+        inactive: FastSet::default(),
         found: Vec::new(),
         entered: FastSet::default(),
         start,
@@ -572,11 +577,12 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         let (before, after) = found.split_at(at);
         let entered = &order.entered;
         let regions = &order.regions;
+        let groups = &order.groups;
         let mut skipped = FastSet::default();
         after.iter().chain(before).copied().filter(move |n| {
             !entered.contains(n)
                 && !skipped.contains(n)
-                && navigation_stop(cx, *n, regions)
+                && navigation_stop(cx, *n, regions, groups)
                 && radio_stop(cx, *n, &mut skipped)
         })
     };
@@ -595,7 +601,12 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     next
 }
 
-fn navigation_stop(cx: &Cx, node: NodeId, regions: &FastSet<NodeId>) -> bool {
+fn navigation_stop(
+    cx: &Cx,
+    node: NodeId,
+    regions: &FastSet<NodeId>,
+    groups: &FastMap<NodeId, markers::Group>,
+) -> bool {
     if !regions.contains(&node) {
         return is_stop(cx, node);
     }
@@ -608,6 +619,9 @@ fn navigation_stop(cx: &Cx, node: NodeId, regions: &FastSet<NodeId>) -> bool {
     drop(document);
     if delegates_focus(cx, node) || !is_focusable(cx, node) {
         return false;
+    }
+    if groups.contains_key(&node) {
+        return true;
     }
     // A keyboard-accessible descendant already gives the user a way to scroll.
     while let Some(child) = open.pop() {
@@ -648,6 +662,8 @@ struct Order<'a, 'b> {
     cx: &'a Cx<'b>,
     reading: FastMap<NodeId, Vec<NodeId>>,
     regions: FastSet<NodeId>,
+    groups: FastMap<NodeId, markers::Group>,
+    inactive: FastSet<NodeId>,
     /// Open popovers, each after what opened it.
     invoked: Vec<(NodeId, NodeId)>,
     found: Vec<NodeId>,
@@ -684,7 +700,16 @@ impl Order<'_, '_> {
     fn add_scope(&mut self, root: NodeId, popover: bool, depth: u32) {
         if depth == 0 || self.cx.world.document.borrow().owner(root) == root {
             self.reading.extend(self.cx.view_of(root).reading_scopes());
-            self.regions.extend(self.cx.view_of(root).scroll_regions());
+            for node in self.cx.view_of(root).scroll_regions() {
+                self.regions.insert(node);
+                let index = index_of(&self.cx.world.document.borrow(), node);
+                if index.is_none_or(|i| i >= 0)
+                    && let Some(group) = markers::Group::of(self.cx, node)
+                {
+                    self.inactive.extend(group.inactive());
+                    self.groups.insert(node, group);
+                }
+            }
         }
         let reading = !popover && self.reading.contains_key(&root);
         let mut items = Vec::new();
@@ -699,7 +724,9 @@ impl Order<'_, '_> {
                 items.push((0, None, false));
                 continue;
             };
-            if node != root && self.invoked.iter().any(|(_, popover)| *popover == node) {
+            if self.inactive.contains(&node)
+                || (node != root && self.invoked.iter().any(|(_, popover)| *popover == node))
+            {
                 continue;
             }
             let document = self.cx.world.document.borrow();
@@ -710,7 +737,11 @@ impl Order<'_, '_> {
                     continue;
                 }
             }
-            if !reading && !self.reading.contains_key(&node) && !Self::owns_scope(&document, node) {
+            if !reading
+                && !self.reading.contains_key(&node)
+                && !self.groups.contains_key(&node)
+                && !Self::owns_scope(&document, node)
+            {
                 self.add_children(&mut open, node, &document);
             }
         }
@@ -723,7 +754,10 @@ impl Order<'_, '_> {
                 self.gap = Some(self.found.len());
                 continue;
             };
-            self.found.push(node);
+            let after = self.groups.get(&node).is_some_and(markers::Group::after);
+            if !after || depth >= MOST_SCOPES {
+                self.found.push(node);
+            }
             if depth >= MOST_SCOPES {
                 continue;
             }
@@ -734,9 +768,13 @@ impl Order<'_, '_> {
                 && index >= 0
                 && (reading
                     || self.reading.contains_key(&node)
+                    || self.groups.contains_key(&node)
                     || Self::owns_scope(&self.cx.world.document.borrow(), node))
             {
                 self.add_scope(node, false, depth + 1);
+            }
+            if after {
+                self.found.push(node);
             }
             let popovers = self.invoked.iter().filter(|(source, _)| *source == node);
             for popover in popovers.map(|(_, popover)| *popover).collect::<Vec<_>>() {
@@ -751,7 +789,7 @@ impl Order<'_, '_> {
         // Positive tabindex values inside a frame sort only within that frame.
         let start = self.found.len();
         self.add_scope(window.document.get(), false, depth);
-        if self.found[start..].iter().any(|n| navigation_stop(self.cx, *n, &self.regions)) {
+        if self.found[start..].iter().any(|n| navigation_stop(self.cx, *n, &self.regions, &self.groups)) {
             self.entered.insert(node);
         }
     }

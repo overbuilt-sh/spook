@@ -152,6 +152,8 @@ pub enum PseudoElement {
     Before,
     After,
     Marker,
+    ScrollMarker,
+    ScrollMarkerGroup,
     FirstLetter,
     Placeholder,
     /// What is between something on top of the page and the page.

@@ -149,6 +149,8 @@ pub struct View {
     pub window: Cell<Option<[f32; 2]>>,
     pub scale: Cell<f32>,
     pub scroll: Cell<[f32; 2]>,
+    /// Includes explicit requests that clamp to the current offset, unlike `scrolls`.
+    pub viewport_requests: Cell<u64>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
@@ -384,6 +386,7 @@ impl View {
             window: Cell::default(),
             scale: Cell::new(scale),
             scroll: Cell::default(),
+            viewport_requests: Cell::default(),
             offsets: RefCell::default(),
             remembered: RefCell::default(),
             looked: Cell::default(),
@@ -1866,6 +1869,9 @@ impl View {
 
     /// Scrolls something as far as it goes, and returns whether it moved.
     pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if node.is_none() {
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
+        }
         // This is where it stays.
         self.glides.borrow_mut().retain(|glide| glide.node != node);
         self.put_at(node, to, by_user)
@@ -1901,6 +1907,9 @@ impl View {
     fn glide_to(&self, node: Option<NodeId>, to: [f32; 2]) -> bool {
         if self.current_viewport().needs.less_motion {
             return self.scroll_target(node, to, false);
+        }
+        if node.is_none() {
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
         }
         let Some(range) = self.range_of(node) else { return false };
         let (from, to, now) = (self.offset(node), clamp(to, range), Instant::now());
@@ -3593,6 +3602,8 @@ impl Embedder for View {
                 "before" => parts.and_then(|p| p.before.clone()),
                 "after" => parts.and_then(|p| p.after.clone()),
                 "marker" => parts.and_then(|p| p.marker.clone()),
+                "scroll-marker" => parts.and_then(|p| p.scroll_marker.clone()),
+                "scroll-marker-group" => parts.and_then(|p| p.scroll_marker_group.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
                 name if name.starts_with("view-transition") => {
@@ -3610,6 +3621,7 @@ impl Embedder for View {
             let boxless = match pseudo.trim_start_matches(':') {
                 "before" => Some(PseudoElement::Before),
                 "after" => Some(PseudoElement::After),
+                "scroll-marker" => Some(PseudoElement::ScrollMarker),
                 _ => None,
             };
             let part = match (part, boxless) {

@@ -2843,6 +2843,111 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn scroll_marker_group_computes_specified_keywords_in_canonical_order() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html("<main id=host><div id=slide></div></main>", None);
+    page.wait();
+    let computed = "getComputedStyle(host).scrollMarkerGroup";
+    assert_eq!(page.evaluate(computed).unwrap(), "none");
+    for (value, expected) in [
+        ("before", "before"),
+        ("after", "after"),
+        ("tabs", "tabs"),
+        ("links", "links"),
+        ("TaBs BEFORE", "before tabs"),
+        ("after links", "after links"),
+    ] {
+        page.evaluate(&format!("host.style.scrollMarkerGroup='{value}'")).unwrap();
+        assert_eq!(page.evaluate("host.style.scrollMarkerGroup").unwrap(), expected);
+        assert_eq!(page.evaluate(computed).unwrap(), expected);
+    }
+    for invalid in ["before after", "after tab", "tabs links", "none links", "after, tabs"] {
+        let check = format!("CSS.supports('scroll-marker-group','{invalid}')");
+        assert_eq!(page.evaluate(&check).unwrap(), "false", "{invalid}");
+    }
+    let child = "getComputedStyle(slide).scrollMarkerGroup";
+    assert_eq!(page.evaluate(child).unwrap(), "none");
+    page.evaluate("slide.style.scrollMarkerGroup='inherit'").unwrap();
+    assert_eq!(page.evaluate(child).unwrap(), "after links");
+}
+
+fn carousel_key(page: &mut Page, name: &str, shift: bool) -> String {
+    let modifiers = Modifiers { shift, ..Modifiers::default() };
+    let key = Key { key: name.into(), modifiers, ..Key::default() };
+    page.key_pressed(&key);
+    page.key_released(&key);
+    page.evaluate("document.activeElement.id").unwrap()
+}
+
+#[test]
+fn carousel_marker_group_follows_live_placement_around_grid_order() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<style>
+        main {display:grid; grid-auto-flow:column; width:120px; height:100px;
+              overflow-x:auto; reading-flow:grid-order; scroll-marker-group:before}
+        main div {width:100px; height:100px}
+        main div::scroll-marker {content:"*"}
+        .off div::scroll-marker {content:none}
+        </style>
+        <button id=start>Start</button>
+        <main id=panel>
+          <div id=a tabindex=0 style="order:2"></div>
+          <div id=b tabindex=0 style="order:3"></div>
+          <div id=c tabindex=0 style="order:1"></div>
+        </main><button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(a,'::scroll-marker').content").unwrap(), "\"*\"");
+    page.evaluate("start.focus()").unwrap();
+    for expected in ["panel", "c", "a", "b", "end"] {
+        assert_eq!(carousel_key(&mut page, "Tab", false), expected);
+    }
+    for expected in ["b", "a", "c", "panel", "start"] {
+        assert_eq!(carousel_key(&mut page, "Tab", true), expected);
+    }
+    page.evaluate("panel.style.scrollMarkerGroup='after'").unwrap();
+    for expected in ["c", "a", "b", "panel", "end"] {
+        assert_eq!(carousel_key(&mut page, "Tab", false), expected);
+    }
+    page.evaluate("panel.className='off'").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", true), "b");
+}
+
+#[test]
+fn carousel_marker_modes_navigate_targets_and_active_panel() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<style>
+        main {height:60px; overflow:auto; scroll-marker-group:before links}
+        section {height:60px}
+        section::scroll-marker {content:"*"}
+        </style>
+        <button id=start>Start</button>
+        <main id=panel>
+          <section><button id=a>A</button></section>
+          <section><button id=b>B</button></section>
+          <section><button id=c>C</button></section>
+        </main><button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    carousel_key(&mut page, "Enter", false);
+    assert_eq!(page.evaluate("panel.scrollTop > 0").unwrap(), "true");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    page.evaluate("panel.style.scrollMarkerGroup='before tabs'; panel.scrollTop=0; start.focus()")
+        .unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    assert_eq!(carousel_key(&mut page, "ArrowDown", false), "panel");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+}
+
+#[test]
 fn keyboard_scroll_regions_follow_overflow_and_child_focusability() {
     let mut page = Page::new(700.0, 600.0);
     page.load_html(

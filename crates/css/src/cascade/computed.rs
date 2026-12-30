@@ -298,6 +298,8 @@ pub struct Parts {
     pub before: Option<Rc<ComputedStyle>>,
     pub after: Option<Rc<ComputedStyle>>,
     pub marker: Option<Rc<ComputedStyle>>,
+    pub scroll_marker: Option<Rc<ComputedStyle>>,
+    pub scroll_marker_group: Option<Rc<ComputedStyle>>,
     pub first_letter: Option<Rc<ComputedStyle>>,
     pub placeholder: Option<Rc<ComputedStyle>>,
     /// Only of something that is on top of the page.
@@ -759,10 +761,7 @@ impl ComputedStyle {
     /// different.
     pub fn takes_same_room(&self, other: &Self) -> bool {
         let parts = |style: &Self| {
-            let of = |parts: &Parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop } = parts.clone();
-                [before, after, marker, first_letter, placeholder, backdrop]
-            };
+            let of = |parts: &Parts| PARTS.map(|part| parts.get(part).cloned());
             style.parts.as_deref().map(of).unwrap_or_default()
         };
         let is_same = |pair: (Option<Rc<Self>>, Option<Rc<Self>>)| match pair {
@@ -1192,11 +1191,7 @@ impl ComputedStyle {
                 .as_ref()
                 .is_some_and(|content| content.items.iter().any(|item| matches!(item, ContentItem::Image(_))))
             || self.parts.as_ref().is_some_and(|parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop } = &**parts;
-                [before, after, marker, first_letter, placeholder, backdrop]
-                    .into_iter()
-                    .flatten()
-                    .any(|part| part.uses_picture_url())
+                PARTS.iter().filter_map(|part| parts.get(*part)).any(|part| part.uses_picture_url())
             })
     }
 
@@ -2051,6 +2046,9 @@ impl ComputedStyle {
             (Longhand::Order, Value::Number(n)) => self.flex.order = *n as i32,
             (Longhand::ReadingOrder, Value::Number(n)) => self.flex.reading_order = *n as i32,
             (Longhand::ReadingFlow, Value::ReadingFlow(flow)) => self.flex.reading_flow = *flow,
+            (Longhand::ScrollMarkerGroup, Value::ScrollMarkerGroup(group)) => {
+                Rc::make_mut(&mut self.scroll).marker_group = *group;
+            }
             (Longhand::GridLanesDirection, Value::LaneDirection(direction)) => {
                 self.grid_mut().lane_direction = *direction;
             }
@@ -2558,6 +2556,9 @@ impl ComputedStyle {
             Longhand::Order => self.flex.order = from.flex.order,
             Longhand::ReadingOrder => self.flex.reading_order = from.flex.reading_order,
             Longhand::ReadingFlow => self.flex.reading_flow = from.flex.reading_flow,
+            Longhand::ScrollMarkerGroup => {
+                Rc::make_mut(&mut self.scroll).marker_group = from.scroll.marker_group;
+            }
             Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
             Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,
             Longhand::JustifySelf => self.flex.justify_self = from.flex.justify_self,
