@@ -103,6 +103,12 @@ impl Block {
         &mut self.data[channel * self.frames..(channel + 1) * self.frames]
     }
 
+    /// Leaves out all channels but the first.
+    pub fn keep_first(&mut self) {
+        self.channels = 1;
+        self.data.truncate(self.frames);
+    }
+
     /// The first two channels at once.
     pub fn pair_mut(&mut self) -> (&mut [f32], &mut [f32]) {
         self.is_silent = false;

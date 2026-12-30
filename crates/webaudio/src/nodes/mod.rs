@@ -5,6 +5,7 @@ pub mod biquad;
 pub mod compressor;
 pub mod convolver;
 pub mod delay;
+pub mod feed;
 pub mod iir;
 pub mod oscillator;
 pub mod panner;
@@ -16,6 +17,7 @@ pub mod shaper;
 
 use crate::block::{Block, Interpretation};
 use crate::param::{Param, Traits};
+use std::time::Instant;
 
 /// The sum of all that is connected to an input.
 #[derive(Debug)]
@@ -32,6 +34,8 @@ pub struct Io<'a> {
     pub frame: u64,
     pub rate: f64,
     pub frames: usize,
+    /// When the first sample is heard, for what has a time of its own.
+    pub heard: Instant,
     pub inputs: &'a [Input],
     pub params: &'a [Param],
     /// The parameters of the `AudioListener`.
@@ -88,6 +92,7 @@ pub enum Processor {
     Compressor(Box<compressor::Compressor>),
     Panner(Box<panner::Panner>),
     Script(Box<script::Script>),
+    Feed(Box<dyn feed::Feed>),
 }
 
 /// The limits of `detune`, beyond which the factor would be infinite.
@@ -98,7 +103,7 @@ impl Processor {
     pub fn ports(&self) -> (usize, usize) {
         match self {
             Self::Listener => (0, 0),
-            Self::Constant(_) | Self::Player(_) | Self::Oscillator(_) => (0, 1),
+            Self::Constant(_) | Self::Player(_) | Self::Oscillator(_) | Self::Feed(_) => (0, 1),
             Self::Splitter(outputs) => (1, *outputs),
             Self::Merger(inputs) => (*inputs, 1),
             _ => (1, 1),
@@ -192,6 +197,7 @@ impl Processor {
             Self::Compressor(compressor) => compressor.process(io),
             Self::Panner(panner) => panner.process(io),
             Self::Script(script) => script.process(io),
+            Self::Feed(feed) => feed::process(feed.as_mut(), io),
         }
     }
 }

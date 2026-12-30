@@ -551,6 +551,7 @@ const MAIN: &[&Interface] = &[
     &webaudio::GAIN,
     &webaudio::CONSTANT_SOURCE,
     &webaudio::BUFFER_SOURCE,
+    &webaudio::ELEMENT_SOURCE,
     &webaudio::OSCILLATOR,
     &webaudio::CHANNEL_SPLITTER,
     &webaudio::CHANNEL_MERGER,

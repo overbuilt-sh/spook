@@ -195,6 +195,10 @@ impl Engine {
         state.goal == Goal::Running && state.idle.is_some()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.lock().goal == Goal::Running
+    }
+
     /// Whether the sound card has to ask for sound.
     pub fn wants_card(&self) -> bool {
         let state = self.lock();
@@ -383,6 +387,9 @@ impl Engine {
             state.asked = now;
             state.is_filling = true;
         }
+        let time = graph.time();
+        let heard = state.heard.map_or(now, |(first, at)| at + Duration::from_secs_f64((time - first).max(0.0)));
+        graph.set_heard(heard);
         drop(state);
 
         graph.render();

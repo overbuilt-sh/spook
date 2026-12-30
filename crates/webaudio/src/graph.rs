@@ -10,6 +10,7 @@ use crate::nodes::{Activity, Input, Io, Processor};
 use crate::param::Param;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 pub type NodeId = usize;
 
@@ -98,6 +99,8 @@ pub struct Graph {
     rate: f32,
     quantum: usize,
     frame: u64,
+    /// When that frame is heard.
+    heard: Instant,
     is_offline: bool,
     nodes: Vec<Option<Box<Node>>>,
     free: Vec<NodeId>,
@@ -148,6 +151,7 @@ impl Graph {
             rate,
             quantum,
             frame: 0,
+            heard: Instant::now(),
             is_offline,
             nodes: Vec::new(),
             free: Vec::new(),
@@ -185,6 +189,11 @@ impl Graph {
     /// The time of that frame, in seconds.
     pub fn time(&self) -> f64 {
         self.frame as f64 / f64::from(self.rate)
+    }
+
+    /// Says when the next quantum will be heard.
+    pub fn set_heard(&mut self, heard: Instant) {
+        self.heard = heard;
     }
 
     pub fn ledger(&self) -> &Ledger {
@@ -585,6 +594,7 @@ impl Graph {
                 frame: self.frame,
                 rate: f64::from(self.rate),
                 frames: self.quantum,
+                heard: self.heard,
                 inputs: &node.inputs,
                 params: &node.params,
                 listener,
@@ -615,6 +625,7 @@ impl Graph {
         match &node.processor {
             Processor::Script(script) if script.outputs > 0 => !node.targets.is_empty(),
             Processor::Script(_) => !node.sources[0].is_empty(),
+            Processor::Feed(feed) => feed.is_on(),
             processor => processor.schedule().is_some_and(|schedule| {
                 let next = (self.frame + self.quantum as u64) as f64 / f64::from(self.rate);
                 schedule.is_pending() && schedule.start_time().is_some_and(|start| start <= next)
@@ -629,6 +640,7 @@ impl Graph {
             frame: self.frame,
             rate: f64::from(self.rate),
             frames: self.quantum,
+            heard: self.heard,
             inputs: &node.inputs,
             params: &node.params,
             listener: &[],

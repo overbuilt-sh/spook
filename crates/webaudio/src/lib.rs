@@ -27,6 +27,7 @@ pub use nodes::biquad::{Biquad, Kind as FilterKind};
 pub use nodes::compressor::Compressor;
 pub use nodes::convolver::{Convolver, check as check_response};
 pub use nodes::delay::Delay;
+pub use nodes::feed::Feed;
 pub use nodes::iir::Iir;
 pub use nodes::oscillator::{Oscillator, Shape, Wave};
 pub use nodes::panner::{Distance, Model, Panner, Settings as PannerSettings};

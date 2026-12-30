@@ -3,13 +3,15 @@ use crate::buffer::Sound;
 use crate::error::Kind;
 use crate::nodes::biquad::Biquad;
 use crate::nodes::delay::Delay;
+use crate::nodes::feed::Feed;
 use crate::nodes::oscillator::Oscillator;
 use crate::nodes::player::Player;
 use crate::nodes::script::Script;
 use crate::nodes::shaper::Shaper;
 use crate::offline::{Offline, Pause};
 use crate::shared::Shared;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 const RATE: f32 = 8192.0;
 
@@ -228,6 +230,62 @@ fn tails_are_heard_before_their_node_goes() {
     assert_eq!(rendered(&mut graph, 8)[7 * 128], 1.0);
     rendered(&mut graph, 200);
     assert!(graph.is_empty() && !graph.is_busy());
+}
+
+/// Counts up, on so many channels.
+struct Counter {
+    channels: Arc<AtomicUsize>,
+    next: f32,
+    heard: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Feed for Counter {
+    fn is_on(&self) -> bool {
+        self.channels.load(Ordering::Relaxed) > 0
+    }
+
+    fn fill(&mut self, left: &mut [f32], right: &mut [f32], heard: Instant) -> usize {
+        *self.heard.lock().unwrap() = Some(heard);
+        for (left, right) in left.iter_mut().zip(right) {
+            (*left, *right) = (self.next, -self.next);
+            self.next += 1.0;
+        }
+        self.channels.load(Ordering::Relaxed)
+    }
+}
+
+#[test]
+fn feeds_are_asked_once_for_each_quantum() {
+    let mut graph = graph(2);
+    let channels = Arc::new(AtomicUsize::new(0));
+    let last = Arc::new(Mutex::new(None));
+    let counter = Counter { channels: channels.clone(), next: 0.0, heard: last.clone() };
+    let feed = graph.add(Processor::Feed(Box::new(counter)), &[]).unwrap();
+    graph.connect(feed.id(), 0, DESTINATION, 0).unwrap();
+    assert_eq!(rendered(&mut graph, 1), [0.0; 128]);
+    assert!(!graph.is_busy() && !graph.is_due());
+
+    channels.store(2, Ordering::Relaxed);
+    assert!(graph.is_due());
+    let heard = Instant::now();
+    graph.set_heard(heard);
+    assert_eq!(rendered(&mut graph, 1)[127], 127.0);
+    assert_eq!(graph.output().channel(1)[127], -127.0);
+    assert!(graph.is_busy() && *last.lock().unwrap() == Some(heard));
+
+    // One channel is heard on both sides.
+    channels.store(1, Ordering::Relaxed);
+    assert_eq!(rendered(&mut graph, 1)[0], 128.0);
+    assert_eq!(graph.output().channel(1)[0], 128.0);
+
+    // It goes on where nobody listens, as the pictures of a film do.
+    graph.disconnect(feed.id(), None, Target::Everything).unwrap();
+    assert_eq!(rendered(&mut graph, 1), [0.0; 128]);
+    graph.connect(feed.id(), 0, DESTINATION, 0).unwrap();
+    assert_eq!(rendered(&mut graph, 1)[0], 384.0);
+    channels.store(0, Ordering::Relaxed);
+    assert_eq!(rendered(&mut graph, 1), [0.0; 128]);
+    assert!(!graph.is_busy());
 }
 
 #[test]

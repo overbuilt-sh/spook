@@ -9,19 +9,22 @@ mod live;
 mod nodes;
 mod offline;
 mod param;
+mod route;
 
 pub use buffer::AUDIO_BUFFER;
 pub use live::{AUDIO_CONTEXT, Contexts, activated, look_at_frames};
 pub use nodes::kinds::{
     ANALYSER, BIQUAD_FILTER, BUFFER_SOURCE, CHANNEL_MERGER, CHANNEL_SPLITTER, CONSTANT_SOURCE, CONVOLVER,
-    DELAY, DYNAMICS_COMPRESSOR, GAIN, IIR_FILTER, LISTENER, OSCILLATOR, PANNER, PERIODIC_WAVE,
-    SCRIPT_PROCESSOR, STEREO_PANNER, WAVE_SHAPER,
+    DELAY, DYNAMICS_COMPRESSOR, ELEMENT_SOURCE, GAIN, IIR_FILTER, LISTENER, OSCILLATOR, PANNER,
+    PERIODIC_WAVE, SCRIPT_PROCESSOR, STEREO_PANNER, WAVE_SHAPER,
 };
 pub use nodes::{AUDIO_NODE, DESTINATION, SCHEDULED_SOURCE};
 pub use offline::OFFLINE_CONTEXT;
 pub use param::AUDIO_PARAM;
+pub use route::Route;
 
 use crate::dom::events;
+use crate::html::media::Media;
 use crate::webidl::Member::{Async, Field, Get, Handler, Method};
 use crate::webidl::{self, Cx, Interface, State, interface};
 use crate::window::Window;
@@ -55,6 +58,8 @@ pub struct Context {
     sources: RefCell<HashMap<NodeId, Value>>,
     /// The objects of connected script processors.
     scripts: RefCell<HashMap<NodeId, Value>>,
+    /// The elements whose sound goes here instead of the mixer.
+    elements: RefCell<Vec<Weak<Media>>>,
     driver: Driver,
 }
 
@@ -91,6 +96,7 @@ impl Context {
             is_closed: Cell::new(false),
             sources: RefCell::default(),
             scripts: RefCell::default(),
+            elements: RefCell::default(),
         };
         let object = cx.construct(context)?;
         if let Some(context) = cx.state_of::<Self>(object) {

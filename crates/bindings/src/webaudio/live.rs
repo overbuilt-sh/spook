@@ -1,6 +1,7 @@
 //! Contexts that are heard: <https://webaudio.github.io/web-audio-api/#AudioContext>
 
 use super::engine::{Engine, Goal};
+use super::nodes::{self, kinds};
 use super::offline::QUANTUM;
 use super::{
     CLOSED, Context, Driver, RUNNING, SUSPENDED, answer_requests, check, check_window, float_option, later,
@@ -59,6 +60,10 @@ impl Live {
 
     pub fn is_idle(&self) -> bool {
         self.engine.is_idle()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.engine.is_running()
     }
 }
 
@@ -140,6 +145,9 @@ fn may_start(world: &World, context: &Context) -> bool {
 /// Starts or stops the thread, and has the sound card listen or not.
 fn move_to(context: &Context, live: &Live, goal: Goal) {
     live.engine.set_goal(goal);
+    // Those whose sound this takes go on without it, or have it again.
+    let elements: Vec<_> = context.elements.borrow().iter().filter_map(Weak::upgrade).collect();
+    elements.iter().for_each(|media| media.follow_route());
     join(context, live);
 }
 
@@ -384,6 +392,7 @@ pub const AUDIO_CONTEXT: Interface =
             Ok(context.live().map_or(0.0, |live| live.engine.output_latency()).into())
         }),
         Method("getOutputTimestamp", 0, output_timestamp),
+        Method("createMediaElementSource", 1, |cx| nodes::create(cx, kinds::element_source)),
         Async("resume", 0, resume),
         Async("suspend", 0, suspend),
         Async("close", 0, close),

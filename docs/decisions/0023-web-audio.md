@@ -17,6 +17,19 @@ code of our own and no new dependencies.
   the wall empties it.
 - **`decodeAudioData`** reads whole files with `spook-media`, so it knows the same kinds as `<audio>`.
 
+## Sound of `<audio>` and `<video>`
+
+`createMediaElementSource()` takes the sound of an element away from the mixer for good. The thread of the context then
+asks the clock of the player for samples, as the mixer did before, and says when they will be heard. The pictures follow
+that clock, so they stay with the sound however far ahead the graph renders. Volume, muting, speed and seeking are done
+before the graph, by the player.
+
+- While the context is suspended or closed, the element plays on without sound. It does not wait.
+- What another origin sent without CORS is silent in the graph. The thread that loads the file says so before the player
+  has the first byte.
+- The element keeps its node and context. While neither plays, all three can be collected.
+- The player mixes sound with more than two channels down to two before the graph has it.
+
 ## Nothing plays, nothing runs
 
 A second after the last sound, the thread sleeps and the mixer no longer asks this context. `currentTime` goes on by the
@@ -50,5 +63,5 @@ What would go beyond them fails with `NotSupportedError`. What only shows while 
 
 ## Missing
 
-`AudioWorklet`, the nodes for media elements and streams, `setSinkId()` and `playbackStats`. None of them is there for
+`AudioWorklet`, the nodes for media streams, `setSinkId()` and `playbackStats`. None of them is there for
 scripts, so pages can tell. Sound with more than two channels is mixed down to two for the sound card.

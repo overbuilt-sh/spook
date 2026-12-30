@@ -1635,6 +1635,7 @@ impl Main {
                 }
                 None => return Ok(()),
             }
+            clock.set_mono(hearing.decoder.shape().1 == 1);
             clock.add_sound(&out);
         }
     }
