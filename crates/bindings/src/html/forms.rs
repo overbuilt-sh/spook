@@ -298,12 +298,22 @@ pub(super) enum Reset {
     Activation,
 }
 
-/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>
-pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
+/// <https://html.spec.whatwg.org/multipage/forms.html#dom-form-reset>
+/// Only the method takes the reset lock. A reset button's activation runs
+/// the reset algorithm directly, even inside a method's reset listener.
+pub(super) fn reset_method(cx: &mut Cx) -> JsResult {
+    let form = cx.this_node()?;
     if cx.world.input.resetting.borrow().contains(&form) {
-        return;
+        return Ok(Value::Undefined);
     }
     cx.world.input.resetting.borrow_mut().push(form);
+    reset(cx, form, Reset::Method);
+    cx.world.input.resetting.borrow_mut().retain(|n| *n != form);
+    Ok(Value::Undefined)
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>
+pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
     if events::fire_at(cx, form, "reset", true, true) {
         let nodes = listed_with_images(&cx.world.document.borrow(), form);
         for node in nodes {
@@ -371,7 +381,6 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
             }
         }
     }
-    cx.world.input.resetting.borrow_mut().retain(|n| *n != form);
 }
 
 /// The default follows the descendants until the first assignment to value.

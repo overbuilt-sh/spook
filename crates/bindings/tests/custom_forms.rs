@@ -650,6 +650,88 @@ fn reset_activation_delivers_custom_callbacks_at_the_next_microtask() {
 }
 
 #[test]
+fn canceling_reset_input_activation_does_not_undo_a_nested_method_reset() {
+    let mut page = Page::new("<form id=f><input id=q value=old><input id=clear type=reset></form>", &[]);
+    let log = page.run(
+        "q.value = 'draft';
+         let calls = 0;
+         f.onreset = e => {
+           console.log(++calls, q.value);
+           if (calls === 1) {
+             e.preventDefault();
+             q.defaultValue = 'saved';
+             f.reset();
+             console.log('after', q.value);
+           } else if (calls === 2) {
+             f.reset();
+           }
+         };
+         clear.click();
+         q.defaultValue = 'latest';
+         console.log(calls, q.value);",
+    );
+    assert_eq!(log, "1 draft\n2 draft\nafter saved\n2 latest");
+}
+
+#[test]
+fn reset_button_activation_does_not_unlock_the_surrounding_method() {
+    let mut page = Page::new(
+        "<button type=reset form=f id=clear>Reset</button><form id=f><textarea id=q>old</textarea></form>",
+        &[],
+    );
+    let log = page.run(
+        "q.value = 'draft';
+         let calls = 0;
+         f.onreset = e => {
+           console.log(++calls, q.value);
+           if (calls === 1) {
+             clear.click();
+             f.reset();
+             console.log('after', calls, q.value);
+             e.preventDefault();
+           } else if (calls === 2) {
+             q.defaultValue = 'saved';
+             f.reset();
+           }
+         };
+         f.reset();
+         q.value = 'changed';
+         f.reset();
+         console.log(calls, q.value);",
+    );
+    assert_eq!(log, "1 draft\n2 draft\nafter 2 saved\n3 changed\n3 saved");
+}
+
+#[test]
+fn nested_reset_uses_the_owners_and_defaults_left_by_its_listeners() {
+    let mut page = Page::new(
+        "<form id=f><input id=a value=one><button type=reset id=clear>Clear</button></form>\
+         <form id=g><input id=b value=two></form>",
+        &[],
+    );
+    let log = page.run(
+        "a.value = 'draft-a'; b.value = 'draft-b';
+         let calls = 0;
+         f.onreset = e => {
+           if (++calls === 1) {
+             e.preventDefault();
+             clear.click();
+           } else {
+             a.setAttribute('form', 'g');
+             b.setAttribute('form', 'f');
+             b.defaultValue = 'updated';
+             console.log(a.value, b.value);
+           }
+         };
+         f.reset();
+         console.log(a.value, b.value);
+         a.defaultValue = 'later-a'; b.defaultValue = 'later-b';
+         console.log(a.value, b.value);",
+    );
+    assert_eq!(log, "draft-a draft-b\ndraft-a updated\ndraft-a later-b");
+}
+
+#[test]
 fn a_submit_handler_can_reset_the_form_without_recursively_resetting() {
     let mut page = fields("<form id=f><my-field id=field></my-field><input id=q value=first></form>");
     let log = page.run(
