@@ -71,7 +71,9 @@ impl Ahead {
                     }
                 }
                 self.find_scroller(around, axis, by).map(WheelTarget::Box)
-            }) else { continue };
+            }) else {
+                continue;
+            };
             let (range, offset) = match target {
                 WheelTarget::Group(host) => {
                     let Some((_, scroller)) = movers.group(host) else { continue };

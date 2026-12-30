@@ -315,7 +315,8 @@ impl Compound {
             (self.classes.len() + self.attributes.len()) as u32
                 + u32::from(self.current_marker)
                 + u32::from(self.cue_selector.is_some()),
-            u32::from(self.tag.is_some()) + u32::from(self.pseudo_element.is_some())
+            u32::from(self.tag.is_some())
+                + u32::from(self.pseudo_element.is_some())
                 + u32::from(matches!(self.cue_selector, Some(CueSelector::Voice { .. })))
                 + u32::from(self.pseudo_element == Some(PseudoElement::ColumnMarker)),
         );

@@ -231,13 +231,9 @@ fn radio_arrows_follow_live_direction_and_form_ownership() {
     );
     run(&mut page, "a.focus()");
     let state = "[document.activeElement.id,document.activeElement.checked,foreignChoice.checked].join()";
-    for (key, id) in [
-        ("ArrowRight", "c"),
-        ("ArrowLeft", "a"),
-        ("ArrowDown", "b"),
-        ("ArrowUp", "a"),
-        ("ArrowLeft", "b"),
-    ] {
+    for (key, id) in
+        [("ArrowRight", "c"), ("ArrowLeft", "a"), ("ArrowDown", "b"), ("ArrowUp", "a"), ("ArrowLeft", "b")]
+    {
         keys(&mut page, key);
         assert_eq!(run(&mut page, state), format!("{id},true,true"), "{key}");
     }

@@ -1800,7 +1800,11 @@ impl View {
         self.hit_detail(x, y).map(|(node, point, _)| (node, point))
     }
 
-    pub(crate) fn hit_detail(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2], Option<crate::hits::MarkerHit>)> {
+    pub(crate) fn hit_detail(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Option<(NodeId, [f32; 2], Option<crate::hits::MarkerHit>)> {
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();

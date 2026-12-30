@@ -3548,11 +3548,15 @@ fn column_links_traverse_both_directions_and_resume_at_column_content() {
 
 #[test]
 fn overflowing_column_group_reveals_each_keyboard_target_at_the_deck_scroll_limit() {
-    let mut page = keyboard_columns_in(Page::new(200.0, 100.0), "tabs", "
+    let mut page = keyboard_columns_in(
+        Page::new(200.0, 100.0),
+        "tabs",
+        "
         #start {left:130px}
         main::scroll-marker-group {width:40px; overflow:auto}
         main::column::scroll-marker, .mixed #second::scroll-marker {flex:none}
-        main::column::scroll-marker:target-current {background:lime}");
+        main::column::scroll-marker:target-current {background:lime}",
+    );
     carousel_key(&mut page, "Tab", false);
     for (key, x, left) in [
         ("ArrowRight", 30, "60"),
@@ -3570,7 +3574,8 @@ fn overflowing_column_group_reveals_each_keyboard_target_at_the_deck_scroll_limi
 fn wheel_markers(extra: &str, height: f32) -> Page {
     let mut page = Page::new(200.0, height);
     page.load_html(
-        &format!(r#"<!doctype html><style>
+        &format!(
+            r#"<!doctype html><style>
         body {{margin:0}}
         #outer {{width:160px; height:90px; overflow:auto}}
         main {{width:100px; height:40px; overflow:auto; scroll-marker-group:before tabs}}
@@ -3582,7 +3587,8 @@ fn wheel_markers(extra: &str, height: f32) -> Page {
         {extra}
         </style><div id=outer><main id=deck><section></section><section></section>
         <section id=third></section><section></section><section id=last></section></main>
-        <div style="height:400px"></div></div>"#),
+        <div style="height:400px"></div></div>"#
+        ),
         None,
     );
     page.wait();
@@ -3591,9 +3597,12 @@ fn wheel_markers(extra: &str, height: f32) -> Page {
 
 #[test]
 fn column_marker_wheel_does_not_scroll_the_host_under_the_same_node() {
-    let mut page = keyboard_columns("tabs", "
+    let mut page = keyboard_columns(
+        "tabs",
+        "
         main::scroll-marker-group {width:40px; overflow:auto}
-        main::column::scroll-marker, .mixed #second::scroll-marker {flex:none}");
+        main::column::scroll-marker, .mixed #second::scroll-marker {flex:none}",
+    );
     assert!(page.wheel_turned(10.0, 10.0, [40.0, 0.0], Modifiers::default()));
     assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
     page.click(10.0, 10.0);
@@ -3622,9 +3631,12 @@ fn marker_wheel_clamps_signed_deltas_and_clicks_the_shifted_marker() {
 #[test]
 fn vertical_group_chains_at_the_boundary_to_its_outer_box() {
     for (policy, chains) in [("auto", true), ("contain", false)] {
-        let mut page = wheel_markers(&format!(
-            "main::scroll-marker-group {{flex-direction:column; height:40px; overscroll-behavior-y:{policy}}}"
-        ), 100.0);
+        let mut page = wheel_markers(
+            &format!(
+                "main::scroll-marker-group {{flex-direction:column; height:40px; overscroll-behavior-y:{policy}}}"
+            ),
+            100.0,
+        );
         // The first turn is over the empty half of the group.
         assert!(wheel(&mut page, 30.0, 10.0, 300.0));
         assert_eq!(pixel(&mut page, 10, 30), [0, 0, 255, 255]);

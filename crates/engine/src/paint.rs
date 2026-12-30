@@ -1324,7 +1324,10 @@ impl<'a> Painter<'a, '_> {
             let marker = if style.generated.is_marker_group {
                 Some(MarkerHit::Group(node))
             } else {
-                style.generated.marker_owner.map(|host| MarkerHit::Marker(host, style.generated.marker_column))
+                style
+                    .generated
+                    .marker_owner
+                    .map(|host| MarkerHit::Marker(host, style.generated.marker_column))
             };
             self.hits.add(area, radii, node, marker, around.flow, self.space);
         }

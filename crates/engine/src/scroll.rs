@@ -237,8 +237,14 @@ fn marker_areas(group: &Fragment, rect: Rect, port: Rect, range: [[f32; 2]; 2]) 
             let margin = scroll.margin.map(|m| m.resolve(0.0));
             let [x, y, right, bottom] = bounds(box_rect.translate(-port.x, -port.y));
             let edges = [
-                [x - margin.left - inset(3, port.width), right + margin.right + inset(1, port.width) - port.width],
-                [y - margin.top - inset(0, port.height), bottom + margin.bottom + inset(2, port.height) - port.height],
+                [
+                    x - margin.left - inset(3, port.width),
+                    right + margin.right + inset(1, port.width) - port.width,
+                ],
+                [
+                    y - margin.top - inset(0, port.height),
+                    bottom + margin.bottom + inset(2, port.height) - port.height,
+                ],
             ];
             let snap = Area::new(Some(node), scroll, bounds(box_rect))
                 .map_or([None; 2], |area| Snaps::marker(&group.style, port, range, area));
@@ -471,7 +477,9 @@ impl Tree {
         let mut shown = if fragment.is_piece() { NOTHING } else { bounds(rect) };
         if let Some(index) = scroller {
             let range = range(fragment, port, rect, content);
-            if style.generated.is_marker_group && let Some(host) = fragment.node {
+            if style.generated.is_marker_group
+                && let Some(host) = fragment.node
+            {
                 self.groups.insert(host, (index, marker_areas(fragment, rect, port, range)));
             }
             if let Kind::Scroller(scroller) = &mut self.movers[index as usize].kind {
@@ -614,9 +622,10 @@ impl Tree {
     }
 
     pub fn group_offsets(&self) -> Offsets {
-        self.groups.iter().map(|(&host, &(index, _))| {
-            (host, self.movers[index as usize].shift.get().map(|v| -v))
-        }).collect()
+        self.groups
+            .iter()
+            .map(|(&host, &(index, _))| (host, self.movers[index as usize].shift.get().map(|v| -v)))
+            .collect()
     }
 
     /// The group is a sibling of its host. At a boundary start chaining
@@ -645,9 +654,10 @@ impl Tree {
         for (&host, (index, markers)) in &self.groups {
             let mover = &self.movers[*index as usize];
             let Some(scroller) = mover.scroller() else { continue };
-            let from = previous.groups.get(&host).map_or([0.0; 2], |(old, _)| {
-                previous.movers[*old as usize].shift.get().map(|v| -v)
-            });
+            let from = previous
+                .groups
+                .get(&host)
+                .map_or([0.0; 2], |(old, _)| previous.movers[*old as usize].shift.get().map(|v| -v));
             let column = styles.get(&host).and_then(|s| s.parts.as_ref()?.marker_columns.1);
             let current = markers.iter().find(|m| match m.column {
                 Some(i) => column == Some(i),
@@ -664,11 +674,13 @@ impl Tree {
                     revealed.remove(&host);
                 }
             }
-            let to = current.filter(|m| Some(**m) != last).map_or(from, |m| [0, 1].map(|axis| {
-                let [start, end] = m.edges[axis];
-                // Nearest edge, including oversized boxes covering the port.
-                m.snap[axis].unwrap_or_else(|| from[axis].clamp(start.min(end), start.max(end)))
-            }));
+            let to = current.filter(|m| Some(**m) != last).map_or(from, |m| {
+                [0, 1].map(|axis| {
+                    let [start, end] = m.edges[axis];
+                    // Nearest edge, including oversized boxes covering the port.
+                    m.snap[axis].unwrap_or_else(|| from[axis].clamp(start.min(end), start.max(end)))
+                })
+            });
             mover.shift.set(clamp(to, scroller.range).map(|v| -v));
         }
     }
@@ -685,7 +697,12 @@ impl Tree {
         self.shifts_with_groups(page, offsets, None)
     }
 
-    pub fn shifts_with_groups(&self, page: [f32; 2], offsets: &mut Offsets, groups: Option<&Offsets>) -> Vec<[f32; 2]> {
+    pub fn shifts_with_groups(
+        &self,
+        page: [f32; 2],
+        offsets: &mut Offsets,
+        groups: Option<&Offsets>,
+    ) -> Vec<[f32; 2]> {
         let mut shifts = Vec::with_capacity(self.movers.len());
         for mover in &self.movers {
             let shift = match &mover.kind {
