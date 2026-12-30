@@ -150,7 +150,7 @@ fn construct(cx: &mut Cx) -> JsResult {
     let with_credentials = cx.member_bool(options, "withCredentials")?;
     let window = cx.window();
     let document = window.document.get();
-    let Ok(url) = cx.world.base_url(document).join(&address) else {
+    let Some(url) = cx.world.resolve(document, &address) else {
         return cx.throw("SyntaxError", "This is no address");
     };
     let mut request = Request::get(url.clone(), cx.world.info(document).client());
