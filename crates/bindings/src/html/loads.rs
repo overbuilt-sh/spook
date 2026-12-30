@@ -196,6 +196,11 @@ pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
         return Some(PictureSource::of(cx.world.document.borrow().element(node)?, url));
     }
     if has_choice(cx, node) {
+        // A script can read a responsive image before the first rendering
+        // update. Remember that screen so the first resize is observable.
+        if let Some(window) = cx.world.window_for(node) {
+            window.watch_view();
+        }
         let choice = cx.view_of(node).picture_choice(node)?;
         return source_of(cx, node, &choice);
     }
