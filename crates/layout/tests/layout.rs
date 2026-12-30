@@ -2049,6 +2049,30 @@ fn fieldsets_and_buttons_are_never_tables_or_list_items() {
 }
 
 #[test]
+fn buttons_that_scroll_line_up_with_their_text() {
+    let css = "body{margin:0} button{border:0;padding:0;height:60px;font:20px/20px a}";
+    let top = |own: &str| {
+        let all = texts(css, &format!("<div>x<button style='{own}'>y</button></div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    assert_eq!(top(""), 20.0);
+    assert_eq!(top("overflow:auto"), 20.0);
+    assert_eq!(top("overflow:hidden"), 20.0);
+}
+
+#[test]
+fn baselines_do_not_come_from_outside_of_what_scrolls() {
+    let css = "b{display:inline-block} b div{height:10px}";
+    let top = |own: &str| {
+        let all = texts(css, &format!("<div>x<b><p>a</p><div style='{own}'>b</div></b></div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    // The baseline of the last line is 15 pixels into a box that is only 10 high.
+    assert_eq!(top(""), 20.0);
+    assert_eq!(top("overflow:hidden"), 15.0);
+}
+
+#[test]
 fn field_sizing_follows_the_value_instead_of_columns_and_rows() {
     let css = "input,textarea{field-sizing:content;font:10px/10px a;border:0;padding:0}";
     let size = |html| boxes(css, html, "a")[0];

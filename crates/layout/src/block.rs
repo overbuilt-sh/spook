@@ -1,6 +1,6 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
-use crate::align::{block_space, static_part};
+use crate::align::{block_space, clamp_baseline, static_part};
 use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
@@ -1083,8 +1083,10 @@ impl Layout<'_> {
                 pending = pending.join(margins.bottom);
             } else {
                 at_top = false;
-                contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));
-                contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
+                let clamped =
+                    |at: f32| clamp_baseline(at, laid.fragment.rect.height, style.overflow_y.scrolls()) + top;
+                contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(clamped));
+                contents.last_baseline = laid.last_baseline.map(clamped).or(contents.last_baseline);
                 y = top + laid.fragment.rect.height;
                 pending = laid.bottom;
                 flow.block(y, progress);
