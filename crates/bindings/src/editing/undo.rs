@@ -94,6 +94,15 @@ impl History {
             for change in &step.changes {
                 let node = match change {
                     Change::Inserted { node, parent, .. } | Change::Removed { node, parent, .. } => {
+                        // A trailing caret break can be locked independently
+                        // of its parent and the text it accompanies.
+                        if (step.kind == "insertFromPaste" || step.kind.starts_with("delete"))
+                            && tree.is_connected(*node)
+                            && tree.element(*node).is_some_and(|e| e.is_html("br"))
+                            && protected(*node)
+                        {
+                            return false;
+                        }
                         // List conversion moves whole items and paragraphs. Their
                         // contents can become locked after the step was recorded.
                         if list

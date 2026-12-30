@@ -3406,6 +3406,109 @@ fn the_caret_moves_over_empty_lines() {
 }
 
 #[test]
+fn pasted_plaintext_breaks_recheck_locks_on_delete_and_history_replay() {
+    for (key, offset) in [("Backspace", 4), ("Delete", 3)] {
+        let mut page = load(
+            "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>a<span></span></div>",
+        );
+        run(&mut page, "q.focus(); const s=getSelection(); s.collapse(q.firstChild,1)");
+        page.paste(&Clip::from("\r\nb\r\n".to_owned()));
+        let pasted = "a\nb\n<br><span></span>";
+        assert_eq!(run(&mut page, "q.innerHTML"), pasted);
+        run(
+            &mut page,
+            "let edits=0; q.oninput=()=>edits++;
+             const lock=()=>q.addEventListener('beforeinput',()=>{
+                 q.querySelector('br').contentEditable='false'
+             },{once:true});
+             const unlock=()=>q.querySelector('br').removeAttribute('contenteditable');
+             lock()",
+        );
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "edits"), "0");
+        run(&mut page, &format!("unlock(); s.collapse(q.firstChild,{offset}); lock()"));
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "edits"), "0");
+        run(&mut page, "unlock()");
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "q.innerHTML"), "a\nb<span></span>");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), pasted);
+        run(&mut page, "lock()");
+        let redo = Modifiers { shift: true, ..COMMAND };
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "edits"), "2");
+        run(&mut page, "unlock()");
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), "a\nb<span></span>");
+    }
+}
+
+#[test]
+fn nested_paste_undo_supersedes_keyboard_deletion_and_preserves_redo() {
+    for key in ["Backspace", "Delete"] {
+        let mut page = load("<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>ab</div>");
+        run(&mut page, "q.focus(); getSelection().collapse(q.firstChild,1)");
+        page.paste(&Clip::from("\nx\n".to_owned()));
+        run(
+            &mut page,
+            "const edits=[]; q.oninput=e=>edits.push(e.inputType);
+             q.addEventListener('beforeinput',()=>document.execCommand('undo'),{once:true})",
+        );
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "[q.innerHTML,edits].join()"), "ab,historyUndo");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), "a\nx\nb");
+    }
+}
+
+#[test]
+fn plaintext_delete_at_the_last_blank_line_preserves_the_placeholder_and_empty_inline() {
+    let mut page = load(
+        "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>a\n<br><span></span></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), tail=q.lastChild, original=q.innerHTML;
+         let edits=0; q.oninput=()=>edits++; s.collapse(q.firstChild,2)",
+    );
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "[q.innerHTML===original,q.lastChild===tail,edits].join()"), "true,true,0");
+    run(&mut page, "s.collapse(q,1)");
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "[q.innerHTML===original,q.lastChild===tail,edits].join()"), "true,true,0");
+}
+
+#[test]
+fn plaintext_delete_trailing_newlines_restores_the_break_and_caret_on_undo() {
+    for (key, offset) in [("Backspace", 3), ("Delete", 2)] {
+        for (lines, after) in [("\n", "😀"), ("\n\n", "😀\n<br>")] {
+            let mut page = load(&format!(
+                "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>\
+                 😀{lines}<br><span></span></div>"
+            ));
+            let at = offset + lines.len() - 1;
+            run(
+                &mut page,
+                &format!(
+                    "q.focus(); const s=getSelection(), original=q.innerHTML, tail=q.lastChild;
+                     s.collapse(q.firstChild,{at})"
+                ),
+            );
+            keys(&mut page, key);
+            let expected = format!("{after}<span></span>");
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{key}");
+            assert_eq!(run(&mut page, "q.lastChild===tail"), "true");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+            assert_eq!(run(&mut page, "s.anchorOffset"), at.to_string());
+            press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+            assert_eq!(run(&mut page, "q.innerHTML"), expected);
+        }
+    }
+}
+
+#[test]
 fn plaintext_enter_keeps_one_placeholder_before_the_next_block() {
     for modifiers in [Modifiers::default(), SHIFT] {
         let mut page = load(
