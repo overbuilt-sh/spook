@@ -92,15 +92,16 @@ fn child_history_restores_values_quietly_in_a_new_document() {
     ));
     page.evaluate(
         "const inputs = () => child.document.querySelectorAll('input');
-         inputs()[0].value = '8'; inputs()[1].value = 'foo'; inputs()[1].setSelectionRange(1, 2);
+         inputs()[0].value = '8'; inputs()[1].value = 'foo'; inputs()[1].setSelectionRange(1, 2,'backward');
          child.marker = true",
     )
     .unwrap();
     visit(&mut page, "child.location = '/away'", "/away");
     visit(&mut page, "child.history.back()", "/form");
     let state = "child.later && [inputs()[0].value, inputs()[1].value, inputs()[1].selectionStart,
-        inputs()[1].selectionEnd, typeof child.marker, child.history.length, history.length, ...log].join()";
-    expect(&mut page, state, "8,foo,1,2,undefined,2,1,load,show:false,hide:false,load,show:false");
+        inputs()[1].selectionEnd, inputs()[1].selectionDirection, typeof child.marker,
+        child.history.length, history.length, ...log].join()";
+    expect(&mut page, state, "8,foo,1,2,backward,undefined,2,1,load,show:false,hide:false,load,show:false");
 }
 
 #[test]
