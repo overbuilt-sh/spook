@@ -1512,6 +1512,22 @@ fn baseline_is_start_for_positioned_flex_children() {
 }
 
 #[test]
+fn flex_items_export_the_baselines_of_tables_and_grids() {
+    let top = |align: &str, css: &str, inner: &str| {
+        let css = format!("#f{{align-items:{align}}} table{{border-spacing:0}} td{{padding:0;vertical-align:baseline}} {css}");
+        flex(&css, &format!("<div id=a>a</div>{inner}"))[0][1]
+    };
+    let table = "<table><tr><td>a<tr><td>b</table>";
+    assert_eq!(top("baseline", "", table), 0.0);
+    assert_eq!(top("last baseline", "", table), 20.0);
+    // The last of those with any baseline alignment decides.
+    let grid = "<section><p>a</p><p>a</p><p>a</p></section>";
+    let css = "section{display:grid;grid-template-columns:repeat(3,20px)}\
+               p:nth-child(2){align-self:first baseline;padding-top:10px} p:nth-child(3){align-self:start}";
+    assert_eq!(top("last baseline", css, grid), 10.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

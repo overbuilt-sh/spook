@@ -669,9 +669,9 @@ impl Layout<'_> {
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let item_rows = &spans[..grid.items.len()];
         let first_row = item_rows.iter().map(|span| span.start).min();
-        let mut first: Option<(bool, f32)> = None;
+        let mut first: Option<(i32, f32)> = None;
         let last_row = item_rows.iter().map(|span| span.end).max();
-        let mut last: Option<(bool, f32)> = None;
+        let mut last: Option<(i32, f32)> = None;
         for (index, item) in grid.items.iter().enumerate() {
             let ([left, right], [top, _]) = (columns.span(&item.place[1]), rows.span(&item.place[0]));
             let x = if style.rtl { width - right } else { left };
@@ -718,17 +718,18 @@ impl Layout<'_> {
                 let scrolls = item.node.style.overflow_y.scrolls();
                 rect.y + clamp_baseline(baseline.unwrap_or(rect.height), rect.height, scrolls)
             };
+            let rank = |side: usize| match item.shares_baseline(side) {
+                true => 2,
+                false => i32::from(item.shares_baseline(1 - side)),
+            };
             if Some(item.place[0].start) == first_row {
                 // The first row decides, and in it those aligned by baseline.
-                let aligned = item.shares_baseline(0);
-                if first.is_none_or(|(known, _)| aligned && !known) {
-                    first = Some((aligned, export(laid.first_baseline)));
+                if first.is_none_or(|(known, _)| rank(0) > known) {
+                    first = Some((rank(0), export(laid.first_baseline)));
                 }
             }
-            if Some(item.place[0].end) == last_row
-                && last.is_none_or(|(aligned, _)| !aligned || item.shares_baseline(1))
-            {
-                last = Some((item.shares_baseline(1), export(laid.last_baseline)));
+            if Some(item.place[0].end) == last_row && last.is_none_or(|(known, _)| rank(1) >= known) {
+                last = Some((rank(1), export(laid.last_baseline)));
             }
             let mut fragment = laid.fragment;
             keep_basis(&mut fragment, &item.node.style, area.width);

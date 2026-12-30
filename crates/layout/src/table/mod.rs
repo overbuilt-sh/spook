@@ -211,12 +211,15 @@ impl Layout<'_> {
                     fragment.rect.x -= place.x;
                     fragment.rect.y -= place.y;
                     fragment.shift(relative_offset(&cell.node.style, area.width, Some(area.height), rtl));
+                    // Without any text, the bottom of the content stands in.
+                    let empty = area.height - inset(&cell.node.style, width).bottom;
+                    let above = if rows[index].above > 0.0 { rows[index].above } else { empty };
+                    let reach = |known: Option<f32>| Some(known.unwrap_or(0.0).max(area.y + above));
                     if index == 0 {
-                        // Without any text, the bottom of the content stands in.
-                        let empty = area.height - inset(&cell.node.style, width).bottom;
-                        let above = if rows[0].above > 0.0 { rows[0].above } else { empty };
-                        let baseline = contents.first_baseline.unwrap_or(0.0).max(area.y + above);
-                        contents.first_baseline = Some(baseline);
+                        contents.first_baseline = reach(contents.first_baseline);
+                    }
+                    if index + 1 == rows.len() {
+                        contents.last_baseline = reach(contents.last_baseline);
                     }
                     inside.push(fragment);
                 }
@@ -229,8 +232,6 @@ impl Layout<'_> {
             fragment.shift(relative_offset(&section.style, width, None, rtl));
             contents.fragments.push(fragment);
         }
-        let has_text = rows.first().is_some_and(|row| row.above > 0.0);
-        contents.last_baseline = contents.first_baseline.filter(|_| has_text);
         for (node, row) in &table.asides {
             let place = Rect { x: left, y: row_area(*row, *row).y, width: right - left, height: 0.0 };
             contents.fragments.push(placeholder(node, place, [f32::from(rtl), 0.0]));
