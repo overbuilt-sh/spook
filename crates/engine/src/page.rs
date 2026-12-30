@@ -794,7 +794,11 @@ impl Page {
                     }
                     self.reload();
                 }
-                Wanted::Note { own } => self.note(Some(own)),
+                Wanted::Note { id, own } => {
+                    for entry in self.history.iter_mut().filter(|entry| entry.place.id == id) {
+                        entry.place.own = Some(own.clone());
+                    }
+                }
                 Wanted::RestoreScroll => {
                     if let Some(entry) =
                         self.history.get(self.current).filter(|e| !e.place.manual_scroll.get())

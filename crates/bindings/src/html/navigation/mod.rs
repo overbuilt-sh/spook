@@ -159,6 +159,17 @@ fn current(cx: &mut Cx, window: &Rc<Window>) -> Option<Value> {
     Some(wrap(cx, window, &entry))
 }
 
+/// A retained wrapper still exposes its last snapshot after disposal.
+fn keep(cx: &Cx, window: &Window, object: Value, state: Stored) {
+    let Some(wrapper) = cx.state_of::<entry::HistoryEntry>(object) else { return };
+    let id = {
+        let mut entry = wrapper.entry.borrow_mut();
+        entry.own = Some(state.clone());
+        entry.id.clone()
+    };
+    super::history::keep(cx, window, id, state);
+}
+
 fn load_state(cx: &mut Cx, state: Option<&Stored>) -> JsResult {
     state.map_or(Ok(Value::Undefined), |state| structured_clone::load(cx, state))
 }
@@ -335,6 +346,13 @@ pub fn may_download(cx: &mut Cx, url: &Url, name: Option<&str>, cause: Cause) ->
 /// Asks the listeners of a window about going to one of its entries.
 pub fn may_traverse(cx: &mut Cx, navigable: &Rc<Navigable>, entry: &Entry) -> bool {
     let Some(window) = navigable.window().filter(is_active) else { return true };
+    // An embedder traversal can leave the contiguous same-origin entry list.
+    if entry.origin != window.origin || !is_used(&window) {
+        return true;
+    }
+    if !known(&window).0.iter().any(|e| e.id == entry.id) {
+        return true;
+    }
     let api = &window.navigation;
     if api.agreed.take().is_some_and(|id| id == entry.id) {
         return true;

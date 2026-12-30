@@ -14,6 +14,48 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn navigation_state_survives_disposal_and_collection_as_a_fresh_clone() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let saved, disposed;
+         const shared = {n:1}, source = {a:shared,b:shared};
+         source.self = source;
+         navigation.updateCurrentEntry({state:source});
+         source.a.n = 2;
+         navigation.currentEntry.ondispose = e => disposed = e.target.getState().a.n;
+         navigation.oncurrententrychange = e => saved = e.from;
+         history.replaceState(3,'','#edited')",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("[disposed,saved.index,history.state].join()"), "1,-1,3");
+    page.run("const copy = saved.getState(); copy.a.n = 4");
+    page.vm.collect_garbage();
+    assert_eq!(
+        page.eval("copy.self === copy && copy.a === copy.b && saved.getState().a.n === 1"),
+        "true"
+    );
+}
+
+#[test]
+fn foreign_traversal_does_not_expose_navigation_state() {
+    use spook_bindings::{Entry, may_traverse, next_serial};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "navigation.updateCurrentEntry({state:'private'});
+         let seen = false;
+         navigation.onnavigate = e => seen = e.destination.getState() === 'private'",
+    );
+    let mut foreign = Entry::new("https://other.example/".parse().unwrap(), next_serial());
+    foreign.own = page.world.main().entries.current().unwrap().own;
+    assert!(foreign.own.is_some());
+    assert!(may_traverse(&mut page.vm, &page.world, &foreign));
+    assert_eq!(page.eval("seen"), "false");
+}
+
+#[test]
 fn fullscreen_requires_input_and_escape_always_exits() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     let world = page.world.clone();

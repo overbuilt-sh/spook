@@ -151,14 +151,17 @@ pub fn update(
     navigation::entry_changed(cx, &window, &before, from.as_ref(), kind);
 }
 
-/// Changes what `navigation` stores with the current entry of a window.
-pub fn keep(cx: &Cx, window: &Window, own: embedder::State) {
+/// Serialization can run script, so the entry may have moved or been replaced.
+pub fn keep(cx: &Cx, window: &Window, id: String, own: embedder::State) {
     let entries = &window.navigable.entries;
-    if let Some(entry) = entries.all.borrow_mut().get_mut(entries.at.get()) {
-        entry.own = Some(own.clone());
-    }
+    let mut all = entries.all.borrow_mut();
+    let Some(entry) = all.iter_mut().find(|entry| entry.id == id && entry.origin == window.origin) else {
+        return;
+    };
+    entry.own = Some(own.clone());
+    drop(all);
     if Rc::ptr_eq(&window.navigable, &cx.world.main()) {
-        window.view.navigate(Navigation::Note { own });
+        window.view.navigate(Navigation::Note { id, own });
     }
 }
 

@@ -213,8 +213,10 @@ fn commit(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
         if let (Some(tracker), Some(entry)) = (tracker, current(cx, window)) {
             tracker.committed(cx, entry);
         }
-        if let Some(own) = ongoing.own.borrow().clone() {
-            history::keep(cx, window, own);
+        if let Some(own) = ongoing.own.borrow().clone()
+            && let Some(entry) = current(cx, window)
+        {
+            super::keep(cx, window, entry, own);
         }
     } else {
         let (url, own) = (ongoing.url.borrow().clone(), ongoing.own.borrow().clone());

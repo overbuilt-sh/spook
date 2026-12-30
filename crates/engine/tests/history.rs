@@ -424,6 +424,59 @@ fn a_sandbox_does_not_move_what_is_around_it() {
 }
 
 #[test]
+fn navigation_snapshots_are_separate_from_classic_history_across_traversal() {
+    let mut page = load("/one");
+    page.evaluate(
+        "const first = navigation.currentEntry;
+         navigation.updateCurrentEntry({state:{n:1}});
+         first.getState().n = 99;
+         history.pushState({n:2}, '', '/two');
+         const second = navigation.currentEntry;
+         log.push(second.getState() === undefined, history.state.n);
+         navigation.updateCurrentEntry({state:{n:3}});
+         try { navigation.updateCurrentEntry({state:()=>{}}) } catch (e) { log.push(e.name) }
+         history.replaceState({n:4}, '', '/edited');
+         log.push(second.getState().n, navigation.currentEntry.getState() === undefined);
+         navigation.updateCurrentEntry({state:{n:5}});
+         navigation.onnavigate = e => log.push(e.destination.getState().n);
+         onpopstate = () => log.push(navigation.currentEntry.getState().n); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,2,DataCloneError,3,true");
+    page.go_back();
+    page.wait();
+    let restored = "navigation.currentEntry === first && history.state === null";
+    assert_eq!(page.evaluate(restored).unwrap(), "true");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,2,DataCloneError,3,true,1,1,5,5");
+    assert_eq!(page.evaluate("history.state.n").unwrap(), "4");
+}
+
+#[test]
+fn navigation_update_targets_the_entry_selected_before_serialization() {
+    let mut page = load("/one");
+    page.evaluate(
+        "const original = navigation.currentEntry;
+         navigation.updateCurrentEntry({state:{
+             get n() { history.pushState(2,'','/two'); return 1 }
+         }}); 0",
+    )
+    .unwrap();
+    page.wait();
+    let untouched = "navigation.currentEntry.getState() === undefined && history.state === 2";
+    assert_eq!(page.evaluate(untouched).unwrap(), "true");
+    assert_eq!(page.evaluate("original.getState().n").unwrap(), "1");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("navigation.currentEntry.getState().n").unwrap(), "1");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate(untouched).unwrap(), "true");
+}
+
+#[test]
 fn listeners_navigate_themselves() {
     let mut page = load("/top");
     let script = "navigation.onnavigate = event => {
