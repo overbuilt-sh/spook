@@ -23,7 +23,7 @@ pub use areas::{GridLines, keep_basis};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
 use spook_css::grid::{Breadth, GridLine, GridStyle, MAX_TRACKS, Template, Track};
-use spook_css::{Align, ComputedStyle, LengthPercentage, Position, Size};
+use spook_css::{Align, ComputedStyle, LengthPercentage, Size};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
