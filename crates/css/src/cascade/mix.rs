@@ -200,12 +200,16 @@ impl ComputedStyle {
             }
             L::CornerShape(corner) => {
                 let i = usize::from(corner);
-                put(&mut self.corner_shape[i], &a.corner_shape[i], &b.corner_shape[i], how, |a, b| {
-                    match how {
+                put(
+                    &mut self.corner_shape[i],
+                    &a.corner_shape[i],
+                    &b.corner_shape[i],
+                    how,
+                    |a, b| match how {
                         How::Between(at) => Some(crate::corners::interpolate(*a, *b, at)),
                         How::Add | How::Accumulate => None,
-                    }
-                })
+                    },
+                )
             }
             L::Transform | L::Translate | L::Rotate | L::Scale | L::TransformOrigin => {
                 self.mix_transform(property, a, b, how)

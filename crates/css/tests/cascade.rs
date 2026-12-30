@@ -137,9 +137,8 @@ fn text_emphasis_color_interpolates_from_currentcolor() {
 
 #[test]
 fn corner_shape_cascades_independently_of_radii() {
-    let style = |css: &str| {
-        style_of(&format!("body {{ corner-shape: scoop notch }} #t {{ {css} }}"), "<div id=t>")
-    };
+    let style =
+        |css: &str| style_of(&format!("body {{ corner-shape: scoop notch }} #t {{ {css} }}"), "<div id=t>");
     assert_eq!(style("").value_text("corner-shape").unwrap(), "superellipse(1)");
     let inherited = style("corner-top-shape: inherit; corner-bottom-shape: unset");
     assert_eq!(inherited.corner_shape, [-1.0, f32::NEG_INFINITY, 1.0, 1.0]);

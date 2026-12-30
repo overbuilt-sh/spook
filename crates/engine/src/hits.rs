@@ -106,9 +106,11 @@ fn contains_rounded([x, y, width, height]: Rect, radii: &Radii, point: [f32; 2])
 impl HitMap {
     pub fn add(&mut self, rect: Rect, radii: Radii, node: NodeId, link: Option<u32>, space: Option<u32>) {
         // Buttons are a little round by default, but only here.
-        let shaped = radii.lengths.iter().zip(radii.shapes).any(|([x, y], k)| {
-            if k == 1.0 { *x > 4.0 || *y > 4.0 } else { *x > 0.0 && *y > 0.0 }
-        });
+        let shaped = radii
+            .lengths
+            .iter()
+            .zip(radii.shapes)
+            .any(|([x, y], k)| if k == 1.0 { *x > 4.0 || *y > 4.0 } else { *x > 0.0 && *y > 0.0 });
         let radii = shaped.then(|| Box::new(radii));
         self.areas.push(Area { rect, radii, node, link, space });
     }

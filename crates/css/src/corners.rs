@@ -7,12 +7,8 @@ pub(crate) const PHYSICAL: [&str; 4] = [
     "corner-bottom-right-shape",
     "corner-bottom-left-shape",
 ];
-pub(crate) const LOGICAL: [&str; 4] = [
-    "corner-start-start-shape",
-    "corner-start-end-shape",
-    "corner-end-end-shape",
-    "corner-end-start-shape",
-];
+pub(crate) const LOGICAL: [&str; 4] =
+    ["corner-start-start-shape", "corner-start-end-shape", "corner-end-end-shape", "corner-end-start-shape"];
 
 /// Shorthands for one side run left to right or top to bottom. Logical ones
 /// run from start to end along the other axis.

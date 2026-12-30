@@ -16,8 +16,8 @@ use crate::values::motion::Composite;
 use crate::values::registered::Registration;
 use crate::values::typed::{Measure, Needs, absolute_length, is_independent};
 use crate::values::{
-    Declaration, Length, LengthPercentage, Longhand, Unparsed, Value, parse_property, scheme, viewport_length,
-    wide_keyword,
+    Declaration, Length, LengthPercentage, Longhand, Unparsed, Value, parse_property, scheme,
+    viewport_length, wide_keyword,
 };
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};

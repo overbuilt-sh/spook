@@ -825,8 +825,7 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
         return value.iter().any(|token| matches!(token, Token::Ident(word) if has(word, "inline-")));
     }
     ["-inline", "-block", "inline-size", "block-size"].iter().any(|part| has(name, part))
-        || ((has(name, "-radius") || has(name, "corner-"))
-            && (has(name, "-start-") || has(name, "-end-")))
+        || ((has(name, "-radius") || has(name, "corner-")) && (has(name, "-start-") || has(name, "-end-")))
 }
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
