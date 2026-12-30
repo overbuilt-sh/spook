@@ -681,9 +681,16 @@ impl Layout<'_> {
 
     fn flex_final(&self, item: &Item, container: &Container) -> LaidOut {
         if !container.row {
+            let style = &item.node.style;
+            // <https://drafts.csswg.org/css-flexbox/#definite-sizes>
+            let basis = if style.flex.basis == Size::Auto { &style.height } else { &style.flex.basis };
+            let is_known = container.height.is_some()
+                || content_size(basis, None, 0.0, style).is_some()
+                || style.aspect_ratio.ratio.is_some();
             let space = Space {
                 exact_width: Some(item.cross.size),
                 exact_height: Some(item.main.size),
+                is_loose: !is_known,
                 ..Space::new(container.width, container.height, Sizing::ShrinkToFit, true)
             };
             return self.block(item.node, space);

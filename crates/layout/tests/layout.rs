@@ -1619,6 +1619,23 @@ fn content_limits_the_height_of_flex_items_in_columns() {
 }
 
 #[test]
+fn percentages_need_a_definite_height_in_flex_columns() {
+    let height = |css: &str| {
+        let css = format!(
+            "#f{{display:flex;flex-direction:column}} #t{{height:50%}} i{{display:block;height:40px}} {css}"
+        );
+        boxes(&css, "<div id=f><div id=a><p id=t><i></i></div></div>", "t")[0][3]
+    };
+    assert_eq!(height(""), 40.0);
+    assert_eq!(height("#f{min-height:100px} #a{flex:1}"), 40.0);
+    assert_eq!(height("#a{height:60px}"), 30.0);
+    assert_eq!(height("#f{height:100px} #a{flex:1}"), 50.0);
+    // What is in a column still fills it.
+    let css = "#f{display:flex;flex-direction:column;min-height:100px} #a{flex:1;display:flex}";
+    assert_eq!(boxes(css, "<div id=f><div id=a><p id=t></div></div>", "t")[0][3], 100.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

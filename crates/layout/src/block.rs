@@ -87,6 +87,9 @@ pub struct Space {
     pub ignore_height: bool,
     /// Whether limits of the height do not count either.
     pub ignore_limits: bool,
+    /// Whether `exact_height` only came from the content, so that percentages
+    /// cannot refer to it.
+    pub is_loose: bool,
     /// Whether what is around the box starts on the right.
     pub rtl: bool,
     /// How much of the free space goes to the left, if what is around the box
@@ -110,6 +113,7 @@ impl Space {
             available: None,
             ignore_height: false,
             ignore_limits: false,
+            is_loose: false,
             rtl: false,
             align: None,
             turned: None,
@@ -458,6 +462,7 @@ impl Layout<'_> {
         let (item_height, limits) = match fixed_height {
             Some(height) if grows => (None, (height, max_height)),
             Some(height) if shrinks => (None, (min_height, height)),
+            Some(height) if space.is_loose => (None, (height, height)),
             _ => (fixed_height, (min_height, max_height)),
         };
 
@@ -477,7 +482,7 @@ impl Layout<'_> {
         };
         let mut bottom = MarginStrut::new(margin.bottom);
         let is_open = self.is_open(node);
-        let height_basis = if is_open { containing_height } else { fixed_height };
+        let height_basis = if is_open { containing_height } else { fixed_height.filter(|_| !space.is_loose) };
         self.borrows.set(is_open && (space.is_borrowed || !node.is_anonymous()));
         let columns = columns_of(node);
         let room = self.room.get();
