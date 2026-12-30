@@ -38,6 +38,8 @@ const NOT_SUPPORTED: u8 = 4;
 
 /// How often scripts hear that more has come.
 const PROGRESS: Duration = Duration::from_millis(350);
+/// How long nothing may come before scripts hear of it.
+const STALL: Duration = Duration::from_secs(3);
 /// How many bytes a file can have in memory.
 const MAX_FILE: u64 = 150 << 20;
 
@@ -103,9 +105,11 @@ pub struct Media {
     next_callback: Cell<u32>,
     callbacks: RefCell<VecDeque<(u32, Value)>>,
     last_frame: Cell<u64>,
-    /// The `<source>` that it tries.
+    /// The node before the resource selection pointer. While fetching this
+    /// is the candidate, unless removed; while waiting it can be any child.
     candidate: Cell<Option<NodeId>>,
-    /// Whether that was taken out, so that `candidate` is the one before it.
+    /// Whether `candidate` only says where to go on, as the `<source>` was taken
+    /// out or none is left to try.
     is_candidate_gone: Cell<bool>,
     /// Whether it waits for another `<source>`.
     wants_source: Cell<bool>,
@@ -144,6 +148,9 @@ struct File {
     count: u64,
     /// Dropping it stops that.
     loading: Option<Loading>,
+    /// Per request, updated on the network thread even between progress events.
+    /// None after a stall notification, until more bytes arrive.
+    last_data: Arc<Mutex<Option<Instant>>>,
     /// How many bytes came.
     size: Arc<AtomicU64>,
     is_complete: bool,
@@ -258,6 +265,37 @@ impl Players {
                         || (!media.is_paused.get() && screen.next(Instant::now()).is_some())
                 }) == Some(true)
         })
+    }
+
+    /// Tells those whose file stopped coming. Returns when to look again, if one
+    /// still loads: <https://html.spec.whatwg.org/multipage/media.html#media-element-stall-timeout>
+    pub(crate) fn check_stalls(&self, world: &World) -> Option<Duration> {
+        let now = Instant::now();
+        let mut next = None;
+        for media in self.0.borrow().values() {
+            if media.network.get() != LOADING {
+                continue;
+            }
+            let file = media.file.borrow();
+            let Some(file) = file.as_ref().filter(|file| file.loading.is_some()) else { continue };
+            let mut last = lock(&file.last_data);
+            let Some(at) = *last else { continue };
+            let wait = STALL.saturating_sub(now.saturating_duration_since(at));
+            next = Some(wait.min(next.unwrap_or(STALL)));
+            if wait.is_zero() {
+                *last = None;
+                let (run, turn) = (media.run.get(), file.count);
+                later_in(world, media, move |cx, media| {
+                    let active = media.file.borrow().as_ref().is_some_and(|file| {
+                        file.count == turn && file.loading.is_some() && lock(&file.last_data).is_none()
+                    });
+                    if media.run.get() == run && media.network.get() == LOADING && active {
+                        fire(cx, media, "stalled");
+                    }
+                });
+            }
+        }
+        next
     }
 
     pub fn rest(&self) -> Rest {
@@ -682,22 +720,39 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
 
 /// A `<source>` may have come.
 pub fn children_changed(cx: &mut Cx, node: NodeId) {
-    if has_attribute(cx, node, "src") || first_source(cx, node, None).is_none() {
+    if has_attribute(cx, node, "src") {
+        return;
+    }
+    if let Some(media) = cx.world.players.of(node)
+        && media.wants_source.get()
+    {
+        // Even trailing text moves the pointer. Insertions before that
+        // position must not be tried when another source arrives later.
+        if media.candidate.get() == cx.world.document.borrow().last_child(node) {
+            return;
+        }
+        media.wants_source.set(false);
+        // The load event must not come first. The state changes only once the
+        // script is done.
+        media.delays_load.set(!may_wait(cx, &media));
+        let run = media.run.get();
+        queue_microtask(cx, vec![media.object.into()], move |cx, values| {
+            let media = cx.node_of(values[0]).and_then(|node| cx.world.players.of(node));
+            if let Some(media) = media.filter(|media| media.run.get() == run) {
+                media.network.set(LOADING);
+                let realm = media.realm.get();
+                cx.in_realm(realm, |cx| next_source(cx, &media));
+            }
+        });
+        cx.world.embedder.wake_after(Duration::ZERO);
+        return;
+    }
+    if first_source(cx, node, None).is_none() {
         return;
     }
     let Ok(media) = media(cx, node) else { return };
     if media.network.get() == EMPTY {
         select(cx, &media);
-    } else if media.wants_source.get() && first_source(cx, node, media.candidate.get()).is_some() {
-        media.wants_source.set(false);
-        media.delays_load.set(!may_wait(cx, &media));
-        media.network.set(LOADING);
-        let run = media.run.get();
-        later(cx, &media, move |cx, media| {
-            if media.run.get() == run {
-                next_source(cx, media);
-            }
-        });
     }
 }
 
@@ -707,11 +762,18 @@ pub fn removing(cx: &Cx, node: NodeId) {
     let document = cx.world.document.borrow();
     let Some(media) = document.parent(node).and_then(|parent| cx.world.players.of(parent)) else { return };
     if media.candidate.get() == Some(node) {
-        let is_source = |node: &NodeId| document.element(*node).is_some_and(|it| it.is_html("source"));
-        let before =
-            document.children(media.node).take_while(|child| *child != node).filter(is_source).last();
-        media.candidate.set(before);
+        media.candidate.set(document.previous_sibling(node));
         media.is_candidate_gone.set(true);
+    }
+}
+
+/// The same for `moveBefore()`. A `<source>` that is tried stays that if it only
+/// changes places with its siblings.
+pub fn moving(cx: &Cx, node: NodeId, parent: NodeId) {
+    let old = cx.world.document.borrow().parent(node);
+    let media = old.and_then(|old| cx.world.players.of(old));
+    if media.is_some_and(|media| old != Some(parent) || media.is_candidate_gone.get()) {
+        removing(cx, node);
     }
 }
 
@@ -906,8 +968,14 @@ fn next_source(cx: &mut Cx, media: &Rc<Media>) {
     loop {
         let source = first_source(cx, media.node, media.candidate.get());
         let Some(source) = source else {
+            media.candidate.set(cx.world.document.borrow().last_child(media.node));
+            media.is_candidate_gone.set(true);
             media.wants_source.set(true);
             media.network.set(NO_SOURCE);
+            // One that plays has no poster, also if a later source is found.
+            if media.is_paused.get() {
+                media.shows_poster.set(true);
+            }
             let run = media.run.get();
             // Scripts hear of what failed before.
             later(cx, media, move |_, media| {
@@ -957,6 +1025,7 @@ fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
         has_parts: Arc::default(),
         count: 0,
         loading: None,
+        last_data: Arc::default(),
         size: Arc::default(),
         is_complete: false,
     };
@@ -1125,6 +1194,8 @@ fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64
     request.version = lock(&file.known).as_ref().and_then(version).filter(|_| size > 0);
     window.sign(&mut request);
     file.count += 1;
+    file.last_data = Arc::new(Mutex::new(Some(Instant::now())));
+    let last_data = file.last_data.clone();
     let turn = file.count;
     let (post, run, count) = (cx.world.post.clone(), media.run.get(), file.size.clone());
     let told = move |news: Progress| {
@@ -1181,6 +1252,9 @@ fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64
         },
         // The page does not have to have time for this.
         Event::Data(bytes) if is_right => {
+            if !bytes.is_empty() {
+                *lock(&last_data) = Some(Instant::now());
+            }
             let passed = skip.min(bytes.len() as u64);
             skip -= passed;
             let new = &bytes[passed as usize..];
@@ -1293,9 +1367,16 @@ fn fail_now(cx: &mut Cx, media: &Rc<Media>, code: u8, why: &'static str) {
     media.network.set(NO_SOURCE);
     media.shows_poster.set(true);
     set_error(cx, media, code, why);
-    media.delays_load.set(false);
-    reject_plays(cx, media, "NotSupportedError", why);
+    // A listener can load and play a replacement. Only reject the batch
+    // belonging to this failure, after dispatching its error event.
+    let promises = media.promises.take();
+    cx.hold(&promises);
+    let run = media.run.get();
     fire(cx, media, "error");
+    reject_all(cx, &promises, "NotSupportedError", why);
+    if media.run.get() == run {
+        media.delays_load.set(false);
+    }
 }
 
 /// It started, but cannot go on.

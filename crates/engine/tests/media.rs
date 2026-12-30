@@ -43,7 +43,7 @@ fn serve_counted(page: &'static str, redirect: Option<Url>) -> (Url, Arc<AtomicU
             if path.ends_with(".webm") {
                 count.fetch_add(1, Ordering::Relaxed);
             }
-            if matches!(path, "/late-error.vtt" | "/late-open.vtt") {
+            if matches!(path, "/late-error.vtt" | "/late-open.vtt" | "/late.webm") {
                 let open = path == "/late-open.vtt";
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(350));
@@ -141,7 +141,7 @@ fn serve_counted(page: &'static str, redirect: Option<Url>) -> (Url, Arc<AtomicU
             let from: Option<usize> = from.and_then(|(from, _)| from.parse().ok());
             let (status, kind, body) = match path {
                 "/" => ("200 OK", "text/html", page.as_bytes()),
-                "/vp9.webm" => ("206 Partial Content", "video/webm", VP9),
+                "/vp9.webm" | "/stall.webm" => ("206 Partial Content", "video/webm", VP9),
                 "/beep.mp3" => ("206 Partial Content", "audio/mpeg", MP3),
                 "/vp8.webm" => ("206 Partial Content", "video/webm", VP8),
                 // No more than some bytes for each request, and another film from the
@@ -181,6 +181,12 @@ fn serve_counted(page: &'static str, redirect: Option<Url>) -> (Url, Arc<AtomicU
                 end - 1,
                 body.len()
             );
+            if path == "/stall.webm" {
+                let _ = stream.write_all(head.as_bytes());
+                // Nothing follows until the other side gives up.
+                std::thread::spawn(move || _ = std::io::copy(&mut stream, &mut std::io::sink()));
+                continue;
+            }
             let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body[from..end]));
         }
     });
@@ -2582,6 +2588,118 @@ fn script_subtitles_wrap_and_clear_at_seek_boundaries() {
     assert_eq!(dark_rows(&mut page), 0);
     assert_eq!(run(&mut page, "return seek(1.0625)"), "1");
     assert!(dark_rows(&mut page) > 20);
+}
+
+/// Makes sources that say when they fail.
+const SOURCES: &str = "const log = [], tail = v => v.currentSrc.split('/').pop();
+    const make = (name, src) => {
+        const source = document.createElement('source');
+        if (src) source.src = src;
+        source.onerror = () => log.push(name);
+        return source;
+    };
+    const next = (target, type) => new Promise(done => target.addEventListener(type, done, {once: true}));\n";
+
+#[test]
+fn waiting_for_a_source_never_goes_back_to_those_before_it() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = "const v = document.querySelector('video');
+        const a = make('a'), c = make('c'), text = document.createTextNode('x');
+        let failed = next(a, 'error');
+        v.append(a); await failed; log.push(v.networkState);
+        v.prepend(make('before', 'vp8.webm'));
+        await Promise.resolve(); log.push(v.networkState);
+        // Any node moves the position, not only a source.
+        v.append(text);
+        await Promise.resolve(); log.push(v.networkState);
+        v.insertBefore(make('middle', 'vp8.webm'), text);
+        failed = next(c, 'error');
+        v.append(c); log.push(v.networkState);
+        await failed;
+        c.remove(); v.moveBefore(text, v.firstChild);
+        await Promise.resolve(); log.push(v.networkState, v.currentSrc === '');
+        const ready = next(v, 'canplaythrough');
+        v.append(make('d', 'vp9.webm'));
+        await Promise.resolve(); log.push(v.networkState);
+        await ready;
+        return [...log, tail(v), v.error === null]";
+    let script = format!("{SOURCES}{script}");
+    assert_eq!(run(&mut page, &script), "a,3,3,3,3,c,3,true,2,vp9.webm,true");
+}
+
+#[test]
+fn sources_taken_out_while_they_load_fail_silently_and_keep_play_pending() {
+    let mut page = load(serve("<body>"), None);
+    let script = "for (const how of ['remove', 'append', 'moveBefore']) {
+            const v = document.createElement('video'), first = make('first', 'late.webm');
+            v.muted = true; document.body.append(v);
+            v.append(first, make('second', 'other.webm'), make('third', 'vp9.webm'));
+            const playing = v.play();
+            await Promise.resolve(); log.push(tail(v), v.networkState);
+            if (how === 'remove') first.remove();
+            else if (how === 'append') document.body.append(first);
+            else document.body.moveBefore(first, null);
+            await playing; log.push(tail(v), v.paused);
+            v.remove();
+        }
+        return log";
+    let once = "late.webm,2,second,vp9.webm,false";
+    assert_eq!(run(&mut page, &format!("{SOURCES}{script}")), [once; 3].join(","));
+}
+
+#[test]
+fn loading_again_when_a_source_fails_starts_over_and_aborts_play() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = "const v = document.querySelector('video'), a = make('a');
+        a.addEventListener('error', () => v.load(), {once: true});
+        v.onerror = () => log.push('video');
+        const ready = next(v, 'canplaythrough');
+        v.append(a, make('b', 'vp9.webm'));
+        v.play().catch(error => log.push(error.name));
+        await ready;
+        return [...log, tail(v), v.paused, v.error === null]";
+    let script = format!("{SOURCES}{script}");
+    assert_eq!(run(&mut page, &script), "a,AbortError,a,vp9.webm,true,true");
+}
+
+#[test]
+fn a_failure_rejects_play_after_its_event_but_not_that_of_a_replacement() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = "const v = document.querySelector('video');
+        let replacement;
+        v.addEventListener('error', () => {
+            log.push('first', v.error.code, v.networkState, v.readyState);
+            v.src = 'vp9.webm'; replacement = v.play();
+        });
+        // Between two listeners there is a microtask checkpoint.
+        v.addEventListener('error', () => log.push('second', v.error === null));
+        v.src = 'missing.webm';
+        await v.play().catch(error => log.push(error.name));
+        await replacement;
+        return [...log, tail(v), v.paused, v.error === null]";
+    let script = format!("{SOURCES}{script}");
+    let expected = "first,4,3,0,second,true,NotSupportedError,vp9.webm,false,true";
+    assert_eq!(run(&mut page, &script), expected);
+}
+
+#[test]
+fn a_stalled_file_says_so_once_and_can_be_replaced() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = "const v = document.querySelector('video');
+        v.onstalled = () => log.push('stalled', v.networkState, v.readyState);
+        for (const type of ['abort', 'emptied', 'error']) v.addEventListener(type, () => log.push(type));
+        const stalled = next(v, 'stalled'), begun = performance.now();
+        v.src = 'stall.webm';
+        v.play().catch(error => log.push(error.name));
+        await stalled;
+        // The clock of scripts is coarse.
+        log.push(performance.now() - begun > 2990, v.error === null, v.paused);
+        const ready = next(v, 'canplaythrough');
+        v.src = 'vp9.webm'; await ready;
+        return [...log, tail(v), v.error === null]";
+    let script = format!("{SOURCES}{script}");
+    let expected = "stalled,2,0,true,true,false,AbortError,abort,emptied,vp9.webm,true";
+    assert_eq!(run(&mut page, &script), expected);
 }
 
 #[test]
