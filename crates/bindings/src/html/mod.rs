@@ -305,6 +305,22 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
     if name == "type" && old != new && html_name(cx, node) == "input" {
         cx.world.input.forget_edits(node);
+        let number = |kind: Option<&str>| kind.is_some_and(|k| k.eq_ignore_ascii_case("number"));
+        if number(old) != number(new)
+            && let Some(extra) =
+                cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())
+        {
+            if number(old) {
+                spook_dom::forms::number::finish(extra);
+            } else if let Some(text) = &mut extra.value {
+                if spook_dom::forms::number::parse(text).is_none() {
+                    text.clear();
+                }
+                extra.selection = (text.len() as u32, text.len() as u32);
+                extra.composing = None;
+                extra.user_edited = false;
+            }
+        }
         if old.is_some_and(|kind| kind.eq_ignore_ascii_case("date"))
             && let Some(extra) =
                 cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())

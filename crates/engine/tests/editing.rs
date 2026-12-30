@@ -58,6 +58,125 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn number_fields_keep_amounts_and_only_submit_complete_values() {
+    let mut page = load(
+        "<form id=f><input type=number id=n name=amount step=0.01 minlength=12 maxlength=1 required></form>",
+    );
+    run(
+        &mut page,
+        "let sent = [], invalid = 0;
+         n.oninvalid = () => invalid++;
+         f.onsubmit = e => { e.preventDefault(); sent.push(new FormData(f).get('amount')) };
+         n.focus()",
+    );
+    let info = "[n.value,n.valueAsNumber,n.validity.badInput,n.validity.valueMissing,
+                 new FormData(f).get('amount'),sent.join(),invalid].join('|')";
+    write(&mut page, "-12.");
+    assert_eq!(run(&mut page, info), "-12|-12|false|false|-12||0");
+    write(&mut page, "50");
+    assert_eq!(run(&mut page, info), "-12.50|-12.5|false|false|-12.50||0");
+    assert_eq!(run(&mut page, "n.validity.valid && n.selectionStart === null"), "true");
+    keys(&mut page, "e Enter");
+    assert_eq!(run(&mut page, info), "|NaN|true|true|||1");
+    assert_eq!(run(&mut page, "n.validationMessage"), "Please enter a number.");
+    keys(&mut page, "Backspace Enter");
+    assert_eq!(run(&mut page, info), "-12.50|-12.5|false|false|-12.50|-12.50|1");
+}
+
+#[test]
+fn number_exponents_and_signs_survive_middle_edits() {
+    let mut page = load("<input type=number step=any id=n>");
+    run(&mut page, "let edits = 0; n.oninput = () => edits++; n.focus()");
+    write(&mut page, "1e+1");
+    keys(&mut page, "ArrowLeft ArrowLeft - + . e");
+    assert_eq!(run(&mut page, "[n.value,n.valueAsNumber,edits].join()"), "1e+1,10,4");
+    keys(&mut page, "Home - - End 2");
+    assert_eq!(run(&mut page, "n.value"), "-1e+12");
+    keys(&mut page, "Home ArrowRight ArrowRight Delete");
+    assert_eq!(run(&mut page, "n.validity.badInput"), "true");
+    keys(&mut page, "E");
+    assert_eq!(run(&mut page, "n.value"), "-1E+12");
+    page.select_all();
+    write(&mut page, "1e-3");
+    assert_eq!(run(&mut page, "n.valueAsNumber"), "0.001");
+    page.select_all();
+    write(&mut page, "-.25");
+    assert_eq!(run(&mut page, "n.valueAsNumber"), "-0.25");
+    page.select_all();
+    write(&mut page, "+1e-3");
+    keys(&mut page, "Home ArrowRight Delete Delete");
+    assert_eq!(run(&mut page, "n.validity.badInput && !n.value"), "true");
+    page.select_all();
+    write(&mut page, "1e400");
+    assert_eq!(run(&mut page, "n.validity.badInput && !n.value"), "true");
+}
+
+#[test]
+fn number_edits_keep_the_displayed_digits_for_pointer_and_clipboard() {
+    let mut page = load(
+        "<input id=n type=number step=any value=bad placeholder=Amount
+         style='display:block;width:190px;height:30px;font:inherit;border:0'>",
+    );
+    assert_eq!(run(&mut page, "n.matches(':placeholder-shown') && !n.validity.badInput"), "true");
+    run(&mut page, "n.focus()");
+    write(&mut page, "123e");
+    assert_eq!(run(&mut page, "!n.matches(':placeholder-shown') && n.validity.badInput"), "true");
+    page.click(13.0, 12.0);
+    keys(&mut page, "9 End - 2");
+    assert_eq!(run(&mut page, "n.value"), "1923e-2");
+    keys(&mut page, "Backspace");
+    page.select_all();
+    assert_eq!(page.copy(true).unwrap().text, "1923e-");
+    assert_eq!(run(&mut page, "n.matches(':placeholder-shown') && !n.validity.badInput"), "true");
+    page.paste(&Clip::from("-78.00".to_owned()));
+    page.select_all();
+    page.paste(&Clip::from("12,34x".to_owned()));
+    assert_eq!(run(&mut page, "n.value"), "-78.00");
+    page.paste(&Clip::from("3.5e-2".to_owned()));
+    assert_eq!(run(&mut page, "n.valueAsNumber"), "0.035");
+}
+
+#[test]
+fn number_reset_clone_type_and_script_writes_discard_unfinished_edits() {
+    let mut page = load("<form id=f><input id=n type=number value=42 step=any></form>");
+    run(&mut page, "n.focus(); n.select()");
+    write(&mut page, "1.e");
+    assert_eq!(run(&mut page, "n.validity.badInput && !n.cloneNode().validity.badInput"), "true");
+    run(&mut page, "n.value = '1.'");
+    assert_eq!(run(&mut page, "n.value === '' && !n.validity.badInput"), "true");
+    write(&mut page, "-");
+    run(&mut page, "n.value = ''");
+    write(&mut page, "7.");
+    assert_eq!(run(&mut page, "n.value === '7' && n.cloneNode().value === '7'"), "true");
+    keys(&mut page, "e");
+    assert_eq!(run(&mut page, "n.type = 'text'; n.value"), "");
+    run(&mut page, "n.type = 'number'; n.value = '3e'; n.focus()");
+    assert_eq!(run(&mut page, "n.value === '' && !n.validity.badInput"), "true");
+    write(&mut page, "8e");
+    assert_eq!(run(&mut page, "f.reset(); n.value === '42' && !n.validity.badInput"), "true");
+    keys(&mut page, "End 1");
+    assert_eq!(run(&mut page, "n.value"), "421");
+}
+
+#[test]
+fn number_composition_can_finish_a_fraction_and_beforeinput_can_replace_it() {
+    let mut page = load("<input type=number id=n step=any>");
+    run(&mut page, "n.focus()");
+    write(&mut page, "-0.");
+    page.compose("7", None, false);
+    page.compose("75", None, true);
+    assert_eq!(run(&mut page, "n.value"), "-0.75");
+    page.compose("garbage", None, true);
+    assert_eq!(run(&mut page, "n.value"), "-0.75");
+    run(&mut page, "n.onbeforeinput = e => e.preventDefault()");
+    keys(&mut page, "8 Delete Backspace");
+    assert_eq!(run(&mut page, "n.value"), "-0.75");
+    run(&mut page, "n.onbeforeinput = () => { n.value = '24' }");
+    keys(&mut page, "2");
+    assert_eq!(run(&mut page, "n.value"), "24");
+}
+
+#[test]
 fn date_highlight_tracks_the_shown_part_at_different_window_widths() {
     let mut page =
         load("<input type=date id=d style='display:block;width:190px;height:30px;font:inherit;border:0'>");

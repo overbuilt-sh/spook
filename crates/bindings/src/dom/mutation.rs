@@ -483,6 +483,12 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
     let mut content = None;
     let mut shadow = None;
     if let NodeData::Element(element) = &mut data
+        && element.is_number_input()
+        && let Some(extra) = element.extra.as_deref_mut()
+    {
+        spook_dom::forms::number::finish(extra);
+    }
+    if let NodeData::Element(element) = &mut data
         && let Some(extra) = element.extra.as_deref_mut()
     {
         content = extra.content.take();

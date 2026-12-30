@@ -692,7 +692,13 @@ impl Document {
         }
         match element.name.as_str() {
             "textarea" => self.children(id).filter_map(|n| self.text(n)).collect(),
-            _ => element.attr("value").unwrap_or("").to_owned(),
+            _ => {
+                let value = element.attr("value").unwrap_or("");
+                if element.is_number_input() && crate::forms::number::parse(value).is_none() {
+                    return String::new();
+                }
+                value.to_owned()
+            }
         }
     }
 

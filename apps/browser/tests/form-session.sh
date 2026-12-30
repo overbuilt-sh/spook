@@ -50,11 +50,13 @@ checkout = b"""<!doctype html><title>Loading</title>
   <input type=checkbox id=mail name=mail>
   <input name=city id=city required><small id=notice>Required</small>
   <input name=delivery id=delivery type=date value=2026-12-29 required>
+  <input id=adjustment name=adjustment type=hidden step=0.01 required>
 </form>
 <script>
 const mailField = document.getElementById('mail');
 const cityField = document.getElementById('city');
 const dateField = document.getElementById('delivery');
+const amount = document.getElementById('adjustment');
 const note = document.getElementById('notice');
 // A fast redirect can deliver the release of the sign-in key here.
 let enteredHere = false;
@@ -75,6 +77,7 @@ cityField.oninput = () => {
         // The initial form exercises Enter without a submitter. Once a city
         // is provided, a date can submit using the new default button.
         if (!cityField.form.querySelector('button')) {
+            amount.type = 'number';
             const confirmOrder = document.createElement('button');
             confirmOrder.textContent = 'Confirm order';
             cityField.form.append(confirmOrder);
@@ -88,6 +91,14 @@ dateField.oninvalid = () => {
 };
 dateField.oninput = () => {
     if (dateField.matches(':user-valid') && dateField.value === '2028-02-29') document.title = 'LeapDay';
+};
+amount.onfocus = () => document.title = 'Adjustment';
+amount.oninvalid = () => {
+    if (amount.validity.badInput && amount.value === '') document.title = 'InvalidAmount';
+};
+amount.oninput = () => {
+    if (amount.value === '-12.50' && amount.valueAsNumber === -12.5 && amount.validity.valid)
+        document.title = 'AmountCorrect';
 };
 onload = () => {
     mailField.focus();
@@ -131,7 +142,7 @@ class Site(BaseHTTPRequestHandler):
             self.reply(303, headers=[("Location", "/checkout"),
                                      ("Set-Cookie", "orderSession=fixture; HttpOnly; Path=/")])
         elif self.path == "/confirm" and self.signed_in() and body == [
-                ("city", "paris"), ("delivery", "2028-02-29")]:
+                ("city", "paris"), ("delivery", "2028-02-29"), ("adjustment", "-12.50")]:
             self.reply(200, b"<!doctype html><title>Confirmed</title>")
         else:
             self.reply(400, b"<!doctype html><title>Unexpected</title>")
@@ -177,6 +188,15 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
         x("key", "End")
         x("type", "--delay", "40", "2028")
         expect("LeapDay")
+        x("key", "Tab")
+        expect("Adjustment")
+        x("type", "--delay", "40", "--", "-12.50")
+        expect("AmountCorrect")
+        x("key", "e", "Return")
+        expect("InvalidAmount")
+        assert posts == ["/login"], posts
+        x("key", "BackSpace")
+        expect("AmountCorrect")
         x("key", "Return")
         expect("Confirmed")
         x("key", "ctrl+q")

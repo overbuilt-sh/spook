@@ -375,6 +375,10 @@ impl Element {
         KINDS.into_iter().find(|known| known.eq_ignore_ascii_case(kind)).unwrap_or("text")
     }
 
+    pub fn is_number_input(&self) -> bool {
+        self.is_html("input") && self.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("number"))
+    }
+
     /// Whether this is a control people type text into.
     pub fn is_text_control(&self) -> bool {
         self.is_html("textarea")

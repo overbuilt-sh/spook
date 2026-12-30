@@ -11,6 +11,7 @@ use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::Window;
 use spook_dom::forms::implicit_owner;
+use spook_dom::forms::number::parse as number;
 pub use spook_dom::forms::{is_listed, is_submit_button, owner};
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
@@ -455,11 +456,26 @@ fn access(kind: &str) -> Access {
     }
 }
 
+/// Editing and selection use the full number, including a decimal point
+/// or sign that the user has yet to follow with digits.
+pub(super) fn editing_value(document: &Document, node: NodeId) -> String {
+    if document.element(node).is_some_and(Element::is_number_input) {
+        return document.control_value(node);
+    }
+    value(document, node)
+}
+
 /// The value of any control as text.
 pub fn value(document: &Document, node: NodeId) -> String {
     let Some(element) = document.element(node) else { return String::new() };
     let attribute = element.attr("value").unwrap_or("");
     match element.name.as_str() {
+        "input" if element.is_number_input() => {
+            if let Some(extra) = element.extra.as_ref().filter(|extra| extra.user_edited) {
+                return spook_dom::forms::number::submitted(extra.value.as_deref().unwrap_or(""));
+            }
+            document.control_value(node)
+        }
         "input" => match access(element.input_type()) {
             Access::Value => sanitize(element, &document.control_value(node)),
             Access::Attribute => attribute.to_owned(),
@@ -525,21 +541,6 @@ fn sanitize(element: &Element, value: &str) -> String {
         kind @ ("date" | "month" | "week" | "time") => checked(moment(kind, value).is_some()),
         _ => value.to_owned(),
     }
-}
-
-/// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#valid-floating-point-number>
-fn number(text: &str) -> Option<f64> {
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    let (mantissa, exponent) = match digits.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
-        None => (digits, None),
-    };
-    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let is_valid = match mantissa.split_once('.') {
-        Some((whole, fraction)) => (whole.is_empty() || all_digits(whole)) && all_digits(fraction),
-        None => all_digits(mantissa),
-    } && exponent.is_none_or(|e| all_digits(e.strip_prefix(['+', '-']).unwrap_or(e)));
-    if is_valid { text.parse().ok().filter(|n: &f64| n.is_finite()) } else { None }
 }
 
 /// Days from the start of 1970 to a date in the Gregorian calendar.
@@ -748,7 +749,7 @@ pub fn set_input_value(cx: &mut Cx) -> JsResult {
 /// Gives a text control another value, as scripts do.
 pub fn set_value(cx: &Cx, node: NodeId, text: &str) {
     let mut document = cx.world.document.borrow_mut();
-    let old = value(&document, node);
+    let old = editing_value(&document, node);
     let Some(element) = document.element_mut(node) else { return };
     let new = if element.name == "input" {
         sanitize(element, text)
@@ -915,7 +916,7 @@ fn has_selection(cx: &mut Cx) -> JsResult<Option<NodeId>> {
 
 fn selection(cx: &Cx, node: NodeId) -> (u32, u32) {
     let document = cx.world.document.borrow();
-    let end = length(&value(&document, node));
+    let end = length(&editing_value(&document, node));
     let (from, to) = document.element(node).and_then(|e| e.extra.as_ref()).map_or((0, 0), |e| e.selection);
     (from.min(end), to.min(end))
 }
@@ -925,7 +926,7 @@ pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
     if start == 0 && end == u32::MAX && super::input::date::select_all(cx, node) {
         return;
     }
-    let limit = length(&value(&cx.world.document.borrow(), node));
+    let limit = length(&editing_value(&cx.world.document.borrow(), node));
     let end = end.min(limit);
     let new = (start.min(end), end);
     let old = selection(cx, node);
@@ -1606,9 +1607,12 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
             | "fieldset" | "object" => false,
             _ => is_required && is_mutable && text.is_empty(),
         };
-        if kind == "date"
-            && text.is_empty()
-            && element.extra.as_ref().and_then(|e| e.date.as_deref()).is_some_and(|d| d.has_input())
+        if text.is_empty()
+            && element.extra.as_ref().is_some_and(|extra| match kind {
+                "date" => extra.date.as_deref().is_some_and(|d| d.has_input()),
+                "number" => extra.user_edited && extra.value.as_ref().is_some_and(|v| !v.is_empty()),
+                _ => false,
+            })
         {
             found.push(Flaw::BadInput);
         }
@@ -1633,7 +1637,7 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
             found.push(Flaw::PatternMismatch);
         }
         // Lengths only count for what the user typed.
-        if kind != "date"
+        if !matches!(kind, "date" | "number")
             && element.is_text_control()
             && element.extra.as_ref().is_some_and(|e| e.user_edited)
         {

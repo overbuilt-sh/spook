@@ -3,6 +3,7 @@
 use crate::{Document, Element, Namespace, NodeId};
 
 pub mod date;
+pub mod number;
 
 /// <https://html.spec.whatwg.org/multipage/forms.html#category-listed>
 pub fn is_listed(element: &Element) -> bool {

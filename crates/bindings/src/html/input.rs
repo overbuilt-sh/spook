@@ -459,7 +459,7 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     if date::pick(cx, node, offset.unwrap_or(0)) {
         return;
     }
-    let text = forms::value(&cx.world.document.borrow(), node);
+    let text = forms::editing_value(&cx.world.document.borrow(), node);
     let at = offset.unwrap_or(length(&text)).min(length(&text));
     let (start, end) = match count {
         1 if mouse.modifiers.shift => {
@@ -1303,7 +1303,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return false };
         let selection = element.extra.as_ref().map_or((0, 0), |e| e.selection);
-        let text = forms::value(&document, node);
+        let text = forms::editing_value(&document, node);
         let limit = length(&text);
         let selection = (selection.0.min(limit), selection.1.min(limit));
         (text, selection, element.name == "textarea", element.attr("readonly").is_some())
@@ -1563,7 +1563,7 @@ fn end_composing(cx: &mut Cx, node: NodeId) {
         if !is_composing {
             return;
         }
-        let text = forms::value(&document, node);
+        let text = forms::editing_value(&document, node);
         let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) else { return };
         let (start, end) = extra.composing.take().unwrap_or_default();
         cx.world.input.history.borrow_mut().finish(node, extra);
@@ -1583,7 +1583,7 @@ pub fn selected_text(world: &World) -> Option<String> {
     if let Some(date) = spook_dom::forms::date::DateEdit::get(element) {
         return date::selected(date);
     }
-    let text = forms::value(&document, node);
+    let text = forms::editing_value(&document, node);
     let (start, end) = forms::selected_bytes(&text, element.extra.as_ref()?.selection);
     text.get(start..end).filter(|t| !t.is_empty()).map(str::to_owned)
 }
@@ -1604,6 +1604,10 @@ fn edit_event(cx: &mut Cx, target: Value, name: &str, kind: &str, new: &str) -> 
 fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &'static str) {
     let Ok(target) = cx.wrap(node) else { return };
     let is_composing = kind == COMPOSED;
+    let number_before = {
+        let document = cx.world.document.borrow();
+        document.element(node).filter(|e| e.is_number_input()).map(|_| document.control_value(node))
+    };
     if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
         return;
     }
@@ -1614,11 +1618,15 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     }
     {
         let mut document = cx.world.document.borrow_mut();
-        let old = forms::value(&document, node);
+        let old = forms::editing_value(&document, node);
         let owner = document.owner(node);
         let Some(element) = document.element_mut(node) else { return };
+        let number = element.is_number_input();
+        if number != number_before.is_some() || number_before.is_some_and(|text| text != old) {
+            return;
+        }
         // Letters that become one in the end may take more room until then.
-        let is_limited = !is_composing || cx.world.input.is_final.get();
+        let is_limited = !number && (!is_composing || cx.world.input.is_final.get());
         let limit = element.attr("maxlength").filter(|_| is_limited).and_then(super::reflect::parse_integer);
         let mut new =
             if element.name == "input" { new.replace(['\n', '\r'], "") } else { new.replace("\r\n", "\n") };
@@ -1628,6 +1636,11 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         }
         let caret = start + length(&new);
         let text = crate::dom::text::replace(&old, start, end - start, &new);
+        // Deletion must remain available even if it leaves e.g. "1-3"
+        // while a user replaces the exponent separator in "1e-3".
+        if number && !new.is_empty() && !spook_dom::forms::number::accepts(&text) {
+            return;
+        }
         let keep = undo::allowed(element);
         let extra = element.extra_mut();
         let before = extra.selection;
