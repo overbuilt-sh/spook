@@ -102,6 +102,14 @@ impl FrameStream {
         match event {
             Event::Start(response) => {
                 cx.world.embedder.clear_as_asked();
+                // The player asks for what it needs itself.
+                if response.is_ok()
+                    && markup::is_film(&response.mime_type())
+                    && let Some(arrived) = self.arrived.take()
+                {
+                    arrived(cx, Ok(*response), None);
+                    return false;
+                }
                 self.head = Some(*response);
             }
             Event::Data(bytes) => {

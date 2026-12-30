@@ -4,7 +4,9 @@
 use crate::embedder::Response;
 use spook_encoding::{Decoder, Encoding};
 use spook_html::Declared;
+use spook_media::Answer;
 use spook_net::files::{is_picture, is_shown_as_text, is_xml};
+use url::{Position, Url};
 
 /// The source of a document.
 #[derive(Clone, Debug)]
@@ -18,6 +20,19 @@ impl Default for Markup {
     fn default() -> Self {
         Self { text: String::new(), content_type: "text/html".to_owned(), encoding: Encoding::Utf8 }
     }
+}
+
+impl Markup {
+    /// Whether a document that is missing its doctype is one of old times, and
+    /// not made here or for a frame.
+    pub fn needs_doctype(content_type: &str, address: &Url) -> bool {
+        content_type == "text/html" && address[..Position::AfterPath] != *"about:srcdoc"
+    }
+}
+
+/// Whether frames show something with a player.
+pub(super) fn is_film(kind: &str) -> bool {
+    (kind.starts_with("video/") || kind.starts_with("audio/")) && spook_media::can_play(kind) != Answer::No
 }
 
 /// The document that a response is shown as.
@@ -41,11 +56,15 @@ pub fn read_inside(response: &Response, around: Option<Encoding>) -> Markup {
             let text = format!("<pre>\n{}</pre>", escape(&text));
             return Markup { text, content_type: kind.to_owned(), encoding };
         }
-        kind if is_picture(kind) => format!(
-            "<style>body{{margin:0;min-height:100vh;display:flex;background:#16161a}}\
-             img{{margin:auto;max-width:100%}}</style><img src=\"{}\">",
-            escape(response.url.as_str())
-        ),
+        kind if is_picture(kind) || is_film(kind) => {
+            let start = if is_picture(kind) { "<img" } else { "<video controls autoplay" };
+            let text = format!(
+                "<style>body{{margin:0;min-height:100vh;display:flex;background:#16161a}}\
+                 img,video{{margin:auto;max-width:100%}}video{{max-height:100vh}}</style>{start} src=\"{}\">",
+                escape(response.url.as_str())
+            );
+            return Markup { text, content_type: kind.to_owned(), encoding };
+        }
         kind => format!("<p>Spook can’t show this kind of file yet ({}).", escape(kind)),
     };
     Markup { text, encoding, ..Markup::default() }
@@ -141,6 +160,24 @@ impl Decoding {
         let text = self.decoder.decode(all.as_deref().unwrap_or(bytes), is_last).unwrap_or_default();
         (text, all.is_some())
     }
+}
+
+#[test]
+fn files_are_shown_with_what_fits_them() {
+    let url = Url::parse("https://example.org/a?b&c").unwrap();
+    for (kind, start) in [("image/png", "<img src="), ("video/mp4", "<video controls autoplay src=")] {
+        let markup = read(&Response::found(url.clone(), kind, b"data".to_vec()));
+        assert_eq!(markup.content_type, kind);
+        assert!(
+            markup.text.ends_with(&format!("{start}\"https://example.org/a?b&amp;c\">")),
+            "{}",
+            markup.text
+        );
+        assert!(!Markup::needs_doctype(kind, &url));
+    }
+    assert!(!is_film("video/unknown") && !is_film("image/png"));
+    assert!(Markup::needs_doctype("text/html", &url));
+    assert!(!Markup::needs_doctype("text/html", &Url::parse("about:srcdoc#part").unwrap()));
 }
 
 #[test]

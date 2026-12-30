@@ -158,6 +158,12 @@ impl Parser {
         self.tokenizer.keep_open();
     }
 
+    /// The document is one that never has a doctype, and is not old because of
+    /// that, such as a file that is no markup or the `srcdoc` of a frame.
+    pub fn needs_no_doctype(&mut self) {
+        self.builder.needs_no_doctype = true;
+    }
+
     /// Adds text at the end, which must not happen while a script runs.
     pub fn append(&mut self, text: &str) {
         self.tokenizer.append(text);
@@ -374,6 +380,8 @@ struct TreeBuilder {
     /// The document node or fragment to build in.
     target: NodeId,
     options: Options,
+    /// Whether a missing doctype says nothing about the document.
+    needs_no_doctype: bool,
     mutations: crate::mutations::Mutations,
     /// The stack of open elements.
     open: Vec<NodeId>,
@@ -423,6 +431,7 @@ impl TreeBuilder {
         Self {
             target,
             options,
+            needs_no_doctype: false,
             mutations: crate::mutations::Mutations::default(),
             open: Vec::new(),
             formatting: Vec::new(),
@@ -1141,7 +1150,9 @@ impl TreeBuilder {
                 self.mode = InsertionMode::BeforeHtml;
             }
             token => {
-                document.set_mode(self.target, Mode::Quirks);
+                if !self.needs_no_doctype {
+                    document.set_mode(self.target, Mode::Quirks);
+                }
                 self.mode = InsertionMode::BeforeHtml;
                 self.again(document, token);
             }

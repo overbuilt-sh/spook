@@ -10,6 +10,7 @@ use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
 use spook_js::{JsResult, Value};
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// The window that a history is of. Functions of other windows work on it too.
@@ -31,7 +32,25 @@ fn in_own(cx: &mut Cx, run: fn(&mut Cx) -> JsResult) -> JsResult {
     }
 }
 
+/// Whether scripts change the history so often that this one no longer counts.
+/// Chrome and Firefox allow as much.
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#shared-history-push/replace-state-steps>
+fn is_too_often(window: &Window) -> bool {
+    const LIMIT: u32 = 200;
+    const TIME: Duration = Duration::from_secs(10);
+    let (start, count) = window.history_calls.get();
+    let (start, count) = match start.filter(|start| start.elapsed() < TIME) {
+        Some(start) => (start, count),
+        None => (Instant::now(), 0),
+    };
+    window.history_calls.set((Some(start), count.saturating_add(1)));
+    count >= LIMIT
+}
+
 fn go(cx: &mut Cx, by: i32) -> JsResult {
+    if is_too_often(&cx.window()) {
+        return Ok(Value::Undefined);
+    }
     match by {
         0 => location::reload(cx),
         _ => {
@@ -110,6 +129,9 @@ fn change(cx: &mut Cx, replace: bool) -> JsResult {
         }
     }
     let (state, window) = (embedder::State::new(state), cx.window());
+    if is_too_often(&window) {
+        return Ok(Value::Undefined);
+    }
     // Nobody can go back to where nothing was.
     let kind = if replace || window.navigable.is_initial.get() { Kind::Replace } else { Kind::New };
     let going = Going { classic: Some(state.clone()), ..Going::to(url.clone(), kind.clone(), true) };

@@ -153,6 +153,41 @@ fn documents_hear_what_takes_their_place_and_when_they_are_seen() {
          first.srcdoc = 'text'",
     );
     assert_eq!(log, "pageswap null\npagehide undefined");
+    let log = page.run(
+        "onpagehide = onpageshow = e => console.log(e.type, e.bubbles, e.cancelable, e.persisted, e.target === document);
+         const again = document.body.appendChild(document.createElement('iframe'));
+         again.contentWindow.onpagehide = onpagehide;
+         again.remove()",
+    );
+    assert_eq!(log, "pagehide true true false false");
+}
+
+#[test]
+fn only_pages_of_servers_need_a_doctype() {
+    let mut page = Page::new(
+        "<iframe srcdoc='<p>a'></iframe><iframe src=a.txt></iframe><iframe src=a.html></iframe>",
+        &[("a.txt", "a"), ("a.html", "<p>a")],
+    );
+    let modes = page.eval("Array.from(frames, w => [w.document.compatMode, w.document.doctype].join(' '))");
+    assert_eq!(modes, "CSS1Compat ,CSS1Compat ,BackCompat ");
+}
+
+#[test]
+fn scripts_cannot_flood_the_history() {
+    let mut page = Page::new("<iframe id=a src=a.html></iframe>", &[("a.html", "")]);
+    let log = page.run(
+        "const count = (w, name) => {
+             for (let i = 0; i < 500; i++) {
+                 w.history[name](i, '', '#' + name + i);
+                 if (w.history.state !== i) return i;
+             }
+         };
+         const names = f => { try { f() } catch (e) { return e.name } };
+         console.log(count(window, 'pushState'), count(a.contentWindow, 'replaceState'),
+             location.hash, names(() => history.pushState(() => {}, '')),
+             names(() => history.pushState(1, '', 'https://elsewhere.example/')));",
+    );
+    assert_eq!(log, "200 200 #pushState199 DataCloneError SecurityError");
 }
 
 #[test]

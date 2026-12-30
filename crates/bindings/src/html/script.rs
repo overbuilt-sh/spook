@@ -1294,7 +1294,7 @@ fn finish(cx: &mut Cx) {
     }
     performance::loaded(cx);
     let values = [("persisted", Value::FALSE)];
-    let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
+    let show = events::create(cx, "PageTransitionEvent", "pageshow", [true, true, false], &values);
     scripts.is_showing.set(true);
     events::dispatch_as(cx, window.this.into(), show, true);
     scripts.is_showing.set(false);

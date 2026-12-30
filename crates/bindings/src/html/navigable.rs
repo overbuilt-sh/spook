@@ -627,7 +627,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
             return;
         }
         let fields = [("persisted", Value::FALSE)];
-        let hide = events::create(cx, "PageTransitionEvent", "pagehide", [false; 3], &fields);
+        let hide = events::create(cx, "PageTransitionEvent", "pagehide", [true, true, false], &fields);
         events::dispatch_as(cx, window.this.into(), hide, true);
         before = Instant::now();
         let unload = events::create(cx, "Event", "unload", [false; 3], &[]);
@@ -761,6 +761,9 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         Some(AnyParser::Xml(Box::new(spook_html::XmlParser::new(&markup.text, document))))
     } else {
         let mut parser = spook_html::Parser::new(&markup.text, document, options);
+        if !Markup::needs_doctype(&markup.content_type, &cx.world.info(document).url.borrow()) {
+            parser.needs_no_doctype();
+        }
         if let Some((id, feed)) = feed {
             parser.keep_open();
             window.scripts.frame_load.set(Some(id));
@@ -1086,7 +1089,10 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         move |cx: &mut Cx, result: Result<Response, String>, mut stream: Option<&mut FrameStream>| {
             let mut navigable = answered;
             // Files that cannot be shown are not a part of the page.
-            let is_shown = |response: &Response| !response.is_ok() || files::is_shown(&response.mime_type());
+            let is_shown = |response: &Response| {
+                let kind = response.mime_type();
+                !response.is_ok() || files::is_shown(&kind) || markup::is_film(&kind)
+            };
             let asks = asks.filter(|_| result.as_ref().is_ok_and(is_shown) || result.is_err());
             if let Some((window, load)) = asks {
                 let load = load.end(&result);

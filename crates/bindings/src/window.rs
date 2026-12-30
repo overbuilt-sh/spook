@@ -10,6 +10,7 @@ use crate::fetch::blob::Owner;
 use crate::fetch::streaming;
 use crate::html::feed::Input;
 use crate::html::loads::Loads;
+use crate::html::markup::Markup;
 use crate::html::navigable::{self, Navigable};
 use crate::html::overlays::close_watcher::Manager;
 use crate::html::refresh::{self, Refresh};
@@ -72,6 +73,8 @@ pub struct Window {
     pub is_closed: Cell<bool>,
     /// Visible transitions whose listeners can still change autoplay eligibility.
     pub pending_visibility: Cell<usize>,
+    /// Since when scripts change its history a lot, and how often they did.
+    pub history_calls: Cell<(Option<Instant>, u32)>,
     /// How often its scripts had to be stopped, as they took too long.
     pub stops: Cell<u32>,
     /// Whether it was told that its document goes away.
@@ -341,6 +344,7 @@ pub struct Origin {
 pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
     let document = world.document.borrow().root();
     let is_xml = files::is_xml(&origin.content_type);
+    let needs_doctype = Markup::needs_doctype(&origin.content_type, &origin.url);
     vm.task(|vm| {
         let name = world.embedder.own_tab().map(|tab| tab.name()).unwrap_or_default();
         let opener = world.embedder.known_tabs().0.map(|tab| tabs::navigable(vm, world, &tab));
@@ -364,6 +368,9 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
             let mut parser = spook_html::Parser::new(&text, document, options);
             if feed.is_some() {
                 parser.keep_open();
+            }
+            if !needs_doctype {
+                parser.needs_no_doctype();
             }
             // Whoever loaded the page has looked at it on the way.
             parser.set_known();
@@ -662,6 +669,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
         pending_visibility: Cell::new(0),
+        history_calls: Cell::default(),
         stops: Cell::new(0),
         is_leaving: Cell::new(false),
         is_asked: Cell::new(false),
@@ -759,7 +767,7 @@ pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
         }
         cx.in_realm(window.realm, |cx| {
             let values = [("persisted", Value::TRUE)];
-            let event = events::create(cx, "PageTransitionEvent", kind, [false; 3], &values);
+            let event = events::create(cx, "PageTransitionEvent", kind, [true, true, false], &values);
             events::dispatch_as(cx, window.this.into(), event, true);
         });
     }
