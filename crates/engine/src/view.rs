@@ -176,6 +176,8 @@ pub struct View {
     bars: RefCell<Vec<Recent>>,
     /// When the user will have stopped scrolling, unless there is more.
     rests_at: Cell<Option<Instant>>,
+    /// Only these boxes wait for the current gesture to end before snapping.
+    gesture_targets: RefCell<Vec<Option<NodeId>>>,
     /// What scrolls by itself for a moment.
     glides: RefCell<Vec<Glide>>,
     sheets: RefCell<Sheets>,
@@ -395,6 +397,7 @@ impl View {
             composing: RefCell::default(),
             scrolled: RefCell::default(),
             rests_at: Cell::default(),
+            gesture_targets: RefCell::default(),
             glides: RefCell::default(),
             shows_bars: Cell::default(),
             has_caret: Cell::default(),
@@ -2060,10 +2063,19 @@ impl View {
         }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         self.note_scroll(node);
-        let rests_at = by_user.then(|| Instant::now() + REST);
-        self.rests_at.set(rests_at);
-        if let Some(rests_at) = rests_at {
+        let mut targets = self.gesture_targets.borrow_mut();
+        if by_user {
+            if !targets.contains(&node) {
+                targets.push(node);
+            }
+            let rests_at = Instant::now() + REST;
+            self.rests_at.set(Some(rests_at));
             self.wake_at(rests_at);
+        } else if self.rests_at.get().is_some() {
+            targets.retain(|target| *target != node);
+            if targets.is_empty() {
+                self.rests_at.set(None);
+            }
         }
         true
     }
@@ -2145,6 +2157,11 @@ impl View {
 
     fn is_at_rest(&self) -> bool {
         self.glides.borrow().is_empty() && self.rests_at.get().is_none()
+    }
+
+    fn scroll_finished(&self, node: Option<NodeId>) -> bool {
+        !self.gesture_targets.borrow().contains(&node)
+            && !self.glides.borrow().iter().any(|glide| glide.node == node)
     }
 
     /// What scrolls a picture of this document without the document.
@@ -2259,7 +2276,7 @@ impl View {
 
     /// Goes to a better place close to where scrolling ended.
     fn settle(&self) {
-        let ended = self.scrolled.borrow()[1].clone();
+        let ended = self.gesture_targets.take();
         for node in ended {
             let at = self.offset(node);
             let to = self.aim(node, Aim { from: at, to: at, is_directed: false });
@@ -3524,12 +3541,13 @@ impl Embedder for View {
 
     fn has_scrolled(&self) -> bool {
         let [scrolled, resting] = &*self.scrolled.borrow();
-        !scrolled.is_empty() || (!resting.is_empty() && self.is_at_rest())
+        !scrolled.is_empty() || resting.iter().any(|&node| self.scroll_finished(node))
     }
 
     fn take_scrolled(&self) -> [Vec<Option<NodeId>>; 2] {
         let [scrolled, resting] = &mut *self.scrolled.borrow_mut();
-        let ended = if self.is_at_rest() { std::mem::take(resting) } else { Vec::new() };
+        // Keep unfinished targets queued even on frames with no new movement.
+        let ended: Vec<_> = resting.extract_if(.., |node| self.scroll_finished(*node)).collect();
         if !ended.is_empty() && self.laid.borrow().as_ref().is_some_and(|laid| laid.movers.has_placed()) {
             // Boxes next to others may look different now.
             self.scrolls.set(self.scrolls.get() + 1);
