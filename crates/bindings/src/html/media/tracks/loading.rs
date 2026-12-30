@@ -182,7 +182,15 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str) {
         return;
     }
     if name == "src" {
+        let visible = known(cx, node).filter(|track| {
+            track.mode.get() == "showing" && track.resource.ready.get() == Ready::Loaded
+        });
         reset(cx, node);
+        // A load listener can replace the file before the next media task.
+        // Publish the remaining script cues at the paused paint checkpoint.
+        if let Some(track) = visible {
+            timeline::redraw(cx, &track);
+        }
     }
     if let Some(media) = parent(cx, node) {
         children_changed(cx, media);
@@ -206,11 +214,17 @@ pub fn cors_changed(cx: &mut Cx, media: NodeId, old: Option<&str>, new: Option<&
 
 /// Removal from the media element matters even for a detached video. Removing
 /// the video from the page leaves its tracks associated with it.
-pub fn removed(cx: &Cx, node: NodeId) {
+pub fn removed(cx: &mut Cx, node: NodeId) {
     if cx.world.document.borrow().element(node).is_some_and(|e| e.is_html("track")) {
         if let Some(track) = known(cx, node) {
             track.cues.borrow_mut().reset();
-            timeline::changed(cx, &track);
+            // Even a pending file can have visible script-created cues.
+            // Capture the owner before unlinking; sample after the mutation.
+            if track.mode.get() == "showing" {
+                timeline::redraw(cx, &track);
+            } else {
+                timeline::changed(cx, &track);
+            }
         }
         reset(cx, node);
     }

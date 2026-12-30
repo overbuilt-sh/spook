@@ -744,6 +744,55 @@ fn removing_an_adopted_loading_track_does_not_publish_its_response() {
 }
 
 #[test]
+fn track_listeners_can_replace_sources_and_remove_a_pending_replacement() {
+    let mut page = load(serve("<video></video>"), None);
+    let script = "const v = document.querySelector('video'), el = document.createElement('track');
+        const t = el.track, own = new VTTCue(2, 3, 'own'), log = [];
+        let errors = 0;
+        t.mode = 'hidden'; t.addCue(own);
+        await new Promise(done => {
+            el.onload = el.onerror = e => {
+                log.push(e.type, el.readyState, t.cues.length, t.cues[0].text);
+                if (e.type === 'error') {
+                    if (++errors > 1) return done();
+                    el.src = 'late-open.vtt';
+                    log.push(el.readyState);
+                    Promise.resolve().then(() => {
+                        log.push(el.readyState);
+                        el.remove();
+                        log.push(el.readyState, t.cues[0] === own);
+                        // Queue an error, then cancel it before the task runs.
+                        // The same node will already be loading a new generation.
+                        el.src = ''; v.append(el);
+                        Promise.resolve().then(() => {
+                            log.push(el.readyState);
+                            el.remove(); el.src = 'plain.vtt'; v.append(el);
+                        });
+                    });
+                } else if (t.cues[0].text === 'speech') {
+                    const old = t.cues[0];
+                    el.src = '';
+                    log.push(el.readyState, old.track === null, t.cues[0] === own);
+                } else {
+                    el.remove();
+                    log.push(el.readyState, t.cues.length, t.cues[0] === own);
+                    done();
+                }
+            };
+            el.src = 'closed.vtt'; v.append(el);
+        });
+        const barrier = document.createElement('track');
+        barrier.track.mode = 'hidden'; barrier.src = 'late-error.vtt';
+        await new Promise(done => { barrier.onerror = done; v.append(barrier) });
+        return [...log, el.readyState, t.mode]";
+    assert_eq!(
+        run(&mut page, script),
+        "load,2,2,speech,0,true,true,error,3,1,own,0,1,0,true,1,\
+         load,2,2,A <i>second</i> <b>cue</b>,0,1,true,0,hidden"
+    );
+}
+
+#[test]
 fn track_files_require_same_origin_or_cors_including_after_redirects() {
     let other = serve("");
     let here = serve_with_redirect("<body>", Some(other.join("open.vtt").unwrap()));
@@ -1998,6 +2047,37 @@ fn voice_styles_follow_live_speaker_and_selector_edits_inside_the_cue_clip() {
         'video.live::cue(v[voice=bob]) { color: lime }'";
     assert_eq!(cue_channels(&mut page, edit), [true, false]);
     assert_eq!(cue_channels(&mut page, "v.className = ''"), [false, false]);
+}
+
+#[test]
+fn replacing_a_paused_file_then_removing_its_pending_track_clears_each_overlay() {
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        video { display: block; width: 128px }
+        video::cue { background: transparent; color: lime }
+        video::cue(.own) { color: blue }
+        </style><video src=vp9.webm><track default kind=captions src=closed.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video'); window.el = v.querySelector('track');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.t = el.track; t.cues[0].size = 50;
+        window.own = new VTTCue(0, 1, '<c.own>Hi</c>'); own.size = 50; t.addCue(own);
+        await new Promise(done => setTimeout(done, 0));
+        window.eventsSeen = 0; el.onload = el.onerror = () => eventsSeen++;
+        return v.getVideoPlaybackQuality().totalVideoFrames";
+    let before = run(&mut page, setup);
+    assert_eq!(rendered_cue_channels(&mut page), [true, true]);
+    page.evaluate("el.src = 'late-open.vtt'").unwrap();
+    assert_eq!(rendered_cue_channels(&mut page), [false, true]);
+    assert_eq!(page.evaluate("el.readyState").unwrap(), "1");
+    page.evaluate("el.remove()").unwrap();
+    assert_eq!(rendered_cue_channels(&mut page), [false, false]);
+    let barrier = "const b = document.createElement('track');
+        b.track.mode = 'hidden'; b.src = 'late-error.vtt';
+        await new Promise(done => { b.onerror = done; v.append(b) });
+        return [eventsSeen, el.readyState, t.cues.length, t.cues[0] === own, v.paused]";
+    assert_eq!(run(&mut page, barrier), "0,0,1,true,true");
+    assert_eq!(page.evaluate("v.getVideoPlaybackQuality().totalVideoFrames").unwrap(), before);
 }
 
 #[test]
