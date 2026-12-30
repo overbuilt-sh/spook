@@ -523,6 +523,7 @@ pub(super) fn type_changed(cx: &mut Cx, node: NodeId, old: Option<&str>, new: Op
     if old == new {
         return;
     }
+    cx.world.input.field_type_changed(node, selectable(old) && selectable(new));
     cx.world.input.forget_edits(node);
     if old == "file" || new == "file" {
         files::type_changed(cx, node);

@@ -2159,6 +2159,37 @@ fn character_steps_in_rich_text_keep_script_offsets_until_the_action_succeeds() 
 }
 
 #[test]
+fn changing_a_dragged_fields_type_discards_old_word_boundaries() {
+    let none = Modifiers::default();
+    for (action, expected) in [
+        ("q.type='text'", "0,8"),
+        ("q.type='search'", "0,7"),
+        ("q.type='password'", "0,7"),
+        ("q.form.reset()", "10,10"),
+    ] {
+        let mut page = load(
+            "<form><input id=q value=abcdefghij style='width:240px;height:30px;font:inherit;border:0'></form>",
+        );
+        run(&mut page, "q.value='2028-01-31'");
+        page.click(12.0, 12.0);
+        page.mouse_pressed(12.0, 12.0, 0, none);
+        let state = "[q.selectionStart,q.selectionEnd].join()";
+        assert_eq!(run(&mut page, state), "0,4");
+        run(&mut page, action);
+        page.mouse_moved(84.0, 12.0, none);
+        page.mouse_released(84.0, 12.0, 0, none);
+        assert_eq!(run(&mut page, state), expected, "{action}");
+    }
+    let mut page =
+        load("<input id=q value=2028-01-31 style='width:240px;height:30px;font:inherit;border:0'>");
+    page.mouse_pressed(12.0, 12.0, 0, none);
+    run(&mut page, "q.type='date'");
+    page.mouse_moved(48.0, 12.0, none);
+    page.mouse_released(48.0, 12.0, 0, none);
+    assert_eq!(page.copy(false).unwrap().text, "01");
+}
+
+#[test]
 fn double_clicking_a_password_selects_the_entire_masked_value() {
     for text in ["alpha beta gamma", "x-y_z!a", "ab 🙂 é & xyz", "123 456"] {
         let mut page = load("<input id=q type=password style='width:240px;height:30px;font:inherit'>");

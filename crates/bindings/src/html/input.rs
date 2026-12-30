@@ -140,6 +140,18 @@ impl Input {
         self.history.borrow_mut().forget(node);
     }
 
+    pub(super) fn field_type_changed(&self, node: NodeId, keeps_selection: bool) {
+        let Some(mut drag) = self.field_drag.get().filter(|drag| drag.node == node) else { return };
+        // A replacement editor may retain the selection, but word boundaries
+        // from the old display no longer apply (especially after masking).
+        self.field_drag.set(if keeps_selection {
+            drag.anchor = FieldAnchor::Caret(self.anchor.get().unwrap_or(0));
+            Some(drag)
+        } else {
+            None
+        });
+    }
+
     pub(super) fn reset_edits(&self, document: &Document, node: NodeId) {
         self.forget_edits(node);
         if self.dragged_field() == Some(node) {
