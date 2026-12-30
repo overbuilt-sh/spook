@@ -1,6 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/media.html#sourcing-out-of-band-text-tracks>
 
-use super::{From, Track, Tracks, cues, kind, track_elements, track_for, track_of, tracks};
+use super::{From, Track, Tracks, cues, kind, timeline, track_elements, track_for, track_of, tracks};
 use crate::dom::events;
 use crate::embedder::{Destination, Mode, Request, Response, ResponseKind, credentials};
 use crate::html::policy;
@@ -50,11 +50,15 @@ fn attribute<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
     all.find(|a| a.namespace.is_none() && a.name == name).map(|a| a.value.as_str())
 }
 
-fn known(cx: &Cx, node: NodeId) -> Option<Rc<Track>> {
+pub(super) fn cached(cx: &Cx, node: NodeId, key: &str) -> Option<Value> {
     let object = cx.world.wrapper(node)?;
     let platform = cx.world.platform(cx.vm, object.into())?;
-    let (_, track) = platform.cache.borrow().iter().find(|(name, _)| *name == "track").copied()?;
-    cx.state_of(track)
+    let (_, value) = platform.cache.borrow().iter().find(|(name, _)| *name == key).copied()?;
+    Some(value)
+}
+
+fn known(cx: &Cx, node: NodeId) -> Option<Rc<Track>> {
+    cx.state_of(cached(cx, node, "track")?)
 }
 
 fn cancel(cx: &Cx, track: &Track) {
@@ -72,12 +76,22 @@ fn reset(cx: &Cx, node: NodeId) {
         cancel(cx, &track);
         if track.resource.ready.replace(Ready::None) == Ready::Loaded {
             track.cues.borrow_mut().clear_file();
+            timeline::changed(cx, &track);
         }
     }
 }
 
+fn change_mode(cx: &Cx, track: &Track, mode: &'static str) {
+    if (track.mode.replace(mode) == "disabled") != (mode == "disabled") {
+        if mode == "disabled" {
+            track.cues.borrow_mut().reset();
+        }
+        timeline::changed(cx, track);
+    }
+}
+
 pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
-    track.mode.set(mode);
+    change_mode(cx, track, mode);
     let From::Element(element) = track.from else { return };
     track.resource.explicit.set(true);
     if mode == "disabled" {
@@ -116,6 +130,10 @@ pub fn cors_changed(cx: &mut Cx, media: NodeId, old: Option<&str>, new: Option<&
 /// the video from the page leaves its tracks associated with it.
 pub fn removed(cx: &Cx, node: NodeId) {
     if cx.world.document.borrow().element(node).is_some_and(|e| e.is_html("track")) {
+        if let Some(track) = known(cx, node) {
+            track.cues.borrow_mut().reset();
+            timeline::changed(cx, &track);
+        }
         reset(cx, node);
     }
 }
@@ -218,7 +236,7 @@ fn select(cx: &mut Cx, media: NodeId, list: &Tracks) {
                 }
                 _ => "disabled",
             };
-            track.mode.set(mode);
+            change_mode(cx, &track, mode);
         }
         if track.mode.get() == "disabled" {
             cancel(cx, &track);
@@ -226,6 +244,8 @@ fn select(cx: &mut Cx, media: NodeId, list: &Tracks) {
             start(cx, media, node, object, &track.resource);
         }
     }
+    // Reattaching a track may also bring script-created cues with it.
+    timeline::children_changed(cx, media);
 }
 
 fn start(cx: &mut Cx, media: NodeId, node: NodeId, object: Value, resource: &Resource) {

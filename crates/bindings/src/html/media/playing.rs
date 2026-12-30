@@ -6,6 +6,7 @@ use super::Failure as Error;
 use super::controls::Look;
 use super::parts::{self, Known};
 use super::source::{self, Source};
+use super::tracks::timeline;
 use crate::cssom::observers;
 use crate::dom::{events, mutation};
 use crate::embedder::{Destination, Mode, Request, credentials};
@@ -42,9 +43,10 @@ const MAX_FILE: u64 = 150 << 20;
 
 /// An element with something to play, or that was asked about that.
 pub struct Media {
-    node: NodeId,
-    object: ObjectId,
-    realm: u32,
+    pub(super) node: NodeId,
+    pub(super) object: ObjectId,
+    pub(super) realm: u32,
+    pub(super) cues: timeline::Timeline,
     pub network: Cell<u8>,
     pub ready: Cell<Ready>,
     pub address: RefCell<String>,
@@ -338,6 +340,7 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         node,
         object,
         realm: cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm,
+        cues: timeline::Timeline::default(),
         network: Cell::new(EMPTY),
         ready: Cell::new(Ready::Nothing),
         address: RefCell::default(),
@@ -392,6 +395,9 @@ fn has_attribute(cx: &Cx, node: NodeId, name: &str) -> bool {
 
 /// An element with something to play came into a document.
 pub fn connected(cx: &mut Cx, node: NodeId) {
+    if let Some(media) = cx.world.players.of(node) {
+        timeline::schedule(cx, &media);
+    }
     let is_new = cx.world.players.of(node).is_none_or(|media| media.network.get() == EMPTY);
     if is_new
         && (has_attribute(cx, node, "src") || first_source(cx, node, None).is_some())
@@ -424,7 +430,11 @@ pub fn find_new(cx: &mut Cx, new: &[NodeId]) {
 
 /// It was taken out, and may be put in elsewhere.
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
-    let Some(media) = cx.world.players.of(node).filter(|media| !media.is_paused.get()) else { return };
+    let Some(media) = cx.world.players.of(node) else { return };
+    timeline::reset(cx, &media);
+    if media.is_paused.get() {
+        return;
+    }
     queue_microtask(cx, vec![media.object.into()], |cx, values| {
         let Some(node) = cx.node_of(values[0]) else { return };
         if !cx.world.document.borrow().is_connected(node)
@@ -515,7 +525,7 @@ fn first_source(cx: &Cx, node: NodeId, after: Option<NodeId>) -> Option<NodeId> 
 // Events.
 
 /// Runs something as a task, if the element still belongs to an open window.
-fn later(cx: &Cx, media: &Rc<Media>, run: impl FnOnce(&mut Cx, &Rc<Media>) + 'static) {
+pub(super) fn later(cx: &Cx, media: &Rc<Media>, run: impl FnOnce(&mut Cx, &Rc<Media>) + 'static) {
     later_in(&cx.world, media, run);
 }
 
@@ -543,6 +553,7 @@ pub fn fire_soon(cx: &Cx, media: &Rc<Media>, name: &'static str) {
 /// <https://html.spec.whatwg.org/multipage/media.html#media-element-load-algorithm>
 pub fn load(cx: &mut Cx, media: &Rc<Media>) {
     let network = media.network.get();
+    timeline::reset(cx, media);
     // What is still on its way about the old one does not count anymore, except
     // for those that wait for it.
     media.run.set(media.run.get() + 1);
@@ -1107,18 +1118,30 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             }
         }
         News::Started { size, has_sound } => {
+            let run = media.run.get();
             media.has_sound.set(Some(has_sound));
             media.size.set(size);
             media.ready.set(Ready::Metadata);
             fire(cx, media, "durationchange");
+            if run != media.run.get() {
+                return;
+            }
             if size.is_some() {
                 show(cx, media);
                 fire(cx, media, "resize");
+                if run != media.run.get() {
+                    return;
+                }
             }
             fire(cx, media, "loadedmetadata");
+            if run != media.run.get() {
+                return;
+            }
             let start = media.start.take();
-            if start > 0.0 {
+            if start > 0.0 && !media.is_seeking.get() {
                 seek(cx, media, start);
+            } else {
+                timeline::update(cx, media, true);
             }
             hear_it(cx, media);
         }
@@ -1130,37 +1153,65 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
         News::Ready(ready) => set_ready(cx, media, ready),
         News::Picture => cx.view_of(media.node).surface_changed(),
         News::Time => fire(cx, media, "timeupdate"),
+        News::Cue => {
+            timeline::update(cx, media, false);
+        }
         News::Done(..) => {}
         News::Seeked => {
-            media.is_seeking.set(false);
-            media.note_played(media.is_playing());
-            fetch_on(cx, media);
-            fire(cx, media, "timeupdate");
-            fire(cx, media, "seeked");
-        }
-        News::Ended => {
-            if has_attribute(cx, media.node, "loop") {
-                return seek(cx, media, 0.0);
-            }
-            media.note_played(false);
-            fire(cx, media, "timeupdate");
-            // A script may have gone elsewhere.
-            if !media.has_ended() {
+            if media.with(Player::is_seeking) == Some(true) || !media.is_seeking.replace(false) {
                 return;
             }
-            if !media.is_paused.replace(true) {
-                media.with(Player::pause);
-                hear_it(cx, media);
-                fire(cx, media, "pause");
-                reject_plays(cx, media, "AbortError", "It ended");
+            media.note_played(media.is_playing());
+            fetch_on(cx, media);
+            timeline::seeked(cx, media);
+            timeline::after(cx, media, |cx, media| {
+                let run = media.run.get();
+                fire(cx, media, "timeupdate");
+                if media.run.get() == run && !media.is_seeking.get() {
+                    fire(cx, media, "seeked");
+                }
+            });
+        }
+        News::Ended => {
+            if media.is_seeking.get() || !media.has_ended() {
+                return;
             }
-            fire(cx, media, "ended");
+            let paused = timeline::update(cx, media, false);
+            timeline::after(cx, media, move |cx, media| ended(cx, media, paused));
         }
         News::Failed(Failure::Unsupported(why)) => unplayable(cx, media, why.0),
         News::Load(part) => load_part(cx, media, part),
         News::Failed(Failure::Lost(why)) => fail(cx, media, NETWORK, why.0),
         News::Failed(Failure::Decode(why)) => fail(cx, media, DECODE, why.0),
     }
+}
+
+fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
+    let run = media.run.get();
+    let still_ended = || media.run.get() == run && !media.is_seeking.get() && media.has_ended();
+    if !still_ended() {
+        return;
+    }
+    if !media.is_paused.get() && has_attribute(cx, media.node, "loop") {
+        return seek(cx, media, 0.0);
+    }
+    media.note_played(false);
+    if !paused_by_cue {
+        fire(cx, media, "timeupdate");
+        if !still_ended() {
+            return;
+        }
+    }
+    if !media.is_paused.replace(true) {
+        media.with(Player::pause);
+        hear_it(cx, media);
+        fire(cx, media, "pause");
+        if !still_ended() {
+            return;
+        }
+        reject_plays(cx, media, "AbortError", "It ended");
+    }
+    fire(cx, media, "ended");
 }
 
 /// <https://html.spec.whatwg.org/multipage/media.html#ready-states>
@@ -1274,7 +1325,9 @@ fn start(cx: &mut Cx, media: &Rc<Media>) {
         seek(cx, media, 0.0);
     }
     let is_ready = media.ready.get() >= Ready::Future;
-    if media.is_paused.replace(false) {
+    if media.is_paused.get() {
+        timeline::starting(cx, media);
+        media.is_paused.set(false);
         hide_poster(cx, media);
         fire_soon(cx, media, "play");
         if is_ready {
@@ -1318,13 +1371,16 @@ pub fn pause(cx: &mut Cx, media: &Rc<Media>) {
     }
     media.note_played(false);
     media.with(Player::pause);
+    timeline::schedule(cx, media);
     let promises = media.promises.take();
     let (window, own) = (cx.world.window_of(media.realm), media.clone());
     let run = media.run.get();
     cx.world.queue_for(Some(&window), promises, move |cx, promises| {
         if own.run.get() == run {
             fire(cx, &own, "timeupdate");
-            fire(cx, &own, "pause");
+            if own.run.get() == run {
+                fire(cx, &own, "pause");
+            }
         }
         reject_all(cx, promises, "AbortError", "It was paused");
     });
@@ -1363,7 +1419,9 @@ pub fn seek(cx: &mut Cx, media: &Rc<Media>, to: f64) {
     let end = media.seekable().last().map_or(0.0, |range| range[1]);
     let to = to.clamp(0.0, end);
     fire_soon(cx, media, "seeking");
-    media.with(|player| player.seek(nanos(to)));
+    let to = nanos(to);
+    timeline::seeking(media, seconds(to));
+    media.with(|player| player.seek(to));
     fetch_on(cx, media);
 }
 

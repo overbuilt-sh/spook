@@ -110,6 +110,21 @@ impl Clock {
         now.checked_add(if time > inner.limit { left.max(SOON) } else { left })
     }
 
+    /// A cue can shorten the player's usual wait, but only while the clock
+    /// can reach it. In particular, do not poll for the sound card to start.
+    pub fn until_cue(&self, time: Nanos, now: Instant) -> Option<Duration> {
+        let inner = lock(&self.0);
+        let since = inner.since.filter(|_| inner.is_running)?;
+        if time > inner.limit && (!inner.is_led_by_sound() || inner.now(now) >= inner.limit) {
+            return None;
+        }
+        // The card can have queued sound for a future instant. Count from
+        // when it will be heard, even if the next block has yet to arrive.
+        let left = time.saturating_sub(inner.at).max(0);
+        let due = since.checked_add(Duration::from_nanos((left as f64 / inner.rate) as u64))?;
+        Some(due.saturating_duration_since(now).max(SOON))
+    }
+
     pub fn jump(&self, to: Nanos) {
         let mut inner = lock(&self.0);
         inner.at = to;
@@ -227,6 +242,26 @@ mod tests {
 
     fn ms(count: u64) -> Duration {
         Duration::from_millis(count)
+    }
+
+    #[test]
+    fn cue_deadlines_sleep_until_the_clock_can_advance() {
+        let (clock, start) = (Clock::default(), Instant::now());
+        clock.set_limit(SECOND);
+        assert_eq!(clock.until_cue(100 * MS, start), None);
+        clock.run(true, start);
+        clock.set_rate(2.0, start);
+        assert_eq!(clock.until_cue(100 * MS, start), Some(ms(50)));
+        assert_eq!(clock.until_cue(2 * SECOND, start), None);
+        clock.run(false, start + ms(10));
+        assert_eq!(clock.until_cue(100 * MS, start + ms(20)), None);
+        clock.use_sound(20 * MS);
+        clock.run(true, start + ms(20));
+        assert_eq!(clock.until_cue(100 * MS, start + ms(30)), None);
+        clock.add_sound(&[[0.5; 2]; 480]);
+        clock.mix_into(&mut [[0.0; 2]; 480], start + ms(50));
+        assert_eq!(clock.until_cue(100 * MS, start + ms(30)), Some(ms(60)));
+        assert_eq!(clock.until_cue(100 * MS, start + ms(80)), None);
     }
 
     #[test]

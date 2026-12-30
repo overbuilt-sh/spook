@@ -2,6 +2,7 @@
 
 mod cues;
 mod loading;
+pub(super) mod timeline;
 mod vtt;
 
 use crate::cssom::sheets::Items;
@@ -53,17 +54,20 @@ impl Track {
         Self { from, mode: Cell::new(mode), cues: RefCell::default(), resource: loading::Resource::default() }
     }
 
+    fn owner(&self, cx: &Cx) -> Option<NodeId> {
+        match self.from {
+            From::Script { media, .. } => cx.node_of(media),
+            From::Element(element) => cx.world.document.borrow().parent(cx.node_of(element)?),
+        }
+    }
+
     /// A default start position set before metadata arrives is not playback.
     fn position(&self, cx: &Cx) -> Option<f64> {
         if self.mode.get() == "disabled" {
             return None;
         }
-        let node = match self.from {
-            From::Script { media, .. } => cx.node_of(media)?,
-            From::Element(element) => cx.world.document.borrow().parent(cx.node_of(element)?)?,
-        };
-        let media = cx.world.players.of(node)?;
-        (media.ready.get() >= Ready::Metadata).then(|| media.position())
+        let media = cx.world.players.of(self.owner(cx)?)?;
+        (media.ready.get() >= Ready::Metadata && timeline::attached(cx, &media)).then(|| media.position())
     }
 }
 

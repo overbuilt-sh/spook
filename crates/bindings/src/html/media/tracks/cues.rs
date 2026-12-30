@@ -1,13 +1,21 @@
 //! A track owns its cues. Both of its live `TextTrackCueList`s read from here.
 
-use super::Track;
 use super::vtt::{Cue, Region};
+use super::{Track, timeline};
 use crate::cssom::sheets::Items;
 use crate::webidl::Member::{ArrayLike, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_html::webvtt;
 use spook_js::{JsResult, Tracer, Value};
 use std::rc::Rc;
+
+pub(super) type Key = (f64, f64, u64);
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub(super) enum Boundary {
+    Enter,
+    Exit,
+}
 
 #[derive(Clone)]
 struct Entry {
@@ -17,12 +25,16 @@ struct Entry {
     order: u64,
     /// A script moving or re-adding a cue takes it out of the file.
     from_file: bool,
+    /// The last timeline sample, independent of reads of `activeCues`.
+    active: bool,
+    /// Do not count an addition or timing edit as a playback crossing.
+    edited: bool,
 }
 
 impl Entry {
     /// Earlier starts first, then later ends first, then insertion order:
     /// <https://html.spec.whatwg.org/multipage/media.html#text-track-cue-order>
-    fn key(&self) -> (f64, f64, u64) {
+    fn key(&self) -> Key {
         (self.cue.start.get(), -self.cue.end.get(), self.order)
     }
 }
@@ -32,6 +44,12 @@ pub(super) struct Collection {
     ordered: Vec<Entry>,
     next: u64,
     active: Option<Active>,
+    /// Indices in end time order, rebuilt once after a group of edits.
+    ends: Option<Vec<usize>>,
+    last: Option<f64>,
+    /// A point cue exactly at a seek destination waits for playback.
+    include_start: bool,
+    pub(super) generation: u64,
 }
 
 /// A snapshot valid until the next start, end, backwards seek or list change.
@@ -47,10 +65,21 @@ impl Collection {
         self.ordered.iter().for_each(|entry| tracer.value(entry.object));
         let active = self.active.as_ref().map_or(0, |set| set.entries.capacity());
         tracer.add_bytes((self.ordered.capacity() + active) * size_of::<Entry>());
+        tracer.add_bytes(self.ends.as_ref().map_or(0, |ends| ends.capacity() * size_of::<usize>()));
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.last = None;
+        self.generation += 1;
+    }
+
+    fn changed(&mut self) {
+        self.active = None;
+        self.ends = None;
     }
 
     pub(super) fn clear_file(&mut self) {
-        self.active = None;
+        self.changed();
         self.ordered.retain(|entry| {
             if entry.from_file {
                 entry.cue.track.set(Value::Null);
@@ -61,15 +90,99 @@ impl Collection {
 
     fn take(&mut self, object: Value) -> Option<Entry> {
         let index = self.ordered.iter().position(|entry| entry.object == object)?;
-        self.active = None;
+        self.changed();
         Some(self.ordered.remove(index))
     }
 
     fn insert(&mut self, entry: Entry) {
         let key = entry.key();
         let index = self.ordered.partition_point(|other| other.key() < key);
-        self.active = None;
+        self.changed();
         self.ordered.insert(index, entry);
+    }
+
+    /// The key includes an insertion number. A removed and re-added cue cannot
+    /// inherit an old event, even if its times and object are identical.
+    pub(super) fn target(&self, key: Key) -> Option<Value> {
+        let i = self.ordered.binary_search_by(|entry| entry.key().partial_cmp(&key).unwrap()).ok()?;
+        Some(self.ordered[i].object)
+    }
+
+    /// Visit only crossed boundaries during uninterrupted playback. A seek or
+    /// an edit compares the old flags with the new membership instead.
+    pub(super) fn advance(
+        &mut self,
+        cx: &mut Cx,
+        time: f64,
+        jump: bool,
+        mut event: impl FnMut(Key, Boundary),
+    ) -> JsResult<(f64, bool)> {
+        let last = self.last;
+        let from = last.filter(|&at| !jump && time > at);
+        let include = self.include_start;
+        let crossed = |start| from.is_some_and(|at| start > at || include && start == at);
+        let mut pause = false;
+        let mut steps = 0usize;
+        let mut visit = |entry: &mut Entry| -> JsResult<()> {
+            if steps.is_multiple_of(128) {
+                cx.vm.check_budget()?;
+            }
+            steps += 1;
+            let (start, end) = (entry.cue.start.get(), entry.cue.end.get());
+            let active = start <= time && time < end;
+            let was = last.is_some() && entry.active;
+            let normal = from.is_some() && !entry.edited;
+            let missed = normal && !was && !active && start <= time && crossed(start);
+            if active && !was || missed {
+                event(entry.key(), Boundary::Enter);
+            }
+            if was && !active || missed {
+                pause |= normal && entry.cue.pause.get();
+                event(entry.key(), Boundary::Exit);
+            }
+            entry.active = active;
+            entry.edited = false;
+            Ok(())
+        };
+        let entries = &mut self.ordered;
+        if let (Some(at), Some(ends)) = (from, &self.ends) {
+            let first = entries.partition_point(|entry| !crossed(entry.cue.start.get()));
+            for entry in entries[first..].iter_mut().take_while(|entry| entry.cue.start.get() <= time) {
+                visit(entry)?;
+            }
+            let first = ends.partition_point(|&i| entries[i].cue.end.get() <= at);
+            for &i in &ends[first..] {
+                let entry = &mut entries[i];
+                if entry.cue.end.get() > time {
+                    break;
+                }
+                if !crossed(entry.cue.start.get()) {
+                    visit(entry)?;
+                }
+            }
+        } else if self.ends.is_none() || last != Some(time) {
+            for entry in &mut *entries {
+                visit(entry)?;
+            }
+        }
+        let ends = self.ends.get_or_insert_with(|| {
+            let mut ends: Vec<_> = (0..entries.len())
+                .filter(|&i| entries[i].cue.end.get() > entries[i].cue.start.get())
+                .collect();
+            let end = |i: usize| entries[i].cue.end.get();
+            ends.sort_unstable_by(|&a, &b| end(a).partial_cmp(&end(b)).unwrap());
+            ends
+        });
+        self.last = Some(time);
+        self.include_start = jump || last.is_none() || from.is_none() && include;
+        let start = entries.partition_point(|entry| {
+            let (start, end) = (entry.cue.start.get(), entry.cue.end.get());
+            start < time || start == time && (!self.include_start || end > time)
+        });
+        let end = ends.partition_point(|&i| entries[i].cue.end.get() <= time);
+        let next_start = entries.get(start).map_or(f64::INFINITY, |entry| entry.cue.start.get());
+        let next_end = ends.get(end).map_or(f64::INFINITY, |&i| entries[i].cue.end.get());
+        Ok((next_start.min(next_end), pause))
     }
 
     fn active(&mut self, time: f64) -> &[Entry] {
@@ -119,17 +232,19 @@ pub(super) fn load(cx: &mut Cx, track: &Track, owner: Value, file: webvtt::File)
         let object = cx.world.create(cx.vm, interface, None, cue.clone(), None);
         let object = cx.vm.keep(object.into());
         cue.track.set(owner);
-        entries.push(Entry { object, cue, order, from_file: true });
+        entries.push(Entry { object, cue, order, from_file: true, active: false, edited: true });
         order += 1;
     }
     cx.vm.give_way()?;
     let mut cues = track.cues.borrow_mut();
-    cues.active = None;
+    cues.changed();
     cues.next = order;
     cues.ordered.extend(entries);
     // Files can be in reverse order. Inserting each entry separately could
     // move the entire list once per cue. All times are finite.
     cues.ordered.sort_unstable_by(|a, b| a.key().partial_cmp(&b.key()).unwrap());
+    drop(cues);
+    timeline::changed(cx, track);
     Ok(())
 }
 
@@ -138,9 +253,12 @@ pub(super) fn load(cx: &mut Cx, track: &Track, owner: Value, file: webvtt::File)
 pub(super) fn retime(cx: &Cx, cue: &Cue) {
     if let Some(track) = cx.state_of::<Track>(cue.track.get()) {
         let mut cues = track.cues.borrow_mut();
-        if let Some(entry) = cues.take(cx.this) {
+        if let Some(mut entry) = cues.take(cx.this) {
+            entry.edited = true;
             cues.insert(entry);
         }
+        drop(cues);
+        timeline::changed(cx, &track);
     }
 }
 
@@ -150,12 +268,15 @@ pub(super) fn add(cx: &mut Cx) -> JsResult {
     let track = cx.state::<Track>()?;
     if let Some(old) = cx.state_of::<Track>(cue.track.get()) {
         old.cues.borrow_mut().take(object);
+        timeline::changed(cx, &old);
     }
     cue.track.set(cx.this);
     let mut cues = track.cues.borrow_mut();
     let order = cues.next;
     cues.next += 1;
-    cues.insert(Entry { object, cue, order, from_file: false });
+    cues.insert(Entry { object, cue, order, from_file: false, active: false, edited: true });
+    drop(cues);
+    timeline::changed(cx, &track);
     Ok(Value::Undefined)
 }
 
@@ -168,6 +289,7 @@ pub(super) fn remove(cx: &mut Cx) -> JsResult {
     }
     track.cues.borrow_mut().take(object);
     cue.track.set(Value::Null);
+    timeline::changed(cx, &track);
     Ok(Value::Undefined)
 }
 

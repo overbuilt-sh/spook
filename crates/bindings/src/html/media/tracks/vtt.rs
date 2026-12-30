@@ -69,7 +69,7 @@ pub(super) struct Cue {
     pub(super) id: RefCell<JsString>,
     pub(super) start: Cell<f64>,
     pub(super) end: Cell<f64>,
-    pause: Cell<bool>,
+    pub(super) pause: Cell<bool>,
     region: Cell<Value>,
     vertical: Keyword,
     snap: Cell<bool>,
