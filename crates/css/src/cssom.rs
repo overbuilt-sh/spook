@@ -706,6 +706,7 @@ fn size(value: &Size, auto: &str) -> String {
         Size::MinContent => "min-content".to_owned(),
         Size::MaxContent => "max-content".to_owned(),
         Size::FitContent => "fit-content".to_owned(),
+        Size::FitContentLimit(limit) => format!("fit-content({})", length(limit)),
         Size::Stretch => "stretch".to_owned(),
         Size::Fixed(fixed) => length(fixed),
     }

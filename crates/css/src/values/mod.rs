@@ -287,6 +287,8 @@ pub enum Size {
     MaxContent,
     /// As wide as the content, up to the space there is.
     FitContent,
+    /// Fit the margin box to the argument instead of the available space.
+    FitContentLimit(LengthPercentage),
     /// All the space there is, margins included.
     Stretch,
     Fixed(LengthPercentage),
@@ -317,7 +319,7 @@ impl Size {
     }
 
     pub fn has_percentage(&self) -> bool {
-        matches!(self, Self::Fixed(length) if length.has_percentage())
+        matches!(self, Self::Fixed(length) | Self::FitContentLimit(length) if length.has_percentage())
     }
 }
 

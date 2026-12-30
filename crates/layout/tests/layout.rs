@@ -1256,6 +1256,39 @@ fn flex_rows_fit_their_content_and_stretch() {
 }
 
 #[test]
+fn fit_content_argument_sizes_the_margin_box() {
+    let width = |rule: &str| {
+        let css = format!("#t{{{rule}}}");
+        boxes(&css, "<div id=t>aaaa bbbb cccc</div>", "t")[0][2]
+    };
+    assert_eq!(width("width:fit-content(10px)"), 40.0);
+    assert_eq!(width("width:fit-content(90%)"), 140.0);
+    assert_eq!(width("width:fit-content(50%);margin-right:10%;padding-left:10px"), 80.0);
+    assert_eq!(width("width:fit-content(100px);padding:0 10px;box-sizing:border-box"), 100.0);
+    assert_eq!(width("width:10px;min-width:fit-content(50%)"), 100.0);
+    assert_eq!(width("width:180px;max-width:fit-content(calc(50% - 10px))"), 90.0);
+    assert_eq!(width("width:65px;width:fit-content(-1px)"), 65.0);
+    assert_eq!(width("width:65px;width:fit-content(20px 30px)"), 65.0);
+    let html = "<div id=a>aaaa bbbb cccc</div>";
+    assert_eq!(flex("#a{flex-basis:fit-content(50%);margin-left:10px}", html)[0][2], 90.0);
+}
+
+#[test]
+fn fit_content_argument_contributes_to_intrinsic_widths() {
+    let outer = |size: &str, rule: &str| {
+        let css = format!("#t{{width:{size}}} p{{{rule}}}");
+        boxes(&css, "<div id=t><p>aaaa bbbb cccc</p></div>", "t")[0][2]
+    };
+    for size in ["min-content", "max-content"] {
+        assert_eq!(outer(size, "width:fit-content(90px);margin-left:10px;padding-right:10px"), 90.0);
+        assert_eq!(outer(size, "width:10px;min-width:fit-content(50%)"), 40.0);
+        assert_eq!(outer(size, "width:180px;max-width:fit-content(50%)"), 140.0);
+    }
+    assert_eq!(outer("min-content", "width:fit-content(50%)"), 40.0);
+    assert_eq!(outer("max-content", "width:fit-content(50%)"), 140.0);
+}
+
+#[test]
 fn flex_intrinsic_widths_and_bases() {
     let html = "<div id=a>aaaa bb</div>";
     let width = |css: &str| flex(css, html)[0][2];

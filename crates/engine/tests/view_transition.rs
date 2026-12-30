@@ -53,8 +53,7 @@ fn view_transition_computed_styles() {
 
 #[test]
 fn view_transition_animation_targets_keep_their_names() {
-    let result = run(
-        r#"const root = document.documentElement;
+    let result = run(r#"const root = document.documentElement;
         const animate = pseudoElement => root.animate(
             {transform: ['translateX(0px)', 'translateX(100px)']}, {duration: 10000, pseudoElement});
         const find = pseudoElement => root.getAnimations({pseudoElement});
@@ -69,8 +68,7 @@ fn view_transition_animation_targets_keep_their_names() {
                  find('::view-transition-old(Hero)')[0] === first);
         first.cancel();
         second.cancel();
-        log.push('done')"#,
-    );
+        log.push('done')"#);
     assert_eq!(
         result,
         "::view-transition-group(Hero),::view-transition-group(hero),true,true,0,::view-transition-old(Hero),0,true,done"
@@ -79,16 +77,14 @@ fn view_transition_animation_targets_keep_their_names() {
 
 #[test]
 fn view_transition_animation_requires_one_concrete_target() {
-    let result = run(
-        "const effect = new KeyframeEffect(document.documentElement, [], {
+    let result = run("const effect = new KeyframeEffect(document.documentElement, [], {
              pseudoElement: '::view-transition-image-pair( card )'
          });
          for (const value of ['(*)', '()', '(a b)', '(initial)', '(card.extra)', '(card):only-child']) {
              try { effect.pseudoElement = '::view-transition-new' + value }
              catch (error) { log.push(error.name) }
          }
-         log.push(effect.pseudoElement, 'done')",
-    );
+         log.push(effect.pseudoElement, 'done')");
     assert_eq!(
         result,
         "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,::view-transition-image-pair(card),done"

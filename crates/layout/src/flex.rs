@@ -500,6 +500,7 @@ impl Layout<'_> {
             let content = match size {
                 Size::MinContent => self.intrinsic(node, Intrinsic::Min),
                 Size::MaxContent => self.intrinsic(node, Intrinsic::Max),
+                Size::FitContentLimit(limit) => self.fit_width(node, limit, width, horizontal),
                 _ => self.fit_content(node, available),
             };
             content + horizontal
