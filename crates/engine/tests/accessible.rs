@@ -48,6 +48,89 @@ fn scroll_region_focusability_tracks_layout() {
 }
 
 #[test]
+fn accessible_links_and_summaries_stop_when_focus_listeners_invalidate_the_action() {
+    for (html, role) in [
+        ("<a id=q href='#next'>Next</a>", Role::Link),
+        ("<details id=d><summary id=q>Next</summary>Body</details>", Role::HtmlSummary),
+    ] {
+        for action in [
+            "q.remove()",
+            "group.inert=true",
+            "q.setAttribute('aria-disabled','true')",
+            "group.setAttribute('aria-disabled','true')",
+            "other.focus()",
+            "other.focus(); q.focus()",
+        ] {
+            let mut page = Page::new(400.0, 240.0);
+            let body = format!("<div id=group>{html}</div><button id=other>Other</button>");
+            page.load_html(&body, None);
+            page.wait();
+            let mut tree = Tree::default();
+            follow(&mut page, &mut tree);
+            let id = tree.nodes().find(|n| n.role == role).unwrap().id;
+            let setup = format!(
+                "let clicks=0; q.onclick=e=>{{clicks++;e.preventDefault()}};
+                 q.onfocus=()=>{{q.onfocus=null;{action}}}"
+            );
+            page.evaluate(&setup).unwrap();
+            page.assist(id, &Assist::Press);
+            assert_eq!(page.evaluate("clicks").unwrap(), "0", "{html}: {action}");
+        }
+    }
+}
+
+#[test]
+fn accessible_link_rechecks_href_and_preserves_cancelable_trusted_clicks() {
+    let mut page = Page::new(400.0, 240.0);
+    page.load_html("<a id=q href='#one'>Go</a><input id=other>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|n| n.role == Role::Link).unwrap().id;
+    let setup = "let log=[]; q.onclick=e=>{log.push(e.isTrusted,e.cancelable);e.preventDefault()};
+                 q.onfocus=()=>q.removeAttribute('href')";
+    page.evaluate(setup).unwrap();
+    page.assist(id, &Assist::Press);
+    page.evaluate("other.focus(); q.href='#one'; q.onfocus=()=>q.href='#two'").unwrap();
+    page.assist(id, &Assist::Press);
+    assert_eq!(page.evaluate("log.length").unwrap(), "0");
+    page.evaluate("q.onfocus=null").unwrap();
+    page.assist(id, &Assist::Press);
+    assert_eq!(page.evaluate("[log.join(),location.hash].join()").unwrap(), "true,true,");
+}
+
+#[test]
+fn accessible_summary_keeps_the_original_disclosure_and_respects_click_listeners() {
+    for (event, action, expected) in [
+        ("focus", "other.appendChild(q)", "0,false,false"),
+        ("focus", "d.insertBefore(document.createElement('summary'),q)", "0,false,false"),
+        ("focus", "d.open=true", "0,true,false"),
+        ("click", "box.appendChild(q)", "1,false,false"),
+        ("click", "e.preventDefault()", "1,false,false"),
+        ("click", "", "1,true,false"),
+    ] {
+        let mut page = Page::new(400.0, 240.0);
+        page.load_html(
+            "<details id=d><summary id=q>More</summary>Body</details>
+             <details id=other></details><div id=box></div>",
+            None,
+        );
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|n| n.role == Role::HtmlSummary && n.name == "More").unwrap().id;
+        let setup = format!(
+            "let clicks=0; q.addEventListener('click',()=>clicks++);
+             q.addEventListener('{event}',e=>{{{action}}})"
+        );
+        page.evaluate(&setup).unwrap();
+        page.assist(id, &Assist::Press);
+        let state = "[clicks,d.open,other.open||box.hasAttribute('open')].join()";
+        assert_eq!(page.evaluate(state).unwrap(), expected, "{event}: {action}");
+    }
+}
+
+#[test]
 fn accessible_form_buttons_abandon_stale_actions_before_click() {
     for (control, listener) in [
         ("<button id=q>Go</button>", "q.setAttribute('form','g')"),

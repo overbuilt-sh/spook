@@ -87,9 +87,26 @@ pub(super) fn button_kind(doc: &spook_dom::Document, node: NodeId) -> Option<&'s
 }
 
 pub(super) fn focus_button(cx: &mut Cx, node: NodeId) -> bool {
+    focus_action(cx, node, |doc| {
+        let kind = button_kind(doc, node)?;
+        let form = if matches!(kind, "submit" | "image" | "reset") {
+            forms::owner(doc, node)
+        } else {
+            None
+        };
+        Some((kind, form))
+    })
+}
+
+// Moving focus runs blur and focus listeners. Only dispatch the click if
+// the original action is still available in the same document.
+fn focus_action<T: PartialEq>(
+    cx: &mut Cx,
+    node: NodeId,
+    action: impl Fn(&spook_dom::Document) -> Option<T>,
+) -> bool {
     let target = |cx: &Cx| {
         let doc = cx.world.document.borrow();
-        let kind = button_kind(&doc, node)?;
         if !doc.is_connected(node)
             || doc.is_disabled(node)
             || doc.is_inert(node)
@@ -97,12 +114,7 @@ pub(super) fn focus_button(cx: &mut Cx, node: NodeId) -> bool {
         {
             return None;
         }
-        let form = if matches!(kind, "submit" | "image" | "reset") {
-            forms::owner(&doc, node)
-        } else {
-            None
-        };
-        Some((doc.owner(node), kind, form))
+        Some((doc.owner(node), action(&doc)?))
     };
     let Some(before) = target(cx) else { return false };
     let focused = cx.world.document.borrow().interaction().focused == Some(node);
@@ -112,6 +124,7 @@ pub(super) fn focus_button(cx: &mut Cx, node: NodeId) -> bool {
         && cx.world.document.borrow().interaction().focused == Some(node)
         && cx.world.input.focus_revision.get() == revision.wrapping_add(u64::from(!focused))
         && input::reachable(cx, node)
+        && focus::is_focusable(cx, node)
 }
 
 fn press(cx: &mut Cx, node: NodeId) {
@@ -121,6 +134,34 @@ fn press(cx: &mut Cx, node: NodeId) {
         if button_kind(&document, node).is_some() {
             drop(document);
             if focus_button(cx, node) {
+                activation::press(cx, node);
+            }
+            return;
+        }
+        if element.is_html("summary") {
+            drop(document);
+            if focus_action(cx, node, |doc| {
+                if !focus::is_details_summary(doc, node) {
+                    return None;
+                }
+                let details = doc.parent(node)?;
+                Some((details, doc.element(details)?.attr("open").is_some()))
+            }) {
+                activation::press(cx, node);
+            }
+            return;
+        }
+        if (element.name == "a" || element.is_html("area")) && element.link().is_some() {
+            // Image-map areas may have no layout box of their own.
+            let area = element.is_html("area");
+            drop(document);
+            let available = if area && !focus::is_focusable(cx, node) {
+                let doc = cx.world.document.borrow();
+                doc.is_connected(node) && !doc.is_inert(node) && !disabled_by_author(&doc, node)
+            } else {
+                focus_action(cx, node, |doc| doc.element(node)?.link().map(str::to_owned))
+            };
+            if available {
                 activation::press(cx, node);
             }
             return;
