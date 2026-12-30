@@ -1297,7 +1297,10 @@ impl Layout<'_> {
             }
             (BoxContent::Captioned(parts), _) => alone(&|| self.captioned_intrinsic(parts, intrinsic)),
             (BoxContent::Turned(inner, _), _) => match is_turned {
-                true => alone(&|| self.turned_width(node, inner)),
+                true => {
+                    self.relied.set(true);
+                    alone(&|| self.turned_width(node, inner, height))
+                }
                 false => self.turned_length(inner, intrinsic),
             },
             (BoxContent::Parts(_) | BoxContent::Foreign(_), _) => 0.0,

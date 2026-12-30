@@ -309,11 +309,12 @@ impl Layout<'_> {
         space
     }
 
-    /// How wide the content of a box is that is turned.
-    pub fn turned_width(&self, node: &BoxNode, inner: &BoxNode) -> f32 {
+    /// How wide the content of a box is that is turned. `known` is the height of
+    /// that content, if something else decides it.
+    pub fn turned_width(&self, node: &BoxNode, inner: &BoxNode, known: Option<f32>) -> f32 {
         let edges = inset(&node.style, 0.0);
         let vertical = edges.top + edges.bottom;
-        let height = content_size(&node.style.height, None, vertical, &node.style);
+        let height = known.or(content_size(&node.style.height, None, vertical, &node.style));
         let mut space = Space::new(0.0, height.map(|height| height + vertical), Sizing::ShrinkToFit, true);
         space.exact_height = space.height;
         let height = self.turned_space(node, inner, space).exact_height.unwrap_or(0.0) - vertical;

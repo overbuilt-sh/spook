@@ -1695,6 +1695,12 @@ fn buttons_are_as_wide_as_their_content() {
 }
 
 #[test]
+fn turned_flex_items_wrap_at_the_height_of_their_line() {
+    let css = "#f{height:40px} #a{writing-mode:vertical-lr}";
+    assert_eq!(flex(css, "<div id=a>aa aa aa</div>")[0], [0.0, 0.0, 60.0, 40.0]);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
