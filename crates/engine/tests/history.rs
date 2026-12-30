@@ -77,6 +77,73 @@ fn visit(page: &mut Page, action: &str, title: &str) {
 }
 
 #[test]
+fn discarded_custom_control_receives_the_saved_state_once() {
+    let url = with_form(
+        "<form><x-draft id=d name=d></x-draft></form>
+         <script>
+         customElements.define('x-draft', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() {
+             super();
+             this.i = this.attachInternals();
+             this.i.setFormValue('initial');
+           }
+           formStateRestoreCallback(state, mode) {
+             log.push(this.id, state, mode, new FormData(this.i.form).get('d'));
+           }
+         });
+         </script>",
+    );
+    let mut page = at(url.join("/form").unwrap());
+    page.evaluate("d.i.setFormValue('submitted', 'draft'); window.old = true").unwrap();
+    for step in 0..11 {
+        page.navigate(url.join(&format!("/away{step}")).unwrap());
+        page.wait();
+    }
+    for _ in 0..11 {
+        page.go_back();
+        page.wait();
+    }
+    assert_eq!(
+        page.evaluate("[typeof window.old, ...log].join()").unwrap(),
+        "undefined,d,draft,restore,initial"
+    );
+}
+
+#[test]
+fn child_custom_history_snapshots_text_entries_and_excludes_private_state() {
+    let mut page = open_child(with_form(
+        "<x-draft id=a></x-draft><x-draft id=b></x-draft><x-draft id=c></x-draft>
+         <form autocomplete=off><x-draft id=d></x-draft></form>
+         <x-draft id=e></x-draft><x-draft id=f></x-draft><x-draft id=g></x-draft>
+         <script>
+         customElements.define('x-draft', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); this.i = this.attachInternals() }
+           formStateRestoreCallback(state, mode) {
+             opener.log.push(this.id, mode, state instanceof FormData ? state.getAll('k').join(':') : state);
+           }
+         });
+         const data = new FormData();
+         data.append('k', 'one'); data.append('k', 'two');
+         a.i.setFormValue(null, data);
+         data.append('k', 'three');
+         b.i.setFormValue('default');
+         c.i.setFormValue('ignored', null);
+         d.i.setFormValue('private');
+         data.append('file', new File(['private'], 'file'));
+         e.i.setFormValue('ignored', data);
+         f.i.setFormValue('x'.repeat(1048577));
+         if (opener.hide) g.setAttribute('autocomplete', 'off');
+         g.i.setFormValue('private');
+         </script>",
+    ));
+    visit(&mut page, "window.hide = true; child.location = '/away'", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "a,restore,one:two,b,restore,default");
+}
+
+#[test]
 fn child_history_restores_values_quietly_in_a_new_document() {
     let mut page = open_child(with_form(
         "<input type=range min=0 max=10 value=5><input type=text value=initialValue>
@@ -351,6 +418,63 @@ fn fragment_scroll_is_visible_before_script_returns() {
 }
 
 #[test]
+fn history_scroll_reaches_a_list_rebuilt_after_popstate() {
+    let mut page = short_list_after_back();
+    page.evaluate("document.body.style.height='500px'").unwrap();
+    assert!(page.scroll() > 0.0 && page.scroll() < 900.0);
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 900.0);
+    page.evaluate("document.body.style.height='50px'; void document.body.offsetHeight").unwrap();
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 0.0);
+}
+
+fn short_list_after_back() -> Page {
+    let mut page = load("/list");
+    page.evaluate("document.body.style.height='2000px'; scrollTo(0,900)").unwrap();
+    page.evaluate("history.pushState(1,'','/detail')").unwrap();
+    page.evaluate("scrollTo(0,0); onpopstate=()=>{ document.body.style.height='50px' }; 0").unwrap();
+    page.go_back();
+    page.poll();
+    assert_eq!(page.scroll(), 0.0);
+    page
+}
+
+#[test]
+fn delayed_history_scroll_yields_to_manual_mode_and_new_scroll_requests() {
+    for action in ["history.scrollRestoration='manual'", "scrollTo(0,0)", "history.pushState(2,'','/new')"] {
+        let mut page = short_list_after_back();
+        page.evaluate(action).unwrap();
+        page.evaluate("document.body.style.height='2000px'").unwrap();
+        assert_eq!(page.scroll(), 0.0, "{action}");
+    }
+    let mut page = short_list_after_back();
+    page.evaluate("document.body.style.height='500px'").unwrap();
+    page.scroll_to(70.0);
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 70.0);
+}
+
+#[test]
+fn reloaded_page_can_take_over_scrolling_before_the_first_layout() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<script>
+             if (history.state) history.scrollRestoration = 'manual';
+             document.body.style.height = '2000px';
+             </script>",
+        )
+    });
+    let mut page = at(url);
+    page.evaluate("history.replaceState(1,''); scrollTo(0,900)").unwrap();
+    assert_eq!(page.scroll(), 900.0);
+    page.reload();
+    page.wait();
+    assert_eq!(page.evaluate("history.scrollRestoration + ':' + scrollY").as_deref(), Ok("manual:0"));
+}
+
+#[test]
 fn scroll_restoration_belongs_to_the_destination_entry() {
     let mut page = load("/top");
     page.evaluate("document.body.style.height='3000px'; history.scrollRestoration='manual'; scrollTo(0,120)")
@@ -409,6 +533,148 @@ fn what_is_not_loaded_gets_no_entry() {
 }
 
 #[test]
+fn nested_scroll_positions_belong_to_each_live_entry() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=210; leftPane.scrollLeft=90;
+         history.pushState(1,'','/next');
+         leftPane.scrollTop=440; leftPane.scrollLeft=25; rightPane.scrollTop=305",
+    )
+    .unwrap();
+    let positions = "[leftPane.scrollTop,leftPane.scrollLeft,rightPane.scrollTop].join()";
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate(positions).unwrap(), "210,90,0");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate(positions).unwrap(), "440,25,305");
+}
+
+fn with_panels() -> Page {
+    let mut page = load("/panels");
+    page.evaluate(
+        "document.body.innerHTML = `<style>
+           section { overflow:auto; width:120px; height:80px }
+           section > div { width:900px; height:1600px }
+         </style><section id=leftPane><div></div></section><section id=rightPane><div></div></section>`;
+         void document.body.offsetHeight",
+    )
+    .unwrap();
+    page
+}
+
+#[test]
+fn nested_scroll_snapshots_are_bounded_per_entry() {
+    let mut page = with_panels();
+    page.evaluate(
+        "const panes = Array.from({length:70}, () => {
+             const panel = leftPane.cloneNode(true);
+             panel.removeAttribute('id');
+             document.body.append(panel);
+             return panel;
+         });
+         panes.forEach(panel => panel.scrollTop=120);
+         history.pushState(1,'','/detail');
+         panes.forEach(panel => panel.scrollTop=0)",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("panes.filter(panel => panel.scrollTop===120).length").unwrap(), "64");
+}
+
+#[test]
+fn nested_restore_waits_for_layout_and_yields_per_panel() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=510; rightPane.scrollTop=320;
+         history.pushState(1,'','/detail');
+         leftPane.scrollTop=0; rightPane.scrollTop=0;
+         onpopstate=()=>{
+             leftPane.firstChild.style.height='180px';
+             rightPane.scrollTop=55;
+         }; 0",
+    )
+    .unwrap();
+    page.go_back();
+    page.poll();
+    assert_eq!(page.evaluate("leftPane.scrollTop").unwrap(), "100");
+    page.evaluate("leftPane.firstChild.style.height='1400px'").unwrap();
+    assert_eq!(page.evaluate("[leftPane.scrollTop,rightPane.scrollTop].join()").unwrap(), "510,55");
+}
+
+#[test]
+fn nested_scroll_retries_stop_when_a_panel_moves_or_manual_mode_is_selected() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=500; rightPane.scrollTop=600;
+         history.pushState(1,'','/short');
+         leftPane.firstChild.style.height=rightPane.firstChild.style.height='180px';
+         leftPane.scrollTop=rightPane.scrollTop=0",
+    )
+    .unwrap();
+    page.go_back();
+    page.poll();
+    page.evaluate("leftPane.scrollTop=40; leftPane.firstChild.style.height='900px'").unwrap();
+    page.evaluate("history.scrollRestoration='manual'; rightPane.firstChild.style.height='900px'").unwrap();
+    assert_eq!(page.evaluate("[leftPane.scrollTop,rightPane.scrollTop].join()").unwrap(), "40,100");
+}
+
+#[test]
+fn discarded_panels_do_not_restore_across_a_redirect() {
+    let markup = "<section id=pane style='height:80px;overflow:auto'>
+        <div style='height:900px'></div></section>";
+    let other = serve(move |path| html(path, markup));
+    let mut first = true;
+    let url = serve(move |path| {
+        if path != "/list" {
+            return html(path, "");
+        }
+        if std::mem::take(&mut first) {
+            return response("200 OK\r\nCache-Control: no-store", path, markup);
+        }
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {other}new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    });
+    let mut page = at(url.join("list").unwrap());
+    page.evaluate("pane.scrollTop=350").unwrap();
+    for step in 0..11 {
+        page.navigate(url.join(&format!("away{step}")).unwrap());
+        page.wait();
+    }
+    for _ in 0..11 {
+        page.go_back();
+        page.wait();
+    }
+    assert_eq!(page.evaluate("[document.title,pane.scrollTop].join()").unwrap(), "/new,0");
+}
+
+#[test]
+fn nested_history_skips_manual_entries_and_replaced_nodes() {
+    let mut page = with_panels();
+    page.evaluate(
+        "history.scrollRestoration='manual'; leftPane.scrollTop=100;
+         history.pushState(1,'','/detail'); history.scrollRestoration='auto';
+         leftPane.scrollTop=400; rightPane.scrollTop=250",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("leftPane.scrollTop").unwrap(), "400");
+    page.evaluate(
+        "leftPane.scrollTop=75;
+         rightPane.replaceWith(rightPane.cloneNode(true));
+         document.getElementById('rightPane').scrollTop=30",
+    )
+    .unwrap();
+    page.go_forward();
+    page.wait();
+    let positions = "[leftPane.scrollTop,document.getElementById('rightPane').scrollTop].join()";
+    assert_eq!(page.evaluate(positions).unwrap(), "400,30");
+}
+
+#[test]
 fn a_sandbox_does_not_move_what_is_around_it() {
     let mut page = load("/top");
     let script = "history.pushState(1, ''); history.pushState(2, '');
@@ -421,6 +687,81 @@ fn a_sandbox_does_not_move_what_is_around_it() {
     assert_eq!(page.evaluate("history.state").as_deref(), Ok("2"));
     page.evaluate("history.back()").unwrap();
     expect(&mut page, "history.state", "1");
+}
+
+#[test]
+fn fragment_commits_fire_popstate_synchronously_and_hashchange_later() {
+    let mut page = load("/app");
+    let script = "onpopstate = e => log.push('pop' + location.hash + ':' +
+            (e.isTrusted && e.state === null && history.state === null));
+        onhashchange = e => log.push(new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash);
+        history.replaceState({route:1}, '');
+        location.hash = '#one';
+        location.hash = '#two';
+        location.hash = '#two';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop#one:true,pop#two:true");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop#one:true,pop#two:true,>#one,#one>#two");
+}
+
+#[test]
+fn clicking_the_same_fragment_replaces_and_fires_only_popstate() {
+    let mut page = load("/app");
+    let script = "const link = document.createElement('a');
+        link.href = '#foo'; link.textContent = 'foo'; document.body.append(link);
+        onpopstate = () => log.push('pop');
+        onhashchange = e => log.push(new URL(e.newURL).hash);
+        link.click();
+        const count = history.length;
+        link.click();
+        log.push(count === history.length);
+        location.hash = '#bar';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop,pop,true,pop");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop,pop,true,pop,#foo,#bar");
+}
+
+#[test]
+fn popstate_handlers_can_rewrite_state_without_changing_the_pending_hashchange() {
+    let mut page = load("/app");
+    let script = "onhashchange = e => log.push(new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash);
+        onpopstate = e => {
+            log.push('pop' + location.hash);
+            if (location.hash === '#one') location.hash = '#two';
+            else {
+                history.pushState({route:3}, '', '#three');
+                history.replaceState({route:4}, '', '#four');
+                log.push(e.state === null, history.state.route);
+            }
+        };
+        location.hash = '#one';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop#one,pop#two,true,4");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop#one,pop#two,true,4,#one>#two,>#one");
+}
+
+#[test]
+fn traversal_uses_the_native_history_state_even_when_the_getter_is_shadowed() {
+    let mut page = load("/app");
+    page.evaluate(
+        "const source = {route:1};
+         history.replaceState(source, '', '#one');
+         const first = history.state;
+         history.pushState({route:2}, '', '#two');
+         Object.defineProperty(history, 'state', {configurable:true, get(){log.push('getter'); return 0}});
+         onpopstate = e => {
+             delete history.state;
+             log.push(e.state.route, e.state === history.state, e.state !== first, first !== source);
+         };
+         onhashchange = () => log.push('hash'); 0",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "1,true,true,true,hash");
 }
 
 #[test]

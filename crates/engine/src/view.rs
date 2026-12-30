@@ -1,6 +1,7 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+mod nested;
 mod print;
 mod transition;
 
@@ -149,6 +150,8 @@ pub struct View {
     pub window: Cell<Option<[f32; 2]>>,
     pub scale: Cell<f32>,
     pub scroll: Cell<[f32; 2]>,
+    /// Includes explicit requests that clamp to the current offset, unlike `scrolls`.
+    pub viewport_requests: Cell<u64>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
@@ -249,6 +252,7 @@ pub struct View {
     pub wants_frame: Cell<bool>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
+    nested: RefCell<nested::History>,
 }
 
 /// The boxes of a page, and all they depend on.
@@ -384,6 +388,7 @@ impl View {
             window: Cell::default(),
             scale: Cell::new(scale),
             scroll: Cell::default(),
+            viewport_requests: Cell::default(),
             offsets: RefCell::default(),
             remembered: RefCell::default(),
             looked: Cell::default(),
@@ -438,6 +443,7 @@ impl View {
             due: Cell::new(None),
             wants_frame: Cell::new(false),
             history: Cell::new((1, 0)),
+            nested: RefCell::default(),
         }
     }
 
@@ -1270,12 +1276,6 @@ impl View {
         laid
     }
 
-    /// The boxes in the page that are scrolled, and how far.
-    pub fn scrolled_boxes(&self) -> Vec<(NodeId, [f32; 2])> {
-        let offsets = self.offsets.borrow();
-        offsets.iter().filter(|(_, to)| **to != [0.0; 2]).map(|(node, to)| (*node, *to)).collect()
-    }
-
     /// How much memory the pictures take, here and in documents inside.
     pub fn picture_bytes(&self) -> usize {
         let inside: usize = self.children().iter().map(|child| child.picture_bytes()).sum();
@@ -1866,6 +1866,9 @@ impl View {
 
     /// Scrolls something as far as it goes, and returns whether it moved.
     pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if node.is_none() {
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
+        }
         // This is where it stays.
         self.glides.borrow_mut().retain(|glide| glide.node != node);
         self.put_at(node, to, by_user)
@@ -1902,8 +1905,14 @@ impl View {
         if self.current_viewport().needs.less_motion {
             return self.scroll_target(node, to, false);
         }
+        if node.is_none() {
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
+        }
         let Some(range) = self.range_of(node) else { return false };
         let (from, to, now) = (self.offset(node), clamp(to, range), Instant::now());
+        if let Some(node) = node {
+            self.nested.borrow_mut().requested(node);
+        }
         let mut glides = self.glides.borrow_mut();
         match glides.iter_mut().find(|glide| glide.node == node) {
             Some(glide) if glide.to == to => return true,
@@ -2033,6 +2042,9 @@ impl View {
     }
 
     fn put_at(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if let Some(node) = node {
+            self.nested.borrow_mut().requested(node);
+        }
         // The wheel must not wait for a layout each time while things move.
         let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.ranged() };
         let range = match node {
@@ -2449,6 +2461,8 @@ impl View {
 
     /// Scrolls to the element that an address names. Returns whether there is one.
     pub fn show_fragment(&self, name: &str, behavior: Behavior) -> bool {
+        use spook_bindings::{FragmentTarget, fragment_target};
+
         // In pictures inside of pages, a fragment names a view and not a place:
         // <https://github.com/w3c/svgwg/issues/1219>
         let is_picture = {
@@ -2459,23 +2473,17 @@ impl View {
         if is_picture && self.around.is_some() {
             return true;
         }
-        let find = |name: &str| {
-            let document = self.document.borrow();
-            document.descendants(self.root).find(|n| {
-                document.element(*n).is_some_and(|e| {
-                    e.attr("id") == Some(name) || (e.name == "a" && e.attr("name") == Some(name))
-                })
-            })
-        };
-        if let Some(target) = find(name).or_else(|| find(&percent_decode(name))) {
-            self.scroll_into_view(target, [Alignment::Nearest, Alignment::Start], behavior);
-            return true;
+        let target = fragment_target(&self.document.borrow(), self.root, name);
+        match target {
+            FragmentTarget::Element(node) => {
+                self.scroll_into_view(node, [Alignment::Nearest, Alignment::Start], behavior);
+            }
+            FragmentTarget::Top => {
+                self.scroll_with(None, Scrolling { behavior, ..Scrolling::default() });
+            }
+            FragmentTarget::Missing => return false,
         }
-        if name.is_empty() || name.eq_ignore_ascii_case("top") {
-            self.scroll_with(None, Scrolling { behavior, ..Scrolling::default() });
-            return true;
-        }
-        false
+        true
     }
 
     /// The used value of a property that depends on the layout.
@@ -2745,29 +2753,6 @@ pub fn is_checking() -> bool {
     *CHECKS.get_or_init(|| std::env::var_os("SPOOK_CHECK").is_some())
 }
 
-fn percent_decode(text: &str) -> String {
-    let decoded = url_decode(text.as_bytes());
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
-fn url_decode(bytes: &[u8]) -> Vec<u8> {
-    let digit = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
-    let (mut out, mut at) = (Vec::new(), 0);
-    while at < bytes.len() {
-        match (bytes[at], digit(at + 1), digit(at + 2)) {
-            (b'%', Some(high), Some(low)) => {
-                out.push((high * 16 + low) as u8);
-                at += 3;
-            }
-            (byte, ..) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    out
-}
-
 /// Loads for the workers of a page.
 struct Background {
     network: Network,
@@ -2959,7 +2944,14 @@ impl Embedder for View {
     }
 
     fn navigate(&self, mut navigation: Navigation) {
-        if let Navigation::SameDocument { entry, scrolls, .. } = &mut navigation {
+        if let Navigation::SameDocument { entry, scrolls, replace, .. } = &mut navigation {
+            if self.around.is_none() {
+                // The same script may move a box again before the host sees this entry.
+                if !*replace {
+                    self.save_boxes();
+                }
+                self.set_box_entry(&entry.id);
+            }
             self.set_url(entry.url.clone());
             // Script can read the new position before the host drains this
             // queue. Only defer a fragment that has not been parsed yet.

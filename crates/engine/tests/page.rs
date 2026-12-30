@@ -3239,6 +3239,34 @@ fn focus_events_belong_to_their_own_document() {
 }
 
 #[test]
+fn fragment_scroll_and_focus_choose_the_same_spelling_and_element() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = "<!doctype html><body style='height:2200px'>
+        <a name='café' style='position:absolute;top:300px'>Earlier anchor</a>
+        <div id='café' tabindex=-1 style='position:absolute;top:900px'>ID</div>
+        <a name='a%20b' id=literal tabindex=-1 style='position:absolute;top:1200px'>Literal</a>
+        <div id='a b' tabindex=-1 style='position:absolute;top:1500px'>Decoded</div>";
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    for (fragment, expected) in [("caf%C3%A9", "café:900"), ("a%20b", "literal:1200")] {
+        let script = format!("location.hash='{fragment}'; document.activeElement.id + ':' + scrollY");
+        assert_eq!(page.evaluate(&script).unwrap(), expected);
+    }
+}
+
+#[test]
+fn empty_and_encoded_top_fragments_go_to_the_start_unless_top_is_an_id() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = "<!doctype html><body style='height:2200px'>
+        <div id='' style='position:absolute;top:700px'>Empty</div>
+        <div id='top' style='position:absolute;top:1200px'>Named top</div>";
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    for (fragment, expected) in [("%74op", "1200"), ("%54oP", "0"), ("#", "0")] {
+        let script = format!("scrollTo(0,500); location.hash='{fragment}'; scrollY");
+        assert_eq!(page.evaluate(&script).unwrap(), expected, "{fragment}");
+    }
+}
+
+#[test]
 fn links_that_skip_something_do_so_for_the_keyboard() {
     let mut page = Page::new(400.0, 300.0);
     let html = "<a id=skip href=#main>Skip</a><a id=menu href=x>Menu</a><div id=main><p>Text</p>

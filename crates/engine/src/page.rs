@@ -61,6 +61,9 @@ const TURN: Duration = Duration::from_millis(10);
 const SHORT_TURN: Duration = Duration::from_millis(3);
 /// How long the previous page stays while the new one has nothing to show.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// Give an app one second after load to rebuild a long list. Only retry on
+/// normal page updates, without scheduling frames or keeping the page awake.
+const SCROLL_GRACE: Duration = Duration::from_secs(1);
 
 /// Called from any thread when [`Page::poll`] has something to do.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -194,7 +197,7 @@ impl Drop for Scripts {
 
 enum Goal {
     Fragment(String),
-    Position([f32; 2]),
+    Position { target: [f32; 2], request: u64, until: Option<Instant> },
 }
 
 /// A step in the history: the page came to another entry, or something in it did.
@@ -574,6 +577,9 @@ impl Page {
         self.update_history();
         self.shown.view.set_url(url.clone());
         self.shown.update();
+        if !is_same && !place.manual_scroll.get() {
+            self.shown.view.begin_box_restore();
+        }
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if is_kept {
                 world.post.set_asleep(false);
@@ -581,8 +587,11 @@ impl Page {
             }
             measure(Stage::Script, || traversed(vm, world, past));
         }
-        if !is_same && !place.manual_scroll.get() {
-            self.shown.view.set_scroll(scroll);
+        if !is_same {
+            self.shown.goal = None;
+            if !place.manual_scroll.get() {
+                self.restore_position(scroll, Some(Instant::now() + SCROLL_GRACE));
+            }
         }
         self.signal.wake();
     }
@@ -799,7 +808,7 @@ impl Page {
                     if let Some(entry) =
                         self.history.get(self.current).filter(|e| !e.place.manual_scroll.get())
                     {
-                        self.shown.view.set_scroll(entry.scroll);
+                        self.restore_position(entry.scroll, Some(Instant::now() + SCROLL_GRACE));
                     }
                 }
                 Wanted::TraverseTo(key) => {
@@ -852,6 +861,13 @@ impl Page {
         }
     }
 
+    fn restore_position(&mut self, target: [f32; 2], until: Option<Instant>) {
+        let view = &self.shown.view;
+        view.set_scroll(target);
+        let request = view.viewport_requests.get();
+        self.shown.goal = (view.page_scroll() != target).then_some(Goal::Position { target, request, until });
+    }
+
     /// Brings what depends on the document up to date after it changed.
     fn settle(&mut self) {
         self.shown.update();
@@ -860,7 +876,12 @@ impl Page {
             self.shown.view.wake_at(later);
         }
         let is_complete = self.shown.is_complete();
+        let automatic = self.history.get(self.current).is_some_and(|entry| {
+            entry.place.document == self.shown.id && !entry.place.manual_scroll.get()
+        });
+        self.shown.view.restore_boxes(automatic);
         if self.shown.wants_filling() && !self.shown.view.is_parsing.get() {
+            self.shown.check_box_source(automatic);
             self.shown.fill_in(is_complete);
         }
         if self.previous.is_some() {
@@ -873,22 +894,45 @@ impl Page {
                 self.previous = None;
             }
         }
-        let is_there = match &self.shown.goal {
+        match self.shown.goal.take() {
             // Nobody has seen where a new page starts.
             Some(Goal::Fragment(name)) => {
                 let is_seen = is_complete && self.drawn.is_some();
                 let behavior = if is_seen { Behavior::Auto } else { Behavior::Instant };
-                self.shown.view.show_fragment(name, behavior)
+                if !self.shown.view.show_fragment(&name, behavior) && !is_complete {
+                    self.shown.goal = Some(Goal::Fragment(name));
+                }
             }
-            Some(Goal::Position(position)) => {
-                self.shown.view.set_scroll(*position);
-                let now = self.shown.view.page_scroll();
-                now[0] >= position[0] && now[1] >= position[1]
+            Some(Goal::Position { target, request, until }) => {
+                let now = Instant::now();
+                let Some(entry) = self.history.get(self.current) else { return };
+                let place = &entry.place;
+                if place.document != self.shown.id
+                    || place.manual_scroll.get()
+                    || request != self.shown.view.viewport_requests.get()
+                    || until.is_some_and(|end| now >= end)
+                {
+                    return;
+                }
+                if is_complete && until.is_none() {
+                    // Only extend a fresh load beyond completion for the same
+                    // resource and effective origin. Live traversals already
+                    // carry their deadline and never cross documents.
+                    let same = self.shown.url.as_ref() == Some(&place.url)
+                        && place.origin.is_tuple()
+                        && self.shown.scripts.as_ref().is_none_or(|scripts| {
+                            scripts.world.window(&scripts.vm).origin == place.origin
+                        });
+                    if !same {
+                        self.shown.view.set_scroll(target);
+                        return;
+                    }
+                    self.restore_position(target, Some(now + SCROLL_GRACE));
+                } else {
+                    self.restore_position(target, until);
+                }
             }
-            None => return,
-        };
-        if is_there || is_complete {
-            self.shown.goal = None;
+            None => {}
         }
     }
 
@@ -999,11 +1043,16 @@ impl Page {
         let coming = Coming { kind, own: None, past: Some(self.past(from)) };
         self.show(loaded, id, coming);
         self.shown.remains = remains;
+        self.shown.watch_old_boxes();
         self.forget_unused();
         if let Some(scroll) = restored {
             // A manual traversal must also suppress the new load's fragment goal.
             let manual = self.history[self.current].place.manual_scroll.get();
-            self.shown.goal = (!manual).then_some(Goal::Position(scroll));
+            self.shown.goal = (!manual).then_some(Goal::Position {
+                target: scroll,
+                request: self.shown.view.viewport_requests.get(),
+                until: None,
+            });
         }
         self.update_history();
     }
@@ -1059,10 +1108,14 @@ impl Page {
 
     fn update_history(&self) {
         self.shown.view.history.set((self.history.len().max(1), self.current));
+        if let Some(entry) = self.history.get(self.current) {
+            self.shown.view.set_box_entry(&entry.place.id);
+        }
     }
 
     fn save_scroll(&mut self) {
         if let Some(entry) = self.history.get_mut(self.current) {
+            self.shown.view.save_boxes();
             entry.scroll = self.shown.view.page_scroll();
         }
     }
@@ -1934,6 +1987,24 @@ impl Page {
     pub fn rasterizer(&self) -> Rasterizer {
         Rasterizer::new(self.fonts.glyphs())
     }
+}
+
+#[test]
+fn expired_history_scroll_leaves_late_content_alone() {
+    let mut page = Page::new(200.0, 100.0);
+    let url = Url::parse("https://example.org/list").unwrap();
+    page.load_html("<!doctype html><body>", Some(url.clone()));
+    page.push_history(Entry {
+        place: Place::new(url, page.shown.id),
+        step: 1,
+        scroll: [0.0, 900.0],
+        remains: Rc::default(),
+    });
+    page.restore_position([0.0, 900.0], Some(Instant::now()));
+    assert!(page.shown.goal.is_some());
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert!(page.shown.goal.is_none());
+    assert_eq!(page.scroll(), 0.0);
 }
 
 #[test]

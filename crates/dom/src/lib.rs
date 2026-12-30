@@ -19,7 +19,7 @@ pub use changes::Change;
 pub use document::{Ancestors, Children, Descendants, Document, Interaction};
 pub use flat::FlatChildren;
 pub use node::{
-    Animated, Attribute, CustomStates, DocumentKind, Element, Extra, Mode, Namespace, NodeData, NodeId,
-    SelectionDirection, ShadowOptions, is_custom_element_name,
+    Animated, Attribute, CustomFormState, CustomStates, DocumentKind, Element, Extra, Mode, Namespace,
+    NodeData, NodeId, SelectionDirection, ShadowOptions, is_custom_element_name,
 };
 pub use selects::Selects;
