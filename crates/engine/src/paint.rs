@@ -1507,12 +1507,9 @@ impl<'a> Painter<'a, '_> {
                     color: mark.background,
                 }));
                 self.text_lines(below, across, &run, None);
-                for mark in custom {
-                    if let Some(line) = &mark.underline {
-                        let span = [rect.x + mark.from, mark.to - mark.from];
-                        self.text_lines(std::slice::from_ref(line), span, &run, None);
-                    }
-                }
+                highlight_lines(custom, |line, from, to| {
+                    self.text_lines(std::slice::from_ref(&line), [rect.x + from, to - from], &run, None);
+                });
                 let mut stroke = self.text_stroke(style, &run);
                 if stroke.is_some() {
                     let parts = spook_svg::order(style).into_iter();
@@ -1686,6 +1683,57 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
         from = to;
     }
     positions
+}
+
+/// A highlight's currentColor sees only ink below that layer. Sweep in
+/// visual order, keeping the registry's paint order at each position.
+fn highlight_lines(custom: &[Mark], mut draw: impl FnMut(TextLine, f32, f32)) {
+    if !custom.iter().any(|mark| mark.underline_follows_ink)
+        || !custom.iter().any(|mark| mark.ink.is_some())
+    {
+        for mark in custom {
+            if let Some(line) = mark.underline {
+                draw(line, mark.from, mark.to);
+            }
+        }
+        return;
+    }
+    let mut edges = Vec::new();
+    for (index, mark) in custom.iter().enumerate() {
+        if mark.from < mark.to && (mark.ink.is_some() || mark.underline.is_some()) {
+            edges.extend([(mark.from, index, true), (mark.to, index, false)]);
+        }
+    }
+    edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut inks = BTreeSet::<usize>::new();
+    let mut lines = BTreeSet::<usize>::new();
+    let mut from = 0.0;
+    for (at, index, starts) in edges {
+        if at > from {
+            for &layer in &lines {
+                let mark = &custom[layer];
+                let Some(mut line) = mark.underline else { continue };
+                if mark.underline_follows_ink
+                    && let Some(&lower) = inks.range(..layer).next_back()
+                {
+                    line.color = custom[lower].ink.unwrap_or(line.color);
+                }
+                draw(line, from, at);
+            }
+        }
+        if starts {
+            if custom[index].ink.is_some() {
+                inks.insert(index);
+            }
+            if custom[index].underline.is_some() {
+                lines.insert(index);
+            }
+        } else {
+            inks.remove(&index);
+            lines.remove(&index);
+        }
+        from = at;
+    }
 }
 
 /// Use the ink of the highest layer that specifies it. Clip the original

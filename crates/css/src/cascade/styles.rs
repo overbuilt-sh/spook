@@ -4,7 +4,7 @@
 use super::containers::{self, Containers, Lookup};
 use super::custom::Substitutions;
 use super::effects::{Effect, Effects};
-use super::engine::{Context, Matches, PARTS, Samples, Shared};
+use super::engine::{Context, HighlightDecoration, Matches, PARTS, Samples, Shared};
 use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::PseudoElement;
@@ -794,18 +794,31 @@ impl Styles {
             samples: None,
         };
         let mut found = [None; 2];
-        let mut decoration = None;
+        let mut decoration = HighlightDecoration::default();
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
             let (own, line) =
                 engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name, svg);
             found = [found[0].or(own[0]), found[1].or(own[1])];
-            decoration = decoration.or(line);
-            if found.iter().all(Option::is_some) && (svg || name.is_none() || decoration.is_some()) {
+            decoration.lines = decoration.lines.or(line.lines);
+            decoration.style = decoration.style.or(line.style);
+            decoration.color = decoration.color.or(line.color);
+            decoration.thickness = decoration.thickness.or(line.thickness);
+            let complete = decoration.lines.is_some()
+                && decoration.style.is_some()
+                && decoration.color.is_some()
+                && decoration.thickness.is_some();
+            if found.iter().all(Option::is_some) && (svg || name.is_none() || complete) {
                 break;
             }
         }
+        let decoration = decoration.lines.map(|lines| crate::decoration::TextDecoration {
+            lines,
+            style: decoration.style.unwrap_or_default(),
+            color: decoration.color.flatten(),
+            thickness: decoration.thickness.unwrap_or_default(),
+        });
         (found != [None; 2] || decoration.is_some()).then_some((found, decoration))
     }
 

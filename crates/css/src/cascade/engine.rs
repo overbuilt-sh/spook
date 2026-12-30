@@ -14,6 +14,7 @@ use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
 use super::registry::Registry;
 use super::rollback::{self, Cascaded};
+use crate::decoration::{LineStyle, Lines, Thickness};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
@@ -35,6 +36,16 @@ use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Outer None means unspecified; a specified currentColor must stop
+/// inheritance of an ancestor's explicit decoration color.
+#[derive(Default)]
+pub(super) struct HighlightDecoration {
+    pub lines: Option<Lines>,
+    pub style: Option<LineStyle>,
+    pub color: Option<Option<Color>>,
+    pub thickness: Option<Thickness>,
+}
 
 /// What the user asked the system for, so that pages are easier to use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1212,7 +1223,7 @@ impl StyleEngine {
         root: Option<&ComputedStyle>,
         name: Option<&str>,
         svg: bool,
-    ) -> ([Option<Color>; 2], Option<crate::decoration::TextDecoration>) {
+    ) -> ([Option<Color>; 2], HighlightDecoration) {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
         let part = if name.is_some() { PseudoElement::Highlight } else { PseudoElement::Selection };
@@ -1243,9 +1254,16 @@ impl StyleEngine {
                     .find(|d| d.property == Longhand::Color)
                     .is_some_and(|d| matches!(d.value, Value::CurrentColor)));
         let has_background = is_set(Longhand::BackgroundColor);
-        let has_line = !svg && name.is_some() && is_set(Longhand::DecorationLine);
-        if !has_ink && !has_background && !has_fill && !has_line {
-            return ([None; 2], None);
+        let [lines, style_set, color, thickness] = [
+            Longhand::DecorationLine,
+            Longhand::DecorationStyle,
+            Longhand::DecorationColor,
+            Longhand::DecorationThickness,
+        ]
+        .map(|property| !svg && name.is_some() && is_set(property));
+        let decorated = lines || style_set || color || thickness;
+        if !has_ink && !has_background && !has_fill && !decorated {
+            return ([None; 2], HighlightDecoration::default());
         }
         let root = Some(root.unwrap_or(style));
         let cascaded = Cascaded {
@@ -1267,7 +1285,14 @@ impl StyleEngine {
         } else {
             has_ink.then_some(own.color)
         };
-        let line = has_line.then(|| own.own_decoration().cloned().unwrap_or_default());
+        let mut line = HighlightDecoration::default();
+        if decorated {
+            let own = own.own_decoration().cloned().unwrap_or_default();
+            line.lines = lines.then_some(own.lines);
+            line.style = style_set.then_some(own.style);
+            line.color = color.then_some(own.color);
+            line.thickness = thickness.then_some(own.thickness);
+        }
         ([has_background.then_some(own.background_color), ink], line)
     }
 
