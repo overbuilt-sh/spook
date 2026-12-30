@@ -4462,6 +4462,28 @@ fn deleting_selected_items_keeps_the_others_and_never_an_empty_list() {
 }
 
 #[test]
+fn redo_deletes_a_locked_part_again_unless_more_was_locked_since() {
+    for key in ["Backspace", "Delete"] {
+        let mut page = list_editor("<p>{a<span contenteditable=\"false\">@x</span><i>b</i>}</p><p>c</p>");
+        keys(&mut page, key);
+        run(&mut page, "const gone=q.innerHTML; 0");
+        assert_eq!(run(&mut page, "q.textContent"), "c", "{key}");
+        let redo = Modifiers { shift: true, ..COMMAND };
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}");
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML===gone"), "true", "{key}");
+        press(&mut page, "z", COMMAND);
+        run(&mut page, "const i=q.querySelector('i'); i.contentEditable='false'; 0");
+        press(&mut page, "Z", redo);
+        run(&mut page, "i.removeAttribute('contenteditable'); 0");
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}");
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML===gone"), "true", "{key}");
+    }
+}
+
+#[test]
 fn deleting_in_the_only_empty_item_reports_and_removes_the_list() {
     for key in ["Backspace", "Delete"] {
         for tag in ["ul", "ol"] {

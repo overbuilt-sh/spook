@@ -17,10 +17,30 @@ const PAUSE: Duration = Duration::from_secs(2);
 
 /// One change of the tree.
 pub enum Change {
-    Inserted { node: NodeId, parent: NodeId, before: Option<NodeId> },
-    Removed { node: NodeId, parent: NodeId, before: Option<NodeId> },
-    Text { node: NodeId, at: u32, old: String, new: String },
-    Attribute { element: NodeId, name: String, old: Option<String>, new: Option<String> },
+    Inserted {
+        node: NodeId,
+        parent: NodeId,
+        before: Option<NodeId>,
+    },
+    Removed {
+        node: NodeId,
+        parent: NodeId,
+        before: Option<NodeId>,
+        /// What the page had locked in it, and that went as a whole.
+        locked: Vec<NodeId>,
+    },
+    Text {
+        node: NodeId,
+        at: u32,
+        old: String,
+        new: String,
+    },
+    Attribute {
+        element: NodeId,
+        name: String,
+        old: Option<String>,
+        new: Option<String>,
+    },
 }
 
 /// What the user did at once.
@@ -95,6 +115,15 @@ impl History {
             let protected =
                 |node| tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(boundary);
             for change in &step.changes {
+                // What was locked when it was deleted can be deleted again.
+                // What the page locked since then cannot.
+                let was_locked = |node: NodeId| match change {
+                    Change::Removed { locked, .. } if forward && !tree.is_inert(node) => {
+                        locked.iter().any(|locked| tree.is_inclusive_descendant(node, *locked))
+                    }
+                    _ => false,
+                };
+                let is_newly = |node: NodeId| protected(node) && !was_locked(node);
                 let node = match change {
                     Change::Inserted { node, parent, .. } | Change::Removed { node, parent, .. } => {
                         // Block joins, paste and list conversions move entire subtrees.
@@ -103,8 +132,8 @@ impl History {
                             || matches!(step.kind, "insertFromPaste" | "insertParagraph" | "insertLineBreak")
                             || step.kind.starts_with("delete"))
                             && tree.is_connected(*node)
-                            && (protected(*node)
-                                || tree.descendants(*node).any(|n| tree.element(n).is_some() && protected(n)))
+                            && (is_newly(*node)
+                                || tree.descendants(*node).any(|n| tree.element(n).is_some() && is_newly(n)))
                         {
                             return false;
                         }
@@ -204,7 +233,7 @@ impl Change {
         };
         match (self, forward) {
             (Self::Inserted { node, parent, before }, true)
-            | (Self::Removed { node, parent, before }, false) => place(cx, *node, *parent, *before),
+            | (Self::Removed { node, parent, before, .. }, false) => place(cx, *node, *parent, *before),
             (Self::Inserted { node, parent, .. }, false) | (Self::Removed { node, parent, .. }, true) => {
                 take(cx, *node, *parent);
             }
