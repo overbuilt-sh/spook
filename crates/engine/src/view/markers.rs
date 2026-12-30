@@ -28,57 +28,53 @@ fn columns(host: &Fragment) -> impl Iterator<Item = (Rect, &[Fragment])> {
 impl View {
     /// A targeted scroll can end at the same clamped offset for several
     /// columns. Prefer a preceding marker within the target's own column.
-    pub(super) fn target_column(&self, laid: &Laid, node: NodeId, revealing_focus: bool) {
+    pub(super) fn target_column(&self, laid: &Laid, host: NodeId, node: NodeId, revealing_focus: bool) {
         let styles = self.styles.borrow();
         let map = styles.map();
         if !map.has_marker_groups() {
             return;
         }
+        let Some(style) = map.get(&host) else { return };
+        let Some(parts) = &style.parts else { return };
+        if !style.scroll.marker_group.enabled() || parts.column_marker.is_none() {
+            return;
+        }
         let document = self.document.borrow();
-        for host in document.flat_ancestors(node).skip(1) {
-            let Some(style) = map.get(&host) else { continue };
-            if !style.scroll.marker_group.enabled()
-                || style.parts.as_ref().is_none_or(|p| p.column_marker.is_none())
-            {
-                continue;
-            }
-            let Some(fragment) = laid.find(&document, host) else { continue };
-            // Focusing a box split across columns must not switch away from
-            // the tab containing the visible piece. Explicit scrollIntoView
-            // still targets the first fragment in flow order.
-            let preferred = style.parts.as_ref().and_then(|p| p.marker_columns.1);
-            let mut found = None;
-            'pieces: for (index, (_, children)) in columns(fragment).enumerate() {
-                let mut marker = Marker::Column(index);
-                let mut open: Vec<_> = children.iter().rev().collect();
-                while let Some(child) = open.pop() {
-                    if let Some(id) = child.node {
-                        if map
-                            .get(&id)
-                            .and_then(|s| s.parts.as_ref())
-                            .and_then(|p| p.scroll_marker.as_ref())
-                            .is_some_and(|m| m.generated.content.is_some() && m.display != Display::None)
-                        {
-                            marker = Marker::Element(id);
-                        }
-                        if id == node {
-                            if revealing_focus && preferred == Some(index) {
-                                found = Some(Marker::Column(index));
-                                break 'pieces;
-                            }
-                            found.get_or_insert(marker);
-                            if !revealing_focus || preferred.is_none_or(|at| at <= index) {
-                                break 'pieces;
-                            }
-                            continue 'pieces;
-                        }
+        let Some(fragment) = laid.find(&document, host) else { return };
+        // Focus can stay in a visible continuation; explicit requests use
+        // the first fragment in flow order.
+        let preferred = parts.marker_columns.1.filter(|_| revealing_focus);
+        let mut found = None;
+        'pieces: for (index, (_, children)) in columns(fragment).enumerate() {
+            let mut marker = Marker::Column(index);
+            let mut open: Vec<_> = children.iter().rev().collect();
+            while let Some(child) = open.pop() {
+                if let Some(id) = child.node {
+                    if map
+                        .get(&id)
+                        .and_then(|s| s.parts.as_ref())
+                        .and_then(|p| p.scroll_marker.as_ref())
+                        .is_some_and(|m| m.generated.content.is_some() && m.display != Display::None)
+                    {
+                        marker = Marker::Element(id);
                     }
-                    open.extend(child.children.iter().rev());
+                    if id == node {
+                        if preferred == Some(index) {
+                            found = Some(Marker::Column(index));
+                            break 'pieces;
+                        }
+                        found.get_or_insert(marker);
+                        if preferred.is_none_or(|at| at <= index) {
+                            break 'pieces;
+                        }
+                        continue 'pieces;
+                    }
                 }
+                open.extend(child.children.iter().rev());
             }
-            if let Some(marker) = found {
-                self.pin(host, marker);
-            }
+        }
+        if let Some(marker) = found {
+            self.pin(host, marker);
         }
     }
 

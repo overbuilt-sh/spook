@@ -1564,6 +1564,39 @@ fn nested_scroll_frames() -> Page {
 }
 
 #[test]
+fn sticky_reveal_carries_only_the_pending_box_movement_through_two_frames() {
+    for (behavior, padding, inner_top, middle_top) in [("instant", 0, 240, 130), ("smooth", 24, 26, 144)] {
+        let mut page = nested_scroll_frames();
+        page.evaluate(
+            r#"const middle = outer.contentWindow;
+               const child = middle.document.getElementById('inner').contentWindow;
+               child.document.body.style.margin = '0';
+               child.document.body.innerHTML = `<div id="panel" style="height:100px;overflow:auto">
+                 <div style="height:50px"></div>
+                 <div id="bar" style="position:sticky;top:10px;height:20px"></div>
+                 <div style="height:500px"></div></div>`;
+               const panel = child.document.getElementById('panel');
+               const bar = child.document.getElementById('bar');
+               const offsets = () => [panel.scrollTop,child.scrollY,middle.scrollY,scrollY].join();
+               panel.scrollTop = 240; 0"#,
+        ).unwrap();
+        page.wait();
+        let nearest = "bar.scrollIntoView({block:'nearest',container:'nearest'}); offsets()";
+        assert_eq!(page.evaluate(nearest).unwrap(), "240,0,0,0");
+        page.evaluate(&format!(
+            "panel.style.scrollPaddingTop = '{padding}px';
+             bar.scrollIntoView({{block:'nearest',container:'all',behavior:'{behavior}'}})"
+        )).unwrap();
+        page.wait();
+        // The header ends at the middle viewport's bottom, hence y=350
+        // in the top document regardless of how far the panel scrolled.
+        let expected = format!("{inner_top},0,{middle_top},350");
+        assert_eq!(page.evaluate("offsets()").unwrap(), expected, "{behavior}");
+        assert_eq!(page.evaluate("bar.scrollIntoView({block:'nearest'}); offsets()").unwrap(), expected);
+    }
+}
+
+#[test]
 fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
     let mut page = nested_scroll_frames();
     let script = "const middle = outer.contentWindow;
@@ -2659,6 +2692,115 @@ fn expanding_a_list_above_a_photo_respects_scroll_boundaries_and_opt_out() {
 }
 
 #[test]
+fn visible_sticky_header_does_not_restart_panel_scrolling() {
+    let mut page = Page::new(320.0, 240.0);
+    page.load_html(
+        "<!doctype html><style>body {margin:0}
+         #panel {height:100px; overflow:auto}
+         #bar {position:sticky; top:0; height:20px}
+         </style><div id=panel><div id=bar></div><div style='height:500px'></div></div>",
+        None,
+    );
+    page.evaluate("panel.scrollTop = 240").unwrap();
+    page.wait();
+    page.evaluate(
+        "const log = [];
+         panel.onscroll = panel.onscrollend = e => log.push(e.type);
+         bar.scrollIntoView({block:'nearest'});
+         bar.scrollIntoView();
+         bar.scrollIntoView({block:'nearest',behavior:'smooth'})",
+    )
+    .unwrap();
+    page.wait();
+    let state = "[panel.scrollTop,bar.getBoundingClientRect().top,log.length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "240,0,0");
+}
+
+#[test]
+fn repeated_start_alignment_does_not_scroll_behind_an_inset_sticky_heading() {
+    let mut page = Page::new(320.0, 240.0);
+    page.load_html(
+        "<!doctype html><style>body {margin:0}
+         #panel {height:100px; overflow:auto}
+         #bar {position:sticky; top:10px; height:20px}
+         </style><div id=panel><div id=bar><div id=label style='height:20px'></div></div>
+         <div style='height:500px'></div></div>",
+        None,
+    );
+    let script = "panel.scrollTop = 200;
+                  bar.scrollIntoView(); label.scrollIntoView(); bar.scrollIntoView();
+                  [panel.scrollTop,label.getBoundingClientRect().top].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "200,10");
+}
+
+#[test]
+fn sticky_reveal_moves_only_the_outer_panel_that_clips_it() {
+    let mut page = Page::new(320.0, 240.0);
+    page.load_html(
+        "<!doctype html><style>body {margin:0}
+         #wrap {height:120px; overflow:auto}
+         #panel {height:100px; overflow:auto}
+         #bar {position:sticky; top:0; height:20px}
+         </style><div id=wrap><div style='height:180px'></div><div id=panel>
+         <div id=bar><div id=label style='height:20px'></div></div>
+         <div style='height:500px'></div></div></div>",
+        None,
+    );
+    for target in ["bar", "label"] {
+        let script = format!(
+            "wrap.scrollTop = 0; panel.scrollTop = 240;
+             {target}.scrollIntoView({{block:'nearest'}});
+             {target}.scrollIntoView({{block:'nearest'}});
+             [panel.scrollTop,wrap.scrollTop,bar.getBoundingClientRect().top,scrollY].join()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), "240,80,100,0", "{target}");
+    }
+}
+
+#[test]
+fn sticky_reveal_checks_scroll_margin_against_the_padded_port() {
+    for behavior in ["instant", "smooth"] {
+        let mut page = Page::new(320.0, 240.0);
+        page.load_html(
+            "<!doctype html><style>body {margin:0}
+             #wrap {height:120px; overflow:auto}
+             #panel {height:100px; overflow:auto; scroll-padding-top:8px}
+             #bar {position:sticky; top:12px; height:20px; scroll-margin-top:4px}
+             </style><div id=wrap><div style='height:180px'></div><div id=panel>
+             <div style='height:50px'></div><div id=bar></div><div style='height:500px'></div></div></div>",
+            None,
+        );
+        let visible = "panel.scrollTop = 240; bar.scrollIntoView({block:'nearest'});
+                       [panel.scrollTop,wrap.scrollTop].join()";
+        assert_eq!(page.evaluate(visible).unwrap(), "240,92");
+        // The extra padding requires releasing the header from its sticky
+        // inset. Only the last 12px of the inner scroll move the header.
+        page.evaluate(&format!(
+            "panel.style.scrollPaddingTop = '20px';
+             bar.scrollIntoView({{block:'nearest',behavior:'{behavior}'}})"
+        )).unwrap();
+        page.wait();
+        let position = "[panel.scrollTop,wrap.scrollTop,bar.getBoundingClientRect().top].join()";
+        assert_eq!(page.evaluate(position).unwrap(), "26,104,100", "{behavior}");
+    }
+}
+
+#[test]
+fn revealing_a_sticky_box_on_one_axis_preserves_the_other() {
+    let mut page = Page::new(320.0, 240.0);
+    page.load_html(
+        "<!doctype html><style>body {margin:0}
+         #panel {width:100px; height:100px; overflow:auto}
+         #bar {position:sticky; top:0; margin-left:160px; width:20px; height:20px}
+         </style><div id=panel><div style='width:300px;height:500px'><div id=bar></div></div></div>",
+        None,
+    );
+    let script = "panel.scrollTop = 200; bar.scrollIntoView({inline:'nearest',block:'nearest'});
+                  [panel.scrollLeft,panel.scrollTop].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "80,200");
+}
+
+#[test]
 fn sticky_boxes_scroll_to_where_they_belong() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(
@@ -3727,6 +3869,52 @@ fn targeted_inline_boxes_share_their_column_marker() {
         for column in 0..3 {
             let color = if column == index / 2 { [0, 255, 0, 255] } else { [255, 0, 0, 255] };
             assert_eq!(pixel(&mut page, 8 + 16 * column, 48), color, "item {index}, column {column}");
+        }
+    }
+}
+
+#[test]
+fn nearest_sticky_reveal_preserves_an_outer_marker_until_its_group_is_reached() {
+    for framed in [false, true] {
+        let mut page = Page::new(200.0, 100.0);
+        let panel = if framed {
+            r#"<iframe id=panel srcdoc="<!doctype html><body style='margin:0'>
+               <div id=bar style='position:sticky;top:0;height:10px'></div>
+               <div style='height:300px'></div>"></iframe>"#
+        } else {
+            r#"<section id=panel><div id=bar style="position:sticky;top:0;height:10px"></div>
+               <div style="height:300px"></div></section>"#
+        };
+        page.load_html(
+            &format!(r#"<!doctype html><style>
+            body {{margin:0}}
+            main {{width:100px; height:40px; columns:2; column-gap:0; column-fill:auto;
+                   overflow:auto; scroll-marker-group:before}}
+            main::scroll-marker-group {{display:flex; height:20px}}
+            main::column::scroll-marker {{content:""; width:20px; height:20px; background:red}}
+            main::column::scroll-marker:target-current {{background:lime}}
+            section,iframe {{display:block; border:0; height:40px; width:50px; break-inside:avoid}}
+            #panel {{overflow:auto}}
+            </style><main id=deck><section></section><section></section>{panel}</main>"#),
+            Some(Url::parse("https://example.test/").unwrap()),
+        );
+        page.wait();
+        page.click(30.0, 10.0);
+        let setup = if framed {
+            "const win = panel.contentWindow, heading = win.document.getElementById('bar');
+             win.scrollTo(0,120); const position = () => win.scrollY"
+        } else {
+            "const heading = bar; panel.scrollTop = 120; const position = () => panel.scrollTop"
+        };
+        page.evaluate(setup).unwrap();
+        page.wait();
+        for (container, x) in [("nearest", 30), ("all", 50)] {
+            let script = format!(
+                "heading.scrollIntoView({{block:'nearest',container:'{container}'}});
+                 [position(),deck.scrollLeft].join()"
+            );
+            assert_eq!(page.evaluate(&script).unwrap(), "120,50", "{framed} {container}");
+            assert_eq!(pixel(&mut page, x, 10), [0, 255, 0, 255], "{framed} {container}");
         }
     }
 }
