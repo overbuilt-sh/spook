@@ -616,6 +616,35 @@ fn old_encodings() {
     assert_eq!(load(url.join("plain").unwrap()).evaluate("document.charset").as_deref(), Ok("windows-1252"));
 }
 
+#[test]
+fn a_long_head_can_still_tell_its_encoding() {
+    let head = format!("<script>'<meta charset=big5>'</script>{}", " ".repeat(3000));
+    let page = |rest: &str| &*Box::leak(format!("{head}{rest}<body><a href='?\u{e9}'>").into_boxed_str());
+    let url = serve(Box::leak(Box::new([
+        ("/", "text/html", page("<meta charset=koi8-r>")),
+        ("/late", "text/html", page("</head><meta charset=koi8-r>")),
+    ])));
+    let mut found = load(url.clone());
+    assert_eq!(found.evaluate("document.characterSet").as_deref(), Ok("KOI8-R"));
+    let mut late = load(url.join("late").unwrap());
+    assert_eq!(late.evaluate("document.characterSet").as_deref(), Ok("windows-1252"));
+    // Without a page around, nothing else tells it but the default.
+    found
+        .evaluate(
+            "seen = [];
+             for (const path of ['/', '/late']) {
+                 const request = new XMLHttpRequest();
+                 request.open('GET', path);
+                 request.responseType = 'document';
+                 request.onload = () => seen.push(path + request.response.characterSet);
+                 request.send();
+             } 0",
+        )
+        .unwrap();
+    found.wait();
+    assert_eq!(found.evaluate("seen.sort().join()").as_deref(), Ok("/KOI8-R,/lateUTF-8"));
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]

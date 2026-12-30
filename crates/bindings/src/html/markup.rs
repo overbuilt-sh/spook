@@ -70,12 +70,11 @@ pub(super) fn encoding_of(response: &Response, around: Option<Encoding>) -> Enco
 /// The encoding of a page of which only the start is there, once that is
 /// enough to tell.
 pub fn encoding_so_far(response: &Response, is_complete: bool) -> Option<Encoding> {
-    const SEARCHED: usize = 1024;
     let bytes = response.body.as_slice();
     if let Some((encoding, _)) = spook_encoding::sniff(bytes) {
         return Some(encoding);
     }
-    if is_complete || bytes.len() >= SEARCHED {
+    if is_complete {
         return Some(encoding_of(response, None));
     }
     // Only a possible byte order mark can override a transport charset.
@@ -86,7 +85,8 @@ pub fn encoding_so_far(response: &Response, is_complete: bool) -> Option<Encodin
         // Plain text has no in-band encoding declarations.
         return Some(encoding_of(response, None));
     }
-    response.charset().as_deref().and_then(Encoding::from_label).or_else(|| spook_html::meta_encoding(bytes))
+    let declared = response.charset().as_deref().and_then(Encoding::from_label);
+    declared.or_else(|| spook_html::tells_encoding(bytes).then(|| encoding_of(response, None)))
 }
 
 #[test]
