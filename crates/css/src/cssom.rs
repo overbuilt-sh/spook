@@ -953,9 +953,10 @@ impl ComputedStyle {
                 return "none".into();
             }
             let mut text = String::from("subgrid");
-            for line in lines.lines(sizes.len() + 1) {
+            let names = lines.lines(sizes.len() + 1);
+            for line in 0..=sizes.len() {
                 text.push_str(" [");
-                for (j, name) in line.iter().enumerate() {
+                for (j, name) in names.get(&line).into_iter().flatten().enumerate() {
                     if j > 0 {
                         text.push(' ');
                     }
@@ -990,13 +991,15 @@ impl ComputedStyle {
                 }
             }
         };
-        section(&template.before);
-        if let Some(repeated) = &template.repeated {
-            for _ in 0..repeats {
-                section(&repeated.section);
-            }
+        for run in template.before.runs() {
+            (0..run.times).for_each(|_| section(&run.section));
         }
-        section(&template.after);
+        if let Some(repeated) = &template.repeated {
+            (0..repeats).for_each(|_| section(&repeated.section));
+        }
+        for run in template.after.runs() {
+            (0..run.times).for_each(|_| section(&run.section));
+        }
         if named {
             text.push_str("] ");
         }

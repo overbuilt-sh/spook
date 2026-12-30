@@ -308,8 +308,8 @@ impl Layout<'_> {
             let part = span % repeated.len();
             let remaining = size - gap * (span - 1) as f32 - cycles as f32 * fixed;
             let n = repeated.len();
-            let first = start
-                .map_or(0, |line| (line - template.before.tracks.len() as i32).rem_euclid(n as i32) as usize);
+            let first =
+                start.map_or(0, |line| (line - template.before.len() as i32).rem_euclid(n as i32) as usize);
             let positions = if start.is_some() || part == 0 || flexible == n { 1 } else { n };
             for i in first..first + positions {
                 let end = i + part;
@@ -329,9 +329,7 @@ impl Layout<'_> {
         if !grid.items.iter().any(|item| item.node.style.grid.rows.subgrid.is_some()) {
             return None;
         }
-        let count = grid.placement.count[0];
-        let tracks = super::all_tracks(&grid.rows, &style.grid.auto_rows, grid.placement.before[0], count);
-        let hidden = grid.collapsed(0);
+        let axis = grid.axis(0, &style.grid.auto_rows, &[]);
         let gap = style.flex.row_gap.resolve(0.0);
         let mut spans = Vec::new();
         let mut heights = Vec::new();
@@ -344,9 +342,9 @@ impl Layout<'_> {
             spans.push(item.place[0].clone());
             heights.push(self.measure(item.node, space).height);
         }
-        let sizes =
-            super::size_tracks(&tracks, &hidden, super::Room::Open, gap, false, &spans, &|i, _| heights[i]);
-        Some(Lanes::new(&sizes, &hidden, gap, (Alignment::START, false), None))
+        // Lanes have an entry for each track.
+        let sizes = super::size_tracks(&axis, super::Room::Open, gap, false, &spans, &|i, _| heights[i]);
+        Some(Lanes::new(&axis, &sizes, gap, (Alignment::START, false), None))
     }
 
     pub(super) fn packed_width(&self, grid: &Grid, style: &ComputedStyle, gap: f32, kind: Intrinsic) -> f32 {

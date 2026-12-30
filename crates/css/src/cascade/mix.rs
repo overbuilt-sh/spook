@@ -9,7 +9,7 @@ use crate::values::contain::ContentVisibility;
 use crate::values::decoration::Thickness;
 use crate::values::filter::Filter;
 use crate::values::font::{self, Setting};
-use crate::values::grid::{Breadth, Section, Template, Track};
+use crate::values::grid::{Breadth, Run, Section, Sections, Template, Track};
 use crate::values::inline::Shift;
 use crate::values::mix::{How, positive};
 use crate::values::scroll::ScrollPart;
@@ -805,11 +805,15 @@ fn tracks(
     b: &Template<LengthPercentage>,
     how: How,
 ) -> Option<Template<LengthPercentage>> {
-    let (first, second) = (&a.before.tracks, &b.before.tracks);
-    let is_plain = |template: &Template<_>| template.repeated.is_none() && template.after.tracks.is_empty();
-    if !is_plain(a) || !is_plain(b) || first.len() != second.len() || first.is_empty() || how == How::Add {
+    let is_plain = |template: &Template<_>| template.repeated.is_none() && template.after.is_empty();
+    let is_same = a.before.len() == b.before.len() && !a.before.is_empty();
+    if !is_plain(a) || !is_plain(b) || !is_same || how == How::Add {
         return None;
     }
+    let pair = match a.before.is_like(&b.before) {
+        true => [a.before.clone(), b.before.clone()],
+        false => [a.before.spread(), b.before.spread()],
+    };
     let breadth = |a: &Breadth<LengthPercentage>, b: &Breadth<_>| {
         Some(match (a, b) {
             (Breadth::Fixed(a), Breadth::Fixed(b)) => Breadth::Fixed(positive(how.length(a, b))),
@@ -825,8 +829,13 @@ fn tracks(
         };
         Some(Track { min: breadth(&a.min, &b.min)?, max: breadth(&a.max, &b.max)?, limit })
     };
-    let tracks: Option<Vec<_>> = first.iter().zip(second).map(track).collect();
-    let names = how.either(&a.before.names, &b.before.names).clone();
-    let before = Section { tracks: tracks?, names };
+    let run = |(a, b): (&Run<_>, &Run<_>)| {
+        let pairs = a.section.tracks.iter().zip(&b.section.tracks);
+        let tracks = pairs.map(track).collect::<Option<Vec<_>>>()?;
+        let names = how.either(&a.section.names, &b.section.names).clone();
+        Some(Run { section: Section { tracks, names }, times: a.times })
+    };
+    let runs = pair[0].runs().iter().zip(pair[1].runs()).map(run).collect::<Option<Vec<_>>>()?;
+    let before = Sections::from_runs(runs);
     Some(Template { written: before.written(), before, ..a.clone() })
 }

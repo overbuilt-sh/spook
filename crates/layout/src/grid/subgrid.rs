@@ -4,7 +4,7 @@
 use super::{Explicit, Grid, Item, Lanes};
 use crate::block::{Layout, Space, inset};
 use crate::boxes::{BoxContent, BoxNode};
-use spook_css::grid::{Breadth, Track};
+use spook_css::grid::{Breadth, Sections, Track};
 use spook_css::{ComputedStyle, LengthPercentage};
 use std::ops::Range;
 use std::rc::Rc;
@@ -40,16 +40,15 @@ impl Layout<'_> {
         }
         let mut inner = (**style).clone();
         let rows = &mut Rc::make_mut(&mut inner.grid).rows;
-        rows.before.tracks = vec![Track::AUTO; span.len()];
-        rows.before.names = rows.subgrid.take().unwrap_or_default().lines(span.len() + 1);
+        let names = rows.subgrid.take().unwrap_or_default().lines(span.len() + 1);
+        rows.before = Sections::named(vec![(vec![Track::AUTO], span.len())], &names);
         let grid = Grid::new(children, &inner, [1, 1]);
         let edges = inset(style, space.width);
         let width = (space.exact_width.unwrap_or(space.width) - edges.left - edges.right).max(0.0);
         let column_gap = style.flex.column_gap.resolve(width);
-        let hidden = grid.collapsed(1);
-        let sizes = self.column_sizes(&grid, style, super::Room::Exactly(width), column_gap, &hidden);
+        let (axis, sizes) = self.column_sizes(&grid, style, super::Room::Exactly(width), column_gap);
         let columns =
-            Lanes::new(&sizes, &hidden, column_gap, (style.flex.justify_content, style.rtl), Some(width));
+            Lanes::new(&axis, &sizes, column_gap, (style.flex.justify_content, style.rtl), Some(width));
         let top = edges.top + style.margin.top.resolve(space.width).unwrap_or(0.0);
         let bottom = edges.bottom + style.margin.bottom.resolve(space.width).unwrap_or(0.0);
         let half = if style.flex.normal_gap[0] { 0.0 } else { (style.flex.row_gap.resolve(0.0) - gap) / 2.0 };
@@ -110,8 +109,8 @@ pub(super) fn contribute<'a>(
         let mut inner = (**style).clone();
         let template = &mut Rc::make_mut(&mut inner.grid).columns;
         template.subgrid = None;
-        template.before.tracks = vec![Track::AUTO; span.len()];
-        template.before.names = names.lines(span.len() + 1);
+        let names = names.lines(span.len() + 1);
+        template.before = Sections::named(vec![(vec![Track::AUTO], span.len())], &names);
         let grid = Grid::new(children, &inner, [1, 1]);
         let inset = inset(style, 0.0);
         let left = edges[0] + inset.left + style.margin.left.resolve(0.0).unwrap_or(0.0);
@@ -161,8 +160,8 @@ pub(super) fn inherit(
         let template = if axis == 0 { &mut grid.rows } else { &mut grid.columns };
         let Some(names) = template.subgrid.take() else { continue };
         grid.inherited_tracks[axis] = true;
-        let tracks = &lanes.tracks[item.place[axis].clone()];
-        let count = tracks.len();
+        let span = &item.place[axis];
+        let count = span.len();
         if axis == 0 {
             grid.areas.rows = grid.areas.rows.min(count);
         } else {
@@ -180,43 +179,37 @@ pub(super) fn inherit(
         let parent_gap = lanes.gap;
         grid.subgrid_inset[axis] = if normal { 0.0 } else { (gap.resolve(width) - parent_gap) / 2.0 };
         *gap = LengthPercentage::Px(parent_gap);
-        let fixed = |(i, &[_, length]): (usize, &[f32; 2])| {
-            let first = if i == 0 { -before } else { 0.0 };
-            let last = if i + 1 == count { -after } else { 0.0 };
-            let size = Breadth::Fixed(LengthPercentage::Px((length + first + last).max(0.0)));
+        let mut parts = lanes.lengths(span);
+        if let Some(first) = parts.first_mut().and_then(|(lengths, _)| lengths.first_mut()) {
+            *first -= before;
+        }
+        if let Some(last) = parts.last_mut().and_then(|(lengths, _)| lengths.last_mut()) {
+            *last -= after;
+        }
+        if reverse {
+            parts.reverse();
+            parts.iter_mut().for_each(|(lengths, _)| lengths.reverse());
+        }
+        let fixed = |length: f32| {
+            let size = Breadth::Fixed(LengthPercentage::Px(length.max(0.0)));
             Track { min: size.clone(), max: size, limit: None }
         };
-        template.before.tracks = tracks.iter().enumerate().map(fixed).collect();
-        if reverse {
-            template.before.tracks.reverse();
-        }
+        let parts = parts
+            .into_iter()
+            .map(|(lengths, times)| (lengths.into_iter().map(fixed).collect::<Vec<_>>(), times));
         let mut names = names.lines(count + 1);
         // Areas crossing a subgrid boundary still define both of their
         // implicit lines within the part of the area the subgrid covers.
-        let span = &item.place[axis];
-        for (name, [start, end]) in &explicit.areas {
-            let start = start + before_lines;
-            let end = end + before_lines;
-            if start < span.end && end > span.start {
-                if start < span.start {
-                    names[if reverse { count } else { 0 }].push(Rc::from(format!("{name}-start")));
-                }
-                if end > span.end {
-                    names[if reverse { 0 } else { count }].push(Rc::from(format!("{name}-end")));
-                }
+        let outer = [span.start, span.end].map(|line| line as i32 - before_lines as i32);
+        if outer[1] >= 0 {
+            let outer = outer.map(|line| line.max(0) as usize);
+            for (line, name) in explicit.names(outer) {
+                let index = line + before_lines;
+                let at = if reverse { span.end - index } else { index - span.start };
+                names.entry(at).or_default().push(name);
             }
         }
-        for (name, lines) in &explicit.names {
-            for &line in lines {
-                let index = line as usize + before_lines;
-                let span = &item.place[axis];
-                if (span.start..=span.end).contains(&index) {
-                    let at = if reverse { span.end - index } else { index - span.start };
-                    names[at].push(Rc::from(name.as_str()));
-                }
-            }
-        }
-        template.before.names = names;
+        template.before = Sections::named(parts.collect(), &names);
     }
     let mut bound = item.node.with_style(Rc::new(style));
     if let BoxContent::Turned(inner, _) = &mut bound.content

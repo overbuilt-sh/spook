@@ -2799,3 +2799,29 @@ fn blocks_are_aligned() {
         boxes("#c{width:100px} #t{display:block;justify-self:stretch}", "<div id=c><img id=t></div>", "t");
     assert_eq!(image[0][2..], [100.0, 50.0]);
 }
+
+#[test]
+fn large_grids_place_items_like_small_ones() {
+    let place = |grid: &str, item: &str, body: &str| {
+        let css = format!("#g{{display:grid;width:200px;{grid}}} #t{{{item}}}");
+        boxes(&css, &format!("<div id=g>{body}</div>"), "t")[0]
+    };
+    let one = "<div id=t></div>";
+    let grid = "gap:1px;grid:repeat(5000,1px 3px)/repeat(9999,10px)";
+    assert_eq!(place(grid, "grid-area:9999/9000/10001/span 2", one), [98989.0, 29994.0, 21.0, 5.0]);
+    assert_eq!(place("grid-auto-rows:1px 2px", "grid-row:5000", one), [0.0, 7498.0, 200.0, 2.0]);
+    let grid = "height:1000px;grid-template-rows:repeat(500,1fr)";
+    assert_eq!(place(grid, "grid-row:251", one), [0.0, 500.0, 200.0, 2.0]);
+    let grid = "grid-template-columns:repeat(1000,[a] 2px [b])";
+    assert_eq!(place(grid, "grid-column:a 700;height:5px", one), [1398.0, 0.0, 2.0, 5.0]);
+    let grid = "width:600px;justify-content:end;grid-template-columns:repeat(auto-fit,1px)";
+    assert_eq!(place(grid, "height:5px", &format!("<p></p>{one}")), [599.0, 0.0, 1.0, 5.0]);
+    let inner = "<div style='display:grid;grid-column:2/span 900;grid-template-columns:subgrid'>";
+    let grid = "grid-template-columns:repeat(1000,2px)";
+    let last = place(grid, "grid-column:-2/-1;height:5px", &format!("{inner}{one}</div>"));
+    assert_eq!(last, [1800.0, 0.0, 2.0, 5.0]);
+    // One item over nearly everything leaves the last column free.
+    let grid = "grid:repeat(2000,1px)/repeat(2000,1px)";
+    let wide = "<p style='grid-area:1/1/2001/2000'></p>";
+    assert_eq!(place(grid, "", &format!("{wide}{one}")), [1999.0, 0.0, 1.0, 1.0]);
+}
