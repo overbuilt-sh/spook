@@ -9,7 +9,7 @@ use crate::post::Rest;
 use crate::webidl::Member::{self, Attr, Const, Get, Handler, Method};
 use crate::webidl::{Cx, Field, Interface, Platform, State, interface};
 use crate::world::World;
-use spook_js::{JsResult, ObjectId, Tracer, Value};
+use spook_js::{JsResult, ObjectId, Shape, Tracer, Value};
 use spook_net::policies::Space;
 use spook_net::{End, Limits, Message, News, Request};
 use std::cell::{Cell, RefCell};
@@ -319,11 +319,31 @@ pub fn connect(
     }
 }
 
+/// The `BufferSource` member of the `send()` union: <https://webidl.spec.whatwg.org/#es-union>
+fn send_bytes(cx: &mut Cx, data: Value) -> JsResult<Option<Vec<u8>>> {
+    let Value::Object(object) = data else { return Ok(None) };
+    // Asking for the shape of other objects can copy their contents.
+    if cx.vm.buffer_source_range(data).is_none() {
+        return Ok(None);
+    }
+    // A bare `SharedArrayBuffer` falls through to `USVString`. A view matches
+    // `ArrayBufferView` first, so its backing buffer must pass conversion.
+    let buffer = match cx.vm.shape(object) {
+        Shape::ArrayBuffer if !cx.vm.is_shared_buffer(object) => object,
+        Shape::View(_, buffer, ..) => buffer,
+        _ => return Ok(None),
+    };
+    if !cx.vm.is_plain_buffer(buffer) {
+        return cx.type_error("The buffer is shared or resizable");
+    }
+    Ok(cx.vm.buffer_source_bytes(data))
+}
+
 fn send(cx: &mut Cx) -> JsResult {
     let data = cx.arg(0);
     let message = if let Some(blob) = cx.state_of::<Blob>(data) {
         Message::Binary(blob.bytes.to_vec())
-    } else if let Some(bytes) = cx.vm.buffer_source_bytes(data) {
+    } else if let Some(bytes) = send_bytes(cx, data)? {
         Message::Binary(bytes)
     } else {
         Message::Text(cx.string(0)?)
