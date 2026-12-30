@@ -1183,8 +1183,8 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         }
         return true;
     }
-    // A disabled control can keep the focus. Tab still leaves it, but keys
-    // must not change its value, open a picker or submit its form.
+    // Before rendering clears disabled focus, Tab still leaves the control
+    // but keys must not change its value, open a picker or submit its form.
     if focused.is_some_and(|node| cx.world.document.borrow().is_disabled(node)) {
         return false;
     }

@@ -118,14 +118,11 @@ fn is_never_drawn(document: &Document, node: NodeId) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focusable-area>
 pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
-    !cx.world.document.borrow().is_disabled(node) && can_keep_focus(cx, node)
-}
-
-/// Whether an element that has the focus is still there for the user. One that
-/// was disabled meanwhile is.
-fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
     {
         let document = cx.world.document.borrow();
+        if document.is_disabled(node) {
+            return false;
+        }
         // Dialogs can have it, but only if a script says so.
         let is_dialog =
             || document.element(node).is_some_and(|e| e.is_html("dialog") && e.attr("open").is_some());
@@ -419,11 +416,12 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
 }
 
-/// An element hidden during rendering loses focus to its document's viewport.
+/// Recheck effective disabledness here: a fieldset's first legend can change
+/// without any attribute change on the focused control itself.
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering>
 pub fn fix(cx: &mut Cx) {
     let focused = cx.world.document.borrow().interaction().focused;
-    if let Some(node) = focused.filter(|node| !can_keep_focus(cx, *node)) {
+    if let Some(node) = focused.filter(|node| !is_focusable(cx, *node)) {
         focus_viewport(cx, node);
     }
 }

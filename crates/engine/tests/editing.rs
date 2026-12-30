@@ -1476,13 +1476,15 @@ fn disabling_the_active_field_prevents_edits_but_tab_still_works() {
                  <button id=after>After</button></form>{SCRIPT}"
             ));
             run(&mut page, "onsubmit=e=>{e.preventDefault(); log.push('submit')}; q.focus(); q.select()");
-            run(&mut page, disable);
+            let script = format!("{disable}; requestAnimationFrame(()=>{{}}); document.activeElement === q");
+            assert_eq!(run(&mut page, &script), "true");
             page.wait();
             keys(&mut page, "x Backspace Delete Enter");
             page.compose("漢", None, false);
             page.compose("漢字", None, true);
             page.paste(&Clip::from("new".to_owned()));
-            assert_eq!(run(&mut page, "[document.activeElement.id,q.value,take()].join()"), "q,draft,");
+            let state = "[document.activeElement === document.body,q.value,take()].join()";
+            assert_eq!(run(&mut page, state), "true,draft,");
             press(&mut page, "Tab", modifiers);
             assert_eq!(run(&mut page, "document.activeElement.id"), destination);
         }
@@ -1707,9 +1709,12 @@ fn a_disabled_choice_does_not_accept_keys_or_submit() {
         let mut page = load(&format!("<form>{field}<button>Submit</button></form>{SCRIPT}"));
         let script = "onsubmit=e=>{e.preventDefault(); log.push('submit')};
             onclick=()=>log.push('click'); q.focus(); q.disabled=true;
-            const state=()=>[document.activeElement.id,q.value,q.checked,take()].join(); state()";
-        let before = run(&mut page, script);
-        assert!(before.starts_with("q,"));
+            const state=()=>[q.value,q.checked,take()].join();
+            requestAnimationFrame(()=>{}); document.activeElement === q";
+        assert_eq!(run(&mut page, script), "true", "{field}");
+        let before = run(&mut page, "state()");
+        page.wait();
+        assert_eq!(run(&mut page, "document.activeElement === document.body"), "true", "{field}");
         keys(&mut page, "ArrowDown Enter");
         let space = Key { key: " ".into(), ..Key::default() };
         page.key_pressed(&space);
