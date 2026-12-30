@@ -317,17 +317,26 @@ fn choose(cx: &mut Cx, select: NodeId, option: NodeId, change: Change) {
             let options = document.options(select);
             let Some(a) = options.iter().position(|n| *n == anchor) else { return };
             let Some(b) = options.iter().position(|n| *n == option) else { return };
-            options[a.min(b)..=a.max(b)]
-                .iter()
-                .copied()
-                .filter(|&n| !document.is_disabled(n) && visible(&document, &*view, select, n))
+            let range = a.min(b)..=a.max(b);
+            // Unavailable options keep their selection even when the range
+            // contracts. In particular, a newly disabled anchor stays put.
+            options
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    let inside = range.contains(&index);
+                    if (!inside && !document.is_selected(row))
+                        || document.is_disabled(row)
+                        || !visible(&document, &*view, select, row)
+                    {
+                        return None;
+                    }
+                    Some((row, inside))
+                })
                 .collect::<Vec<_>>()
         };
-        for &other in &old {
-            forms::set_selected(cx, other, false);
-        }
-        for row in rows {
-            forms::set_selected(cx, row, true);
+        for (row, selected) in rows {
+            forms::set_selected(cx, row, selected);
         }
     } else {
         if is_multiple {
