@@ -126,6 +126,14 @@ impl History {
     }
 }
 
+// A replay can restore the same value with a different selection. Compare
+// both stack tops for this field, independent of edits to other controls.
+pub(crate) fn revisions(cx: &Cx, node: NodeId) -> [Option<u64>; 2] {
+    let owner = cx.world.info_document(node);
+    let history = cx.world.input.history.borrow();
+    [false, true].map(|forward| history.next(node, owner, forward).map(|s| s.1))
+}
+
 pub(crate) fn available(cx: &Cx, node: NodeId, forward: bool) -> Option<NodeId> {
     let tree = cx.world.document.borrow();
     let element = tree.element(node)?;

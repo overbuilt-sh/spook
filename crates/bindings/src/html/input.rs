@@ -1957,8 +1957,12 @@ fn change_with_key(
         let document = cx.world.document.borrow();
         (document.owner(node), forms::editing_value(&document, node))
     });
+    let cut_history = (kind == "deleteByCut").then(|| undo::revisions(cx, node));
     // compose dispatches beforeinput before installing the IME selection.
     if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {
+        return;
+    }
+    if cut_history.is_some_and(|before| undo::revisions(cx, node) != before) {
         return;
     }
     // A handler may have replaced the field, moved focus, or locked it
