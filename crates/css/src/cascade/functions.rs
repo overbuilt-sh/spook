@@ -3,7 +3,7 @@
 
 use super::custom_map::Tokens;
 use crate::Viewport;
-use crate::syntax::container::{Feature, OwnStyle, style_query};
+use crate::syntax::container::{Feature, Numeric, OwnStyle, style_query};
 use crate::syntax::{Condition, Cursor, MediaQueryList, Token, is_supported, tokenize};
 use crate::values::registered::Syntax;
 use crate::values::wide_keyword;
@@ -38,6 +38,8 @@ pub trait Properties {
     fn initial(&self, name: &str) -> Option<Tokens>;
     /// What a value comes to for a property. `None` if it does not fit.
     fn compared(&mut self, name: &str, value: &[Token]) -> Option<Tokens>;
+    /// A style range has numeric operands even in an untyped property.
+    fn numeric(&mut self, value: &[Token]) -> Option<Numeric>;
     /// Whether the value that `get` gave is from an attribute.
     fn is_from_attribute(&self, name: &str) -> bool;
 }
@@ -473,12 +475,30 @@ struct Own<'a> {
     has_attributes: Cell<bool>,
 }
 
-impl OwnStyle for Own<'_> {
-    fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool {
+impl Own<'_> {
+    fn get(&self, property: &str) -> Option<Tokens> {
         let own = self.properties.borrow_mut().get(property);
         if self.properties.borrow().is_from_attribute(property) {
             self.has_attributes.set(true);
         }
+        own
+    }
+}
+
+impl OwnStyle for Own<'_> {
+    fn numeric(&self, value: &[Token]) -> Option<Numeric> {
+        let own;
+        let value = if let [Token::Ident(name)] = value {
+            own = self.get(name)?;
+            &*own
+        } else {
+            value
+        };
+        self.properties.borrow_mut().numeric(value)
+    }
+
+    fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool {
+        let own = self.get(property);
         let initial = self.properties.borrow().initial(property);
         let Some(value) = value else { return own.is_some() && own != initial };
         let mut value = Cursor::new(value);

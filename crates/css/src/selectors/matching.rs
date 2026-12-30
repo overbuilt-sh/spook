@@ -179,6 +179,14 @@ impl<'a> Tree<'a> {
         if after { self.next_element(id) } else { self.previous_element(id) }
     }
 
+    /// The one-based index and count for CSS tree-counting functions. Reuse
+    /// both nth-child walks for the lifetime of this view of the document.
+    pub(crate) fn sibling_counts(&self, id: NodeId) -> [usize; 2] {
+        let index = self.position(id, false, false, None) as usize;
+        let reverse = self.position(id, true, false, None) as usize;
+        [index, index + reverse - 1]
+    }
+
     /// Counts from one, from either end, and maybe only elements of the same
     /// type or in a list, which this one has to be in.
     fn position(&self, id: NodeId, from_end: bool, of_type: bool, of: Option<&SelectorList>) -> i64 {

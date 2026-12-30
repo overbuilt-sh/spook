@@ -825,11 +825,7 @@ impl StyleEngine {
         };
         let place = || {
             counts_siblings.set(true);
-            let before =
-                std::iter::successors(document.previous_element(id), |id| document.previous_element(*id));
-            let after = std::iter::successors(document.next_element(id), |id| document.next_element(*id));
-            let index = before.count() + 1;
-            [index, index + after.count()]
+            document.sibling_counts(id)
         };
         let facts = OwnFacts { attribute: Some(&attribute), place: Some(&place), viewport: None };
         let compute = |matched: &mut Vec<(Key, &Declaration)>,

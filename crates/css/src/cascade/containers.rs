@@ -7,6 +7,7 @@ use super::functions::{Facts, has_references, substitute};
 use super::styles::StyleMap;
 use super::{ComputedStyle, FontUnits};
 use crate::hash::{FastMap, FastSet};
+use crate::syntax::container::{Numeric, OwnStyle};
 use crate::syntax::{Container, ContainerQueries, Cursor, Token};
 use crate::values::container::ContainerType;
 use crate::values::typed::Measure;
@@ -22,6 +23,9 @@ pub(super) struct Containers {
     sizes: FastMap<NodeId, [f32; 2]>,
     /// Those that something asked about.
     asked: RefCell<FastSet<NodeId>>,
+    /// Containers whose position or sibling count has been queried, even by
+    /// rules that did not match.
+    counted: RefCell<FastSet<NodeId>>,
     /// How often that were others than before.
     asks: Cell<u64>,
     /// Those with another size than the styles in them know.
@@ -48,6 +52,14 @@ impl Containers {
         self.asked.borrow().contains(&node)
     }
 
+    pub fn has_counts(&self) -> bool {
+        !self.counted.borrow().is_empty()
+    }
+
+    pub fn counts_siblings(&self, node: NodeId) -> bool {
+        self.counted.borrow().contains(&node)
+    }
+
     fn ask(&self, node: Option<NodeId>) {
         let is_new = node.is_some_and(|node| self.asked.borrow_mut().insert(node));
         if is_new || !self.is_used() {
@@ -58,6 +70,7 @@ impl Containers {
     pub fn forget(&mut self, node: NodeId) {
         if self.is_used() {
             self.asked.get_mut().remove(&node);
+            self.counted.get_mut().remove(&node);
             self.sizes.remove(&node);
             self.fresh.remove(&node);
         }
@@ -193,6 +206,42 @@ impl Container for Found<'_> {
         self.style.own_length(length, root_font_size, viewport, units, Some(&|| self.lookup.units()))
     }
 
+    fn sibling_counts(&self) -> [usize; 2] {
+        let Lookup { context, node, .. } = self.lookup;
+        context.containers.counted.borrow_mut().insert(node);
+        context.document.sibling_counts(node)
+    }
+}
+
+impl Found<'_> {
+    fn substituted(&self, value: &[Token], typed: bool) -> Option<Vec<Token>> {
+        let place = || self.sibling_counts();
+        let facts = Facts {
+            viewport: Some(self.lookup.context.viewport),
+            place: if typed { Some(&place) } else { None },
+            ..Facts::default()
+        };
+        let mut known = Known { custom: &self.style.custom, parent: None, facts };
+        Some(substitute(value, &mut known)?.0)
+    }
+}
+
+impl OwnStyle for Found<'_> {
+    fn numeric(&self, value: &[Token]) -> Option<Numeric> {
+        let value = match value {
+            [Token::Ident(name)] => &**self.style.custom.get(name)?,
+            _ => value,
+        };
+        let replaced;
+        let value = if has_references(value) {
+            replaced = self.substituted(value, true)?;
+            &replaced[..]
+        } else {
+            value
+        };
+        Numeric::read(value, |length| self.length(length))
+    }
+
     fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool {
         let own = self.style.custom.get(property);
         let initial = self.style.custom.registry().and_then(|registry| registry.initial(property));
@@ -201,20 +250,18 @@ impl Container for Found<'_> {
             // Of the keywords only this one can be told from others here.
             Some([Token::Ident(word)]) if word.eq_ignore_ascii_case("initial") => own == initial,
             Some(value) => {
+                let typed = self.style.custom.registered(property).filter(|registered| registered.is_typed());
                 let replaced;
                 let mut value = value;
                 if has_references(value) {
-                    let facts = Facts { viewport: Some(self.lookup.context.viewport), ..Facts::default() };
-                    let mut known = Known { custom: &self.style.custom, parent: None, facts };
-                    let Some((known, _)) = substitute(value, &mut known) else { return own.is_none() };
+                    let Some(known) = self.substituted(value, typed.is_some()) else { return own.is_none() };
                     replaced = known;
                     value = trimmed(&replaced);
                 }
                 if wide_keyword(Cursor::new(value)).is_some() {
                     return false;
                 }
-                let registered = self.style.custom.registered(property);
-                if let Some(typed) = registered.filter(|registered| registered.is_typed()) {
+                if let Some(typed) = typed {
                     let Context { viewport, .. } = *self.lookup.context;
                     let units: FontUnits = self.lookup.context.units;
                     let root = self.lookup.around().last().map(|root| root.style);

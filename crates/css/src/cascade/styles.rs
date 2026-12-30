@@ -1103,15 +1103,18 @@ impl Styles {
             if is_new && document.element(child).is_some() {
                 self.sibling_came(document, parent, child, events);
             }
+            // A removed node may already have been discarded.
+            if (self.counts_siblings || self.containers.has_counts())
+                && (document.element(child).is_some() || !document.contains(child))
+            {
+                events.counted.insert(parent);
+            }
             if document.has_shadow_trees() {
                 events.hosts.extend(document.shadow_root(parent).map(|_| parent));
                 if is_new && Self::is_slot_in(document, child) {
                     events.hosts.extend(document.host(document.root_of(parent)));
                 }
             }
-        }
-        if self.counts_siblings {
-            events.counted.insert(parent);
         }
         self.turn_around(document, parent, events);
         let Some(element) = document.element(parent) else { return };
@@ -1459,7 +1462,11 @@ impl Styles {
             result.children.extend(slots_of(document, host));
         }
         for id in events.counted.iter().flat_map(|parent| document.children(*parent)) {
-            if self.map.get(&id).is_some_and(|style| style.counts_siblings) {
+            if self.containers.counts_siblings(id) {
+                // Queries can change even when the container's own style
+                // and size stay the same. Include its pseudo-elements.
+                events.whole.push(id);
+            } else if self.map.get(&id).is_some_and(|style| style.counts_siblings) {
                 self.ask(document, root, id, Task::Style);
             }
         }

@@ -1,10 +1,10 @@
 //! Generated content: <https://drafts.csswg.org/css-content/> and
 //! <https://drafts.csswg.org/css-lists/#auto-numbering>
 
-use super::ListStyle;
 use super::counter_style::custom_ident;
 use super::link;
-use super::property::list_style;
+use super::property::{self, list_style};
+use super::{ListStyle, Value};
 use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -201,20 +201,19 @@ pub fn counter_resets(mut cursor: Cursor) -> Option<CounterResets> {
             custom_ident(&mut cursor)?
         };
         cursor.skip_whitespace();
-        resets.push(CounterReset { name, value: integer(&mut cursor)?, reversed });
+        resets.push(CounterReset { name, value: integer(&mut cursor), reversed });
     }
     (!resets.is_empty()).then(|| resets.into())
 }
 
-/// A whole number, or `None` inside if there is no number.
-fn integer(cursor: &mut Cursor) -> Option<Option<i32>> {
-    let Some(Token::Number(number)) = cursor.peek() else { return Some(None) };
-    if number.fract() != 0.0 {
-        return None;
-    }
-    cursor.next();
+/// Leave the next counter name or reversed() untouched. Anything else left
+/// over will fail to parse as the next counter.
+fn integer(cursor: &mut Cursor) -> Option<i32> {
+    let mut ahead = *cursor;
+    let Value::Number(number) = property::integer(&mut ahead)? else { return None };
+    *cursor = ahead;
     cursor.skip_whitespace();
-    Some(Some(*number as i32))
+    Some(number as i32)
 }
 
 /// `none`, or names that each may have a number after them.
@@ -228,7 +227,7 @@ pub fn counter_changes(mut cursor: Cursor, default: i32) -> Option<CounterChange
     while !cursor.is_empty() {
         let name = custom_ident(&mut cursor)?;
         cursor.skip_whitespace();
-        let value = integer(&mut cursor)?.unwrap_or(default);
+        let value = integer(&mut cursor).unwrap_or(default);
         changes.push((name, value));
     }
     (!changes.is_empty()).then(|| changes.into())

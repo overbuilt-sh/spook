@@ -27,7 +27,7 @@ pub(crate) use custom::Substitutions;
 pub use effects::{Effect, Effects, Keyframe};
 pub use engine::{Needs, Owned, PARTS, StyleEngine, ViewGroup, Viewport, tree_at};
 pub use functions::{has_references, is_valid};
-pub(crate) use functions::{waits, with_counts};
+pub(crate) use functions::{has_counts, waits, with_counts};
 pub use mix::Mixed;
 pub use pages::PageStyle;
 pub use presentation::is_attribute;

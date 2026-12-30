@@ -93,6 +93,94 @@ fn siblings_are_counted() {
 }
 
 #[test]
+fn sibling_values_follow_the_originating_element() {
+    let mut page = page(
+        "<style>
+        @property --rank { syntax: '<integer>'; inherits: true; initial-value: 0 }
+        html { order: calc(sibling-index() + sibling-count()); --count: sibling-count() }
+        article { --rank: sibling-index(); width: calc(11px * sibling-index()) }
+        article::before { content: ''; font-size: calc(10px * sibling-index());
+                          font-weight: calc(100 * var(--count)) }
+        span { order: var(--rank); z-index: var(--count) }
+        </style><section id=group><b hidden></b>text<!-- comment -->
+        <article id=item><span id=inner></span></article><i></i></section>
+        <section id=other><b></b></section>",
+    );
+    // The registered rank is inherited as a number; the untyped count
+    // is evaluated independently on the pseudo-element and on the span.
+    let read = "var read = () => {
+        const s = getComputedStyle(item, '::before');
+        return [item.offsetWidth, s.fontSize, s.fontWeight, look('inner', 'order', 'z-index')].join(' ');
+    }; read()";
+    check(&mut page, "getComputedStyle(document.documentElement).order", "2");
+    check(&mut page, read, "22 20px 300 2 1");
+    check(&mut page, "group.prepend(item); read()", "11 10px 300 1 1");
+    check(&mut page, "other.append(item); read()", "22 20px 200 2 1");
+    check(&mut page, "other.firstElementChild.remove(); read()", "11 10px 100 1 1");
+}
+
+#[test]
+fn sibling_integer_calculations_drive_counters() {
+    let mut page = page(
+        "<style>i { counter-increment: items calc(sibling-count());
+                    counter-reset: rank calc(1 - sibling-index());
+                    z-index: calc(sibling-count() / 2); order: calc(sibling-count() / -2) }
+        </style><section><b id=first></b><i id=item></i><b></b></section>",
+    );
+    let read = "look('item', 'counter-increment', 'counter-reset', 'z-index', 'order')";
+    check(&mut page, read, "items 3 rank -1 2 -1");
+    check(&mut page, &format!("first.remove(); {read}"), "items 2 rank 0 1 -1");
+    check(&mut page, "'' + CSS.supports('counter-increment: items 1.5')", "false");
+    check(&mut page, "'' + CSS.supports('counter-set: items calc(sibling-index(1))')", "false");
+}
+
+#[test]
+fn sibling_conditions_compare_numbers_and_lengths() {
+    let mut page = page(
+        "<style>
+        @property --size { syntax: '<length>'; inherits: false; initial-value: 0px }
+        ul { --index: sibling-index() }
+        li { --size: calc(12px * sibling-index());
+             --even: if(style(mod(sibling-index(), 2) = 0): yes; else: no);
+             --match: if(style(--size = calc(12px * sibling-index())): yes; else: no);
+             --last: if(style(--size = calc(12px * sibling-count())): yes; else: no);
+             order: if(style(1 < --index <= 2): 5; else: 0);
+             z-index: if(style(sibling-count() = 3): 9; else: 4) }
+        </style><ul><li id=a><li id=b><li id=c></ul>",
+    );
+    let read = "look('b', '--even', '--match', '--last', 'order', 'z-index')";
+    check(&mut page, read, "yes yes no 5 9");
+    check(&mut page, &format!("a.remove(); {read}"), "no yes no 0 4");
+    check(&mut page, &format!("c.remove(); {read}"), "no yes yes 0 4");
+}
+
+#[test]
+fn sibling_queries_track_the_selected_container() {
+    let mut page = page(
+        "<style>
+        @property --size { syntax: '<length>'; inherits: false; initial-value: 0px }
+        .card { container: card / inline-size; width: 120px; --size: 120px }
+        .card::before { content: '' }
+        span { display: block; order: 0; z-index: 0 }
+        @container card (width = calc(60px * sibling-index())) { span { order: 2 } }
+        @container card (calc(30px * sibling-count()) < width <= calc(40px * sibling-count())) {
+            span { z-index: 3 }
+        }
+        @container card style(--size: calc(40px * sibling-count())) { .card::before { order: 4 } }
+        @container card style(--size = calc(60px * sibling-index())) { span { margin-left: 6px } }
+        </style><section id=cards>text<!-- comment --><i id=first hidden></i>
+        <div id=box class=card><div><span id=answer></span></div></div><b></b></section>",
+    );
+    let read = "var read = () => look('answer', 'order', 'z-index', 'margin-left') + ' ' +
+        getComputedStyle(box, '::before').order; read()";
+    check(&mut page, read, "2 3 6px 4");
+    check(&mut page, "var saved = first; first.remove(); read()", "0 0 0px 0");
+    check(&mut page, "cards.append(saved); read()", "0 3 0px 4");
+    check(&mut page, "cards.prepend(saved); read()", "2 3 6px 4");
+    check(&mut page, "cards.append(document.createElement('i')); read()", "2 0 6px 0");
+}
+
+#[test]
 fn colors_that_follow_the_text_do_not_change_on_their_own() {
     let mut page = page(
         "<style>p { color: red; border: 1px solid; background: currentcolor; transition: all 9s }
