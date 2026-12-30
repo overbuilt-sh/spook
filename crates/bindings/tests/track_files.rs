@@ -379,7 +379,8 @@ fn opaque_answers_and_oversized_blobs_publish_nothing() {
     let mut response = Response::found(request.url, "text/vtt", ONE.as_bytes().to_vec());
     response.kind = ResponseKind::Opaque;
     page.world.respond(&mut page.vm, id, Ok(response));
-    assert_eq!(page.log(), "error 3 0");
+    assert_eq!(page.log(), "");
+    assert_eq!(page.run(""), "error 3 0");
     let large = r#"const blob = new Blob(['WEBVTT\n\n', new Uint8Array(4 << 20)], {type:'text/vtt'});
         node.src = URL.createObjectURL(blob)"#;
     assert_eq!(page.run(large), "error 3 0");
