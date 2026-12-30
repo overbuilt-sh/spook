@@ -324,6 +324,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     {
         return Some(number(percent / 100.0));
     }
+    if let Some(Declaration { value: Value::ScrollMarkerGroup(group), .. }) = declarations.first() {
+        return Some(group.text());
+    }
     if name == "paint-order"
         && let Some(Declaration { value: Value::Svg(SvgValue::Word(order)), .. }) = declarations.first()
     {
@@ -1327,6 +1330,7 @@ impl ComputedStyle {
             "visibility" if table.collapsed => word("collapse"),
             "visibility" => on(self.visible, "visible", "hidden"),
             "pointer-events" => word(self.pointer_events.name()),
+            "interactivity" => word(if self.is_inert() { "inert" } else { "auto" }),
             "user-select" | "-webkit-user-select" => word(self.user_select.name()),
             "color-scheme" => self.color_scheme.text().to_owned(),
             "marker" => {
@@ -1556,6 +1560,7 @@ impl ComputedStyle {
             "flex-basis" => size(&flex.basis, "auto"),
             "order" => flex.order.to_string(),
             "reading-order" => flex.reading_order.to_string(),
+            "scroll-marker-group" => self.scroll.marker_group.text(),
             "reading-flow" => {
                 crate::ReadingFlow::NAMES.iter().find(|(_, flow)| *flow == flex.reading_flow)?.0.to_owned()
             }
@@ -1596,6 +1601,7 @@ impl ComputedStyle {
             "grid-template-columns" => template(&grid.columns),
             "grid-template-rows" => template(&grid.rows),
             "grid-lanes-direction" => grid.lane_direction.text(),
+            "grid-lanes-pack" => word(if grid.lane_dense { "dense" } else { "normal" }),
             "fit-tolerance" => match &grid.fit_tolerance {
                 crate::grid::FitTolerance::Normal => "normal".into(),
                 crate::grid::FitTolerance::Infinite => "infinite".into(),

@@ -158,16 +158,22 @@ impl Cache {
                 _ => None,
             };
             let mut face = face.or_else(|| self.face_for(database, selection, c));
-            // Many fonts have a blank .notdef. Fall back to a visible
-            // replacement when no font covers the control picture. Both
-            // scalars occupy three UTF-8 bytes, preserving cluster offsets.
-            if face.is_none()
-                && matches!(c, '\u{2400}'..='\u{241f}' | '\u{2421}')
-                && let Some(found) = self.face_for(database, selection, '\u{fffd}')
-            {
-                let copy = substituted.get_or_insert_with(|| text.to_owned());
-                copy.replace_range(at..at + c.len_utf8(), "\u{fffd}");
-                face = Some(found);
+            // If no face has the control picture, prefer a visible box in
+            // the primary font so a missing glyph need not enlarge the line.
+            // Both replacements preserve the three-byte cluster offsets.
+            if face.is_none() && matches!(c, '\u{2400}'..='\u{241f}' | '\u{2421}') {
+                let replacement = if self.face_for(database, selection, '□') == Some(primary)
+                    && self.has_ink(primary, '□')
+                {
+                    Some((primary, "□"))
+                } else {
+                    self.face_for(database, selection, '\u{fffd}').map(|id| (id, "\u{fffd}"))
+                };
+                if let Some((found, glyph)) = replacement {
+                    let copy = substituted.get_or_insert_with(|| text.to_owned());
+                    copy.replace_range(at..at + c.len_utf8(), glyph);
+                    face = Some(found);
+                }
             }
             let face = face.unwrap_or(primary);
             let upright = match (vertical, runs.last()) {
@@ -421,6 +427,7 @@ mod tests {
         };
         let mut request = ComputedStyle::default().font();
         assert_eq!(starts(&request, "aбc", false), [0, 1, 3]);
+        assert_eq!(starts(&request, "a\u{2401}\u{2421}b", false), [0, 1, 4, 7]);
         // The last letter is on the left.
         assert_eq!(starts(&request, "דבר", true), [4, 2, 0]);
         assert_eq!(starts(&request, "דבר a", true), [7, 6, 4, 2, 0]);
