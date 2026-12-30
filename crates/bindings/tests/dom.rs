@@ -627,6 +627,8 @@ fn template_content_adoption_and_import_preserve_identity_and_nested_ownership()
     let log = page.run(
         "const t=card,c=t.content,old=c.ownerDocument,other=frame.contentDocument;
          const d=other.createElement('template').content.ownerDocument;
+         const attr=t.getAttributeNode('id'), inner=c.lastChild.content.firstChild;
+         inner.title='nested';const title=inner.getAttributeNode('title');
          const copy=other.importNode(t,true);
          const check=e=>[e.ownerDocument===other,e.content.ownerDocument===d,
            e.content.firstChild.ownerDocument===d,e.content.lastChild.ownerDocument===d,
@@ -634,12 +636,28 @@ fn template_content_adoption_and_import_preserve_identity_and_nested_ownership()
            e.content.lastChild.content.firstChild.ownerDocument===d].every(Boolean);
          console.log(old!==d,other!==d,check(copy),copy.content!==c);
          other.adoptNode(t);
-         console.log(t.content===c,check(t));
+         console.log(t.content===c,check(t),attr.ownerDocument===other,title.ownerDocument===d);
          document.adoptNode(c);
          console.log(c.ownerDocument===document,t.ownerDocument===other,c.lastChild.content.ownerDocument===old);
          try{c.lastChild.content.append(t)}catch(e){console.log(e.name)}",
     );
-    assert_eq!(log, "true true true true\ntrue true\ntrue true true\nHierarchyRequestError");
+    assert_eq!(log, "true true true true\ntrue true true true\ntrue true true\nHierarchyRequestError");
+}
+
+#[test]
+fn template_content_in_a_document_copy_belongs_to_the_new_inactive_document() {
+    let mut page = page("<template id=tpl><x-panel></x-panel></template>");
+    let log = page.run(
+        "customElements.define('x-panel',class extends HTMLElement {
+            constructor(){super();console.log('unexpected')}
+         });
+         const copy=document.cloneNode(true),template=copy.querySelector('template');
+         const c=template.content;
+         console.log(template.ownerDocument===copy,c.ownerDocument!==copy,
+           c.ownerDocument===copy.createElement('template').content.ownerDocument,
+           c.ownerDocument!==tpl.content.ownerDocument,c.firstChild.ownerDocument===c.ownerDocument);",
+    );
+    assert_eq!(log, "true true true true true");
 }
 
 #[test]
@@ -679,8 +697,9 @@ fn the_content_of_a_template_outlives_it() {
     for _ in 0..4 {
         page.vm.collect_garbage();
     }
-    let left = page.world.document.borrow().loose_roots().count();
-    assert!(left <= 1, "{left} trees are left");
+    let tree = page.world.document.borrow();
+    let inert = tree.template_document(tree.root()).unwrap();
+    assert_eq!(tree.loose_roots().collect::<Vec<_>>(), [tree.root(), inert]);
 }
 
 #[test]

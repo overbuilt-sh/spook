@@ -574,6 +574,13 @@ impl World {
             return info.clone();
         }
         let info = Rc::new(DocumentInfo::default());
+        let tree = self.document.borrow();
+        if tree.template_document(document) == Some(document) {
+            info.ready.set(ReadyState::Complete);
+            if tree.kind(document).xml {
+                "application/xml".clone_into(&mut info.content_type.borrow_mut());
+            }
+        }
         self.documents.borrow_mut().insert(document, info.clone());
         info
     }
@@ -662,6 +669,8 @@ impl World {
         let name = {
             let document = self.document.borrow();
             match document.data(node) {
+                // Even in XML parsing mode a template owner implements Document.
+                Some(NodeData::Document(_)) if document.template_document(node) == Some(node) => "Document",
                 Some(data) => crate::dom::interface_name(data),
                 None => return Value::Null,
             }
@@ -758,6 +767,13 @@ impl World {
         while let Some(root) = roots.pop() {
             if !self.visited.borrow_mut().insert(root) {
                 continue;
+            }
+            // A retained fragment can outlive both its template and its
+            // creator. The inert document has no link back to that creator.
+            if let Some(inert) = document.template_document(document.owner(root))
+                && root != inert
+            {
+                roots.push(inert);
             }
             let wrappers = self.wrappers.borrow();
             let mut bytes = 0;

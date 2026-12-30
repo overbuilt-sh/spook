@@ -412,19 +412,12 @@ impl TreeBuilder {
     }
 
     fn create(&self, document: &mut Document, owner: NodeId, mut element: Element) -> NodeId {
-        if element.is_html("template") {
-            let content = document.create(NodeData::Fragment);
-            document.set_owner(content, owner);
-            element.extra_mut().content = Some(content);
-        }
         if matches!(element.name.as_str(), "script" | "link" | "style") && self.context.is_none() {
             let extra = element.extra_mut();
             extra.parser_inserted = true;
             extra.had_duplicates = self.had_duplicates;
         }
-        let node = document.create(NodeData::Element(element));
-        document.set_owner(node, owner);
-        node
+        document.create_in(owner, NodeData::Element(element))
     }
 
     fn insert_element(&mut self, document: &mut Document, element: Element) -> NodeId {
@@ -484,8 +477,7 @@ impl TreeBuilder {
         before: Option<NodeId>,
         data: NodeData,
     ) {
-        let node = document.create(data);
-        document.set_owner(node, document.owner(parent));
+        let node = document.create_in(document.owner(parent), data);
         self.mutations.insert(document, parent, node, before);
     }
 

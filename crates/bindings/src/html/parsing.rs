@@ -90,12 +90,13 @@ fn show_error(tree: &mut spook_dom::Document, document: NodeId, message: &str) {
 /// Gives nodes from a parser to their document, and keeps scripts from running.
 fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
     let mut tree = cx.world.document.borrow_mut();
-    let mut roots = vec![root];
-    while let Some(root) = roots.pop() {
+    let mut roots = vec![(root, owner)];
+    while let Some((root, owner)) = roots.pop() {
         for node in tree.shadow_including_descendants(root) {
             tree.set_owner(node, owner);
-            let content = tree.element(node).and_then(|e| e.extra.as_ref()?.content);
-            roots.extend(content);
+            if let Some(content) = tree.element(node).and_then(|e| e.extra.as_ref()?.content) {
+                roots.push((content, tree.template_owner(owner)));
+            }
             let Some(element) = tree.element_mut(node) else { continue };
             if element.name == "script" {
                 element.extra_mut().already_started = true;
@@ -115,10 +116,18 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
         let element = document.element(context).cloned().unwrap_or_else(|| Element::new("body", Vec::new()));
         (element, document.owner(context), document.kind(context).xml)
     };
+    let target = if element.is_html("template") {
+        cx.world.document.borrow_mut().template_owner(owner)
+    } else {
+        owner
+    };
     let fragment = if is_xml {
         let declarations = declarations(cx, context);
-        let result =
-            spook_html::parse_xml_fragment(&mut cx.world.document.borrow_mut(), &declarations, markup);
+        let mut tree = cx.world.document.borrow_mut();
+        let outer = tree.set_current(target);
+        let result = spook_html::parse_xml_fragment(&mut tree, &declarations, markup);
+        tree.set_current(outer);
+        drop(tree);
         match result {
             Ok(fragment) => fragment,
             Err(error) => return cx.throw("SyntaxError", error),
@@ -129,12 +138,12 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
             scripting: cx.world.window_for(context).is_some_and(|w| w.scripts_run()),
         };
         let mut tree = cx.world.document.borrow_mut();
-        let outer = tree.set_current(owner);
+        let outer = tree.set_current(target);
         let fragment = spook_html::parse_fragment(&mut tree, &element, markup, options);
         tree.set_current(outer);
         fragment
     };
-    settle(cx, fragment, owner);
+    settle(cx, fragment, target);
     if cx.world.info(owner).policies().has_csp() {
         let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
         nodes.into_iter().for_each(|node| policy::check_attributes(cx, node));

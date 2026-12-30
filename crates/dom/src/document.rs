@@ -108,6 +108,9 @@ pub struct Document {
     created: Option<Vec<NodeId>>,
     definitions: HashMap<NodeId, Arc<HashMap<String, Definition>>>,
     candidates: Option<Candidates>,
+    /// Each document has at most one inert document for template contents.
+    /// An inert document maps to itself, even if its creator has gone away.
+    template_documents: HashMap<NodeId, NodeId>,
     pub(crate) names: Mutex<Names>,
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
@@ -149,6 +152,7 @@ impl Document {
             created: None,
             definitions: HashMap::new(),
             candidates: None,
+            template_documents: HashMap::new(),
             names: Mutex::default(),
             has_radios: false,
             has_options: false,
@@ -192,6 +196,7 @@ impl Document {
             single_selections: self.single_selections.clone(),
             definitions: self.definitions.clone(),
             candidates: None,
+            template_documents: self.template_documents.clone(),
             created: None,
             ..*self
         }
@@ -350,21 +355,28 @@ impl Document {
         self.first_child(self.root).is_none()
     }
 
-    pub fn create(&mut self, mut data: NodeData) -> NodeId {
+    pub fn create(&mut self, data: NodeData) -> NodeId {
+        self.create_in(self.current, data)
+    }
+
+    /// Create in the intended document from the start. A template needs to
+    /// know this before creating its associated fragment.
+    pub fn create_in(&mut self, owner: NodeId, mut data: NodeData) -> NodeId {
         // A template has its content from the start:
         // https://html.spec.whatwg.org/multipage/scripting.html#the-template-element
         if let NodeData::Element(element) = &mut data
             && element.is_html("template")
             && element.extra.as_ref().is_none_or(|extra| extra.content.is_none())
         {
-            element.extra_mut().content = Some(self.add(NodeData::Fragment));
+            let inert = self.template_owner(owner);
+            element.extra_mut().content = Some(self.add(inert, NodeData::Fragment));
         }
         let is_animation = matches!(&data, NodeData::Element(element) if element.is_animation());
         let is_base = matches!(&data, NodeData::Element(element) if element.is_html("base"));
         self.has_radios |= matches!(&data, NodeData::Element(e) if crate::forms::radio::is_radio(e));
         self.has_options |= matches!(&data, NodeData::Element(e) if e.is_html("option"));
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
-        let id = self.add(data);
+        let id = self.add(owner, data);
         if is_animation {
             self.animations.push(id);
         }
@@ -392,16 +404,16 @@ impl Document {
         self.created.as_deref().unwrap_or_default()
     }
 
-    fn add(&mut self, data: NodeData) -> NodeId {
+    fn add(&mut self, owner: NodeId, data: NodeData) -> NodeId {
         let is_element = matches!(data, NodeData::Element(_));
-        let id = self.add_slot(data);
+        let id = self.add_slot(owner, data);
         if let Some(created) = self.created.as_mut().filter(|_| is_element) {
             created.push(id);
         }
         id
     }
 
-    fn add_slot(&mut self, data: NodeData) -> NodeId {
+    fn add_slot(&mut self, owner: NodeId, data: NodeData) -> NodeId {
         self.version += 1;
         let node = Node {
             data,
@@ -410,7 +422,7 @@ impl Document {
             last_child: None,
             previous: None,
             next: None,
-            owner: self.current,
+            owner,
             seen: Seen::default(),
         };
         if let Some(index) = self.free.pop() {
@@ -484,6 +496,23 @@ impl Document {
         if let Some(node) = self.node_mut(id) {
             node.owner = owner;
         }
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/scripting.html#appropriate-template-contents-owner-document>
+    pub fn template_owner(&mut self, document: NodeId) -> NodeId {
+        if let Some(inert) = self.template_document(document) {
+            return inert;
+        }
+        let kind = DocumentKind { xml: self.kind(document).xml, ..DocumentKind::default() };
+        let inert = self.add(document, NodeData::Document(kind));
+        self.template_documents.insert(document, inert);
+        self.template_documents.insert(inert, inert);
+        inert
+    }
+
+    /// The existing association, without allocating one during tracing.
+    pub fn template_document(&self, document: NodeId) -> Option<NodeId> {
+        self.template_documents.get(&document).copied()
     }
 
     pub fn register_element(&mut self, document: NodeId, name: &str, local: &str, disable_shadow: bool) {
@@ -1002,8 +1031,11 @@ impl Document {
             if !self.single_selections.is_empty() {
                 self.single_selections.remove(&id);
             }
-            if !self.definitions.is_empty() && matches!(self.data(id), Some(NodeData::Document(_))) {
+            if matches!(self.data(id), Some(NodeData::Document(_))) {
                 self.definitions.remove(&id);
+                if self.template_documents.remove(&id) == Some(id) {
+                    self.template_documents.retain(|_, inert| *inert != id);
+                }
             }
             let slot = &mut self.slots[id.index as usize];
             if let Some(candidates) = &mut self.candidates

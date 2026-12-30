@@ -110,22 +110,52 @@ fn removal_takes_what_is_attached() {
     let mut doc = Document::new();
     let content = |doc: &Document, id| doc.element(id).unwrap().extra.as_ref().unwrap().content.unwrap();
     let template = doc.create_element("template", vec![]);
-    let inner = doc.create_text("x");
-    assert!(doc.append(content(&doc, template), inner));
-    assert_eq!(doc.loose_roots().count(), 3);
+    let fragment = content(&doc, template);
+    let inert = doc.owner(fragment);
+    assert_ne!(inert, doc.root());
+    let inner = doc.create_in(inert, spook_dom::NodeData::Text("x".into()));
+    assert!(doc.append(fragment, inner));
+    assert_eq!(doc.loose_roots().collect::<Vec<_>>(), [doc.root(), inert, fragment, template]);
     doc.remove(template);
-    assert!(!doc.contains(inner));
-    assert_eq!(doc.len(), 1);
+    assert!(!doc.contains(inner) && !doc.contains(fragment));
+    // The associated document is shared with future templates.
+    assert_eq!(doc.loose_roots().collect::<Vec<_>>(), [doc.root(), inert]);
+    assert_eq!(doc.len(), 2);
 
     // The content can go first, and something else take its place.
     let template = doc.create_element("template", vec![]);
     let old = content(&doc, template);
+    assert_eq!(doc.owner(old), inert);
     doc.remove(old);
     let other = doc.create_text("y");
     doc.remove(template);
     assert_eq!(doc.text(other), Some("y"));
     let [a, b] = ["a", "b"].map(|text| doc.create_text(text));
     assert_eq!([doc.text(a), doc.text(b), doc.text(other)], [Some("a"), Some("b"), Some("y")]);
+}
+
+#[test]
+fn template_content_documents_survive_copies_and_forget_recycled_handles() {
+    use spook_dom::{DocumentKind, NodeData};
+
+    let mut doc = Document::new();
+    let kind = DocumentKind { xml: true, ..DocumentKind::default() };
+    let source = doc.create(NodeData::Document(kind));
+    let inert = doc.template_owner(source);
+    assert_eq!(doc.template_owner(inert), inert);
+    assert_eq!(doc.kind(inert), kind);
+    let mut copy = doc.copy();
+    doc.remove(source);
+    let other = doc.create(NodeData::Document(DocumentKind::default()));
+    assert_eq!(other.index(), source.index());
+    assert_ne!(doc.template_owner(other), inert);
+    assert_eq!(doc.template_owner(inert), inert);
+    assert_eq!(copy.template_owner(source), inert);
+    copy.remove(inert);
+    let replacement = copy.template_owner(source);
+    assert_ne!(replacement, inert);
+    assert_eq!(copy.kind(replacement), kind);
+    assert_eq!(copy.template_owner(replacement), replacement);
 }
 
 #[test]

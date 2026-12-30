@@ -293,8 +293,7 @@ impl XmlParser {
     }
 
     fn add(&mut self, document: &mut Document, parent: NodeId, data: NodeData) -> NodeId {
-        let node = document.create(data);
-        document.set_owner(node, document.owner(parent));
+        let node = document.create_in(document.owner(parent), data);
         self.mutations.insert(document, parent, node, None);
         node
     }
@@ -554,11 +553,6 @@ impl XmlParser {
             prefix: prefix.map(Into::into),
             ..Element::new(local, attributes)
         };
-        if element.is_html("template") {
-            let content = document.create(NodeData::Fragment);
-            document.set_owner(content, document.owner(parent));
-            element.extra_mut().content = Some(content);
-        }
         if matches!(local, "script" | "link" | "style") {
             element.extra_mut().parser_inserted =
                 matches!(document.data(self.target), Some(NodeData::Document(_)));
@@ -570,8 +564,7 @@ impl XmlParser {
                 .open
                 .iter()
                 .any(|open| document.element(open.node).is_some_and(|e| e.is_html("template")));
-        let node = document.create(NodeData::Element(element));
-        document.set_owner(node, owner);
+        let node = document.create_in(owner, NodeData::Element(element));
         if !construct {
             self.mutations.insert(document, parent, node, None);
         }

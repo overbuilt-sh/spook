@@ -230,14 +230,37 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
     if old == new {
         return;
     }
-    let all: Vec<NodeId> = cx.world.document.borrow().shadow_including_descendants(node);
-    for id in all {
-        cx.world.document.borrow_mut().set_owner(id, new);
-        crate::html::custom_elements::adopted(cx, id, old, new);
-        match crate::html::html_name(cx, id).as_str() {
-            "img" => loads::image_changed(cx, id),
-            "track" => crate::html::media::tracks::adopted(cx, id),
-            _ => {}
+    // Template contents are separate trees. Adopt the existing fragment
+    // itself, so references held by script stay valid across the move.
+    let mut trees = vec![(node, old, new)];
+    while let Some((root, old, new)) = trees.pop() {
+        let all = cx.world.document.borrow().shadow_including_descendants(root);
+        for id in all {
+            {
+                let mut tree = cx.world.document.borrow_mut();
+                tree.set_owner(id, new);
+                if let Some(extra) = tree.element(id).and_then(|e| e.extra.as_deref()) {
+                    let content = extra.content;
+                    for attr in extra.attribute_nodes.clone() {
+                        tree.set_owner(attr, new);
+                    }
+                    if let Some(content) = content
+                        && matches!(tree.data(content), Some(NodeData::Fragment))
+                    {
+                        let from = tree.owner(content);
+                        let to = tree.template_owner(new);
+                        if from != to {
+                            trees.push((content, from, to));
+                        }
+                    }
+                }
+            }
+            crate::html::custom_elements::adopted(cx, id, old, new);
+            match crate::html::html_name(cx, id).as_str() {
+                "img" => loads::image_changed(cx, id),
+                "track" => crate::html::media::tracks::adopted(cx, id),
+                _ => {}
+            }
         }
     }
 }
@@ -337,9 +360,7 @@ pub fn set_text_content(cx: &mut Cx, parent: NodeId, value: &str) {
 pub fn create_in(cx: &mut Cx, like: NodeId, data: NodeData) -> NodeId {
     let mut document = cx.world.document.borrow_mut();
     let owner = document.owner(like);
-    let node = document.create(data);
-    document.set_owner(node, owner);
-    node
+    document.create_in(owner, data)
 }
 
 // Character data.
@@ -486,23 +507,33 @@ fn changed(
 /// <https://dom.spec.whatwg.org/#concept-node-clone>
 pub fn clone(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<NodeId> {
     // A stack of what to copy, as trees can be deep.
-    let copy = clone_one(cx, node, target, deep)?;
+    let copy = clone_one(cx, node, target)?;
     if deep {
-        let children = |cx: &Cx, node| cx.world.document.borrow().children(node).collect::<Vec<_>>();
-        let mut work: Vec<(NodeId, NodeId)> =
-            children(cx, node).into_iter().rev().map(|c| (c, copy)).collect();
+        let mut work = Vec::new();
+        let children = |cx: &Cx, work: &mut Vec<_>, node, copy| {
+            let tree = cx.world.document.borrow();
+            let mark = work.len();
+            let content = |n| tree.element(n).and_then(|e| e.extra.as_ref()?.content);
+            // Creation supplies a fresh, correctly owned fragment even for
+            // a shallow copy. Only deep copies populate it.
+            if let (Some(from), Some(to)) = (content(node), content(copy)) {
+                work.extend(tree.children(from).map(|c| (c, to)));
+            }
+            work.extend(tree.children(node).map(|c| (c, copy)));
+            work[mark..].reverse();
+        };
+        children(cx, &mut work, node, copy);
         while let Some((node, parent)) = work.pop() {
-            let copy = clone_one(cx, node, target, true)?;
+            let copy = clone_one(cx, node, parent)?;
             cx.world.document.borrow_mut().append(parent, copy);
-            work.extend(children(cx, node).into_iter().rev().map(|c| (c, copy)));
+            children(cx, &mut work, node, copy);
         }
     }
     Some(copy)
 }
 
-fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<NodeId> {
+fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
     let mut data = cx.world.document.borrow().data(node)?.clone();
-    let mut content = None;
     let mut shadow = None;
     if let NodeData::Element(element) = &mut data
         && element.is_number_input()
@@ -521,7 +552,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
     if let NodeData::Element(element) = &mut data
         && let Some(extra) = element.extra.as_deref_mut()
     {
-        content = extra.content.take();
+        extra.content = None;
         shadow = extra.shadow_root.take();
         extra.attribute_nodes.clear();
         extra.form = None;
@@ -555,11 +586,6 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
     if is_document {
         let (from, to) = (cx.world.info(node), cx.world.info(copy));
         to.copy(&from);
-    }
-    if let Some(content) = content {
-        let new = if deep { clone(cx, content, target, true) } else { None };
-        let new = new.unwrap_or_else(|| create_in(cx, target, NodeData::Fragment));
-        cx.world.document.borrow_mut().element_mut(copy)?.extra_mut().content = Some(new);
     }
     if let Some(shadow) = shadow {
         let options = match cx.world.document.borrow().data(shadow) {
