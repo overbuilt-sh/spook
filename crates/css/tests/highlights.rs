@@ -92,3 +92,44 @@ fn selection_lines_inherit_by_longhand_and_current_color_is_told_apart() {
     assert!(line.lines.under);
     assert_eq!(line.color, None);
 }
+
+#[test]
+fn highlight_shadows_inherit_until_a_rule_says_none() {
+    let document = spook_html::parse("<!doctype html><p><b>text</b><i>text</i><u>text</u></p>");
+    let find = |name: &str| {
+        let is_it = |id: &_| document.element(*id).is_some_and(|e| e.is_html(name));
+        document.descendants(document.root()).find(is_it).unwrap()
+    };
+    let sheet = parse_stylesheet(
+        "p { text-shadow: 9px 9px lime }
+         p::selection, p::highlight(a) { color: blue; text-shadow: 1px 2px 3px red, 0 4px }
+         b::selection, b::highlight(a) { color: lime }
+         i::selection, i::highlight(a) { text-shadow: none }
+         u::selection, u::highlight(a) { text-shadow: inherit }",
+    );
+    let engine = Rc::new(StyleEngine::new([sheet.into()]));
+    let mut styles = Styles::default();
+    styles.update(&StyleInput {
+        engine: &engine,
+        document: &document,
+        root: document.root(),
+        container: None,
+        viewport: Viewport::screen(800.0, 600.0),
+        units: &|font, _| font.size,
+        fonts: 0,
+    });
+    for name in [None, Some("a")] {
+        let shadows = |element| {
+            let paint = styles.highlight_paint(&document, find(element), name, &|font, _| font.size);
+            paint.unwrap().shadows
+        };
+        for element in ["p", "b", "u"] {
+            let list = shadows(element).unwrap();
+            assert_eq!(list.len(), 2, "{element}");
+            assert_eq!((list[0].offset, list[0].blur), ([1.0, 2.0], 3.0));
+            assert_eq!(list[0].color, Some(Color::rgb(255, 0, 0)));
+            assert_eq!((list[1].offset, list[1].color), ([0.0, 4.0], None));
+        }
+        assert!(shadows("i").is_none());
+    }
+}
