@@ -4149,6 +4149,7 @@ dependencies = [
  "spook-svg",
  "spook-text",
  "spook-wasm",
+ "spook-webaudio",
  "spook-webgl",
  "unicode-segmentation",
  "url",
@@ -4481,6 +4482,10 @@ version = "0.1.0"
 dependencies = [
  "wast",
 ]
+
+[[package]]
+name = "spook-webaudio"
+version = "0.1.0"
 
 [[package]]
 name = "spook-webgl"

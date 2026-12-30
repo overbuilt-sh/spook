@@ -1,0 +1,54 @@
+# 23. Web Audio
+
+[Web Audio](https://webaudio.github.io/web-audio-api/) lets pages make sound from a graph of nodes. We render it with
+code of our own and no new dependencies.
+
+## Parts
+
+- **`spook-webaudio`** holds the graph, the parameters and what each node does. It knows no scripts, threads or sound
+  cards, and renders one quantum at a time, of 128 frames unless a page asks for another size.
+- **`webaudio` in `spook-bindings`** has the objects that scripts see. They hold their nodes by handles. The graph is
+  behind a lock, which the page always gets before the thread that renders.
+- **`OfflineAudioContext`** renders in the threads for jobs, 20 ms at a time. In between, the page hears of sources that
+  ended, answers script processors and changes the graph where it asked to stop. The result does not depend on how long
+  any of that takes.
+- **`AudioContext`** has one thread, which starts with the first sound. It fills a buffer of 20 to 200 ms, depending on
+  `latencyHint`, that the [mixer](0017-video-and-audio.md) takes from without waiting. Without a sound card, the clock on
+  the wall empties it.
+- **`decodeAudioData`** reads whole files with `spook-media`, so it knows the same kinds as `<audio>`.
+
+## Nothing plays, nothing runs
+
+A second after the last sound, the thread sleeps and the mixer no longer asks this context. `currentTime` goes on by the
+clock: whoever asks moves the graph there. The thread only wakes up for a change, or half a second before a source
+starts. A suspended context has no timers at all.
+
+Nodes go when no script can reach them and nobody will hear them. Contexts stay without references while something plays
+or will.
+
+## Rules that pages meet
+
+- A context waits for a click or key press like other sound, and then starts by itself unless a script suspended it.
+- In a hidden frame whose policy forbids media there, it is `interrupted`, and goes on when the frame is shown.
+- When its document goes, it is closed.
+
+## Limits
+
+| What | Most |
+| --- | --- |
+| Channels | 32 |
+| Samples in a buffer or an offline result, all channels together | 2²⁸ (1 GiB) |
+| Nodes in a graph, fewer with quanta of more than 128 frames | 32,768 |
+| Connections in a graph | 262,144 |
+| Events of a parameter | 65,536 |
+| Delay lines, curves, impulse responses and events of a graph | 1 GiB |
+| Inputs and outputs of all nodes | 1 GiB |
+| Samples mixed in one quantum | 2²⁴ |
+| Open contexts in a page | 100 |
+
+What would go beyond them fails with `NotSupportedError`. What only shows while rendering is silent instead.
+
+## Missing
+
+`AudioWorklet`, the nodes for media elements and streams, `setSinkId()` and `playbackStats`. None of them is there for
+scripts, so pages can tell. Sound with more than two channels is mixed down to two for the sound card.
