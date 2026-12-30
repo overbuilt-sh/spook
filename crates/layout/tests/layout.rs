@@ -1038,6 +1038,49 @@ fn subgrid_inherits_tracks_and_gap_at_its_resolved_position() {
 }
 
 #[test]
+fn dense_lanes_reuse_the_remaining_hole_without_lowering_the_frontier() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(2,50px);row-gap:5px;\
+               grid-lanes-pack:dense;fit-tolerance:0} i{height:20px} #t0{height:60px}\
+               #t1{grid-column:span 2} #t2{margin-block:5px} #t4{grid-column:2}";
+    let items = grid(css, 5);
+    assert_eq!(items[2][..2], [50.0, 5.0]);
+    assert_eq!(items[3][..2], [50.0, 35.0]);
+    assert_eq!(items[4][..2], [50.0, 90.0]);
+    let sparse = grid(&css.replace("dense", "normal"), 3);
+    assert_eq!(sparse[2][..2], [0.0, 95.0]);
+}
+
+#[test]
+fn dense_lane_fit_includes_both_margins_and_the_trailing_gap() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(2,50px);row-gap:5px;\
+               grid-lanes-pack:dense;fit-tolerance:infinite;height:120px;\
+               grid-lanes-direction:column track-reverse fill-reverse} i{height:20px}\
+               #t0{height:30px} #t1{grid-column:span 2} #t2{margin-block:6px} #t3{margin-block:5px}";
+    let items = grid(css, 4);
+    assert_eq!(items[2][..2], [50.0, 34.0]);
+    assert_eq!(items[3][..2], [0.0, 95.0]);
+}
+
+#[test]
+fn dense_spanner_needs_a_common_interval_across_tracks() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(3,50px);grid-lanes-pack:dense;\
+               fit-tolerance:0} i{height:20px} #t0{height:60px} #t2{grid-column:span 3}\
+               #t3{grid-column:span 2;height:40px} #t4{grid-column:3}";
+    let items = grid(css, 5);
+    assert_eq!(items[3][..2], [50.0, 20.0]);
+    assert_eq!(items[4][..2], [100.0, 0.0]);
+}
+
+#[test]
+fn dense_row_lanes_shrink_to_the_packed_width() {
+    let html = "<div id=g><i></i><b></b><i id=t></i></div>";
+    let css = "div{display:inline-grid-lanes;grid-template-rows:30px 30px;grid-lanes-pack:dense;\
+               fit-tolerance:0;column-gap:5px} i{width:60px} b{grid-row:span 2;width:20px} #t{width:30px}";
+    assert_eq!(boxes(css, html, "g")[0][2], 85.0);
+    assert_eq!(boxes(css, html, "t")[0][..2], [0.0, 30.0]);
+}
+
+#[test]
 fn reversed_lane_search_keeps_explicit_line_numbers() {
     let css = "display:grid-lanes;grid-template-columns:repeat(3,50px);height:100px;fit-tolerance:0;\
                grid-lanes-direction:column track-reverse fill-reverse;justify-content:flow-start} \

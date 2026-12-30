@@ -60,6 +60,11 @@ fn choose(ends: &[f32], span: usize, cursor: usize, tolerance: f32) -> usize {
 struct Packing {
     reverse: bool,
     ends: Vec<f32>,
+    // Sorted free intervals below each frontier, in search order. Like
+    // `ends`, the start already accounts for the preceding gutter.
+    holes: Vec<Vec<Range<f32>>>,
+    hole_count: usize,
+    hole_limit: usize,
     cursor: usize,
     tolerance: f32,
     bottom: f32,
@@ -79,17 +84,28 @@ impl Packing {
         }
     }
 
-    fn new(style: &ComputedStyle, count: usize, basis: f32) -> Self {
+    fn new(style: &ComputedStyle, count: usize, basis: f32, items: usize) -> Self {
         let tolerance = match &style.grid.fit_tolerance {
             FitTolerance::Normal => style.font_size,
             FitTolerance::Infinite => f32::INFINITY,
             FitTolerance::Length(v) => v.resolve(basis).max(0.0),
         };
         let reverse = style.grid.lane_direction.reverse_tracks;
-        Self { ends: vec![0.0; count], cursor: 0, tolerance, bottom: 0.0, reverse }
+        Self {
+            ends: vec![0.0; count],
+            holes: if style.grid.lane_dense { vec![Vec::new(); count] } else { Vec::new() },
+            hole_count: 0,
+            // Alternating wide spans can leave a quadratic number of
+            // intervals. Beyond this budget leave new voids unavailable.
+            hole_limit: count.saturating_add(items.saturating_mul(8)),
+            cursor: 0,
+            tolerance,
+            bottom: 0.0,
+            reverse,
+        }
     }
 
-    fn next(&mut self, item: &Item, axis: usize) -> (Range<usize>, f32) {
+    fn next(&self, item: &Item, axis: usize) -> (Range<usize>, f32, bool) {
         let range = &item.place[axis];
         let span = range.len();
         let lines = super::lines(&item.node.style.grid)[axis];
@@ -102,14 +118,106 @@ impl Packing {
             range.start
         };
         let taken = start..start + span;
-        self.cursor = taken.end;
         let at = self.ends[taken.clone()].iter().copied().fold(0.0, f32::max);
-        (taken, at)
+        (taken, at, auto)
     }
 
-    fn advance(&mut self, taken: Range<usize>, at: f32, size: f32, gap: f32) {
+    fn physical(&self, taken: &Range<usize>) -> Range<usize> {
+        let n = self.ends.len();
+        if self.reverse { n - taken.end..n - taken.start } else { taken.clone() }
+    }
+
+    // Intersect the free intervals of all tracks in the span. On a
+    // conflict jump to the next possible start and recheck earlier tracks.
+    fn fit(&self, tracks: Range<usize>, need: f32, limit: f32) -> Option<f32> {
+        let mut at = 0.0;
+        'search: while at < limit {
+            for i in tracks.clone() {
+                if at >= self.ends[i] {
+                    continue;
+                }
+                let holes = &self.holes[i];
+                let first = holes.partition_point(|h| h.end <= at);
+                let next = holes[first..]
+                    .iter()
+                    .find(|h| at.max(h.start) + need <= h.end)
+                    .map_or(self.ends[i], |h| at.max(h.start));
+                if next > at {
+                    at = next;
+                    continue 'search;
+                }
+            }
+            // A lower open frontier alone isn't a hole: respect the
+            // original cursor and fit tolerance for ordinary placement.
+            return tracks.clone().any(|i| at < self.ends[i]).then_some(at);
+        }
+        None
+    }
+
+    fn advance(
+        &mut self,
+        initial: (Range<usize>, f32, bool),
+        size: f32,
+        gap: f32,
+        lanes: Option<&Lanes>,
+    ) -> (Range<usize>, f32) {
+        let (mut taken, mut at, auto) = initial;
+        let need = (size + gap).max(0.0);
+        let mut filled = false;
+        if self.hole_count != 0 && at > 0.0 {
+            let span = taken.len();
+            let starts = if auto { 0..self.ends.len() - span + 1 } else { taken.start..taken.start + 1 };
+            let extent = lanes.map(|l| l.length(&self.physical(&taken)));
+            for start in starts {
+                let candidate = start..start + span;
+                // Moving an already measured box must preserve its containing size.
+                if let (Some(lanes), Some(extent)) = (lanes, extent)
+                    && (lanes.length(&self.physical(&candidate)) - extent).abs() > 0.001
+                {
+                    continue;
+                }
+                if let Some(pos) = self.fit(candidate.clone(), need, at) {
+                    taken = candidate;
+                    at = pos;
+                    filled = true;
+                    if at == 0.0 {
+                        break;
+                    }
+                }
+            }
+        }
+        if !filled {
+            self.cursor = taken.end;
+        }
         self.bottom = self.bottom.max(at + size);
-        self.ends[taken].fill(at.max(at + size + gap));
+        let end = at + need;
+        if self.holes.is_empty() {
+            self.ends[taken.clone()].fill(at.max(at + size + gap));
+        } else {
+            for i in taken.clone() {
+                let holes = &mut self.holes[i];
+                if at >= self.ends[i] {
+                    if at > self.ends[i] && self.hole_count < self.hole_limit {
+                        holes.push(self.ends[i]..at);
+                        self.hole_count += 1;
+                    }
+                    self.ends[i] = end;
+                } else if end > at {
+                    let j = holes.partition_point(|h| h.end <= at);
+                    let old = holes.remove(j);
+                    self.hole_count -= 1;
+                    if end < old.end {
+                        holes.insert(j, end..old.end);
+                        self.hole_count += 1;
+                    }
+                    if old.start < at && self.hole_count < self.hole_limit {
+                        holes.insert(j, old.start..at);
+                        self.hole_count += 1;
+                    }
+                }
+            }
+        }
+        (taken, at)
     }
 }
 
@@ -205,21 +313,19 @@ impl Layout<'_> {
     }
 
     pub(super) fn packed_width(&self, grid: &Grid, style: &ComputedStyle, gap: f32, kind: Intrinsic) -> f32 {
-        let mut packing = Packing::new(style, grid.placement.count[0], 0.0);
+        let mut packing = Packing::new(style, grid.placement.count[0], 0.0, grid.items.len());
         packing.skip_collapsed(grid, 0);
         let rows = grid.fixed_rows(style).or_else(|| self.intrinsic_rows(grid, style));
         for item in &grid.items {
-            let (taken, at) = packing.next(item, 0);
+            let initial = packing.next(item, 0);
             let inherited = rows.as_ref().and_then(|rows| {
                 let mut placed = item.clone();
-                let n = rows.tracks.len();
-                placed.place[0] =
-                    if packing.reverse { n - taken.end..n - taken.start } else { taken.clone() };
+                placed.place[0] = packing.physical(&initial.0);
                 let axes = [Some((rows, &grid.rows, grid.placement.before[0])), None];
                 super::subgrid::inherit(&placed, 0.0, axes)
             });
             let node = inherited.as_ref().unwrap_or(item.node);
-            packing.advance(taken, at, self.outer_intrinsic(node, kind), gap);
+            packing.advance(initial, self.outer_intrinsic(node, kind), gap, rows.as_ref());
         }
         packing.bottom
     }
@@ -238,7 +344,8 @@ impl Layout<'_> {
         let reverse = style.grid.lane_direction.reverse_fill;
         let gap =
             if across { style.flex.column_gap.resolve(width) } else { style.flex.row_gap.resolve(basis) };
-        let mut packing = Packing::new(style, lanes.tracks.len(), if across { width } else { basis });
+        let extent = if across { width } else { basis };
+        let mut packing = Packing::new(style, lanes.tracks.len(), extent, grid.items.len());
         packing.skip_collapsed(&grid, usize::from(!across));
         let mut fragments = Vec::with_capacity(nodes.len());
         let decorations = crate::gaps::Decorations::new(style);
@@ -250,13 +357,8 @@ impl Layout<'_> {
         let mut first = None;
         let mut last = None;
         for mut item in grid.items {
-            let (taken, at) = packing.next(&item, usize::from(!across));
-            let range = if packing.reverse {
-                let n = lanes.tracks.len();
-                n - taken.end..n - taken.start
-            } else {
-                taken.clone()
-            };
+            let initial = packing.next(&item, usize::from(!across));
+            let range = packing.physical(&initial.0);
             let [start, end] = lanes.span(&range);
             item.place[usize::from(!across)] = range;
             let area = if across {
@@ -264,7 +366,7 @@ impl Layout<'_> {
             } else {
                 item.align = Align::Start;
                 let x = if style.rtl { width - end } else { start };
-                Rect { x, y: at, width: end - start, height: basis }
+                Rect { x, y: initial.1, width: end - start, height: basis }
             };
             let before = grid.placement.before;
             let axes = if across {
@@ -284,19 +386,27 @@ impl Layout<'_> {
             let mut fragment = laid.fragment;
             let rect = &mut fragment.rect;
             let size = if across {
+                rect.width + laid.margin.left + laid.margin.right
+            } else {
+                rect.height + laid.margin.top + laid.margin.bottom
+            };
+            let (taken, at) = packing.advance(initial, size, gap, Some(lanes));
+            let tracks = packing.physical(&taken);
+            let shift = lanes.span(&tracks)[0] - start;
+            if across {
+                rect.y += shift;
                 rect.x = if style.rtl != reverse {
                     width - at - rect.width - laid.margin.right
                 } else {
                     at + laid.margin.left
                 };
-                rect.width + laid.margin.left + laid.margin.right
             } else {
+                rect.x += if style.rtl { -shift } else { shift };
                 rect.y = if reverse { -at - rect.height - laid.margin.bottom } else { at + laid.margin.top };
-                rect.height + laid.margin.top + laid.margin.bottom
-            };
+            }
             if decorations.is_some() {
                 placed.push(super::rules::Placed {
-                    tracks: item.place[usize::from(!across)].clone(),
+                    tracks: tracks.clone(),
                     at,
                     size,
                 });
@@ -307,14 +417,13 @@ impl Layout<'_> {
             ) && let Some(node) = item.node.node
             {
                 reading.push((
-                    item.place[usize::from(!across)].start,
+                    tracks.start,
                     if reverse { -at - size } else { at },
                     size.max(0.0),
                     node,
-                    item.place[usize::from(!across)].end,
+                    tracks.end,
                 ));
             }
-            packing.advance(taken, at, size, gap);
             first.get_or_insert(rect.y + laid.first_baseline.unwrap_or(rect.height));
             last = Some(rect.y + laid.last_baseline.unwrap_or(rect.height));
             let block = if across { Some(area.height) } else { height };

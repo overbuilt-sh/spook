@@ -169,6 +169,7 @@ pub enum Longhand {
     GridAutoRows,
     GridAutoFlow,
     GridLanesDirection,
+    GridLanesPack,
     FitTolerance,
     /// Row start and end, then column start and end.
     GridLine(u8),
@@ -1085,6 +1086,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "grid-auto-rows" => vec![Longhand::GridAutoRows],
         "grid-auto-flow" => vec![Longhand::GridAutoFlow],
         "grid-lanes-direction" => vec![Longhand::GridLanesDirection],
+        "grid-lanes-pack" => vec![Longhand::GridLanesPack],
         "fit-tolerance" => vec![Longhand::FitTolerance],
         "grid-row-start" => vec![Longhand::GridLine(0)],
         "grid-row-end" => vec![Longhand::GridLine(1)],
@@ -1696,6 +1698,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Value::GridFlow { by_column, dense }
         }
         Longhand::GridLanesDirection => Value::LaneDirection(grid::LaneDirection::parse(&mut cursor)?),
+        Longhand::GridLanesPack => {
+            Value::Flag(keyword(&mut cursor, &[("normal", false), ("dense", true)])?)
+        }
         Longhand::GridLine(_) => Value::GridLine(grid::grid_line(&mut cursor)?),
     };
     if property != Longhand::Display {
