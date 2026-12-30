@@ -21,7 +21,10 @@ pub struct HistoryEntry {
 impl State for HistoryEntry {}
 
 impl HistoryEntry {
-    pub fn new(window: &Rc<Window>, entry: Entry) -> Self {
+    pub fn new(window: &Rc<Window>, mut entry: Entry) -> Self {
+        // A retained NavigationHistoryEntry exposes only Navigation API
+        // state. It must not pin a disposed entry's classic history payload.
+        entry.state = None;
         Self { window: Rc::downgrade(window), entry: RefCell::new(entry), listed: Cell::new(false) }
     }
 

@@ -1863,12 +1863,58 @@ fn cross_origin_replacement_gets_a_new_key_and_a_local_index() {
 }
 
 #[test]
+fn cached_page_restores_state_before_pageshow_and_keeps_disposed_entries() {
+    let site = serve(|path| html(path, ""));
+    let mut page = at(site.join("/start").unwrap());
+    page.evaluate(
+        "history.pushState({n:1},'','#first');
+         navigation.updateCurrentEntry({state:{n:2}});
+         const disposed = navigation.currentEntry;
+         history.replaceState({n:3},'','#second');
+         navigation.updateCurrentEntry({state:{n:4}});
+         const live = navigation.currentEntry;
+         onpageshow = e => log.push([e.persisted,history.state.n,live===navigation.currentEntry,
+             live.getState().n,disposed.index,disposed.getState().n].join()); 0",
+    )
+    .unwrap();
+    page.wait();
+    for n in 0..3 {
+        page.navigate(site.join(&format!("/away{n}")).unwrap());
+        page.wait();
+        page.go_back();
+        page.wait();
+    }
+    assert_eq!(page.evaluate("log.join('|')").unwrap(), ["true,3,true,4,-1,2"; 3].join("|"));
+}
+
+#[test]
+fn first_script_after_cached_traversal_sees_the_restored_history() {
+    let site = serve(|path| {
+        let body = format!("<!doctype html><title>{path}</title><body>static");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let mut page = at(site.join("/start").unwrap());
+    page.navigate(site.join("/away").unwrap());
+    page.wait();
+    page.go_back();
+    page.wait();
+    let state = "[navigation.activation.navigationType,navigation.activation.from===navigation.entries()[1],
+                  navigation.currentEntry.index,navigation.entries().length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "traverse,true,0,2");
+}
+
+#[test]
 fn evicted_document_reconnects_its_entries_on_same_origin_traversal() {
     let url = serve(|path| html(path, ""));
     let mut page = at(url.clone());
-    page.evaluate("history.pushState(1,'','#second'); 0").unwrap();
+    page.evaluate("history.pushState(1,'','#second'); navigation.updateCurrentEntry({state:2}); 0").unwrap();
     page.wait();
     evict_and_return(&mut page, &url);
+    assert_eq!(page.evaluate("[history.state,navigation.currentEntry.getState()].join()").unwrap(), "1,2");
     let state = "navigation.entries().slice(0,3).map(e=>e.index+':'+e.sameDocument).join()";
     assert_eq!(page.evaluate(state).unwrap(), "0:true,1:true,2:false");
     page.evaluate("const second = navigation.currentEntry; history.back(); 0").unwrap();
