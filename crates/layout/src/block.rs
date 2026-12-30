@@ -262,6 +262,7 @@ pub struct Contents {
     pub tracks: Option<[f32; 2]>,
     pub grid: Option<Rc<[crate::fragment::UsedTracks; 2]>>,
     pub reading: Option<Rc<Vec<spook_dom::NodeId>>>,
+    pub(crate) grid_lines: Option<crate::fragment::PlacedLines>,
 }
 
 impl Layout<'_> {
@@ -572,6 +573,9 @@ impl Layout<'_> {
         for fragment in &mut contents.fragments {
             fragment.rect = fragment.rect.translate(inset.left, inset.top);
         }
+        if let Some((_, [x, y])) = &mut contents.grid_lines {
+            (*x, *y) = (*x + inset.left, *y + inset.top);
+        }
         let mut scrolling = self.scrolling(style, width + horizontal, &inset, &border, &contents);
         if let Some(mut short) = abbreviated {
             let dy = contents.first_baseline.unwrap_or_default() - before_alignment.unwrap_or_default();
@@ -645,6 +649,7 @@ impl Layout<'_> {
                     contents.fragments,
                     contents.grid,
                     contents.reading,
+                    contents.grid_lines,
                 ),
             },
             margin,
@@ -1515,6 +1520,9 @@ pub fn spare_before(how: Alignment, room: f32) -> f32 {
 
 fn move_down(contents: &mut Contents, offset: f32) {
     contents.fragments.iter_mut().for_each(|fragment| fragment.shift([0.0, offset]));
+    if let Some((_, [_, y])) = &mut contents.grid_lines {
+        *y += offset;
+    }
     for baseline in [&mut contents.first_baseline, &mut contents.last_baseline] {
         *baseline = baseline.map(|baseline| baseline + offset);
     }
