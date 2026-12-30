@@ -623,9 +623,18 @@ pub fn activation(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
             cx.create("NavigationHistoryEntry", super::entry::HistoryEntry::new(window, entry))
         }
     };
+    // Reload selects the same history entry for both properties. If script
+    // replaced it before first access, the live wrapper cache can no longer
+    // unify them. Use the post-reload snapshot, including its updated state.
+    // HTML: update document for history step application (previousEntryIndex).
+    let same = from.as_ref().is_some_and(|old| old.id == entry.id && old.origin == entry.origin);
     let entry = snapshot(cx, entry)?;
     cx.hold(&[entry]);
-    let from = from.map(|entry| snapshot(cx, entry)).transpose()?.unwrap_or(Value::Null);
+    let from = match from {
+        Some(_) if same => entry,
+        Some(old) => snapshot(cx, old)?,
+        None => Value::Null,
+    };
     cx.hold(&[from]);
     let activation = Activation { from: from.into(), entry: entry.into(), kind: kind.into() };
     cx.create("NavigationActivation", activation)

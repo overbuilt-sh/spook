@@ -2878,6 +2878,35 @@ fn listeners_navigate_themselves() {
 }
 
 #[test]
+fn lazy_reload_activation_is_refreshed_on_return_from_another_origin() {
+    let mut page = load("/start");
+    let other = serve(|path| html(path, ""));
+    page.evaluate("navigation.updateCurrentEntry({state:'reload'}); 0").unwrap();
+    page.wait();
+    page.reload();
+    page.wait();
+    page.evaluate(
+        "history.replaceState(null,'','#edited');
+         const saved = navigation.activation, snapshot = saved.entry, edited = navigation.currentEntry;
+         onpageshow = e => log.push(e.persisted,saved===navigation.activation,saved.navigationType,
+             saved.from===null,saved.entry===edited,snapshot!==edited,snapshot.index,snapshot.getState()); 0",
+    )
+    .unwrap();
+    page.wait();
+    let before = "[saved.navigationType,saved.from===snapshot,snapshot.index,snapshot.getState(),
+                   snapshot.key===edited.key,snapshot.id!==edited.id].join()";
+    assert_eq!(page.evaluate(before).unwrap(), "reload,true,-1,reload,true,true");
+    page.navigate(other.join("/foreign").unwrap());
+    page.wait();
+    let foreign = "[navigation.activation.from===null,navigation.entries().length,
+                    navigation.currentEntry.getState()===undefined].join()";
+    assert_eq!(page.evaluate(foreign).unwrap(), "true,1,true");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,true,traverse,true,true,true,-1,reload");
+}
+
+#[test]
 fn cached_back_and_forward_refresh_activation_before_pageshow() {
     let site = serve(|path| html(path, ""));
     let other = serve(|path| html(path, ""));
