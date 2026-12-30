@@ -1528,6 +1528,19 @@ fn flex_items_export_the_baselines_of_tables_and_grids() {
 }
 
 #[test]
+fn flex_base_sizes_do_not_know_the_limits_of_the_item() {
+    let css = "#f{flex-direction:column;height:100px} #f>*{flex:1 1 auto} #a{min-height:60px}";
+    let heights: Vec<_> = flex(css, "<div id=a>a</div><div id=b>b</div>").iter().map(|b| b[3]).collect();
+    assert_eq!(heights, [60.0, 40.0]);
+    // Without its limits, each picture is 40 wide.
+    let widths: Vec<_> = flex("#f>*{flex:1 1 auto} #a{min-width:100px}", "<img id=a><img id=b>")
+        .iter()
+        .map(|b| b[2])
+        .collect();
+    assert_eq!(widths, [100.0, 100.0]);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

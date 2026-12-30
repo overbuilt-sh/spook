@@ -541,13 +541,27 @@ impl Layout<'_> {
             false => proportion.down(cross - horizontal) + vertical,
         });
         let inner = if node.replaced.is_some() { height } else { known.map(|known| known - vertical) };
+        // The item's own size and limits only come in later.
         let content = |intrinsic| {
-            if row {
+            if let Some(natural) = &node.replaced {
+                let mut bare = ComputedStyle::clone(style);
+                let sizes = match row {
+                    true => [&mut bare.width, &mut bare.min_width, &mut bare.max_width],
+                    false => [&mut bare.height, &mut bare.min_height, &mut bare.max_height],
+                };
+                sizes.into_iter().for_each(|size| *size = Size::Auto);
+                if row {
+                    natural.used_width(&bare, (None, inner), &edges, Some(available)) + inset
+                } else {
+                    natural.height_for(&bare, cross.size - horizontal, proportion) + inset
+                }
+            } else if row {
                 self.within(inner, false, || self.intrinsic(node, intrinsic)) + inset
             } else {
                 let space = Space {
                     exact_width: Some(cross.size),
                     ignore_height: true,
+                    ignore_limits: true,
                     ..Space::new(width, height, Sizing::ShrinkToFit, true)
                 };
                 self.measure(node, space).height

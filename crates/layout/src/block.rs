@@ -85,6 +85,8 @@ pub struct Space {
     pub available: Option<f32>,
     /// Take the height from the content, whatever `height` says.
     pub ignore_height: bool,
+    /// Whether limits of the height do not count either.
+    pub ignore_limits: bool,
     /// Whether what is around the box starts on the right.
     pub rtl: bool,
     /// How much of the free space goes to the left, if what is around the box
@@ -107,6 +109,7 @@ impl Space {
             exact_height: None,
             available: None,
             ignore_height: false,
+            ignore_limits: false,
             rtl: false,
             align: None,
             turned: None,
@@ -423,8 +426,10 @@ impl Layout<'_> {
         };
         // The height of the content may be a limit, which pictures know already.
         let is_picture = node.replaced.is_some();
-        let limit =
-            |size: &Size| specified(size).or(natural_height.filter(|_| is_picture && is_by_content(size)));
+        let limit = |size: &Size| {
+            let own = specified(size).or(natural_height.filter(|_| is_picture && is_by_content(size)));
+            own.filter(|_| !space.ignore_limits)
+        };
         let min_height = limit(&style.min_height).unwrap_or(0.0);
         let max_height = limit(&style.max_height).unwrap_or(f32::INFINITY);
         let fixed_height = match space.exact_height {
@@ -442,7 +447,9 @@ impl Layout<'_> {
             && specified(&style.height).is_none()
             && style.min_height == Size::Auto
             && !style.overflow_y.scrolls();
-        let is_limited = |size: &Size| !is_picture && space.exact_height.is_none() && is_by_content(size);
+        let is_limited = |size: &Size| {
+            !is_picture && !space.ignore_limits && space.exact_height.is_none() && is_by_content(size)
+        };
         let grows = grows || is_limited(&style.min_height);
         let shrinks = is_limited(&style.max_height);
         let emptied = self.emptied_height(node, width, (min_height, max_height));
