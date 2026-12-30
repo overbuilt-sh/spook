@@ -4,7 +4,6 @@ mod common;
 
 use common::Page;
 use std::rc::Rc;
-use std::time::Duration;
 
 #[test]
 fn an_interval_stops_when_it_removes_its_own_frame() {
@@ -17,7 +16,7 @@ fn an_interval_stops_when_it_removes_its_own_frame() {
 
     // Stop after the first tick. A second turn could discard a rearmed timer and hide the bug.
     let (due, _) = page.world.timers.borrow().next().unwrap();
-    std::thread::sleep(Duration::from_millis(due).saturating_sub(page.world.started.elapsed()));
+    assert!(due <= page.world.precise_now());
     _ = page.world.run(&mut page.vm, || true);
     assert!(child.is_closed.get());
     assert_eq!(page.world.timers.borrow().next(), None);
