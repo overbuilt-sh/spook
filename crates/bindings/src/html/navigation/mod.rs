@@ -65,13 +65,36 @@ impl Api {
         self.focus_moved.set(true);
     }
 
-    /// A document got its entry in place of another one.
-    pub fn began(&self, kind: &Kind, from: Option<Entry>, entry: Entry) {
-        *self.activation.borrow_mut() = Some((name_of(kind), from, entry));
-    }
-
     pub(super) fn was_traversal(&self) -> bool {
         matches!(&*self.activation.borrow(), Some(("traverse", ..)))
+    }
+}
+
+/// Only replacement can expose an outgoing entry outside the visible list.
+/// Decide this at activation time, even if script first reads Navigation later.
+pub(super) fn began(window: &Window, kind: &Kind, from: Option<Entry>, entry: Entry) {
+    let from = from.filter(|old| {
+        if old.origin != window.origin {
+            return false;
+        }
+        let entries = &window.navigable.entries;
+        let all = entries.all.borrow();
+        let (list, _) = visible(window, &all, entries.at.get());
+        *kind == Kind::Replace || list.iter().any(|e| e.id == old.id && e.origin == window.origin)
+    });
+    *window.navigation.activation.borrow_mut() = Some((name_of(kind), from, entry));
+}
+
+pub(super) fn restore_activation(cx: &mut Cx, window: &Rc<Window>, from: Option<Entry>, entry: Entry) {
+    if !is_enabled(window) || entry.origin != window.origin {
+        return;
+    }
+    began(window, &Kind::Traverse(entry.id.clone()), from, entry);
+    if is_used(window)
+        && let Ok(nav) = object(cx, window)
+        && let Some(owner) = cx.state_of::<Owner>(nav)
+    {
+        ongoing::refresh_activation(cx, window, owner.activation);
     }
 }
 

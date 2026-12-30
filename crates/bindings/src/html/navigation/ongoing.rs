@@ -533,23 +533,23 @@ fn wait_for_all(cx: &mut Cx, mut promises: Vec<Value>, done: impl Fn(&mut Cx, Re
 /// How a document came here:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigationactivation>
 struct Activation {
-    from: Value,
-    entry: Value,
-    kind: &'static str,
+    from: Cell<Value>,
+    entry: Cell<Value>,
+    kind: Cell<&'static str>,
 }
 
 impl State for Activation {
     fn trace(&self, tracer: &mut Tracer) {
-        tracer.value(self.from);
-        tracer.value(self.entry);
+        tracer.value(self.from.get());
+        tracer.value(self.entry.get());
     }
 }
 
 pub const ACTIVATION: Interface = interface("NavigationActivation").members(&[
-    Get("from", |cx| Ok(cx.state::<Activation>()?.from)),
-    Get("entry", |cx| Ok(cx.state::<Activation>()?.entry)),
+    Get("from", |cx| Ok(cx.state::<Activation>()?.from.get())),
+    Get("entry", |cx| Ok(cx.state::<Activation>()?.entry.get())),
     Get("navigationType", |cx| {
-        let kind = cx.state::<Activation>()?.kind;
+        let kind = cx.state::<Activation>()?.kind.get();
         cx.new_string(kind)
     }),
 ]);
@@ -574,5 +574,18 @@ pub fn activation(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
     cx.hold(&[entry]);
     let from = from.map(|entry| snapshot(cx, entry)).transpose()?.unwrap_or(Value::Null);
     cx.hold(&[from]);
-    cx.create("NavigationActivation", Activation { from, entry, kind })
+    let activation = Activation { from: from.into(), entry: entry.into(), kind: kind.into() };
+    cx.create("NavigationActivation", activation)
+}
+
+/// A cached document retains its NavigationActivation object across pageshow.
+pub(super) fn refresh_activation(cx: &mut Cx, window: &Rc<Window>, object: Value) {
+    let Some(activation) = cx.state_of::<Activation>(object) else { return };
+    let Some((kind, from, entry)) = window.navigation.activation.borrow().clone() else { return };
+    let entry = wrap(cx, window, &entry);
+    cx.hold(&[entry]);
+    let from = from.map_or(Value::Null, |old| wrap(cx, window, &old));
+    activation.from.set(from);
+    activation.entry.set(entry);
+    activation.kind.set(kind);
 }

@@ -247,7 +247,7 @@ pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
     };
     if let Some(entry) = navigable.entries.current() {
         *cx.world.info(window.document.get()).state.borrow_mut() = entry.state.clone();
-        window.navigation.began(&kind, from.filter(|from| from.origin == window.origin), entry);
+        navigation::began(window, &kind, from, entry);
     }
 }
 
@@ -485,7 +485,7 @@ pub fn may_traverse(cx: &mut Cx, entry: &Entry) -> bool {
 pub fn traversed(cx: &mut Cx, past: Past, reactivated: bool) {
     let main = cx.world.main();
     let from = main.entries.current();
-    let Past { entries, at, step, .. } = past;
+    let Past { entries, at, step, from: outgoing } = past;
     let window = cx.window();
     let before = navigation::observed(&window);
     main.entries.all.replace(entries);
@@ -496,6 +496,9 @@ pub fn traversed(cx: &mut Cx, past: Past, reactivated: bool) {
     let current = main.entries.current();
     navigation::forget(cx, &window, &before);
     if reactivated {
+        if let Some(entry) = &current {
+            navigation::restore_activation(cx, &window, outgoing, entry.clone());
+        }
         crate::window::page_transition(cx, true);
         // A pageshow listener can replace the destination or start a branch.
         if !navigation::is_active(&window)

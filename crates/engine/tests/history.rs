@@ -2584,6 +2584,40 @@ fn listeners_navigate_themselves() {
 }
 
 #[test]
+fn cached_back_and_forward_refresh_activation_before_pageshow() {
+    let site = serve(|path| html(path, ""));
+    let other = serve(|path| html(path, ""));
+    let mut page = at(site.join("/first").unwrap());
+    let watch = "const saved = navigation.activation;
+        onpageshow = e => {
+            const a = navigation.activation;
+            log.push(e.persisted,a === saved,a.navigationType,a.entry === navigation.currentEntry,
+                a.from ? new URL(a.from.url).pathname : 'none',
+                a.from === null || a.from === navigation.entries()[a.from.index]);
+        }; 0";
+    page.evaluate(watch).unwrap();
+    page.evaluate("history.pushState(1,'','#later'); 0").unwrap();
+    page.wait();
+    page.navigate(site.join("/second").unwrap());
+    page.wait();
+    page.evaluate(watch).unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,true,traverse,true,/second,true");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,true,traverse,true,/first,true");
+
+    page.navigate(other.join("/foreign").unwrap());
+    page.wait();
+    let state = "[navigation.activation.navigationType,navigation.activation.from === null].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "push,true");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.slice(-6).join()").unwrap(), "true,true,traverse,true,none,true");
+}
+
+#[test]
 fn documents_know_the_entries_of_others() {
     let mut page = load("/one");
     page.evaluate("navigation.updateCurrentEntry({ state: 'kept' }); key = navigation.currentEntry.key")
