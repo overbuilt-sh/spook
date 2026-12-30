@@ -9,7 +9,7 @@ use crate::dom::{events, mutation, range};
 use crate::embedder::{Kind, ReferrerPolicy, Request};
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
-use crate::window::Window;
+use crate::window::DocumentInfo;
 use spook_dom::forms::email::valid as is_email;
 use spook_dom::forms::implicit_owner;
 use spook_dom::forms::number::{parse as number, step_point};
@@ -169,12 +169,19 @@ pub(super) fn check_submitter(cx: &mut Cx, form: NodeId, submitter: Option<NodeI
     Ok(())
 }
 
+fn can_submit(cx: &Cx, form: NodeId) -> bool {
+    cx.world.document.borrow().is_connected(form)
+        && !cx.world.input.collecting.borrow().contains(&form)
+        && cx.world.window_for(form).is_some_and(|window| window.sandbox.allows(Sandbox::FORMS))
+}
+
 /// Submits a form unless its values or a script say no.
 pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     let has = |cx: &Cx, node: NodeId, name: &str| mutation::attr(cx, node, name).is_some();
-    if !super::is_shown(cx, form) || cx.world.input.submitting.borrow().contains(&form) {
+    if !can_submit(cx, form) || cx.world.input.submitting.borrow().contains(&form) {
         return;
     }
+    let document = cx.world.info(form);
     cx.world.input.submitting.borrow_mut().push(form);
     let checks = !has(cx, form, "novalidate") && !submitter.is_some_and(|n| has(cx, n, "formnovalidate"));
     // Reveal feedback before the first invalid or submit listener runs,
@@ -196,21 +203,25 @@ pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     cx.world.input.submitting.borrow_mut().retain(|n| *n != form);
     if goes_on {
-        submit(cx, form, submitter);
+        submit_from(cx, form, submitter, &document);
     }
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm>
 pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
-    if !super::is_shown(cx, form) {
-        return;
-    }
-    let is_in_sandbox = |window: Rc<Window>| !window.sandbox.allows(Sandbox::FORMS);
-    if cx.world.window_for(form).is_some_and(is_in_sandbox) {
+    let document = cx.world.info(form);
+    submit_from(cx, form, submitter, &document);
+}
+
+fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &DocumentInfo) {
+    if !can_submit(cx, form) {
         return;
     }
     let charset = form_data::charset_of(cx, form);
     let Some(entries) = form_data::entry_list(cx, form, submitter, charset) else { return };
+    if !can_submit(cx, form) {
+        return;
+    }
     // Both submit and formdata listeners can change the button's type.
     // Keep the original event source and entries, but read overrides only
     // from an element that is still a submit button at navigation time.
@@ -231,10 +242,12 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         return;
     }
     let action = choose("formaction", "action").unwrap_or_default();
+    // The form document was selected before callbacks. Relative actions
+    // instead use the submitter's current document, even after adoption.
     let url = if action.is_empty() {
-        Some(cx.world.info(form).url.borrow().clone())
+        Some(document.url.borrow().clone())
     } else {
-        cx.world.resolve(form, &action)
+        cx.world.resolve(submitter.unwrap_or(form), &action)
     };
     let Some(mut url) = url else { return };
     let target = super::activation::target_of(cx, form, choose("formtarget", "target"));
