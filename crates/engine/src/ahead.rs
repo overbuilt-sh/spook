@@ -100,7 +100,13 @@ impl Ahead {
 
     /// What scrolls along an axis, from the inside out. `None` in it stands for
     /// the page.
-    fn find_scroller(&self, around: Option<u32>, axis: usize, by: f32, latch: bool) -> Option<Option<NodeId>> {
+    fn find_scroller(
+        &self,
+        around: Option<u32>,
+        axis: usize,
+        by: f32,
+        latch: bool,
+    ) -> Option<Option<NodeId>> {
         let offset = |node| self.offsets.get(&node).copied().unwrap_or_default();
         match self.movers.find_scroller(around, axis, by, latch, offset) {
             Ok(node) => Some(Some(node)),

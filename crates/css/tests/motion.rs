@@ -355,9 +355,8 @@ fn timed_cue_styles_leave_the_current_phrase_alone() {
     let page = Page::new(css, "<video></video>");
     let parts = page.styles.map().get(&page.node("video")).unwrap().parts.as_ref().unwrap();
     assert!(parts.cue.is_none());
-    let timed = |past, classes: &[String]| {
-        parts.cue_classes.apply_timed(Default::default(), "", classes, None, past)
-    };
+    let timed =
+        |past, classes: &[String]| parts.cue_classes.apply_timed(Default::default(), "", classes, None, past);
     assert_eq!(timed(None, &[]), Default::default());
     assert_eq!(timed(Some(false), &[]).color, Some(Color::rgb(0, 0, 255)));
     assert_eq!(timed(Some(true), &[]).color, Some(Color::rgb(0, 255, 0)));

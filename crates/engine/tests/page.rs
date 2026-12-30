@@ -1389,13 +1389,15 @@ fn logical_overscroll_contains_only_the_corresponding_wheel_axis() {
     ] {
         let mut page = Page::new(200.0, 200.0);
         page.load_html(
-            &format!("<style>body {{margin:0}}
+            &format!(
+                "<style>body {{margin:0}}
                 #wrap {{width:150px; height:150px; overflow:auto}}
                 #pad {{width:400px; height:400px}}
                 #pane {{width:80px; height:80px; overflow:auto; writing-mode:{writing};
                          overscroll-behavior:auto; overscroll-behavior-{axis}:contain}}
                 #tile {{width:120px; height:120px}}</style>
-                <div id=wrap><div id=pad><div id=pane><div id=tile></div></div></div></div>"),
+                <div id=wrap><div id=pad><div id=pane><div id=tile></div></div></div></div>"
+            ),
             None,
         );
         page.wait();
@@ -1423,12 +1425,14 @@ fn contained_edge_owns_the_gesture_even_when_the_first_delta_cannot_move() {
     for (axis, policy) in [(0, "none"), (1, "contain")] {
         let mut page = Page::new(200.0, 200.0);
         page.load_html(
-            &format!("<style>body {{margin:0}}
+            &format!(
+                "<style>body {{margin:0}}
                 #wrap {{width:180px; height:180px; overflow:auto}}
                 #pad {{width:500px; height:500px}}
                 #pane {{width:80px; height:80px; overflow:auto; overscroll-behavior:{policy}}}
                 #tile {{width:160px; height:160px; background:linear-gradient(135deg,red,blue)}}
-                </style><div id=wrap><div id=pad><div id=pane><div id=tile></div></div></div></div>"),
+                </style><div id=wrap><div id=pad><div id=pane><div id=tile></div></div></div></div>"
+            ),
             None,
         );
         page.wait();
