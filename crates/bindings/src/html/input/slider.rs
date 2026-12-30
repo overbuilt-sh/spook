@@ -9,6 +9,7 @@ use spook_dom::{Element, NodeId};
 pub(super) struct Drag {
     pub node: NodeId,
     before: f64,
+    bounds: (f64, f64),
     /// Pointer position and offset from the center when grabbing the thumb.
     /// A press on the track instead moves the center to the pointer.
     grab: Option<(f64, f64)>,
@@ -27,6 +28,7 @@ fn current(cx: &Cx, node: NodeId) -> Option<(Slider, f64)> {
         || document.interaction().focused != Some(node)
         || !document.is_connected(node)
         || document.is_disabled(node)
+        || document.is_inert(node)
     {
         return None;
     }
@@ -59,7 +61,8 @@ pub(super) fn press(cx: &mut Cx, node: NodeId, mouse: Mouse) {
     let grab = (offset.abs() <= radius).then_some((at, offset));
     let next = if grab.is_some() { before } else { slider.at(at) };
     let changed = next != before;
-    cx.world.input.slider.set(Some(Drag { node, before, grab, changed }));
+    let bounds = (slider.min, slider.max);
+    cx.world.input.slider.set(Some(Drag { node, before, bounds, grab, changed }));
     if changed {
         input(cx, node, next);
     }
@@ -72,7 +75,9 @@ pub(super) fn drag(cx: &mut Cx, mouse: Mouse) {
     let next = match drag.grab {
         // With step=any even the rounding error of a round trip through
         // the track fraction could otherwise count as a change.
-        Some((start, _)) if at == start => slider.snap(drag.before),
+        Some((start, _)) if at == start && drag.bounds == (slider.min, slider.max) => {
+            slider.snap(drag.before)
+        }
         Some((_, offset)) => slider.at(at - offset),
         None => slider.at(at),
     };
@@ -133,7 +138,10 @@ pub(super) fn key(cx: &mut Cx, node: NodeId, key: &Key) {
         }
     };
     if next != value {
+        let focus = cx.world.input.focus_revision.get();
         input(cx, node, next);
-        commit(cx, node, value);
+        if cx.world.input.focus_revision.get() == focus {
+            commit(cx, node, value);
+        }
     }
 }

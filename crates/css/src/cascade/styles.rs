@@ -26,6 +26,9 @@ pub struct StyleMap {
     entries: Vec<Option<Entry>>,
     /// Keep ordinary Tab navigation independent of the number of styled nodes.
     reading: FastSet<NodeId>,
+    marker_hosts: FastSet<NodeId>,
+    current_markers: FastSet<NodeId>,
+    pub(super) marker_columns: FastMap<NodeId, (usize, Option<usize>)>,
 }
 
 #[derive(Clone)]
@@ -56,6 +59,18 @@ impl StyleMap {
         self.reading.iter().filter_map(|id| Some((*id, self.get(id)?)))
     }
 
+    pub fn marker_hosts(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.marker_hosts.iter().copied()
+    }
+
+    pub fn is_current_marker(&self, id: NodeId) -> bool {
+        self.current_markers.contains(&id)
+    }
+
+    pub fn has_marker_groups(&self) -> bool {
+        !self.marker_hosts.is_empty() || !self.current_markers.is_empty() || !self.marker_columns.is_empty()
+    }
+
     /// The style without what animations and transitions do.
     pub fn base(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
         self.entry(*id).map(|entry| entry.base.as_ref().unwrap_or(&entry.style))
@@ -70,10 +85,14 @@ impl StyleMap {
         if self.entries.len() <= index {
             self.entries.resize_with(index + 1, || None);
         }
-        if !self.reading.is_empty()
+        if (!self.reading.is_empty() || !self.marker_hosts.is_empty())
             && let Some(old) = &self.entries[index]
         {
             self.reading.remove(&old.node);
+            self.marker_hosts.remove(&old.node);
+        }
+        if entry.style.scroll.marker_group.enabled() {
+            self.marker_hosts.insert(entry.node);
         }
         if entry.style.flex.reading_flow != crate::ReadingFlow::Normal {
             self.reading.insert(entry.node);
@@ -84,6 +103,7 @@ impl StyleMap {
     fn remove(&mut self, id: NodeId) -> Option<Entry> {
         let entry = self.entries.get_mut(id.index())?.take_if(|entry| entry.node == id)?;
         self.reading.remove(&id);
+        self.marker_hosts.remove(&id);
         Some(entry)
     }
 }
@@ -364,6 +384,32 @@ impl Styles {
         &self.map
     }
 
+    /// Selector matching caches the originating element's rules. Only the
+    /// pseudo-element cascade needs another pass when selection changes.
+    pub fn select_markers(
+        &mut self,
+        selected: Vec<NodeId>,
+        columns: Vec<(NodeId, (usize, Option<usize>))>,
+    ) -> bool {
+        let columns: FastMap<_, _> = columns.into_iter().collect();
+        let changed = columns != self.map.marker_columns;
+        if changed {
+            for id in columns.keys().chain(self.map.marker_columns.keys()) {
+                if columns.get(id) != self.map.marker_columns.get(id) {
+                    self.affected.push(*id);
+                }
+            }
+            self.map.marker_columns = columns;
+        }
+        let current: FastSet<_> = selected.into_iter().collect();
+        if current == self.map.current_markers {
+            return changed;
+        }
+        self.affected.extend(self.map.current_markers.symmetric_difference(&current).copied());
+        self.map.current_markers = current;
+        true
+    }
+
     /// Takes in what changed since the last time.
     pub fn update(&mut self, input: &StyleInput) -> Changes {
         let StyleInput { engine, document, root, container, viewport, fonts, .. } = *input;
@@ -420,6 +466,8 @@ impl Styles {
                 self.learn_all(engine, document, root);
                 self.update_interaction(document);
                 let mut old = std::mem::take(&mut self.map);
+                self.map.current_markers = std::mem::take(&mut old.current_markers);
+                self.map.marker_columns = std::mem::take(&mut old.marker_columns);
                 self.ask_all(document, root, Task::Rules);
                 self.restyle(input, &mut old, &mut result);
                 result.all = true;
@@ -476,6 +524,8 @@ impl Styles {
         let input = &StyleInput { engine: &engine, ..*input };
         let mut fresh = Self { engine: Some(input.engine.clone()), ..Self::default() };
         fresh.effects.clone_from(&self.effects);
+        fresh.map.current_markers.clone_from(&self.map.current_markers);
+        fresh.map.marker_columns.clone_from(&self.map.marker_columns);
         fresh.containers = self.containers.copy();
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);
@@ -680,7 +730,7 @@ impl Styles {
     /// How selected text in an element looks if the page says so: the color
     /// behind it and its own. What an element does not say is as around it.
     pub fn selection(&self, document: &Document, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
-        let [background, ink] = self.highlight_colors(document, node, None, units)?;
+        let ([background, ink], _) = self.highlight_colors(document, node, None, units, false)?;
         let own = self.map.get(&node)?.color;
         Some([background.unwrap_or(Color::TRANSPARENT), ink.unwrap_or(own)])
     }
@@ -693,7 +743,30 @@ impl Styles {
         name: &str,
         units: FontUnits,
     ) -> Option<[Option<Color>; 2]> {
-        self.highlight_colors(document, node, Some(name), units)
+        self.highlight_paint(document, node, name, units).map(|(colors, _)| colors)
+    }
+
+    /// Keep decoration-only highlights even when both colors are absent.
+    pub fn highlight_paint(
+        &self,
+        document: &Document,
+        node: NodeId,
+        name: &str,
+        units: FontUnits,
+    ) -> Option<([Option<Color>; 2], Option<crate::decoration::TextDecoration>)> {
+        self.highlight_colors(document, node, Some(name), units, false)
+    }
+
+    /// SVG text can specify fill independently of color. Leave an absent
+    /// foreground unset so the painter can retain the original brush.
+    pub fn svg_highlight(
+        &self,
+        document: &Document,
+        node: NodeId,
+        name: Option<&str>,
+        units: FontUnits,
+    ) -> Option<[Option<Color>; 2]> {
+        self.highlight_colors(document, node, name, units, true).map(|(colors, _)| colors)
     }
 
     fn highlight_colors(
@@ -702,7 +775,8 @@ impl Styles {
         node: NodeId,
         name: Option<&str>,
         units: FontUnits,
-    ) -> Option<[Option<Color>; 2]> {
+        svg: bool,
+    ) -> Option<([Option<Color>; 2], Option<crate::decoration::TextDecoration>)> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let top = self.top.and_then(|top| self.map.get(&top));
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
@@ -720,16 +794,19 @@ impl Styles {
             samples: None,
         };
         let mut found = [None; 2];
+        let mut decoration = None;
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
-            let own = engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name);
+            let (own, line) =
+                engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name, svg);
             found = [found[0].or(own[0]), found[1].or(own[1])];
-            if found.iter().all(Option::is_some) {
+            decoration = decoration.or(line);
+            if found.iter().all(Option::is_some) && (svg || name.is_none() || decoration.is_some()) {
                 break;
             }
         }
-        (found != [None; 2]).then_some(found)
+        (found != [None; 2] || decoration.is_some()).then_some((found, decoration))
     }
 
     /// The style of an element, or of a part of it, with some more
@@ -835,10 +912,25 @@ impl Styles {
         self.containers.asked()
     }
 
-    /// Takes in the size of their content boxes. Returns whether that is
-    /// another one, so that styles need an update.
+    /// Takes in the size of content boxes for a layout without position tries.
     pub fn resize_containers(&mut self, sizes: Vec<(NodeId, [f32; 2])>) -> bool {
-        self.containers.resize(sizes.into_iter().collect())
+        self.update_containers(sizes, Vec::new())
+    }
+
+    /// Commit size and fallback results from the same layout pass.
+    pub fn update_containers(
+        &mut self,
+        sizes: Vec<(NodeId, [f32; 2])>,
+        choices: Vec<(NodeId, usize)>,
+    ) -> bool {
+        let fallbacks = choices
+            .into_iter()
+            .filter_map(|(node, index)| {
+                let anchor = self.map.get(&node)?.anchor.as_ref()?;
+                Some((node, anchor.tries.as_ref()?.get(index)?.clone()))
+            })
+            .collect();
+        self.containers.resize(sizes.into_iter().collect(), fallbacks)
     }
 
     /// Whether effects wait for an update.

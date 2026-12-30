@@ -481,12 +481,28 @@ impl Editor<'_, '_> {
 
     /// Makes a range be around whole blocks and lines:
     /// <https://w3c.github.io/editing/docs/execCommand/#block-extend>
-    pub fn block_extended(&self, (start, end): (Point, Point)) -> (Point, Point) {
+    pub fn block_extended(&self, ends: (Point, Point)) -> (Point, Point) {
+        self.block_extended_in(ends, None)
+    }
+
+    pub(super) fn block_extended_in(
+        &self,
+        (start, end): (Point, Point),
+        boundary: Option<NodeId>,
+    ) -> (Point, Point) {
         let item = |node: NodeId| {
             let around = self.inclusive_ancestors(node);
-            around.into_iter().rfind(|node| self.is(*node, &["li"])).and_then(|item| self.around(item))
+            around
+                .into_iter()
+                .take_while(|node| Some(*node) != boundary)
+                .filter(|node| self.is(*node, &["li"]))
+                .last()
+                .and_then(|item| self.around(item))
         };
         let up = |point: Point, forward: bool| {
+            if Some(point.0) == boundary {
+                return None;
+            }
             let [before, after] = self.around(point.0)?;
             Some(if forward { after } else { before })
         };

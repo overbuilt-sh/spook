@@ -87,5 +87,11 @@ pub fn popover_of(cx: &Cx, node: NodeId) -> Option<NodeId> {
         }
     }
     let command = command_of(cx, node)?;
-    (command.ends_with("-popover") && mutation::attr(cx, target, "popover").is_some()).then_some(target)
+    // A custom command such as --inspect-popover does not prevent light dismissal.
+    match command.as_str() {
+        "show-popover" | "hide-popover" | "toggle-popover" => {
+            mutation::attr(cx, target, "popover").map(|_| target)
+        }
+        _ => None,
+    }
 }

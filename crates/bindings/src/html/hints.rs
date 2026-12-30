@@ -82,7 +82,18 @@ fn is_usable(kind: &str, destination: Destination) -> bool {
     match destination {
         Destination::Font => kind.starts_with("font/") || kind.starts_with("application/"),
         Destination::Image => {
-            let known = ["png", "jpeg", "jpg", "gif", "webp", "svg+xml", "bmp", "x-icon"];
+            let known = [
+                "png",
+                "apng",
+                "jpeg",
+                "jpg",
+                "gif",
+                "webp",
+                "svg+xml",
+                "bmp",
+                "x-icon",
+                "vnd.microsoft.icon",
+            ];
             kind.strip_prefix("image/").is_some_and(|kind| known.contains(&kind))
         }
         Destination::Script => spook_net::is_javascript(&kind),

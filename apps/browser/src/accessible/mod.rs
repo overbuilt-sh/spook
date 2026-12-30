@@ -54,6 +54,11 @@ pub enum Act {
     /// Puts this into a field.
     Write(String),
     SetValue(f64),
+    /// A relative slider action, resolved against the live page.
+    #[cfg(any(target_os = "macos", test))]
+    StepRange {
+        increase: bool,
+    },
     /// Selects from one place to another, or puts the caret at one.
     Select([Spot; 2]),
 }

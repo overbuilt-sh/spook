@@ -48,11 +48,52 @@ fn serve_as(kind: &'static str, headers: &'static str) -> Server {
                 let end = "Connection: close\r\n\r\n";
                 match path.as_str() {
                     "/redirect" => send(&format!("HTTP/1.1 302 Found\r\nLocation: /\r\n{end}")),
-                    "/" => {
+                    "/redirect-image" => {
+                        send(&format!("HTTP/1.1 302 Found\r\nLocation: /pixel.gif\r\n{end}"))
+                    }
+                    "/retry" => {
+                        let length = GIF_SCREEN.len() + GIF_FRAME.len();
+                        send(&format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nContent-Length: {length}\r\n\
+                             Cache-Control: no-store\r\n{end}"
+                        ));
+                        let parts = parts.lock().unwrap();
+                        if let Ok(header) = parts.recv() {
+                            send(header);
+                            // Closing early leaves the declared body incomplete.
+                            if parts.recv() == Ok("finish") {
+                                let _ = stream.write_all(GIF_FRAME);
+                            }
+                        }
+                    }
+                    "/raster" => {
                         send(&format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{headers}{end}"));
+                        let mut png = Vec::new();
+                        {
+                            let mut encoder = png::Encoder::new(&mut png, 40, 20);
+                            encoder.set_color(png::ColorType::Grayscale);
+                            encoder.set_depth(png::BitDepth::Eight);
+                            let mut writer = encoder.write_header().unwrap();
+                            writer.write_image_data(&[0; 800]).unwrap();
+                            writer.finish().unwrap();
+                        }
+                        let parts = parts.lock().unwrap();
+                        for chunk in [&png[..13], &png[13..32], &png[32..33], &png[33..]] {
+                            if parts.recv() != Ok("next") || stream.write_all(chunk).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    "/" | "/pixel.gif" | "/truncated.gif" | "/photo" | "/photo.png" | "/photo.svg" => {
+                        let mime =
+                            if kind.is_empty() { String::new() } else { format!("Content-Type: {kind}\r\n") };
+                        send(&format!("HTTP/1.1 200 OK\r\n{mime}{headers}{end}"));
                         let parts: &Receiver<&str> = &parts.lock().unwrap();
                         while let Some(part) = parts.recv().ok().filter(|part| !part.is_empty()) {
                             send(part);
+                        }
+                        if matches!(path.as_str(), "/pixel.gif" | "/photo" | "/photo.png" | "/photo.svg") {
+                            let _ = stream.write_all(GIF_FRAME);
                         }
                     }
                     path if path.ends_with(".css") => {
@@ -110,6 +151,1431 @@ fn with_frame(server: &Server, src: &str, attributes: &str) -> Page {
     );
     page.load_html(&html, Some(server.url.join("parent").unwrap()));
     page
+}
+
+const SMALL_IMAGE: &str =
+    "data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/>";
+const LARGE_IMAGE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
+const GIF_SCREEN: &str = "GIF89a\x28\0\x14\0\0\0\0";
+// One black pixel with a local color table on the logical screen.
+const GIF_FRAME: &[u8] = b",\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02\x44\x01\0;";
+
+fn responsive_page(server: &Server, markup: &str) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<!doctype html>{markup}<script>
+         const log = [];
+         photo.onload = photo.onerror = e => log.push(e.type + ':' + photo.naturalWidth);
+         const decode = name => photo.decode().then(
+             () => log.push(name + ':ok'), e => log.push(name + ':' + e.name));
+         </script>"
+    );
+    page.load_html(&html, Some(server.url.join("feed").unwrap()));
+    page
+}
+
+#[test]
+fn progressive_image_metadata_shares_one_request_and_one_completed_timing() {
+    for (path, mime) in [
+        ("/photo", "image/gif; version=89a"),
+        ("/photo.png", "application/octet-stream"),
+        ("/photo.svg", "image/gif"),
+        ("/photo", ""),
+    ] {
+        let server = serve_as(mime, "");
+        let mut page = responsive_page(&server, &format!("<img id=photo src='{path}'>"));
+        wait_for(&mut page, |page| server.has_seen(path) && run(page, "typeof decode") == "function");
+        page.evaluate(
+            "const peer = new Image(); peer.src = photo.src;
+             const timings = () => performance.getEntriesByType('resource').filter(e => e.name === photo.src);
+             decode('done'); 0",
+        )
+        .unwrap();
+        server.page.send(GIF_SCREEN).unwrap();
+        let state = "[photo.naturalWidth,peer.naturalHeight,peer.complete,
+                      timings().length,log.length].join()";
+        wait_for(&mut page, |page| run(page, state) == "40,20,false,0,0");
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "peer.complete && log.sort().join()") == "done:ok,load:40");
+        let timing = "timings().map(e => [e.initiatorType, e.decodedBodySize,
+                      e.responseEnd >= e.responseStart].join()).join()";
+        let expected = format!("img,{},true", GIF_SCREEN.len() + GIF_FRAME.len());
+        wait_for(&mut page, |page| run(page, timing) == expected);
+        assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == path).count(), 1);
+    }
+}
+
+#[test]
+fn an_image_consumes_its_preload_without_a_second_request_or_timing() {
+    let server = serve_as("image/gif", "");
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<link rel=preload as=image href=/photo><script></script>",
+        Some(server.url.join("feed").unwrap()),
+    );
+    wait_for(&mut page, |_| server.has_seen("/photo"));
+    server.page.send(GIF_SCREEN).unwrap();
+    // Let the preload receive the header before the element exists.
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    page.evaluate("const photo = new Image(); photo.src = '/photo'; 0").unwrap();
+    wait_for(&mut page, |page| run(page, "[photo.naturalWidth,photo.complete].join()") == "40,false");
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "photo.complete && photo.naturalWidth") == "40");
+    let timing = "performance.getEntriesByType('resource').filter(e => e.name === photo.src)
+                  .map(e => e.initiatorType).join()";
+    wait_for(&mut page, |page| run(page, timing) == "link");
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/photo").count(), 1);
+}
+
+#[test]
+fn a_gif_suffix_cannot_override_conflicting_mime_or_nosniff_for_partial_sizes() {
+    for (mime, headers) in
+        [("image/png", ""), ("application/octet-stream", "X-Content-Type-Options: nosniff\r\n")]
+    {
+        let server = serve_as(mime, headers);
+        let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'>");
+        wait_for(&mut page, |_| server.has_seen("/pixel.gif"));
+        server.page.send(GIF_SCREEN).unwrap();
+        page.run_until(Duration::from_millis(100), &mut |_| false);
+        assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "load:40");
+    }
+}
+
+#[test]
+fn split_png_dimensions_wait_for_the_crc_and_decode_waits_for_pixels() {
+    let server = serve_as("image/png", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/raster'>");
+    wait_for(&mut page, |page| server.has_seen("/raster") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('png'); 0").unwrap();
+    let state = "[photo.naturalWidth,photo.naturalHeight,photo.complete,log.length].join()";
+    for _ in 0..2 {
+        server.page.send("next").unwrap();
+        page.run_until(Duration::from_millis(100), &mut |_| false);
+        assert_eq!(run(&mut page, state), "0,0,false,0");
+    }
+    server.page.send("next").unwrap();
+    wait_for(&mut page, |page| run(page, state) == "40,20,false,0");
+    assert_eq!(run(&mut page, "[photo.offsetWidth,photo.offsetHeight].join()"), "40,20");
+    server.page.send("next").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, state), "40,20,true,2");
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,png:ok");
+}
+
+#[test]
+fn cross_origin_png_dimensions_wait_for_completion() {
+    let server = serve_as("text/html", "");
+    let foreign = serve_as("image/png", "");
+    let mut page = responsive_page(&server, &format!("<img id=photo src='{}raster'>", foreign.url));
+    wait_for(&mut page, |_| foreign.has_seen("/raster"));
+    for _ in 0..3 {
+        foreign.page.send("next").unwrap();
+    }
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+    foreign.page.send("next").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
+}
+
+#[test]
+fn a_gif_header_gives_dimensions_without_completing_the_image() {
+    for path in ["/pixel.gif", "/truncated.gif"] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(&server, &format!("<img id=photo src='{path}'>"));
+        wait_for(&mut page, |page| server.has_seen(path) && run(page, "typeof decode") == "function");
+        page.evaluate("decode('image'); 0").unwrap();
+        server.page.send(&GIF_SCREEN[..10]).unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "photo.naturalWidth"), "0");
+        server.page.send(&GIF_SCREEN[10..]).unwrap();
+        let state = "[photo.naturalWidth,photo.naturalHeight,photo.offsetWidth,photo.offsetHeight,
+                      photo.complete,log.length].join()";
+        wait_for(&mut page, |page| run(page, state) == "40,20,40,20,false,0");
+        server.page.send("").unwrap();
+        page.wait();
+        let expected = if path == "/pixel.gif" { "image:ok,load:40" } else { "error:0,image:EncodingError" };
+        assert_eq!(run(&mut page, "log.sort().join()"), expected);
+    }
+}
+
+#[test]
+fn a_retry_in_an_error_listener_cannot_take_over_the_failed_images_decodes() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/retry'>");
+    wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
+    page.evaluate(
+        "const retry = new Image();
+         photo.onerror = () => {
+             log.push('error');
+             retry.onload = () => log.push('load');
+             retry.src = photo.src;
+             retry.decode().then(() => log.push('retry'), e => log.push(e.name));
+         };
+         decode('first'); 0",
+    )
+    .unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate("decode('second'); 0").unwrap();
+    assert_eq!(run(&mut page, "log.length"), "0");
+    server.page.send("abort").unwrap();
+    let rejected = "error,first:EncodingError,second:EncodingError";
+    wait_for(&mut page, |page| {
+        server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/retry").count() == 2
+            && run(page, "log.join()") == rejected
+    });
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "retry.naturalWidth") == "40");
+    assert_eq!(run(&mut page, "log.join()"), rejected);
+    server.page.send("finish").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), format!("{rejected},load,retry"));
+}
+
+#[test]
+fn partial_image_decodes_follow_the_selection_even_on_a_round_trip() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'>");
+    wait_for(&mut page, |page| server.has_seen("/pixel.gif") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('before'); 0").unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    assert_eq!(run(&mut page, "log.length"), "0");
+    page.evaluate(
+        "decode('partial');
+         photo.src = '/skipped.gif';
+         decode('skipped');
+         photo.src = '/pixel.gif';
+         decode('current'); decode('last');
+         Promise.resolve().then(() => log.push('marker')); 0",
+    )
+    .unwrap();
+    let stale = "marker,before:EncodingError,partial:EncodingError,skipped:EncodingError";
+    wait_for(&mut page, |page| run(page, "log.join()") == stale);
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "40,false");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), format!("{stale},load:40,current:ok,last:ok"));
+}
+
+#[test]
+fn equivalent_responsive_writes_preserve_partial_sizes_and_pending_decodes() {
+    let server = serve_as("image/gif", "");
+    let mut page =
+        responsive_page(&server, "<img id=photo src='/unused' srcset='/pixel.gif 200w' sizes='100vw'>");
+    wait_for(&mut page, |page| server.has_seen("/pixel.gif") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('before'); 0").unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    let state = run(
+        &mut page,
+        "photo.srcset = './pixel.gif 200w, /other 400w';
+         photo.sizes = '200px'; photo.sizes = photo.sizes;
+         photo.src = '/fallback'; photo.removeAttribute('src');
+         decode('after'); [photo.naturalWidth,photo.complete,log.length].join()",
+    );
+    assert_eq!(state, "40,false,0");
+    // Same bytes, but the descriptor now represents twice the density.
+    assert_eq!(run(&mut page, "photo.sizes = '100px'; photo.naturalWidth"), "20");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,before:ok,after:ok");
+    page.evaluate("photo.srcset = photo.srcset; 0").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,before:ok,after:ok,load:20");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+}
+
+#[test]
+fn equivalent_lazy_responsive_writes_leave_the_decode_deferred() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div>
+         <img id=photo loading=lazy width=200 height=100 sizes='200px' srcset='/ 200w' src='/unused'>",
+    );
+    page.wait();
+    page.evaluate(
+        "decode('lazy'); photo.sizes = 'auto, 200px';
+         photo.srcset = './ 200w'; photo.src = '/other'; 0",
+    )
+    .unwrap();
+    page.poll();
+    assert!(server.seen.lock().unwrap().is_empty());
+    assert_eq!(run(&mut page, "log.length"), "0");
+    page.evaluate("photo.loading = 'eager'; 0").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,lazy:ok");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
+fn editing_an_unused_picture_fallback_preserves_the_selected_error() {
+    let server = serve_as("image/gif", "");
+    let mut page =
+        responsive_page(&server, "<picture><source srcset='/retry'><img id=photo src='/unused'></picture>");
+    wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate(
+        "decode('selected'); photo.src = '/fallback'; photo.srcset = '/ignored 1x';
+         photo.removeAttribute('src'); photo.src = '/unused'; 0",
+    )
+    .unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "[photo.naturalWidth,log.length].join()"), "40,0");
+    server.page.send("abort").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0,selected:EncodingError");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry"]);
+}
+
+#[test]
+fn a_sizes_write_that_selects_another_candidate_supersedes_the_partial_decode() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        &format!("<img id=photo sizes='200px' srcset=\"{SMALL_IMAGE} 100w, /pixel.gif 200w\">"),
+    );
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate("decode('old'); photo.sizes = '100px'; decode('new'); 0").unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+}
+
+#[test]
+fn responsive_reuse_does_not_cross_request_policy_changes() {
+    for change in ["photo.crossOrigin = 'anonymous'", "photo.referrerPolicy = 'no-referrer'"] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(&server, "<img id=photo srcset='/retry 1x'>");
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+        page.evaluate(&format!("decode('old'); {change}; decode('new'); photo.srcset = './retry 1x'; 0"))
+            .unwrap();
+        server.page.send("finish").unwrap();
+        wait_for(&mut page, |_| server.seen.lock().unwrap().len() == 2);
+        server.page.send("GIF89a\x14\0\x0a\0\0\0\0").unwrap();
+        server.page.send("finish").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+        assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry", "/retry"]);
+    }
+}
+
+#[test]
+fn equivalent_src_writes_share_pending_decodes_and_one_terminal_event() {
+    for (end, expected) in [
+        ("finish", "load:40,before:ok,partial:ok,after:ok"),
+        ("abort", "error:0,before:EncodingError,partial:EncodingError,after:EncodingError"),
+    ] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(&server, "<img id=photo src='/retry'>");
+        wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
+        page.evaluate("decode('before'); photo.src = photo.src; 0").unwrap();
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+        let state = run(
+            &mut page,
+            "decode('partial'); photo.setAttribute('src', './retry'); photo.src = './retry';
+             decode('after'); [photo.naturalWidth,photo.complete,log.length].join()",
+        );
+        assert_eq!(state, "40,false,0");
+        server.page.send(end).unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), expected);
+        assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/retry").count(), 1);
+    }
+}
+
+#[test]
+fn a_same_task_src_write_keeps_the_decode_before_fetch_starts() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo>");
+    page.wait();
+    page.evaluate(
+        "photo.src = '/pixel.gif'; decode('first');
+         photo.src = photo.src; decode('second'); 0",
+    )
+    .unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    assert_eq!(run(&mut page, "log.length"), "0");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,first:ok,second:ok");
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/pixel.gif").count(), 1);
+}
+
+#[test]
+fn reassigning_a_complete_image_queues_a_load_without_refetching() {
+    let server = serve_as("image/gif", "Cache-Control: no-store\r\n");
+    let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'>");
+    server.page.send(GIF_SCREEN).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
+    let state = run(
+        &mut page,
+        "photo.src = photo.src; decode('again');
+         Promise.resolve().then(() => log.push('marker'));
+         [photo.complete,photo.naturalWidth,log.length].join()",
+    );
+    assert_eq!(state, "true,40,1");
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,marker,load:40,again:ok");
+    page.evaluate("photo.setAttribute('src', photo.getAttribute('src')); 0").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,marker,load:40,again:ok,load:40");
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/pixel.gif").count(), 1);
+}
+
+#[test]
+fn an_aborted_image_loses_its_header_before_a_same_url_retry() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/retry'>");
+    wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('first'); 0").unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    let state = "[photo.naturalWidth,photo.naturalHeight,photo.complete].join()";
+    wait_for(&mut page, |page| run(page, state) == "40,20,false");
+    server.page.send("abort").unwrap();
+    wait_for(&mut page, |page| run(page, "log.sort().join()") == "error:0,first:EncodingError");
+    assert_eq!(run(&mut page, state), "0,0,true");
+    page.evaluate("log.length = 0; photo.src = photo.src; 0").unwrap();
+    wait_for(&mut page, |_| {
+        server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/retry").count() == 2
+    });
+    assert_eq!(run(&mut page, state), "0,0,false");
+    server.page.send("GIF89a\x14\0\x0a\0\0\0\0").unwrap();
+    wait_for(&mut page, |page| run(page, state) == "20,10,false");
+    server.page.send("finish").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, state), "20,10,true");
+    assert_eq!(run(&mut page, "log.join()"), "load:20");
+}
+
+#[test]
+fn retrying_a_cached_decode_failure_starts_without_the_old_header() {
+    let server = serve_as("image/gif", "Cache-Control: no-store\r\n");
+    let mut page = responsive_page(&server, "<img id=photo src='/truncated.gif'>");
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0");
+    page.evaluate("photo.src = photo.src; 0").unwrap();
+    wait_for(&mut page, |_| {
+        server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/truncated.gif").count() == 2
+    });
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+    server.page.send("not a picture").unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0,error:0");
+}
+
+#[test]
+fn redirected_image_dimensions_wait_for_completion() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/redirect-image'>");
+    wait_for(&mut page, |_| server.has_seen("/pixel.gif"));
+    server.page.send(GIF_SCREEN).unwrap();
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
+}
+
+#[test]
+fn rapid_source_changes_leave_partial_dimensions_only_on_the_remaining_consumer() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'><img id=peer src='/pixel.gif'>");
+    wait_for(&mut page, |page| server.has_seen("/pixel.gif") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('old'); 0").unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth + peer.naturalWidth") == "80");
+    page.evaluate(&format!(
+        "photo.removeAttribute('src'); photo.src = '/pixel.gif'; photo.src = \"{SMALL_IMAGE}\"; 0"
+    ))
+    .unwrap();
+    wait_for(&mut page, |page| run(page, "log.sort().join()") == "load:20,old:EncodingError");
+    let sizes = "[photo.naturalWidth,photo.offsetWidth,peer.naturalWidth,peer.complete].join()";
+    assert_eq!(run(&mut page, sizes), "20,20,40,false");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, sizes), "20,20,40,true");
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:20,old:EncodingError");
+}
+
+#[test]
+fn a_shared_partial_gif_does_not_replace_the_displayed_size() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, &format!("<img id=photo src=\"{SMALL_IMAGE}\">"));
+    page.wait();
+    assert_eq!(run(&mut page, "photo.offsetWidth"), "20");
+    page.evaluate(
+        "log.length = 0; photo.src = '/pixel.gif';
+         const fresh = new Image(); fresh.src = photo.src; document.body.append(fresh); 0",
+    )
+    .unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "fresh.naturalWidth") == "40");
+    let state = "[photo.naturalWidth,photo.offsetWidth,photo.complete,log.length].join()";
+    assert_eq!(run(&mut page, state), "20,20,false,0");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, state), "40,40,true,1");
+}
+
+#[test]
+fn a_cross_origin_gif_does_not_publish_a_partial_size() {
+    let server = serve_as("image/gif", "");
+    let foreign = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, &format!("<img id=photo src='{}pixel.gif'>", foreign.url));
+    wait_for(&mut page, |_| foreign.has_seen("/pixel.gif"));
+    foreign.page.send(GIF_SCREEN).unwrap();
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+    foreign.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
+}
+
+#[test]
+fn adoption_cancels_a_transferred_image_event_and_releases_the_load_delay() {
+    let initial = serve_as("image/svg+xml", "");
+    let next = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &initial,
+        &format!("<img id=photo sizes='100vw' srcset='/ 200w, {} 400w'>", next.url),
+    );
+    wait_for(&mut page, |page| initial.has_seen("/") && run(page, "document.readyState") == "interactive");
+    page.evaluate("window.onload = () => log.push('window'); decode('old'); 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| next.has_seen("/"));
+    page.poll();
+    assert_eq!(run(&mut page, "document.readyState"), "interactive");
+    page.evaluate(
+        "const held = photo;
+         held.onload = held.onerror = e => log.push(e.type);
+         decode('next'); document.implementation.createHTMLDocument().adoptNode(held); 0",
+    )
+    .unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    for server in [&initial, &next] {
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+    }
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "next:EncodingError,old:EncodingError,window");
+}
+
+#[test]
+fn adopting_a_pending_image_releases_the_old_document_but_detaching_does_not() {
+    for adopt in [false, true] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, "<img id=photo src='/'>");
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "document.readyState") == "interactive");
+        page.evaluate(
+            "const held = photo;
+             held.onload = held.onerror = e => log.push(e.type + ':' + held.naturalWidth);
+             window.onload = () => log.push('window');
+             decode('old'); held.remove(); 0",
+        )
+        .unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        if adopt {
+            page.evaluate("document.implementation.createHTMLDocument().adoptNode(held); 0").unwrap();
+            wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        if adopt {
+            assert_eq!(run(&mut page, "log.sort().join()"), "old:EncodingError,window");
+        } else {
+            assert_eq!(run(&mut page, "log.filter(x => x !== 'old:ok').join()"), "load:40,window");
+            assert_eq!(run(&mut page, "log.length"), "3");
+        }
+    }
+}
+
+#[test]
+fn an_in_flight_eager_image_keeps_its_delay_until_completion_or_replacement() {
+    for replace in [false, true] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, "<img id=photo src='/'>");
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "document.readyState") == "interactive");
+        page.evaluate("window.onload = () => log.push('window'); photo.loading = 'lazy'").unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        if replace {
+            page.evaluate("photo.style.cssText = 'display:block;margin-top:5000px'; photo.src = '/deferred'")
+                .unwrap();
+            wait_for(&mut page, |page| run(page, "log.join()") == "window");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        let expected = if replace { "window" } else { "load:40,window" };
+        assert_eq!(run(&mut page, "log.join()"), expected);
+        assert!(!server.has_seen("/deferred"));
+    }
+}
+
+#[test]
+fn promoting_a_parser_created_lazy_image_does_not_delay_window_load() {
+    for height in [0, 10000] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><script>
+             const log = [];
+             window.addEventListener('load', () => log.push('window'));
+             </script>
+             <div style='height:{height}px'></div>
+             <img id=photo src='/' loading=lazy onload=\"log.push('image')\">
+             <script>
+             log.push(document.readyState);
+             document.getElementById('photo').loading = 'eager';
+             </script>"
+        );
+        page.load_html(&html, Some(server.url.join("feed").unwrap()));
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "log.join()") == "loading,window");
+        assert_eq!(run(&mut page, "photo.complete"), "false");
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "loading,window,image", "spacer: {height}");
+        assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/").count(), 1);
+    }
+}
+
+#[test]
+fn parser_images_keep_the_delay_of_the_request_that_actually_started() {
+    for (initial, change) in [
+        ("src='/' loading=eager", "photo.loading = 'lazy'"),
+        ("src='/old' loading=lazy", "photo.loading = 'eager'; photo.src = '/'"),
+    ] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><div style='height:10000px'></div><img id=photo {initial}>
+             <script>
+             const log = [];
+             window.onload = () => log.push('window');
+             photo.onload = photo.onerror = e => log.push(e.type);
+             {change};
+             </script>"
+        );
+        page.load_html(&html, Some(server.url.join("feed").unwrap()));
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "document.readyState") == "interactive");
+        assert_eq!(run(&mut page, "log.length"), "0");
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "load,window", "{change}");
+    }
+}
+
+#[test]
+fn eager_before_selection_blocks_load_but_resuming_a_deferred_image_does_not() {
+    for (deferred, adopt) in [(false, false), (true, false), (false, true)] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = Page::new(200.0, 100.0);
+        let promote = if adopt {
+            // The first selection's job runs before promotion, but belongs
+            // to the old request. The adopted request starts after promotion.
+            "document.implementation.createHTMLDocument().adoptNode(photo);
+             Promise.resolve().then(() => photo.loading = 'eager');
+             document.adoptNode(photo)"
+        } else if deferred {
+            "Promise.resolve().then(() => photo.loading = 'eager')"
+        } else {
+            "photo.loading = 'eager'"
+        };
+        let html = format!(
+            "<!doctype html><script>
+             const log = [], photo = new Image();
+             window.onload = () => log.push('window');
+             photo.onload = () => log.push('image');
+             document.addEventListener('DOMContentLoaded', () => {{
+                 photo.loading = 'lazy'; photo.src = '/'; {promote};
+             }});
+             </script>"
+        );
+        page.load_html(&html, Some(server.url.join("feed").unwrap()));
+        wait_for(&mut page, |_| server.has_seen("/"));
+        if deferred {
+            wait_for(&mut page, |page| run(page, "log.join()") == "window");
+        } else {
+            assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        let expected = if deferred { "window,image" } else { "image,window" };
+        assert_eq!(run(&mut page, "log.join()"), expected);
+    }
+}
+
+#[test]
+fn early_auto_resizes_wait_for_visibility_then_report_same_url_density_once() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div>
+         <img id=photo loading=lazy style='width:50vw;height:20px' sizes='auto, 100px'
+              srcset='/small 100w, / 200w'>",
+    );
+    wait_for(&mut page, |page| run(page, "typeof decode") == "function");
+    assert_eq!(run(&mut page, "photo.naturalWidth"), "0");
+    page.resize(400.0, 100.0);
+    page.wait();
+    page.resize(320.0, 100.0);
+    page.wait();
+    assert_eq!(run(&mut page, "[photo.complete,photo.naturalWidth,log.length].join()"), "false,0,0");
+    assert!(!server.has_seen("/small") && !server.has_seen("/"));
+    page.evaluate("scrollTo(0, 4500)").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "load:32");
+    page.evaluate("const shown = photo.currentSrc; 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |page| run(page, "log.join()") == "load:32,load:40");
+    page.resize(400.0, 150.0);
+    page.wait();
+    assert_eq!(run(&mut page, "photo.currentSrc === shown && log.join()"), "load:32,load:40");
+    assert!(!server.has_seen("/small"));
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/").count(), 1);
+}
+
+#[test]
+fn lazy_resize_rejects_the_old_decode_without_requesting_either_candidate() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div>
+         <img id=photo loading=lazy width=40 height=20 sizes='100vw' srcset='/old 200w, / 400w'>",
+    );
+    page.wait();
+    page.evaluate("decode('old'); 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    assert_eq!(run(&mut page, "photo.complete"), "false");
+    assert!(!server.has_seen("/old") && !server.has_seen("/"));
+    page.evaluate("decode('new'); photo.loading = 'eager'; 0").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,new:ok,old:EncodingError");
+    assert!(!server.has_seen("/old"));
+}
+
+#[test]
+fn moving_a_lazy_picture_out_of_a_clipped_slot_resumes_its_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div id=host hidden><img id=photo loading=lazy width=40 height=20 src='/'></div>
+         <script>host.attachShadow({mode:'open'}).innerHTML =
+           `<div style='height:40px;overflow:clip'><div style='height:100px'></div><slot></slot></div>`;
+           host.hidden = false;
+         </script>",
+    );
+    // The image is inside the viewport margin but completely clipped by
+    // the slot's parent. The light DOM alone has no clipping ancestor.
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    page.evaluate("decode('moved'); 0").unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "[photo.complete,log.length].join()"), "false,0");
+    assert!(!server.has_seen("/"));
+    page.evaluate("document.body.append(photo)").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,moved:ok");
+}
+
+#[test]
+fn lazy_source_replacement_survives_a_move_and_only_loads_the_eager_selection() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div><div id=target></div>
+         <img id=photo loading=lazy width=40 height=20 src='/old'>",
+    );
+    page.wait();
+    page.evaluate("decode('old'); photo.src = '/'; target.append(photo); decode('new'); 0").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    assert!(!server.has_seen("/old") && !server.has_seen("/"));
+    page.evaluate("photo.loading = 'eager'; document.body.prepend(photo); 0").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,new:ok,old:EncodingError");
+    assert!(!server.has_seen("/old"));
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/").count(), 1);
+}
+
+#[test]
+fn repeated_responsive_reads_promote_a_finished_replacement_without_another_resize() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!("<img id=photo sizes='100vw' srcset=\"{SMALL_IMAGE} 200w, / 400w\">"),
+    );
+    page.wait();
+    let shown = run(&mut page, "photo.currentSrc");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/"));
+    for _ in 0..16 {
+        assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+        assert_eq!(run(&mut page, "[photo.naturalWidth,photo.offsetWidth].join()"), "20,20");
+    }
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "load:20,load:40");
+    assert_eq!(run(&mut page, "photo.currentSrc"), server.url.as_str());
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.offsetWidth].join()"), "40,40");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
+fn resizing_back_to_the_displayed_image_discards_the_pending_load_event() {
+    for markup in [
+        format!(
+            "<picture><source media='(min-width:300px)' srcset='/'>
+             <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+        ),
+        format!("<img id=photo sizes='100vw' srcset=\"{SMALL_IMAGE} 200w, / 400w\">"),
+    ] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, &markup);
+        page.wait();
+        assert_eq!(run(&mut page, "log.length"), "1");
+        page.resize(400.0, 100.0);
+        wait_for(&mut page, |_| server.has_seen("/"));
+        page.poll();
+        run(&mut page, "log.length = 0; decode('shown')");
+        wait_for(&mut page, |page| run(page, "log.join()") == "shown:ok");
+        let shown = run(&mut page, "photo.currentSrc");
+        page.resize(200.0, 100.0);
+        page.poll();
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+        assert_eq!(run(&mut page, "log.join()"), "shown:ok");
+    }
+}
+
+#[test]
+fn matching_edits_after_a_failed_resize_keep_only_the_displayed_picture_until_removal() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<picture><source id=offer media='(min-width:300px)' srcset='/broken'>
+             <source media='(max-width:250px)' srcset=\"{SMALL_IMAGE}\"><img id=photo></picture>"
+        ),
+    );
+    page.wait();
+    let shown = run(&mut page, "photo.currentSrc");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/broken"));
+    page.wait();
+    page.evaluate("decode('shown'); offer.media = '(min-width:350px)'; offer.type = 'image/svg+xml'; 0")
+        .unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+    assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok");
+    page.evaluate("offer.remove(); decode('removed'); 0").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "[photo.currentSrc,photo.naturalWidth,photo.naturalHeight].join()"), ",0,0");
+    assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok,removed:EncodingError");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/broken"]);
+}
+
+#[test]
+fn a_failed_cors_replacement_keeps_the_fallback_until_request_policy_changes() {
+    let server = serve_as("image/svg+xml", "");
+    let foreign = serve_as("image/svg+xml", "Cache-Control: no-store\r\n");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<picture><source id=offer media='(min-width:300px)' srcset='{}'>
+             <img id=photo crossorigin=anonymous src='/'></picture>",
+            foreign.url
+        ),
+    );
+    server.page.send("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>").unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| foreign.has_seen("/"));
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    page.wait();
+    page.evaluate("offer.type = 'image/svg+xml'; decode('shown'); 0").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok");
+    assert_eq!(foreign.seen.lock().unwrap().as_slice(), ["/"]);
+    page.evaluate("photo.removeAttribute('crossorigin'); decode('foreign'); 0").unwrap();
+    wait_for(&mut page, |_| foreign.seen.lock().unwrap().len() == 2);
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok,load:40,foreign:ok");
+    let read = "const ctx = document.createElement('canvas').getContext('2d');
+        ctx.drawImage(photo,0,0);
+        try { ctx.getImageData(0,0,1,1); 'readable' } catch (e) { e.name }";
+    assert_eq!(run(&mut page, read), "SecurityError");
+    assert_eq!(foreign.seen.lock().unwrap().as_slice(), ["/", "/"]);
+}
+
+#[test]
+fn matching_offer_edits_in_a_resize_listener_keep_the_displayed_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<picture><source id=offer media='(min-width:300px)' srcset='/'>
+             <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+        ),
+    );
+    page.wait();
+    let shown = run(&mut page, "photo.currentSrc");
+    page.evaluate(
+        "log.length = 0;
+         window.addEventListener('resize', () => {
+             // Force selection before the resize machinery registers the replacement.
+             log.push('before:' + photo.naturalWidth);
+             decode('shown');
+             offer.media = '(min-width:350px)';
+             offer.type = 'image/svg+xml';
+             log.push('after:' + photo.naturalWidth);
+         }, {once:true}); 0",
+    )
+    .unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |page| {
+        server.has_seen("/") && run(page, "log.join()") == "before:20,after:20,shown:ok"
+    });
+    assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "before:20,after:20,shown:ok,load:40");
+    assert_eq!(run(&mut page, "photo.currentSrc"), server.url.as_str());
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
+fn matching_media_and_type_edits_keep_the_displayed_picture_until_resize_replacement_loads() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<picture><source id=offer media='(min-width:300px)' srcset='/'>
+             <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+        ),
+    );
+    page.wait();
+    let shown = run(&mut page, "photo.currentSrc");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/"));
+    page.poll();
+    page.evaluate(
+        "log.length = 0; decode('shown');
+         offer.media = '(min-width:350px)'; offer.type = 'image/svg+xml'; 0",
+    )
+    .unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "shown:ok");
+    assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+    assert_eq!(run(&mut page, "photo.naturalWidth"), "20");
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "shown:ok,load:40");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
+fn detached_responsive_microtasks_keep_decodes_for_the_same_pending_request() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture id=art><source type='image/unsupported' srcset='/ignored'>
+         <img id=photo srcset='/pixel.gif 1x'></picture>",
+    );
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate(
+        "const img = photo;
+         const watch = name => img.decode().then(() => log.push(name), e => log.push(name + ':' + e.name));
+         watch('before');
+         queueMicrotask(() => {
+             img.remove();
+             watch('detached');
+             img.srcset = './pixel.gif 2x';
+             queueMicrotask(() => {
+                 art.append(img);
+                 watch('after');
+                 log.push(img.naturalWidth);
+             });
+         }); 0",
+    )
+    .unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "log.join()"), "20");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "20,load:20,before,detached,after");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+}
+
+#[test]
+fn a_detached_cached_decode_survives_equivalent_source_list_edits() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture id=art><source id=offer srcset='/pixel.gif 1x'><img id=photo></picture>",
+    );
+    server.page.send(GIF_SCREEN).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    page.evaluate(
+        "const picture = art, candidate = offer, img = photo;
+         log.length = 0;
+         picture.remove();
+         img.decode().then(() => log.push('first'), e => log.push(e.name));
+         queueMicrotask(() => {
+             candidate.srcset = './pixel.gif 2x';
+             img.decode().then(() => log.push('second'), e => log.push(e.name));
+             queueMicrotask(() => document.body.append(picture));
+         }); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,first,second");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+}
+
+#[test]
+fn detached_source_round_trip_rejects_each_superseded_decode_once() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<picture id=art><source id=offer srcset='/pixel.gif'>
+             <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+        ),
+    );
+    server.page.send(GIF_SCREEN).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
+    page.evaluate(
+        "const picture = art, candidate = offer, img = photo;
+         log.length = 0;
+         const watch = name => img.decode().then(() => log.push(name), e => log.push(name + ':' + e.name));
+         watch('old');
+         queueMicrotask(() => {
+             picture.remove();
+             candidate.media = '(min-width: 900px)';
+             watch('middle');
+             queueMicrotask(() => {
+                 candidate.media = 'all';
+                 document.body.append(picture);
+                 watch('current');
+             });
+         }); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,old:EncodingError,middle:EncodingError,current");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+}
+
+#[test]
+fn reordering_a_pending_source_past_an_ignored_offer_preserves_its_decode() {
+    for method in ["insertBefore", "moveBefore"] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(
+            &server,
+            "<picture id=art><source id=offer srcset='/pixel.gif 2x'>
+             <source type='image/unsupported' srcset='/ignored'><img id=photo src='/unused'></picture>",
+        );
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "20");
+        page.evaluate(&format!("decode('old'); art.{method}(offer, photo); decode('new'); 0")).unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "[photo.naturalWidth,log.length].join()"), "20,0");
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "load:20,old:ok,new:ok");
+        assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+    }
+}
+
+#[test]
+fn changing_picture_priority_drops_the_old_error_and_updates_density() {
+    for method in ["insertBefore", "moveBefore"] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(
+            &server,
+            &format!(
+                "<picture id=art><source id=first srcset='/retry'>
+                 <source id=second srcset=\"{SMALL_IMAGE} 2x\"><img id=photo></picture>"
+            ),
+        );
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+        page.evaluate(&format!("decode('old'); art.{method}(first, photo); decode('new'); 0")).unwrap();
+        server.page.send("abort").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.sort().join()"), "load:10,new:ok,old:EncodingError");
+        assert_eq!(run(&mut page, "photo.naturalHeight"), "5");
+    }
+}
+
+#[test]
+fn deferred_picture_reorder_keeps_cors_when_a_type_change_selects_a_foreign_offer() {
+    let server = serve_as("image/svg+xml", "");
+    let foreign = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<div style='height:5000px'></div><picture id=art><source id=first srcset='/'>
+             <source id=other type='image/unsupported' srcset='{}'>
+             <img id=photo loading=lazy crossorigin=anonymous src='/unused'></picture>",
+            foreign.url
+        ),
+    );
+    page.wait();
+    page.evaluate("decode('old'); art.insertBefore(first, photo); 0").unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "log.length"), "0");
+    page.evaluate("other.type = 'image/svg+xml'; decode('new'); 0").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    assert!(!foreign.has_seen("/"));
+    page.evaluate("photo.loading = 'eager'; 0").unwrap();
+    wait_for(&mut page, |_| foreign.has_seen("/"));
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "old:EncodingError,error:0,new:EncodingError");
+    assert!(server.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unsupported_picture_sources_leave_a_pending_fallback_decode_alone() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(&server, "<picture id=art><img id=photo src='/'></picture>");
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.evaluate(
+        "decode('fallback');
+         const offer = document.createElement('source');
+         offer.type = 'image/unsupported'; offer.srcset = '/unused';
+         art.insertBefore(offer, photo);
+         offer.type = 'text/plain';
+         offer.remove(); 0",
+    )
+    .unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "log.length"), "0");
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "fallback:ok,load:40");
+    assert!(!server.has_seen("/unused"));
+}
+
+#[test]
+fn an_ignored_source_preserves_the_lazy_fallback_and_its_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div><picture id=art><img id=photo loading=lazy src='/'></picture>",
+    );
+    page.wait();
+    page.evaluate(
+        "decode('lazy'); const candidate = document.createElement('source');
+         candidate.media = '(min-width:500px)'; candidate.srcset = '/unused';
+         art.insertBefore(candidate, photo); 0",
+    )
+    .unwrap();
+    page.poll();
+    assert!(!server.has_seen("/") && !server.has_seen("/unused"));
+    page.evaluate("photo.loading = 'eager'").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "lazy:ok,load:40");
+}
+
+#[test]
+fn inserting_or_removing_the_selected_picture_source_replaces_the_decode() {
+    for insert in [true, false] {
+        let server = serve_as("image/svg+xml", "");
+        let markup = if insert {
+            "<picture id=art><img id=photo src='/'></picture>".to_owned()
+        } else {
+            format!("<picture><source id=offer srcset='/'><img id=photo src=\"{SMALL_IMAGE}\"></picture>")
+        };
+        let mut page = responsive_page(&server, &markup);
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+        let change = if insert {
+            format!(
+                "const candidate = document.createElement('source');
+                 candidate.type = 'image/svg+xml'; candidate.srcset = \"{SMALL_IMAGE}\";
+                 art.insertBefore(candidate, photo)"
+            )
+        } else {
+            "offer.remove()".to_owned()
+        };
+        page.evaluate(&format!("decode('old'); {change}; decode('new'); 0")).unwrap();
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+        assert_eq!(run(&mut page, "photo.naturalHeight"), "10");
+    }
+}
+
+#[test]
+fn a_picture_source_inserted_during_decode_keeps_the_images_cors_mode() {
+    let server = serve_as("image/svg+xml", "");
+    let foreign = serve_as("image/svg+xml", "");
+    let mut page =
+        responsive_page(&server, "<picture id=art><img id=photo crossorigin=anonymous src='/'></picture>");
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.evaluate(&format!(
+        "decode('old'); const candidate = document.createElement('source');
+         candidate.srcset = '{}'; art.insertBefore(candidate, photo); decode('new'); 0",
+        foreign.url
+    ))
+    .unwrap();
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |_| foreign.has_seen("/"));
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "error:0,new:EncodingError,old:EncodingError");
+    assert_eq!(run(&mut page, "photo.naturalWidth"), "0");
+}
+
+#[test]
+fn an_active_lazy_picture_follows_source_loss_without_waiting_for_visibility_again() {
+    for change in ["offer.remove()", "offer.media = 'print'", "offer.type = 'image/unsupported'", "resize"] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(
+            &server,
+            "<div id=spacer></div><picture>
+             <source id=offer media='(max-width:250px)' srcset='/retry'>
+             <img id=photo loading=lazy width=40 height=20 src='/pixel.gif'></picture>",
+        );
+        wait_for(&mut page, |_| server.has_seen("/retry"));
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+        page.evaluate("decode('old'); spacer.style.height = '5000px'; 0").unwrap();
+        assert_eq!(run(&mut page, "photo.getBoundingClientRect().top > 4000"), "true");
+        if change == "resize" {
+            page.resize(400.0, 100.0);
+        } else {
+            page.evaluate(&format!("{change}; 0")).unwrap();
+        }
+        page.evaluate("decode('fallback'); 0").unwrap();
+        wait_for(&mut page, |page| {
+            server.has_seen("/pixel.gif") && run(page, "log.join()") == "old:EncodingError"
+        });
+        // Finish the obsolete transfer with an error while the fallback loads.
+        server.page.send("abort").unwrap();
+        server.page.send("GIF89a\x14\0\x0a\0\0\0\0").unwrap();
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "photo.complete && photo.naturalWidth") == "20");
+        page.evaluate("spacer.style.height = '0px'; photo.loading = 'eager'; 0").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "old:EncodingError,load:20,fallback:ok", "{change}");
+        assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry", "/pixel.gif"]);
+    }
+}
+
+#[test]
+fn active_lazy_source_edits_skip_intermediate_offers_and_keep_fallback_cors() {
+    let server = serve_as("image/gif", "");
+    let foreign = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<div id=spacer></div><picture>
+             <source id=offer srcset='/retry'><source id=intermediate srcset='/obsolete'>
+             <img id=photo loading=lazy crossorigin=anonymous width=40 height=20 src='{}'></picture>",
+            foreign.url
+        ),
+    );
+    wait_for(&mut page, |_| server.has_seen("/retry"));
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate(
+        "decode('old'); spacer.style.height = '5000px'; offer.remove();
+         intermediate.type = 'image/unsupported'; decode('fallback'); 0",
+    )
+    .unwrap();
+    wait_for(&mut page, |_| foreign.has_seen("/"));
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    server.page.send("finish").unwrap();
+    wait_for(&mut page, |page| run(page, "log.length") == "3");
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "error:0,fallback:EncodingError,old:EncodingError");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry"]);
+    assert_eq!(foreign.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
+fn losing_the_only_active_lazy_source_drops_its_partial_size_and_event() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture><source id=offer srcset='/retry'><img id=photo loading=lazy width=40 height=20></picture>",
+    );
+    wait_for(&mut page, |_| server.has_seen("/retry"));
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate("decode('old'); offer.remove(); 0").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    server.page.send("finish").unwrap();
+    wait_for(&mut page, |page| {
+        run(page, "performance.getEntriesByType('resource').some(e => e.name.endsWith('/retry'))") == "true"
+    });
+    page.wait();
+    assert_eq!(run(&mut page, "[photo.complete,photo.naturalWidth,log].join()"), "true,0,old:EncodingError");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry"]);
+}
+
+#[test]
+fn changing_source_media_during_decode_only_completes_the_matching_picture() {
+    let server = serve_as("image/svg+xml", "");
+    let markup = format!(
+        "<picture><source id=offer media='(min-width:100px)' srcset='/'>
+         <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+    );
+    let mut page = responsive_page(&server, &markup);
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('old'); offer.media = '(min-width:500px)'; decode('new'); 0").unwrap();
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+    assert_eq!(run(&mut page, "photo.naturalHeight"), "10");
+}
+
+#[test]
+fn a_picture_can_gain_its_first_matching_source_after_resize() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture><source media='(min-width:300px)' srcset='/'><img id=photo></picture>",
+    );
+    page.wait();
+    run(&mut page, "log.length = 0");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/"));
+    run(&mut page, "decode('first')");
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "first:ok,load:40");
+}
+
+#[test]
+fn resizing_a_broken_picture_only_notifies_when_it_recovers() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture><source media='(min-width:500px)' srcset='/'>
+         <source media='(min-width:300px)' srcset='/second-broken'>
+         <img id=photo src='/first-broken'></picture>",
+    );
+    wait_for(&mut page, |page| run(page, "log.join()") == "error:0");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/second-broken"));
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0");
+    page.resize(600.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0,load:40");
+}
+
+#[test]
+fn resizing_without_a_loaded_fallback_reports_failure_and_rejects_the_old_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(&server, "<img id=photo sizes='100vw' srcset='/ 200w, /broken 400w'>");
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.poll();
+    page.evaluate("decode('old'); 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/broken"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "error:0,old:EncodingError");
+    assert_eq!(run(&mut page, "[photo.complete,photo.naturalWidth].join()"), "true,0");
+    page.resize(200.0, 100.0);
+    run(&mut page, "decode('retry')");
+    page.wait();
+    assert_eq!(run(&mut page, "log.slice(2).sort().join()"), "load:40,retry:ok");
+}
+
+#[test]
+fn a_foreign_named_anchor_does_not_consume_a_pending_fragment() {
+    for action in ["none", "host", "script"] {
+        let server = serve("");
+        let mut page = Page::new(400.0, 200.0);
+        page.navigate(server.url.join("#late%20part").unwrap());
+        server
+            .page
+            .send(
+                "<!doctype html><body style='height:2500px'>
+                 <svg><a name='late part'><text>early</text></a></svg><div id=ready>ready</div>",
+            )
+            .unwrap();
+        wait_for(&mut page, |page| run(page, "document.getElementById('ready') !== null") == "true");
+        match action {
+            "host" => assert!(page.scroll_to(350.0)),
+            "script" => assert_eq!(run(&mut page, "scrollTo(0,350); scrollY"), "350"),
+            _ => {}
+        }
+        server
+            .page
+            .send("<div id='late part' style='position:absolute;top:1400px'>destination</div>")
+            .unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(page.scroll(), if action == "none" { 1400.0 } else { 350.0 });
+    }
 }
 
 #[test]

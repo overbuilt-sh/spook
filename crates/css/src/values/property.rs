@@ -159,6 +159,7 @@ pub enum Longhand {
     ColumnGap,
     Order,
     ReadingFlow,
+    ScrollMarkerGroup,
     ReadingOrder,
     JustifyItems,
     JustifySelf,
@@ -169,6 +170,7 @@ pub enum Longhand {
     GridAutoRows,
     GridAutoFlow,
     GridLanesDirection,
+    GridLanesPack,
     FitTolerance,
     /// Row start and end, then column start and end.
     GridLine(u8),
@@ -235,6 +237,7 @@ pub enum Longhand {
     ContainIntrinsicHeight,
     WillChange,
     PointerEvents,
+    Interactivity,
     UserSelect,
     Appearance,
     FieldSizing,
@@ -244,6 +247,7 @@ pub enum Longhand {
     Clear,
     TextIndent,
     ColorScheme,
+    ForcedColorAdjust,
     /// Whether text runs from right to left.
     Direction,
     WritingMode,
@@ -290,6 +294,8 @@ pub enum Value {
     FitContentLimit(Length),
     Length(Length),
     Color(Color),
+    /// Resolved from a system keyword, which survives forced color adjustment.
+    SystemColor(Color),
     CurrentColor,
     /// Made from `currentcolor`, so only an element can tell.
     MixedColor(Rc<[Token]>),
@@ -363,6 +369,7 @@ pub enum Value {
     },
     FlexWrap(FlexWrap),
     ReadingFlow(super::ReadingFlow),
+    ScrollMarkerGroup(super::ScrollMarkerGroup),
     Align(Alignment),
     GridTemplate(Rc<Template<Length>>),
     GridTracks(Rc<[Track<Length>]>),
@@ -836,6 +843,8 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
 /// right in lines from top to bottom.
 pub(super) fn physical(name: &str) -> Cow<'_, str> {
     let corner = match name {
+        "overscroll-behavior-inline" => "overscroll-behavior-x",
+        "overscroll-behavior-block" => "overscroll-behavior-y",
         "border-start-start-radius" => "border-top-left-radius",
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
@@ -1072,6 +1081,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "column-gap" | "grid-column-gap" | "-webkit-column-gap" => vec![Longhand::ColumnGap],
         "order" => vec![Longhand::Order],
         "reading-flow" => vec![Longhand::ReadingFlow],
+        "scroll-marker-group" => vec![Longhand::ScrollMarkerGroup],
         "reading-order" => vec![Longhand::ReadingOrder],
         "justify-items" => vec![Longhand::JustifyItems],
         "justify-self" => vec![Longhand::JustifySelf],
@@ -1085,6 +1095,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "grid-auto-rows" => vec![Longhand::GridAutoRows],
         "grid-auto-flow" => vec![Longhand::GridAutoFlow],
         "grid-lanes-direction" => vec![Longhand::GridLanesDirection],
+        "grid-lanes-pack" => vec![Longhand::GridLanesPack],
         "fit-tolerance" => vec![Longhand::FitTolerance],
         "grid-row-start" => vec![Longhand::GridLine(0)],
         "grid-row-end" => vec![Longhand::GridLine(1)],
@@ -1186,8 +1197,10 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "transition" => MotionPart::TRANSITION.map(Longhand::Motion).to_vec(),
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
+        "interactivity" => vec![Longhand::Interactivity],
         "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
+        "forced-color-adjust" => vec![Longhand::ForcedColorAdjust],
         "appearance" | "-webkit-appearance" | "-moz-appearance" => vec![Longhand::Appearance],
         "field-sizing" => vec![Longhand::FieldSizing],
         "interpolate-size" => vec![Longhand::InterpolateSize],
@@ -1421,7 +1434,12 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
         Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
         Longhand::ColorScheme => Value::ColorScheme(ColorScheme::parse(&mut cursor)?),
+        Longhand::ForcedColorAdjust => {
+            let values = ["auto", "none", "preserve-parent-color"].map(|s| (s, Value::RuleKeyword(s)));
+            keyword(&mut cursor, &values)?
+        }
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
+        Longhand::Interactivity => Value::Flag(keyword(&mut cursor, &[("auto", false), ("inert", true)])?),
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
         // Only whether controls look like the system's.
         Longhand::FieldSizing => flag(&mut cursor, "content", "fixed")?,
@@ -1673,6 +1691,31 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::Order | Longhand::ReadingOrder => integer(&mut cursor)?,
         Longhand::ReadingFlow => Value::ReadingFlow(keyword(&mut cursor, super::ReadingFlow::NAMES)?),
+        Longhand::ScrollMarkerGroup => {
+            use super::{MarkerMode, ScrollMarkerGroup};
+            let mut group = ScrollMarkerGroup::default();
+            if keyword(&mut cursor, &[("none", ())]).is_none() {
+                loop {
+                    if let Some(after) = keyword(&mut cursor, &[("before", false), ("after", true)]) {
+                        if group.after.replace(after).is_some() {
+                            return None;
+                        }
+                    } else if group.mode == MarkerMode::Auto {
+                        group.mode = keyword(
+                            &mut cursor,
+                            &[("links", MarkerMode::Links), ("tabs", MarkerMode::Tabs)],
+                        )?;
+                    } else {
+                        return None;
+                    }
+                    cursor.skip_whitespace();
+                    if cursor.is_empty() {
+                        break;
+                    }
+                }
+            }
+            Value::ScrollMarkerGroup(group)
+        }
         Longhand::FlexBasis => flex_basis(&mut cursor)?,
         Longhand::RowGap | Longhand::ColumnGap => gap_length(&mut cursor)?,
         Longhand::FitTolerance => {
@@ -1696,6 +1739,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Value::GridFlow { by_column, dense }
         }
         Longhand::GridLanesDirection => Value::LaneDirection(grid::LaneDirection::parse(&mut cursor)?),
+        Longhand::GridLanesPack => Value::Flag(keyword(&mut cursor, &[("normal", false), ("dense", true)])?),
         Longhand::GridLine(_) => Value::GridLine(grid::grid_line(&mut cursor)?),
     };
     if property != Longhand::Display {

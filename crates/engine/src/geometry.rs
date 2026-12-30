@@ -11,6 +11,7 @@ use std::rc::Rc;
 /// A piece of an element's box.
 #[derive(Clone, Copy, Debug)]
 pub struct Placed {
+    pub fallback: Option<usize>,
     /// The border box as it is drawn, relative to the page.
     pub rect: Rect,
     /// The corner of the border box without any transforms.
@@ -96,7 +97,15 @@ impl Around {
             true => [size[0], to - from],
             false => [to - from, size[1]],
         };
-        Placed { rect, corner: self.corner, border: Edges::all(0.0), size, around: self.width, link }
+        Placed {
+            rect,
+            corner: self.corner,
+            border: Edges::all(0.0),
+            size,
+            around: self.width,
+            link,
+            fallback: None,
+        }
     }
 
     /// The same for text of this size.
@@ -199,6 +208,7 @@ fn walk(
     let before = around;
     if let Some(node) = fragment.node.filter(|_| is_own_box(fragment)) {
         let place = Placed {
+            fallback: fragment.anchored().and_then(|a| a.fallback),
             rect: bounds(around.matrix, rect.width, rect.height),
             corner: around.corner,
             border: fragment.border,

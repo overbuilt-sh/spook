@@ -3,6 +3,7 @@
 use super::condition::{Condition, eat_word};
 use super::{Cursor, Token};
 use crate::Viewport;
+use crate::values::{Length, media_length, media_pixels};
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,14 +14,21 @@ enum Quantity {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+enum Limit {
+    Ratio(f32),
+    Length(Length),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 enum Feature {
     Fixed(bool),
     /// Whether the quantity compares to each value in one of the ways listed.
-    Range(Quantity, Vec<(&'static [Ordering], f32)>),
+    Range(Quantity, Vec<(&'static [Ordering], Limit)>),
     Landscape(bool),
     Dark(bool),
     LessMotion(bool),
     MoreContrast(bool),
+    ForcedColors(bool),
 }
 
 /// A media type.
@@ -85,6 +93,7 @@ impl Feature {
             Self::Dark(wanted) => dark == *wanted,
             Self::LessMotion(wanted) => needs.less_motion == *wanted,
             Self::MoreContrast(wanted) => needs.more_contrast == *wanted,
+            Self::ForcedColors(wanted) => needs.forced_colors == *wanted,
             Self::Landscape(landscape) => (width > height) == *landscape,
             Self::Range(quantity, limits) => {
                 let actual = match quantity {
@@ -92,9 +101,13 @@ impl Feature {
                     Quantity::Height => height,
                     Quantity::AspectRatio => width / height.max(1.0),
                 };
-                limits
-                    .iter()
-                    .all(|(allowed, limit)| actual.partial_cmp(limit).is_some_and(|o| allowed.contains(&o)))
+                limits.iter().all(|(allowed, limit)| {
+                    let limit = match limit {
+                        Limit::Ratio(ratio) => *ratio,
+                        Limit::Length(length) => media_pixels(length, [width, height]),
+                    };
+                    actual.partial_cmp(&limit).is_some_and(|o| allowed.contains(&o))
+                })
             }
         }
     }
@@ -166,6 +179,9 @@ fn bare(name: &str) -> Option<Feature> {
     if name == "prefers-contrast" {
         return Some(Feature::MoreContrast(true));
     }
+    if name == "forced-colors" {
+        return Some(Feature::ForcedColors(true));
+    }
     let present = match name {
         "width"
         | "height"
@@ -182,12 +198,7 @@ fn bare(name: &str) -> Option<Feature> {
         | "overflow-block"
         | "overflow-inline"
         | "scripting" => true,
-        "monochrome"
-        | "grid"
-        | "color-index"
-        | "forced-colors"
-        | "inverted-colors"
-        | "prefers-reduced-transparency" => false,
+        "monochrome" | "grid" | "color-index" | "inverted-colors" | "prefers-reduced-transparency" => false,
         _ => return None,
     };
     Some(Feature::Fixed(present))
@@ -230,7 +241,11 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
         "hover" | "any-hover" => word == "hover",
         "pointer" | "any-pointer" => word == "fine",
         "scripting" => word == "enabled",
-        "forced-colors" | "inverted-colors" => word == "none",
+        "forced-colors" if matches!(word, "active" | "none") => {
+            return Some(Feature::ForcedColors(word == "active"));
+        }
+        "forced-colors" => false,
+        "inverted-colors" => word == "none",
         "grid" | "monochrome" => word == "0",
         "color-gamut" => word == "srgb",
         "update" => word == "fast",
@@ -249,19 +264,19 @@ fn quantity(name: &str) -> Option<Quantity> {
     })
 }
 
-fn read_value(quantity: Quantity, cursor: &mut Cursor) -> Option<f32> {
+fn read_value(quantity: Quantity, cursor: &mut Cursor) -> Option<Limit> {
     if quantity == Quantity::AspectRatio {
         let Token::Number(width) = cursor.next()? else { return None };
         cursor.skip_whitespace();
         if !cursor.eat(&Token::Delim('/')) {
-            return Some(*width);
+            return Some(Limit::Ratio(*width));
         }
         cursor.skip_whitespace();
         let Token::Number(height) = cursor.next()? else { return None };
-        return Some(width / height);
+        return Some(Limit::Ratio(width / height));
     }
     // Relative units in media queries use the initial font size.
-    crate::values::media_length(cursor)
+    media_length(cursor).map(Limit::Length)
 }
 
 /// `(width >= 600px)` and `(400px < width <= 700px)`.
