@@ -4643,11 +4643,9 @@ fn formatting_commands_reject_locked_and_independent_editor_ranges() {
 
 #[test]
 fn keyboard_formatting_rechecks_the_live_host_and_interior_after_beforeinput() {
-    for action in [
-        "mid.contentEditable='false'",
-        "s.selectAllChildren(other)",
-        "q.contentEditable='plaintext-only'",
-    ] {
+    for action in
+        ["mid.contentEditable='false'", "s.selectAllChildren(other)", "q.contentEditable='plaintext-only'"]
+    {
         let mut page = load(
             "<div id=q contenteditable>ab<span id=mid>cd</span>ef</div>\
              <div id=other contenteditable>xyz</div>",

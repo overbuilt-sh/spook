@@ -943,12 +943,11 @@ mod tests {
             "<lang en><b><i><u>A</u></i></b><b.flat>B</b>C</lang>",
             Settings::default(),
         );
-        let rules = CueClasses::from_webvtt(&[
-            "@media (max-height: 400px) {
+        let rules = CueClasses::from_webvtt(&["@media (max-height: 400px) {
                 ::cue(lang) { font-weight: normal; font-style: normal; text-decoration: none }
                 ::cue(b.flat) { font-weight: normal }
-            }".into(),
-        ]);
+            }"
+        .into()]);
         let caption = Caption::new(vec![(cue, rules)]);
         let draw = |height, line_height, step| {
             let mut root = ComputedStyle::default();
@@ -1079,11 +1078,10 @@ mod tests {
             "<lang fr>A<b>B<i>C</i>D</b><u>E</u><ruby>字<rt>じ</ruby>F</lang>G",
             Settings::default(),
         );
-        let rules = CueClasses::from_webvtt(&[
-            "::cue(lang) { color: green } ::cue(b) { color: red }
+        let rules = CueClasses::from_webvtt(&["::cue(lang) { color: green } ::cue(b) { color: red }
              ::cue(i) { color: blue } ::cue(u) { text-decoration: none }
-             ::cue(ruby) { color: blue } ::cue(rt) { color: red }".into(),
-        ]);
+             ::cue(ruby) { color: blue } ::cue(rt) { color: red }"
+            .into()]);
         let rows = Lines::wrap(&font, 1000.0, &fonts, &cue, 1, &rules);
         let runs = &rows[0].runs;
         let green = Some(Color::rgb(0, 128, 0));

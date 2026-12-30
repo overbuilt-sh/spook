@@ -154,9 +154,7 @@ pub(super) fn formatting_host(cx: &mut Cx, document: NodeId) -> Option<NodeId> {
     if tree.is_inert(start.0) || super::nodes::takes_only_text(&tree, host) {
         return None;
     }
-    if start.0 != end.0
-        && (tree.is_inert(end.0) || super::nodes::outer_host(&tree, end.0) != Some(host))
-    {
+    if start.0 != end.0 && (tree.is_inert(end.0) || super::nodes::outer_host(&tree, end.0) != Some(host)) {
         return None;
     }
     if start != end {

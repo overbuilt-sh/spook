@@ -893,9 +893,13 @@ fn tag_backgrounds_follow_page_line_height_and_track_media_at_fixed_video_size()
         let mut pixels = vec![0; 400 * height * 4];
         page.render(&mut pixels, 400, height as u32, 1.0);
         let mut counts = [0, 0];
-        for row in pixels.chunks_exact(400 * 4).take(240) {
+        // Only sample the 320px video; the frame's white margin has both channels.
+        for row in pixels.as_chunks::<{ 400 * 4 }>().0.iter().take(240) {
             for (channel, count) in counts.iter_mut().enumerate() {
-                if row.as_chunks::<4>().0.iter().any(|p| p[channel] > 200) {
+                if row.as_chunks::<4>().0[..320]
+                    .iter()
+                    .any(|p| p[channel] > 200 && p[1 - channel] < 32 && p[2] < 32)
+                {
                     *count += 1;
                 }
             }

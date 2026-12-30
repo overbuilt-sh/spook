@@ -378,13 +378,11 @@ fn cue_type_specificity_and_class_matching_are_local_to_one_node() {
     );
     let video = page.styles.map().get(&page.node("video")).unwrap();
     let document = &video.parts.as_ref().unwrap().cue_classes;
-    let track = spook_css::CueClasses::from_webvtt(&[
-        "::cue(b) { color: blue } ::cue(i) { color: green }".into(),
-    ]);
+    let track =
+        spook_css::CueClasses::from_webvtt(&["::cue(b) { color: blue } ::cue(i) { color: green }".into()]);
     let rules = document.with_track(&track);
-    let apply = |tag: &str, classes: &[String]| {
-        rules.apply_tag(Default::default(), tag, "en", classes, None, None)
-    };
+    let apply =
+        |tag: &str, classes: &[String]| rules.apply_tag(Default::default(), tag, "en", classes, None, None);
     let hot = ["hot".into()];
     let green = Some(Color::rgb(0, 128, 0));
     let red = Some(Color::rgb(255, 0, 0));
@@ -403,7 +401,8 @@ fn cue_type_specificity_and_class_matching_are_local_to_one_node() {
 fn unsupported_cue_tags_and_excess_compounds_cannot_become_root_rules() {
     let mut sheet = "::cue(span) { color: red } ::cue(B) { color: red }
         ::cue(b i) { color: red } ::cue(b.hot.extra) { color: red }
-        ::cue(b .hot) { color: red }".to_owned();
+        ::cue(b .hot) { color: red }"
+        .to_owned();
     sheet.push_str(&format!("::cue(b.{}) {{ color: red }}", "a".repeat(256)));
     let rules = spook_css::CueClasses::from_webvtt(&[sheet]);
     assert_eq!(rules, Default::default());

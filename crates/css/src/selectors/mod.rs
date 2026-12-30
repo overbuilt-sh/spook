@@ -321,9 +321,7 @@ impl Compound {
         };
         let simple = Specificity(
             self.ids.len() as u32,
-            (self.classes.len() + self.attributes.len()) as u32
-                + u32::from(self.current_marker)
-                + cue_class,
+            (self.classes.len() + self.attributes.len()) as u32 + u32::from(self.current_marker) + cue_class,
             u32::from(self.tag.is_some())
                 + u32::from(self.pseudo_element.is_some())
                 + cue_type
