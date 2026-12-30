@@ -4330,9 +4330,9 @@ impl Embedder for View {
         media_matches(query, self.current_viewport())
     }
 
-    fn preferences(&self) -> [bool; 4] {
+    fn preferences(&self) -> [bool; 5] {
         let Viewport { dark, needs, paper, .. } = self.current_viewport();
-        [dark, needs.less_motion, needs.more_contrast, paper.is_some()]
+        [dark, needs.less_motion, needs.more_contrast, paper.is_some(), needs.forced_colors]
     }
 
     fn picture_choice(&self, node: NodeId) -> Option<PictureChoice> {

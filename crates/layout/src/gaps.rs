@@ -71,7 +71,7 @@ impl<'a> Decorations<'a> {
         if width <= 0. || matches!(rule.style, BorderStyle::None | BorderStyle::Hidden) {
             return;
         }
-        let border = Border { width, style: rule.style, color: rule.color.unwrap_or(self.style.color) };
+        let border = Border { width, style: rule.style, color: self.style.gap_rule_color(rule.color) };
         let offset = center - width / 2.;
         let [mut start, end] = range;
         let rules = self.rules(horizontal);

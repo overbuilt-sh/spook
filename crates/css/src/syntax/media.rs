@@ -28,6 +28,7 @@ enum Feature {
     Dark(bool),
     LessMotion(bool),
     MoreContrast(bool),
+    ForcedColors(bool),
 }
 
 /// A media type.
@@ -92,6 +93,7 @@ impl Feature {
             Self::Dark(wanted) => dark == *wanted,
             Self::LessMotion(wanted) => needs.less_motion == *wanted,
             Self::MoreContrast(wanted) => needs.more_contrast == *wanted,
+            Self::ForcedColors(wanted) => needs.forced_colors == *wanted,
             Self::Landscape(landscape) => (width > height) == *landscape,
             Self::Range(quantity, limits) => {
                 let actual = match quantity {
@@ -177,6 +179,9 @@ fn bare(name: &str) -> Option<Feature> {
     if name == "prefers-contrast" {
         return Some(Feature::MoreContrast(true));
     }
+    if name == "forced-colors" {
+        return Some(Feature::ForcedColors(true));
+    }
     let present = match name {
         "width"
         | "height"
@@ -196,7 +201,6 @@ fn bare(name: &str) -> Option<Feature> {
         "monochrome"
         | "grid"
         | "color-index"
-        | "forced-colors"
         | "inverted-colors"
         | "prefers-reduced-transparency" => false,
         _ => return None,
@@ -241,7 +245,11 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
         "hover" | "any-hover" => word == "hover",
         "pointer" | "any-pointer" => word == "fine",
         "scripting" => word == "enabled",
-        "forced-colors" | "inverted-colors" => word == "none",
+        "forced-colors" if matches!(word, "active" | "none") => {
+            return Some(Feature::ForcedColors(word == "active"));
+        }
+        "forced-colors" => false,
+        "inverted-colors" => word == "none",
         "grid" | "monochrome" => word == "0",
         "color-gamut" => word == "srgb",
         "update" => word == "fast",

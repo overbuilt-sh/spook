@@ -136,6 +136,10 @@ pub struct ComputedStyle {
     pub used_user_select: UserSelect,
     pub(super) in_editor: bool,
     pub color_scheme: ColorScheme,
+    pub keep_author_colors: bool,
+    forced_colors: bool,
+    system_text: bool,
+    system_background: bool,
     /// Whether that makes the element dark.
     pub dark: bool,
     pub cursor: MouseCursor,
@@ -505,6 +509,10 @@ impl Default for ComputedStyle {
             used_user_select: UserSelect::Text,
             in_editor: false,
             color_scheme: ColorScheme::default(),
+            keep_author_colors: false,
+            forced_colors: false,
+            system_text: false,
+            system_background: false,
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: false,
@@ -787,6 +795,7 @@ impl Longhand {
                 | Self::PointerEvents
                 | Self::Interactivity
                 | Self::ColorScheme
+                | Self::ForcedColorAdjust
                 | Self::Cursor
                 | Self::TextShadow
                 | Self::UnderlineOffset
@@ -805,6 +814,32 @@ impl Longhand {
 }
 
 impl ComputedStyle {
+    /// Adjust at paint time so descendants opting out inherit the author color.
+    pub fn text_paint(&self) -> Color {
+        if self.forced_colors && !self.keep_author_colors && !self.system_text {
+            Color { a: self.color.a, ..canvas(self.dark)[1] }
+        } else {
+            self.color
+        }
+    }
+
+    pub fn background_paint(&self) -> Color {
+        if self.forced_colors && !self.keep_author_colors && !self.system_background {
+            Color { a: self.background_color.a, ..canvas(self.dark)[0] }
+        } else {
+            self.background_color
+        }
+    }
+
+    /// Forced colors affect paint, leaving the computed rule colors intact.
+    pub fn gap_rule_color(&self, color: Option<Color>) -> Color {
+        if self.forced_colors && !self.keep_author_colors {
+            canvas(self.dark)[1]
+        } else {
+            color.unwrap_or(self.color)
+        }
+    }
+
     /// Whether macOS is not to draw letters thicker than the font has them.
     pub fn set_thin(&mut self, is_thin: bool) {
         let smoothing = if is_thin { font::Smoothing::Antialiased } else { font::Smoothing::Auto };
@@ -818,6 +853,7 @@ impl ComputedStyle {
     pub fn inheriting(parent: &Self) -> Self {
         Self {
             color: parent.color,
+            system_text: parent.system_text,
             font_size: parent.font_size,
             keyword_size: parent.keyword_size,
             font_weight: parent.font_weight,
@@ -849,6 +885,8 @@ impl ComputedStyle {
             },
             in_editor: parent.in_editor,
             color_scheme: parent.color_scheme.clone(),
+            keep_author_colors: parent.keep_author_colors,
+            forced_colors: parent.forced_colors,
             dark: parent.dark,
             cursor: parent.cursor,
             page: parent.page.clone(),
@@ -1112,6 +1150,7 @@ impl ComputedStyle {
         }
         style.copies_parent |= copies_zoom;
         style.dark = style.color_scheme.is_dark(viewport.dark);
+        style.forced_colors = viewport.needs.forced_colors;
         if root.is_none() {
             style.is_root = true;
             style.color = canvas(style.dark)[1];
@@ -1708,16 +1747,23 @@ impl ComputedStyle {
             _ => LengthPercentage::ZERO,
         };
         let color = || match value {
-            Value::Color(color) => *color,
+            Value::Color(color) | Value::SystemColor(color) => *color,
             Value::MixedColor(tokens) => mixed(tokens, self.color),
             _ => self.color,
         };
         match (property, value) {
-            (Longhand::Color, Value::Color(color)) => self.color = *color,
-            (Longhand::Color, Value::MixedColor(tokens)) => self.color = mixed(tokens, context.parent.color),
-            (Longhand::Color, _) => self.color = context.parent.color,
+            (Longhand::Color, _) => {
+                self.system_text = matches!(value, Value::SystemColor(_))
+                    || matches!(value, Value::CurrentColor) && context.parent.system_text;
+                self.color = match value {
+                    Value::Color(color) | Value::SystemColor(color) => *color,
+                    Value::MixedColor(tokens) => mixed(tokens, context.parent.color),
+                    _ => context.parent.color,
+                };
+            }
             (Longhand::BackgroundColor, _) => {
                 self.background_color = color();
+                self.system_background = matches!(value, Value::SystemColor(_));
                 self.background_follows = *value == Value::CurrentColor;
             }
             (Longhand::BorderColor(side), _) => {
@@ -2168,6 +2214,7 @@ impl ComputedStyle {
                 };
             }
             // This was the first thing to do.
+            (Longhand::ForcedColorAdjust, Value::Flag(keep)) => self.keep_author_colors = *keep,
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
@@ -2407,9 +2454,13 @@ impl ComputedStyle {
                 self.clamp_mut().mode = from.clamp.as_ref().map_or(Continue::Auto, |clamp| clamp.mode);
             }
             Longhand::Zoom => self.zoom = from.zoom,
-            Longhand::Color => self.color = from.color,
+            Longhand::Color => {
+                self.color = from.color;
+                self.system_text = from.system_text;
+            }
             Longhand::BackgroundColor => {
                 self.background_color = from.background_color;
+                self.system_background = from.system_background;
                 self.background_follows = from.background_follows;
             }
             Longhand::FontSize => {
@@ -2678,6 +2729,7 @@ impl ComputedStyle {
             Longhand::UserSelect => self.user_select = from.user_select,
             // This was the first thing to do.
             Longhand::ColorScheme => {}
+            Longhand::ForcedColorAdjust => self.keep_author_colors = from.keep_author_colors,
             Longhand::Appearance => self.appearance = from.appearance,
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,

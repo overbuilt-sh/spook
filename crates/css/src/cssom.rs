@@ -1333,6 +1333,7 @@ impl ComputedStyle {
             "interactivity" => word(if self.is_inert() { "inert" } else { "auto" }),
             "user-select" | "-webkit-user-select" => word(self.user_select.name()),
             "color-scheme" => self.color_scheme.text().to_owned(),
+            "forced-color-adjust" => (if self.keep_author_colors { "none" } else { "auto" }).to_owned(),
             "marker" => {
                 let [start, middle, end] = SvgProperty::MARKERS.map(|marker| self.svg_text(marker));
                 if start == middle && middle == end { start } else { String::new() }

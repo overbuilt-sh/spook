@@ -42,6 +42,8 @@ pub struct Needs {
     pub less_motion: bool,
     /// Colors that are easier to tell apart.
     pub more_contrast: bool,
+    /// The user agent enforces a limited system palette.
+    pub forced_colors: bool,
 }
 
 /// The size of the initial containing block, in CSS pixels, and what else
@@ -333,7 +335,7 @@ impl Viewport {
             height,
             dark: false,
             paper: None,
-            needs: Needs { less_motion: false, more_contrast: false },
+            needs: Needs { less_motion: false, more_contrast: false, forced_colors: false },
         }
     }
 }

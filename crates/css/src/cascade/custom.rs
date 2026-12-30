@@ -542,12 +542,23 @@ impl Substitutions {
         let facts = Facts { place: Some(&place), ..known.facts };
         let result = substitute(&unparsed.tokens, &mut Known { facts, ..*known });
         if let Some((tokens, _)) = result {
+            let system = matches!(unparsed.property.as_str(), "color" | "background" | "background-color")
+                && scheme::uses_system_color(&tokens, dark);
             let tokens = match scheme::has_two_sides(&unparsed.property, &tokens) {
                 true => scheme::one_side(&tokens, dark),
                 false => tokens,
             };
             let tokens = if unparsed.is_plain { with_units(tokens) } else { tokens };
             parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
+            if system {
+                for declaration in &mut longhands {
+                    if matches!(declaration.property, Longhand::Color | Longhand::BackgroundColor)
+                        && let Value::Color(color) = declaration.value
+                    {
+                        declaration.value = Value::SystemColor(color);
+                    }
+                }
+            }
         }
         let found = find(&longhands);
         if is_shared.get() {
