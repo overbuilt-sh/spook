@@ -14,6 +14,23 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn writing_suggestions_inherit_only_when_absent() {
+    let mut page = Page::new(
+        "<body><div id=a writingsuggestions=FaLsE><b><textarea disabled id=t></textarea></b></div>",
+        &[],
+    );
+    let result = page.run(
+        "const log=[typeof t.writingSuggestions,t.writingSuggestions];
+         t.writingSuggestions='false '; log.push(t.getAttribute('writingsuggestions').length,t.writingSuggestions);
+         t.writingSuggestions=''; log.push(t.writingSuggestions);
+         t.removeAttribute('writingsuggestions'); log.push(t.writingSuggestions);
+         document.body.append(t); log.push(t.writingSuggestions);
+         t.writingSuggestions=false; log.push(t.writingSuggestions); console.log(log.join())",
+    );
+    assert_eq!(result, "string,false,6,true,true,false,true,false");
+}
+
+#[test]
 fn spellcheck_reflects_live_parents_and_editor_defaults() {
     let mut page = Page::new(
         "<body><div id=a spellcheck=FaLsE><span id=s spellcheck=' true'></span>

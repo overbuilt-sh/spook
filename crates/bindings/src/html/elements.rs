@@ -205,6 +205,30 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             |cx| set_word(cx, "draggable", ["false", "true"]),
         ),
         Attr("spellcheck", spellcheck, |cx| set_word(cx, "spellcheck", ["false", "true"])),
+        Attr(
+            "writingSuggestions",
+            |cx| {
+                let mut node = cx.this_node()?;
+                let enabled = {
+                    let document = cx.world.document.borrow();
+                    loop {
+                        let Some(element) = document.element(node) else { break true };
+                        // Only a missing attribute inherits; even invalid values enable suggestions.
+                        if let Some(value) = element.attr("writingsuggestions") {
+                            break !value.eq_ignore_ascii_case("false");
+                        }
+                        let Some(parent) = document.parent(node) else { break true };
+                        node = parent;
+                    }
+                };
+                cx.new_string(if enabled { "true" } else { "false" })
+            },
+            |cx| {
+                let (node, value) = (cx.this_node()?, cx.string(0)?);
+                mutation::set_attr(cx, node, "writingsuggestions", &value);
+                Ok(Value::Undefined)
+            },
+        ),
         Reflect(
             "autocapitalize",
             "autocapitalize",
