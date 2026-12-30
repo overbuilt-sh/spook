@@ -292,7 +292,14 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
         }
         "audio" | "video" if is_user => controls::run(cx, node, controls::Act::Toggle),
         "summary" => {
-            let details = cx.world.document.borrow().parent(node);
+            // Click handlers can move this summary or insert a new first one.
+            let details = {
+                let document = cx.world.document.borrow();
+                if !focus::is_details_summary(&document, node) {
+                    return;
+                }
+                document.parent(node)
+            };
             if let Some(details) = details {
                 if mutation::attr(cx, details, "open").is_some() {
                     mutation::remove_attr(cx, details, "open");
