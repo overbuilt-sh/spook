@@ -295,6 +295,35 @@ fn documents_that_are_opened_take_the_address_of_who_did_it() {
 }
 
 #[test]
+fn cached_child_disposal_roots_the_hash_entry_only_until_delivery() {
+    use spook_bindings::{Past, reactivated_with_bounds, traversed};
+
+    let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>child")]);
+    page.settle();
+    let entries = page.world.main().entries.all.borrow().clone();
+    let first = entries[0].step;
+    let past = Past { entries, at: 0, step: first + 1, from: None };
+    page.run(
+        "const w = frames[0], nav = w.navigation, log = [];
+         w.location.hash = 'one';
+         const live = nav.currentEntry;
+         nav.updateCurrentEntry({state:{n:5}});
+         w.location.hash = 'two';
+         const weak = new WeakRef(nav.currentEntry);
+         nav.currentEntry.ondispose = e => log.push('dispose',e.target===weak.deref(),e.target.getState().n);
+         onpageshow = () => log.push('show',nav.currentEntry===live,nav.canGoForward);",
+    );
+    traversed(&mut page.vm, &page.world, past.clone());
+    page.settle();
+    reactivated_with_bounds(&mut page.vm, &page.world, past, first, first + 1);
+    page.vm.collect_garbage();
+    page.settle();
+    page.vm.collect_garbage();
+    let state = "[log.join(),weak.deref()===undefined,live===nav.currentEntry,live.getState().n].join()";
+    assert_eq!(page.eval(state), "show,true,false,dispose,true,5,true,true,5");
+}
+
+#[test]
 fn reload_activation_keeps_one_snapshot_after_replace_and_foreign_departure() {
     for eager in [false, true] {
         common::STRESS.set(7);

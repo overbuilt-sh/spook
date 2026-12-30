@@ -211,13 +211,18 @@ pub(in crate::html) fn replace(cx: &mut Cx, node: NodeId, text: &str) {
     if !allowed(cx) || date.shown() == next.shown() {
         return;
     }
-    assist::take_focus(cx, node);
+    if !assist::focus_for_write(cx, node, "date") {
+        return;
+    }
     let Some(focused) = current(cx, node) else { return };
     if focused.shown() != date.shown() || !allowed(cx) {
         return;
     }
     let kind = if text.is_empty() { "deleteContentBackward" } else { "insertReplacementText" };
-    apply_checked(cx, node, focused, next, (kind, text), allowed);
+    let revision = cx.world.input.focus_revision.get();
+    apply_checked(cx, node, focused, next, (kind, text), |cx| {
+        cx.world.input.focus_revision.get() == revision && allowed(cx)
+    });
 }
 
 fn apply(cx: &mut Cx, node: NodeId, date: DateEdit, next: DateEdit, kind: &str, data: &str) {

@@ -447,6 +447,37 @@ fn restored_activation_traces_the_departing_entry_but_cannot_cross_an_origin_gap
 }
 
 #[test]
+fn restored_hash_entry_has_one_history_state_from_pageshow_through_popstate() {
+    use spook_bindings::{Past, reactivated};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "const log = [];
+         history.replaceState({n:1},'','#first');
+         navigation.updateCurrentEntry({state:{n:7}});
+         const first = navigation.currentEntry;
+         location.hash = 'later';
+         location.hash = 'last';
+         let shown;
+         onpageshow = () => {
+             shown = history.state;
+             log.push(location.hash,shown?.n,navigation.currentEntry===first,first.getState().n);
+             if (shown) shown.n = 2;
+         };
+         onpopstate = e => log.push(e.state===shown,e.state.n);
+         onhashchange = e => log.push(new URL(e.oldURL).hash,new URL(e.newURL).hash);",
+    );
+    page.run("log.length = 0");
+    let entries = page.world.main().entries.all.borrow().clone();
+    let past = Past { step: entries[0].step, entries, at: 0, from: None };
+    reactivated(&mut page.vm, &page.world, past);
+    page.vm.collect_garbage();
+    page.settle();
+    let state = "[log.join(),history.state===shown].join()";
+    assert_eq!(page.eval(state), "#first,1,true,7,true,2,#last,#first,true");
+}
+
+#[test]
 fn reactivation_refreshes_entries_before_pageshow_and_roots_pending_disposal() {
     use spook_bindings::{Past, reactivated};
 

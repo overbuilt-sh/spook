@@ -77,7 +77,10 @@ pub use post::{Post, Rest};
 pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
 pub use webidl::Cx;
-pub use window::{Origin, may_object, may_traverse, objects, open, printing, reactivated, shown, traversed};
+pub use window::{
+    Origin, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds, shown,
+    traversed,
+};
 pub use world::World;
 
 use std::sync::LazyLock;

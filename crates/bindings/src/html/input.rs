@@ -1697,7 +1697,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
                 (false, false) => "deleteContentBackward",
             };
             if from != to {
-                change_with_key(cx, node, (from, to), "", kind, Some((key, &text)));
+                change_with_key(cx, node, (from, to), "", kind, Some((key, &text)), None);
             }
             true
         }
@@ -1974,7 +1974,21 @@ fn edit_event(cx: &mut Cx, target: Value, name: &str, kind: &str, new: &str) -> 
 
 /// Replaces a part of a control's value for the user.
 fn change(cx: &mut Cx, node: NodeId, range: (u32, u32), new: &str, kind: &'static str) {
-    change_with_key(cx, node, range, new, kind, None);
+    change_with_key(cx, node, range, new, kind, None, None);
+}
+
+pub(super) fn replace_number(
+    cx: &mut Cx,
+    node: NodeId,
+    new: &str,
+    kind: &'static str,
+    allowed: &dyn Fn(&Cx) -> bool,
+) {
+    if !matches!(editable_part(cx, node), Some((_, false))) {
+        return;
+    }
+    let end = length(&forms::editing_value(&cx.world.document.borrow(), node));
+    change_with_key(cx, node, (0, end), new, kind, None, Some(allowed));
 }
 
 fn change_with_key(
@@ -1984,6 +1998,7 @@ fn change_with_key(
     new: &str,
     kind: &'static str,
     deletion: Option<(&Key, &str)>,
+    allowed: Option<&dyn Fn(&Cx) -> bool>,
 ) {
     let Ok(target) = cx.wrap(node) else { return };
     let is_composing = kind == COMPOSED;
@@ -2003,16 +2018,26 @@ fn change_with_key(
     });
     let clipboard = matches!(kind, "deleteByCut" | "insertFromPaste");
     let history = clipboard.then(|| undo::revisions(cx, node));
+    let focus = cx.world.input.focus_revision.get();
     // compose dispatches beforeinput before installing the IME selection.
     if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {
         return;
     }
-    if history.is_some_and(|before| undo::revisions(cx, node) != before) {
+    let replacing = kind == "insertReplacementText" || allowed.is_some();
+    if replacing && cx.world.input.focus_revision.get() != focus {
+        return;
+    }
+    if allowed.is_some_and(|check| !check(cx))
+        || history.is_some_and(|before| undo::revisions(cx, node) != before)
+    {
         return;
     }
     // A handler may have replaced the field, moved focus, or locked it
     // (including by disabling an ancestor fieldset).
     let Some((mut selection, composing)) = editable_part(cx, node) else { return };
+    if composing && allowed.is_some() {
+        return;
+    }
     if composing && clipboard {
         // A canceled clipboard edit leaves the preedit live. Otherwise commit
         // it as its own undo step before replacing the actual selection.
@@ -2028,7 +2053,7 @@ fn change_with_key(
     }
     // A listener can redirect an insertion without replacing the value.
     // Composition and replacement edits have their own explicit ranges.
-    let (start, end) = if inserting { selection } else { (start, end) };
+    let (start, end) = if inserting && allowed.is_none() { selection } else { (start, end) };
     // A cut handler may have moved the selection out of this field. Even
     // when it stays, only delete what is still selected after beforeinput.
     let (start, end) = if kind == "deleteByCut" {
