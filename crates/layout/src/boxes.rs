@@ -766,6 +766,16 @@ impl Builder<'_> {
         });
         let flex = holds_items(group.display);
         let inline = group.display == Display::Inline;
+        // The generated group bypasses the normal box builder. Its children
+        // still flow in the group's writing mode, not the host's parent mode.
+        let surrounding = self.writing;
+        let turned = !inline && group.display != Display::Contents && group.writing != surrounding;
+        let group = group.turned(surrounding);
+        if turned {
+            self.has_vertical |= group.writing.is_vertical();
+            self.is_volatile |= group.writing.is_vertical() != surrounding.is_vertical();
+            self.writing = group.writing;
+        }
         let letter = self.letter.take();
         let around = self.counters.descend(group.containment(false).style);
         let mut children = Vec::new();
@@ -828,7 +838,13 @@ impl Builder<'_> {
             open.pop();
             add(items, InlineItem::Close { end: true });
         } else if group.display != Display::Contents {
-            let node = self.filled(Source::Generated(host), &group, children, flex, (None, None), None);
+            let inner = if turned { inner_style(&group) } else { group.clone() };
+            let mut node = self.filled(Source::Generated(host), &inner, children, flex, (None, None), None);
+            if turned {
+                self.writing = surrounding;
+                let id = node.node.take();
+                node = BoxNode::new(id, group.clone(), BoxContent::Turned(node.into(), surrounding));
+            }
             place(node.into(), &group, (open, self.rtl), items);
         }
     }
