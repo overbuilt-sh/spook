@@ -427,6 +427,54 @@ fn video_callbacks_follow_pictures_and_can_cancel_during_dispatch() {
 }
 
 #[test]
+fn hidden_video_callbacks_wait_for_the_last_seek_and_keep_cancellation() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let setup = "const v = document.querySelector('video'), seen = [];
+        const sample = (_, data) => seen.push(data.mediaTime >= 1 && data.mediaTime <= 1.25);
+        const seekVideo = time => new Promise(done => { v.onseeked = done; v.currentTime = time });";
+    page.evaluate(setup).unwrap();
+    let script = "const ready = new Promise(done => v.requestVideoFrameCallback(done));
+        v.src = 'vp9.webm'; await ready;
+        v.requestVideoFrameCallback(sample);
+        return v.paused";
+    assert_eq!(run(&mut page, script), "true");
+    page.set_hidden(true);
+    let script = "const id = v.requestVideoFrameCallback(() => seen.push('cancelled'));
+        await seekVideo(.5);
+        v.cancelVideoFrameCallback(id);
+        v.requestVideoFrameCallback(sample);
+        await seekVideo(1.25);
+        return [seen.length, v.currentTime, v.paused]";
+    assert_eq!(run(&mut page, script), "0,1.25,true");
+    page.set_hidden(false);
+    page.run_until(Duration::from_secs(10), &mut |page| page.evaluate("seen.length").unwrap() == "2");
+    assert_eq!(page.evaluate("seen.join()").unwrap(), "true,true");
+}
+
+#[test]
+fn hidden_playback_advances_without_delivering_video_samples() {
+    let mut page = load(serve("<video muted></video>"), None);
+    page.evaluate("const v = document.querySelector('video'), samples = [];").unwrap();
+    let setup = "const first = new Promise(done => v.requestVideoFrameCallback(done));
+        v.src = 'vp9.webm'; await first;
+        return v.currentTime";
+    assert_eq!(run(&mut page, setup), "0");
+    page.set_hidden(true);
+    let script = "v.requestVideoFrameCallback((_, data) => samples.push(data.mediaTime > 0));
+        const advanced = new Promise(done => v.ontimeupdate = () => {
+            if (v.currentTime >= .3) done();
+        });
+        await v.play(); await advanced;
+        const playing = !v.paused;
+        v.pause();
+        return [playing, v.currentTime >= .3, samples.length]";
+    assert_eq!(run(&mut page, script), "true,true,0");
+    page.set_hidden(false);
+    page.run_until(Duration::from_secs(10), &mut |page| page.evaluate("samples.length").unwrap() == "1");
+    assert_eq!(page.evaluate("samples.join()").unwrap(), "true");
+}
+
+#[test]
 fn video_callbacks_registered_during_playback_wait_for_the_next_picture() {
     let mut page = load(serve("<video muted></video>"), None);
     let script = r#"

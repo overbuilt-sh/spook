@@ -30,6 +30,40 @@ fn an_inactive_image_never_selects_a_source_in_the_callers_view() {
 }
 
 #[test]
+fn detached_decode_batches_keep_promise_order_through_gc_and_source_round_trips() {
+    common::STRESS.set(3);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.world.task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const log = [];
+             function watch(image, name) {
+                 image.decode().then(() => log.push(name), e => log.push(name + ':' + e.name));
+             }
+             (() => {
+                 const image = new Image();
+                 image.onload = () => log.push('load');
+                 image.src = 'a.png';
+                 watch(image, 'a1'); watch(image, 'a2');
+                 image.src = 'b.png';
+                 watch(image, 'b');
+                 image.src = 'a.png';
+                 watch(image, 'current'); watch(image, 'last');
+             })()",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(
+        page.eval("log.join()"),
+        "load,a1:EncodingError,a2:EncodingError,b:EncodingError,current,last"
+    );
+}
+
+#[test]
 fn promoted_lazy_images_keep_only_the_new_owners_decode_under_gc() {
     common::STRESS.set(3);
     let mut page = Page::new("<!doctype html><body>", &[]);

@@ -232,6 +232,11 @@ impl Players {
             media.with(|player| {
                 player.set_watched(is_watched && media.is_seen.get());
                 player.set_unseen(!is_watched);
+                if !is_watched && !media.callbacks.borrow().is_empty() {
+                    // A picture may have arrived before the last render turn.
+                    // Don't deliver it as a new presentation on return.
+                    media.last_frame.set(player.screen().presentation().map_or(0, |(n, ..)| n));
+                }
             });
         }
     }
@@ -271,13 +276,16 @@ pub fn request_video_frame(cx: &mut Cx) -> JsResult {
     let id = media.next_callback.get().wrapping_add(1);
     media.next_callback.set(id);
     let mut callbacks = media.callbacks.borrow_mut();
-    if callbacks.is_empty() {
+    let first = callbacks.is_empty();
+    if first {
         let shown = media.with(|p| p.screen().presentation()).flatten();
         media.last_frame.set(shown.map_or(0, |(number, ..)| number));
     }
     callbacks.push_back((id, callback));
     drop(callbacks);
-    cx.world.embedder.wake_for_frame();
+    if first && !cx.world.embedder.is_hidden() {
+        cx.world.embedder.wake_for_frame();
+    }
     Ok(f64::from(id).into())
 }
 
@@ -300,7 +308,7 @@ pub fn run_video_frames(cx: &mut Cx) {
             continue;
         }
         let window = cx.world.window_of(media.realm);
-        if window.is_stopped() || !window.rendering.has_begun() {
+        if window.is_stopped() || window.view.is_hidden() || !window.rendering.has_begun() {
             continue;
         }
         let Some(screen) = media.with(Player::screen) else { continue };
@@ -1355,7 +1363,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
         News::Ready(ready) => set_ready(cx, media, ready),
         News::Picture => {
             cx.view_of(media.node).surface_changed();
-            if !media.callbacks.borrow().is_empty() {
+            if !cx.world.embedder.is_hidden() && !media.callbacks.borrow().is_empty() {
                 cx.world.embedder.wake_for_frame();
             }
         }

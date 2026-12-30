@@ -325,7 +325,7 @@ pub fn screen_changed(cx: &mut Cx) {
     // Observe a changed current request before another resize can select
     // the original URL again. A retained, displayed fallback is still valid.
     if !window.loads.decoding.borrow().is_empty() {
-        decoded(cx);
+        decoded(cx, &HashMap::new());
     }
 }
 
@@ -711,16 +711,17 @@ fn active_image_window(cx: &Cx, node: NodeId) -> Option<Rc<Window>> {
 /// `image.decode()`
 pub fn decode(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    let promise = cx.vm.new_host_promise();
     let request = active_image_window(cx, node).and_then(|window| {
         if window.loads.is_planned(node) {
             prepare_auto(cx, node);
         }
-        image_source(cx, node).map(|source| (window, source))
+        image_source(cx, node).map(|source| (window, source, selection(cx, node)))
     });
+    // Finish source selection and any layout it needs before allocating the
+    // promise. Publish it directly to a traced list or microtask.
+    let promise = cx.vm.new_host_promise();
     match request {
-        Some((window, source)) => {
-            let selection = selection(cx, node);
+        Some((window, source, selection)) => {
             window.loads.decoding.borrow_mut().push(Decoding { node, selection, source, promise });
             cx.world.embedder.wake_after(std::time::Duration::ZERO);
         }
@@ -751,7 +752,7 @@ fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
 }
 
 /// Tells those who wait for a picture, unless it still loads.
-fn decoded(cx: &mut Cx) {
+fn decoded(cx: &mut Cx, failed: &HashMap<NodeId, Rc<()>>) {
     let window = cx.window();
     // Creating an exception can collect garbage. Leave promises and detached
     // nodes in the traced list until every settlement has been queued.
@@ -759,6 +760,9 @@ fn decoded(cx: &mut Cx) {
     for waiting in window.loads.decoding.borrow().iter() {
         if active_image_window(cx, waiting.node).is_none_or(|owner| !Rc::ptr_eq(&owner, &window))
             || superseded(cx, waiting.node, &waiting.selection)
+            || failed.get(&waiting.node).is_some_and(|selection| {
+                waiting.selection.as_ref().is_some_and(|old| Rc::ptr_eq(old, selection))
+            })
             // A resize can change a deferred source without changing any attributes.
             || image_source(cx, waiting.node).as_ref() != Some(&waiting.source)
         {
@@ -800,6 +804,7 @@ pub fn progress(cx: &mut Cx) {
     let waiting = window.loads.waiting.take();
     window.loads.dispatching.borrow_mut().extend(waiting.iter().map(|(node, _)| *node));
     let mut done = Vec::new();
+    let mut failed = HashMap::new();
     for (node, what) in waiting {
         let result = match &what {
             What::Picture(source, required)
@@ -841,6 +846,12 @@ pub fn progress(cx: &mut Cx) {
                 let previous = cx.window().loads.started.borrow().get(&node).cloned();
                 if !ok && matches!(what, What::Picture(..)) {
                     cx.view_of(node).discard_picture_size(node);
+                    // An error listener can retry the same URL on another
+                    // element before we settle promises. The shared cache
+                    // then describes the retry, not this failed selection.
+                    if let Some(selection) = &previous {
+                        failed.insert(node, selection.clone());
+                    }
                 }
                 done.push((node, ok, previous));
             }
@@ -861,5 +872,5 @@ pub fn progress(cx: &mut Cx) {
     // Event listeners run microtask checkpoints. A listener on the first
     // cached image must not flush successful decodes for the rest of the
     // batch before it can replace their requests.
-    decoded(cx);
+    decoded(cx, &failed);
 }
