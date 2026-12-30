@@ -47,6 +47,7 @@ struct Lines {
     classes: CueClasses,
     geometry: Geometry,
     boxes: Vec<CueBox>,
+    paint_order: Vec<usize>,
 }
 
 struct CueBox {
@@ -72,14 +73,32 @@ impl CueBox {
 
 impl Geometry {
     fn region(self, region: webvtt::CaptionRegion) -> Area {
-        let w = self.width * (region.width as f32 / 100.0);
-        let h = self.step * (region.lines as usize).min(MAX_CAPTION_ROWS) as f32;
-        let [vx, vy] = region.viewport_anchor.map(|v| v as f32 / 100.0);
-        let [rx, ry] = region.region_anchor.map(|v| v as f32 / 100.0);
-        let x = self.width * vx - w * rx;
-        let y = self.height * vy - h * ry;
+        // WebVTT §7.1 anchors the declared region (6vh per line), not
+        // the shaped rows. Compute the bottom directly so even very large
+        // line counts keep a 100% anchor exactly on the requested point.
+        let [vx, vy] = region.viewport_anchor;
+        let [rx, ry] = region.region_anchor;
+        let w = f64::from(self.width) * region.width / 100.0;
+        let h = f64::from(self.height) * 0.06 * f64::from(region.lines);
+        let x = (f64::from(self.width) * vx - w * rx) / 100.0;
+        let bottom = (f64::from(self.height) * vy + h * (100.0 - ry)) / 100.0;
+        let mut end = bottom;
+        if self.bar > 0.0 && bottom <= f64::from(self.height) {
+            end = end.min(f64::from(self.height - self.bar));
+        }
+        // Only the bottom-aligned rows can paint. Bound their window after
+        // anchoring, independently of the number of other regions.
+        let slots = (region.lines as usize).min(MAX_CAPTION_ROWS);
+        let start = (bottom - h).max(end - f64::from(self.step) * slots as f64);
+        [x as f32, start as f32, w as f32, (end - start).max(0.0) as f32]
+    }
+
+    fn clip_region(self, [x, y, w, h]: Area) -> Area {
+        let left = x.max(0.0);
+        let top = y.max(0.0);
+        let right = (x + w).min(self.width);
         let bottom = (y + h).min(self.height - self.bar);
-        [x, y, w, (bottom - y).max(0.0)]
+        [left, top, (right - left).max(0.0), (bottom - top).max(0.0)]
     }
 }
 
@@ -649,7 +668,12 @@ impl Lines {
                 Some(region) => Span::in_region(&cue.settings, cue.rtl[0], region),
                 None => Span::anchored(&cue.settings, cue.rtl[0], width),
             };
-            let limit = if region_clip.is_some() { remaining } else { remaining.min(capacity) };
+            let limit = if let Some(area) = region_clip {
+                let [_, _, w, h] = geometry.clip_region(area);
+                if w > 0.0 && h > 0.0 { remaining } else { 0 }
+            } else {
+                remaining.min(capacity)
+            };
             let local_font;
             let face = if root.weight.is_some() || root.slant.is_some() {
                 local_font = styled_font(&font, CaptionStyle::default(), root);
@@ -690,9 +714,14 @@ impl Lines {
         // lowest rows; an overflowing older cue can remain partly visible.
         // Both the number of stacks and the total rows are bounded.
         let mut occupied = std::collections::HashMap::new();
-        for ((cue, _), layout) in cues.iter().zip(&mut boxes).rev() {
-            let (Some(region), Some([_, y, _, h])) = (cue.region, layout.region_clip) else { continue };
-            let rows = occupied.entry(region.identity).or_insert(0usize);
+        for (index, ((cue, _), layout)) in cues.iter().zip(&mut boxes).enumerate().rev() {
+            let (Some(region), Some(area)) = (cue.region, layout.region_clip) else { continue };
+            let [_, y, _, h] = area;
+            // Clip after positioning: the viewport edge must not become
+            // a new anchor for a partly offscreen stack.
+            layout.region_clip = Some(geometry.clip_region(area));
+            let (rows, first) = occupied.entry(region.identity).or_insert((0usize, index));
+            *first = index;
             if *rows >= region.lines as usize || *rows as f32 * step >= h || layout.rows.is_empty() {
                 continue;
             }
@@ -725,7 +754,12 @@ impl Lines {
                 used.extend(layout.placed);
             }
         }
-        Self { viewport, font, geometry, classes: classes.clone(), boxes }
+        // Keep boxes indexed by cue for display-state reuse. Paint each
+        // region as one subtree, even when its children interleave with
+        // another region in the active cue list.
+        let mut paint_order: Vec<_> = (0..boxes.len()).collect();
+        paint_order.sort_by_key(|&i| cues[i].0.region.map_or(usize::MAX, |r| occupied[&r.identity].1));
+        Self { viewport, font, geometry, classes: classes.clone(), boxes, paint_order }
     }
 
     /// Only complete boxes may enter placement. A rejected cue leaves the
@@ -1095,7 +1129,9 @@ impl Caption {
             *cache = Some(lines);
         }
         let mut clipped = false;
-        for layout in &cache.as_ref().unwrap().boxes {
+        let lines = cache.as_ref().unwrap();
+        for &index in &lines.paint_order {
+            let layout = &lines.boxes[index];
             let span = layout.span;
             let Some(rect) = layout.placed else { continue };
             let Some([left, visible_top, w, h]) = layout.visible() else { continue };
@@ -1226,7 +1262,7 @@ mod tests {
             region_anchor: [50.0, 100.0],
             viewport_anchor: [75.0, 50.0],
         };
-        assert_eq!(geometry.region(region), [200.0, 60.0, 200.0, 40.0]);
+        assert_eq!(geometry.region(region), [200.0, 76.0, 200.0, 24.0]);
         let make = |text: &str, identity| {
             let mut cue = webvtt::Caption::parse(text, Settings::default());
             cue.region = Some(webvtt::CaptionRegion { identity, ..region });
@@ -1238,9 +1274,68 @@ mod tests {
         let boxes = &lines.boxes;
         assert_eq!(boxes[0].visible(), None);
         assert_eq!(boxes[1].placed, Some([200.0, 40.0, 200.0, 40.0]));
-        assert_eq!(boxes[1].visible(), Some([200.0, 60.0, 200.0, 20.0]));
+        assert_eq!(boxes[1].visible(), Some([200.0, 76.0, 200.0, 4.0]));
         assert_eq!(boxes[2].visible(), Some([200.0, 80.0, 200.0, 20.0]));
         assert_eq!(boxes[3].visible(), boxes[2].visible());
+        assert_eq!(lines.paint_order, [0, 1, 3, 2]);
+    }
+
+    #[test]
+    fn offscreen_region_edges_clip_without_shifting_the_stack_or_charging_empty_boxes() {
+        let geometry = Geometry { width: 400.0, height: 300.0, step: 18.0, bar: 0.0 };
+        let region = webvtt::CaptionRegion {
+            identity: 1,
+            width: 50.0,
+            lines: 2,
+            region_anchor: [50.0, 0.0],
+            viewport_anchor: [0.0, 91.0],
+        };
+        let make = |region| {
+            let mut cue = webvtt::Caption::parse("A", Settings::default());
+            cue.region = Some(region);
+            unstyled(cue)
+        };
+        let outside = webvtt::CaptionRegion { identity: 2, lines: u32::MAX, ..region };
+        let cues = [make(outside), make(region), make(region)];
+        let font = ComputedStyle::default().font();
+        let lines = Lines::new(font, geometry, &Fonts::new(), &cues, &CueClasses::default(), VIEW, None);
+        assert!(lines.boxes[0].rows.is_empty());
+        assert_eq!(lines.boxes[1].visible(), Some([0.0, 273.0, 100.0, 18.0]));
+        assert_eq!(lines.boxes[2].placed, Some([-100.0, 291.0, 200.0, 18.0]));
+        assert_eq!(lines.boxes[2].visible(), Some([0.0, 291.0, 100.0, 9.0]));
+    }
+
+    #[test]
+    fn region_capacity_is_independent_for_interleaved_tracks_after_removal() {
+        let geometry = Geometry { width: 400.0, height: 500.0, step: 10.0, bar: 0.0 };
+        let make = |identity, lines, text: &str| {
+            let mut cue = webvtt::Caption::parse(text, Settings::default());
+            cue.region = Some(webvtt::CaptionRegion {
+                identity,
+                width: 50.0,
+                lines,
+                region_anchor: [0.0, 50.0],
+                viewport_anchor: [25.0, 50.0],
+            });
+            unstyled(cue)
+        };
+        let mut caption = Caption::new(vec![make(1, 1, "A\nB"), make(2, 2, "C\nD"), make(1, 1, "E")]);
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let classes = CueClasses::default();
+        let old = Lines::new(font, geometry, &fonts, &caption.cues, &classes, VIEW, None);
+        assert_eq!(old.paint_order, [0, 2, 1]);
+        assert_eq!(old.boxes[0].visible(), None);
+        assert_eq!(old.boxes[2].visible(), Some([100.0, 255.0, 200.0, 10.0]));
+        assert_eq!(old.boxes[1].visible(), Some([100.0, 260.0, 200.0, 20.0]));
+        caption.layout.replace(Some(old));
+        assert!(caption.update(vec![make(1, 1, "A\nB")], false));
+        let previous = caption.previous.take().unwrap();
+        let old = previous.layout.as_ref().unwrap();
+        let saved = Some((previous.cues.as_slice(), old));
+        let next = Lines::new(old.font.clone(), geometry, &fonts, &caption.cues, &classes, VIEW, saved);
+        assert_eq!(next.paint_order, [0]);
+        assert_eq!(next.boxes[0].visible(), Some([100.0, 255.0, 200.0, 10.0]));
     }
 
     #[test]
@@ -1266,7 +1361,8 @@ mod tests {
         assert_eq!(old.boxes[0].visible().unwrap()[1], 100.0);
         let new = Lines::new(font, geometry, &fonts, &sample(100.0), &classes, VIEW, Some((&cues, &old)));
         assert_eq!(new.boxes[0].visible().unwrap()[1], 80.0);
-        assert_eq!(new.boxes[1].visible().unwrap()[1], 100.0);
+        assert_eq!(new.boxes[1].placed.unwrap()[1], 100.0);
+        assert!((new.boxes[1].visible().unwrap()[1] - 112.8).abs() < 0.001);
     }
 
     #[test]
@@ -1671,7 +1767,7 @@ mod tests {
         let lines = Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), VIEW, None);
         assert_eq!(lines.boxes.len(), MAX_CAPTION_ROWS / 2);
         let last = lines.boxes.last().unwrap();
-        assert_eq!(last.visible(), Some([0.0, 340.0, 120.0, 20.0]));
+        assert_eq!(last.visible(), Some([0.0, 328.0, 120.0, 32.0]));
         assert_eq!(last.placed.unwrap()[3], 40.0);
         assert!(lines.boxes[0].visible().is_none());
     }
