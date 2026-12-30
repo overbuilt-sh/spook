@@ -1518,6 +1518,14 @@ fn popovers_and_dialogs() {
 }
 
 #[test]
+fn details_that_a_parser_opened_in_another_document_say_so() {
+    let source = "const parsed = new DOMParser().parseFromString('<details open></details><details></details>', 'text/html');
+        for (const details of parsed.querySelectorAll('details'))
+            details.ontoggle = e => console.log(e.oldState, e.newState, e.target.open)";
+    assert_eq!(Page::new("", &[]).run(source), "closed open true");
+}
+
+#[test]
 fn media_keep_what_is_set() {
     let source = "const v = document.createElement('video');
         v.addEventListener('volumechange', () => console.log('volume', v.volume, v.muted));

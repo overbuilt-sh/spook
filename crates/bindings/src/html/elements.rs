@@ -1138,6 +1138,17 @@ pub fn details_connected(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// The parser made a document without a window, where nothing is ever connected.
+pub fn details_parsed(cx: &mut Cx, document: NodeId) {
+    let open: Vec<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let is_open =
+            |n: &NodeId| tree.element(*n).is_some_and(|e| e.is_html("details") && e.attr("open").is_some());
+        tree.descendants(document).filter(is_open).collect()
+    };
+    open.into_iter().for_each(|node| tell_open(cx, node, true));
+}
+
 /// Others with the same name that are open:
 /// <https://html.spec.whatwg.org/multipage/interactive-elements.html#details-name-group>
 fn details_group(cx: &Cx, node: NodeId) -> Vec<NodeId> {
