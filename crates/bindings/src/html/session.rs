@@ -311,8 +311,10 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
     let mut all = entries.all.borrow_mut();
     if let Some(old) = all.get(place).cloned() {
         entry.step = old.step;
-        entry.key.clone_from(&old.key);
-        if matches!(kind, Kind::Traverse(_) | Kind::Reload) {
+        if entry.origin == old.origin {
+            entry.key.clone_from(&old.key);
+        }
+        if entry.origin == old.origin && matches!(kind, Kind::Traverse(_) | Kind::Reload) {
             // Other entries of the same document now mean the new one.
             for other in all.iter_mut().filter(|other| other.document == old.document) {
                 other.document = entry.document;

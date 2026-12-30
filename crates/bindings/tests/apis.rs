@@ -231,6 +231,23 @@ fn reentrant_branch_disposes_in_order_and_preserves_the_activation_wrapper() {
 }
 
 #[test]
+fn retained_replaced_entry_keeps_its_document_but_loses_its_index_after_gc() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "history.pushState(1,'','#old');
+         const old = navigation.currentEntry;
+         history.replaceState(2,'','#new');
+         const next = navigation.currentEntry",
+    );
+    page.vm.collect_garbage();
+    let state = "[old.key===next.key,old.id!==next.id,old.index,old.sameDocument,
+                  next.index,next.sameDocument,navigation.entries()[1]===next].join()";
+    assert_eq!(page.eval(state), "true,true,-1,true,1,true,true");
+}
+
+#[test]
 fn first_navigation_access_after_replacement_keeps_the_activation_url() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     page.run("const initial = location.href; history.replaceState(1,'','#later')");

@@ -756,6 +756,17 @@ impl Editor<'_, '_> {
         self.caret_after(rule);
     }
 
+    // Only reparent detached clipboard nodes here. History starts when
+    // the resulting list is inserted into the destination document.
+    fn wrap_pasted_items(&mut self, items: &[NodeId], ordered: bool) -> NodeId {
+        let wrapper = self.create(if ordered { "ol" } else { "ul" });
+        let mut tree = self.cx.world.document.borrow_mut();
+        for &item in items {
+            tree.append(wrapper, item);
+        }
+        wrapper
+    }
+
     // Split once before inserting complete sanitized blocks. This keeps
     // table rows and cells together and the caret outside the pasted block.
     pub(super) fn paste_paragraph_blocks(&mut self, fragment: NodeId) -> bool {
@@ -766,11 +777,15 @@ impl Editor<'_, '_> {
         }
         let mut blocks = Vec::new();
         for node in self.children(fragment) {
-            if self.is(node, &["blockquote", "table"]) {
+            if self.is(node, &["blockquote", "table", "ol", "ul", "li"]) {
                 blocks.push(node);
             } else if !self.is_text(node) || !self.text(node).trim_ascii().is_empty() {
                 return false;
             }
+        }
+        if !blocks.is_empty() && blocks.iter().all(|n| self.is(*n, &["li"])) {
+            let ordered = blocks.iter().any(|n| self.attribute(*n, "value").is_some());
+            blocks = vec![self.wrap_pasted_items(&blocks, ordered)];
         }
         let Some(&last) = blocks.last() else { return false };
         let Some(parent) = self.parent(p) else { return true };
@@ -828,17 +843,36 @@ impl Editor<'_, '_> {
         true
     }
 
+    // At a boundary between items, only li elements can be inserted directly.
+    fn paste_between_items(&mut self, nodes: &[NodeId]) {
+        let ((list, from), (end, to)) = self.ends();
+        if end != list || !self.takes_changes(list) {
+            return;
+        }
+        let before = self.child(list, to);
+        // The rich paste preflight checked every selected descendant.
+        for child in self.children(list).into_iter().take(to as usize).skip(from as usize) {
+            self.remove(child);
+        }
+        for &node in nodes {
+            mutation::remove(self.cx, node, true);
+            if self.is(node, &["li"]) {
+                self.insert(node, list, before);
+            } else {
+                let holder = self.create("li");
+                self.insert(holder, list, before);
+                self.append(node, holder);
+            }
+            self.caret_after(node);
+        }
+    }
+
     // Splice a matching list or bare items into the current item. The
     // clipboard fragment has already been sanitized. A handled but unsafe
     // paste must not fall through to generic insertion.
     pub(super) fn paste_list_items(&mut self, fragment: NodeId) -> bool {
         let (start, end) = self.ends();
-        let Some(item) = self.inclusive_ancestors(start.0).into_iter().find(|n| self.is(*n, &["li"])) else {
-            return false;
-        };
-        let Some(list) = self.parent(item).filter(|n| self.is(*n, &["ol", "ul"])) else {
-            return false;
-        };
+        let between = self.is(start.0, &["ol", "ul"]);
         let content = |parent| {
             self.children(parent)
                 .into_iter()
@@ -846,20 +880,45 @@ impl Editor<'_, '_> {
                 .collect::<Vec<_>>()
         };
         let roots = content(fragment);
-        let attributed = |n| self.tree().element(n).is_some_and(|e| !e.attributes.is_empty());
-        let items = match roots.as_slice() {
-            [wrapper] if self.is(*wrapper, &["ol", "ul"]) => {
-                if self.name(*wrapper) != self.name(list) || attributed(*wrapper) {
-                    return false;
-                }
-                content(*wrapper)
-            }
-            _ => roots,
+        let (list, item) = if between {
+            (start.0, None)
+        } else {
+            let around = self.inclusive_ancestors(start.0);
+            let Some(item) = around.into_iter().find(|n| self.is(*n, &["li"])) else { return false };
+            let Some(list) = self.parent(item).filter(|n| self.is(*n, &["ol", "ul"])) else {
+                return false;
+            };
+            (list, Some(item))
         };
+        let wrapper = match roots.as_slice() {
+            [node] if self.is(*node, &["ol", "ul"]) => Some(*node),
+            _ => None,
+        };
+        if between && roots.iter().any(|n| self.is(*n, &["ol", "ul"])) && wrapper.is_none() {
+            self.paste_between_items(&roots);
+            return true;
+        }
+        let items = wrapper.map(content).unwrap_or(roots);
         let Some((&first, rest)) = items.split_first() else { return false };
-        if !items.iter().all(|n| self.is(*n, &["li"])) || attributed(first) {
+        if !items.iter().all(|n| self.is(*n, &["li"])) {
             return false;
         }
+        // A differently styled or numbered list needs its own counter.
+        // Bare attributed items also need a wrapper to retain the first value.
+        let keep_first = self.has_attributes(first);
+        let numbered = wrapper.is_none()
+            && self.is(list, &["ul"])
+            && items.iter().any(|n| self.attribute(*n, "value").is_some());
+        let separate = wrapper.is_some_and(|n| self.name(n) != self.name(list) || self.has_attributes(n));
+        let Some(item) = item else {
+            if separate || numbered {
+                let node = wrapper.unwrap_or_else(|| self.wrap_pasted_items(&items, true));
+                self.paste_between_items(&[node]);
+            } else {
+                self.paste_between_items(&items);
+            }
+            return true;
+        };
         // Never split an enclosing list outside an independent editor.
         if !self.in_same_host(start.0, item) {
             return false;
@@ -894,6 +953,17 @@ impl Editor<'_, '_> {
             && self.is_collapsed_prop(*only)
         {
             self.remove(*only);
+        }
+        if separate || keep_first || numbered {
+            let nested = if let Some(node) = wrapper {
+                mutation::remove(self.cx, node, true);
+                node
+            } else {
+                self.wrap_pasted_items(&items, numbered || self.is(list, &["ol"]))
+            };
+            self.insert(nested, item, self.child(item, offset));
+            self.caret_after(nested);
+            return true;
         }
         let suffix: Vec<_> = self.children(item).into_iter().skip(offset as usize).collect();
         let mut caret = offset.min(self.length(item));
