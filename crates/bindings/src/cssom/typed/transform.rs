@@ -7,7 +7,8 @@ use super::value::{KeywordValue, new_keyword};
 use crate::cssom::geometry::{DomMatrix, FLAT, IDENTITY, Matrix, multiply, rotation};
 use crate::webidl::Member::{ArrayLike, Attr, Get, IterableList, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
-use spook_css::{TransformExpr, convert, number_text, parse_transform_list as parse_css_transform_list};
+use spook_css::typed::MAX_COMPONENTS;
+use spook_css::{TransformExpr, number_text, parse_transform_list as parse_css_transform_list};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,7 +19,9 @@ pub struct TransformValue {
 
 impl State for TransformValue {
     fn trace(&self, tracer: &mut Tracer) {
-        self.items.borrow().iter().for_each(|value| tracer.value(*value));
+        let items = self.items.borrow();
+        tracer.add_bytes(items.capacity() * size_of::<Value>());
+        items.iter().for_each(|value| tracer.value(*value));
     }
 }
 
@@ -143,8 +146,8 @@ fn checked_numberish(cx: &mut Cx, value: Value) -> JsResult {
     Ok(rectified)
 }
 
-fn keyword_value_text(cx: &Cx, value: Value) -> Option<String> {
-    cx.state_of::<KeywordValue>(value).map(|state| state.value.borrow().clone())
+fn is_none_keyword(cx: &Cx, value: Value) -> bool {
+    cx.state_of::<KeywordValue>(value).is_some_and(|state| state.value.borrow().eq_ignore_ascii_case("none"))
 }
 
 fn perspective_value(cx: &mut Cx, value: Value) -> JsResult {
@@ -157,25 +160,20 @@ fn perspective_value(cx: &mut Cx, value: Value) -> JsResult {
         let text = cx.text(value)?;
         new_keyword(cx, &text)?
     };
-    let Some(text) = keyword_value_text(cx, keyword) else {
-        return cx.type_error("The value is not none");
-    };
-    if !text.eq_ignore_ascii_case("none") {
+    if !is_none_keyword(cx, keyword) {
         return cx.type_error("The value is not none");
     }
     Ok(keyword)
 }
 
 fn transform_construct(cx: &mut Cx) -> JsResult {
-    let values = cx.vm.values_of(cx.arg(0))?;
+    let values = super::sequence(cx, 0, |cx, value| {
+        if is_component(cx, value) { Ok(value) } else { cx.type_error("Not a transform component") }
+    })?;
     if values.is_empty() {
         return cx.type_error("A transform needs at least one component");
     }
-    for value in &values {
-        if !value.is_object() || !is_component(cx, *value) {
-            return cx.type_error("Not a transform component");
-        }
-    }
+    cx.vm.add_external_bytes(values.capacity() * size_of::<Value>());
     cx.construct(TransformValue { items: RefCell::new(values) })
 }
 
@@ -192,12 +190,45 @@ fn transform_is_2d(cx: &mut Cx) -> JsResult {
     Ok(is_2d.into())
 }
 
+// One component can use four full-sized math arguments. A list can repeat
+// a component many times, and script can replace its arguments at any time.
+// Count the active arguments on each read, before expanding any of them.
+const MAX_TRANSFORM_MATH: usize = 4 * MAX_COMPONENTS;
+
+fn math_size(cx: &Cx, component: &Component) -> usize {
+    let size = |arg: &Cell<Value>| numeric::math_size(cx, arg.get());
+    let flat = component_is_2d(component);
+    match &component.kind {
+        ComponentKind::Translate { x, y, z } | ComponentKind::Scale { x, y, z } => {
+            size(x) + size(y) + if flat { 0 } else { size(z) }
+        }
+        ComponentKind::Rotate { x, y, z, angle } => {
+            size(angle) + if flat { 0 } else { size(x) + size(y) + size(z) }
+        }
+        ComponentKind::Skew { ax, ay } => size(ax) + size(ay),
+        ComponentKind::SkewX { ax } => size(ax),
+        ComponentKind::SkewY { ay } => size(ay),
+        ComponentKind::Perspective { length } => size(length),
+        ComponentKind::Matrix { .. } => 0,
+    }
+}
+
 fn transform_matrix(cx: &mut Cx) -> JsResult {
     let items = cx.state::<TransformValue>()?.items.borrow().clone();
     let mut cells = IDENTITY;
     let mut is_2d = true;
-    for item in items {
-        let Some(component) = cx.state_of::<Component>(item) else { continue };
+    let mut remaining = MAX_TRANSFORM_MATH;
+    for (index, item) in items.into_iter().enumerate() {
+        if index % 32 == 0 {
+            cx.vm.check_budget()?;
+        }
+        let Some(component) = cx.state_of::<Component>(item) else {
+            return cx.type_error("Not a transform component");
+        };
+        let Some(rest) = remaining.checked_sub(math_size(cx, &component)) else {
+            return cx.vm.throw_range("The transform contains too many math terms");
+        };
+        remaining = rest;
         let (next, next_2d) = component_matrix(cx, &component)?;
         cells = multiply(&cells, &next);
         is_2d = is_2d && next_2d;
@@ -208,27 +239,14 @@ fn transform_matrix(cx: &mut Cx) -> JsResult {
     cx.create("DOMMatrix", DomMatrix::new(cells, is_2d))
 }
 
-fn transform_value_string(cx: &mut Cx) -> JsResult {
-    let items = cx.state::<TransformValue>()?.items.borrow().clone();
-    let mut pieces = Vec::with_capacity(items.len());
-    for item in items {
-        if let Some(component) = cx.state_of::<Component>(item) {
-            pieces.push(component_text(cx, &component));
-        }
-    }
-    cx.new_string(&pieces.join(" "))
-}
-
 pub const CSSTRANSFORM_VALUE: Interface = interface("CSSTransformValue")
     .extends("CSSStyleValue")
-    .everywhere()
     .class(|| Rc::new(TransformIndexed))
     .constructor(1, transform_construct)
     .members(&[
         Get("length", transform_length),
         Get("is2D", transform_is_2d),
         Method("toMatrix", 0, transform_matrix),
-        Method("toString", 0, transform_value_string),
         ArrayLike,
         IterableList,
     ]);
@@ -257,12 +275,18 @@ impl HostClass for TransformIndexed {
         let index = index as usize;
         if index < items.len() {
             items[index] = value;
-        } else if index == items.len() {
+        } else if index == items.len() && index < MAX_COMPONENTS {
+            cx.vm.add_external_bytes(size_of::<Value>());
             items.push(value);
         } else {
+            drop(items);
             return cx.vm.throw_range("The index is past the end");
         }
         Ok(Some(true))
+    }
+
+    fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        Ok(self.get(vm, object, key)?.map(|_| false))
     }
 
     fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
@@ -290,7 +314,9 @@ fn component_to_matrix(cx: &mut Cx) -> JsResult {
 
 fn component_string(cx: &mut Cx) -> JsResult {
     let component = component(cx)?;
-    let text = component_text(cx, &component);
+    let Some(text) = component_text(cx, &component) else {
+        return cx.vm.throw_range("The transform is too large to serialize");
+    };
     cx.new_string(&text)
 }
 
@@ -312,7 +338,7 @@ fn is_2d_set(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-pub const CSSTRANSFORM_COMPONENT: Interface = interface("CSSTransformComponent").everywhere().members(&[
+pub const CSSTRANSFORM_COMPONENT: Interface = interface("CSSTransformComponent").members(&[
     Attr("is2D", is_2d_get, is_2d_set),
     Method("toMatrix", 0, component_to_matrix),
     Method("toString", 0, component_string),
@@ -336,7 +362,6 @@ fn translate_construct(cx: &mut Cx) -> JsResult {
 
 pub const CSSTRANSLATE: Interface = interface("CSSTranslate")
     .extends("CSSTransformComponent")
-    .everywhere()
     .constructor(2, translate_construct)
     .members(&[Attr("x", get_x, set_x), Attr("y", get_y, set_y), Attr("z", get_z, set_z)]);
 
@@ -381,7 +406,6 @@ fn rotate_construct(cx: &mut Cx) -> JsResult {
 
 pub const CSSROTATE: Interface = interface("CSSRotate")
     .extends("CSSTransformComponent")
-    .everywhere()
     .constructor(1, rotate_construct)
     .members(&[
         Attr("x", get_x, set_x),
@@ -401,7 +425,6 @@ fn scale_construct(cx: &mut Cx) -> JsResult {
 
 pub const CSSSCALE: Interface = interface("CSSScale")
     .extends("CSSTransformComponent")
-    .everywhere()
     .constructor(2, scale_construct)
     .members(&[Attr("x", get_x, set_x), Attr("y", get_y, set_y), Attr("z", get_z, set_z)]);
 
@@ -416,7 +439,6 @@ fn skew_construct(cx: &mut Cx) -> JsResult {
 
 pub const CSSSKEW: Interface = interface("CSSSkew")
     .extends("CSSTransformComponent")
-    .everywhere()
     .constructor(2, skew_construct)
     .members(&[Attr("ax", get_ax, set_ax), Attr("ay", get_ay, set_ay)]);
 
@@ -429,7 +451,6 @@ fn skew_x_construct(cx: &mut Cx) -> JsResult {
 
 pub const CSSSKEW_X: Interface = interface("CSSSkewX")
     .extends("CSSTransformComponent")
-    .everywhere()
     .constructor(1, skew_x_construct)
     .members(&[Attr("ax", get_ax, set_ax)]);
 
@@ -442,7 +463,6 @@ fn skew_y_construct(cx: &mut Cx) -> JsResult {
 
 pub const CSSSKEW_Y: Interface = interface("CSSSkewY")
     .extends("CSSTransformComponent")
-    .everywhere()
     .constructor(1, skew_y_construct)
     .members(&[Attr("ay", get_ay, set_ay)]);
 
@@ -455,31 +475,24 @@ fn perspective_construct(cx: &mut Cx) -> JsResult {
 
 pub const CSSPERSPECTIVE: Interface = interface("CSSPerspective")
     .extends("CSSTransformComponent")
-    .everywhere()
     .constructor(1, perspective_construct)
     .members(&[Attr("length", get_length, set_length)]);
 
-fn matrix_is_2d(cx: &Cx, value: Value) -> bool {
-    cx.state_of::<DomMatrix>(value).is_some_and(|matrix| matrix.get().1)
-}
-
 fn matrix_construct(cx: &mut Cx) -> JsResult {
-    let matrix = cx.arg(0);
-    if !matrix.is_object() || !cx.is(matrix, "DOMMatrixReadOnly") {
+    let Some(matrix) = cx.state_of::<DomMatrix>(cx.arg(0)) else {
         return cx.type_error("The argument is not a DOMMatrixReadOnly");
-    }
-    let options = cx.dict(1)?;
-    let is_2d = match cx.member(options, "is2D")? {
-        Some(value) => cx.vm.to_boolean(value),
-        None => matrix_is_2d(cx, matrix),
     };
+    let options = cx.dict(1)?;
+    let flat = cx.member(options, "is2D")?;
+    let (cells, matrix_2d) = matrix.get();
+    let is_2d = flat.map_or(matrix_2d, |value| cx.vm.to_boolean(value));
+    let matrix = cx.create("DOMMatrix", DomMatrix::new(cells, matrix_2d))?;
     let kind = ComponentKind::Matrix { matrix: Cell::new(matrix) };
     cx.construct(Component { kind, is_2d: Cell::new(is_2d) })
 }
 
 pub const CSSMATRIX_COMPONENT: Interface = interface("CSSMatrixComponent")
     .extends("CSSTransformComponent")
-    .everywhere()
     .constructor(1, matrix_construct)
     .members(&[Attr("matrix", get_matrix, set_matrix)]);
 
@@ -626,93 +639,14 @@ enum Target {
     Number,
 }
 
-fn eval_unit(value: f64, unit: &str, target: &Target) -> Option<f64> {
-    match target {
-        Target::Px => convert(value, unit, "px"),
-        Target::Deg => convert(value, unit, "deg"),
-        Target::Number => {
-            if unit == "number" {
-                Some(value)
-            } else {
-                convert(value, unit, "px")
-            }
-        }
-    }
-}
-
-fn eval_numeric(cx: &Cx, numeric: &Numeric, target: &Target) -> Option<f64> {
-    match numeric {
-        Numeric::Unit(unit) => eval_unit(unit.value.get(), &unit.unit, target),
-        Numeric::Math(math) => match &math.kind {
-            numeric::MathKind::Sum(items) => {
-                let mut total = 0.0;
-                for item in items {
-                    let numeric = numeric::numeric_of(cx, *item)?;
-                    total += eval_numeric(cx, &numeric, target)?;
-                }
-                Some(total)
-            }
-            numeric::MathKind::Product(items) => {
-                let mut total = 1.0;
-                for item in items {
-                    let numeric = numeric::numeric_of(cx, *item)?;
-                    total *= eval_numeric(cx, &numeric, target)?;
-                }
-                Some(total)
-            }
-            numeric::MathKind::Min(items) => {
-                let mut best = f64::INFINITY;
-                for item in items {
-                    let numeric = numeric::numeric_of(cx, *item)?;
-                    let value = eval_numeric(cx, &numeric, target)?;
-                    if value < best {
-                        best = value;
-                    }
-                }
-                Some(best)
-            }
-            numeric::MathKind::Max(items) => {
-                let mut best = f64::NEG_INFINITY;
-                for item in items {
-                    let numeric = numeric::numeric_of(cx, *item)?;
-                    let value = eval_numeric(cx, &numeric, target)?;
-                    if value > best {
-                        best = value;
-                    }
-                }
-                Some(best)
-            }
-            numeric::MathKind::Negate(inner) => {
-                let numeric = numeric::numeric_of(cx, *inner)?;
-                Some(-eval_numeric(cx, &numeric, target)?)
-            }
-            numeric::MathKind::Invert(inner) => {
-                let numeric = numeric::numeric_of(cx, *inner)?;
-                let value = eval_numeric(cx, &numeric, target)?;
-                Some(1.0 / value)
-            }
-            numeric::MathKind::Clamp { lower, value, upper } => {
-                let lower_n = numeric::numeric_of(cx, *lower)?;
-                let value_n = numeric::numeric_of(cx, *value)?;
-                let upper_n = numeric::numeric_of(cx, *upper)?;
-                let lower = eval_numeric(cx, &lower_n, target)?;
-                let value = eval_numeric(cx, &value_n, target)?;
-                let upper = eval_numeric(cx, &upper_n, target)?;
-                Some(if value > upper {
-                    upper
-                } else if value < lower {
-                    lower
-                } else {
-                    value
-                })
-            }
-        },
-    }
-}
-
 fn eval(cx: &Cx, value: Value, target: Target) -> Option<f64> {
     let numeric = numeric::numeric_of(cx, value)?;
-    eval_numeric(cx, &numeric, &target)
+    let unit = match target {
+        Target::Px => "px",
+        Target::Deg => "deg",
+        Target::Number => "number",
+    };
+    numeric::converted(cx, &numeric, unit)
 }
 
 fn component_matrix(cx: &mut Cx, component: &Component) -> JsResult<(Matrix, bool)> {
@@ -811,9 +745,7 @@ fn component_matrix(cx: &mut Cx, component: &Component) -> JsResult<(Matrix, boo
         }
         ComponentKind::Perspective { length } => {
             let value = length.get();
-            if let Some(text) = keyword_value_text(cx, value)
-                && text.eq_ignore_ascii_case("none")
-            {
+            if is_none_keyword(cx, value) {
                 return Ok((IDENTITY, false));
             }
             let Some(distance) = eval(cx, value, Target::Px) else {
@@ -842,9 +774,9 @@ fn numeric_text(cx: &Cx, value: Value) -> String {
     }
 }
 
-fn component_text(cx: &Cx, component: &Component) -> String {
+fn component_text(cx: &Cx, component: &Component) -> Option<String> {
     let is_2d = component_is_2d(component);
-    match &component.kind {
+    let text = match &component.kind {
         ComponentKind::Translate { x, y, z } => {
             if is_2d {
                 format!("translate({}, {})", numeric_text(cx, x.get()), numeric_text(cx, y.get()))
@@ -901,7 +833,7 @@ fn component_text(cx: &Cx, component: &Component) -> String {
         ComponentKind::SkewY { ay } => format!("skewY({})", numeric_text(cx, ay.get())),
         ComponentKind::Perspective { length } => {
             let value = length.get();
-            let mut text = style_value_text(cx, value).unwrap_or_default();
+            let mut text = style_value_text(cx, value)?;
             if let Some(Numeric::Unit(unit)) = numeric::numeric_of(cx, value)
                 && unit.value.get() < 0.0
             {
@@ -910,9 +842,9 @@ fn component_text(cx: &Cx, component: &Component) -> String {
             format!("perspective({text})")
         }
         ComponentKind::Matrix { matrix } => {
-            let Some(state) = cx.state_of::<DomMatrix>(matrix.get()) else { return String::new() };
-            let (cells, matrix_2d) = state.get();
-            if matrix_2d {
+            let state = cx.state_of::<DomMatrix>(matrix.get())?;
+            let (cells, _) = state.get();
+            if is_2d {
                 let values =
                     FLAT.iter().map(|place| number_text(cells[*place])).collect::<Vec<_>>().join(", ");
                 format!("matrix({values})")
@@ -921,17 +853,27 @@ fn component_text(cx: &Cx, component: &Component) -> String {
                 format!("matrix3d({values})")
             }
         }
-    }
+    };
+    (text.len() <= super::MAX_TEXT_BYTES).then_some(text)
 }
 
-pub(crate) fn transform_value_text(cx: &Cx, value: &TransformValue) -> String {
+pub(super) fn transform_value_text(cx: &Cx, value: &TransformValue) -> Option<String> {
     let items = value.items.borrow();
-    items
-        .iter()
-        .filter_map(|item| cx.state_of::<Component>(*item))
-        .map(|component| component_text(cx, &component))
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut text = String::new();
+    let mut remaining = MAX_TRANSFORM_MATH;
+    for item in items.iter() {
+        let component = cx.state_of::<Component>(*item)?;
+        remaining = remaining.checked_sub(math_size(cx, &component))?;
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        let part = component_text(cx, &component)?;
+        if text.len() + part.len() > super::MAX_TEXT_BYTES {
+            return None;
+        }
+        text.push_str(&part);
+    }
+    Some(text)
 }
 
 fn expr_value(cx: &mut Cx, expr: &spook_css::MathExpr) -> JsResult {
@@ -1009,5 +951,6 @@ pub(crate) fn parse_transform_list(cx: &mut Cx, text: &str) -> JsResult<Option<V
         };
         items.push(component);
     }
+    cx.vm.add_external_bytes(items.capacity() * size_of::<Value>());
     Ok(Some(cx.create("CSSTransformValue", TransformValue { items: RefCell::new(items) })?))
 }

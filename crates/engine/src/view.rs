@@ -3387,31 +3387,26 @@ impl Embedder for View {
         Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
     }
 
-    fn computed_style_text(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
-        let style = &self.style_of(node)?;
+    fn computed_style_text(&self, node: NodeId, property: &str) -> Option<String> {
+        let style = self.style_of(node)?.without_zoom();
         if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
-            let values: Option<_> =
-                sides.iter().map(|side| self.computed_style_text(node, pseudo, side)).collect();
+            let values: Option<_> = sides.iter().map(|side| self.computed_style_text(node, side)).collect();
             return values.map(join_sides);
         }
         let property = &*style.placed_name(property);
-        if let Some(pseudo) = pseudo {
-            let parts = style.parts.as_ref();
-            let part = match pseudo.trim_start_matches(':') {
-                "before" => parts.and_then(|p| p.before.clone()),
-                "after" => parts.and_then(|p| p.after.clone()),
-                "marker" => parts.and_then(|p| p.marker.clone()),
-                "backdrop" => parts.and_then(|p| p.backdrop.clone()),
-                "first-letter" => parts.and_then(|p| p.first_letter.clone()),
-                _ => None,
-            };
-            let part = part.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(style)));
-            return part.without_zoom().value_text(property);
+        if property == "transform"
+            && let Some(text) = style.typed_transform()
+        {
+            return Some(text);
         }
         if property == "transform-origin" {
-            return Some(self.origin(node, style));
+            let document = self.document.borrow();
+            let shape =
+                document.element(node).is_some_and(|e| e.namespace == Namespace::Svg && e.name != "svg");
+            return Some(style.typed_transform_origin(shape));
         }
-        style.without_zoom().value_text(property)
+        let value = style.value_text(property)?;
+        Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
     }
 
     fn zoom(&self, node: NodeId) -> f64 {

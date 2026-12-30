@@ -19,6 +19,9 @@ type Native = dyn Fn(&mut Vm, &Call) -> JsResult;
 pub type Op = fn(&mut Cx) -> JsResult;
 /// What `for (const [key, value] of object)` goes through.
 pub type Pairs = fn(&mut Cx) -> JsResult<Vec<(Value, Value)>>;
+/// Read just one entry of a live iterable. The final argument is true when
+/// only the key is needed and the value may be left undefined.
+pub type PairAt = fn(&mut Cx, usize, bool) -> JsResult<Option<(Value, Value)>>;
 
 pub enum Member {
     Const(&'static str, f64),
@@ -45,6 +48,7 @@ pub enum Member {
     /// `iterable<T>` on something indexed.
     IterableList,
     Iterable(Pairs),
+    IterableAt(PairAt),
     /// `for await` works on it, by calling this as `values`.
     AsyncIterable(Op),
     /// The same with the methods `entries`, `keys` and `values`, of which it calls
@@ -665,8 +669,9 @@ fn install_member(
         | Member::WithServiceWorkers(_)
         | Member::Secure(_) => {}
         Member::Iterable(pairs) | Member::SetLike(pairs) => {
-            install_iterable(vm, id, target, pairs, matches!(member, Member::SetLike(_)));
+            install_iterable(vm, id, target, Entries::All(pairs), matches!(member, Member::SetLike(_)));
         }
+        Member::IterableAt(at) => install_iterable(vm, id, target, Entries::At(at), false),
     }
 }
 
@@ -705,7 +710,22 @@ enum Part {
     Entries,
 }
 
-fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Pairs, is_set: bool) {
+#[derive(Clone, Copy)]
+enum Entries {
+    All(Pairs),
+    At(PairAt),
+}
+
+impl Entries {
+    fn get(self, cx: &mut Cx, index: usize, part: Part) -> JsResult<Option<(Value, Value)>> {
+        match self {
+            Self::All(pairs) => Ok(pairs(cx)?.get(index).copied()),
+            Self::At(at) => at(cx, index, part == Part::Keys),
+        }
+    }
+}
+
+fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Entries, is_set: bool) {
     let parts = [("entries", Part::Entries), ("keys", Part::Keys), ("values", Part::Values)];
     for (name, part) in parts {
         define(vm, target, name, 0, move |vm, call| {
@@ -724,7 +744,7 @@ fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Pairs, is_set
         let callback = cx.function(0)?;
         let (this, receiver) = (cx.this, cx.arg(1));
         let mut index = 0;
-        while let Some((key, value)) = pairs(&mut cx)?.get(index).copied() {
+        while let Some((key, value)) = pairs.get(&mut cx, index, Part::Entries)? {
             cx.vm.call(callback, receiver, &[value, key, this])?;
             index += 1;
         }
@@ -735,7 +755,7 @@ fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Pairs, is_set
 struct PairIterator {
     object: Value,
     index: Cell<usize>,
-    pairs: Pairs,
+    pairs: Entries,
     interface: u16,
     part: Part,
 }
@@ -746,7 +766,7 @@ impl HostData for PairIterator {
     }
 }
 
-fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Pairs, part: Part) -> JsResult {
+fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Entries, part: Part) -> JsResult {
     let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
     let window = world.window(vm);
     let known = window.iterators.borrow().get(&interface).copied();
@@ -766,7 +786,7 @@ fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Pairs, part:
                 let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
                 let mut cx =
                     Cx { vm, world, this: iterator.object, call: None, interface: iterator.interface };
-                let pair = (iterator.pairs)(&mut cx)?.get(iterator.index.get()).copied();
+                let pair = iterator.pairs.get(&mut cx, iterator.index.get(), iterator.part)?;
                 iterator.index.set(iterator.index.get() + 1);
                 let value = match (pair, iterator.part) {
                     (None, _) => Value::Undefined,

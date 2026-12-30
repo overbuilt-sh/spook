@@ -62,7 +62,9 @@ pub struct NamedColor {
 impl State for NamedColor {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.color_space.get());
-        for channel in self.channels.borrow().iter() {
+        let channels = self.channels.borrow();
+        tracer.add_bytes(channels.capacity() * size_of::<Value>());
+        for channel in channels.iter() {
             tracer.value(*channel);
         }
         tracer.value(self.alpha.get());
@@ -104,12 +106,8 @@ fn numeric_type(cx: &Cx, value: Value) -> Option<NumericType> {
     numeric::numeric_type(cx, &numeric)
 }
 
-fn accept_keyword(cx: &mut Cx, value: Value, role: Role) -> JsResult<Value> {
-    let matches_role = match role {
-        Role::Angle => true,
-        _ => is_none(cx, value),
-    };
-    if matches_role { Ok(value) } else { cx.throw("SyntaxError", "The keyword is not none") }
+fn accept_keyword(cx: &mut Cx, value: Value) -> JsResult<Value> {
+    if is_none(cx, value) { Ok(value) } else { cx.throw("SyntaxError", "The keyword is not none") }
 }
 
 fn rectify(cx: &mut Cx, value: Value, role: Role) -> JsResult<Value> {
@@ -132,7 +130,7 @@ fn rectify(cx: &mut Cx, value: Value, role: Role) -> JsResult<Value> {
         return Ok(value);
     }
     if value.is_object() && cx.is(value, "CSSKeywordValue") {
-        return accept_keyword(cx, value, role);
+        return accept_keyword(cx, value);
     }
     if let Some(number) = value.as_number() {
         if !number.is_finite() {
@@ -145,7 +143,7 @@ fn rectify(cx: &mut Cx, value: Value, role: Role) -> JsResult<Value> {
         };
     }
     let keyword = keyword_of(cx, value)?;
-    accept_keyword(cx, keyword, role)
+    accept_keyword(cx, keyword)
 }
 
 fn state(cx: &mut Cx, tag: ColorTag) -> JsResult<Rc<ColorValue>> {
@@ -236,11 +234,10 @@ constructor!(oklch_construct, ColorTag::OkLch, [Role::Percent, Role::Percent, Ro
 
 pub const CSSCOLOR_VALUE: Interface = interface("CSSColorValue")
     .extends("CSSStyleValue")
-    .everywhere()
     .members(&[InWindows(&Static("parse", 1, color_parse))]);
 
 pub const CSSRGB: Interface =
-    interface("CSSRGB").extends("CSSColorValue").everywhere().constructor(3, rgb_construct).members(&[
+    interface("CSSRGB").extends("CSSColorValue").constructor(3, rgb_construct).members(&[
         Attr("r", get_rgb_r, set_rgb_r),
         Attr("g", get_rgb_g, set_rgb_g),
         Attr("b", get_rgb_b, set_rgb_b),
@@ -248,7 +245,7 @@ pub const CSSRGB: Interface =
     ]);
 
 pub const CSSHSL: Interface =
-    interface("CSSHSL").extends("CSSColorValue").everywhere().constructor(3, hsl_construct).members(&[
+    interface("CSSHSL").extends("CSSColorValue").constructor(3, hsl_construct).members(&[
         Attr("h", get_hsl_h, set_hsl_h),
         Attr("s", get_hsl_s, set_hsl_s),
         Attr("l", get_hsl_l, set_hsl_l),
@@ -256,7 +253,7 @@ pub const CSSHSL: Interface =
     ]);
 
 pub const CSSHWB: Interface =
-    interface("CSSHWB").extends("CSSColorValue").everywhere().constructor(3, hwb_construct).members(&[
+    interface("CSSHWB").extends("CSSColorValue").constructor(3, hwb_construct).members(&[
         Attr("h", get_hwb_h, set_hwb_h),
         Attr("w", get_hwb_w, set_hwb_w),
         Attr("b", get_hwb_b, set_hwb_b),
@@ -264,7 +261,7 @@ pub const CSSHWB: Interface =
     ]);
 
 pub const CSSLAB: Interface =
-    interface("CSSLab").extends("CSSColorValue").everywhere().constructor(3, lab_construct).members(&[
+    interface("CSSLab").extends("CSSColorValue").constructor(3, lab_construct).members(&[
         Attr("l", get_lab_l, set_lab_l),
         Attr("a", get_lab_a, set_lab_a),
         Attr("b", get_lab_b, set_lab_b),
@@ -272,7 +269,7 @@ pub const CSSLAB: Interface =
     ]);
 
 pub const CSSLCH: Interface =
-    interface("CSSLCH").extends("CSSColorValue").everywhere().constructor(3, lch_construct).members(&[
+    interface("CSSLCH").extends("CSSColorValue").constructor(3, lch_construct).members(&[
         Attr("l", get_lch_l, set_lch_l),
         Attr("c", get_lch_c, set_lch_c),
         Attr("h", get_lch_h, set_lch_h),
@@ -280,7 +277,7 @@ pub const CSSLCH: Interface =
     ]);
 
 pub const CSSOKLAB: Interface =
-    interface("CSSOKLab").extends("CSSColorValue").everywhere().constructor(3, oklab_construct).members(&[
+    interface("CSSOKLab").extends("CSSColorValue").constructor(3, oklab_construct).members(&[
         Attr("l", get_oklab_l, set_oklab_l),
         Attr("a", get_oklab_a, set_oklab_a),
         Attr("b", get_oklab_b, set_oklab_b),
@@ -288,29 +285,22 @@ pub const CSSOKLAB: Interface =
     ]);
 
 pub const CSSOKLCH: Interface =
-    interface("CSSOKLCH").extends("CSSColorValue").everywhere().constructor(3, oklch_construct).members(&[
+    interface("CSSOKLCH").extends("CSSColorValue").constructor(3, oklch_construct).members(&[
         Attr("l", get_oklch_l, set_oklch_l),
         Attr("c", get_oklch_c, set_oklch_c),
         Attr("h", get_oklch_h, set_oklch_h),
         Attr("alpha", get_oklch_alpha, set_oklch_alpha),
     ]);
 
-fn keywordish(cx: &mut Cx, value: Value) -> JsResult<Value> {
-    if value.is_object() && cx.is(value, "CSSKeywordValue") {
-        Ok(value)
-    } else {
-        let text = cx.text(value)?;
-        new_keyword(cx, &text)
-    }
+fn named_channels(cx: &mut Cx, index: usize) -> JsResult<Vec<Value>> {
+    let channels = super::sequence(cx, index, |cx, item| rectify(cx, item, Role::RgbComp))?;
+    cx.vm.add_external_bytes(channels.capacity() * size_of::<Value>());
+    Ok(channels)
 }
 
 fn named_construct(cx: &mut Cx) -> JsResult {
-    let color_space = keywordish(cx, cx.arg(0))?;
-    let values = cx.vm.values_of(cx.arg(1))?;
-    let mut channels = Vec::with_capacity(values.len());
-    for value in values {
-        channels.push(rectify(cx, value, Role::Percent)?);
-    }
+    let color_space = keyword_of(cx, cx.arg(0))?;
+    let channels = named_channels(cx, 1)?;
     let alpha = if cx.has(2) {
         let arg = cx.arg(2);
         rectify(cx, arg, Role::Percent)?
@@ -330,7 +320,7 @@ fn named_space_get(cx: &mut Cx) -> JsResult {
 
 fn named_space_set(cx: &mut Cx) -> JsResult {
     let arg = cx.arg(0);
-    let value = keywordish(cx, arg)?;
+    let value = keyword_of(cx, arg)?;
     cx.state::<NamedColor>()?.color_space.set(value);
     Ok(Value::Undefined)
 }
@@ -341,11 +331,7 @@ fn named_channels_get(cx: &mut Cx) -> JsResult {
 }
 
 fn named_channels_set(cx: &mut Cx) -> JsResult {
-    let values = cx.vm.values_of(cx.arg(0))?;
-    let mut channels = Vec::with_capacity(values.len());
-    for value in values {
-        channels.push(rectify(cx, value, Role::Percent)?);
-    }
+    let channels = named_channels(cx, 0)?;
     cx.state::<NamedColor>()?.channels.replace(channels);
     Ok(Value::Undefined)
 }
@@ -362,7 +348,7 @@ fn named_alpha_set(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSCOLOR: Interface =
-    interface("CSSColor").extends("CSSColorValue").everywhere().constructor(2, named_construct).members(&[
+    interface("CSSColor").extends("CSSColorValue").constructor(2, named_construct).members(&[
         Attr("colorSpace", named_space_get, named_space_set),
         Attr("channels", named_channels_get, named_channels_set),
         Attr("alpha", named_alpha_get, named_alpha_set),
@@ -390,6 +376,23 @@ fn color_parse(cx: &mut Cx) -> JsResult {
         ColorExpr::Lch { l, c, h, alpha } => (ColorTag::Lch, [l, c, h, alpha]),
         ColorExpr::OkLab { l, a, b, alpha } => (ColorTag::OkLab, [l, a, b, alpha]),
         ColorExpr::OkLch { l, c, h, alpha } => (ColorTag::OkLch, [l, c, h, alpha]),
+        ColorExpr::Color { space, channels, alpha } => {
+            let color_space = new_keyword(cx, space)?;
+            let channels = channels
+                .iter()
+                .map(|channel| expression_channel(cx, channel))
+                .collect::<JsResult<Vec<_>>>()?;
+            let alpha = expression_channel(cx, alpha)?;
+            cx.vm.add_external_bytes(channels.capacity() * size_of::<Value>());
+            return cx.create(
+                "CSSColor",
+                NamedColor {
+                    color_space: Cell::new(color_space),
+                    channels: RefCell::new(channels),
+                    alpha: Cell::new(alpha),
+                },
+            );
+        }
         ColorExpr::Keyword(name) => return new_keyword(cx, name),
     };
     let mut channels = [Value::Undefined; 4];
@@ -399,13 +402,8 @@ fn color_parse(cx: &mut Cx) -> JsResult {
     cx.create(tag.interface(), ColorValue { tag, channels: channels.map(Cell::new) })
 }
 
-fn channel_text(cx: &Cx, value: Value) -> String {
-    style_value_text(cx, value).unwrap_or_default()
-}
-
 fn alpha_is_full(cx: &Cx, value: Value) -> bool {
-    if let Some(numeric) = numeric::numeric_of(cx, value)
-        && let numeric::Numeric::Unit(unit) = numeric
+    if let Some(numeric::Numeric::Unit(unit)) = numeric::numeric_of(cx, value)
         && unit.unit == "percent"
     {
         return unit.value.get() == 100.0;
@@ -413,66 +411,56 @@ fn alpha_is_full(cx: &Cx, value: Value) -> bool {
     false
 }
 
-pub(crate) fn color_text(cx: &Cx, color: &ColorValue) -> String {
-    let name = color.tag.name();
-    let channels = &color.channels;
-    let alpha = channels[3].get();
-    let full = alpha_is_full(cx, alpha);
-    match color.tag {
-        ColorTag::Rgb | ColorTag::Hsl => {
-            let prefix = if full {
-                name
-            } else {
-                match color.tag {
-                    ColorTag::Rgb => "rgba",
-                    _ => "hsla",
-                }
-            };
-            let mut values = vec![
-                channel_text(cx, channels[0].get()),
-                channel_text(cx, channels[1].get()),
-                channel_text(cx, channels[2].get()),
-            ];
-            if !full {
-                values.push(channel_text(cx, alpha));
-            }
-            format!("{prefix}({})", values.join(", "))
-        }
-        ColorTag::Hwb => {
-            let mut text = format!(
-                "hwb({} {} {})",
-                channel_text(cx, channels[0].get()),
-                channel_text(cx, channels[1].get()),
-                channel_text(cx, channels[2].get())
-            );
-            if !full {
-                text = format!(
-                    "hwb({} {} {} / {})",
-                    channel_text(cx, channels[0].get()),
-                    channel_text(cx, channels[1].get()),
-                    channel_text(cx, channels[2].get()),
-                    channel_text(cx, alpha)
-                );
-            }
-            text
-        }
-        _ => {
-            let mut text = format!(
-                "{name}({} {} {})",
-                channel_text(cx, channels[0].get()),
-                channel_text(cx, channels[1].get()),
-                channel_text(cx, channels[2].get())
-            );
-            if !full {
-                text = format!(
-                    "{name}({} {} {} / {})",
-                    channel_text(cx, channels[0].get()),
-                    channel_text(cx, channels[1].get()),
-                    channel_text(cx, channels[2].get()),
-                    channel_text(cx, alpha)
-                );
-            }
-            text
+pub(super) fn named_text(cx: &Cx, color: &NamedColor) -> Option<String> {
+    let space = style_value_text(cx, color.color_space.get())?;
+    let mut text = format!("color({space}");
+    for channel in color.channels.borrow().iter() {
+        text.push(' ');
+        text.push_str(&style_value_text(cx, *channel)?);
+        if text.len() > super::MAX_TEXT_BYTES {
+            return None;
         }
     }
+    let alpha = color.alpha.get();
+    if !alpha_is_full(cx, alpha) {
+        text.push_str(" / ");
+        text.push_str(&style_value_text(cx, alpha)?);
+    }
+    text.push(')');
+    (text.len() <= super::MAX_TEXT_BYTES).then_some(text)
+}
+
+pub(super) fn color_text(cx: &Cx, color: &ColorValue) -> Option<String> {
+    let name = color.tag.name();
+    let [a, b, c, alpha] = color.channels.each_ref().map(Cell::get);
+    let full = alpha_is_full(cx, alpha);
+    // Comma syntax cannot represent missing channels, mixed RGB units, or
+    // unitless saturation/lightness. Preserve those with modern syntax.
+    let percent = |value| numeric_type(cx, value).is_some_and(|kind| kind.matches_percentage());
+    let legacy = ![a, b, c, alpha].into_iter().any(|value| is_none(cx, value))
+        && match color.tag {
+            ColorTag::Rgb => percent(a) == percent(b) && percent(a) == percent(c),
+            ColorTag::Hsl => percent(b) && percent(c),
+            _ => false,
+        };
+    let mut text = name.to_owned();
+    if legacy && !full {
+        text.push('a');
+    }
+    text.push('(');
+    for (index, channel) in [a, b, c].into_iter().enumerate() {
+        if index != 0 {
+            text.push_str(if legacy { ", " } else { " " });
+        }
+        text.push_str(&style_value_text(cx, channel)?);
+        if text.len() > super::MAX_TEXT_BYTES {
+            return None;
+        }
+    }
+    if !full {
+        text.push_str(if legacy { ", " } else { " / " });
+        text.push_str(&style_value_text(cx, alpha)?);
+    }
+    text.push(')');
+    (text.len() <= super::MAX_TEXT_BYTES).then_some(text)
 }

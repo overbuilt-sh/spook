@@ -4,7 +4,65 @@
 //! Numbers, units and their types, and how a CSS math expression is read
 //! into a tree.
 
-use crate::syntax::{Cursor, Token, tokenize};
+use crate::syntax::{Cursor, Token, tokenize_bounded};
+use crate::values::transform::Transform;
+use crate::{ComputedStyle, LengthPercentage};
+
+// Match the cascade's bound on expanded CSS values.
+pub const MAX_COMPONENTS: usize = crate::cascade::MAX_TOKENS;
+pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+
+fn tokens_for_value(text: &str) -> Option<Vec<Token>> {
+    if text.len() > MAX_TEXT_BYTES {
+        return None;
+    }
+    tokenize_bounded(text, MAX_COMPONENTS)
+}
+
+/// Validate Typed OM inputs with the same grammar as style declarations.
+pub fn specified_value(property: &str, text: &str) -> Option<String> {
+    let mut tokens = tokens_for_value(text)?;
+    if property.starts_with("--") {
+        // The end of this value closes any open blocks. Keep a subsequent
+        // declaration outside them when writing an inline style attribute.
+        crate::cssom::close(&mut tokens);
+        if tokens.len() > MAX_COMPONENTS {
+            return None;
+        }
+    }
+    crate::cssom::value_from_tokens(property, &tokens)
+}
+
+impl ComputedStyle {
+    /// Keep individual functions (including unresolved percentages). A used
+    /// `matrix()` would require a box and discard the component types.
+    pub fn typed_transform(&self) -> Option<String> {
+        let list = &self.transform.as_ref()?.list;
+        if list.is_empty() {
+            return None;
+        }
+        let names = list
+            .iter()
+            .map(|item| match item {
+                Transform::Rotate([0.0, 0.0, 1.0], _) => "rotate".to_owned(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>();
+        crate::cssom::transform_functions(list, &names)
+    }
+
+    pub fn typed_transform_origin(&self, svg_shape: bool) -> String {
+        let Some([x, y, z]) = self.transform.as_ref().and_then(|style| style.origin.as_ref()) else {
+            return if svg_shape { "0px 0px" } else { "50% 50%" }.to_owned();
+        };
+        let text = crate::cssom::length_text;
+        if *z == LengthPercentage::ZERO {
+            format!("{} {}", text(x), text(y))
+        } else {
+            format!("{} {} {}", text(x), text(y), text(z))
+        }
+    }
+}
 
 /// The base types of numeric values, in the order the specification gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,20 +141,21 @@ impl NumericType {
                 continue;
             }
             let base = if unit == "percent" { Base::Percent } else { unit_base(unit)? };
-            result.powers[base.index()] += power;
+            result.set(base, result.exponent(base).checked_add(*power)?);
         }
         Some(result)
     }
 
     /// Apply a percent hint to a type that has none.
-    fn apply_hint(&mut self, hint: Base) {
+    fn apply_hint(&mut self, hint: Base) -> Option<()> {
         self.percent_hint = Some(hint);
         if hint != Base::Percent {
             let percent = self.exponent(Base::Percent);
-            let grown = self.exponent(hint) + percent;
+            let grown = self.exponent(hint).checked_add(percent)?;
             self.set(hint, grown);
             self.set(Base::Percent, 0);
         }
+        Some(())
     }
 
     fn same_entries(&self, other: &Self) -> bool {
@@ -113,12 +172,12 @@ impl NumericType {
         if let Some(hint) = self.percent_hint
             && other.percent_hint.is_none()
         {
-            other.apply_hint(hint);
+            other.apply_hint(hint)?;
         }
         if let Some(hint) = other.percent_hint
             && self.percent_hint.is_none()
         {
-            self.apply_hint(hint);
+            self.apply_hint(hint)?;
         }
         if self.same_entries(&other) {
             return Some(self);
@@ -138,10 +197,10 @@ impl NumericType {
                 }
                 let (mut a, mut b) = (self, other);
                 if a.percent_hint.is_none() {
-                    a.apply_hint(hint);
+                    a.apply_hint(hint)?;
                 }
                 if b.percent_hint.is_none() {
-                    b.apply_hint(hint);
+                    b.apply_hint(hint)?;
                 }
                 if a.percent_hint == Some(hint) && b.percent_hint == Some(hint) && a.same_entries(&b) {
                     return Some(a);
@@ -161,28 +220,28 @@ impl NumericType {
         if let Some(hint) = self.percent_hint
             && other.percent_hint.is_none()
         {
-            other.apply_hint(hint);
+            other.apply_hint(hint)?;
         }
         if let Some(hint) = other.percent_hint
             && self.percent_hint.is_none()
         {
-            self.apply_hint(hint);
+            self.apply_hint(hint)?;
         }
         let mut result = self;
         for base in Base::ALL {
             let power = other.exponent(base);
             if power != 0 {
-                result.set(base, result.exponent(base) + power);
+                result.set(base, result.exponent(base).checked_add(power)?);
             }
         }
         Some(result)
     }
 
-    pub fn invert(mut self) -> Self {
+    pub fn invert(mut self) -> Option<Self> {
         for base in Base::ALL {
-            self.set(base, -self.exponent(base));
+            self.set(base, self.exponent(base).checked_neg()?);
         }
-        self
+        Some(self)
     }
 
     pub fn has_no_entries(&self) -> bool {
@@ -209,7 +268,7 @@ impl NumericType {
     }
 
     pub fn matches_number(&self) -> bool {
-        self.has_no_entries()
+        self.has_no_entries() && self.percent_hint.is_none()
     }
 
     pub fn matches_percentage(&self) -> bool {
@@ -341,7 +400,7 @@ impl MathExpr {
                 lower.numeric_type()?.add_type(value.numeric_type()?)?.add_type(upper.numeric_type()?)?
             }
             Self::Negate(inner) => inner.numeric_type()?,
-            Self::Invert(inner) => inner.numeric_type()?.invert(),
+            Self::Invert(inner) => inner.numeric_type()?.invert()?,
         })
     }
 }
@@ -352,7 +411,8 @@ fn number_token(token: &Token) -> Option<(f64, String)> {
         Token::Percentage(n) => Some((f64::from(*n), "percent".to_owned())),
         Token::Dimension(n, unit) => {
             let unit = unit.to_ascii_lowercase();
-            valid_unit(&unit).then_some((f64::from(*n), unit))
+            unit_base(&unit)?;
+            Some((f64::from(*n), unit))
         }
         _ => None,
     }
@@ -360,11 +420,16 @@ fn number_token(token: &Token) -> Option<(f64, String)> {
 
 /// Parses a numeric value or math function from a string.
 pub fn parse_numeric_text(text: &str) -> Option<MathExpr> {
-    let tokens = tokenize(text);
+    let tokens = tokens_for_value(text)?;
     let mut cursor = Cursor::new(&tokens);
     cursor.trim();
+    // Parentheses and math constants are only terms inside a calculation.
+    if matches!(cursor.peek(), Some(Token::Ident(_) | Token::OpenParen)) {
+        return None;
+    }
     let result = value(&mut cursor, 0)?;
     cursor.trim();
+    result.numeric_type()?;
     cursor.is_empty().then_some(result)
 }
 
@@ -380,7 +445,7 @@ fn value(cursor: &mut Cursor, depth: usize) -> Option<MathExpr> {
             cursor.next();
             Some(MathExpr::Unit { value: n, unit })
         }
-        Token::Ident(name) => {
+        Token::Ident(name) if depth > 0 => {
             let lower = name.to_ascii_lowercase();
             let n = match lower.as_str() {
                 "pi" => std::f64::consts::PI,
@@ -399,12 +464,14 @@ fn value(cursor: &mut Cursor, depth: usize) -> Option<MathExpr> {
             let body = cursor.block(&Token::CloseParen);
             math_function(&lower, body, depth + 1)
         }
-        Token::OpenParen => {
+        Token::OpenParen if depth > 0 => {
             cursor.next();
             let body = cursor.block(&Token::CloseParen);
             let mut inner = body;
             inner.trim();
-            expr(&mut inner, depth + 1)
+            let result = expr(&mut inner, depth + 1)?;
+            inner.trim();
+            inner.is_empty().then_some(result)
         }
         _ => None,
     }
@@ -481,15 +548,19 @@ fn expr(cursor: &mut Cursor, depth: usize) -> Option<MathExpr> {
     let mut saw_operator = false;
     loop {
         let mut ahead = *cursor;
-        ahead.skip_whitespace();
+        if !ahead.skip_whitespace() {
+            break;
+        }
         let subtract = match ahead.peek() {
             Some(Token::Delim('+')) => false,
             Some(Token::Delim('-')) => true,
             _ => break,
         };
         ahead.next();
-        ahead.skip_whitespace();
-        let Some(rhs) = product(&mut ahead, depth) else { break };
+        if !ahead.skip_whitespace() {
+            return None;
+        }
+        let rhs = product(&mut ahead, depth)?;
         *cursor = ahead;
         saw_operator = true;
         terms.push(wrap_negate(rhs, subtract));
@@ -616,7 +687,6 @@ fn make_product(operands: Vec<MathExpr>) -> MathExpr {
         match powers.as_slice() {
             [] => return MathExpr::unit(coefficient, "number"),
             [(unit, 1)] => return MathExpr::unit(coefficient, unit),
-            [(unit, -1)] => return MathExpr::Invert(Box::new(MathExpr::unit(coefficient, unit))),
             _ => {}
         }
     }
@@ -633,18 +703,9 @@ fn add_power(powers: &mut Vec<(String, i32)>, unit: &str, delta: i32) {
     }
 }
 
-/// Parses a numeric value from tokens already checked by the property parser.
-pub fn numeric_from_tokens(tokens: &[Token]) -> Option<MathExpr> {
-    let mut cursor = Cursor::new(tokens);
-    cursor.trim();
-    let result = value(&mut cursor, 0)?;
-    cursor.trim();
-    cursor.is_empty().then_some(result)
-}
-
 /// The identifier of a value that is just one identifier.
 pub fn single_ident(text: &str) -> Option<String> {
-    let tokens = tokenize(text);
+    let tokens = tokens_for_value(text)?;
     let mut cursor = Cursor::new(&tokens);
     cursor.trim();
     let Token::Ident(name) = cursor.next()?.clone() else { return None };
@@ -691,7 +752,7 @@ pub enum TransformExpr {
     Perspective { length: Option<MathExpr> },
 }
 
-fn transform_args(mut body: Cursor, depth: usize) -> Option<Vec<MathExpr>> {
+fn transform_args(mut body: Cursor) -> Option<Vec<MathExpr>> {
     body.trim();
     if body.is_empty() {
         return None;
@@ -699,7 +760,7 @@ fn transform_args(mut body: Cursor, depth: usize) -> Option<Vec<MathExpr>> {
     let mut args = Vec::new();
     for mut part in body.split_commas() {
         part.trim();
-        let parsed = value(&mut part, depth)?;
+        let parsed = value(&mut part, 0)?;
         part.trim();
         if !part.is_empty() {
             return None;
@@ -716,9 +777,57 @@ fn as_number(expr: &MathExpr) -> Option<f64> {
     }
 }
 
+// CSS permits bare zero in length and angle slots. Typed OM requires the
+// corresponding dimension, including when the value was read from a rule.
+fn dimension(expr: &mut MathExpr, unit: &str, matches: fn(&NumericType) -> bool) -> Option<()> {
+    if as_number(expr) == Some(0.0) {
+        *expr = MathExpr::unit(0.0, unit);
+    }
+    matches(&expr.numeric_type()?).then_some(())
+}
+
+fn check_transform(expr: &mut TransformExpr) -> Option<()> {
+    let angle = |value: &mut MathExpr| dimension(value, "deg", NumericType::matches_angle);
+    let length = |value: &mut MathExpr| dimension(value, "px", NumericType::matches_length);
+    match expr {
+        TransformExpr::Translate { x, y, z } => {
+            dimension(x, "px", NumericType::matches_length_percentage)?;
+            dimension(y, "px", NumericType::matches_length_percentage)?;
+            if let Some(z) = z {
+                length(z)?;
+            }
+        }
+        TransformExpr::Rotate { x, y, z, angle: a, .. } => {
+            for axis in [x, y, z] {
+                axis.numeric_type()?.matches_number().then_some(())?;
+            }
+            angle(a)?;
+        }
+        TransformExpr::Scale { x, y, z } => {
+            for scale in [x, y].into_iter().chain(z.iter_mut()) {
+                if let MathExpr::Unit { value, unit } = scale
+                    && unit == "percent"
+                {
+                    *scale = MathExpr::unit(*value / 100.0, "number");
+                }
+                scale.numeric_type()?.matches_number().then_some(())?;
+            }
+        }
+        TransformExpr::Skew { ax, ay } => {
+            angle(ax)?;
+            angle(ay)?;
+        }
+        TransformExpr::SkewX { ax } => angle(ax)?,
+        TransformExpr::SkewY { ay } => angle(ay)?,
+        TransformExpr::Perspective { length: Some(value) } => length(value)?,
+        TransformExpr::Perspective { length: None } | TransformExpr::Matrix { .. } => {}
+    }
+    Some(())
+}
+
 /// Parses a transform list from its normalized CSS text.
 pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
-    let tokens = tokenize(text);
+    let tokens = tokens_for_value(text)?;
     let mut cursor = Cursor::new(&tokens);
     cursor.trim();
     let mut list = Vec::new();
@@ -730,8 +839,12 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
         let Token::Function(name) = cursor.next()?.clone() else { return None };
         let body = cursor.block(&Token::CloseParen);
         let name = name.to_ascii_lowercase();
-        let args = transform_args(body, 1);
-        let parsed = match name.as_str() {
+        let args = transform_args(body);
+        let one = || match args.as_deref()? {
+            [arg] => Some(arg.clone()),
+            _ => None,
+        };
+        let mut parsed = match name.as_str() {
             "matrix" => {
                 let numbers = args?.iter().map(as_number).collect::<Option<Vec<_>>>()?;
                 if numbers.len() != 6 {
@@ -766,15 +879,15 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
                 }
             }
             "translatex" => {
-                TransformExpr::Translate { x: args?.first()?.clone(), y: MathExpr::unit(0.0, "px"), z: None }
+                TransformExpr::Translate { x: one()?, y: MathExpr::unit(0.0, "px"), z: None }
             }
             "translatey" => {
-                TransformExpr::Translate { x: MathExpr::unit(0.0, "px"), y: args?.first()?.clone(), z: None }
+                TransformExpr::Translate { x: MathExpr::unit(0.0, "px"), y: one()?, z: None }
             }
             "translatez" => TransformExpr::Translate {
                 x: MathExpr::unit(0.0, "px"),
                 y: MathExpr::unit(0.0, "px"),
-                z: Some(args?.first()?.clone()),
+                z: Some(one()?),
             },
             "translate3d" => {
                 let args = args?;
@@ -792,15 +905,15 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
                 }
             }
             "scalex" => {
-                TransformExpr::Scale { x: args?.first()?.clone(), y: MathExpr::unit(1.0, "number"), z: None }
+                TransformExpr::Scale { x: one()?, y: MathExpr::unit(1.0, "number"), z: None }
             }
             "scaley" => {
-                TransformExpr::Scale { x: MathExpr::unit(1.0, "number"), y: args?.first()?.clone(), z: None }
+                TransformExpr::Scale { x: MathExpr::unit(1.0, "number"), y: one()?, z: None }
             }
             "scalez" => TransformExpr::Scale {
                 x: MathExpr::unit(1.0, "number"),
                 y: MathExpr::unit(1.0, "number"),
-                z: Some(args?.first()?.clone()),
+                z: Some(one()?),
             },
             "scale3d" => {
                 let args = args?;
@@ -813,28 +926,28 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
                 x: MathExpr::unit(0.0, "number"),
                 y: MathExpr::unit(0.0, "number"),
                 z: MathExpr::unit(1.0, "number"),
-                angle: args?.first()?.clone(),
+                angle: one()?,
                 is_2d: true,
             },
             "rotatex" => TransformExpr::Rotate {
                 x: MathExpr::unit(1.0, "number"),
                 y: MathExpr::unit(0.0, "number"),
                 z: MathExpr::unit(0.0, "number"),
-                angle: args?.first()?.clone(),
+                angle: one()?,
                 is_2d: false,
             },
             "rotatey" => TransformExpr::Rotate {
                 x: MathExpr::unit(0.0, "number"),
                 y: MathExpr::unit(1.0, "number"),
                 z: MathExpr::unit(0.0, "number"),
-                angle: args?.first()?.clone(),
+                angle: one()?,
                 is_2d: false,
             },
             "rotatez" => TransformExpr::Rotate {
                 x: MathExpr::unit(0.0, "number"),
                 y: MathExpr::unit(0.0, "number"),
                 z: MathExpr::unit(1.0, "number"),
-                angle: args?.first()?.clone(),
+                angle: one()?,
                 is_2d: false,
             },
             "rotate3d" => {
@@ -858,8 +971,8 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
                     _ => return None,
                 }
             }
-            "skewx" => TransformExpr::SkewX { ax: args?.first()?.clone() },
-            "skewy" => TransformExpr::SkewY { ay: args?.first()?.clone() },
+            "skewx" => TransformExpr::SkewX { ax: one()? },
+            "skewy" => TransformExpr::SkewY { ay: one()? },
             "perspective" => {
                 let mut raw = body;
                 raw.trim();
@@ -883,9 +996,10 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
             }
             _ => return None,
         };
+        check_transform(&mut parsed)?;
         list.push(parsed);
     }
-    Some(list)
+    (!list.is_empty()).then_some(list)
 }
 
 /// One channel as written in a color function.
@@ -907,6 +1021,7 @@ pub enum ColorExpr {
     Lch { l: ColorChannel, c: ColorChannel, h: ColorChannel, alpha: ColorChannel },
     OkLab { l: ColorChannel, a: ColorChannel, b: ColorChannel, alpha: ColorChannel },
     OkLch { l: ColorChannel, c: ColorChannel, h: ColorChannel, alpha: ColorChannel },
+    Color { space: String, channels: [ColorChannel; 3], alpha: ColorChannel },
     Keyword(String),
 }
 
@@ -984,15 +1099,6 @@ fn color_parts(mut body: Cursor) -> Option<Vec<ColorChannel>> {
     (parts.len() == 3 || parts.len() == 4).then_some(parts)
 }
 
-fn color_alpha(part: ColorChannel) -> ColorChannel {
-    match part {
-        ColorChannel::Number(n) => ColorChannel::Percent(n * 100.0),
-        ColorChannel::Percent(p) => ColorChannel::Percent(p),
-        ColorChannel::None => ColorChannel::None,
-        ColorChannel::Angle(_, _) => ColorChannel::Angle(0.0, "deg".to_owned()),
-    }
-}
-
 fn hue(part: ColorChannel) -> ColorChannel {
     match part {
         ColorChannel::Number(n) => ColorChannel::Angle(n, "deg".to_owned()),
@@ -1003,34 +1109,15 @@ fn hue(part: ColorChannel) -> ColorChannel {
 /// Reads text as a single CSS color for CSSColorValue.parse.
 pub fn parse_color(text: &str) -> Option<ColorExpr> {
     use crate::values::{Color, is_system_color};
-    let tokens = tokenize(text.trim());
+    let tokens = tokens_for_value(text)?;
     let mut cursor = Cursor::new(&tokens);
     cursor.trim();
-    let token = cursor.peek()?.clone();
-    match token {
-        Token::Ident(name) => {
-            if is_system_color(&name) {
-                cursor.next();
-                cursor.trim();
-                return cursor.is_empty().then(|| ColorExpr::Keyword(name.to_ascii_lowercase()));
-            }
-            let color = Color::from_css(text)?;
-            cursor.next();
-            cursor.trim();
-            if !cursor.is_empty() {
-                return None;
-            }
-            Some(ColorExpr::Rgb {
-                r: ColorChannel::Number(f64::from(color.r)),
-                g: ColorChannel::Number(f64::from(color.g)),
-                b: ColorChannel::Number(f64::from(color.b)),
-                alpha: ColorChannel::Percent(f64::from(color.a) / 255.0 * 100.0),
-            })
+    match cursor.peek()? {
+        Token::Ident(name) if is_system_color(name) || name.eq_ignore_ascii_case("currentcolor") => {
+            (cursor.tokens().len() == 1).then(|| ColorExpr::Keyword(name.to_ascii_lowercase()))
         }
-        Token::Hash(_) => {
-            let color = Color::from_css(text)?;
-            cursor.next();
-            cursor.trim();
+        Token::Ident(_) | Token::Hash(_) => {
+            let color = Color::parse(&mut cursor)?;
             if !cursor.is_empty() {
                 return None;
             }
@@ -1042,19 +1129,41 @@ pub fn parse_color(text: &str) -> Option<ColorExpr> {
             })
         }
         Token::Function(name) => {
+            // Validate the syntax and the allowed dimensions with the same
+            // parser that consumes declarations. Preserve the original units.
+            let mut check = cursor;
+            Color::parse(&mut check)?;
+            if !check.is_empty() {
+                return None;
+            }
             cursor.next();
-            let body = cursor.block(&Token::CloseParen);
+            let mut body = cursor.block(&Token::CloseParen);
             cursor.trim();
             if !cursor.is_empty() {
                 return None;
             }
+            let space = if name == "color" {
+                body.skip_whitespace();
+                let Token::Ident(space) = body.next()? else { return None };
+                Some(space.to_ascii_lowercase())
+            } else {
+                None
+            };
             let parts = color_parts(body)?;
             let alpha = match parts.get(3).cloned() {
-                Some(part) => color_alpha(part),
+                Some(ColorChannel::Number(n)) => ColorChannel::Percent(n.clamp(0.0, 1.0) * 100.0),
+                Some(ColorChannel::Percent(n)) => ColorChannel::Percent(n.clamp(0.0, 100.0)),
+                Some(ColorChannel::None) => ColorChannel::None,
+                Some(ColorChannel::Angle(..)) => return None,
                 None => ColorChannel::Percent(100.0),
             };
             let channel = |index: usize| parts.get(index).cloned();
-            match name.to_ascii_lowercase().as_str() {
+            match name.as_str() {
+                "color" => Some(ColorExpr::Color {
+                    space: space?,
+                    channels: [channel(0)?, channel(1)?, channel(2)?],
+                    alpha,
+                }),
                 "rgb" | "rgba" => {
                     Some(ColorExpr::Rgb { r: channel(0)?, g: channel(1)?, b: channel(2)?, alpha })
                 }
@@ -1063,9 +1172,11 @@ pub fn parse_color(text: &str) -> Option<ColorExpr> {
                 }
                 "hwb" => Some(ColorExpr::Hwb { h: hue(channel(0)?), w: channel(1)?, b: channel(2)?, alpha }),
                 "lab" => Some(ColorExpr::Lab { l: channel(0)?, a: channel(1)?, b: channel(2)?, alpha }),
-                "lch" => Some(ColorExpr::Lch { l: channel(0)?, c: channel(1)?, h: channel(2)?, alpha }),
+                "lch" => Some(ColorExpr::Lch { l: channel(0)?, c: channel(1)?, h: hue(channel(2)?), alpha }),
                 "oklab" => Some(ColorExpr::OkLab { l: channel(0)?, a: channel(1)?, b: channel(2)?, alpha }),
-                "oklch" => Some(ColorExpr::OkLch { l: channel(0)?, c: channel(1)?, h: channel(2)?, alpha }),
+                "oklch" => {
+                    Some(ColorExpr::OkLch { l: channel(0)?, c: channel(1)?, h: hue(channel(2)?), alpha })
+                }
                 _ => None,
             }
         }
@@ -1073,26 +1184,28 @@ pub fn parse_color(text: &str) -> Option<ColorExpr> {
     }
 }
 
-/// Splits a property value at top-level commas, trimmed.
-pub fn split_value_list(text: &str) -> Vec<String> {
-    let tokens = tokenize(text);
+/// Splits a property value at top-level commas, or spaces for filter lists.
+pub fn split_value_list(text: &str, spaces: bool) -> Option<Vec<String>> {
+    let tokens = tokens_for_value(text)?;
     let mut cursor = Cursor::new(&tokens);
     let mut parts = Vec::new();
+    let separator = if spaces { Token::Whitespace } else { Token::Comma };
     loop {
-        let part = cursor.take_until(|t| *t == Token::Comma);
-        let mut part = part;
+        let mut part = cursor.take_until(|t| *t == separator);
         part.trim();
-        parts.push(crate::cssom::write_tokens(part.tokens()));
+        if !part.is_empty() {
+            parts.push(crate::cssom::write_tokens(part.tokens()));
+        }
         if cursor.next().is_none() {
             break;
         }
     }
-    parts
+    Some(parts)
 }
 
 /// Reads CSS component values into the pieces of a CSSUnparsedValue.
 pub fn parse_unparsed(text: &str) -> Option<Vec<UnparsedPart>> {
-    let tokens = tokenize(text);
+    let tokens = tokens_for_value(text)?;
     parse_unparsed_tokens(&tokens, 0)
 }
 
@@ -1221,5 +1334,101 @@ mod tests {
         assert!(matches!(parsed, MathExpr::Sum(items) if items.len() == 2));
         let parsed = parse_numeric_text("calc(1px + 1in)").unwrap();
         assert_eq!(parsed, MathExpr::Sum(vec![MathExpr::unit(97.0, "px")]));
+    }
+
+    #[test]
+    fn calculations_check_types_and_consume_the_entire_expression() {
+        let expr = parse_numeric_text("clamp(0px, 20% - 1em, 50px)").unwrap();
+        assert!(expr.numeric_type().unwrap().matches_length_percentage());
+        for text in [
+            "pi",
+            "(1px)",
+            "1number",
+            "1percent",
+            "calc(1px + 2s)",
+            "calc(1px+ 2px)",
+            "calc((1px 2px) + 1px)",
+            "max(1px, 2px,)",
+        ] {
+            assert_eq!(parse_numeric_text(text), None, "{text}");
+        }
+        let angle = parse_numeric_text("calc(pi * 1rad)").unwrap();
+        assert!(angle.numeric_type().unwrap().matches_angle());
+    }
+
+    #[test]
+    fn powers_do_not_wrap_or_panic() {
+        let max = NumericType::from_units(&[("px".into(), i32::MAX)]).unwrap();
+        let min = NumericType::from_units(&[("s".into(), i32::MIN)]).unwrap();
+        assert_eq!(max.multiply(NumericType::from_unit("em").unwrap()), None);
+        assert_eq!(min.invert(), None);
+        assert!(NumericType::from_units(&[("in".into(), i32::MAX), ("cm".into(), 1)]).is_none());
+    }
+
+    #[test]
+    fn nested_calculations_and_fallbacks_are_bounded() {
+        let nested = |start: &str| format!("{}1px{}", start.repeat(1000), ")".repeat(1000));
+        assert!(parse_numeric_text(&nested("calc(")).is_none());
+        assert!(parse_unparsed(&nested("var(--size, ")).is_none());
+        let parts = parse_unparsed("var(--Size, var(--Fallback, 4px))").unwrap();
+        let [UnparsedPart::Variable { name, fallback: Some(fallback) }] = parts.as_slice() else {
+            panic!("expected the outer var()")
+        };
+        assert_eq!(name, "--Size");
+        let inner = fallback.last();
+        assert!(matches!(inner, Some(UnparsedPart::Variable { name, .. }) if name == "--Fallback"));
+    }
+
+    #[test]
+    fn typed_inputs_stop_at_the_component_limit() {
+        let at_limit = ",".repeat(MAX_COMPONENTS);
+        assert!(specified_value("--steps", &at_limit).is_some());
+        let too_long = format!("{at_limit},");
+        assert!(specified_value("--steps", &too_long).is_none());
+        assert!(parse_unparsed(&too_long).is_none());
+        assert!(split_value_list(&too_long, false).is_none());
+        assert_eq!(specified_value("--tag", "item([1").as_deref(), Some("item([1])"));
+        assert_eq!(specified_value("--tag", "1; color: blue"), None);
+    }
+
+    #[test]
+    fn list_separators_only_split_at_the_top_level() {
+        let values = split_value_list("one, fn(2, 3), \"four, five\"", false).unwrap();
+        assert_eq!(values, ["one", "fn(2, 3)", "\"four, five\""]);
+        let values = split_value_list("blur(1px) drop-shadow(1px 2px black)", true).unwrap();
+        assert_eq!(values, ["blur(1px)", "drop-shadow(1px 2px black)"]);
+    }
+
+    #[test]
+    fn transforms_require_the_correct_arity_and_dimensions() {
+        let transforms = parse_transform_list("translate(0, 25%) rotate(0) scale(50%)").unwrap();
+        assert_eq!(
+            transforms[0],
+            TransformExpr::Translate {
+                x: MathExpr::unit(0.0, "px"),
+                y: MathExpr::unit(25.0, "percent"),
+                z: None
+            }
+        );
+        let TransformExpr::Rotate { angle, .. } = &transforms[1] else { panic!("expected rotate") };
+        let TransformExpr::Scale { x, .. } = &transforms[2] else { panic!("expected scale") };
+        assert_eq!(angle, &MathExpr::unit(0.0, "deg"));
+        assert_eq!(x, &MathExpr::unit(0.5, "number"));
+        let invalid =
+            ["rotate(1px)", "rotate(1deg, 2deg)", "translateX(5s)", "translateZ(50%)", "scaleX(1, 2)"];
+        for text in invalid {
+            assert!(parse_transform_list(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn color_channels_and_alpha_use_css_grammar() {
+        for text in ["rgb(1deg 2 3)", "hsl(25% 50% 50%)", "hwb(20, 0%, 0%)", "rgb(1 2 3 / 90deg)"] {
+            assert_eq!(parse_color(text), None, "{text}");
+        }
+        let color = parse_color("color(display-p3 1 0 0 / 50%)").unwrap();
+        let ColorExpr::Color { space, alpha, .. } = color else { panic!("expected color()") };
+        assert_eq!(space, "display-p3");
+        assert_eq!(alpha, ColorChannel::Percent(50.0));
     }
 }

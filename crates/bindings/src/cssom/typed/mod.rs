@@ -23,7 +23,30 @@ pub use value::{
 };
 
 use crate::webidl::Cx;
-use spook_js::Value;
+use spook_css::typed::{MAX_COMPONENTS, MAX_TEXT_BYTES};
+use spook_js::{JsResult, Value};
+
+/// Apply Web IDL conversion while iterating so that a failing element stops
+/// iteration, and check the bound before allocating another slot.
+fn sequence<T>(
+    cx: &mut Cx,
+    index: usize,
+    mut convert: impl FnMut(&mut Cx, Value) -> JsResult<T>,
+) -> JsResult<Vec<T>> {
+    let input = cx.arg(index);
+    if !input.is_object() {
+        return cx.type_error("Expected a sequence");
+    }
+    let world = cx.world.clone();
+    let mut count = 0;
+    cx.vm.convert_sequence(input, |vm, item| {
+        if count == MAX_COMPONENTS {
+            return vm.throw_range("Too many CSS values");
+        }
+        count += 1;
+        convert(&mut Cx::new(vm, &world), item)
+    })
+}
 
 /// The parsed value text and associated property of a plain CSSStyleValue.
 pub(crate) fn opaque_property(cx: &Cx, value: Value) -> Option<String> {
@@ -39,22 +62,28 @@ pub(crate) fn style_value_text(cx: &Cx, value: Value) -> Option<String> {
         return Some(image.text.clone());
     }
     if let Some(keyword) = cx.state_of::<value::KeywordValue>(value) {
-        return Some(crate::cssom::css::escaped(&keyword.value.borrow()));
+        let value = keyword.value.borrow();
+        if value.len() > MAX_TEXT_BYTES {
+            return None;
+        }
+        let text = crate::cssom::css::escaped(&value);
+        return (text.len() <= MAX_TEXT_BYTES).then_some(text);
     }
-    if let Some(unparsed) = cx.state_of::<value::UnparsedValue>(value) {
-        return Some(value::unparsed_text(cx, &unparsed));
-    }
-    if let Some(variable) = cx.state_of::<value::VariableReference>(value) {
-        return Some(value::variable_text(cx, &variable));
+    if cx.is(value, "CSSUnparsedValue") {
+        return value::unparsed_text(cx, value);
     }
     if let Some(numeric) = numeric::numeric_of(cx, value) {
-        return Some(numeric::numeric_text(cx, &numeric, false));
+        let text = numeric::numeric_text(cx, &numeric, false);
+        return (text.len() <= MAX_TEXT_BYTES).then_some(text);
     }
     if let Some(transform) = cx.state_of::<transform::TransformValue>(value) {
-        return Some(transform::transform_value_text(cx, &transform));
+        return transform::transform_value_text(cx, &transform);
     }
     if let Some(color) = cx.state_of::<color::ColorValue>(value) {
-        return Some(color::color_text(cx, &color));
+        return color::color_text(cx, &color);
+    }
+    if let Some(color) = cx.state_of::<color::NamedColor>(value) {
+        return color::named_text(cx, &color);
     }
     None
 }

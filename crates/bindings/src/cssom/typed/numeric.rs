@@ -4,11 +4,13 @@
 use super::super::css::escaped;
 use crate::webidl::Member::{ArrayLike, Attr, Get, InWindows, IterableList, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
+use spook_css::typed::MAX_COMPONENTS;
 use spook_css::{
     Base, MathExpr, NumericType, canonical, convert, number_text, parse_numeric_text, valid_unit,
 };
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub struct UnitValue {
@@ -16,7 +18,11 @@ pub struct UnitValue {
     pub unit: String,
 }
 
-impl State for UnitValue {}
+impl State for UnitValue {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.add_bytes(self.unit.capacity());
+    }
+}
 
 #[derive(Clone)]
 pub enum MathKind {
@@ -31,14 +37,18 @@ pub enum MathKind {
 
 pub struct MathValue {
     pub kind: MathKind,
-    pub numeric_type: Option<NumericType>,
-    pub depth: usize,
+    numeric_type: NumericType,
+    depth: usize,
+    // Count every use of a child, even if it is shared. A small graph can
+    // otherwise have exponentially many terms when serialized or compared.
+    size: usize,
 }
 
 impl State for MathValue {
     fn trace(&self, tracer: &mut Tracer) {
         match &self.kind {
             MathKind::Sum(items) | MathKind::Product(items) | MathKind::Min(items) | MathKind::Max(items) => {
+                tracer.add_bytes(items.capacity() * size_of::<Value>());
                 items.iter().for_each(|value| tracer.value(*value));
             }
             MathKind::Negate(value) | MathKind::Invert(value) => tracer.value(*value),
@@ -57,6 +67,7 @@ pub struct NumericArray {
 
 impl State for NumericArray {
     fn trace(&self, tracer: &mut Tracer) {
+        tracer.add_bytes(self.items.capacity() * size_of::<Value>());
         self.items.iter().for_each(|value| tracer.value(*value));
     }
 }
@@ -74,6 +85,11 @@ pub(crate) fn numeric_of(cx: &Cx, value: Value) -> Option<Numeric> {
     cx.state_of::<MathValue>(value).map(Numeric::Math)
 }
 
+/// Work beyond the constant cost of a single component argument.
+pub(super) fn math_size(cx: &Cx, value: Value) -> usize {
+    cx.state_of::<MathValue>(value).map_or(0, |math| math.size)
+}
+
 fn numeric_this(cx: &mut Cx) -> JsResult<Numeric> {
     match numeric_of(cx, cx.this) {
         Some(numeric) => Ok(numeric),
@@ -82,47 +98,58 @@ fn numeric_this(cx: &mut Cx) -> JsResult<Numeric> {
 }
 
 pub(crate) fn new_unit(cx: &mut Cx, value: f64, unit: &str) -> JsResult {
+    cx.vm.add_external_bytes(unit.len());
     cx.create("CSSUnitValue", UnitValue { value: Cell::new(value), unit: unit.to_owned() })
 }
 
-const MAX_NUMERIC_DEPTH: usize = 200;
-
-fn value_depth(cx: &Cx, value: Value) -> usize {
-    match numeric_of(cx, value) {
-        Some(Numeric::Unit(_)) => 0,
-        Some(Numeric::Math(math)) => math.depth,
-        None => 0,
-    }
-}
+const MAX_NUMERIC_DEPTH: usize = 48;
 
 fn value_type(cx: &Cx, value: Value) -> Option<NumericType> {
     match numeric_of(cx, value)? {
         Numeric::Unit(unit) => NumericType::from_unit(&unit.unit),
-        Numeric::Math(math) => math.numeric_type,
+        Numeric::Math(math) => Some(math.numeric_type),
     }
 }
 
 fn math_value(cx: &mut Cx, kind: MathKind) -> JsResult<MathValue> {
-    let depth = match &kind {
-        MathKind::Sum(items) | MathKind::Product(items) | MathKind::Min(items) | MathKind::Max(items) => {
-            items.iter().map(|value| value_depth(cx, *value)).max().unwrap_or(0) + 1
-        }
-        MathKind::Negate(value) | MathKind::Invert(value) => value_depth(cx, *value) + 1,
-        MathKind::Clamp { lower, value, upper } => {
-            [*lower, *value, *upper].iter().map(|value| value_depth(cx, *value)).max().unwrap_or(0) + 1
+    let (mut depth, mut size) = (1, 1usize);
+    let mut include = |value| {
+        if let Some(math) = cx.state_of::<MathValue>(value) {
+            depth = depth.max(1 + math.depth);
+            size = size.saturating_add(math.size);
+        } else {
+            size = size.saturating_add(1);
         }
     };
-    if depth > MAX_NUMERIC_DEPTH {
-        return cx.vm.throw_range("The numeric value is nested too deeply");
+    let allocated = match &kind {
+        MathKind::Sum(items) | MathKind::Product(items) | MathKind::Min(items) | MathKind::Max(items) => {
+            items.iter().copied().for_each(include);
+            items.capacity() * size_of::<Value>()
+        }
+        MathKind::Negate(value) | MathKind::Invert(value) => {
+            include(*value);
+            0
+        }
+        MathKind::Clamp { lower, value, upper } => {
+            [*lower, *value, *upper].into_iter().for_each(include);
+            0
+        }
+    };
+    if depth > MAX_NUMERIC_DEPTH || size > MAX_COMPONENTS {
+        return cx.vm.throw_range("The numeric expression is too large or too deeply nested");
     }
     let numeric_type = match &kind {
         MathKind::Sum(items) | MathKind::Min(items) | MathKind::Max(items) => numeric_types_add(cx, items),
         MathKind::Product(items) => numeric_types_mul(cx, items),
         MathKind::Clamp { lower, value, upper } => numeric_types_add(cx, &[*lower, *value, *upper]),
         MathKind::Negate(value) => value_type(cx, *value),
-        MathKind::Invert(value) => value_type(cx, *value).map(NumericType::invert),
+        MathKind::Invert(value) => value_type(cx, *value).and_then(NumericType::invert),
     };
-    Ok(MathValue { kind, numeric_type, depth })
+    let Some(numeric_type) = numeric_type else {
+        return cx.type_error("The arguments have incompatible types");
+    };
+    cx.vm.add_external_bytes(allocated);
+    Ok(MathValue { kind, numeric_type, depth, size })
 }
 
 fn new_math(cx: &mut Cx, interface: &str, kind: MathKind) -> JsResult {
@@ -169,7 +196,7 @@ pub(crate) fn from_math_expr(cx: &mut Cx, expr: &MathExpr) -> JsResult {
 pub(crate) fn numeric_type(_cx: &Cx, numeric: &Numeric) -> Option<NumericType> {
     match numeric {
         Numeric::Unit(unit) => NumericType::from_unit(&unit.unit),
-        Numeric::Math(math) => math.numeric_type,
+        Numeric::Math(math) => Some(math.numeric_type),
     }
 }
 
@@ -279,6 +306,9 @@ fn add_like(cx: &mut Cx, kind: MathOperation) -> JsResult {
         }
         _ => values.push(cx.this),
     }
+    if values.len() + cx.arg_count() > MAX_COMPONENTS {
+        return cx.vm.throw_range("Too many operands");
+    }
     for index in 0..cx.arg_count() {
         let arg = cx.arg(index);
         let mut value = numberish(cx, arg)?;
@@ -310,9 +340,6 @@ fn add_like(cx: &mut Cx, kind: MathOperation) -> JsResult {
             }
             return new_unit(cx, value, &first_unit);
         }
-    }
-    if numeric_types_add(cx, &values).is_none() {
-        return cx.type_error("The values have incompatible types");
     }
     let (interface, math_kind) = match kind {
         MathOperation::Sum | MathOperation::Sub => ("CSSMathSum", MathKind::Sum(values)),
@@ -346,6 +373,9 @@ fn mul_like(cx: &mut Cx, divide: bool) -> JsResult {
         }
         _ => values.push(cx.this),
     }
+    if values.len() + cx.arg_count() > MAX_COMPONENTS {
+        return cx.vm.throw_range("Too many operands");
+    }
     for index in 0..cx.arg_count() {
         let arg = cx.arg(index);
         let mut value = numberish(cx, arg)?;
@@ -364,9 +394,6 @@ fn mul_like(cx: &mut Cx, divide: bool) -> JsResult {
             let unit = non_numbers.first().map_or("number", |(_, unit)| unit.as_str());
             return new_unit(cx, product, unit);
         }
-    }
-    if numeric_types_mul(cx, &values).is_none() {
-        return cx.type_error("The values have incompatible types");
     }
     new_math(cx, "CSSMathProduct", MathKind::Product(values))
 }
@@ -420,20 +447,25 @@ pub(crate) fn values_equal(cx: &Cx, left: Value, right: Value) -> bool {
 
 fn equals(cx: &mut Cx) -> JsResult {
     let this = numeric_this(cx)?;
-    let mut equal = true;
+    // Convert every argument before comparing: later conversions may mutate
+    // earlier operands or throw, even if the first argument differs.
+    if cx.arg_count() > MAX_COMPONENTS {
+        return cx.vm.throw_range("Too many operands");
+    }
+    let mut arguments = Vec::with_capacity(cx.arg_count());
     for index in 0..cx.arg_count() {
         let arg = cx.arg(index);
-        let value = numberish(cx, arg)?;
-        let Some(other) = numeric_of(cx, value) else {
-            equal = false;
-            break;
-        };
-        if !equals_numeric(cx, &this, &other) {
-            equal = false;
-            break;
+        arguments.push(numberish(cx, arg)?);
+    }
+    for (index, arg) in arguments.into_iter().enumerate() {
+        if index % 32 == 0 {
+            cx.vm.check_budget()?;
+        }
+        if arg != cx.this && !numeric_of(cx, arg).is_some_and(|other| equals_numeric(cx, &this, &other)) {
+            return Ok(Value::FALSE);
         }
     }
-    Ok(equal.into())
+    Ok(Value::TRUE)
 }
 
 fn add(cx: &mut Cx) -> JsResult {
@@ -500,6 +532,13 @@ fn type_from_units(units: &[(String, i32)]) -> Option<NumericType> {
 }
 
 fn sum_value(cx: &Cx, numeric: &Numeric) -> Option<Vec<SumItem>> {
+    let mut remaining = MAX_COMPONENTS;
+    expand(cx, numeric, &mut remaining)
+}
+
+// Distribution of products over sums can grow much faster than the input
+// tree. Charge each intermediate product before reserving space for it.
+fn expand(cx: &Cx, numeric: &Numeric, remaining: &mut usize) -> Option<Vec<SumItem>> {
     match numeric {
         Numeric::Unit(unit) => {
             let (canonical_unit, factor) = canonical(&unit.unit);
@@ -509,18 +548,16 @@ fn sum_value(cx: &Cx, numeric: &Numeric) -> Option<Vec<SumItem>> {
         }
         Numeric::Math(math) => match &math.kind {
             MathKind::Sum(items) => {
-                let mut result: Vec<SumItem> = Vec::new();
+                let mut sums = BTreeMap::new();
                 for item in items {
                     let numeric = numeric_of(cx, *item)?;
-                    let sub = sum_value(cx, &numeric)?;
+                    let sub = expand(cx, &numeric, remaining)?;
                     for part in sub {
-                        if let Some(known) = result.iter_mut().find(|known| known.units == part.units) {
-                            known.value += part.value;
-                        } else {
-                            result.push(part);
-                        }
+                        *sums.entry(part.units).or_insert(0.0) += part.value;
                     }
                 }
+                let result: Vec<_> =
+                    sums.into_iter().map(|(units, value)| SumItem { value, units }).collect();
                 let mut types = result.iter().map(|item| type_from_units(&item.units));
                 let mut total = types.next()??;
                 for next in types {
@@ -530,7 +567,7 @@ fn sum_value(cx: &Cx, numeric: &Numeric) -> Option<Vec<SumItem>> {
             }
             MathKind::Negate(inner) => {
                 let numeric = numeric_of(cx, *inner)?;
-                let mut result = sum_value(cx, &numeric)?;
+                let mut result = expand(cx, &numeric, remaining)?;
                 result.iter_mut().for_each(|item| item.value = -item.value);
                 Some(result)
             }
@@ -538,8 +575,10 @@ fn sum_value(cx: &Cx, numeric: &Numeric) -> Option<Vec<SumItem>> {
                 let mut result = vec![SumItem { value: 1.0, units: Vec::new() }];
                 for item in items {
                     let numeric = numeric_of(cx, *item)?;
-                    let sub = sum_value(cx, &numeric)?;
-                    let mut temp = Vec::new();
+                    let sub = expand(cx, &numeric, remaining)?;
+                    let count = result.len().checked_mul(sub.len())?;
+                    *remaining = remaining.checked_sub(count)?;
+                    let mut temp = Vec::with_capacity(count);
                     for left in &result {
                         for right in &sub {
                             let mut units = left.units.clone();
@@ -555,7 +594,7 @@ fn sum_value(cx: &Cx, numeric: &Numeric) -> Option<Vec<SumItem>> {
             }
             MathKind::Invert(inner) => {
                 let numeric = numeric_of(cx, *inner)?;
-                let mut result = sum_value(cx, &numeric)?;
+                let mut result = expand(cx, &numeric, remaining)?;
                 if result.len() != 1 {
                     return None;
                 }
@@ -574,7 +613,7 @@ fn sum_value(cx: &Cx, numeric: &Numeric) -> Option<Vec<SumItem>> {
                 let mut unit_map: Option<Vec<(String, i32)>> = None;
                 for item in items {
                     let numeric = numeric_of(cx, *item)?;
-                    let mut sub = sum_value(cx, &numeric)?;
+                    let mut sub = expand(cx, &numeric, remaining)?;
                     if sub.len() != 1 {
                         return None;
                     }
@@ -604,9 +643,9 @@ fn sum_value(cx: &Cx, numeric: &Numeric) -> Option<Vec<SumItem>> {
                 let lower_n = numeric_of(cx, *lower)?;
                 let value_n = numeric_of(cx, *value)?;
                 let upper_n = numeric_of(cx, *upper)?;
-                let mut lower_v = sum_value(cx, &lower_n)?;
-                let mut value_v = sum_value(cx, &value_n)?;
-                let mut upper_v = sum_value(cx, &upper_n)?;
+                let mut lower_v = expand(cx, &lower_n, remaining)?;
+                let mut value_v = expand(cx, &value_n, remaining)?;
+                let mut upper_v = expand(cx, &upper_n, remaining)?;
                 if lower_v.len() != 1 || value_v.len() != 1 || upper_v.len() != 1 {
                     return None;
                 }
@@ -634,34 +673,33 @@ fn item_to_unit(cx: &mut Cx, item: &SumItem) -> JsResult {
     new_unit(cx, value, current)
 }
 
+pub(super) fn converted(cx: &Cx, numeric: &Numeric, unit: &str) -> Option<f64> {
+    let sum = sum_value(cx, numeric)?;
+    let [item] = sum.as_slice() else { return None };
+    let current = match item.units.as_slice() {
+        [] => "number",
+        [(unit, 1)] => unit.as_str(),
+        _ => return None,
+    };
+    convert(item.value, current, unit)
+}
+
 fn to(cx: &mut Cx) -> JsResult {
     let unit = cx.string(0)?.to_ascii_lowercase();
     if !valid_unit(&unit) {
         return cx.throw("SyntaxError", "Unknown unit");
     }
     let numeric = numeric_this(cx)?;
-    let Some(mut sum) = sum_value(cx, &numeric) else {
-        return cx.type_error("The value cannot be converted");
-    };
-    if sum.len() != 1 {
-        return cx.type_error("The value has more than one unit");
-    }
-    let item = sum.remove(0);
-    if item.units.len() > 1 {
-        return cx.type_error("The value has more than one unit");
-    }
-    let current = match item.units.as_slice() {
-        [] => "number",
-        [(unit, 1)] => unit.as_str(),
-        _ => return cx.type_error("The value is not a single unit"),
-    };
-    let Some(converted) = convert(item.value, current, &unit) else {
+    let Some(converted) = converted(cx, &numeric, &unit) else {
         return cx.type_error("The units cannot be converted");
     };
     new_unit(cx, converted, &unit)
 }
 
 fn to_sum(cx: &mut Cx) -> JsResult {
+    if cx.arg_count() >= MAX_COMPONENTS {
+        return cx.vm.throw_range("Too many units");
+    }
     let mut units = Vec::with_capacity(cx.arg_count());
     for index in 0..cx.arg_count() {
         let unit = cx.string(index)?.to_ascii_lowercase();
@@ -690,12 +728,11 @@ fn to_sum(cx: &mut Cx) -> JsResult {
     let Some(sum) = sum_value(cx, &numeric) else {
         return cx.type_error("The value cannot be turned into a sum");
     };
-    let mut values = Vec::with_capacity(sum.len());
-    for item in &sum {
-        let value = item_to_unit(cx, item)?;
-        values.push(value);
-    }
     if units.is_empty() {
+        let mut values = Vec::with_capacity(sum.len());
+        for item in &sum {
+            values.push(item_to_unit(cx, item)?);
+        }
         values.sort_by(|a, b| {
             let unit = |cx: &Cx, value: Value| {
                 cx.state_of::<UnitValue>(value).map(|state| state.unit.clone()).unwrap_or_default()
@@ -704,26 +741,22 @@ fn to_sum(cx: &mut Cx) -> JsResult {
         });
         return new_math(cx, "CSSMathSum", MathKind::Sum(values));
     }
-    let mut remaining: Vec<SumItem> = sum;
+    // Expansion already uses canonical units. Gather each one once, even
+    // when the caller requests the same conversion many times.
+    let mut remaining = BTreeMap::new();
+    for item in sum {
+        let unit = match item.units.as_slice() {
+            [] => "number",
+            [(unit, 1)] => unit.as_str(),
+            _ => return cx.type_error("The value is not a single unit"),
+        };
+        *remaining.entry(unit.to_owned()).or_insert(0.0) += item.value;
+    }
     let mut result = Vec::with_capacity(units.len());
     for unit in &units {
-        let mut total = 0.0;
-        let mut keep = Vec::new();
-        for item in remaining {
-            let current = match item.units.as_slice() {
-                [] => Some("number"),
-                [(name, 1)] if item.units.len() == 1 => Some(name.as_str()),
-                _ => None,
-            };
-            let converted = current.and_then(|current| convert(item.value, current, unit));
-            if let Some(converted) = converted {
-                total += converted;
-            } else {
-                keep.push(item);
-            }
-        }
-        remaining = keep;
-        result.push(new_unit(cx, total, unit)?);
+        let (name, factor) = canonical(unit);
+        let total = remaining.remove(&name).unwrap_or_default();
+        result.push(new_unit(cx, total / factor, unit)?);
     }
     if !remaining.is_empty() {
         return cx.type_error("The value has units that were not asked for");
@@ -736,14 +769,11 @@ fn parse_numeric(cx: &mut Cx) -> JsResult {
     let Some(expr) = parse_numeric_text(&text) else {
         return cx.throw("SyntaxError", "Not a numeric value");
     };
-    if expr.numeric_type().is_none() {
-        return cx.throw("SyntaxError", "The units are not compatible");
-    }
     from_math_expr(cx, &expr)
 }
 
 pub const CSSNUMERIC_VALUE: Interface =
-    interface("CSSNumericValue").extends("CSSStyleValue").everywhere().members(&[
+    interface("CSSNumericValue").extends("CSSStyleValue").members(&[
         InWindows(&Static("parse", 1, parse_numeric)),
         Method("add", 0, add),
         Method("sub", 0, sub),
@@ -763,6 +793,7 @@ fn unit_construct(cx: &mut Cx) -> JsResult {
     if !valid_unit(&unit) {
         return cx.type_error("Unknown unit");
     }
+    cx.vm.add_external_bytes(unit.capacity());
     cx.construct(UnitValue { value: Cell::new(value), unit })
 }
 
@@ -783,7 +814,6 @@ fn unit_name(cx: &mut Cx) -> JsResult {
 
 pub const CSSUNIT_VALUE: Interface = interface("CSSUnitValue")
     .extends("CSSNumericValue")
-    .everywhere()
     .constructor(2, unit_construct)
     .members(&[Attr("value", unit_get, unit_set), Get("unit", unit_name)]);
 
@@ -802,14 +832,17 @@ fn operator(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSMATH_VALUE: Interface =
-    interface("CSSMathValue").extends("CSSNumericValue").everywhere().members(&[Get("operator", operator)]);
+    interface("CSSMathValue").extends("CSSNumericValue").members(&[Get("operator", operator)]);
 
 fn variadic_values(cx: &mut Cx, expect: fn(&MathKind) -> Option<Vec<Value>>) -> JsResult {
-    let state = cx.state::<MathValue>()?;
-    let Some(items) = expect(&state.kind) else {
-        return cx.type_error("Illegal invocation");
-    };
-    cx.create("CSSNumericArray", NumericArray { items })
+    cx.cached("values", |cx| {
+        let state = cx.state::<MathValue>()?;
+        let Some(items) = expect(&state.kind) else {
+            return cx.type_error("Illegal invocation");
+        };
+        cx.vm.add_external_bytes(items.capacity() * size_of::<Value>());
+        cx.create("CSSNumericArray", NumericArray { items })
+    })
 }
 
 fn sum_values(cx: &mut Cx) -> JsResult {
@@ -878,15 +911,15 @@ fn variadic_construct(cx: &mut Cx, kind: fn(Vec<Value>) -> MathKind) -> JsResult
     if cx.arg_count() == 0 {
         return cx.throw("SyntaxError", "At least one argument is required");
     }
+    if cx.arg_count() >= MAX_COMPONENTS {
+        return cx.vm.throw_range("Too many operands");
+    }
     let mut values = Vec::with_capacity(cx.arg_count());
     for index in 0..cx.arg_count() {
         let arg = cx.arg(index);
         values.push(numberish(cx, arg)?);
     }
     let state = math_value(cx, kind(values))?;
-    if state.numeric_type.is_none() {
-        return cx.type_error("The arguments have incompatible types");
-    }
     cx.construct(state)
 }
 
@@ -928,56 +961,45 @@ fn clamp_construct(cx: &mut Cx) -> JsResult {
     let value = numberish(cx, value_arg)?;
     let upper = numberish(cx, upper_arg)?;
     let state = math_value(cx, MathKind::Clamp { lower, value, upper })?;
-    if state.numeric_type.is_none() {
-        return cx.type_error("The arguments have incompatible types");
-    }
     cx.construct(state)
 }
 
 pub const CSSMATH_SUM: Interface = interface("CSSMathSum")
     .extends("CSSMathValue")
-    .everywhere()
     .constructor(0, sum_construct)
     .members(&[Get("values", sum_values)]);
 
 pub const CSSMATH_PRODUCT: Interface = interface("CSSMathProduct")
     .extends("CSSMathValue")
-    .everywhere()
     .constructor(0, product_construct)
     .members(&[Get("values", product_values)]);
 
 pub const CSSMATH_NEGATE: Interface = interface("CSSMathNegate")
     .extends("CSSMathValue")
-    .everywhere()
     .constructor(1, negate_construct)
     .members(&[Get("value", negate_value_get)]);
 
 pub const CSSMATH_INVERT: Interface = interface("CSSMathInvert")
     .extends("CSSMathValue")
-    .everywhere()
     .constructor(1, invert_construct)
     .members(&[Get("value", invert_value_get)]);
 
 pub const CSSMATH_MIN: Interface = interface("CSSMathMin")
     .extends("CSSMathValue")
-    .everywhere()
     .constructor(0, min_construct)
     .members(&[Get("values", min_values)]);
 
 pub const CSSMATH_MAX: Interface = interface("CSSMathMax")
     .extends("CSSMathValue")
-    .everywhere()
     .constructor(0, max_construct)
     .members(&[Get("values", max_values)]);
 
 pub const CSSMATH_CLAMP: Interface =
-    interface("CSSMathClamp").extends("CSSMathValue").everywhere().constructor(3, clamp_construct).members(
-        &[
-            Get("lower", |cx| clamp_part(cx, 0)),
-            Get("value", |cx| clamp_part(cx, 1)),
-            Get("upper", |cx| clamp_part(cx, 2)),
-        ],
-    );
+    interface("CSSMathClamp").extends("CSSMathValue").constructor(3, clamp_construct).members(&[
+        Get("lower", |cx| clamp_part(cx, 0)),
+        Get("value", |cx| clamp_part(cx, 1)),
+        Get("upper", |cx| clamp_part(cx, 2)),
+    ]);
 
 fn array_length(cx: &mut Cx) -> JsResult {
     let length = cx.state::<NumericArray>()?.items.len();
@@ -992,7 +1014,16 @@ impl HostClass for ArrayIndexed {
         let Some(world) = world_of(vm) else { return Ok(None) };
         let cx = Cx::new(vm, &world);
         let Some(state) = cx.state_of::<NumericArray>(object.into()) else { return Ok(None) };
-        Ok(state.items.get(index as usize).map(|value| (*value, Flags::ALL)))
+        let flags = Flags::ALL.with(Flags::WRITABLE, false);
+        Ok(state.items.get(index as usize).map(|value| (*value, flags)))
+    }
+
+    fn set(&self, _: &mut Vm, _: ObjectId, key: PropertyKey, _: Value) -> JsResult<Option<bool>> {
+        Ok(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+
+    fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        Ok(self.get(vm, object, key)?.map(|_| false))
     }
 
     fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
@@ -1004,7 +1035,6 @@ impl HostClass for ArrayIndexed {
 }
 
 pub const CSSNUMERIC_ARRAY: Interface = interface("CSSNumericArray")
-    .everywhere()
     .class(|| Rc::new(ArrayIndexed))
     .members(&[Get("length", array_length), ArrayLike, IterableList]);
 
@@ -1206,7 +1236,9 @@ fn math_text(cx: &Cx, kind: &MathKind, nested: bool, parenless: bool, canonicali
             if !parenless {
                 s.push_str(if nested { "(" } else { "calc(" });
             }
-            s.push('-');
+            // A leading minus followed by a negative unit or another math
+            // function can form an identifier. Multiplication works for both.
+            s.push_str("-1 * ");
             s.push_str(&child_text(cx, *inner, true, false, canonicalize));
             if !parenless {
                 s.push(')');

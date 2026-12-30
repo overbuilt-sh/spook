@@ -1,13 +1,15 @@
 //! StylePropertyMap and the StylePropertyMapReadOnly interface:
 //! <https://drafts.css-houdini.org/css-typed-om-1/#the-stylepropertymap>
 
-use super::value::{is_custom_name, is_list_valued, new_opaque, parse_property_values};
+use super::numeric::UnitValue;
+use super::value::{is_image_property, is_list_valued, property_argument, reify};
 use super::{opaque_property, style_value_text};
 use crate::cssom::declaration::Declaration;
-use crate::webidl::Member::{Get, Iterable, Method};
+use crate::webidl::Member::{Get, IterableAt, Method};
 use crate::webidl::{Cx, Interface, interface};
-use spook_css::{DeclarationText, UnparsedPart, parse_unparsed, value_text};
-use spook_js::{JsResult, Value};
+use spook_css::typed::{MAX_COMPONENTS, specified_value};
+use spook_css::{NumericType, UnparsedPart, parse_unparsed};
+use spook_js::{FastSet, JsResult, Value};
 
 /// The StylePropertyMap of an element's inline style, cached on the element.
 pub fn inline_style_map(cx: &mut Cx) -> JsResult {
@@ -35,71 +37,39 @@ fn declaration(cx: &mut Cx) -> JsResult<std::rc::Rc<Declaration>> {
     cx.state::<Declaration>()
 }
 
-fn map_property(cx: &mut Cx, index: usize) -> JsResult<String> {
-    let name = cx.string(index)?;
-    if name.starts_with("--") {
-        if !is_custom_name(&name) {
-            return cx.type_error("Not a CSS property");
-        }
-        return Ok(name);
-    }
-    let lower = name.to_ascii_lowercase();
-    if !spook_css::is_property(&lower) {
-        return cx.type_error("Not a CSS property");
-    }
-    Ok(lower)
-}
-
 fn is_wide_keyword(text: &str) -> bool {
     matches!(
         text.trim().to_ascii_lowercase().as_str(),
-        "initial" | "inherit" | "unset" | "revert" | "revert-layer"
+        "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule"
     )
 }
 
-fn has_variable(text: &str) -> bool {
-    parse_unparsed(text)
-        .is_some_and(|parts| parts.iter().any(|part| matches!(part, UnparsedPart::Variable { .. })))
+fn has_variable(cx: &mut Cx, text: &str) -> JsResult<bool> {
+    if !text.contains('(') {
+        return Ok(false);
+    }
+    let Some(parts) = parse_unparsed(text) else {
+        return cx.type_error("Invalid or deeply nested CSS value");
+    };
+    Ok(parts.iter().any(|part| matches!(part, UnparsedPart::Variable { .. })))
 }
 
-fn entry_text(cx: &mut Cx, decl: &Declaration, property: &str) -> JsResult<Option<String>> {
-    if decl.computed.is_none() {
-        let list = decl.list(cx);
-        return Ok(list.iter().rev().find(|entry| entry.name == property).map(|entry| entry.value.clone()));
-    }
-    if property.starts_with("--") && !decl.names(cx).contains(&property.to_owned()) {
-        return Ok(None);
-    }
-    let node = cx.node_of(decl.element);
-    let value = node.and_then(|node| cx.view_of(node).computed_style_text(node, None, property));
-    Ok(Some(value.unwrap_or_default()))
-}
-
-fn get_values(cx: &mut Cx, property: &str) -> JsResult<Vec<Value>> {
-    let decl = declaration(cx)?;
-    let Some(text) = entry_text(cx, &decl, property)? else { return Ok(Vec::new()) };
-    if text.is_empty() && !property.starts_with("--") {
-        return Ok(vec![new_opaque(cx, "", Some(property))?]);
-    }
-    parse_property_values(cx, property, &text, true)
+fn get_values(cx: &mut Cx, property: &str, all: bool) -> JsResult<Vec<Value>> {
+    let Some(text) = declaration(cx)?.map_value(cx, property) else { return Ok(Vec::new()) };
+    reify(cx, property, &text, all)
 }
 
 fn keys(cx: &mut Cx) -> JsResult<Vec<String>> {
     let decl = declaration(cx)?;
-    if decl.computed.is_none() {
-        return Ok(decl.list(cx).iter().map(|entry| entry.name.clone()).collect());
+    let mut names = decl.map_names(cx);
+    if decl.is_computed() {
+        let group = |name: &str| name.bytes().take(2).take_while(|c| *c == b'-').count();
+        names.sort_by(|a, b| group(a).cmp(&group(b)).then_with(|| a.encode_utf16().cmp(b.encode_utf16())));
+    } else {
+        // An explicit longhand can also appear through a shorthand.
+        let mut seen = FastSet::default();
+        names.retain(|name| seen.insert(name.clone()));
     }
-    let mut names = decl.names(cx);
-    names.sort_by_key(|name| {
-        let group = if name.starts_with("--") {
-            2
-        } else if name.starts_with('-') {
-            1
-        } else {
-            0
-        };
-        (group, name.encode_utf16().collect::<Vec<_>>())
-    });
     Ok(names)
 }
 
@@ -109,63 +79,90 @@ fn size(cx: &mut Cx) -> JsResult {
 }
 
 fn get(cx: &mut Cx) -> JsResult {
-    let property = map_property(cx, 0)?;
-    let values = get_values(cx, &property)?;
+    let property = property_argument(cx)?;
+    let values = get_values(cx, &property, false)?;
     Ok(values.first().copied().unwrap_or(Value::Undefined))
 }
 
 fn get_all(cx: &mut Cx) -> JsResult {
-    let property = map_property(cx, 0)?;
-    let values = get_values(cx, &property)?;
+    let property = property_argument(cx)?;
+    let values = get_values(cx, &property, true)?;
     Ok(cx.vm.new_array(values).into())
 }
 
 fn has(cx: &mut Cx) -> JsResult {
-    let property = map_property(cx, 0)?;
-    let decl = declaration(cx)?;
-    if decl.computed.is_none() {
-        let list = decl.list(cx);
-        return Ok(list.iter().any(|entry| entry.name == property).into());
-    }
-    if property.starts_with("--") {
-        return Ok(decl.names(cx).contains(&property).into());
-    }
-    Ok(Value::TRUE)
+    let property = property_argument(cx)?;
+    Ok(declaration(cx)?.map_value(cx, &property).is_some().into())
 }
 
-fn pairs(cx: &mut Cx) -> JsResult<Vec<(Value, Value)>> {
+fn pair_at(cx: &mut Cx, index: usize, key_only: bool) -> JsResult<Option<(Value, Value)>> {
     let names = keys(cx)?;
-    let mut result = Vec::with_capacity(names.len());
-    for name in names {
-        let values = get_values(cx, &name)?;
-        let array: Value = cx.vm.new_array(values).into();
-        let key = cx.vm.new_string(&name);
-        result.push((key, array));
-    }
-    Ok(result)
+    let Some(name) = names.get(index) else { return Ok(None) };
+    let value = if key_only {
+        Value::Undefined
+    } else {
+        let values = get_values(cx, name, true)?;
+        cx.vm.new_array(values).into()
+    };
+    Ok(Some((cx.vm.new_string(name), value)))
 }
 
-struct Input {
-    text: String,
-    unparsed: bool,
-}
-
-fn input_from(cx: &mut Cx, property: &str, arg: Value) -> JsResult<Input> {
-    if arg.is_object() && cx.is(arg, "CSSStyleValue") {
+fn input_from(cx: &mut Cx, property: &str, arg: Value, in_list: bool) -> JsResult<String> {
+    let typed = cx.is(arg, "CSSStyleValue");
+    let text = if typed {
         if let Some(associated) = opaque_property(cx, arg)
             && associated != property
         {
             return cx.type_error("The value belongs to another property");
         }
         let Some(text) = style_value_text(cx, arg) else {
-            return cx.type_error("Unsupported CSSStyleValue");
+            return cx.vm.throw_range("The CSS value is too large to serialize");
         };
-        let is_unparsed = cx.is(arg, "CSSUnparsedValue") || has_variable(&text);
-        return Ok(Input { text, unparsed: is_unparsed });
+        text
+    } else {
+        cx.text(arg)?
+    };
+    if text.len() > super::MAX_TEXT_BYTES {
+        return cx.vm.throw_range("The CSS value is too large");
     }
-    let text = cx.text(arg)?;
-    let unparsed = has_variable(&text);
-    Ok(Input { text, unparsed })
+    let variable = has_variable(cx, &text)?;
+    if in_list && (variable || is_wide_keyword(&text)) {
+        return cx.type_error("Variables and CSS-wide keywords must stand alone");
+    }
+    if typed {
+        let unparsed = cx.is(arg, "CSSUnparsedValue");
+        if property.starts_with("--") {
+            if !(unparsed || cx.is(arg, "CSSKeywordValue") && is_wide_keyword(&text)) {
+                return cx.type_error("A custom property needs an unparsed value");
+            }
+        } else if unparsed && !variable
+            || cx.is(arg, "CSSImageValue") && !is_image_property(property)
+            || cx.is(arg, "CSSTransformValue") && property != "transform"
+        {
+            return cx.type_error("The type does not match the property");
+        }
+    }
+    let normalized = match specified_value(property, &text) {
+        Some(value) => value,
+        // A negative typed length can be outside a property's literal
+        // range. A calculation still has to match the property's grammar.
+        None if cx.state_of::<UnitValue>(arg).is_some_and(|unit| {
+            unit.value.get() < 0.0
+                && NumericType::from_unit(&unit.unit).is_some_and(|kind| kind.matches_length_percentage())
+        }) => {
+            let Some(value) = specified_value(property, &format!("calc({text})")) else {
+                return cx.type_error("The unit is not valid for this property");
+            };
+            value
+        }
+        None => return cx.type_error("The value is not valid for this property"),
+    };
+    // Unitless CSS zero can have a length in a string. A CSS.number(0)
+    // already has a type and cannot be reinterpreted as CSS.px(0).
+    if typed && text == "0" && normalized == "0px" {
+        return cx.type_error("A number cannot be used as a length");
+    }
+    Ok(normalized)
 }
 
 fn separator(property: &str) -> &'static str {
@@ -173,124 +170,82 @@ fn separator(property: &str) -> &'static str {
 }
 
 fn set(cx: &mut Cx) -> JsResult {
-    let property = map_property(cx, 0)?;
-    let decl = declaration(cx)?;
-    let count = cx.arg_count().saturating_sub(1);
-    if count == 0 {
-        decl.set(cx, &property, "", false)?;
-        return Ok(Value::Undefined);
-    }
-    if property.starts_with("--") && count > 1 {
-        return cx.type_error("A custom property takes one value");
-    }
-    if count > 1 && !is_list_valued(&property) {
-        return cx.type_error("The property is not list-valued");
-    }
-    let mut inputs = Vec::with_capacity(count);
-    for index in 1..cx.arg_count() {
-        let arg = cx.arg(index);
-        inputs.push(input_from(cx, &property, arg)?);
-    }
-    if count >= 2 && inputs.iter().any(|input| input.unparsed) {
-        return cx.type_error("A var() cannot be one of several values");
-    }
-    let text = if property.starts_with("--") {
-        inputs.remove(0).text
-    } else if count == 1 {
-        let input = inputs.remove(0);
-        match value_text(&property, &input.text) {
-            Some(normalized) => normalized,
-            None => return cx.type_error("The value is not valid for this property"),
-        }
-    } else {
-        for input in &inputs {
-            if is_wide_keyword(&input.text) || value_text(&property, &input.text).is_none() {
-                return cx.type_error("The value is not valid for this property");
-            }
-        }
-        let joined =
-            inputs.iter().map(|input| input.text.as_str()).collect::<Vec<_>>().join(separator(&property));
-        match value_text(&property, &joined) {
-            Some(normalized) => normalized,
-            None => return cx.type_error("The values are not valid for this property"),
-        }
-    };
-    if property.starts_with("--") {
-        let Some(normalized) = value_text(&property, &text) else {
-            return cx.type_error("The value is not valid for this property");
-        };
-        decl.set(cx, &property, &normalized, false)?;
-    } else {
-        decl.set(cx, &property, &text, false)?;
-    }
-    Ok(Value::Undefined)
+    write(cx, false)
 }
 
 fn append(cx: &mut Cx) -> JsResult {
-    let property = map_property(cx, 0)?;
-    if property.starts_with("--") || !is_list_valued(&property) {
+    write(cx, true)
+}
+
+fn write(cx: &mut Cx, append: bool) -> JsResult {
+    let property = property_argument(cx)?;
+    let decl = declaration(cx)?;
+    let count = cx.arg_count().saturating_sub(1);
+    let in_list = append || count > 1;
+    if in_list && !is_list_valued(&property) {
         return cx.type_error("The property is not list-valued");
     }
-    let count = cx.arg_count().saturating_sub(1);
     if count == 0 {
-        return Ok(Value::Undefined);
+        return if append { Ok(Value::Undefined) } else { cx.type_error("Expected a value") };
     }
-    let decl = declaration(cx)?;
-    let list = decl.list(cx);
-    let existing = list.iter().rev().find(|entry| entry.name == property).map(|entry| entry.value.clone());
-    if let Some(existing) = &existing
-        && is_wide_keyword(existing)
-    {
-        return cx.type_error("Cannot append to a CSS-wide keyword");
+    if count > MAX_COMPONENTS {
+        return cx.vm.throw_range("Too many CSS values");
     }
-    let mut inputs = Vec::with_capacity(count);
+    let separator = separator(&property);
+    let mut text = String::new();
     for index in 1..cx.arg_count() {
-        let arg = cx.arg(index);
-        let input = input_from(cx, &property, arg)?;
-        if input.unparsed || cx.is(arg, "CSSUnparsedValue") {
-            return cx.type_error("Append does not accept var() references");
+        let value = input_from(cx, &property, cx.arg(index), in_list)?;
+        if index > 1 {
+            text.push_str(separator);
         }
-        if is_wide_keyword(&input.text) || value_text(&property, &input.text).is_none() {
-            return cx.type_error("The value is not valid for this property");
+        if text.len() + value.len() > super::MAX_TEXT_BYTES {
+            return cx.vm.throw_range("The CSS value is too large");
         }
-        inputs.push(input);
+        text.push_str(&value);
     }
-    let new_text =
-        inputs.iter().map(|input| input.text.as_str()).collect::<Vec<_>>().join(separator(&property));
-    let combined = match existing.filter(|value| !value.is_empty()) {
-        Some(existing) => format!("{existing}{}{new_text}", separator(&property)),
-        None => new_text,
-    };
-    let Some(normalized) = value_text(&property, &combined) else {
+    // Conversion can run script and change the property. Use the latest
+    // declaration and validate the complete list before making one write.
+    if append
+        && let Some(old) = decl.map_value(cx, &property)
+    {
+        if is_wide_keyword(&old) || has_variable(cx, &old)? {
+            return cx.type_error("Cannot append to a variable or CSS-wide keyword");
+        }
+        if old.len() + separator.len() + text.len() > super::MAX_TEXT_BYTES {
+            return cx.vm.throw_range("The CSS value is too large");
+        }
+        text = format!("{old}{separator}{text}");
+    }
+    if in_list && specified_value(&property, &text).is_none() {
         return cx.type_error("The values are not valid for this property");
-    };
-    decl.set(cx, &property, &normalized, false)?;
+    }
+    // Empty custom declarations are present; set(..., "") would delete one.
+    if text.is_empty() && property.starts_with("--") {
+        text.push(' ');
+    }
+    decl.set(cx, &property, &text, false)?;
     Ok(Value::Undefined)
 }
 
 fn delete(cx: &mut Cx) -> JsResult {
-    let property = map_property(cx, 0)?;
+    let property = property_argument(cx)?;
     let decl = declaration(cx)?;
     decl.set(cx, &property, "", false)?;
     Ok(Value::Undefined)
 }
 
 fn clear(cx: &mut Cx) -> JsResult {
-    let decl = declaration(cx)?;
-    if !decl.list(cx).is_empty() {
-        let empty: Vec<DeclarationText> = Vec::new();
-        decl.write(cx, &empty);
-    }
+    declaration(cx)?.clear(cx)?;
     Ok(Value::Undefined)
 }
 
 pub const STYLE_PROPERTY_MAP_READ_ONLY: Interface =
-    interface("StylePropertyMapReadOnly").everywhere().members(&[
+    interface("StylePropertyMapReadOnly").members(&[
         Get("size", size),
         Method("get", 1, get),
         Method("getAll", 1, get_all),
         Method("has", 1, has),
-        Iterable(pairs),
+        IterableAt(pair_at),
     ]);
 
 pub const STYLE_PROPERTY_MAP: Interface =

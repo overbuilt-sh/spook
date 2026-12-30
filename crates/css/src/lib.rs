@@ -38,8 +38,8 @@ pub use syntax::{
 };
 pub use typed::{
     Base, ColorChannel, ColorExpr, MathExpr, NumericType, TransformExpr, UnparsedPart, canonical, convert,
-    number_text, numeric_from_tokens, parse_color, parse_numeric_text, parse_transform_list, parse_unparsed,
-    single_ident, split_value_list, valid_unit,
+    number_text, parse_color, parse_numeric_text, parse_transform_list, parse_unparsed, single_ident,
+    split_value_list, valid_unit,
 };
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,

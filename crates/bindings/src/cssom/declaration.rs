@@ -16,9 +16,9 @@ use std::rc::Rc;
 
 pub(super) struct Declaration {
     /// The object of the element or the rule.
-    pub(super) element: Value,
+    element: Value,
     /// For computed values: which pseudo-element they are of, if any.
-    pub(super) computed: Option<Option<String>>,
+    computed: Option<Option<String>>,
     /// The text of the attribute when it was last read or written, and what it
     /// says. Scripts that move things ask for the same many times.
     read: RefCell<(String, Rc<[DeclarationText]>)>,
@@ -33,6 +33,11 @@ impl Declaration {
 impl State for Declaration {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.element);
+        let read = self.read.borrow();
+        tracer.add_bytes(read.0.capacity() + size_of_val(&*read.1));
+        for entry in read.1.iter() {
+            tracer.add_bytes(entry.name.capacity() + entry.value.capacity());
+        }
     }
 }
 
@@ -326,7 +331,7 @@ impl Declaration {
         cx.node_of(self.element)
     }
 
-    pub(super) fn list(&self, cx: &Cx) -> Rc<[DeclarationText]> {
+    fn list(&self, cx: &Cx) -> Rc<[DeclarationText]> {
         if let Some(state) = cx.state_of::<RuleObject>(self.element) {
             return state.rule.declarations.borrow().as_slice().into();
         }
@@ -340,7 +345,7 @@ impl Declaration {
         read.1.clone()
     }
 
-    pub(super) fn names(&self, cx: &Cx) -> Vec<String> {
+    fn names(&self, cx: &Cx) -> Vec<String> {
         if self.computed.is_none() {
             let names = self.list(cx);
             let names = names.iter().flat_map(|d| match part_names(&d.name) {
@@ -368,6 +373,49 @@ impl Declaration {
         }
     }
 
+    pub(super) fn is_computed(&self) -> bool {
+        self.computed.is_some()
+    }
+
+    pub(super) fn map_names(&self, cx: &Cx) -> Vec<String> {
+        if self.is_computed() && self.connected_node(cx).is_none() {
+            return Vec::new();
+        }
+        self.names(cx)
+    }
+
+    fn connected_node(&self, cx: &Cx) -> Option<NodeId> {
+        self.node(cx).filter(|node| cx.world.document.borrow().is_connected(*node))
+    }
+
+    /// Maps distinguish an absent entry from a present, empty custom property.
+    /// Keep percentages and `auto` as computed values, before layout.
+    pub(super) fn map_value(&self, cx: &Cx, name: &str) -> Option<String> {
+        if self.is_computed() {
+            let node = self.connected_node(cx)?;
+            let view = cx.view_of(node);
+            let text = view.computed_style_text(node, name)?;
+            if text.is_empty()
+                && name.starts_with("--")
+                && !view.custom_properties(node).iter().any(|n| n == name)
+            {
+                return None;
+            }
+            return Some(text);
+        }
+        find(&self.list(cx), name).map(|entry| entry.value)
+    }
+
+    pub(super) fn clear(&self, cx: &mut Cx) -> JsResult<()> {
+        if self.is_computed() {
+            return cx.throw("NoModificationAllowedError", "Computed styles cannot be changed");
+        }
+        if !self.list(cx).is_empty() {
+            self.write(cx, &[]);
+        }
+        Ok(())
+    }
+
     /// Sets a property, or removes it if the value is empty. Values that are
     /// not valid change nothing.
     pub(super) fn set(&self, cx: &mut Cx, name: &str, value: &str, important: bool) -> JsResult<()> {
@@ -393,7 +441,7 @@ impl Declaration {
         Ok(())
     }
 
-    pub(super) fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
+    fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
         if let Some(state) = cx.state_of::<RuleObject>(self.element) {
             state.set(cx, list.to_vec());
             return;
