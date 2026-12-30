@@ -112,7 +112,10 @@ fn range_slider_exposes_its_live_value_orientation_and_disabled_state() {
     follow(&mut page, &mut tree);
     let id = tree.nodes().find(|node| node.role == Role::Slider && node.name == "Volume").unwrap().id;
     let slider = tree.get(id).unwrap();
-    assert_eq!(slider.range, Some(Range { now: Some(0.25), min: Some(0.0), max: Some(1.0) }));
+    assert_eq!(
+        slider.range,
+        Some(Range { now: Some(0.25), min: Some(0.0), max: Some(1.0), increment: Some(0.25) })
+    );
     assert!(slider.states.has(State::Horizontal));
     assert!(slider.states.has(State::Focusable));
     page.evaluate("let log=''; q.oninput=()=>log+='i'; q.onchange=()=>log+='c'").unwrap();
@@ -130,6 +133,72 @@ fn range_slider_exposes_its_live_value_orientation_and_disabled_state() {
     assert!(slider.states.has(State::Disabled));
     assert!(!slider.states.has(State::Focusable));
     assert_eq!(page.evaluate("[q.value,log].join()").unwrap(), "0.75,ic");
+}
+
+#[test]
+fn accessible_slider_steps_use_live_constraints_and_keep_numeric_and_spoken_values_separate() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<input id=q type=range readonly dir=rtl min=-1 max=1 step=.1 value=.2 aria-valuetext=Quiet>",
+        None,
+    );
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|node| node.role == Role::Slider).unwrap().id;
+    assert!(!tree.get(id).unwrap().states.has(State::ReadOnly));
+    let up = Assist::StepRange { increase: true };
+    let down = Assist::StepRange { increase: false };
+    page.assist(id, &up);
+    page.assist(id, &up);
+    follow(&mut page, &mut tree);
+    let slider = tree.get(id).unwrap();
+    assert_eq!(slider.value, "Quiet");
+    assert_eq!(slider.range.unwrap().now, Some(0.4));
+    page.evaluate("q.step='any'; q.removeAttribute('aria-valuetext')").unwrap();
+    page.assist(id, &down);
+    follow(&mut page, &mut tree);
+    let slider = tree.get(id).unwrap();
+    assert_eq!(slider.value, "0.38");
+    assert_eq!(slider.range.unwrap().increment, Some(0.02));
+    page.evaluate("q.step='0.25'; q.max='0.6'").unwrap();
+    page.assist(id, &up);
+    assert_eq!(page.evaluate("q.value").unwrap(), "0.5");
+    page.assist(id, &down);
+    assert_eq!(page.evaluate("q.value").unwrap(), "0.25");
+}
+
+#[test]
+fn accessible_slider_ignores_locked_writes_and_rechecks_input_callbacks() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<fieldset id=g><input id=q type=range value=100></fieldset>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|node| node.role == Role::Slider).unwrap().id;
+    let up = Assist::StepRange { increase: true };
+    page.evaluate("let log=''; q.oninput=()=>log+='i'; q.onchange=()=>log+='c'").unwrap();
+    page.assist(id, &up);
+    page.assist(id, &Assist::SetValue(120.0));
+    page.evaluate("q.defaultValue='25'").unwrap();
+    for lock in [
+        "g.disabled=true",
+        "q.setAttribute('aria-readonly','true')",
+        "g.setAttribute('aria-disabled','true')",
+    ] {
+        page.evaluate(lock).unwrap();
+        page.assist(id, &up);
+        page.assist(id, &Assist::SetValue(70.0));
+        assert_eq!(page.evaluate("[q.value,log].join()").unwrap(), "25,");
+        let unlock = "g.disabled=false; q.removeAttribute('aria-readonly'); g.removeAttribute('aria-disabled')";
+        page.evaluate(unlock).unwrap();
+    }
+    page.evaluate("q.addEventListener('input',()=>q.max='25',{once:true})").unwrap();
+    page.assist(id, &up);
+    assert_eq!(page.evaluate("[q.value,log].join()").unwrap(), "25,i");
+    page.evaluate("q.max='100'; q.addEventListener('input',()=>g.disabled=true,{once:true})").unwrap();
+    page.assist(id, &up);
+    assert_eq!(page.evaluate("[q.value,log].join()").unwrap(), "26,ii");
 }
 
 #[test]

@@ -121,7 +121,7 @@ impl Browser {
                 self.assist(surface, id, &Act::Focus);
                 self.replace_typed(text);
             }
-            Act::Reveal | Act::SetValue(_) | Act::Select(_) => {}
+            Act::Reveal | Act::SetValue(_) | Act::StepRange { .. } | Act::Select(_) => {}
         }
         true
     }
