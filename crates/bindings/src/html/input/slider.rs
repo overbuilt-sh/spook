@@ -118,9 +118,10 @@ pub(super) fn key(cx: &mut Cx, node: NodeId, key: &Key) {
         _ => {
             // Along the track, arrows move toward that physical end. Across
             // the track, Up and Right increase the value.
-            let start = cx.view_of(node).layout_style(node).map_or(3, |style| {
-                style.writing.side(if style.rtl { 1 } else { 3 })
-            });
+            let start = cx
+                .view_of(node)
+                .layout_style(node)
+                .map_or(3, |style| style.writing.side(if style.rtl { 1 } else { 3 }));
             let increase = match key {
                 "ArrowLeft" => start == 1,
                 "ArrowRight" => start != 1,
