@@ -204,11 +204,7 @@ fn private_article_traversal_keeps_the_snapshot_and_queues_only_public_urls() {
     assert_eq!(page.evaluate(script).unwrap(), "empty,true");
     expect(&mut page, "log.join()", "empty,true,hash,true,true");
     page.go_back();
-    expect(
-        &mut page,
-        "log.join()",
-        "empty,true,hash,true,true,back,true,true,1,hash,true,true,1,4,#edited",
-    );
+    expect(&mut page, "log.join()", "empty,true,hash,true,true,back,true,true,1,hash,true,true,1,4,#edited");
     assert_eq!(article_rows(&mut page), [false; 5]);
     expect(&mut page, "getSelection().rangeCount", "0");
 }
