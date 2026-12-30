@@ -4,11 +4,13 @@
 //! of one of them, and every window has the entry of the last step that was
 //! about it. The host has the steps of the page itself, as they outlive it.
 
+use super::filled::{Filled, filled};
 use super::navigable::{self, Navigable, Trip};
+use super::script::ReadyState;
 use super::{history, navigation};
 use crate::embedder::{Entry, Kind, Navigation, Past, State};
 use crate::webidl::Cx;
-use crate::window::Window;
+use crate::window::{Origin, Window};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +27,25 @@ pub struct Entries {
     pub at: Cell<usize>,
     /// The steps of a window that a script opened, and the current one.
     steps: RefCell<(Vec<u64>, usize)>,
+    /// One snapshot per discarded child document, even if it had several entries.
+    edits: RefCell<Vec<Edits>>,
+}
+
+/// These stay in the navigable, out of the entries copied for scripts and the host.
+pub(super) struct Edits {
+    document: u64,
+    /// Where the markup was loaded from, before any History API changes.
+    address: String,
+    pub origin: url::Origin,
+    pub controls: Vec<Filled>,
+}
+
+impl Edits {
+    fn fits(&self, entry: &Entry) -> bool {
+        entry.document == self.document
+            && entry.origin == self.origin
+            && self.address == &entry.url[..url::Position::AfterQuery]
+    }
 }
 
 /// How a new document gets its entry.
@@ -47,8 +68,67 @@ impl Entries {
         let mut all = self.all.borrow_mut();
         let over = all.iter().filter(|entry| entry.step <= step).count().saturating_sub(1);
         let over = over.min(self.at.get());
-        all.drain(..over);
-        self.at.set(self.at.get() - over);
+        if over != 0 {
+            all.drain(..over);
+            self.at.set(self.at.get() - over);
+            self.prune_edits(&all);
+        }
+    }
+
+    /// The host handles the main page. A child loses its document as soon as
+    /// another one arrives, so take its edits before sending pagehide.
+    pub(super) fn snapshot(&self, cx: &Cx, window: &Window, kind: &Kind) -> Option<Edits> {
+        if *kind == Kind::Reload || !window.scripts.can_restore_edits.get() {
+            return None;
+        }
+        if *kind == Kind::Replace {
+            let at = self.at.get();
+            let survives = |(i, entry): (usize, &Entry)| i != at && entry.document == window.serial;
+            if !self.all.borrow().iter().enumerate().any(survives) {
+                return None;
+            }
+        }
+        let root = window.document.get();
+        if cx.world.info(root).ready.get() != ReadyState::Complete {
+            return None;
+        }
+        let controls = filled(&cx.world.document.borrow(), root);
+        if controls.is_empty() {
+            return None;
+        }
+        let address = window.address[..url::Position::AfterQuery].to_owned();
+        Some(Edits { document: window.serial, address, origin: window.origin.clone(), controls })
+    }
+
+    /// Unload handlers and the commit itself can change which entries survive.
+    pub(super) fn remember(&self, edits: Edits) {
+        if self.all.borrow().iter().any(|entry| edits.fits(entry)) {
+            self.edits.borrow_mut().push(edits);
+        }
+    }
+
+    fn prune_edits(&self, all: &[Entry]) {
+        self.edits.borrow_mut().retain(|edits| all.iter().any(|entry| edits.fits(entry)));
+    }
+
+    /// Take the old document's snapshot before commit assigns the new serial
+    /// to all its entries. A redirect to another address discards it too.
+    pub(super) fn take_edits(&self, source: &Origin) -> Option<Edits> {
+        let Kind::Traverse(id) = &source.coming.kind else { return None };
+        let mut saved = self.edits.borrow_mut();
+        if saved.is_empty() {
+            return None;
+        }
+        let all = self.all.borrow();
+        let entry = all.iter().find(|entry| entry.id == *id)?;
+        let at = saved.iter().position(|edits| edits.document == entry.document)?;
+        let edits = saved.swap_remove(at);
+        let direct = source.load.as_ref().is_none_or(|load| load.is_direct);
+        (direct && entry.url == source.url && edits.fits(entry)).then_some(edits)
+    }
+
+    pub(super) fn forget_edits(&self) {
+        self.edits.take();
     }
 
     /// The place of the entry with an ID.
@@ -141,7 +221,11 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
                 let mut all = other.entries.all.borrow_mut();
                 let shown =
                     all.iter().filter(|entry| entry.step <= now).count().max(other.entries.at.get() + 1);
-                all.truncate(shown.min(kept));
+                let count = shown.min(kept);
+                if count < all.len() {
+                    all.truncate(count);
+                    other.entries.prune_edits(&all);
+                }
             }
             entry.step = now + 1;
             if is_page(cx, &top) {

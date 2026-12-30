@@ -478,6 +478,7 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     if navigable.is_closed.replace(true) {
         return;
     }
+    navigable.entries.forget_edits();
     if let Some(window) = navigable.window() {
         navigation::gone(cx, &window);
     }
@@ -495,6 +496,7 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
 pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) {
     cancel(cx, navigable);
     if let Some(window) = navigable.window() {
+        window.scripts.restore.set(None);
         navigation::abort(cx, &window, None);
     }
     for child in cx.world.children(navigable) {
@@ -587,6 +589,8 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
 struct Source {
     origin: Origin,
     markup: Markup,
+    /// Only successful HTML responses can be revisited with form edits.
+    can_restore_edits: bool,
 }
 
 impl Source {
@@ -604,7 +608,7 @@ impl Source {
             client: None,
             load: None,
         };
-        Self { origin, markup }
+        Self { origin, markup, can_restore_edits: false }
     }
 
     fn with(mut self, coming: Coming) -> Self {
@@ -616,12 +620,16 @@ impl Source {
 /// Puts a new document into a window, in place of the one that is there.
 /// `creator` gives its origin to those that have none of their own.
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
-    let Source { mut origin, markup } = source;
+    let Source { mut origin, markup, can_restore_edits } = source;
     let is_xml = files::is_xml(&origin.content_type);
     let old = navigable.window();
     let is_first = old.is_none();
     let mut left = None;
+    let mut saved = None;
     if let Some(old) = &old {
+        if !navigable.is_initial.get() {
+            saved = navigable.entries.snapshot(cx, old, &origin.coming.kind);
+        }
         let (before, after) = leave(cx, old);
         left = (!navigable.is_initial.get()).then(|| (before, after, old.origin.clone()));
         if navigable.is_closed.get() {
@@ -663,7 +671,11 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     let place = window::Slot { navigable, document, creator, sandbox, old: old.map(|old| (old, is_initial)) };
     // Others must not find out that something was here.
     let left = left.filter(|_| origin.load.as_ref().is_none_or(|load| load.is_direct));
+    let edits = navigable.entries.take_edits(&origin);
     let window = window::create(cx, place, origin);
+    if let Some(saved) = saved.filter(|_| !navigable.is_closed.get()) {
+        navigable.entries.remember(saved);
+    }
     if let Some((before, after, _)) = left.filter(|(_, _, old)| *old == window.origin) {
         window.timeline.was_left(before, after);
     }
@@ -678,6 +690,13 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     match parser {
         Some(parser) => {
             script::start(&cx.world, &window, parser);
+            // A sandbox can give the new document a different origin even at the same URL.
+            if can_restore_edits && window.origin.is_tuple() {
+                window.scripts.can_restore_edits.set(true);
+                if let Some(edits) = edits.filter(|edits| edits.origin == window.origin) {
+                    window.scripts.restore.set(Some(edits.controls));
+                }
+            }
             cx.world.embedder.wake_after(std::time::Duration::ZERO);
         }
         None => cx.world.info(document).ready.set(ReadyState::Complete),
@@ -979,6 +998,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         let around = encoding_around(cx, &navigable, &response.url, &policies);
         let markup = markup::read_inside(&response, around);
         let mut new = Source::from(response.url.clone(), markup, policies).with(coming);
+        new.can_restore_edits = response.is_ok() && new.origin.content_type == "text/html";
         new.origin.referrer = referrer;
         new.origin.client = reserved;
         new.origin.last_modified = response.header("last-modified").map(str::to_owned);

@@ -207,6 +207,27 @@ fn frames_do_not_nest_for_ever() {
 }
 
 #[test]
+fn child_history_releases_the_old_window_and_tree_while_the_frame_stays() {
+    let mut page = Page::new(
+        "<iframe src=edit.html></iframe>",
+        &[("edit.html", "<input>"), ("next.html", "<title>Next</title>")],
+    );
+    let child = page.world.open_windows()[1].clone();
+    let (old, document) = (std::rc::Rc::downgrade(&child), child.document.get());
+    drop(child);
+    let source = "const child = frames[0]; child.document.querySelector('input').value = 'draft';
+        child.location = 'next.html'";
+    page.run(source);
+    assert_eq!(page.eval("child.document.title"), "Next");
+    assert!(matches!(page.host.navigations.borrow().last(), Some(Navigation::Inside { .. })));
+    for _ in 0..3 {
+        page.vm.collect_garbage();
+    }
+    assert!(old.upgrade().is_none());
+    assert!(!page.world.documents.borrow().contains_key(&document));
+}
+
+#[test]
 fn frames_go_away_with_all_they_have() {
     common::STRESS.set(200);
     let mut page = Page::new(

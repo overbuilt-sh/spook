@@ -5,8 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::time::Duration;
 
-/// Answers every request with a page that has its path as the title.
-fn serve() -> Url {
+fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -19,21 +18,34 @@ fn serve() -> Url {
                 }
                 line.clear();
             }
-            let path = first.split(' ').nth(1).unwrap_or("/").to_owned();
-            let body = format!("<!DOCTYPE html><title>{path}</title><body><script>log = []</script>");
-            _ = write!(
-                reader.get_mut(),
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let path = first.split(' ').nth(1).unwrap_or("/");
+            _ = reader.get_mut().write_all(answer(path).as_bytes());
         }
     });
     Url::parse(&format!("http://{address}/")).unwrap()
 }
 
+/// Answers with a page that has its path as the title.
+fn html(path: &str, content: &str) -> String {
+    response("200 OK", path, content)
+}
+
+fn response(status: &str, path: &str, content: &str) -> String {
+    let body = format!("<!DOCTYPE html><title>{path}</title><body><script>log = []</script>{content}");
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 fn load(path: &str) -> Page {
+    at(serve(|path| html(path, "")).join(path).unwrap())
+}
+
+fn at(url: Url) -> Page {
     let mut page = Page::new(200.0, 100.0);
-    page.navigate(serve().join(path).unwrap());
+    page.navigate(url);
     page.wait();
     page
 }
@@ -42,6 +54,220 @@ fn load(path: &str) -> Page {
 fn expect(page: &mut Page, expression: &str, value: &str) {
     page.run_until(Duration::from_secs(10), &mut |page| page.evaluate(expression).as_deref() == Ok(value));
     assert_eq!(page.evaluate(expression).as_deref(), Ok(value), "{expression}");
+}
+
+fn with_form(markup: &'static str) -> Url {
+    serve(move |path| html(path, if path == "/form" { markup } else { "" }))
+}
+
+fn open_child(url: Url) -> Page {
+    let mut page = at(url);
+    page.set_opens_windows(true);
+    page.evaluate("const child = window.open('/form'), field = id => child.document.getElementById(id); 0")
+        .unwrap();
+    expect(&mut page, "child.document.readyState === 'complete' && child.document.title", "/form");
+    page
+}
+
+/// Wait for a new document even when the address doesn't change.
+fn visit(page: &mut Page, action: &str, title: &str) {
+    page.evaluate(&format!("child.document.old = true; {action}; 0")).unwrap();
+    let loaded = "!child.document.old && child.document.readyState === 'complete' && child.document.title";
+    expect(page, loaded, title);
+}
+
+#[test]
+fn child_history_restores_values_quietly_in_a_new_document() {
+    let mut page = open_child(with_form(
+        "<input type=range min=0 max=10 value=5><input type=text value=initialValue>
+         <script>
+         for (const type of ['input', 'change']) addEventListener(type, e => opener.log.push(e.type), true);
+         onpagehide = e => {
+             opener.log.push('hide:' + e.persisted);
+             document.querySelector('input').value = '1';
+         };
+         onpageshow = e => opener.log.push('show:' + e.persisted);
+         onload = () => { opener.log.push('load'); setTimeout(() => window.later = true, 0) };
+         </script>",
+    ));
+    page.evaluate(
+        "const inputs = () => child.document.querySelectorAll('input');
+         inputs()[0].value = '8'; inputs()[1].value = 'foo'; inputs()[1].setSelectionRange(1, 2);
+         child.marker = true",
+    )
+    .unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    let state = "child.later && [inputs()[0].value, inputs()[1].value, inputs()[1].selectionStart,
+        inputs()[1].selectionEnd, typeof child.marker, child.history.length, history.length, ...log].join()";
+    expect(&mut page, state, "8,foo,1,2,undefined,2,1,load,show:false,hide:false,load,show:false");
+}
+
+#[test]
+fn child_history_distinguishes_visits_and_forgets_reset_and_reloaded_edits() {
+    let mut page = open_child(with_form("<form><input id=q value=fresh></form>"));
+    page.evaluate("field('q').value = 'first'; child.history.pushState(1, '', '#part')").unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    visit(&mut page, "child.location = '/form'", "/form");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "fresh");
+    visit(&mut page, "field('q').value = 'second'; child.history.go(-2)", "/form");
+    assert_eq!(page.evaluate("field('q').value + child.location.hash").unwrap(), "first#part");
+    page.evaluate("field('q').value = 'live'; child.history.back()").unwrap();
+    expect(&mut page, "field('q').value + child.location.hash", "live");
+    visit(&mut page, "child.history.go(2)", "/away");
+    visit(&mut page, "child.history.forward()", "/form");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "second");
+    visit(&mut page, "field('q').form.reset(); child.history.back()", "/away");
+    visit(&mut page, "child.history.forward()", "/form");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "fresh");
+    visit(&mut page, "field('q').value = 'new'; child.location.reload()", "/form");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "fresh");
+}
+
+#[test]
+fn child_history_respects_private_fields_and_the_new_pages_edits() {
+    let mut page = open_child(with_form(
+        "<input type=password><input autocomplete=off>
+         <form autocomplete=off><input><input autocomplete=on></form>
+         <input id=omit><input id=changed><input id=other>
+         <script>
+         if (opener.returning) {
+             document.getElementById('omit').setAttribute('autocomplete', 'off');
+             document.getElementById('changed').value = 'site';
+             document.getElementById('other').type = 'number';
+         }
+         onload = () => document.body.append(document.createElement('textarea'));
+         </script>",
+    ));
+    page.evaluate(
+        "const fields = () => [...child.document.querySelectorAll('input, textarea')];
+         for (const field of fields()) field.value = '42'; window.returning = true",
+    )
+    .unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    assert_eq!(page.evaluate("fields().map(f => f.value).join('|')").unwrap(), "|||42||site||42");
+}
+
+/// Leave the form with a draft. The next request for that address gets a different response.
+fn returning_to(second: String) -> Page {
+    let form = "<input id=q value=fresh>";
+    let first = response("200 OK\r\nCache-Control: no-store", "/form", form);
+    let mut answers = [first, second].into_iter();
+    let url = serve(move |path| match path {
+        "/form" => answers.next().unwrap_or_else(|| html(path, form)),
+        _ => html(path, ""),
+    });
+    let mut page = open_child(url);
+    page.evaluate("field('q').value = 'private'; child.history.replaceState(null, '', '#edit')").unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    page
+}
+
+#[test]
+fn child_history_drops_edits_on_a_redirect() {
+    let other = with_form(
+        "<input id=q value=other><script>
+         onload = () => setTimeout(() => opener.postMessage(document.querySelector('input').value, '*'), 0);
+         </script>",
+    );
+    let mut page = returning_to(format!(
+        "HTTP/1.1 302 Found\r\nLocation: {other}form\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    ));
+    page.evaluate("onmessage = e => log.push(e.data); child.history.back()").unwrap();
+    expect(&mut page, "log.join()", "other");
+}
+
+#[test]
+fn child_history_skips_error_documents_in_both_directions() {
+    let error = response("404 Not Found\r\nCache-Control: no-store", "Missing", "<input id=q value=error>");
+    let mut page = returning_to(error);
+    visit(&mut page, "child.history.back()", "Missing");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "error");
+    visit(&mut page, "field('q').value = 'unrelated'; child.history.forward()", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "fresh");
+}
+
+#[test]
+fn child_history_skips_a_different_resource_at_a_rewritten_address() {
+    let mut page = open_child(serve(|path| html(path, "<input id=q value=fresh>")));
+    page.evaluate("field('q').value = 'draft'; child.history.replaceState(null, '', '/different')").unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    visit(&mut page, "child.history.back()", "/different");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "fresh");
+}
+
+#[test]
+fn child_history_discards_pending_edits_when_the_new_page_stops() {
+    let mut page = open_child(with_form(
+        "<input id=q value=fresh><script>if (opener.cancelRestore) window.stop()</script>",
+    ));
+    visit(&mut page, "field('q').value = 'draft'; child.location = '/away'", "/away");
+    visit(&mut page, "window.cancelRestore = true; child.history.back()", "/form");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "fresh");
+}
+
+#[test]
+fn child_history_rejects_a_rewritten_document_but_keeps_a_surviving_step() {
+    let mut page = open_child(with_form(
+        "<input id=q value=fresh><script>
+         if (opener.rewrite) document.addEventListener('DOMContentLoaded', () => {
+             document.open();
+             document.write('<title>replacement</title><input id=q value=written>');
+             document.close();
+         });
+         </script>",
+    ));
+    page.evaluate("field('q').value = 'draft'; child.history.pushState(1, '', '#part')").unwrap();
+    visit(&mut page, "child.location.replace('/away')", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "draft");
+    visit(&mut page, "child.history.forward()", "/away");
+    visit(&mut page, "window.rewrite = true; child.history.back()", "replacement");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "written");
+    visit(&mut page, "field('q').value = 'unrelated'; child.history.forward()", "/away");
+    visit(&mut page, "window.rewrite = false; child.history.back()", "/form");
+    assert_eq!(page.evaluate("field('q').value").unwrap(), "fresh");
+}
+
+#[test]
+fn child_history_restores_only_the_frame_that_traversed() {
+    let mut page = at(with_form("<input id=q value=child><input type=checkbox>"));
+    page.evaluate(
+        "document.body.innerHTML = '<input id=q value=outer>';
+         const frame = document.createElement('iframe'); frame.src = '/form'; document.body.append(frame);
+         const child = frame.contentWindow, fields = () => child.document.querySelectorAll('input')",
+    )
+    .unwrap();
+    expect(&mut page, "child.document.readyState === 'complete' && child.document.title", "/form");
+    page.evaluate("fields()[0].value = 'edit'; fields()[1].checked = true").unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    page.go_back();
+    let values = "[document.getElementById('q').value, fields()[0].value, fields()[1].checked].join()";
+    expect(&mut page, values, "outer,edit,true");
+}
+
+#[test]
+fn child_history_checks_the_effective_origin_even_at_the_same_url() {
+    let mut page = at(with_form(
+        "<input id=q value=fresh><script>
+         onload = () => setTimeout(() => parent.postMessage(document.querySelector('input').value, '*'), 0);
+         </script>",
+    ));
+    page.evaluate(
+        "onmessage = e => log.push(e.data);
+         const frame = document.createElement('iframe'); frame.src = '/form'; document.body.append(frame);
+         const child = frame.contentWindow",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "fresh");
+    page.evaluate("child.document.getElementById('q').value = 'private'").unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    page.evaluate("frame.sandbox = 'allow-scripts'").unwrap();
+    page.go_back();
+    expect(&mut page, "log.join()", "fresh,fresh");
+    assert_eq!(page.evaluate("frame.contentDocument === null").unwrap(), "true");
 }
 
 #[test]
