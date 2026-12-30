@@ -302,7 +302,8 @@ mod tests {
     #[test]
     fn a_response_without_samples_makes_no_sound() {
         for channels in [&[&[][..]][..], &[&[], &[]]] {
-            let mut convolver = Convolver::new(&sound(channels, 48_000.0), true, 128, &Ledger::default()).unwrap();
+            let mut convolver =
+                Convolver::new(&sound(channels, 48_000.0), true, 128, &Ledger::default()).unwrap();
             assert!(run(&mut convolver, &[noise(256, 1)], 128).iter().all(Vec::is_empty));
         }
     }
