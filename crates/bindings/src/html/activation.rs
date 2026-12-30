@@ -302,7 +302,7 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
         && super::is_shown(cx, node)
     {
         let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
-        let own = mutation::attr(cx, node, "target").filter(|target| !target.is_empty());
+        let own = mutation::attr(cx, node, "target");
         let target = target_of(cx, node, own);
         let rel = mutation::attr(cx, node, "rel").unwrap_or_default().to_ascii_lowercase();
         let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
@@ -344,15 +344,18 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
 /// The name of the window that a link or form is for:
 /// <https://html.spec.whatwg.org/multipage/semantics.html#get-an-element's-target>
 pub fn target_of(cx: &Cx, node: NodeId, own: Option<String>) -> String {
-    // An explicit empty formtarget selects the current window, even when
-    // the document supplies a base target.
+    // Only a missing target inherits the base target. An empty one selects self.
     let target = own.or_else(|| {
         let document = cx.world.document.borrow();
         let mut all = document.descendants(document.owner(node)).filter_map(|n| document.element(n));
         all.find(|e| e.is_html("base") && e.attr("target").is_some())
             .and_then(|e| e.attr("target").map(str::to_owned))
     });
-    target.unwrap_or_default()
+    let target = target.unwrap_or_default();
+    if target.contains('<') && target.contains(['\t', '\n', '\r']) {
+        return "_blank".to_owned();
+    }
+    target
 }
 
 /// Keep a selected coordinate on the image button itself. Submission
