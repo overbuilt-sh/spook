@@ -192,7 +192,7 @@ fn textarea_replacement_rechecks_the_editor_after_composition_and_beforeinput() 
         let id = tree.nodes().find(|n| n.role == Role::TextBox).unwrap().id;
         page.assist(id, &Assist::Focus);
         page.compose("漢", None, false);
-        let setup = format!("let ends=0; q.oncompositionend=()=>{{ends++; {handler}}}");
+        let setup = format!("let ends=0; q.addEventListener('compositionend',()=>{{ends++; {handler}}})");
         page.evaluate(&setup).unwrap();
         page.assist(id, &Assist::Write("replacement".into()));
         assert_eq!(page.evaluate("ends").unwrap(), "1", "{handler}");
