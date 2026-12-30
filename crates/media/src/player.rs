@@ -500,7 +500,7 @@ struct Shared {
     changed: Condvar,
     clock: Arc<Clock>,
     shown: Mutex<Shown>,
-    tell: Tell,
+    tell: Arc<dyn Fn(News, Option<u64>) + Send + Sync>,
 }
 
 /// What there is to see.
@@ -553,7 +553,7 @@ impl Shared {
         let is_new = self.change(|state| !std::mem::replace(&mut state.has_failed, true));
         self.clock.run(false, Instant::now());
         if is_new {
-            (self.tell)(News::Failed(failure));
+            (self.tell)(News::Failed(failure), None);
         }
     }
 }
@@ -582,6 +582,16 @@ impl Drop for Player {
 impl Player {
     /// `is_file` tells whether all of it comes from one file, from the start.
     pub fn new(is_file: bool, tell: Tell) -> std::io::Result<Self> {
+        Self::with_seek_id(is_file, move |news, _| tell(news))
+    }
+
+    /// Like `new`, but tag clock notifications with the seek that produced
+    /// them. A consumer queuing tasks can compare the tag with `seek_id`
+    /// at dispatch. Resource and decoder notifications survive seeks.
+    pub fn with_seek_id(
+        is_file: bool,
+        tell: impl Fn(News, Option<u64>) + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let sources = is_file.then_some((0, false)).into_iter().collect();
         let state =
             State { is_file, sources, rate: 1.0, is_watched: true, is_from_start: true, ..State::default() };
@@ -590,7 +600,7 @@ impl Player {
             changed: Condvar::new(),
             clock: Arc::default(),
             shown: Mutex::default(),
-            tell,
+            tell: Arc::new(tell),
         });
         let main = Main {
             shared: shared.clone(),
@@ -828,6 +838,11 @@ impl Player {
 
     pub fn position(&self) -> Nanos {
         self.shared.clock.now(Instant::now()).max(0)
+    }
+
+    /// Changes synchronously on every seek, including repeated destinations.
+    pub fn seek_id(&self) -> u64 {
+        lock(&self.shared.state).jumps
     }
 
     /// An earlier `Seeked` may still be on its way to the page.
@@ -1165,14 +1180,14 @@ impl Main {
             self.aimed = None;
         }
         if has_frames || was_aimed {
-            (self.shared.tell)(News::Load(None));
+            (self.shared.tell)(News::Load(None), None);
         }
     }
 
     /// Goes on to load what is needed next, if any part of the file can be had.
     fn steer(&mut self) {
         match self.plan() {
-            Some(Ok(from)) => (self.shared.tell)(News::Load(from)),
+            Some(Ok(from)) => (self.shared.tell)(News::Load(from), None),
             Some(Err(failure)) => self.shared.fail(failure),
             None => {}
         }
@@ -1379,7 +1394,7 @@ impl Main {
         if bytes > MOST {
             self.shared.fail(Failure::Decode(Broken("it takes too much memory")));
         }
-        news.into_iter().for_each(|news| (self.shared.tell)(news));
+        news.into_iter().for_each(|news| (self.shared.tell)(news, None));
         if needs_pictures {
             let seeing = Seeing { shared: self.shared.clone(), decoder: None };
             if Builder::new().name("pictures".to_owned()).spawn(move || seeing.run()).is_err() {
@@ -1398,7 +1413,7 @@ impl Main {
         let clock = &self.shared.clock;
         if state.has_failed || !state.has_started {
             drop(state);
-            self.done.drain(..).for_each(|(done, _)| (self.shared.tell)(News::Done(done)));
+            self.done.drain(..).for_each(|(done, _)| (self.shared.tell)(News::Done(done), None));
             return IDLE;
         }
         let at = clock.now(now);
@@ -1494,8 +1509,12 @@ impl Main {
             left.clamp(Duration::from_millis(1), TIME)
         };
         let cue = state.cue.and_then(|time| clock.until_cue(time, now));
+        let jumps = state.jumps;
         drop(state);
-        news.into_iter().for_each(|news| (self.shared.tell)(news));
+        for event in news {
+            let timed = matches!(event, News::Time | News::Cue | News::Seeked | News::Ended);
+            (self.shared.tell)(event, timed.then_some(jumps));
+        }
         cue.map_or(longest, |wait| longest.min(wait))
     }
 
@@ -1843,7 +1862,7 @@ impl Seeing {
             is_right
         });
         if is_right {
-            (self.shared.tell)(News::Picture);
+            (self.shared.tell)(News::Picture, None);
         }
     }
 
@@ -2094,6 +2113,31 @@ mod tests {
             player.sound().mix_into(&mut [[0.0; 2]; 480], Instant::now());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn queued_completions_distinguish_seeks_to_the_same_time() {
+        let (send, news) = channel();
+        let player = Player::with_seek_id(true, move |event, id| {
+            let _ = send.send((event, id));
+        })
+        .unwrap();
+        player.append(0, VP9.to_vec(), Append::default());
+        player.finish();
+        let receive = |wanted| loop {
+            let (event, id) = news.recv_timeout(Duration::from_secs(20)).unwrap();
+            if event == wanted {
+                break id;
+            }
+        };
+        assert_eq!(receive(News::Ready(Ready::Enough)), None);
+        player.seek(SECOND / 2);
+        let first = receive(News::Seeked);
+        assert_eq!(first, Some(player.seek_id()));
+        player.seek(SECOND / 2);
+        let second = receive(News::Seeked);
+        assert_ne!(first, second);
+        assert_eq!(second, Some(player.seek_id()));
     }
 
     #[test]

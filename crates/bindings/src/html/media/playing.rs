@@ -892,12 +892,17 @@ fn attach(cx: &mut Cx, media: &Rc<Media>, source: Value) {
 /// Starts the player. Returns whether that worked.
 fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
     let (post, run, node) = (cx.world.post.clone(), media.run.get(), media.node);
-    let tell = move |news| {
+    let tell = move |news, seek_id: Option<u64>| {
         post.send(move |world, _| {
             let known = world.players.of(node).filter(|media| media.run.get() == run);
             if let Some(media) = known {
                 later_in(world, &media, move |cx, media| {
-                    if media.run.get() == run {
+                    // Both seeks may have decoded by the time the first
+                    // message runs. Checking is_seeking alone cannot tell
+                    // which seek completed, even at different destinations.
+                    if media.run.get() == run
+                        && seek_id.is_none_or(|id| media.with(Player::seek_id) == Some(id))
+                    {
                         hear(cx, media, news);
                     }
                 });
@@ -905,7 +910,7 @@ fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
         });
     };
     // Threads can run out.
-    let Ok(player) = Player::new(is_file, Arc::new(tell)) else {
+    let Ok(player) = Player::with_seek_id(is_file, tell) else {
         fail_soon(cx, media, DECODE, "There are too many players");
         return false;
     };
@@ -1584,7 +1589,13 @@ pub fn seek(cx: &mut Cx, media: &Rc<Media>, to: f64) {
     let end = media.seekable().last().map_or(0.0, |range| range[1]);
     let to = to.clamp(0.0, end);
     fire_soon(cx, media, "seeking");
-    let to = nanos(to);
+    // Reaching the resource end by seeking also triggers the loop seek,
+    // even while paused (when the player won't send News::Ended).
+    let to = if seconds(nanos(to)) >= media.duration.get() && has_attribute(cx, media.node, "loop") {
+        0
+    } else {
+        nanos(to)
+    };
     timeline::seeking(media, seconds(to));
     media.with(|player| player.seek(to));
     if !media.is_paused.get() {
