@@ -2800,6 +2800,79 @@ fn visibility_restores_only_still_eligible_autoplay_without_activation() {
     assert!(mixer.is_silent());
 }
 
+/// Makes frames with a film in them that may not play while they are hidden,
+/// unless `allow` says otherwise.
+const FRAMES: &str = "const RULE = \"media-playback-while-not-visible 'none'\";
+    const film = new URL('vp9.webm', location.href).href;
+    const next = (target, type) => new Promise(done => target.addEventListener(type, done, {once: true}));
+    const turn = () => new Promise(done => requestAnimationFrame(done));
+    const frames = async () => { for (let i = 0; i < 3; ++i) await turn(); };
+    const why = promise => promise.then(() => 'plays', error => error.name);
+    const fill = async (frame, allow = RULE) => {
+        frame.allow = allow;
+        const loaded = next(frame, 'load');
+        frame.srcdoc = '<video muted loop></video>'; await loaded;
+        return frame.contentDocument.querySelector('video');
+    };
+    const log = [];\n";
+
+#[test]
+fn films_in_hidden_frames_pause_if_the_page_around_them_wants_that() {
+    let mut page = load(serve("<body>"), None);
+    let script = "const ways = [{display: 'none'}, {visibility: 'hidden'}, {width: '0', height: '0'}];
+        for (const nested of [false, true]) for (const way of ways) {
+            const outer = document.createElement('iframe');
+            let inner = outer;
+            if (nested) {
+                outer.srcdoc = '<iframe></iframe>';
+                const loaded = next(outer, 'load');
+                document.body.append(outer); await loaded;
+                inner = outer.contentDocument.querySelector('iframe');
+            } else document.body.append(outer);
+            const v = await fill(inner);
+            v.src = film; await v.play();
+            const paused = next(v, 'pause');
+            Object.assign(outer.style, way); await paused;
+            log.push(v.paused, await why(v.play()), v.paused);
+            // It is up to scripts to go on.
+            outer.removeAttribute('style'); await frames();
+            log.push(v.paused, await why(v.play()), v.paused);
+            outer.remove();
+        }
+        return log";
+    let once = "true,NotAllowedError,true,true,plays,false";
+    assert_eq!(run(&mut page, &format!("{FRAMES}{script}")), [once; 6].join(","));
+}
+
+#[test]
+fn films_go_on_in_frames_that_are_only_scrolled_away_or_not_restricted() {
+    let mut page = load(serve("<iframe></iframe><iframe></iframe>"), None);
+    let script = "const [away, free] = document.querySelectorAll('iframe');
+        const films = [await fill(away), await fill(free, '')];
+        for (const v of films) { v.src = film; await v.play(); v.onpause = () => log.push('pause'); }
+        away.style = 'position: absolute; top: 9999px';
+        free.style.display = 'none';
+        await frames();
+        return [...log, ...films.map(v => v.paused), await why(films[1].play())]";
+    assert_eq!(run(&mut page, &format!("{FRAMES}{script}")), "false,false,plays");
+}
+
+#[test]
+fn frames_that_start_hidden_refuse_to_play_before_looking_at_the_file() {
+    let mut page = load(serve("<iframe style='display: none'></iframe>"), None);
+    let script = "const frame = document.querySelector('iframe'), v = await fill(frame);
+        const ready = next(v, 'canplaythrough');
+        v.autoplay = true; v.src = film; await ready;
+        log.push(v.paused, await why(v.play()));
+        const failed = next(v, 'error');
+        v.src = new URL('missing.webm', film).href; await failed;
+        log.push(await why(v.play()));
+        frame.style.display = 'block';
+        return [...log, await why(v.play())]";
+    let expected = "true,NotAllowedError,NotAllowedError,NotSupportedError";
+    assert_eq!(run(&mut page, &format!("{FRAMES}{script}")), expected);
+}
+
 #[test]
 fn sound_is_heard_when_its_picture_shows() {
     let mixer = Arc::new(Mixer::new(|| ()));

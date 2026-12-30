@@ -18,6 +18,7 @@ use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_media::{Answer, Append, Failure, News, Picture, Player, Ready, SECOND};
+use spook_net::policies::Feature;
 use spook_net::{Event, Loading, Response, ResponseKind};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -238,6 +239,11 @@ impl Players {
     /// Whether some wait until the user is near.
     pub fn has_lazy(&self) -> bool {
         self.0.borrow().values().any(|media| media.is_lazy.get())
+    }
+
+    /// Whether any play that must not go on once their frame is hidden.
+    pub fn may_have_to_pause(&self, world: &World) -> bool {
+        self.0.borrow().values().any(|media| !media.is_paused.get() && !plays_hidden(world, media))
     }
 
     /// Whether anyone can see the page.
@@ -1644,11 +1650,47 @@ fn hide_poster(cx: &Cx, media: &Media) {
 
 // What scripts and users do.
 
-/// Whether it can start. Sound has to wait until the user does something.
-fn may_play(cx: &Cx, media: &Media) -> bool {
-    media.is_silent()
+/// Whether its document lets it play while the frame around that is hidden:
+/// <https://wicg.github.io/iframe-media-pausing/>
+fn plays_hidden(world: &World, media: &Media) -> bool {
+    world.info(media.node).policies().permits(Feature::HIDDEN_MEDIA, None)
+}
+
+/// Whether a frame that it is in shows nothing, at any depth. Being scrolled
+/// away does not count.
+fn is_frame_hidden(cx: &Cx, media: &Media) -> bool {
+    let Some(window) = cx.world.window_for(media.node) else { return false };
+    let frames = std::iter::once(window.navigable.clone()).chain(window.navigable.around());
+    frames.filter_map(|frame| Some((frame.container?, frame.window()?))).any(|(container, window)| {
+        // Without a box, there is no room inside either.
+        window.view.viewport().iter().any(|side| *side <= 0.0)
+            || cx.view_of(container).hidden_ancestor(container).is_some()
+    })
+}
+
+/// Why it cannot start, if so. Sound has to wait until the user does something.
+fn refusal(cx: &Cx, media: &Media) -> Option<&'static str> {
+    if !plays_hidden(&cx.world, media) && is_frame_hidden(cx, media) {
+        return Some("The frame of this document is hidden");
+    }
+    let may_sound = media.is_silent()
         || cx.world.embedder.may_start_sound()
-        || cx.world.window_of(media.realm.get()).user.has_been_active()
+        || cx.world.window_of(media.realm.get()).user.has_been_active();
+    (!may_sound).then_some("Sound needs a click or a key first")
+}
+
+/// Pauses those that must not go on in frames that are hidden now. They stay
+/// paused when those are shown again.
+pub fn pause_hidden(cx: &mut Cx) {
+    let playing = cx.world.players.all().into_iter().map(|(_, media)| media);
+    let playing: Vec<_> =
+        playing.filter(|media| !media.is_paused.get() && !plays_hidden(&cx.world, media)).collect();
+    for media in playing {
+        if is_frame_hidden(cx, &media) {
+            let realm = media.realm.get();
+            cx.in_realm(realm, |cx| pause(cx, &media));
+        }
+    }
 }
 
 /// Recheck only ready media in the document whose visibility changed.
@@ -1686,7 +1728,7 @@ fn start_if_wanted(cx: &mut Cx, media: &Rc<Media>) {
     if is_wanted
         && !cx.world.embedder.is_hidden()
         && cx.world.window_of(media.realm.get()).pending_visibility.get() == 0
-        && may_play(cx, media)
+        && refusal(cx, media).is_none()
     {
         start(cx, media);
     }
@@ -1695,14 +1737,15 @@ fn start_if_wanted(cx: &mut Cx, media: &Rc<Media>) {
 /// `play()`
 pub fn play(cx: &mut Cx, media: &Rc<Media>) -> JsResult {
     let promise = new_promise(cx);
-    let error = cx.cached("error", |_| Ok(Value::Null))?;
-    if cx.state_of::<Error>(error).is_some_and(|error| error.0 == NOT_SUPPORTED) {
-        let error = cx.new_exception("NotSupportedError", "There is nothing that can be played");
+    // This counts even if there is nothing that can be played.
+    if let Some(why) = refusal(cx, media) {
+        let error = cx.new_exception("NotAllowedError", why);
         reject(cx, promise, error);
         return Ok(promise);
     }
-    if !may_play(cx, media) {
-        let error = cx.new_exception("NotAllowedError", "Sound needs a click or a key first");
+    let error = cx.cached("error", |_| Ok(Value::Null))?;
+    if cx.state_of::<Error>(error).is_some_and(|error| error.0 == NOT_SUPPORTED) {
+        let error = cx.new_exception("NotSupportedError", "There is nothing that can be played");
         reject(cx, promise, error);
         return Ok(promise);
     }
@@ -1867,7 +1910,7 @@ pub fn volume_changed(cx: &mut Cx, media: &Rc<Media>) {
     fire_soon(cx, media, "volumechange");
     media.with(|player| player.set_volume(media.volume.get() as f32));
     // Whoever starts without sound cannot turn it on later.
-    if !media.is_paused.get() && !may_play(cx, media) {
+    if !media.is_paused.get() && refusal(cx, media).is_some() {
         pause(cx, media);
     } else if media.is_paused.get() && media.is_silent() {
         start_if_wanted(cx, media);
