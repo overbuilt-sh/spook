@@ -1239,6 +1239,9 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
         video.tall::cue { color: transparent; background: red; font-size: 12px; line-height: 2 }
         video.fixed::cue { color: transparent; background: red; font-size: 12px; line-height: 24px }
         video.clear::cue { color: transparent; background: transparent }
+        video.shadow::cue { color: transparent; background: transparent;
+            text-shadow: 1px 0 lime, 1px 0 red, 90px 0 blue }
+        video.shadow.off::cue { text-shadow: none }
         video.emphasis::cue { font-weight: bold; font-style: italic; text-decoration: none }
         video.none::cue { text-decoration: none }
         video.lines::cue { color: transparent; background: transparent;
@@ -1291,6 +1294,10 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
     assert!(tint.iter().any(|&(_, [r, g, b])| (120..=136).contains(&r) && g < 10 && b < 10));
     assert!(tint.iter().all(|&(_, [_, g, b])| g < 10 && b < 10));
     assert!(paint(&mut page, "clear").is_empty());
+    let shadow = paint(&mut page, "shadow");
+    assert!(shadow.iter().any(|&(_, [r, g, b])| g > 150 && g > r && b < 10));
+    assert!(shadow.iter().all(|&(_, [_, _, b])| b < 10));
+    assert!(paint(&mut page, "shadow off").is_empty());
     let lines = paint(&mut page, "lines");
     assert!(!lines.is_empty());
     assert!(lines.iter().all(|&(_, [r, g, b])| r < 10 && g > 20 && b < 10));

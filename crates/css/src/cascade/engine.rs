@@ -981,7 +981,7 @@ impl StyleEngine {
         std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
 
         let cue_defaults = std::cell::OnceCell::new();
-        let mut rules = Vec::new();
+        let mut rules: Vec<super::cue::Rule> = Vec::new();
         type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
         let mut classes: Vec<CueRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
@@ -1042,6 +1042,7 @@ impl StyleEngine {
                                 | Longhand::LineHeight
                                 | Longhand::Opacity
                                 | Longhand::Visibility
+                                | Longhand::TextShadow
                                 | Longhand::FontWeight
                                 | Longhand::FontStyle
                                 | Longhand::Color
@@ -1062,7 +1063,7 @@ impl StyleEngine {
                     for property in super::cue::PROPERTIES {
                         let keys = matched.iter().filter(|(_, d)| d.property == property).map(|m| m.0);
                         if let Some(key) = keys.max() {
-                            rules.push((key, None, property, CueStyle::default(), None));
+                            rules.push((key, None, property, CueStyle::default(), None, None));
                         }
                     }
                     if !matched.is_empty() {
@@ -1098,11 +1099,17 @@ impl StyleEngine {
                 };
                 let (mut computed, mut own) =
                     compute(matched, Some(&style), parent, root, effects, Some(*part));
-                std::iter::once(&mut computed).chain(&mut own).for_each(|style| settle(style, Some(*part)));
+                for result in std::iter::once(&mut computed).chain(&mut own) {
+                    settle(result, Some(*part));
+                    // The video's own text shadow is outside the cue tree.
+                    if *part == PseudoElement::Cue && !rules.iter().any(|r| r.2 == Longhand::TextShadow) {
+                        result.text_shadows = None;
+                    }
+                }
                 if *part == PseudoElement::Cue {
                     // Keep the document winners in the merged rule set for
                     // responsive layout and inherited cue visibility.
-                    for (_, _, property, value, _) in &mut rules {
+                    for (_, _, property, value, _, _) in &mut rules {
                         match property {
                             Longhand::Visibility => value.visible = Some(computed.visible),
                             Longhand::WhiteSpaceCollapse => value.spaces = Some(computed.white_space.spaces),
@@ -1159,7 +1166,7 @@ impl StyleEngine {
                         Longhand::FontStyle => value.slant = Some(computed.font_style),
                         _ => value.underline = Some(computed.own_decoration().is_some_and(|d| d.lines.under)),
                     }
-                    rules.push((*key, Some(name.clone()), property, value, None));
+                    rules.push((*key, Some(name.clone()), property, value, None, None));
                 }
             }
             rules.sort_by_key(|rule| rule.0);

@@ -436,6 +436,28 @@ fn cue_white_space_defaults_and_cascades_separately_from_the_video() {
 }
 
 #[test]
+fn root_shadow_lists_respect_track_priority_and_explicit_none() {
+    use spook_css::CueClasses;
+    let page = Page::new("video::cue { text-shadow: red 2px 3px }", "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    let shadows = parts.cue.as_ref().unwrap().text_shadows.as_ref().unwrap();
+    assert_eq!(shadows[0].offset, [2.0, 3.0]);
+    let merge = |sheet: &str| {
+        let track = CueClasses::from_webvtt(&[sheet.into()]);
+        parts.cue_classes.with_track(&track).track_shadows(20.0)
+    };
+    assert!(merge("::cue { text-shadow: none }").is_none());
+    assert!(merge("::cue(rt) { text-shadow: none !important }").is_none());
+    assert!(merge("::cue { text-shadow: none !important }").unwrap().is_empty());
+    let list = merge("::cue { text-shadow: -.5em 1px, 0 0, 1px 0, 2px 0, 3px 0 !important }").unwrap();
+    assert_eq!(list.len(), CueClasses::MAX_SHADOWS);
+    assert_eq!(list[0].offset, [-10.0, 1.0]);
+    assert!(list[0].color.is_none());
+    assert!(parts.cue_classes.track_shadows(20.0).is_none());
+}
+
+#[test]
 fn cue_visibility_competes_per_node_and_stays_local_to_the_track() {
     let page = Page::new(
         "video::cue { visibility: hidden } ::cue(rt) { visibility: visible }",
