@@ -28,6 +28,32 @@ fn is_right(page: &mut Page, tree: &Tree) {
 }
 
 #[test]
+fn assistive_list_press_rechecks_the_current_group_and_option() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<form id=f><select id=s size=4 name=route><option selected>Direct
+         <optgroup id=g label=Local><option id=b>Scenic</optgroup></select></form>",
+        None,
+    );
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|node| node.role == Role::Option && node.name == "Scenic").unwrap().id;
+    let value = "new FormData(f).get('route')";
+    for change in ["g.disabled=true", "g.disabled=false;g.hidden=true", "g.hidden=false;b.hidden=true"] {
+        page.evaluate(change).unwrap();
+        page.assist(id, &Assist::Press);
+        assert_eq!(page.evaluate(value).unwrap(), "Direct", "{change}");
+    }
+    page.evaluate("b.hidden=false").unwrap();
+    page.assist(id, &Assist::Press);
+    assert_eq!(page.evaluate(value).unwrap(), "Scenic");
+    page.evaluate("s.value='Direct';b.remove()").unwrap();
+    page.assist(id, &Assist::Press);
+    assert_eq!(page.evaluate(value).unwrap(), "Direct");
+}
+
+#[test]
 fn assistive_text_actions_use_editing_offsets_and_mask_passwords() {
     for (kind, typed, replacement) in [
         ("email", "  me@work.org  ", "you@site.org"),

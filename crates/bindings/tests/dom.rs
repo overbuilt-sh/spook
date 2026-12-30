@@ -1006,7 +1006,7 @@ fn option_history_restores_changes_without_recording_automatic_defaults() {
         spook_bindings::filled(&doc, doc.root())
     };
     assert!(saved(&old).is_empty());
-    old.eval("one.value='B';many.options[1].selected=true");
+    assert_eq!(old.run("one.value='B';many.options[1].selected=true;console.log(one.value+many.value)"), "BY");
     let mut values = saved(&old);
     assert_eq!(values.len(), 2);
     let mut restored = page(markup);
@@ -1021,6 +1021,27 @@ fn option_history_restores_changes_without_recording_automatic_defaults() {
     assert_eq!(restored.eval("(one.selectedOptions[0].defaultSelected=false,one.value)"), "B");
     assert_eq!(restored.eval("(f.reset(),one.value+many.value)"), "A");
     assert!(saved(&restored).is_empty());
+}
+
+#[test]
+fn option_history_preserves_an_empty_dropdown_and_repeated_values() {
+    let markup = "<form id=f><select id=s name=town><option>York<option>Bath</select>
+                  <select id=t multiple name=item><option>X<option>X<option>X</select></form>";
+    let mut old = page(markup);
+    assert_eq!(old.run("s.selectedIndex=-1;t.options[0].selected=true;t.options[1].selected=true"), "");
+    let previous = old.world.document.borrow();
+    let mut saved = spook_bindings::filled(&previous, previous.root());
+    assert_eq!(saved.len(), 2);
+    let mut restored = page(markup);
+    {
+        let mut doc = restored.world.document.borrow_mut();
+        let root = doc.root();
+        spook_bindings::fill_in(&mut doc, root, &mut saved);
+    }
+    assert!(saved.is_empty());
+    let entries = "new URLSearchParams(new FormData(f))";
+    assert_eq!(restored.eval(entries), "item=X&item=X");
+    assert_eq!(restored.eval("(f.reset(),s.value+t.value)"), "York");
 }
 
 #[test]
