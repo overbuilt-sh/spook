@@ -2,7 +2,8 @@
 
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_dom::NodeId;
+use spook_dom::{Document, NodeId};
+use spook_html::Mutation;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -106,13 +107,17 @@ struct Registered {
 #[derive(Default)]
 pub struct Observers {
     registered: RefCell<HashMap<NodeId, Vec<Registered>>>,
-    /// Observers that have records, in the order they were made.
+    /// Observers awaiting records or cleanup of transient registrations.
     pending: RefCell<Vec<ObjectId>>,
     is_queued: Cell<bool>,
     made: Cell<u64>,
 }
 
 impl Observers {
+    pub fn is_empty(&self) -> bool {
+        self.registered.borrow().is_empty()
+    }
+
     pub fn trace(&self, tracer: &mut Tracer) {
         self.pending.borrow().iter().for_each(|o| tracer.object(*o));
     }
@@ -182,9 +187,10 @@ fn observe(cx: &mut Cx) -> JsResult {
     // The target has to keep its identity while it is observed.
     cx.wrap(target)?;
     let mut all = cx.world.observers.registered.borrow_mut();
-    for list in all.values_mut() {
+    all.retain(|_, list| {
         list.retain(|r| r.observer != observer || r.transient != Some(target));
-    }
+        !list.is_empty()
+    });
     let list = all.entry(target).or_default();
     match list.iter_mut().find(|r| r.observer == observer && r.transient.is_none()) {
         Some(known) => known.options = options,
@@ -196,13 +202,29 @@ fn observe(cx: &mut Cx) -> JsResult {
 /// A removed node is still observed until the observers are told:
 /// <https://dom.spec.whatwg.org/#transient-registered-observer>
 pub fn add_transient(cx: &mut Cx, node: NodeId, parent: NodeId) {
-    if cx.world.observers.registered.borrow().is_empty() {
+    transient(cx, node, parent, None);
+}
+
+type Parents = HashMap<NodeId, Option<NodeId>>;
+
+fn around<'a>(
+    tree: &'a Document,
+    target: NodeId,
+    parents: Option<&'a Parents>,
+) -> impl Iterator<Item = NodeId> + 'a {
+    std::iter::successors(Some(target), move |n| {
+        parents.and_then(|map| map.get(n)).copied().unwrap_or_else(|| tree.parent(*n))
+    })
+}
+
+fn transient(cx: &mut Cx, node: NodeId, parent: NodeId, parents: Option<&Parents>) {
+    if cx.world.observers.is_empty() {
         return;
     }
     let document = cx.world.document.borrow();
     let mut all = cx.world.observers.registered.borrow_mut();
     let mut found = Vec::new();
-    for around in std::iter::once(parent).chain(document.ancestors(parent)) {
+    for around in around(&document, parent, parents) {
         let list = all.get(&around).map(Vec::as_slice).unwrap_or_default();
         found.extend(
             list.iter()
@@ -211,7 +233,60 @@ pub fn add_transient(cx: &mut Cx, node: NodeId, parent: NodeId) {
         );
     }
     if !found.is_empty() {
-        all.entry(node).or_default().extend(found);
+        // Even an observer that filters out the removal must stop following
+        // the detached subtree when observers are next notified.
+        let mut pending = cx.world.observers.pending.borrow_mut();
+        let list = all.entry(node).or_default();
+        for r in found {
+            if !pending.contains(&r.observer) {
+                pending.push(r.observer);
+            }
+            if !list.iter().any(|other| other.observer == r.observer && other.transient == r.transient) {
+                list.push(r);
+            }
+        }
+        drop(pending);
+        drop(all);
+        drop(document);
+        queue_microtask(cx);
+    }
+}
+
+/// Replay the changes before any script can modify the tree or register
+/// another observer. Usually everything is newly inserted, so its ancestry
+/// is final. Repairs of misnested markup can move the same subtree repeatedly.
+pub fn parsed(cx: &mut Cx, records: Vec<Mutation>) {
+    let moved = records.iter().any(|r| matches!(r, Mutation::Child { added: false, .. }));
+    let mut parents = moved.then(Parents::new);
+    if let Some(map) = &mut parents {
+        for record in &records {
+            if let Mutation::Child { node, parent, added, .. } = *record {
+                map.entry(node).or_insert((!added).then_some(parent));
+            }
+        }
+    }
+    for record in records {
+        match record {
+            Mutation::Child { parent, node, added, previous, next } => {
+                if !added {
+                    transient(cx, node, parent, parents.as_ref());
+                }
+                if let Some(map) = &mut parents {
+                    map.insert(node, added.then_some(parent));
+                }
+                let one = std::slice::from_ref(&node);
+                let (added, removed) = if added { (one, &[][..]) } else { (&[][..], one) };
+                let change = Change::Tree { added, removed, previous, next };
+                queue(cx, parent, &change, parents.as_ref());
+            }
+            Mutation::Text { node, old_bytes } => {
+                queue(cx, node, &Change::Append { old_bytes }, parents.as_ref());
+            }
+            Mutation::Attribute { node, name } => {
+                let change = Change::Attribute { name: &name, namespace: None, old: None };
+                queue(cx, node, &change, parents.as_ref());
+            }
+        }
     }
 }
 
@@ -219,11 +294,12 @@ enum Change<'a> {
     Tree { added: &'a [NodeId], removed: &'a [NodeId], previous: Option<NodeId>, next: Option<NodeId> },
     Attribute { name: &'a str, namespace: Option<&'a str>, old: Option<&'a str> },
     Data { old: &'a str },
+    Append { old_bytes: usize },
 }
 
 /// <https://dom.spec.whatwg.org/#queue-a-mutation-record>
-fn queue(cx: &mut Cx, target: NodeId, change: &Change) {
-    if cx.world.observers.registered.borrow().is_empty() {
+fn queue(cx: &mut Cx, target: NodeId, change: &Change, parents: Option<&Parents>) {
+    if cx.world.observers.is_empty() {
         return;
     }
     // Each observer that is interested, and whether in the old value.
@@ -231,7 +307,7 @@ fn queue(cx: &mut Cx, target: NodeId, change: &Change) {
     {
         let document = cx.world.document.borrow();
         let all = cx.world.observers.registered.borrow();
-        for node in std::iter::once(target).chain(document.ancestors(target)) {
+        for node in around(&document, target, parents) {
             for Registered { observer, options, .. } in all.get(&node).into_iter().flatten() {
                 let (wants, wants_old) = match change {
                     Change::Tree { .. } => (options.children, false),
@@ -244,7 +320,7 @@ fn queue(cx: &mut Cx, target: NodeId, change: &Change) {
                             options.old_attributes,
                         )
                     }
-                    Change::Data { .. } => (options.data, options.old_data),
+                    Change::Data { .. } | Change::Append { .. } => (options.data, options.old_data),
                 };
                 if !wants || (node != target && !options.subtree) {
                     continue;
@@ -259,9 +335,9 @@ fn queue(cx: &mut Cx, target: NodeId, change: &Change) {
     if interested.is_empty() {
         return;
     }
-    let Ok(target) = cx.wrap(target) else { return };
+    let Ok(object) = cx.wrap(target) else { return };
     let mut record = Record {
-        target,
+        target: object,
         previous: Value::Null,
         next: Value::Null,
         attribute: Value::Null,
@@ -270,6 +346,7 @@ fn queue(cx: &mut Cx, target: NodeId, change: &Change) {
         ..Record::default()
     };
     let (mut added, mut removed): (&[NodeId], &[NodeId]) = (&[], &[]);
+    let wants_old = interested.iter().any(|(_, old)| *old);
     let old = match change {
         Change::Tree { added: a, removed: r, previous, next } => {
             record.kind = cx.vm.new_string("childList");
@@ -282,16 +359,24 @@ fn queue(cx: &mut Cx, target: NodeId, change: &Change) {
             record.kind = cx.vm.new_string("attributes");
             record.attribute = cx.vm.new_string(name);
             record.namespace = cx.nullable(*namespace).unwrap_or_default();
-            *old
+            old.filter(|_| wants_old).map(|text| cx.vm.new_string(text))
         }
         Change::Data { old } => {
             record.kind = cx.vm.new_string("characterData");
-            Some(*old)
+            wants_old.then(|| cx.vm.new_string(old))
+        }
+        Change::Append { old_bytes } => {
+            record.kind = cx.vm.new_string("characterData");
+            let document = cx.world.document.borrow();
+            document
+                .text(target)
+                .filter(|_| wants_old)
+                .and_then(|text| text.get(..*old_bytes))
+                .map(|text| cx.vm.new_string(text))
         }
     };
     record.added = super::collection::list(cx, added.to_vec()).unwrap_or_default();
     record.removed = super::collection::list(cx, removed.to_vec()).unwrap_or_default();
-    let old = old.map(|old| cx.vm.new_string(old));
     for (observer, wants_old) in interested {
         let old_value = old.filter(|_| wants_old).unwrap_or(Value::Null);
         let Ok(object) = cx.create("MutationRecord", Record { old_value, ..record.clone() }) else {
@@ -329,9 +414,10 @@ fn notify(cx: &mut Cx) {
     super::shadow::signal_slots(cx);
     for observer in pending {
         let Some(state) = cx.state_of::<Observer>(observer.into()) else { continue };
-        for list in cx.world.observers.registered.borrow_mut().values_mut() {
+        cx.world.observers.registered.borrow_mut().retain(|_, list| {
             list.retain(|r| r.observer != observer || r.transient.is_none());
-        }
+            !list.is_empty()
+        });
         let records = state.records.take();
         if !records.is_empty() {
             let records = cx.vm.new_array(records);
@@ -354,7 +440,7 @@ pub fn queue_tree_record(
     next: Option<NodeId>,
 ) {
     cx.world.tree_changes.update(|count| count + 1);
-    queue(cx, target, &Change::Tree { added, removed, previous, next });
+    queue(cx, target, &Change::Tree { added, removed, previous, next }, None);
 }
 
 pub fn queue_attribute_record(
@@ -365,10 +451,10 @@ pub fn queue_attribute_record(
     old: Option<&str>,
 ) {
     cx.world.tree_changes.update(|count| count + 1);
-    queue(cx, target, &Change::Attribute { name, namespace, old });
+    queue(cx, target, &Change::Attribute { name, namespace, old }, None);
 }
 
 pub fn queue_data_record(cx: &mut Cx, target: NodeId, old: &str) {
     cx.world.tree_changes.update(|count| count + 1);
-    queue(cx, target, &Change::Data { old });
+    queue(cx, target, &Change::Data { old }, None);
 }

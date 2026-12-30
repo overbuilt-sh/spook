@@ -198,6 +198,27 @@ fn observers_hear_of_changes() {
 }
 
 #[test]
+fn transient_observers_expire_even_when_the_removal_was_filtered_out() {
+    let mut page = Page::new("<body><div id=box><p id=child></p></div>", &[]);
+    let log = page.run(
+        "const part=child, observer=new MutationObserver(rs=>console.log(rs.map(r=>r.attributeName).join()));
+         observer.observe(box,{subtree:true,attributes:true});
+         part.remove();
+         Promise.resolve().then(()=>part.setAttribute('late','1'));",
+    );
+    assert_eq!(log, "");
+    let log = page.run(
+        "box.append(part);
+         part.remove();
+         part.setAttribute('early','1');
+         observer.observe(box,{subtree:true,attributes:true});
+         part.setAttribute('later','1');
+         Promise.resolve().then(()=>console.log('promise'))",
+    );
+    assert_eq!(log, "early\npromise");
+}
+
+#[test]
 fn intersection_margins_accept_absolute_lengths_and_percentages() {
     check(&[
         ("new IntersectionObserver(() => {}).scrollMargin", "0px 0px 0px 0px"),

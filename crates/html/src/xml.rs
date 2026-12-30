@@ -44,6 +44,7 @@ struct Open {
 /// An XML parser that can be stopped at each script.
 pub struct XmlParser {
     input: String,
+    mutations: crate::mutations::Mutations,
     position: usize,
     target: NodeId,
     open: Vec<Open>,
@@ -102,6 +103,7 @@ impl XmlParser {
     pub fn new(xml: &str, target: NodeId) -> Self {
         Self {
             input: normalize_newlines(xml),
+            mutations: crate::mutations::Mutations::default(),
             position: 0,
             target,
             open: Vec::new(),
@@ -116,6 +118,13 @@ impl XmlParser {
             error: None,
             done: false,
         }
+    }
+
+    /// As for `run`, also keeping the mutations visible to observers.
+    pub fn run_observed(&mut self, document: &mut Document) -> (Step, Vec<crate::Mutation>) {
+        self.mutations.start();
+        let step = self.run(document);
+        (step, self.mutations.take())
     }
 
     pub fn run(&mut self, document: &mut Document) -> Step {
@@ -271,10 +280,10 @@ impl XmlParser {
         Ok(None)
     }
 
-    fn add(&self, document: &mut Document, parent: NodeId, data: NodeData) -> NodeId {
+    fn add(&mut self, document: &mut Document, parent: NodeId, data: NodeData) -> NodeId {
         let node = document.create(data);
         document.set_owner(node, document.owner(self.target));
-        document.append(parent, node);
+        self.mutations.insert(document, parent, node, None);
         node
     }
 
@@ -309,11 +318,12 @@ impl XmlParser {
         Ok(())
     }
 
-    fn append_text(&self, document: &mut Document, parent: NodeId, text: &str) {
+    fn append_text(&mut self, document: &mut Document, parent: NodeId, text: &str) {
         if let Some(last) = document.last_child(parent)
             && matches!(document.data(last), Some(NodeData::Text(_)))
             && let Some(NodeData::Text(existing)) = document.data_mut(last)
         {
+            self.mutations.append_text(last, existing.len());
             existing.push_str(text);
         } else if !text.is_empty() {
             self.add(document, parent, NodeData::Text(text.to_owned()));

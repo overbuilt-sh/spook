@@ -98,6 +98,13 @@ impl Parser {
         self.tokenizer.close();
     }
 
+    /// As for `run`, also keeping the mutations visible to observers.
+    pub fn run_observed(&mut self, document: &mut Document) -> (Step, Vec<crate::Mutation>) {
+        self.builder.mutations.start();
+        let step = self.run(document);
+        (step, self.builder.mutations.take())
+    }
+
     pub fn run(&mut self, document: &mut Document) -> Step {
         while !self.builder.stopped {
             let Some(token) = self.tokenizer.next_token() else { return Step::Starved };
@@ -121,7 +128,9 @@ impl Parser {
     /// Says that a script the parser stopped at starts, so that what it writes
     /// goes right after its end tag.
     pub fn enter_script(&mut self) {
-        self.insertion_points.push(Some(self.tokenizer.position()));
+        let point = Some(self.tokenizer.position());
+        self.insertion_points.push(point);
+        self.tokenizer.set_limit(point);
     }
 
     pub fn leave_script(&mut self) {
@@ -215,6 +224,7 @@ struct TreeBuilder {
     /// The document node or fragment to build in.
     target: NodeId,
     options: Options,
+    mutations: crate::mutations::Mutations,
     /// The stack of open elements.
     open: Vec<NodeId>,
     formatting: Vec<Formatting>,
@@ -247,6 +257,7 @@ impl TreeBuilder {
         Self {
             target,
             options,
+            mutations: crate::mutations::Mutations::default(),
             open: Vec::new(),
             formatting: Vec::new(),
             template_modes: Vec::new(),
@@ -415,7 +426,7 @@ impl TreeBuilder {
         {
             element.extra_mut().form = Some(form);
         }
-        document.insert_before(parent, node, before);
+        self.mutations.insert(document, parent, node, before);
         self.open.push(node);
         node
     }
@@ -424,23 +435,29 @@ impl TreeBuilder {
         self.insert_element(document, Element::new(name, attributes))
     }
 
-    fn insert_data(&self, document: &mut Document, parent: NodeId, before: Option<NodeId>, data: NodeData) {
+    fn insert_data(
+        &mut self,
+        document: &mut Document,
+        parent: NodeId,
+        before: Option<NodeId>,
+        data: NodeData,
+    ) {
         let node = document.create(data);
         document.set_owner(node, document.owner(self.target));
-        document.insert_before(parent, node, before);
+        self.mutations.insert(document, parent, node, before);
     }
 
     /// Inserts a comment or processing instruction.
-    fn insert_note(&self, document: &mut Document, token: Token) {
+    fn insert_note(&mut self, document: &mut Document, token: Token) {
         let (parent, before) = self.place(document, None);
         self.insert_data(document, parent, before, note(token));
     }
 
-    fn insert_note_in(&self, document: &mut Document, parent: NodeId, token: Token) {
+    fn insert_note_in(&mut self, document: &mut Document, parent: NodeId, token: Token) {
         self.insert_data(document, parent, None, note(token));
     }
 
-    fn insert_text(&self, document: &mut Document, text: &str) {
+    fn insert_text(&mut self, document: &mut Document, text: &str) {
         if text.is_empty() {
             return;
         }
@@ -456,16 +473,18 @@ impl TreeBuilder {
             && matches!(document.data(previous), Some(NodeData::Text(_)))
             && let Some(NodeData::Text(existing)) = document.data_mut(previous)
         {
+            self.mutations.append_text(previous, existing.len());
             existing.push_str(text);
             return;
         }
         self.insert_data(document, parent, before, NodeData::Text(text.to_owned()));
     }
 
-    fn merge_attributes(&self, document: &mut Document, id: NodeId, attributes: Vec<Attribute>) {
+    fn merge_attributes(&mut self, document: &mut Document, id: NodeId, attributes: Vec<Attribute>) {
         if let Some(element) = document.element_mut(id) {
             for attribute in attributes {
                 if element.attr(&attribute.name).is_none() {
+                    self.mutations.attribute(id, &attribute.name);
                     element.attributes.push(attribute);
                 }
             }
@@ -607,21 +626,21 @@ impl TreeBuilder {
                 if last == furthest {
                     bookmark = at + 1;
                 }
-                document.append(replacement, last);
+                self.mutations.insert(document, replacement, last, None);
                 last = replacement;
             }
             let foster = std::mem::replace(&mut self.foster_parenting, true);
             let (parent, before) = self.place(document, Some(ancestor));
             self.foster_parenting = foster;
-            document.insert_before(parent, last, before);
+            self.mutations.insert(document, parent, last, before);
 
             let Some(at) = self.formatting_position(formatting) else { return };
             let Formatting::Element(_, name, attributes) = self.formatting[at].clone() else { return };
             let replacement = self.create(document, Element::new(name.clone(), attributes.clone()));
             while let Some(child) = document.first_child(furthest) {
-                document.append(replacement, child);
+                self.mutations.insert(document, replacement, child, None);
             }
-            document.append(furthest, replacement);
+            self.mutations.insert(document, furthest, replacement, None);
             self.formatting.remove(at);
             if at < bookmark {
                 bookmark -= 1;
@@ -694,6 +713,9 @@ impl TreeBuilder {
 
     /// The tree construction dispatcher.
     fn process(&mut self, document: &mut Document, token: Token) {
+        if !matches!(token, Token::Text(_)) {
+            self.mutations.flush_text();
+        }
         let mut token = token;
         if std::mem::take(&mut self.skip_newline)
             && let Token::Text(text) = &mut token
@@ -1066,7 +1088,7 @@ impl TreeBuilder {
                     && self.html_name(document, body) == "body"
                     && self.frameset_ok
                 {
-                    document.detach(body);
+                    self.mutations.detach(document, body);
                     self.open.truncate(1);
                     self.insert(document, "frameset", attributes);
                     self.mode = InsertionMode::InFrameset;

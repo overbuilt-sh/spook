@@ -6,7 +6,7 @@ use super::filled::{Filled, fill_in};
 use super::policy;
 use super::rendering;
 use super::trusted_types;
-use crate::dom::{events, mutation};
+use crate::dom::{events, mutation, observer};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
 use crate::performance;
 use crate::service_workers;
@@ -1031,17 +1031,25 @@ fn enter(cx: &Cx, starts: bool) {
 fn step(cx: &mut Cx) -> Option<Step> {
     let window = cx.window();
     let scripts = &window.scripts;
-    let mut parser = scripts.parser.borrow_mut();
-    let parser = parser.as_mut()?;
+    let mut borrowed = scripts.parser.borrow_mut();
+    let parser = borrowed.as_mut()?;
     let mut document = cx.world.document.borrow_mut();
     let outer = document.set_current(window.document.get());
-    let step = match parser {
-        AnyParser::Html(parser) => parser.run(&mut document),
-        AnyParser::Xml(parser) => parser.run(&mut document),
+    let watching = !cx.world.observers.is_empty();
+    let (step, changes) = match parser {
+        AnyParser::Html(parser) if watching => parser.run_observed(&mut document),
+        AnyParser::Xml(parser) if watching => parser.run_observed(&mut document),
+        AnyParser::Html(parser) => (parser.run(&mut document), Vec::new()),
+        AnyParser::Xml(parser) => (parser.run(&mut document), Vec::new()),
     };
     document.set_current(outer);
     if let AnyParser::Html(parser) = parser {
         scripts.parsed_at.set(parser.script_start());
+    }
+    drop(document);
+    drop(borrowed);
+    if !changes.is_empty() {
+        observer::parsed(cx, changes);
     }
     Some(step)
 }

@@ -50,6 +50,8 @@ pub struct Tokenizer {
     /// How much of the input may be read. What follows it comes after whatever
     /// `document.write` is still going to add.
     limit: usize,
+    /// A script can still write more, even at the very end of the file.
+    at_insertion_point: bool,
     /// Whether more input may be added at the end.
     open: bool,
     content_model: ContentModel,
@@ -82,6 +84,7 @@ impl Tokenizer {
         Self {
             position: 0,
             limit: input.len(),
+            at_insertion_point: false,
             open: false,
             input,
             content_model: ContentModel::Data,
@@ -154,7 +157,12 @@ impl Tokenizer {
     }
 
     pub fn set_limit(&mut self, limit: Option<usize>) {
+        self.at_insertion_point = limit.is_some();
         self.limit = limit.map_or(self.input.len(), |limit| limit.clamp(self.position, self.input.len()));
+    }
+
+    fn can_continue(&self) -> bool {
+        self.open || self.at_insertion_point || self.limit < self.input.len()
     }
 
     // Reading.
@@ -186,7 +194,7 @@ impl Tokenizer {
     /// The next token, or `None` if that depends on input still to come.
     pub fn next_token(&mut self) -> Option<Token> {
         loop {
-            let is_end = !self.open && self.limit == self.input.len();
+            let is_end = !self.can_continue();
             if self.position >= self.limit {
                 return is_end.then_some(Token::Eof);
             }
@@ -227,7 +235,7 @@ impl Tokenizer {
         if found.is_none() {
             // Keeps the content model, so that this can be read again.
             self.starved = true;
-            if self.open || self.limit < self.input.len() {
+            if self.can_continue() {
                 return token;
             }
         }
@@ -289,7 +297,7 @@ impl Tokenizer {
         let end = rest.find('<').unwrap_or(rest.len());
         let mut text = &rest[..end];
         if end == rest.len()
-            && (self.open || self.limit < self.input.len())
+            && self.can_continue()
             && let Some(at) = text.rfind('&')
             && text[at + 1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'#')
         {

@@ -334,6 +334,23 @@ fn scripts_stop_the_parser_and_may_write() {
 }
 
 #[test]
+fn the_last_script_can_finish_a_tag_and_a_reference_in_later_writes() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let mut parser =
+        Parser::new("<body><script>x</script>", root, Options { scripting: true, ..Options::default() });
+    assert!(matches!(parser.run(&mut doc), Step::Script(_)));
+    parser.enter_script();
+    for text in ["<b", ">A&am", "p;B", "</b>"] {
+        parser.write(text);
+        assert_eq!(parser.run(&mut doc), Step::Starved);
+    }
+    parser.leave_script();
+    assert_eq!(parser.run(&mut doc), Step::Done);
+    assert_eq!(dump(&doc, root), r#"html(head body(script("x") b("A&B")))"#);
+}
+
+#[test]
 fn shadow_trees_outlive_their_templates() {
     let html = "<div><template shadowrootmode=open><b>x</b></template></div>";
     let mut document = Document::new();
