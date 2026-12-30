@@ -1874,29 +1874,49 @@ mod tests {
         assert!(runs[2].x >= runs[0].advance);
     }
 
-    #[test]
-    fn ruby_charges_both_rows_and_stays_inside_the_region_clip() {
+    fn ruby_region_layout(height: f32, region_lines: u32) -> Lines {
         let fonts = Fonts::new();
         let font = ComputedStyle::default().font();
-        let geometry = Geometry { width: 240.0, height: 400.0, step: 20.0, bar: 40.0 };
+        let geometry = Geometry { width: 240.0, height, step: 20.0, bar: 40.0 };
         let cues: Vec<_> = (0..MAX_CAPTION_ROWS)
             .map(|_| {
                 let mut cue = webvtt::Caption::parse("<ruby>A<rt>a</ruby>", Settings::default());
                 cue.region = Some(webvtt::CaptionRegion {
                     identity: 1,
                     width: 50.0,
-                    lines: 3,
+                    lines: region_lines,
                     region_anchor: [0.0, 100.0],
                     viewport_anchor: [0.0, 100.0],
                 });
                 unstyled(cue)
             })
             .collect();
-        let lines = Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), VIEW, None);
+        Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), VIEW, None)
+    }
+
+    #[test]
+    fn ruby_charges_both_rows_and_stays_inside_the_region_clip() {
+        // WebVTT §7.1: two 6vh lines allow 30px. The 40px ruby stays
+        // bottom-aligned above the controls, with its top 10px clipped.
+        let lines = ruby_region_layout(250.0, 2);
         assert_eq!(lines.boxes.len(), MAX_CAPTION_ROWS / 2);
         let last = lines.boxes.last().unwrap();
-        assert_eq!(last.visible(), Some([0.0, 328.0, 120.0, 32.0]));
-        assert_eq!(last.placed.unwrap()[3], 40.0);
+        assert_eq!(last.placed, Some([0.0, 170.0, 120.0, 40.0]));
+        assert_eq!(last.visible(), Some([0.0, 180.0, 120.0, 30.0]));
+        assert!(lines.boxes[..lines.boxes.len() - 1].iter().all(|b| b.visible().is_none()));
+    }
+
+    #[test]
+    fn ruby_remains_fully_visible_when_controls_raise_the_region() {
+        let lines = ruby_region_layout(400.0, 3);
+        assert_eq!(lines.boxes.len(), MAX_CAPTION_ROWS / 2);
+        let last = lines.boxes.last().unwrap();
+        assert_eq!(last.placed, Some([0.0, 320.0, 120.0, 40.0]));
+        assert_eq!(last.visible(), last.placed);
+        // One row remains for the older ruby, without overlapping the newest.
+        let older = &lines.boxes[lines.boxes.len() - 2];
+        assert_eq!(older.placed, Some([0.0, 280.0, 120.0, 40.0]));
+        assert_eq!(older.visible(), Some([0.0, 300.0, 120.0, 20.0]));
         assert!(lines.boxes[0].visible().is_none());
     }
 
