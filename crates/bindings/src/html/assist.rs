@@ -97,11 +97,7 @@ pub(super) fn focus_button(cx: &mut Cx, node: NodeId) -> bool {
         {
             return None;
         }
-        let form = if matches!(kind, "submit" | "image" | "reset") {
-            forms::owner(&doc, node)
-        } else {
-            None
-        };
+        let form = if matches!(kind, "submit" | "image" | "reset") { forms::owner(&doc, node) } else { None };
         Some((doc.owner(node), kind, form))
     };
     let Some(before) = target(cx) else { return false };
