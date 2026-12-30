@@ -117,12 +117,25 @@ impl Calc {
             Self::Length(length) => leaf(length),
             Self::Sum(list) => all(list).iter().sum(),
             Self::Scale(factor, inner) => factor * inner.compute(leaf),
-            Self::Min(list) => all(list).into_iter().fold(f32::INFINITY, f32::min),
-            Self::Max(list) => all(list).into_iter().fold(f32::NEG_INFINITY, f32::max),
+            Self::Min(list) => extremum(list.iter().map(|c| c.compute(leaf)), f32::min),
+            Self::Max(list) => extremum(list.iter().map(|c| c.compute(leaf)), f32::max),
             Self::Abs(inner) => inner.compute(leaf).abs(),
             Self::Round(how, pair) => round(*how, pair[0].compute(leaf), pair[1].compute(leaf)),
         }
     }
+}
+
+/// CSS propagates NaN even from a losing branch of min(), max() or clamp().
+/// The primitive comparisons discard it when the other operand is a number.
+fn extremum(mut values: impl Iterator<Item = f32>, compare: fn(f32, f32) -> f32) -> f32 {
+    let Some(mut result) = values.next() else { return f32::NAN };
+    for value in values {
+        if result.is_nan() || value.is_nan() {
+            return f32::NAN;
+        }
+        result = compare(result, value);
+    }
+    result
 }
 
 /// Overflow and division by zero must not spread through layout.
@@ -416,8 +429,8 @@ fn combine(name: &str, arguments: Vec<Term>) -> Option<Term> {
     if lengths.is_empty() {
         let numbers = numbers.into_iter();
         let result = match name {
-            "min" => numbers.fold(f32::INFINITY, f32::min),
-            "max" => numbers.fold(f32::NEG_INFINITY, f32::max),
+            "min" => extremum(numbers, f32::min),
+            "max" => extremum(numbers, f32::max),
             _ => numbers.map(|n| n * n).sum::<f32>().sqrt(),
         };
         return Some(Term::Scalar(result, power));

@@ -5,7 +5,7 @@ use super::effects::Overlay;
 use super::functions::Facts;
 use super::rollback::{self, Cascaded, Whole};
 use crate::corners::Radii;
-use crate::selectors::PseudoElement;
+use crate::selectors::{CueSelector, PseudoElement, speaks};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::anchor::AnchorStyle;
@@ -29,7 +29,7 @@ use crate::values::motion::MotionStyle;
 use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
-use crate::values::svg::SvgStyle;
+use crate::values::svg::{SvgColor, SvgStyle};
 use crate::values::text::TabSize;
 use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
 use crate::values::writing::Orientation;
@@ -129,11 +129,17 @@ pub struct ComputedStyle {
     pub together: TogetherLines,
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
+    /// `None` defers inheritance on ::scroll-marker to its generated group.
+    pub interactivity_inert: Option<bool>,
     /// The computed value stays `auto` even when a parent prevents selection.
     pub user_select: UserSelect,
     pub used_user_select: UserSelect,
     pub(super) in_editor: bool,
     pub color_scheme: ColorScheme,
+    pub(crate) forced_color_adjust: &'static str,
+    forced_colors: bool,
+    system_text: bool,
+    system_background: bool,
     /// Whether that makes the element dark.
     pub dark: bool,
     pub cursor: MouseCursor,
@@ -292,6 +298,102 @@ pub struct TableStyle {
     pub hide_empty: bool,
 }
 
+/// Sparse overrides on a WebVTT tag. Unspecified properties keep the
+/// surrounding cue's style, including emphasis from the cue text.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CueStyle {
+    /// None inherits the enclosing node's visibility.
+    pub visible: Option<bool>,
+    /// Group opacity, at the same precision as document CSS.
+    pub opacity: Option<f32>,
+    pub spaces: Option<crate::text::Spaces>,
+    pub wraps: Option<bool>,
+    pub color: Option<Color>,
+    pub background: Option<Color>,
+    pub weight: Option<u16>,
+    pub slant: Option<FontStyle>,
+    pub underline: Option<bool>,
+}
+
+type CueRules = Rc<[super::cue::Rule]>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CueClasses(pub(super) Option<CueRules>, pub(super) super::cue::Layers);
+
+impl CueClasses {
+    /// Apply matching declarations to one node, after inheriting from its parent.
+    pub fn apply(&self, result: CueStyle, language: &str, classes: &[String]) -> CueStyle {
+        self.apply_node(result, language, classes, None)
+    }
+
+    pub fn apply_node(
+        &self,
+        result: CueStyle,
+        language: &str,
+        classes: &[String],
+        voice: Option<&str>,
+    ) -> CueStyle {
+        self.apply_timed(result, language, classes, voice, None)
+    }
+
+    pub fn apply_timed(
+        &self,
+        result: CueStyle,
+        language: &str,
+        classes: &[String],
+        voice: Option<&str>,
+        past: Option<bool>,
+    ) -> CueStyle {
+        self.apply_tag(result, "", language, classes, voice, past)
+    }
+
+    /// A type selector matches the current WebVTT node only. An empty
+    /// name denotes the unnamed root list or untagged timed text.
+    pub fn apply_tag(
+        &self,
+        mut result: CueStyle,
+        tag: &str,
+        language: &str,
+        classes: &[String],
+        voice: Option<&str>,
+        past: Option<bool>,
+    ) -> CueStyle {
+        let Some(rules) = &self.0 else { return result };
+        let has_class = |name: &Rc<str>| classes.iter().any(|class| class.as_str() == name.as_ref());
+        for (_, selector, _, value, media, _) in rules.iter() {
+            if media.is_some() {
+                continue;
+            }
+            let Some(selector) = selector else { continue };
+            let matches = match selector {
+                CueSelector::Past => past == Some(true),
+                CueSelector::Future => past == Some(false),
+                CueSelector::Tag { name, class } => {
+                    tag == name.as_ref() && class.as_ref().is_none_or(has_class)
+                }
+                CueSelector::Class(name) => has_class(name),
+                CueSelector::Language(ranges) => ranges.iter().any(|range| speaks(language, range)),
+                CueSelector::Voice { name, ignore_case } => voice.is_some_and(|speaker| {
+                    if *ignore_case { speaker.eq_ignore_ascii_case(name) } else { speaker == name.as_ref() }
+                }),
+            };
+            if matches {
+                result.visible = value.visible.or(result.visible);
+                result.color = value.color.or(result.color);
+                result.background = value.background.or(result.background);
+                result.weight = value.weight.or(result.weight);
+                result.slant = value.slant.or(result.slant);
+                result.underline = value.underline.or(result.underline);
+            }
+        }
+        result
+    }
+
+    pub fn resolve(&self, groups: &[Vec<String>]) -> CueStyle {
+        groups.iter().fold(CueStyle::default(), |parent, group| self.apply(parent, "", group))
+    }
+}
+
 /// The styles of pseudo-elements that some rule mentions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parts {
@@ -302,6 +404,19 @@ pub struct Parts {
     pub placeholder: Option<Rc<ComputedStyle>>,
     /// Only of something that is on top of the page.
     pub backdrop: Option<Rc<ComputedStyle>>,
+    pub scroll_marker: Option<Rc<ComputedStyle>>,
+    pub scroll_marker_group: Option<Rc<ComputedStyle>>,
+    pub column_marker: Option<Rc<ComputedStyle>>,
+    pub current_column_marker: Option<Rc<ComputedStyle>>,
+    /// Number of generated columns and the selected zero-based index.
+    pub marker_columns: (usize, Option<usize>),
+    pub cue: Option<Rc<ComputedStyle>>,
+    /// Without an explicit size, WebVTT sizes text relative to the video.
+    pub cue_sized: bool,
+    /// Explicit ::cue family overrides the caption renderer's default face.
+    pub cue_family: bool,
+    pub cue_line_height: bool,
+    pub cue_classes: CueClasses,
 }
 
 /// A line around a box that takes up no space.
@@ -389,10 +504,15 @@ impl Default for ComputedStyle {
             text_indent: LengthPercentage::ZERO,
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
+            interactivity_inert: Some(false),
             user_select: UserSelect::Auto,
             used_user_select: UserSelect::Text,
             in_editor: false,
             color_scheme: ColorScheme::default(),
+            forced_color_adjust: "auto",
+            forced_colors: false,
+            system_text: false,
+            system_background: false,
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: false,
@@ -673,7 +793,9 @@ impl Longhand {
                 | Self::Visibility
                 | Self::TextIndent
                 | Self::PointerEvents
+                | Self::Interactivity
                 | Self::ColorScheme
+                | Self::ForcedColorAdjust
                 | Self::Cursor
                 | Self::TextShadow
                 | Self::UnderlineOffset
@@ -692,6 +814,46 @@ impl Longhand {
 }
 
 impl ComputedStyle {
+    /// Adjust at paint time so descendants opting out inherit the author color.
+    pub fn text_paint(&self) -> Color {
+        if self.forced_colors && self.forced_color_adjust == "auto" && !self.system_text {
+            Color { a: self.color.a, ..canvas(self.dark)[1] }
+        } else {
+            self.color
+        }
+    }
+
+    pub fn background_paint(&self) -> Color {
+        if self.forced_colors && self.forced_color_adjust == "auto" && !self.system_background {
+            Color { a: self.background_color.a, ..canvas(self.dark)[0] }
+        } else {
+            self.background_color
+        }
+    }
+
+    /// Resolve inherited SVG paint on the consuming element. A paint server
+    /// calls this only for its fallback when the resource cannot be used.
+    pub fn svg_paint(&self, paint: &SvgColor) -> Option<Color> {
+        match paint {
+            SvgColor::Current => Some(self.text_paint()),
+            SvgColor::Color(color) | SvgColor::Derived(color)
+                if self.forced_colors && self.forced_color_adjust == "auto" =>
+            {
+                Some(Color { a: color.a, ..canvas(self.dark)[1] })
+            }
+            _ => paint.resolve(self.color),
+        }
+    }
+
+    /// Forced colors affect paint, leaving the computed rule colors intact.
+    pub fn gap_rule_color(&self, color: Option<Color>) -> Color {
+        match color {
+            None => self.text_paint(),
+            Some(_) if self.forced_colors && self.forced_color_adjust == "auto" => canvas(self.dark)[1],
+            Some(color) => color,
+        }
+    }
+
     /// Whether macOS is not to draw letters thicker than the font has them.
     pub fn set_thin(&mut self, is_thin: bool) {
         let smoothing = if is_thin { font::Smoothing::Antialiased } else { font::Smoothing::Auto };
@@ -705,6 +867,7 @@ impl ComputedStyle {
     pub fn inheriting(parent: &Self) -> Self {
         Self {
             color: parent.color,
+            system_text: parent.system_text,
             font_size: parent.font_size,
             keyword_size: parent.keyword_size,
             font_weight: parent.font_weight,
@@ -729,12 +892,15 @@ impl ComputedStyle {
             together: parent.together,
             table: parent.table,
             pointer_events: parent.pointer_events,
+            interactivity_inert: parent.interactivity_inert,
             used_user_select: match parent.used_user_select {
                 UserSelect::None | UserSelect::All => parent.used_user_select,
                 _ => UserSelect::Text,
             },
             in_editor: parent.in_editor,
             color_scheme: parent.color_scheme.clone(),
+            forced_color_adjust: parent.forced_color_adjust,
+            forced_colors: parent.forced_colors,
             dark: parent.dark,
             cursor: parent.cursor,
             page: parent.page.clone(),
@@ -758,11 +924,11 @@ impl ComputedStyle {
     /// Whether boxes come out the same with both, though they may look
     /// different.
     pub fn takes_same_room(&self, other: &Self) -> bool {
+        if self.marker_columns() != other.marker_columns() {
+            return false;
+        }
         let parts = |style: &Self| {
-            let of = |parts: &Parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop } = parts.clone();
-                [before, after, marker, first_letter, placeholder, backdrop]
-            };
+            let of = |parts: &Parts| PARTS.map(|part| parts.get(part).cloned());
             style.parts.as_deref().map(of).unwrap_or_default()
         };
         let is_same = |pair: (Option<Rc<Self>>, Option<Rc<Self>>)| match pair {
@@ -800,10 +966,28 @@ impl ComputedStyle {
         like == *other && parts(self).into_iter().zip(parts(other)).all(is_same)
     }
 
+    fn marker_columns(&self) -> (usize, Option<usize>) {
+        self.parts.as_ref().map(|p| p.marker_columns).unwrap_or_default()
+    }
+
     /// What of an element and its pseudo-elements has another transform, opacity
     /// or filters, if nothing else is different. These can change without
     /// another layout or display list.
     pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
+        // An explicit size may equal the inherited font size while replacing
+        // a different video-relative size in the caption painter.
+        let cue_font = |s: &Self| {
+            s.parts.as_ref().map(|p| (p.cue_sized, p.cue_family, p.cue_line_height)).unwrap_or_default()
+        };
+        let classes = |s: &Self| s.parts.as_ref().map(|p| p.cue_classes.clone()).unwrap_or_default();
+        // Neither the selected column nor scoped cue rules have a separate
+        // display item whose transform can be updated in isolation.
+        if cue_font(self) != cue_font(other)
+            || classes(self) != classes(other)
+            || self.marker_columns() != other.marker_columns()
+        {
+            return None;
+        }
         let mut turned = Vec::new();
         let part = |style: &Self, part| style.parts.as_deref().and_then(|parts| parts.get(part).cloned());
         for name in PARTS {
@@ -980,6 +1164,7 @@ impl ComputedStyle {
         }
         style.copies_parent |= copies_zoom;
         style.dark = style.color_scheme.is_dark(viewport.dark);
+        style.forced_colors = viewport.needs.forced_colors;
         if root.is_none() {
             style.is_root = true;
             style.color = canvas(style.dark)[1];
@@ -1042,12 +1227,20 @@ impl ComputedStyle {
         }
         // Font size first, as `em` lengths depend on it, then color for
         // `currentcolor`, then everything else.
-        for pass in [Longhand::FontSize, Longhand::Color] {
+        for pass in [Longhand::FontSize, Longhand::ForcedColorAdjust, Longhand::Color] {
             if let Some(winner) = declarations.iter().rev().find(|d| d.property == pass) {
                 style.apply(winner, &context);
             }
             if root.is_none() {
                 context.root_font_size = style.font_size;
+            }
+        }
+        // Embedded SVG inherits the parent's used foreground, but keeps
+        // explicit artwork colors. Resolve before other currentColor uses.
+        if style.forced_colors && style.forced_color_adjust == "preserve-parent-color" && root.is_some() {
+            let color = declarations.iter().rev().find(|d| d.property == Longhand::Color);
+            if color.is_none_or(|d| matches!(d.value, Value::Inherit | Value::Unset | Value::CurrentColor)) {
+                style.color = parent.text_paint();
             }
         }
         let is_font = |p: Longhand| {
@@ -1101,7 +1294,11 @@ impl ComputedStyle {
             let property = declaration.property;
             let is_done = matches!(
                 property,
-                Longhand::FontSize | Longhand::Color | Longhand::LineHeight | Longhand::Zoom
+                Longhand::FontSize
+                    | Longhand::Color
+                    | Longhand::LineHeight
+                    | Longhand::Zoom
+                    | Longhand::ForcedColorAdjust
             );
             if !is_done && !is_font(property) {
                 style.apply(declaration, &context);
@@ -1192,11 +1389,7 @@ impl ComputedStyle {
                 .as_ref()
                 .is_some_and(|content| content.items.iter().any(|item| matches!(item, ContentItem::Image(_))))
             || self.parts.as_ref().is_some_and(|parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop } = &**parts;
-                [before, after, marker, first_letter, placeholder, backdrop]
-                    .into_iter()
-                    .flatten()
-                    .any(|part| part.uses_picture_url())
+                PARTS.iter().filter_map(|part| parts.get(*part)).any(|part| part.uses_picture_url())
             })
     }
 
@@ -1408,6 +1601,23 @@ impl ComputedStyle {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    pub fn is_inert(&self) -> bool {
+        self.interactivity_inert == Some(true)
+    }
+
+    /// Only interactivity follows the marker's generated parent here.
+    pub fn marker_is_inert(&self, marker: &Self) -> bool {
+        let group = self.parts.as_ref().and_then(|p| p.scroll_marker_group.as_deref());
+        marker.interactivity_inert.unwrap_or_else(|| group.unwrap_or(self).is_inert())
+    }
+
+    /// The UA size containment of ::scroll-marker-group keeps the size of
+    /// its contents from feeding back into the scroller's layout.
+    pub fn contain_marker_group(&mut self) {
+        self.contain.width = true;
+        self.contain.height = true;
+    }
+
     /// What the box keeps to itself. `replaced` is whether it shows a picture
     /// or the like.
     pub fn containment(&self, replaced: bool) -> Containment {
@@ -1563,16 +1773,23 @@ impl ComputedStyle {
             _ => LengthPercentage::ZERO,
         };
         let color = || match value {
-            Value::Color(color) => *color,
+            Value::Color(color) | Value::SystemColor(color) => *color,
             Value::MixedColor(tokens) => mixed(tokens, self.color),
             _ => self.color,
         };
         match (property, value) {
-            (Longhand::Color, Value::Color(color)) => self.color = *color,
-            (Longhand::Color, Value::MixedColor(tokens)) => self.color = mixed(tokens, context.parent.color),
-            (Longhand::Color, _) => self.color = context.parent.color,
+            (Longhand::Color, _) => {
+                self.system_text = matches!(value, Value::SystemColor(_))
+                    || matches!(value, Value::CurrentColor) && context.parent.system_text;
+                self.color = match value {
+                    Value::Color(color) | Value::SystemColor(color) => *color,
+                    Value::MixedColor(tokens) => mixed(tokens, context.parent.color),
+                    _ => context.parent.color,
+                };
+            }
             (Longhand::BackgroundColor, _) => {
                 self.background_color = color();
+                self.system_background = matches!(value, Value::SystemColor(_));
                 self.background_follows = *value == Value::CurrentColor;
             }
             (Longhand::BorderColor(side), _) => {
@@ -2023,8 +2240,10 @@ impl ComputedStyle {
                 };
             }
             // This was the first thing to do.
+            (Longhand::ForcedColorAdjust, Value::RuleKeyword(mode)) => self.forced_color_adjust = mode,
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
+            (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
@@ -2051,9 +2270,13 @@ impl ComputedStyle {
             (Longhand::Order, Value::Number(n)) => self.flex.order = *n as i32,
             (Longhand::ReadingOrder, Value::Number(n)) => self.flex.reading_order = *n as i32,
             (Longhand::ReadingFlow, Value::ReadingFlow(flow)) => self.flex.reading_flow = *flow,
+            (Longhand::ScrollMarkerGroup, Value::ScrollMarkerGroup(group)) => {
+                Rc::make_mut(&mut self.scroll).marker_group = *group;
+            }
             (Longhand::GridLanesDirection, Value::LaneDirection(direction)) => {
                 self.grid_mut().lane_direction = *direction;
             }
+            (Longhand::GridLanesPack, Value::Flag(dense)) => self.grid_mut().lane_dense = *dense,
             (Longhand::FitTolerance, value) => {
                 use crate::grid::FitTolerance;
                 self.grid_mut().fit_tolerance = match value {
@@ -2126,6 +2349,12 @@ impl ComputedStyle {
 
     pub(super) fn mask_mut(&mut self) -> &mut BackgroundStyle {
         Rc::make_mut(self.mask.get_or_insert_with(|| BackgroundStyle::mask().into()))
+    }
+
+    /// Excludes lines propagated from surrounding boxes, which do not extend
+    /// into a video's independently painted WebVTT cues.
+    pub fn own_decoration(&self) -> Option<&TextDecoration> {
+        self.decoration.as_deref()
     }
 
     pub(super) fn decoration_mut(&mut self) -> &mut TextDecoration {
@@ -2251,9 +2480,13 @@ impl ComputedStyle {
                 self.clamp_mut().mode = from.clamp.as_ref().map_or(Continue::Auto, |clamp| clamp.mode);
             }
             Longhand::Zoom => self.zoom = from.zoom,
-            Longhand::Color => self.color = from.color,
+            Longhand::Color => {
+                self.color = from.color;
+                self.system_text = from.system_text;
+            }
             Longhand::BackgroundColor => {
                 self.background_color = from.background_color;
+                self.system_background = from.system_background;
                 self.background_follows = from.background_follows;
             }
             Longhand::FontSize => {
@@ -2518,9 +2751,11 @@ impl ComputedStyle {
             Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
             Longhand::WillChange => self.will_change = from.will_change,
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
+            Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,
             Longhand::UserSelect => self.user_select = from.user_select,
             // This was the first thing to do.
             Longhand::ColorScheme => {}
+            Longhand::ForcedColorAdjust => self.forced_color_adjust = from.forced_color_adjust,
             Longhand::Appearance => self.appearance = from.appearance,
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
@@ -2557,12 +2792,16 @@ impl ComputedStyle {
             Longhand::Order => self.flex.order = from.flex.order,
             Longhand::ReadingOrder => self.flex.reading_order = from.flex.reading_order,
             Longhand::ReadingFlow => self.flex.reading_flow = from.flex.reading_flow,
+            Longhand::ScrollMarkerGroup => {
+                Rc::make_mut(&mut self.scroll).marker_group = from.scroll.marker_group;
+            }
             Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
             Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,
             Longhand::JustifySelf => self.flex.justify_self = from.flex.justify_self,
             Longhand::GridTemplateColumns => self.grid_mut().columns = from.grid.columns.clone(),
             Longhand::FitTolerance => self.grid_mut().fit_tolerance = from.grid.fit_tolerance.clone(),
             Longhand::GridLanesDirection => self.grid_mut().lane_direction = from.grid.lane_direction,
+            Longhand::GridLanesPack => self.grid_mut().lane_dense = from.grid.lane_dense,
             Longhand::GridTemplateRows => self.grid_mut().rows = from.grid.rows.clone(),
             Longhand::GridTemplateAreas => self.grid_mut().areas = from.grid.areas.clone(),
             Longhand::GridAutoColumns => self.grid_mut().auto_columns = from.grid.auto_columns.clone(),
