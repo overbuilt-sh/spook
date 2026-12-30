@@ -203,11 +203,21 @@ pub const INPUT_EVENT: Interface = event(
         Field("isComposing", Bool),
         Method("getTargetRanges", 0, |cx| {
             let event = cx.state::<Event>()?;
-            // Only the editor's own range is limited to dispatch.
-            let known = event.dispatching.get().then(|| event.field("targetRange"));
-            let mut ranges: Vec<_> = known.filter(|range| range.is_object()).into_iter().collect();
+            let dispatching = event.dispatching.get();
+            let listener = cx.node_of(event.current_target.get());
+            let mut ranges = Vec::new();
             for &(name, value) in event.fields.borrow().iter() {
-                if name == "scriptTargetRange" {
+                if name != "scriptTargetRange" && !(dispatching && name == "targetRange") {
+                    continue;
+                }
+                let Some((start, end)) = super::range::static_points(cx, value) else { continue };
+                // A range cannot be retargeted to a host: its offsets refer
+                // to the original nodes. Both endpoints must be visible.
+                if (!dispatching && event.target.get() == Value::Null)
+                    || [start.0, end.0]
+                        .into_iter()
+                        .all(|node| super::events::retarget(cx, node, listener) == node)
+                {
                     ranges.push(value);
                 }
             }

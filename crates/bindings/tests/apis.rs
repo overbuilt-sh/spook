@@ -47,6 +47,27 @@ fn input_event_keeps_script_ranges_across_dispatch_and_mutation() {
 }
 
 #[test]
+fn composed_input_ranges_are_scoped_to_the_listener_tree() {
+    let mut page = Page::new("<!doctype html><body><div id=host></div>", &[]);
+    let result = page.run(
+        "const outer=host.attachShadow({mode:'closed'}), inner=document.createElement('div');
+         outer.append(inner);
+         const root=inner.attachShadow({mode:'closed'}), text=document.createTextNode('abc');
+         root.append(text);
+         const range=new StaticRange({startContainer:text,startOffset:0,endContainer:text,endOffset:2});
+         const e=new InputEvent('input',{composed:true,bubbles:true,targetRanges:[range]});
+         const log=[e.getTargetRanges().length];
+         for(const target of [document,outer,root]) {
+             for(const capture of [true,false])
+                 target.addEventListener('input', ev=>log.push(ev.getTargetRanges().length),capture);
+         }
+         text.dispatchEvent(e); log.push(e.getTargetRanges().length);
+         console.log(log.join())",
+    );
+    assert_eq!(result, "1,0,0,1,1,0,0,0");
+}
+
+#[test]
 fn an_inactive_image_never_selects_a_source_in_the_callers_view() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     page.run(
