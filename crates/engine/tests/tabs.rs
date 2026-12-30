@@ -112,7 +112,7 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     type_in(&mut page, "contact", " demo@example.org ");
     page.evaluate(
         "contact.blur();pw.value=omit.value=skip.value=changed.value=nowOff.value='old';
-         nowText.value='22'",
+         nowText.value='22';city.setSelectionRange(1,2)",
     )
     .unwrap();
     let state = "[qty.value,qty.validity.badInput,cost.value,delivery.value,delivery.validity.badInput,
@@ -136,12 +136,14 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     let private = "[sent,pw.value,omit.value,skip.value,changed.value,nowOff.value,nowText.value].join()";
     assert_eq!(page.evaluate(private).unwrap(), "0,,,,new,,");
     assert_eq!(page.evaluate(state).unwrap(), draft);
+    assert_eq!(page.evaluate("[city.selectionStart,city.selectionEnd].join()").unwrap(), "1,2");
+    page.evaluate("city.setSelectionRange(2,2)").unwrap();
     type_in(&mut page, "qty", "3");
     page.evaluate("delivery.focus()").unwrap();
     page.key_pressed(&Key { key: "End".into(), ..Key::default() });
     type_in(&mut page, "delivery", "2028");
     type_in(&mut page, "city", " City");
-    let corrected = "1e-3|false|12.50|2028-02-29|false|false|demo@example.org|\
+    let corrected = "1e-3|false|12.50|2028-02-29|false|false|false|demo@example.org|\
                      qty=1e-3&cost=12.50&when=2028-02-29&city=NY+City&contact=demo%40example.org";
     assert_eq!(page.evaluate(state).unwrap(), corrected);
     page.go_forward();
@@ -153,6 +155,16 @@ fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     let reset = "f.reset();[qty.value,qty.validity.badInput,delivery.value,delivery.validity.badInput,
                  city.validity.tooShort,contact.value].join()";
     assert_eq!(page.evaluate(reset).unwrap(), ",false,,false,false,");
+    type_in(&mut page, "qty", "-");
+    type_in(&mut page, "delivery", "12/");
+    assert_eq!(page.evaluate("qty.validity.badInput && delivery.validity.badInput").unwrap(), "true");
+    page.reload();
+    page.wait();
+    assert_eq!(page.evaluate(private).unwrap(), "0,,,,new,,");
+    assert_eq!(
+        page.evaluate(state).unwrap(),
+        "|false|||false|false|false||qty=&cost=&when=&city=&contact="
+    );
     std::fs::remove_dir_all(directory).unwrap();
 }
 
