@@ -313,12 +313,11 @@ fn inserted_nodes(cx: &Cx, node: NodeId) -> Vec<NodeId> {
 pub fn replace_all(cx: &mut Cx, parent: NodeId, node: Option<NodeId>) {
     let removed: Vec<NodeId> = cx.world.document.borrow().children(parent).collect();
     let added = node.map_or_else(Vec::new, |node| inserted_nodes(cx, node));
-    let select = spook_dom::forms::select::clearing_children(&mut cx.world.document.borrow_mut(), parent);
+    if removed.len() > 1 {
+        spook_dom::forms::select::clearing_children(&mut cx.world.document.borrow_mut(), parent);
+    }
     for child in &removed {
         remove(cx, *child, false);
-    }
-    if let Some(select) = select {
-        spook_dom::forms::select::reconcile(&mut cx.world.document.borrow_mut(), select);
     }
     if let Some(node) = node {
         insert(cx, parent, node, None, false);

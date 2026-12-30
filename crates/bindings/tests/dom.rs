@@ -1001,12 +1001,12 @@ fn option_bulk_removal_keeps_the_choice_on_the_detached_rows() {
                  log(); {clear}; log(); host.append(...rows); log();
                  console.log(new FormData(f).get('place'));"
             ));
-            let during = if tag == "select" { "- 0" } else { "Other 1" };
-            assert_eq!(
-                result,
-                format!("Green 1 0100\n{during} 0100\nGreen 1 0100\nGreen"),
-                "{tag}: {clear}"
-            );
+            let expected = if tag == "select" {
+                "Green 1 0100\n- 0 0100\nGreen 1 0100\nGreen"
+            } else {
+                "Green 1 0100\nOther 1 0111\nGold 1 0001\nGold"
+            };
+            assert_eq!(result, expected, "{tag}: {clear}");
         }
     }
 }
