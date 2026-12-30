@@ -119,7 +119,7 @@ impl Article {
 /// Words are looked for in this much text around a place.
 const NEAR: usize = 1000;
 
-/// What a layer does to the lines that the text has itself:
+/// What a layer does to the lines and emphasis marks that the text has itself:
 /// <https://drafts.csswg.org/css-pseudo-4/#highlight-text>
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OwnLines {

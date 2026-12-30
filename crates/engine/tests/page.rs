@@ -1179,15 +1179,15 @@ fn text_emphasis_stays_centered_while_highlight_and_selection_change_the_ink() {
          CSS.highlights.set('note',new Highlight(r))",
     )
     .unwrap();
-    for (action, ink) in [
-        ("", [0, 255, 0, 255]),
-        ("getSelection().addRange(r)", [0, 0, 0, 255]),
-        ("getSelection().removeAllRanges()", [0, 255, 0, 255]),
-        ("CSS.highlights.clear()", [0, 0, 255, 255]),
+    for (action, ink, mark) in [
+        ("", [0, 255, 0, 255], [0, 255, 0, 255]),
+        ("getSelection().addRange(r)", [0, 0, 0, 255], [0, 0, 0, 255]),
+        ("getSelection().removeAllRanges()", [0, 255, 0, 255], [0, 255, 0, 255]),
+        ("CSS.highlights.clear()", [0, 0, 255, 255], [255, 0, 0, 255]),
     ] {
         page.evaluate(action).unwrap();
         assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
-        assert_eq!(pixel(&mut page, 80, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(&mut page, 80, 10), mark, "{action}");
         // The test font's wide zero has an advance but no ink.
         assert_eq!(pixel(&mut page, 30, 30), [255; 4]);
         assert_eq!(pixel(&mut page, 80, 30), ink, "{action}");

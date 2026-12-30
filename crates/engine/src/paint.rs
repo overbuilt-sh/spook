@@ -1455,18 +1455,24 @@ impl<'a> Painter<'a, '_> {
                 let centers = mark
                     .map(|_| emphasis_centers(self.fonts, style, text, *rtl, rect.width))
                     .unwrap_or_default();
-                let draw_marks = |items: &mut Vec<DisplayItem>, shadow: Option<&Shadow>| {
+                let draw_marks = |items: &mut Vec<DisplayItem>, shadow: Option<&Shadow>, inks: &[InkPart]| {
                     let Some(mark) = mark else { return };
                     let [dx, dy] = shadow.map_or([0.0; 2], |shadow| shadow.offset);
                     let color = match shadow {
                         Some(shadow) => shadow.color,
                         None => style.text.emphasis_color,
                     };
+                    // A mark belongs to one letter, so it has one color.
+                    let ink = |center: f32| {
+                        inks.iter()
+                            .find(|(from, to, _)| (*from..*to).contains(&center))
+                            .and_then(|part| part.2)
+                    };
                     items.extend(centers.iter().map(|center| DisplayItem::Text {
                         shaped: mark.shaped.clone(),
                         origin: [rect.x + center - mark.shaped.width / 2.0 + dx, baseline + mark.y + dy],
                         size: mark.size,
-                        color: color.unwrap_or(style.color),
+                        color: ink(*center).or(color).unwrap_or(style.color),
                         blur: shadow.map(|shadow| shadow.blur),
                     }));
                 };
@@ -1475,7 +1481,7 @@ impl<'a> Painter<'a, '_> {
                     self.text_lines(below, across, &run, Some(shadow));
                     self.text_lines(overlines, across, &run, Some(shadow));
                     self.text_lines(above, across, &run, Some(shadow));
-                    draw_marks(&mut self.list.items, Some(shadow));
+                    draw_marks(&mut self.list.items, Some(shadow), &[]);
                     self.list.items.push(DisplayItem::Text {
                         shaped: shaped.clone(),
                         origin: [rect.x + shadow.offset[0], baseline + shadow.offset[1]],
@@ -1613,7 +1619,7 @@ impl<'a> Painter<'a, '_> {
                         DisplayItem::Pop,
                     ]);
                 }
-                draw_marks(&mut self.list.items, None);
+                draw_marks(&mut self.list.items, None, &recolored);
                 own_lines(self, above);
                 decorate(self, |lines| &lines.above);
                 self.list.items.extend(turn.map(|_| DisplayItem::Pop));
@@ -1735,7 +1741,7 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
 /// A highlight's currentColor sees only ink below that layer. For each layer
 /// that follows it, the parts of its span with the ink there, if any. Nothing
 /// for the others, whose lines have one color.
-fn decoration_colors(custom: &[Mark]) -> Vec<Vec<(f32, f32, Option<Color>)>> {
+fn decoration_colors(custom: &[Mark]) -> Vec<Vec<InkPart>> {
     if !custom.iter().any(|mark| mark.follows_ink) || !custom.iter().any(|mark| mark.ink.is_some()) {
         return Vec::new();
     }
@@ -1777,9 +1783,13 @@ fn decoration_colors(custom: &[Mark]) -> Vec<Vec<(f32, f32, Option<Color>)>> {
     colors
 }
 
-/// The parts of a text whose own lines have the ink of a highlight, and those
-/// between them, where the lines keep their colors. Nothing if all do.
-fn own_line_colors(layers: &[Mark], width: f32) -> Vec<(f32, f32, Option<Color>)> {
+/// From where to where along a text a highlight gives it an ink, if one does.
+type InkPart = (f32, f32, Option<Color>);
+
+/// The parts of a text whose own lines and emphasis marks have the ink of a
+/// highlight, and those between them, where they keep their colors. Nothing
+/// if all do.
+fn own_line_colors(layers: &[Mark], width: f32) -> Vec<InkPart> {
     if !layers.iter().any(|mark| matches!(mark.own_lines, OwnLines::Ink(_)) && mark.from < mark.to) {
         return Vec::new();
     }
