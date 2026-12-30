@@ -341,6 +341,21 @@ pub fn construct(cx: &mut Cx) -> JsResult {
         };
         values.push((name, value));
     }
+    if cx.constructed_interface() == cx.world.interface_id("InputEvent")
+        && let Some(sequence) = cx.member(options, "targetRanges")?
+    {
+        if !sequence.is_object() {
+            return cx.type_error("Expected a sequence of StaticRange objects");
+        }
+        // Retain the actual StaticRanges in traced event storage. Script
+        // ranges do not track subsequent edits to the document.
+        for range in cx.vm.values_of(sequence)? {
+            if !cx.is(range, "StaticRange") {
+                return cx.type_error("Expected a StaticRange");
+            }
+            values.push(("scriptTargetRange", range));
+        }
+    }
     event.fields = RefCell::new(values);
     let object = cx.construct(event)?;
     add_is_trusted(cx, object);
