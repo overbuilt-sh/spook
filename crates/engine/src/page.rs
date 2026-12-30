@@ -722,6 +722,11 @@ impl Page {
     }
 
     #[cfg(test)]
+    pub(crate) fn collect_garbage(&mut self) {
+        self.shown.scripts().vm.collect_garbage();
+    }
+
+    #[cfg(test)]
     pub(crate) fn next_step(&self) -> Option<Instant> {
         self.shown.view.next_step()
     }
