@@ -613,7 +613,8 @@ impl Layout<'_> {
             },
             // The height of a table is only the least it has.
             grows: matches!(node.content, BoxContent::Table(_))
-                || proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
+                || proportion.is_none()
+                    && (space.ignore_height || space.is_loose || specified(&style.height).is_none()),
             limit: (space.exact_height.is_none() && max_height.is_finite())
                 .then_some(max_height.max(min_height) + vertical),
             solid: style.overflow_x.is_user_scrollable()

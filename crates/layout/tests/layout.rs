@@ -2509,6 +2509,17 @@ fn large_first_margins_end_with_the_column() {
 }
 
 #[test]
+fn flex_items_as_high_as_their_content_grow_at_breaks() {
+    let css = format!(
+        "{COLUMNS} #f{{display:flex;flex-direction:column}} #t{{flex-basis:content;height:10px}}\
+         b{{display:block;contain:size}}"
+    );
+    let body =
+        "<div id=m><div id=f><div id=t><b style=height:50px></b><b style=height:100px></b></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 100.0, 100.0], [100.0, 0.0, 100.0, 100.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
