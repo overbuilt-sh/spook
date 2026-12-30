@@ -4132,9 +4132,8 @@ fn copied_links_use_the_source_base_for_partial_and_whole_selections() {
         };
         let text = if partial { "bc" } else { "abcd" };
         assert_eq!(clip.text, text);
-        let expected = format!(
-            "<a href=\"https://source.example/docs/guide?q=1&amp;x=2#part\"><em>{text}</em></a>"
-        );
+        let expected =
+            format!("<a href=\"https://source.example/docs/guide?q=1&amp;x=2#part\"><em>{text}</em></a>");
         assert_eq!(clip.html.as_deref(), Some(expected.as_str()));
         let mut dest =
             load("<base href='https://destination.example/other/'><div id=q contenteditable></div>");
@@ -4158,9 +4157,8 @@ fn copying_links_does_not_export_private_base_details_or_active_urls() {
         ("https://127.0.0.1/private/", "guide", "<a>x</a>"),
         ("https://intranet.local/private/", "guide", "<a>x</a>"),
     ] {
-        let mut source = load(&format!(
-            "<base href='{base}'><div id=q contenteditable><a href='{href}'>x</a></div>"
-        ));
+        let mut source =
+            load(&format!("<base href='{base}'><div id=q contenteditable><a href='{href}'>x</a></div>"));
         run(&mut source, "q.focus(); getSelection().selectAllChildren(q)");
         let clip = source.copy(false).unwrap();
         assert_eq!(clip.html.as_deref(), Some(expected));

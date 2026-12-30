@@ -174,9 +174,9 @@ impl Choices {
                 let shown = known.and_then(|known| known.before.or(known.now));
                 let is_news = now.as_ref().is_some_and(|next| {
                     had_no_source
-                        || shown
-                            .as_ref()
-                            .is_some_and(|old| old.address != next.address || resized && old.density != next.density)
+                        || shown.as_ref().is_some_and(|old| {
+                            old.address != next.address || resized && old.density != next.density
+                        })
                 });
                 let before = shown.filter(|old| now.as_ref().is_some_and(|next| old.address != next.address));
                 let is_there = |shown: &PictureChoice| matches!(status(shown, images), Status::Loaded(..));

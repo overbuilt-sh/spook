@@ -105,7 +105,8 @@ fn copied_href(base: &Url, raw: &str) -> Option<String> {
     // No DNS or network lookups. Avoid expanding IP literals, local names
     // and intranet hosts into clipboard data.
     let domain = url.domain()?.trim_end_matches('.');
-    if !domain.contains('.') || domain == "home.arpa"
+    if !domain.contains('.')
+        || domain == "home.arpa"
         || [".localhost", ".local", ".internal", ".lan", ".home.arpa"]
             .iter()
             .any(|suffix| domain.ends_with(*suffix))

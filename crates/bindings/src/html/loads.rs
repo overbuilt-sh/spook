@@ -705,7 +705,7 @@ fn active_image_window(cx: &Cx, node: NodeId) -> Option<Rc<Window>> {
     (window.document.get() == cx.world.info_document(node)
         && !window.navigable.is_gone()
         && super::navigation::is_active(&window))
-        .then_some(window)
+    .then_some(window)
 }
 
 /// `image.decode()`
