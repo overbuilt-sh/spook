@@ -422,6 +422,40 @@ fn reactivation_refreshes_entries_before_pageshow_and_roots_pending_disposal() {
 }
 
 #[test]
+fn disposed_entry_never_reconnects_to_state_across_an_origin_gap() {
+    use spook_bindings::{Entry, Past, next_serial, reactivated};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "navigation.updateCurrentEntry({state:{n:1}});
+         const retained = navigation.currentEntry, log = [];
+         retained.ondispose = () => log.push(retained.getState().n);
+         history.pushState(null,'','#current');
+         navigation.updateCurrentEntry({state:{n:2}});",
+    );
+    let mut entries = page.world.main().entries.all.borrow().clone();
+    let step = entries[1].step;
+    let restore = |page: &mut Page, entries: Vec<Entry>| {
+        let past = Past { at: entries.len() - 1, entries, step, from: None };
+        reactivated(&mut page.vm, &page.world, past);
+        page.settle();
+    };
+    // A visible entry can receive a newer snapshot while the page is cached.
+    entries[0].own = entries[1].own.clone();
+    restore(&mut page, entries.clone());
+    assert_eq!(page.eval("retained.getState().n"), "2");
+    entries[0].own = None;
+    let foreign = Entry::new("https://other.example/".parse().unwrap(), next_serial());
+    restore(&mut page, vec![entries[0].clone(), foreign, entries[1].clone()]);
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("[log.join(),retained.index,retained.getState().n].join()"), "2,-1,2");
+    restore(&mut page, entries);
+    let state = "[retained.index,retained.getState().n,retained!==navigation.entries()[0],
+                  navigation.entries()[0].getState()===undefined].join()";
+    assert_eq!(page.eval(state), "-1,2,true,true");
+}
+
+#[test]
 fn a_foreign_history_boundary_disposes_only_previously_visible_wrappers() {
     use spook_bindings::{Entry, Past, next_serial, reactivated};
 
