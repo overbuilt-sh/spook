@@ -507,7 +507,10 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     cx.world.input.focused_by_mouse.set(new.is_some());
     let pending = new.filter(|_| is_text && count == 1);
     let previous = cx.world.input.pending_caret.replace(pending);
-    focus::set(cx, new, is_text);
+    // Editors need a focus indicator even when the pointer places the caret.
+    // Keep field-specific selection handling separate from contenteditable.
+    let visible = is_text || new.is_some_and(|n| cx.world.document.borrow().is_editing_host(n));
+    focus::set(cx, new, visible);
     let selected = cx.world.input.pending_caret.replace(previous) != pending;
     // When a listener redirected focus or a component delegated it, the
     // press was not in the new field's text or on its dropdown.
@@ -965,10 +968,15 @@ fn key_code(key: &Key) -> u32 {
 
 fn send_key(cx: &mut Cx, kind: &str, key: &Key) -> bool {
     let Modifiers { control, alt, meta, .. } = key.modifiers;
+    let now = cx.world.document.borrow().interaction();
     if kind == "keydown" && !(control || alt || meta) {
         cx.world.input.focused_by_mouse.set(false);
+        // Key listeners can inspect the indicator before any default action
+        // moves focus, or cancel that action and keep focus here.
+        if now.focused.is_some() && !now.focus_visible {
+            cx.world.document.borrow_mut().set_interaction(Interaction { focus_visible: true, ..now });
+        }
     }
-    let now = cx.world.document.borrow().interaction();
     // Those for a frame go to what is in it.
     let focused =
         now.focused.filter(|node| cx.world.navigable_in(*node).is_none_or(|own| own.window().is_none()));
