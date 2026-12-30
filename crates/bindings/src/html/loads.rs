@@ -340,6 +340,16 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// Adoption ends the old document's request, even when the destination
+/// has no window. Merely detaching an image does not release its load delay.
+pub fn leaving_document(cx: &Cx, node: NodeId) {
+    let Some(window) = cx.world.window_for(node) else { return };
+    window.loads.forget(node);
+    window.loads.started.borrow_mut().remove(&node);
+    window.view.discard_picture_size(node);
+    window.view.choices_changed(node);
+}
+
 /// An image came to a document. That alone does not load it again.
 pub fn image_connected(cx: &mut Cx, node: NodeId) {
     let is_known = loads_of(cx, node).loads.started.borrow().contains_key(&node);
@@ -433,9 +443,18 @@ pub fn poster_changed(cx: &mut Cx, node: NodeId) {
     }
 }
 
-/// An element is not lazy anymore.
+/// A change to loading can affect a planned request, but not the delay
+/// already chosen when fetching or deferring an image.
 pub fn hurry(cx: &mut Cx, node: NodeId) {
-    if !is_lazy(cx, node) {
+    let lazy = is_lazy(cx, node);
+    let window = loads_of(cx, node);
+    for (id, what) in window.loads.waiting.borrow_mut().iter_mut() {
+        if *id == node && let What::Planned(_, needed) = what {
+            *needed = !lazy;
+            return;
+        }
+    }
+    if !lazy {
         come_near(cx, node);
     }
 }
@@ -573,9 +592,12 @@ fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
 fn decoded(cx: &mut Cx) {
     let window = cx.window();
     for waiting in window.loads.decoding.take() {
+        if superseded(cx, waiting.node, &waiting.selection) {
+            settle(cx, waiting.promise, false);
+            continue;
+        }
         let source = image_source(cx, waiting.node);
         let state = match &source {
-            _ if superseded(cx, waiting.node, &waiting.selection) => Picture::Failed,
             // A resize can change a deferred source without changing any
             // attributes. Only the still-selected request should keep waiting.
             Some(source) if *source == waiting.source && window.loads.is_planned(waiting.node) => {
