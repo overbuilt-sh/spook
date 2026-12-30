@@ -1,6 +1,7 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+mod nested;
 mod print;
 mod transition;
 
@@ -249,6 +250,7 @@ pub struct View {
     pub wants_frame: Cell<bool>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
+    nested: RefCell<nested::History>,
 }
 
 /// The boxes of a page, and all they depend on.
@@ -438,6 +440,7 @@ impl View {
             due: Cell::new(None),
             wants_frame: Cell::new(false),
             history: Cell::new((1, 0)),
+            nested: RefCell::default(),
         }
     }
 
@@ -1270,12 +1273,6 @@ impl View {
         laid
     }
 
-    /// The boxes in the page that are scrolled, and how far.
-    pub fn scrolled_boxes(&self) -> Vec<(NodeId, [f32; 2])> {
-        let offsets = self.offsets.borrow();
-        offsets.iter().filter(|(_, to)| **to != [0.0; 2]).map(|(node, to)| (*node, *to)).collect()
-    }
-
     /// How much memory the pictures take, here and in documents inside.
     pub fn picture_bytes(&self) -> usize {
         let inside: usize = self.children().iter().map(|child| child.picture_bytes()).sum();
@@ -1904,6 +1901,9 @@ impl View {
         }
         let Some(range) = self.range_of(node) else { return false };
         let (from, to, now) = (self.offset(node), clamp(to, range), Instant::now());
+        if let Some(node) = node {
+            self.nested.borrow_mut().requested(node);
+        }
         let mut glides = self.glides.borrow_mut();
         match glides.iter_mut().find(|glide| glide.node == node) {
             Some(glide) if glide.to == to => return true,
@@ -2033,6 +2033,9 @@ impl View {
     }
 
     fn put_at(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if let Some(node) = node {
+            self.nested.borrow_mut().requested(node);
+        }
         // The wheel must not wait for a layout each time while things move.
         let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.ranged() };
         let range = match node {
@@ -2959,7 +2962,14 @@ impl Embedder for View {
     }
 
     fn navigate(&self, mut navigation: Navigation) {
-        if let Navigation::SameDocument { entry, scrolls, .. } = &mut navigation {
+        if let Navigation::SameDocument { entry, scrolls, replace, .. } = &mut navigation {
+            if self.around.is_none() {
+                // The same script may move a box again before the host sees this entry.
+                if !*replace {
+                    self.save_boxes();
+                }
+                self.set_box_entry(&entry.id);
+            }
             self.set_url(entry.url.clone());
             // Script can read the new position before the host drains this
             // queue. Only defer a fragment that has not been parsed yet.

@@ -409,6 +409,148 @@ fn what_is_not_loaded_gets_no_entry() {
 }
 
 #[test]
+fn nested_scroll_positions_belong_to_each_live_entry() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=210; leftPane.scrollLeft=90;
+         history.pushState(1,'','/next');
+         leftPane.scrollTop=440; leftPane.scrollLeft=25; rightPane.scrollTop=305",
+    )
+    .unwrap();
+    let positions = "[leftPane.scrollTop,leftPane.scrollLeft,rightPane.scrollTop].join()";
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate(positions).unwrap(), "210,90,0");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate(positions).unwrap(), "440,25,305");
+}
+
+fn with_panels() -> Page {
+    let mut page = load("/panels");
+    page.evaluate(
+        "document.body.innerHTML = `<style>
+           section { overflow:auto; width:120px; height:80px }
+           section > div { width:900px; height:1600px }
+         </style><section id=leftPane><div></div></section><section id=rightPane><div></div></section>`;
+         void document.body.offsetHeight",
+    )
+    .unwrap();
+    page
+}
+
+#[test]
+fn nested_scroll_snapshots_are_bounded_per_entry() {
+    let mut page = with_panels();
+    page.evaluate(
+        "const panes = Array.from({length:70}, () => {
+             const panel = leftPane.cloneNode(true);
+             panel.removeAttribute('id');
+             document.body.append(panel);
+             return panel;
+         });
+         panes.forEach(panel => panel.scrollTop=120);
+         history.pushState(1,'','/detail');
+         panes.forEach(panel => panel.scrollTop=0)",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("panes.filter(panel => panel.scrollTop===120).length").unwrap(), "64");
+}
+
+#[test]
+fn nested_restore_waits_for_layout_and_yields_per_panel() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=510; rightPane.scrollTop=320;
+         history.pushState(1,'','/detail');
+         leftPane.scrollTop=0; rightPane.scrollTop=0;
+         onpopstate=()=>{
+             leftPane.firstChild.style.height='180px';
+             rightPane.scrollTop=55;
+         }; 0",
+    )
+    .unwrap();
+    page.go_back();
+    page.poll();
+    assert_eq!(page.evaluate("leftPane.scrollTop").unwrap(), "100");
+    page.evaluate("leftPane.firstChild.style.height='1400px'").unwrap();
+    assert_eq!(page.evaluate("[leftPane.scrollTop,rightPane.scrollTop].join()").unwrap(), "510,55");
+}
+
+#[test]
+fn nested_scroll_retries_stop_when_a_panel_moves_or_manual_mode_is_selected() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=500; rightPane.scrollTop=600;
+         history.pushState(1,'','/short');
+         leftPane.firstChild.style.height=rightPane.firstChild.style.height='180px';
+         leftPane.scrollTop=rightPane.scrollTop=0",
+    )
+    .unwrap();
+    page.go_back();
+    page.poll();
+    page.evaluate("leftPane.scrollTop=40; leftPane.firstChild.style.height='900px'").unwrap();
+    page.evaluate("history.scrollRestoration='manual'; rightPane.firstChild.style.height='900px'").unwrap();
+    assert_eq!(page.evaluate("[leftPane.scrollTop,rightPane.scrollTop].join()").unwrap(), "40,100");
+}
+
+#[test]
+fn discarded_panels_do_not_restore_across_a_redirect() {
+    let markup = "<section id=pane style='height:80px;overflow:auto'>
+        <div style='height:900px'></div></section>";
+    let other = serve(move |path| html(path, markup));
+    let mut first = true;
+    let url = serve(move |path| {
+        if path != "/list" {
+            return html(path, "");
+        }
+        if std::mem::take(&mut first) {
+            return response("200 OK\r\nCache-Control: no-store", path, markup);
+        }
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {other}new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    });
+    let mut page = at(url.join("list").unwrap());
+    page.evaluate("pane.scrollTop=350").unwrap();
+    for step in 0..11 {
+        page.navigate(url.join(&format!("away{step}")).unwrap());
+        page.wait();
+    }
+    for _ in 0..11 {
+        page.go_back();
+        page.wait();
+    }
+    assert_eq!(page.evaluate("[document.title,pane.scrollTop].join()").unwrap(), "/new,0");
+}
+
+#[test]
+fn nested_history_skips_manual_entries_and_replaced_nodes() {
+    let mut page = with_panels();
+    page.evaluate(
+        "history.scrollRestoration='manual'; leftPane.scrollTop=100;
+         history.pushState(1,'','/detail'); history.scrollRestoration='auto';
+         leftPane.scrollTop=400; rightPane.scrollTop=250",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("leftPane.scrollTop").unwrap(), "400");
+    page.evaluate(
+        "leftPane.scrollTop=75;
+         rightPane.replaceWith(rightPane.cloneNode(true));
+         document.getElementById('rightPane').scrollTop=30",
+    )
+    .unwrap();
+    page.go_forward();
+    page.wait();
+    let positions = "[leftPane.scrollTop,document.getElementById('rightPane').scrollTop].join()";
+    assert_eq!(page.evaluate(positions).unwrap(), "400,30");
+}
+
+#[test]
 fn a_sandbox_does_not_move_what_is_around_it() {
     let mut page = load("/top");
     let script = "history.pushState(1, ''); history.pushState(2, '');

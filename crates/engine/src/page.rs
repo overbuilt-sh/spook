@@ -574,6 +574,9 @@ impl Page {
         self.update_history();
         self.shown.view.set_url(url.clone());
         self.shown.update();
+        if !is_same && !place.manual_scroll.get() {
+            self.shown.view.begin_box_restore();
+        }
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if is_kept {
                 world.post.set_asleep(false);
@@ -860,7 +863,12 @@ impl Page {
             self.shown.view.wake_at(later);
         }
         let is_complete = self.shown.is_complete();
+        let automatic = self.history.get(self.current).is_some_and(|entry| {
+            entry.place.document == self.shown.id && !entry.place.manual_scroll.get()
+        });
+        self.shown.view.restore_boxes(automatic);
         if self.shown.wants_filling() && !self.shown.view.is_parsing.get() {
+            self.shown.check_box_source(automatic);
             self.shown.fill_in(is_complete);
         }
         if self.previous.is_some() {
@@ -999,6 +1007,7 @@ impl Page {
         let coming = Coming { kind, own: None, past: Some(self.past(from)) };
         self.show(loaded, id, coming);
         self.shown.remains = remains;
+        self.shown.watch_old_boxes();
         self.forget_unused();
         if let Some(scroll) = restored {
             // A manual traversal must also suppress the new load's fragment goal.
@@ -1059,10 +1068,14 @@ impl Page {
 
     fn update_history(&self) {
         self.shown.view.history.set((self.history.len().max(1), self.current));
+        if let Some(entry) = self.history.get(self.current) {
+            self.shown.view.set_box_entry(&entry.place.id);
+        }
     }
 
     fn save_scroll(&mut self) {
         if let Some(entry) = self.history.get_mut(self.current) {
+            self.shown.view.save_boxes();
             entry.scroll = self.shown.view.page_scroll();
         }
     }

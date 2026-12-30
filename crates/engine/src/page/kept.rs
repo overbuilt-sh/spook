@@ -124,6 +124,7 @@ pub struct Remains {
     /// What the user filled in, and how far boxes were scrolled.
     filled: Vec<Filled>,
     scrolled: Vec<(Spot, [f32; 2])>,
+    scroll_address: Option<super::Url>,
 }
 
 impl Remains {
@@ -133,16 +134,62 @@ impl Remains {
 }
 
 impl Shown {
+    /// Cross-document matching is only for the same resource. File pages
+    /// already support restoring an exact local path; reject opaque web origins.
+    fn box_address(&self) -> Option<super::Url> {
+        let url = self.url.as_ref()?;
+        if self.failure.is_some() || url.as_str().len() > 8192 {
+            return None;
+        }
+        if url.scheme() != "file" {
+            let origin = url.origin();
+            if !origin.is_tuple()
+                || self.scripts.as_ref().is_some_and(|s| s.world.window(&s.vm).origin != origin)
+            {
+                return None;
+            }
+        }
+        let mut url = url.clone();
+        url.set_fragment(None);
+        Some(url)
+    }
+
+    pub(super) fn watch_old_boxes(&self) {
+        self.view.watch_box_requests(!self.remains.borrow().scrolled.is_empty());
+    }
+
+    pub(super) fn check_box_source(&self, automatic: bool) {
+        let mut left = self.remains.borrow_mut();
+        if !left.scrolled.is_empty()
+            && (!automatic || left.scroll_address.is_none() || left.scroll_address != self.box_address())
+        {
+            left.scrolled.clear();
+            self.view.watch_box_requests(false);
+        }
+    }
+
     /// Notes what the history needs to know once this is gone.
     fn leave(&self) {
         let document = self.view.document.borrow();
         let root = self.view.root;
         let offsets = self.view.scrolled_boxes();
-        let spot = |(node, offset)| Some((Spot::of(&document, root, node)?, offset));
+        let scroll_address = if offsets.is_empty() { None } else { self.box_address() };
+        let spot = |(node, offset)| {
+            scroll_address.as_ref()?;
+            let element = document.element(node)?;
+            let bytes = element.name.len()
+                + element.attr("id").map_or(0, str::len)
+                + element.attr("name").map_or(0, str::len);
+            if bytes > 1024 || document.ancestors(node).nth(128).is_some() {
+                return None;
+            }
+            Some((Spot::of(&document, root, node)?, offset))
+        };
         self.remains.replace(Remains {
             title: self.title.clone(),
             filled: filled(&document, root),
             scrolled: offsets.into_iter().filter_map(spot).collect(),
+            scroll_address,
         });
     }
 
@@ -166,10 +213,11 @@ impl Shown {
             let scrolled = std::mem::take(&mut self.remains.borrow_mut().scrolled);
             for (spot, offset) in scrolled {
                 let node = spot.find(&self.view.document.borrow(), root);
-                if node.is_some() {
-                    self.view.scroll_target(node, offset, false);
+                if let Some(node) = node.filter(|&node| self.view.may_restore_box(node)) {
+                    self.view.scroll_target(Some(node), offset, false);
                 }
             }
+            self.view.watch_box_requests(false);
         }
     }
 
