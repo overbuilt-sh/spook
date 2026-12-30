@@ -1248,3 +1248,15 @@ fn zoom() {
     is(b, "border-top-width", "3px");
     is(c, "transform", "matrix(1, 0, 0, 1, 5, 0)");
 }
+
+#[test]
+fn only_html_elements_are_hidden_by_an_attribute() {
+    let look = |html: &str| {
+        let style = style_of("", html);
+        (style.display, style.skips_content())
+    };
+    assert_eq!(look("<div id=t hidden>"), (Display::None, false));
+    assert_eq!(look("<div id=t hidden=no>"), (Display::None, false));
+    assert_eq!(look("<div id=t hidden=Until-Found>"), (Display::Block, true));
+    assert_ne!(look("<svg><rect id=t hidden></rect></svg>").0, Display::None);
+}

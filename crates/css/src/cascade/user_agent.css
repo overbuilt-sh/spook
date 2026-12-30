@@ -21,7 +21,8 @@ col { display: table-column }
 
 area, base, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
 source, track, audio:not([controls]),
-[hidden], input[type="hidden" i] { display: none }
+[hidden]:not([hidden="until-found" i]), input[type="hidden" i] { display: none }
+[hidden="until-found" i] { content-visibility: hidden }
 /* Some pages have it cover everything, as it only shows without scripts. */
 noscript { display: none !important }
 
