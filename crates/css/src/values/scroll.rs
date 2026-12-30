@@ -47,8 +47,11 @@ impl ScrollPart {
         (self as u8).checked_sub(Self::PaddingTop as u8).filter(|side| *side < 4)
     }
 
-    /// The same for another side, if it is about sides.
+    /// Map logical sides and axes to the writing mode's physical ones.
     pub fn moved(self, to: impl Fn(u8) -> u8) -> Self {
+        if matches!(self, Self::OverscrollX | Self::OverscrollY) && to(0) % 2 == 1 {
+            return if self == Self::OverscrollX { Self::OverscrollY } else { Self::OverscrollX };
+        }
         let sides = |all: [Self; 4], side: u8| all[usize::from(to(side) % 4)];
         let margin = self.margin().map(|side| sides(Self::MARGIN, side));
         margin.or_else(|| self.padding().map(|side| sides(Self::PADDING, side))).unwrap_or(self)
@@ -118,6 +121,7 @@ pub enum ScrollValue {
 /// All of these but `scrollbar-color`, which is inherited.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollStyle {
+    pub marker_group: super::ScrollMarkerGroup,
     pub overscroll: [Overscroll; 2],
     pub is_smooth: bool,
     pub bar_width: BarWidth,
@@ -137,6 +141,7 @@ pub struct ScrollStyle {
 impl Default for ScrollStyle {
     fn default() -> Self {
         Self {
+            marker_group: super::ScrollMarkerGroup::default(),
             overscroll: Default::default(),
             is_smooth: false,
             bar_width: BarWidth::Auto,

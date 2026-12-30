@@ -111,6 +111,45 @@ fn blank_frames_are_there_at_once() {
 }
 
 #[test]
+fn initial_blank_history_keeps_the_query_but_inherits_only_the_base_and_origin() {
+    let mut page = Page::new(LOG, &[]);
+    let source = "
+        const before = history.length;
+        const f = frame({ src: 'about:blank?mode=1#start' }, f => log.push(f.contentDocument.URL));
+        const w = f.contentWindow, h = w.history;
+        log.push(w.origin, w.document.baseURI, history.length === before);
+        h.replaceState(1, '', 'about:blank?mode=1#next');
+        log.push(w.location.href);
+        for (const url of ['about:blank?mode=2', 'about:blank#lost', 'about:srcdoc',
+                           'https://example.org/other', '#relative']) {
+            try { h.pushState(2, '', url); log.push('accepted') }
+            catch (e) { log.push(e.name) }
+        }
+        log.push(h.state, w.document.URL, history.length === before);
+        console.log(log.join(' '))";
+    assert_eq!(
+        page.run(source),
+        "about:blank?mode=1#start https://example.org https://example.org/dir/page.html true \
+         about:blank?mode=1#next SecurityError SecurityError SecurityError SecurityError SecurityError \
+         1 about:blank?mode=1#next true"
+    );
+}
+
+#[test]
+fn blank_history_distinguishes_an_absent_query_from_an_empty_one() {
+    let mut page = Page::new(LOG, &[]);
+    let source = "
+        const w = frame({}).contentWindow;
+        w.history.pushState(1, '', 'about:blank#ok');
+        for (const url of ['about:blank?#ok', 'about:blanket#ok', 'https://other.example/']) {
+            try { w.history.replaceState(2, '', url); log.push('accepted') }
+            catch (e) { log.push(e.name) }
+        }
+        console.log(log.join(' '), w.history.state, w.location.href)";
+    assert_eq!(page.run(source), "SecurityError SecurityError SecurityError 1 about:blank#ok");
+}
+
+#[test]
 fn documents_that_are_opened_take_the_address_of_who_did_it() {
     let mut page = Page::new(LOG, &[]);
     let source = "location.hash = 'x'; const f = document.body.appendChild(document.createElement('iframe'));

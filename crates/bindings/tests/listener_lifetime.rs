@@ -1,7 +1,29 @@
-//! The lifetime of listeners registered with an AbortSignal.
+//! The lifetime of pending callbacks and listeners.
 
 mod common;
 use common::Page;
+
+#[test]
+fn pending_video_callbacks_live_only_with_their_owner() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "function register(video, cancel) {
+             const callback = () => video.currentTime;
+             const handle = video.requestVideoFrameCallback(callback);
+             if (cancel) video.cancelVideoFrameCallback(handle);
+             return new WeakRef(callback);
+         }
+         const kept = document.createElement('video');
+         const live = register(kept, false), cancelled = register(kept, true);
+         const detached = register(document.createElement('video'), false);",
+    );
+    assert_eq!(log, "");
+    page.vm.collect_garbage();
+    assert_eq!(
+        page.run("console.log(typeof live.deref(), cancelled.deref(), detached.deref());"),
+        "function undefined undefined"
+    );
+}
 
 #[test]
 fn a_signal_releases_removed_and_once_targets() {

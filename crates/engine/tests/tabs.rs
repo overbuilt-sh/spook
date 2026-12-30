@@ -85,6 +85,38 @@ fn old_pages_are_loaded_again_and_look_as_they_were_left() {
 }
 
 #[test]
+fn discarded_nested_scrollers_respect_manual_mode_and_load_handler_scrolls() {
+    let (directory, addresses) = pages("nested", 12);
+    for manual in [false, true] {
+        let file = addresses[0].to_file_path().unwrap();
+        let markup = "<!doctype html><style>
+            section { overflow:auto; height:50px } div { height:2000px }
+            </style><section id=a><div></div></section><section id=b><div></div></section>
+            <section id=c autocomplete=off><div></div></section>
+            <script>onload=()=>{ b.scrollTop=25 }</script>";
+        std::fs::write(&file, markup).unwrap();
+        let mut page = Page::new(300.0, 200.0);
+        open(&mut page, &addresses[0]);
+        mark(&mut page);
+        if manual {
+            page.evaluate("history.scrollRestoration='manual'").unwrap();
+        }
+        page.evaluate("a.scrollTop=350; b.scrollTop=450; c.scrollTop=550").unwrap();
+        for url in &addresses[1..] {
+            open(&mut page, url);
+        }
+        for _ in &addresses[1..] {
+            page.go_back();
+            page.wait();
+        }
+        assert!(!is_marked(&mut page));
+        let positions = "[a.scrollTop,b.scrollTop,c.scrollTop].join()";
+        assert_eq!(page.evaluate(positions).unwrap(), if manual { "0,25,0" } else { "350,25,0" });
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn discarded_form_keeps_unfinished_edits_private_and_correctable() {
     let (directory, addresses) = pages("edits", 12);
     let file = addresses[0].to_file_path().unwrap();
