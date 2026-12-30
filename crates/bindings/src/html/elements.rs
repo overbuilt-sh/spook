@@ -1750,7 +1750,7 @@ pub const SELECT: Interface = html(
         Attr("selectedIndex", forms::selected_index, forms::set_selected_index),
         Attr("value", forms::select_value, forms::set_select_value),
         LABELS,
-        Method("showPicker", 0, |_| Ok(Value::Undefined)),
+        Method("showPicker", 0, super::choices::show_picker),
         Member::ArrayLike,
     ],
 )
@@ -1793,6 +1793,12 @@ pub const OPTION: Interface = html(
             },
             |cx| {
                 let (node, selected) = (cx.this_node()?, cx.bool(0));
+                {
+                    let document = cx.world.document.borrow();
+                    if let Some(select) = document.select_of(node) {
+                        cx.world.input.choices.changed(&document, select);
+                    }
+                }
                 forms::set_selected(cx, node, selected);
                 Ok(Value::Undefined)
             },

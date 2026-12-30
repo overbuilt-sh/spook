@@ -315,6 +315,7 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                     mutation::set_text_content(cx, node, &text);
                 }
                 "select" => {
+                    cx.world.input.choices.changed(&document, node);
                     for option in document.options(node).into_iter().chain([node]) {
                         if let Some(extra) = document.element_mut(option).and_then(|e| e.extra.as_deref_mut())
                         {
@@ -1262,6 +1263,7 @@ fn index_in(document: &Document, select: NodeId) -> i32 {
 
 fn choose_index(cx: &mut Cx, select: NodeId, index: i32) -> JsResult {
     let mut document = cx.world.document.borrow_mut();
+    cx.world.input.choices.changed(&document, select);
     let option = usize::try_from(index).ok().and_then(|i| document.options(select).get(i).copied());
     choose(&mut document, select, option);
     Ok(Value::Undefined)
@@ -1294,6 +1296,7 @@ pub fn select_value(cx: &mut Cx) -> JsResult {
 pub fn set_select_value(cx: &mut Cx) -> JsResult {
     let (select, value) = (cx.this_node()?, cx.string(0)?);
     let mut document = cx.world.document.borrow_mut();
+    cx.world.input.choices.changed(&document, select);
     let option = document.options(select).into_iter().find(|n| option_value(&document, *n) == value);
     choose(&mut document, select, option);
     Ok(Value::Undefined)

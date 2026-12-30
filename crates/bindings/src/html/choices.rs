@@ -1,14 +1,17 @@
-//! Choosing options of a `<select>` with the mouse, or from the list that the
-//! host shows for it.
+//! Choosing options of a `<select>` by keyboard, pointer or the host's menu.
 
 use super::activation::fire_input;
-use super::{forms, input};
+use super::{forms, input, user_activation};
 use crate::dom::events;
+use crate::embedder::Embedder;
 use crate::webidl::Cx;
 use crate::world::World;
+use spook_css::Display;
 use spook_dom::{Document, NodeId};
-use spook_js::Vm;
+use spook_js::{JsResult, Value, Vm};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// An entry in the list of a `<select>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +36,48 @@ pub struct ChoiceRequest {
     pub choices: Vec<Choice>,
 }
 
+/// Only the focused list has a search or an active end of a range. Use
+/// node identities so that inserting a row does not move either end.
+#[derive(Default)]
+pub(super) struct State {
+    span: Cell<Option<(NodeId, NodeId)>>,
+    search: RefCell<Option<(Instant, String)>>,
+}
+
+impl State {
+    pub(super) fn clear(&self) {
+        self.span.set(None);
+        self.search.take();
+    }
+
+    pub(super) fn changed(&self, document: &Document, select: NodeId) {
+        if document.interaction().focused == Some(select) {
+            self.clear();
+        }
+    }
+
+    /// A repeated initial cycles between matches. Continuing a word
+    /// instead includes the current choice in the search.
+    fn prefix(&self, key: &str) -> Option<(String, bool)> {
+        let mut search = self.search.borrow_mut();
+        let now = Instant::now();
+        let old = search.as_ref().filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(1));
+        if key == " " && old.is_none() {
+            return None;
+        }
+        let mut prefix = key.to_lowercase();
+        let extend = old.is_some_and(|(_, word)| *word != prefix);
+        if let Some((_, word)) = old.filter(|_| extend) {
+            if word.len() >= 1024 {
+                return None;
+            }
+            prefix.insert_str(0, word);
+        }
+        *search = Some((now, prefix.clone()));
+        Some((prefix, extend))
+    }
+}
+
 /// Whether all options are seen without opening anything.
 fn is_list(document: &Document, select: NodeId) -> bool {
     document.element(select).is_some_and(|e| {
@@ -50,6 +95,40 @@ fn label(document: &Document, node: NodeId) -> String {
     given.map_or_else(|| forms::option_text(document, node), str::to_owned)
 }
 
+/// A collapsed select has no option boxes. Inspect the styles of the
+/// option and its ancestors inside the control, including any optgroup.
+fn visible(document: &Document, view: &dyn Embedder, select: NodeId, option: NodeId) -> bool {
+    std::iter::once(option).chain(document.ancestors(option)).take_while(|n| *n != select).all(|node| {
+        view.layout_style(node).map_or_else(
+            || document.element(node).is_some_and(|e| e.attr("hidden").is_none()),
+            |style| style.display != Display::None && style.visible && !style.skips_content(),
+        )
+    })
+}
+
+/// <https://html.spec.whatwg.org/multipage/input.html#dom-select-showpicker>
+pub fn show_picker(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    if cx.world.document.borrow().is_disabled(node) {
+        return cx.throw("InvalidStateError", "The select is disabled");
+    }
+    let Some(window) = cx.world.window_for(node) else {
+        return cx.throw("NotSupportedError", "The select has no window");
+    };
+    if window.navigable.top().window().is_none_or(|top| top.origin != window.origin) {
+        return cx.throw("SecurityError", "The select is in a cross-origin frame");
+    }
+    if !window.user.is_active() {
+        return cx.throw("NotAllowedError", "Showing the picker requires user activation");
+    }
+    if window.view.boxes(node).is_empty() {
+        return cx.throw("NotSupportedError", "The select is not rendered");
+    }
+    user_activation::use_up(&cx.world);
+    open(cx, node);
+    Ok(Value::Undefined)
+}
+
 /// Has the host show the options. Returns whether this is something with a list
 /// to open.
 pub fn open(cx: &mut Cx, select: NodeId) -> bool {
@@ -58,11 +137,13 @@ pub fn open(cx: &mut Cx, select: NodeId) -> bool {
         if !is_select(&document, select) || is_list(&document, select) || document.is_disabled(select) {
             return false;
         }
+        cx.world.input.choices.changed(&document, select);
+        let view = cx.view_of(select);
         let chosen = document.selected_options(select).first().copied();
         let mut group = None;
         let mut choices = Vec::new();
         for node in document.options(select) {
-            if document.element(node).is_some_and(|e| e.attr("hidden").is_some()) {
+            if !visible(&document, &*view, select, node) {
                 continue;
             }
             let is_group = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("optgroup"));
@@ -91,16 +172,24 @@ pub fn open(cx: &mut Cx, select: NodeId) -> bool {
 
 /// Selects an option that the user chose from the list of the host.
 pub fn pick(vm: &mut Vm, world: &Rc<World>, select: NodeId, option: NodeId) {
-    let can_be = {
-        let document = world.document.borrow();
-        document.is_connected(option)
-            && document.select_of(option) == Some(select)
-            && !document.is_disabled(option)
-            && !document.is_disabled(select)
-    };
-    if can_be {
-        world.task(vm, |cx| choose(cx, select, option, false));
-    }
+    world.task(vm, |cx| {
+        {
+            let document = world.document.borrow();
+            if !document.is_connected(option)
+                || !document.element(option).is_some_and(|e| e.is_html("option"))
+                || document.select_of(option) != Some(select)
+                || document.is_disabled(option)
+                || document.is_disabled(select)
+                || is_list(&document, select)
+            {
+                return;
+            }
+        }
+        let view = cx.view_of(select);
+        if !view.boxes(select).is_empty() && visible(&world.document.borrow(), &*view, select, option) {
+            choose(cx, select, option, Change::Replace);
+        }
+    });
 }
 
 /// The mouse was pressed in a `<select>`.
@@ -110,28 +199,153 @@ pub fn press(cx: &mut Cx, select: NodeId, target: NodeId, adds: bool) {
     }
     let option = {
         let document = cx.world.document.borrow();
+        if document.is_disabled(select) || !is_list(&document, select) {
+            return;
+        }
+        cx.world.input.choices.changed(&document, select);
         let mut around = std::iter::once(target).chain(document.ancestors(target));
-        around.find(|n| document.select_of(*n) == Some(select)).filter(|n| !document.is_disabled(*n))
+        around
+            .find(|n| document.element(*n).is_some_and(|e| e.is_html("option")))
+            .filter(|n| document.select_of(*n) == Some(select) && !document.is_disabled(*n))
+            .filter(|n| visible(&document, &*cx.view_of(select), select, *n))
     };
     if let Some(option) = option {
-        choose(cx, select, option, adds);
+        choose(cx, select, option, if adds { Change::Toggle } else { Change::Replace });
     }
 }
 
-/// `adds` leaves the others as they are, if there can be several.
-fn choose(cx: &mut Cx, select: NodeId, option: NodeId, adds: bool) {
-    let (old, options, is_multiple) = {
+enum Change {
+    Replace,
+    Toggle,
+    Extend(NodeId),
+}
+
+/// Index the unfiltered option list. A disabled placeholder or an option
+/// hidden by script is still the starting point for the next arrow key.
+pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
+    let input::Modifiers { control, alt, meta, shift } = key.modifiers;
+    if control || meta || alt {
+        return false;
+    }
+    let name = key.key.as_str();
+    let state = &cx.world.input.choices;
+    let document = cx.world.document.borrow();
+    let list = is_list(&document, select);
+    let multiple = document.element(select).is_some_and(|e| e.attr("multiple").is_some());
+    let search = if name.chars().count() == 1 {
+        let Some(prefix) = state.prefix(name) else { return false };
+        Some(prefix)
+    } else {
+        match name {
+            "ArrowLeft" | "ArrowRight" if !list => {}
+            "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp" | "PageDown" => {}
+            _ => return false,
+        }
+        state.search.take();
+        None
+    };
+    let options = document.options(select);
+    let selected = document.selected_options(select);
+    let span = state.span.get().filter(|(a, b)| multiple && selected.contains(a) && selected.contains(b));
+    let current = span.map(|(_, end)| end).or_else(|| selected.first().copied());
+    let at = current.and_then(|node| options.iter().position(|n| *n == node));
+    let view = cx.view_of(select);
+    let shown = |n| visible(&document, &*view, select, n);
+    let enabled = |n| !document.is_disabled(n);
+    let extend = multiple && shift && search.is_none();
+    let next = if let Some((prefix, continuing)) = search {
+        let start = at.map_or(0, |i| i + usize::from(!continuing));
+        options[start..].iter().chain(&options[..start]).copied().find(|&node| {
+            enabled(node)
+                && label(&document, node).trim_start().to_lowercase().starts_with(&prefix)
+                && shown(node)
+        })
+    } else {
+        let back = matches!(name, "ArrowUp" | "ArrowLeft" | "PageUp" | "End");
+        let edge = matches!(name, "Home" | "End");
+        let mut distance = if matches!(name, "PageUp" | "PageDown") {
+            let size = document.element(select).and_then(|e| e.attr("size")?.trim().parse::<usize>().ok());
+            size.filter(|s| *s > 1).unwrap_or(4) - 1
+        } else {
+            1
+        };
+        let mut index = match (edge, at, back) {
+            (false, Some(i), _) => i.checked_add_signed(if back { -1 } else { 1 }),
+            (false, None, true) if !list => None,
+            (_, _, true) => options.len().checked_sub(1),
+            (_, _, false) => Some(0),
+        };
+        let mut found = None;
+        while let Some(i) = index.filter(|i| *i < options.len()) {
+            let row = options[i];
+            if shown(row) {
+                distance = distance.saturating_sub(1);
+                if enabled(row) {
+                    found = Some(row);
+                    if distance == 0 {
+                        break;
+                    }
+                }
+            }
+            index = i.checked_add_signed(if back { -1 } else { 1 });
+        }
+        found
+    };
+    drop(document);
+    if let Some(next) = next {
+        let anchor = span.map(|(a, _)| a).or(current).unwrap_or(next);
+        choose(cx, select, next, if extend { Change::Extend(anchor) } else { Change::Replace });
+        let reveal = {
+            let document = cx.world.document.borrow();
+            list && document.interaction().focused == Some(select)
+                && document.select_of(next) == Some(select)
+                && document.is_selected(next)
+        };
+        if reveal {
+            view.reveal(next);
+        }
+    }
+    true
+}
+
+fn choose(cx: &mut Cx, select: NodeId, option: NodeId, change: Change) {
+    let (old, is_multiple) = {
         let document = cx.world.document.borrow();
         let is_multiple = document.element(select).is_some_and(|e| e.attr("multiple").is_some());
-        (document.selected_options(select), document.options(select), is_multiple)
+        (document.selected_options(select), is_multiple)
     };
-    if is_multiple && adds {
+    if is_multiple && matches!(change, Change::Toggle) {
         forms::set_selected(cx, option, !old.contains(&option));
+    } else if let Change::Extend(anchor) = change {
+        let rows = {
+            let document = cx.world.document.borrow();
+            let view = cx.view_of(select);
+            let options = document.options(select);
+            let Some(a) = options.iter().position(|n| *n == anchor) else { return };
+            let Some(b) = options.iter().position(|n| *n == option) else { return };
+            options[a.min(b)..=a.max(b)]
+                .iter()
+                .copied()
+                .filter(|&n| !document.is_disabled(n) && visible(&document, &*view, select, n))
+                .collect::<Vec<_>>()
+        };
+        for &other in &old {
+            forms::set_selected(cx, other, false);
+        }
+        for row in rows {
+            forms::set_selected(cx, row, true);
+        }
     } else {
         if is_multiple {
-            options.into_iter().for_each(|other| forms::set_selected(cx, other, false));
+            for &other in &old {
+                forms::set_selected(cx, other, false);
+            }
         }
         forms::set_selected(cx, option, true);
+    }
+    if is_multiple && cx.world.document.borrow().interaction().focused == Some(select) {
+        let anchor = if let Change::Extend(anchor) = change { anchor } else { option };
+        cx.world.input.choices.span.set(Some((anchor, option)));
     }
     if cx.world.document.borrow().selected_options(select) != old {
         fire_input(cx, select);

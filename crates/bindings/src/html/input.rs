@@ -94,6 +94,7 @@ pub struct Input {
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
+    pub(super) choices: choices::State,
     history: RefCell<undo::History>,
     /// What an input method selects in its text, for the change it makes next,
     /// and whether that is its last.
@@ -906,8 +907,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         } else if super::overlays::fullscreen::leave(cx, cx.window().document.get(), true) {
             return false;
         }
-        let space = key.key == " ";
-        let before = space.then(|| cx.world.document.borrow().interaction().focused);
+        let before = cx.world.document.borrow().interaction().focused;
         if !send_key(cx, "keydown", key) {
             return false;
         }
@@ -932,9 +932,17 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         if (is_character || key.key == "Enter") && !is_shortcut && !send_key(cx, "keypress", key) {
             return false;
         }
-        // A listener can move focus. Never arm a different button on its
-        // way through the default action for the original Space keydown.
-        if before.is_some_and(|old| old != cx.world.document.borrow().interaction().focused) {
+        // A listener can move focus. Do not arm a different button or
+        // transfer a key to or from the wrong select.
+        let after = cx.world.document.borrow().interaction().focused;
+        if before != after
+            && (key.key == " "
+                || (key.key != "Tab"
+                    && [before, after]
+                        .into_iter()
+                        .flatten()
+                        .any(|node| super::html_name(cx, node) == "select")))
+        {
             return false;
         }
         !act(cx, key)
@@ -1045,8 +1053,11 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     {
         return true;
     }
-    let is_list = focused.is_some_and(|node| super::html_name(cx, node) == "select");
-    if !is_list && select_with_key(cx, key) {
+    if let Some(node) = focused.filter(|node| super::html_name(cx, *node) == "select") {
+        if choices::key(cx, node, key) {
+            return true;
+        }
+    } else if select_with_key(cx, key) {
         return true;
     }
     if browse_with_caret(cx, focused, key) {
@@ -1083,8 +1094,8 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         }
         " " => choices::open(cx, node),
         "ArrowDown" | "ArrowUp" if key.modifiers.alt && choices::open(cx, node) => true,
-        "ArrowDown" | "ArrowRight" => move_choice(cx, node, 1),
-        "ArrowUp" | "ArrowLeft" => move_choice(cx, node, -1),
+        "ArrowDown" | "ArrowRight" => move_radio(cx, node, 1),
+        "ArrowUp" | "ArrowLeft" => move_radio(cx, node, -1),
         _ => false,
     }
 }
@@ -1220,27 +1231,8 @@ fn step_of(key: &Key) -> Option<(TextStep, bool)> {
     Some((step, matches!(key.key.as_str(), "ArrowRight" | "ArrowDown" | "End")))
 }
 
-/// Arrow keys go through the options of a list or a group of radio buttons.
-fn move_choice(cx: &mut Cx, node: NodeId, by: isize) -> bool {
-    let name = super::html_name(cx, node);
-    if name == "select" {
-        let (options, current) = {
-            let document = cx.world.document.borrow();
-            let options: Vec<NodeId> =
-                document.options(node).into_iter().filter(|n| !document.is_disabled(*n)).collect();
-            let current = document.selected_options(node).first().copied();
-            let at = current.and_then(|c| options.iter().position(|n| *n == c));
-            (options, at)
-        };
-        let next =
-            current.map_or(Some(0), |at| at.checked_add_signed(by)).and_then(|at| options.get(at).copied());
-        if let Some(next) = next {
-            forms::set_selected(cx, next, true);
-            activation::fire_input(cx, node);
-            events::fire_at(cx, node, "change", true, false);
-        }
-        return true;
-    }
+/// Arrow keys go through a group of radio buttons.
+fn move_radio(cx: &mut Cx, node: NodeId, by: isize) -> bool {
     if !cx.world.document.borrow().element(node).is_some_and(spook_dom::forms::radio::is_radio) {
         return false;
     }
@@ -1734,6 +1726,7 @@ fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
 /// A newly focused date starts on the first part. Committing with Enter
 /// while focus stays put must leave the selected part in place.
 pub fn remember(cx: &mut Cx) {
+    cx.world.input.choices.clear();
     if let Some(node) = remember_value(cx) {
         cx.world.input.selecting.set(None);
         range::select_control(cx, node);

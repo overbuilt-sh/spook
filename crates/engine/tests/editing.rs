@@ -120,6 +120,26 @@ fn dropdown_search_uses_labels_cycles_and_forgets_the_previous_field() {
 }
 
 #[test]
+fn listbox_paging_and_scripted_choices_reset_the_search() {
+    for attrs in ["", "size=4", "multiple size=4"] {
+        let mut page = choices(attrs);
+        run(&mut page, "q.value='b'");
+        keys(&mut page, "PageDown");
+        assert_eq!(run(&mut page, "state()"), "g|g|ic", "{attrs}");
+        keys(&mut page, "PageUp");
+        assert_eq!(run(&mut page, "state()"), "b|b|ic", "{attrs}");
+        write(&mut page, "f");
+        assert_eq!(run(&mut page, "state()"), "f|f|ic", "{attrs}");
+        run(&mut page, "q.selectedIndex=0");
+        write(&mut page, "ca");
+        assert_eq!(run(&mut page, "state()"), "c|c|ic", "{attrs}");
+        run(&mut page, "q.options[0].selected=true");
+        write(&mut page, "b");
+        assert_eq!(run(&mut page, "state()"), "b|b|ic", "{attrs}");
+    }
+}
+
+#[test]
 fn listbox_ranges_follow_the_moving_end_and_recheck_membership() {
     let mut page = choices("multiple size=3");
     run(&mut page, "q.value='b'");
