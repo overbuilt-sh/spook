@@ -170,6 +170,30 @@ pub(super) fn formatting_host(cx: &mut Cx, document: NodeId) -> Option<NodeId> {
     Some(host)
 }
 
+// Link commands can retarget or unwrap an entire anchor even when only
+// part of its text is selected. Check the unselected parts as well.
+fn can_edit_links(cx: &mut Cx, document: NodeId) -> bool {
+    let Some(host) = formatting_host(cx, document) else { return false };
+    let Some((start, end)) = selected(cx, document) else { return false };
+    let tree = cx.world.document.borrow();
+    for endpoint in [start.0, end.0] {
+        for node in std::iter::once(endpoint).chain(tree.ancestors(endpoint)) {
+            if !link_allowed(&tree, host, node) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn link_allowed(tree: &Document, host: NodeId, node: NodeId) -> bool {
+    if !tree.element(node).is_some_and(|e| e.is_html("a")) {
+        return true;
+    }
+    let editable = |n| !tree.is_inert(n) && super::nodes::outer_host(tree, n) == Some(host);
+    node != host && editable(node) && tree.descendants(node).all(|n| tree.element(n).is_none() || editable(n))
+}
+
 fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
     match command {
         Command::Copy => clipboard::can_write(cx),
@@ -183,6 +207,7 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
             cx.world.window_for(document).is_some_and(|window| !window.editing.history.is_empty(forward))
         }
         _ if command.is_general() => true,
+        Command::Look(Look::Link | Look::Unlink) => can_edit_links(cx, document),
         Command::Look(_)
         | Command::RemoveFormat
         | Command::FormatBlock
@@ -246,7 +271,10 @@ pub fn execute(cx: &mut Cx, document: NodeId, name: &str, value: &str) -> bool {
     let host = host_around(cx, document);
     let Some(mut editor) = Editor::new(cx, document) else { return false };
     let is_done = editor.run(command, value);
-    let is_changed = editor.end(kind, host);
+    // Unlink has no inputType, but history must distinguish it from other
+    // commands with an empty inputType when checking the affected anchors.
+    let history_kind = if command == Command::Look(Look::Unlink) { "unlink" } else { kind };
+    let is_changed = editor.end(history_kind, host);
     if is_changed && let Some(host) = host {
         let data = data_of(command, value);
         let outer = state.is_telling.replace(true);

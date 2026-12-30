@@ -82,17 +82,29 @@ impl History {
             let steps = from.borrow();
             let Some(step) = steps.last() else { return false };
             let tree = cx.world.document.borrow();
-            if step.kind.starts_with("format") && super::nodes::takes_only_text(&tree, boundary) {
+            let link = matches!(step.kind, "insertLink" | "unlink");
+            if (link || step.kind.starts_with("format")) && super::nodes::takes_only_text(&tree, boundary) {
                 return false;
             }
             for change in &step.changes {
                 let node = match change {
-                    Change::Inserted { parent, .. } | Change::Removed { parent, .. } => *parent,
+                    Change::Inserted { node, parent, .. } | Change::Removed { node, parent, .. } => {
+                        // A wrapper can acquire protected children after the edit.
+                        if link
+                            && tree.is_connected(*node)
+                            && !super::commands::link_allowed(&tree, boundary, *node)
+                        {
+                            return false;
+                        }
+                        *parent
+                    }
                     Change::Text { node, .. } => *node,
                     Change::Attribute { element, .. } => *element,
                 };
                 if tree.is_connected(node)
-                    && (tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(boundary))
+                    && (tree.is_inert(node)
+                        || super::nodes::outer_host(&tree, node) != Some(boundary)
+                        || link && !super::commands::link_allowed(&tree, boundary, node))
                 {
                     return false;
                 }
