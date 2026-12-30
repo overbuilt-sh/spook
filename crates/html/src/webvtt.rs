@@ -13,6 +13,8 @@ use spook_dom::{Attribute, Document, NodeData, NodeId};
 pub struct Caption {
     /// Opaque cue and insertion identifiers. Equal text may occupy different lines.
     pub identity: Option<(u64, u64)>,
+    /// The text track's fallback language, independent of the document.
+    pub language: String,
     pub text: String,
     pub settings: Settings,
     /// Sorted, non-overlapping byte ranges in the decoded text. Gaps are plain.
@@ -30,6 +32,23 @@ pub struct CaptionStyle {
 pub struct CaptionSpan {
     pub range: std::ops::Range<usize>,
     pub style: CaptionStyle,
+    /// Tags from outermost to innermost. A language and classes on the same
+    /// tag participate in one cascade.
+    pub scopes: Vec<CaptionScope>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CaptionScope {
+    pub classes: Vec<String>,
+    pub language: Option<String>,
+}
+
+/// Do not truncate a language into a different, potentially matching tag.
+pub fn caption_language(language: &str) -> String {
+    if language.len() > 255 {
+        return String::new();
+    }
+    language.trim_ascii().to_ascii_lowercase()
 }
 
 /// Shared budget across all showing tracks in a single video.
@@ -37,6 +56,20 @@ pub const MAX_CAPTION_ROWS: usize = 16;
 
 /// After this many styled spans per cue, keep displaying the remaining text plain.
 pub const MAX_CAPTION_SPANS: usize = 32;
+const MAX_CLASSES_PER_SPAN: usize = 8;
+const MAX_SCOPES_PER_SPAN: usize = 8;
+
+struct OpenCaption<'a> {
+    style: CaptionStyle,
+    classes: &'a str,
+    language: Option<String>,
+}
+
+// Script-created cues can contain raw CR. Unlike whitespace inside an
+// annotation, CR doesn't end a tag name or class (WebVTT §6.4).
+fn tag_parts(tag: &str) -> (&str, &str) {
+    tag.split_once(['\t', '\n', '\x0c', ' ']).unwrap_or((tag, ""))
+}
 
 fn mapped_tag<'a>(name: &'a str, top: Option<&str>) -> Option<&'a str> {
     match name {
@@ -61,12 +94,18 @@ impl Caption {
     /// Keep the cue parser's nesting rules without allocating nodes in the
     /// playing document. Decode only data, so escaped tags stay literal.
     pub fn parse(mut input: &str, settings: Settings) -> Self {
-        let mut cue = Self { identity: None, text: String::new(), settings, spans: Vec::new() };
-        let mut open: Vec<(&str, CaptionStyle)> = Vec::new();
+        let mut cue = Self {
+            identity: None,
+            language: String::new(),
+            text: String::new(),
+            settings,
+            spans: Vec::new(),
+        };
+        let mut open: Vec<(&str, OpenCaption<'_>)> = Vec::new();
         let mut after_cr = false;
         loop {
             let (data, tag) = input.split_once('<').unwrap_or((input, ""));
-            let style = open.last().map(|&(_, style)| style).unwrap_or_default();
+            let style = open.last().map(|(_, tag)| tag.style).unwrap_or_default();
             let start = cue.text.len();
             // WebVTT uses white-space: pre-line. Normalize before recording
             // style ranges, including whitespace split by tags or references.
@@ -87,14 +126,37 @@ impl Caption {
                 }
                 after_cr = c == '\r';
             }
-            if start < cue.text.len() && style != CaptionStyle::default() {
+            if start < cue.text.len() && !open.is_empty() && cue.spans.len() < MAX_CAPTION_SPANS {
+                let mut scopes = Vec::new();
+                let mut left = MAX_CLASSES_PER_SPAN;
+                for (_, tag) in open.iter().rev() {
+                    if (left == 0 || tag.classes.is_empty()) && tag.language.is_none() {
+                        continue;
+                    }
+                    let classes: Vec<_> = tag
+                        .classes
+                        .split('.')
+                        .filter(|s| !s.is_empty())
+                        .take(left)
+                        .map(str::to_owned)
+                        .collect();
+                    if !classes.is_empty() || tag.language.is_some() {
+                        left -= classes.len();
+                        scopes.push(CaptionScope { classes, language: tag.language.clone() });
+                    }
+                    if scopes.len() == MAX_SCOPES_PER_SPAN {
+                        break;
+                    }
+                }
+                scopes.reverse();
                 if let Some(last) = cue.spans.last_mut()
                     && last.range.end == start
                     && last.style == style
+                    && last.scopes == scopes
                 {
                     last.range.end = cue.text.len();
-                } else if cue.spans.len() < MAX_CAPTION_SPANS {
-                    cue.spans.push(CaptionSpan { range: start..cue.text.len(), style });
+                } else if style != CaptionStyle::default() || !scopes.is_empty() {
+                    cue.spans.push(CaptionSpan { range: start..cue.text.len(), style, scopes });
                 }
             }
             let Some((tag, rest)) = tag.split_once('>') else { return cue };
@@ -102,7 +164,8 @@ impl Caption {
             if let Some(end) = tag.strip_prefix('/') {
                 close(&mut open, end);
             } else if open.len() < MAX_DEPTH {
-                let name = tag.split(['.', '\t', '\n', '\x0c', ' ']).next().unwrap_or_default();
+                let (head, annotation) = tag_parts(tag);
+                let (name, classes) = head.split_once('.').unwrap_or((head, ""));
                 if mapped_tag(name, open.last().map(|&(name, _)| name)).is_some() {
                     let mut nested = style;
                     match name {
@@ -111,7 +174,8 @@ impl Caption {
                         "u" => nested.underline = true,
                         _ => {}
                     }
-                    open.push((name, nested));
+                    let language = (name == "lang").then(|| caption_language(&decode(annotation, false)));
+                    open.push((name, OpenCaption { style: nested, classes, language }));
                 }
             }
         }
@@ -154,9 +218,7 @@ pub fn parse_cue_text(document: &mut Document, owner: NodeId, mut input: &str) -
             if open.len() >= MAX_DEPTH {
                 continue;
             }
-            // Script-created cues can contain raw CR. Unlike whitespace inside
-            // an annotation, CR doesn't end a tag name or class (WebVTT §6.4).
-            let (head, annotation) = tag.split_once(['\t', '\n', '\x0c', ' ']).unwrap_or((tag, ""));
+            let (head, annotation) = tag_parts(tag);
             let mut parts = head.split('.');
             let name = parts.next().unwrap_or_default();
             let Some(html) = mapped_tag(name, top) else { continue };

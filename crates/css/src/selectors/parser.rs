@@ -1,6 +1,6 @@
 use super::{
-    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Reach, Selector,
-    SelectorList, State,
+    AttributeMatch, AttributeSelector, Combinator, Compound, CueSelector, PseudoClass, PseudoElement, Reach,
+    Selector, SelectorList, State,
 };
 use crate::syntax::{Cursor, Token, tokenize};
 use std::rc::Rc;
@@ -231,13 +231,15 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
                     }
-                } else if let Some(element) = parse_pseudo_element(cursor, highlight)? {
+                } else if let Some(element) =
+                    parse_pseudo_element(cursor, highlight, &mut compound.cue_selector)?
+                {
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. }))
                         || compound.pseudo_element.replace(element).is_some()
                     {
                         return None;
                     }
-                    if element == PseudoElement::Highlight {
+                    if element == PseudoElement::Highlight || compound.cue_selector.is_some() {
                         return Some(compound);
                     }
                 } else {
@@ -376,6 +378,7 @@ fn parse_one_compound(cursor: Cursor, place: Place) -> Option<SelectorList> {
 fn parse_pseudo_element(
     cursor: &mut Cursor,
     highlight: &mut Option<Rc<str>>,
+    cue_selector: &mut Option<CueSelector>,
 ) -> Option<Option<PseudoElement>> {
     let mut ahead = *cursor;
     let double = ahead.eat(&Token::Colon);
@@ -425,7 +428,24 @@ fn parse_pseudo_element(
                     *highlight = Some(name.into());
                     PseudoElement::Highlight
                 }
-                "cue" => PseudoElement::Other,
+                "cue" => {
+                    body.trim();
+                    if let [Token::Delim('.'), Token::Ident(class)] = body.tokens() {
+                        *cue_selector = Some(CueSelector::Class(class.as_str().into()));
+                        PseudoElement::Cue
+                    } else if body.eat(&Token::Colon)
+                        && matches!(body.peek(), Some(Token::Function(n)) if n.eq_ignore_ascii_case("lang"))
+                        && let Some(PseudoClass::Lang(ranges)) = parse_pseudo(&mut body, Place::default())
+                        && body.is_empty()
+                        && ranges.len() <= 8
+                        && ranges.iter().all(|range| range.len() <= 255)
+                    {
+                        *cue_selector = Some(CueSelector::Language(ranges.into()));
+                        PseudoElement::Cue
+                    } else {
+                        PseudoElement::Other
+                    }
+                }
                 _ => return None,
             }
         }

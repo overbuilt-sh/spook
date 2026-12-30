@@ -5,7 +5,7 @@ use super::effects::Overlay;
 use super::functions::Facts;
 use super::rollback::{self, Cascaded, Whole};
 use crate::corners::Radii;
-use crate::selectors::PseudoElement;
+use crate::selectors::{CueSelector, PseudoElement, speaks};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::anchor::AnchorStyle;
@@ -294,25 +294,67 @@ pub struct TableStyle {
     pub hide_empty: bool,
 }
 
+/// Sparse overrides on a WebVTT tag. Unspecified properties keep the
+/// surrounding cue's style, including emphasis from the cue text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CueStyle {
+    pub color: Option<Color>,
+    pub background: Option<Color>,
+    pub weight: Option<u16>,
+    pub slant: Option<FontStyle>,
+    pub underline: Option<bool>,
+}
+
+type CueRules = Rc<[(CueSelector, CueStyle)]>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CueClasses(pub(super) Option<CueRules>);
+
+impl CueClasses {
+    /// Apply matching declarations to one node, after inheriting from its parent.
+    pub fn apply(&self, mut result: CueStyle, language: &str, classes: &[String]) -> CueStyle {
+        let Some(rules) = &self.0 else { return result };
+        for (selector, value) in rules.iter() {
+            let matches = match selector {
+                CueSelector::Class(name) => classes.iter().any(|class| class.as_str() == name.as_ref()),
+                CueSelector::Language(ranges) => ranges.iter().any(|range| speaks(language, range)),
+            };
+            if matches {
+                result.color = value.color.or(result.color);
+                result.background = value.background.or(result.background);
+                result.weight = value.weight.or(result.weight);
+                result.slant = value.slant.or(result.slant);
+                result.underline = value.underline.or(result.underline);
+            }
+        }
+        result
+    }
+
+    pub fn resolve(&self, groups: &[Vec<String>]) -> CueStyle {
+        groups.iter().fold(CueStyle::default(), |parent, group| self.apply(parent, "", group))
+    }
+}
+
 /// The styles of pseudo-elements that some rule mentions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parts {
     pub before: Option<Rc<ComputedStyle>>,
     pub after: Option<Rc<ComputedStyle>>,
     pub marker: Option<Rc<ComputedStyle>>,
+    pub first_letter: Option<Rc<ComputedStyle>>,
+    pub placeholder: Option<Rc<ComputedStyle>>,
+    /// Only of something that is on top of the page.
+    pub backdrop: Option<Rc<ComputedStyle>>,
     pub scroll_marker: Option<Rc<ComputedStyle>>,
     pub scroll_marker_group: Option<Rc<ComputedStyle>>,
     pub column_marker: Option<Rc<ComputedStyle>>,
     pub current_column_marker: Option<Rc<ComputedStyle>>,
     /// Number of generated columns and the selected zero-based index.
     pub marker_columns: (usize, Option<usize>),
-    pub first_letter: Option<Rc<ComputedStyle>>,
-    pub placeholder: Option<Rc<ComputedStyle>>,
-    /// Only of something that is on top of the page.
-    pub backdrop: Option<Rc<ComputedStyle>>,
     pub cue: Option<Rc<ComputedStyle>>,
     /// Without an explicit size, WebVTT sizes text relative to the video.
     pub cue_sized: bool,
+    pub cue_classes: CueClasses,
 }
 
 /// A line around a box that takes up no space.
@@ -825,8 +867,13 @@ impl ComputedStyle {
         // An explicit size may equal the inherited font size while replacing
         // a different video-relative size in the caption painter.
         let sized = |s: &Self| s.parts.as_ref().is_some_and(|parts| parts.cue_sized);
-        // Reusing the display list would also keep the old column selection.
-        if sized(self) != sized(other) || self.marker_columns() != other.marker_columns() {
+        let classes = |s: &Self| s.parts.as_ref().map(|p| p.cue_classes.clone()).unwrap_or_default();
+        // Neither the selected column nor scoped cue rules have a separate
+        // display item whose transform can be updated in isolation.
+        if sized(self) != sized(other)
+            || classes(self) != classes(other)
+            || self.marker_columns() != other.marker_columns()
+        {
             return None;
         }
         let mut turned = Vec::new();

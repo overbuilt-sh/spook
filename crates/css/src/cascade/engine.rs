@@ -8,7 +8,7 @@ use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
-use super::computed::Parts;
+use super::computed::{CueClasses, CueStyle, Parts};
 use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
@@ -19,7 +19,7 @@ use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
-    Compound, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
+    Compound, CueSelector, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
     matches_states,
 };
 use crate::syntax::{
@@ -972,6 +972,8 @@ impl StyleEngine {
         std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
 
         let cue_defaults = std::cell::OnceCell::new();
+        type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
+        let mut classes: Vec<CueRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
@@ -985,6 +987,21 @@ impl StyleEngine {
                 if !(Lookup { context, styles, node: id, own: Some(&style) }).matches(containers) {
                     continue;
                 }
+            }
+            if let Some(name) = &subject.cue_selector {
+                // Bound the number of additional cascades per video, including
+                // selectors that do not occur in the current timeline sample.
+                let index = classes.iter().position(|(known, _)| *known == name);
+                let index = match index {
+                    Some(i) => i,
+                    None if classes.len() < 32 => {
+                        classes.push((name, Vec::new()));
+                        classes.len() - 1
+                    }
+                    None => continue,
+                };
+                self.declarations(*rule, &mut classes[index].1);
+                continue;
             }
             // Cascade the selected variant with all ordinary declarations too.
             if column && let Some(index) = PARTS.iter().position(|p| *p == PseudoElement::CurrentColumnMarker) {
@@ -1057,6 +1074,56 @@ impl StyleEngine {
                 base.get_or_insert_with(|| style.clone()).parts = Parts::of(bases, cue_sized);
             }
             style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(|s| Parts::of(s, cue_sized));
+        }
+        if !classes.is_empty() {
+            let parent = style.parts.as_ref().and_then(|p| p.cue.as_deref()).unwrap_or(&style);
+            let mut rules = Vec::new();
+            for (name, mut matched) in classes {
+                matched.retain(|(_, d)| {
+                    matches!(
+                        d.property,
+                        Longhand::Color
+                            | Longhand::BackgroundColor
+                            | Longhand::FontWeight
+                            | Longhand::FontStyle
+                            | Longhand::DecorationLine
+                            | Longhand::Custom
+                    )
+                });
+                if matched.is_empty() {
+                    continue;
+                }
+                let part = Some(PseudoElement::Cue);
+                let (computed, _) = compute(&mut matched, Some(&style), parent, root, &[], part);
+                // Class and language rules compete in the same cascade.
+                for property in [
+                    Longhand::Color,
+                    Longhand::BackgroundColor,
+                    Longhand::FontWeight,
+                    Longhand::FontStyle,
+                    Longhand::DecorationLine,
+                ] {
+                    let Some((key, _)) = matched.iter().rev().find(|(_, d)| d.property == property) else {
+                        continue;
+                    };
+                    let mut value = CueStyle::default();
+                    match property {
+                        Longhand::Color => value.color = Some(computed.color),
+                        Longhand::BackgroundColor => value.background = Some(computed.background_color),
+                        Longhand::FontWeight => value.weight = Some(computed.font_weight),
+                        Longhand::FontStyle => value.slant = Some(computed.font_style),
+                        _ => value.underline = Some(computed.own_decoration().is_some_and(|d| d.lines.under)),
+                    }
+                    rules.push((*key, (name.clone(), value)));
+                }
+            }
+            rules.sort_by_key(|(key, _)| *key);
+            if !rules.is_empty() {
+                let classes = CueClasses(Some(rules.into_iter().map(|(_, rule)| rule).collect()));
+                for target in std::iter::once(&mut style).chain(&mut base) {
+                    Rc::make_mut(target.parts.get_or_insert_default()).cue_classes = classes.clone();
+                }
+            }
         }
         for style in std::iter::once(&mut style).chain(&mut base) {
             if let Some(parts) = &mut style.parts
@@ -1265,11 +1332,12 @@ impl Parts {
             backdrop,
             scroll_marker,
             scroll_marker_group,
-            cue,
-            cue_sized,
             column_marker,
             current_column_marker,
             marker_columns: (0, None),
+            cue,
+            cue_sized,
+            cue_classes: CueClasses::default(),
         };
         (parts != Self::default()).then(|| parts.into())
     }
@@ -1280,13 +1348,13 @@ impl Parts {
             PseudoElement::Before => self.before.as_ref(),
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
+            PseudoElement::FirstLetter => self.first_letter.as_ref(),
+            PseudoElement::Placeholder => self.placeholder.as_ref(),
+            PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
             PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
             PseudoElement::ColumnMarker => self.column_marker.as_ref(),
             PseudoElement::CurrentColumnMarker => self.current_column_marker.as_ref(),
-            PseudoElement::FirstLetter => self.first_letter.as_ref(),
-            PseudoElement::Placeholder => self.placeholder.as_ref(),
-            PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::Cue => self.cue.as_ref(),
             _ => None,
         }

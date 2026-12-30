@@ -1775,6 +1775,70 @@ fn scripts_hear_of_scrolling_once_a_frame() {
 }
 
 #[test]
+fn programmatic_scroll_events_keep_target_order_and_coalesce_per_frame() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><body style='height:2000px'>
+         <div id=box style='height:80px;overflow:auto'><div style='height:1500px'></div></div>",
+        None,
+    );
+    page.wait();
+    page.evaluate(
+        "const log = [];
+         for (const type of ['scroll', 'scrollend']) {
+             window.addEventListener(type, e => {
+                 const target = e.target === document ? 'page' : e.target.id;
+                 log.push([type, target, e.bubbles, e.cancelable].join(':'));
+             }, true);
+         }
+         box.scrollTop = 10; scrollTo(0, 20); box.scrollTop = 30; scrollTo(0, 40); 0",
+    )
+    .unwrap();
+    page.wait();
+    let expected = "scroll:box:false:false,scroll:page:true:false,\
+                    scrollend:box:false:false,scrollend:page:true:false";
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(expected));
+    // Cancel both glides before their first movement. Neither offset changes.
+    page.evaluate(
+        "log.length = 0;
+         for (const target of [box, window]) {
+             target.scrollTo({top:500, behavior:'smooth'});
+             target.scrollTo({top:target === box ? 30 : 40, behavior:'instant'});
+         } 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("[box.scrollTop, scrollY, log.length].join()").as_deref(), Ok("30,40,0"));
+}
+
+#[test]
+fn scrollend_does_not_wait_for_an_unrelated_smooth_scroll() {
+    for (instant, smooth) in [("window", "box"), ("box", "window")] {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            "<!doctype html><body style='height:2000px'>
+             <div id=box style='height:80px;overflow:auto'><div style='height:1500px'></div></div>",
+            None,
+        );
+        page.wait();
+        let script = format!(
+            "const fast = {instant}, slow = {smooth}, log = [];
+             const offset = t => t === window ? scrollY : t.scrollTop;
+             fast.addEventListener('scrollend', () => {{
+                 log.push('fast', offset(fast), offset(slow) < 900);
+                 slow.scrollTo({{top:123, behavior:'instant'}});
+             }});
+             slow.addEventListener('scrollend', () => log.push('slow', offset(slow)));
+             slow.scrollTo({{top:900, behavior:'smooth'}});
+             fast.scrollTo(0, 60); 0"
+        );
+        page.evaluate(&script).unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("log.join()").as_deref(), Ok("fast,60,true,slow,123"), "{instant}");
+    }
+}
+
+#[test]
 fn scrollbars_show_while_scrolling_and_can_be_dragged() {
     let mut page = Page::new(200.0, 100.0);
     page.set_shows_scrollbars(true);

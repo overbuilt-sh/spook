@@ -7,6 +7,7 @@ pub mod names;
 mod parser;
 pub mod scope;
 
+pub(crate) use matching::speaks;
 pub use matching::{
     Facts, Having, Known, Sought, Tree, having_state, matches, matches_around, matches_states,
 };
@@ -152,15 +153,15 @@ pub enum PseudoElement {
     Before,
     After,
     Marker,
-    ScrollMarker,
-    ColumnMarker,
-    CurrentColumnMarker,
-    ScrollMarkerGroup,
     FirstLetter,
     Placeholder,
-    Cue,
     /// What is between something on top of the page and the page.
     Backdrop,
+    ScrollMarker,
+    ScrollMarkerGroup,
+    ColumnMarker,
+    CurrentColumnMarker,
+    Cue,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     /// Named by `Selector::highlight`, styled only when painting text.
@@ -170,8 +171,14 @@ pub enum PseudoElement {
     ViewPair(u16),
     ViewOld(u16),
     ViewNew(u16),
-    /// Valid, but not supported yet: `::cue(selector)` and so on.
+    /// Valid, but not supported yet, including more complex cue selectors.
     Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CueSelector {
+    Class(Rc<str>),
+    Language(Rc<[String]>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -189,6 +196,8 @@ pub struct Compound {
     pub pseudo_element: Option<PseudoElement>,
     /// State of the generated marker, independent of its originating element.
     pub current_marker: bool,
+    /// Matched against WebVTT nodes, independently of the video element.
+    pub cue_selector: Option<CueSelector>,
 }
 
 /// Elements of another tree, which the rest of a compound leads to.
