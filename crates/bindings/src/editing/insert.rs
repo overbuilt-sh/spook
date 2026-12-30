@@ -767,12 +767,44 @@ impl Editor<'_, '_> {
         wrapper
     }
 
+    // Trim only the selected side of an endpoint. Keep the original paragraph
+    // and inline ancestors so the surviving text retains its own formatting.
+    fn trim_paste_edge(&mut self, p: NodeId, (mut node, mut at): Point, prefix: bool) -> bool {
+        loop {
+            if self.is_text(node) {
+                let (from, to) = if prefix { (0, at) } else { (at, self.length(node)) };
+                if from < to {
+                    self.replace_text(node, from, to, "");
+                }
+            } else {
+                for (index, child) in self.children(node).into_iter().enumerate() {
+                    if (index < at as usize) == prefix {
+                        self.remove(child);
+                    }
+                }
+            }
+            let empty = self.length(node) == 0;
+            if node == p {
+                return empty;
+            }
+            let parent = self.parent(node).unwrap();
+            at = self.index(node);
+            if empty {
+                self.remove(node);
+            } else if !prefix {
+                at += 1;
+            }
+            node = parent;
+        }
+    }
+
     // Split once so sanitized blocks retain their contents and the caret
     // stays outside the pasted formatting.
     pub(super) fn paste_paragraph_blocks(&mut self, fragment: NodeId) -> bool {
         let (start, end) = self.ends();
         let Some(p) = self.block_of(start.0).filter(|n| self.is(*n, &["p"])) else { return false };
-        if self.block_of(end.0) != Some(p) {
+        let Some(q) = self.block_of(end.0).filter(|n| self.is(*n, &["p"])) else { return false };
+        if self.parent(q) != self.parent(p) {
             return false;
         }
         let nodes = self.children(fragment);
@@ -834,15 +866,24 @@ impl Editor<'_, '_> {
         }
         // Splitting can reparent unselected inline nodes. Reject the paste
         // before replacing any text if an island has been locked.
-        {
+        let mut middle = Vec::new();
+        let mut current = p;
+        loop {
             let tree = self.tree();
-            if tree.descendants(p).any(|n| {
-                tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(p, n))
-            }) {
+            let locked = |n| tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(p, n));
+            if locked(current) || tree.descendants(current).any(locked) {
                 return true;
             }
+            if current == q {
+                break;
+            }
+            if current != p {
+                middle.push(current);
+            }
+            let Some(next) = self.next(current) else { return true };
+            current = next;
         }
-        if start != end {
+        if p == q && start != end {
             self.delete_selection(PLAIN);
         }
         let empty = match self.children(p).as_slice() {
@@ -851,7 +892,24 @@ impl Editor<'_, '_> {
             _ => false,
         };
         let previous = self.previous(p);
-        let before = if empty {
+        let mut left_edge = None;
+        let before = if p != q {
+            for child in middle {
+                self.remove(child);
+            }
+            if self.trim_paste_edge(p, start, false) {
+                self.remove(p);
+            } else {
+                left_edge = Some(p);
+            }
+            if self.trim_paste_edge(q, end, true) {
+                let next = self.next(q);
+                self.remove(q);
+                next
+            } else {
+                Some(q)
+            }
+        } else if empty {
             let next = self.next(p);
             self.remove(p);
             next
@@ -864,13 +922,17 @@ impl Editor<'_, '_> {
                 at = after;
             }
             let (_, offset) = self.split_up_to(at, parent);
-            self.child(parent, offset)
+            let next = self.child(parent, offset);
+            if next != Some(p) {
+                left_edge = Some(p);
+            } else if self.previous(p) != previous {
+                left_edge = self.previous(p);
+            }
+            next
         };
         if let Some(run) = leading {
-            let left = if !empty && before != Some(p) {
-                p
-            } else if !empty && self.previous(p) != previous {
-                self.previous(p).unwrap()
+            let left = if let Some(left) = left_edge {
+                left
             } else {
                 let left = self.create("p");
                 self.insert(left, parent, before);
@@ -886,8 +948,8 @@ impl Editor<'_, '_> {
             self.insert(block, parent, before);
         }
         if let Some(run) = trailing {
-            let right = if before == Some(p) {
-                p
+            let right = if before == Some(q) {
+                q
             } else {
                 let right = self.create("p");
                 self.insert(right, parent, before);
@@ -899,8 +961,8 @@ impl Editor<'_, '_> {
                 self.insert(node, right, suffix);
             }
             self.caret_after(*run.last().unwrap());
-        } else if before == Some(p) {
-            let inner = self.first_inside(p);
+        } else if before == Some(q) {
+            let inner = self.first_inside(q);
             self.place((inner, 0), (inner, 0));
         } else {
             self.caret_after(last);
