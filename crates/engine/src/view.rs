@@ -3246,37 +3246,55 @@ impl Embedder for View {
         let document = self.document.borrow();
         let styles = self.styles.borrow();
         let map = styles.map();
-        containers
-            .into_iter()
-            .filter_map(|(id, flow)| {
-                let fragment = laid.find(&document, id)?;
+        let mut scopes = Vec::new();
+        for (id, flow) in containers {
+            let Some(fragment) = laid.find(&document, id) else { continue };
+            let mut ranks = HashMap::new();
+            if flow != ReadingFlow::SourceOrder
+                && let Some(items) = fragment.children.reading_items()
+            {
+                ranks.extend(items.iter().copied().enumerate().map(|(i, node)| (node, i)));
+            }
+            // A contents wrapper occupies its first ordered child's position.
+            // Slots distribute their children directly into the surrounding scope.
+            let mut groups = Vec::new();
+            let mut pending = vec![id];
+            while let Some(parent) = pending.pop() {
                 let mut children = Vec::new();
-                let mut open: Vec<_> = document.flat_children(id).collect();
+                let mut open: Vec<_> = document.flat_children(parent).collect();
                 open.reverse();
                 while let Some(child) = open.pop() {
                     if map.get(&child).is_some_and(|s| s.display == Display::Contents) {
-                        let from = open.len();
-                        open.extend(document.flat_children(child));
-                        open[from..].reverse();
-                    } else {
-                        children.push(child);
+                        if document.element(child).is_some_and(|e| e.is_html("slot")) {
+                            let from = open.len();
+                            open.extend(document.flat_children(child));
+                            open[from..].reverse();
+                            continue;
+                        }
+                        pending.push(child);
                     }
+                    children.push(child);
                 }
-                let mut ranks = HashMap::new();
-                if flow != ReadingFlow::SourceOrder
-                    && let Some(items) = fragment.children.reading_items()
-                {
-                    ranks.extend(items.iter().copied().enumerate().map(|(i, node)| (node, i)));
+                groups.push((parent, children));
+            }
+            let mut first = HashMap::new();
+            for (parent, mut children) in groups.into_iter().rev() {
+                let key = |child: &NodeId| {
+                    first.get(child).copied().unwrap_or_else(|| {
+                        (
+                            map.get(child).map_or(0, |s| s.flex.reading_order),
+                            ranks.get(child).copied().unwrap_or(usize::MAX),
+                        )
+                    })
+                };
+                children.sort_by_key(key);
+                if let Some(rank) = children.first().map(key) {
+                    first.insert(parent, rank);
                 }
-                children.sort_by_key(|child| {
-                    (
-                        map.get(child).map_or(0, |s| s.flex.reading_order),
-                        ranks.get(child).copied().unwrap_or(usize::MAX),
-                    )
-                });
-                Some((id, children))
-            })
-            .collect()
+                scopes.push((parent, children));
+            }
+        }
+        scopes
     }
 
     fn boxes(&self, node: NodeId) -> Vec<Rect> {

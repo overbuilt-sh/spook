@@ -509,6 +509,7 @@ fn takes_length(name: &str) -> bool {
             name,
             "flex"
                 | "order"
+                | "reading-order"
                 | "z-index"
                 | "zoom"
                 | "line-height"

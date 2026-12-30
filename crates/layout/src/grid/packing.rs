@@ -311,6 +311,7 @@ impl Layout<'_> {
                     if reverse { -at - size } else { at },
                     size.max(0.0),
                     node,
+                    item.place[usize::from(!across)].end,
                 ));
             }
             packing.advance(taken, at, size, gap);
@@ -357,21 +358,46 @@ impl Layout<'_> {
             if flow == ReadingFlow::GridLanesTrack {
                 reading.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
             } else if flow == ReadingFlow::GridLanesFlow {
-                // Group items that mostly fit within the first item's stacking extent.
-                reading.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-                let mut rest = reading.as_mut_slice();
-                while let Some(&(_, start, size, _)) = rest.first() {
-                    let count = rest
-                        .iter()
-                        .take_while(|&&(_, at, length, _)| {
-                            at == start || at + length * (2.0 / 3.0) <= start + size
-                        })
-                        .count()
-                        .max(1);
-                    let (row, next) = rest.split_at_mut(count);
-                    row.sort_by_key(|item| item.0);
-                    rest = next;
+                // The first remaining item in each occupied lane seeds the
+                // region. A spanner can seed several lanes but is read once.
+                reading.sort_by(|a, b| a.1.total_cmp(&b.1));
+                let mut tracks = vec![VecDeque::new(); lanes.tracks.len()];
+                let mut extra = reading.len().saturating_mul(8);
+                for (i, &(start, _, _, _, end)) in reading.iter().enumerate() {
+                    // Bound auxiliary storage even for many full-width items.
+                    let more = (end - start - 1).min(extra);
+                    extra -= more;
+                    for track in &mut tracks[start..=start + more] {
+                        track.push_back(i);
+                    }
                 }
+                tracks.retain(|track| !track.is_empty());
+                let mut rows = vec![usize::MAX; reading.len()];
+                let mut row = 0;
+                while !tracks.is_empty() {
+                    let end = tracks
+                        .iter()
+                        .map(|track| {
+                            let item = reading[track[0]];
+                            item.1 + item.2
+                        })
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    for track in &mut tracks {
+                        while let Some(&i) = track.front() {
+                            let (_, at, length, _, _) = reading[i];
+                            if at + length * (2.0 / 3.0) > end && rows[i] == usize::MAX {
+                                break;
+                            }
+                            rows[i] = rows[i].min(row);
+                            track.pop_front();
+                        }
+                    }
+                    tracks.retain(|track| !track.is_empty());
+                    row += 1;
+                }
+                let mut indices: Vec<_> = (0..reading.len()).collect();
+                indices.sort_by_key(|&i| (rows[i], reading[i].0));
+                reading = indices.into_iter().map(|i| reading[i]).collect();
             }
             contents.reading = Some(Rc::new(reading.into_iter().map(|item| item.3).collect()));
         }
