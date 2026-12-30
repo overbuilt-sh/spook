@@ -530,6 +530,45 @@ fn text_indent_can_be_for_other_lines() {
 }
 
 #[test]
+fn text_autospace_keeps_scripts_apart() {
+    let lefts = |css: &str, html: &str| {
+        texts(&format!("p{{{css}}}"), html).iter().map(|text| text[0]).collect::<Vec<_>>()
+    };
+    let normal = "text-autospace:normal";
+    // An eighth of the font size is 2.5.
+    assert_eq!(lefts("", "<p>国国XX国"), [0.0, 10.0, 20.0, 40.0]);
+    assert_eq!(lefts(normal, "<p>国国XX国"), [0.0, 10.0, 22.5, 45.0]);
+    assert_eq!(lefts(normal, "<p>国1国"), [0.0, 12.5, 25.0]);
+    assert_eq!(lefts("text-autospace:ideograph-alpha", "<p>国1"), [0.0, 10.0]);
+    assert_eq!(lefts("text-autospace:ideograph-numeric", "<p>国1"), [0.0, 12.5]);
+    assert_eq!(lefts("text-autospace:ideograph-numeric", "<p>国X"), [0.0, 10.0]);
+    assert_eq!(lefts("text-autospace:normal;white-space:nowrap", "<p>国X"), [0.0, 12.5]);
+    // Marks belong to the letter before them, and punctuation is no letter.
+    assert_eq!(lefts(normal, "<p>国\u{301}X"), [0.0, 22.5]);
+    assert_eq!(lefts(normal, "<p>国 X"), [0.0, 20.0]);
+    assert_eq!(lefts(normal, "<p dir=rtl>国X"), [177.5, 190.0]);
+    // The innermost element around both decides, and so do its edges.
+    assert_eq!(lefts(normal, "<p>国<b>X</b>"), [0.0, 12.5]);
+    assert_eq!(lefts("", "<p>国<b style='text-autospace:normal'>X</b>"), [0.0, 10.0]);
+    assert_eq!(lefts(normal, "<p>国<b style='margin-left:1px'>X</b>"), [0.0, 11.0]);
+}
+
+#[test]
+fn text_autospace_is_not_there_at_the_end_of_a_line() {
+    let css = "#t{text-autospace:normal;width:41px}";
+    let lines = texts(css, "<p id=t>国国国国X国");
+    assert_eq!(lines[3], [30.0, 0.0, 10.0, 20.0]);
+    assert_eq!([lines[4][0], lines[4][1], lines[5][0]], [0.0, 20.0, 12.5]);
+    let width =
+        |css: &str| boxes(&format!("#t{{text-autospace:normal;width:{css}}}"), "<p id=t>国X", "t")[0][2];
+    assert_eq!(width("max-content"), 22.5);
+    assert_eq!(width("min-content"), 10.0);
+    // It is not part of what is aligned either.
+    let right = texts("p{text-autospace:normal;text-align:right}", "<p>国<br>X");
+    assert_eq!(right[0], [190.0, 0.0, 10.0, 20.0]);
+}
+
+#[test]
 fn text_indent_counts_for_the_width_of_lines_that_have_it() {
     let width = |css: &str, html: &str| boxes(&format!("#t{{{css}}}"), html, "t")[0][2];
     let html = "<p id=t>aaaa<br>bb";

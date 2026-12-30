@@ -1,14 +1,18 @@
 //! From inline items to one string, and where that may be cut into lines:
 //! <https://drafts.csswg.org/css-text/#white-space-processing>
 
-use super::{Event, OBJECT_REPLACEMENT, transform};
+use super::{Event, OBJECT_REPLACEMENT, end_edge, start_edge, transform};
 use crate::boxes::InlineItem;
 use icu_properties::CodePointMapData;
-use icu_properties::props::EastAsianWidth;
-use spook_css::text::{LineBreak, OverflowWrap, Spaces, TextStyle, TextTransform, WhiteSpaceTrim, WordBreak};
+use icu_properties::props::{EastAsianWidth, Script};
+use spook_css::text::{
+    LineBreak, OverflowWrap, Spaces, TextAutospace, TextStyle, TextTransform, WhiteSpaceTrim, WordBreak,
+};
+use spook_css::writing::Orientation;
 use spook_css::{Clear, ComputedStyle, Language, WhiteSpace};
 use std::ops::Range;
 use unicode_linebreak::{BreakClass, BreakOpportunity, break_property, linebreaks};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
 const SOFT_HYPHEN: char = '\u{ad}';
@@ -497,6 +501,98 @@ pub fn joints(events: &[Event], block: &ComputedStyle) -> Vec<Option<bool>> {
         last = Some((around.len(), is_box));
     }
     joints
+}
+
+/// Characters that `text-autospace` keeps apart:
+/// <https://drafts.csswg.org/css-text-4/#inter-script-spacing>
+#[derive(Clone, Copy)]
+enum Class {
+    Ideograph,
+    Letter,
+    Digit,
+}
+
+impl Class {
+    fn of(c: char, is_upright: bool) -> Option<Self> {
+        let group = c.general_category_group();
+        let is_ideograph = match c {
+            '\u{3041}'..='\u{30ff}' => group != GeneralCategoryGroup::Punctuation,
+            '\u{31c0}'..='\u{31ff}' => true,
+            c => !c.is_ascii() && CodePointMapData::<Script>::new().get(c) == Script::Han,
+        };
+        if is_ideograph {
+            return Some(Self::Ideograph);
+        }
+        let width = CodePointMapData::<EastAsianWidth>::new().get(c);
+        if is_upright || matches!(width, EastAsianWidth::Fullwidth | EastAsianWidth::Wide) {
+            return None;
+        }
+        match c.general_category() {
+            GeneralCategory::DecimalNumber => Some(Self::Digit),
+            _ => (group == GeneralCategoryGroup::Letter).then_some(Self::Letter),
+        }
+    }
+}
+
+/// Where `text-autospace` adds space in a text, and how much. `basis` is for the
+/// margins and padding of boxes, which keep letters apart already.
+pub fn spaces(text: &str, events: &[Event], block: &ComputedStyle, basis: f32) -> Vec<(usize, f32)> {
+    let is_on = |style: &ComputedStyle| style.text.autospace != TextAutospace::NONE;
+    let is_on_in = |event: &Event| matches!(event, Event::Text { style, .. } if is_on(style));
+    if !is_on(block) && !events.iter().any(is_on_in) || text.is_ascii() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut around = vec![block];
+    // What the last letter is, and how many elements are around both that and
+    // this place. The innermost of them decides.
+    let mut last: Option<(Class, usize)> = None;
+    for event in events {
+        match event {
+            Event::Open { style, start, .. } => {
+                let edge = start_edge(style, basis, *start);
+                last = last.filter(|_| edge.margin == 0.0 && edge.inset == 0.0);
+                around.push(style);
+            }
+            Event::Close { end } if around.len() > 1 => {
+                let edge = around.pop().map(|style| end_edge(style, basis, *end));
+                last = last
+                    .filter(|_| edge.is_none_or(|edge| edge.margin == 0.0 && edge.inset == 0.0))
+                    .map(|(class, both)| (class, both.min(around.len())));
+            }
+            Event::Atomic { .. } => last = None,
+            Event::Text { range, style, .. } => {
+                let is_upright =
+                    style.writing.stacks_letters() && style.text.orientation == Orientation::Upright;
+                for (at, c) in text[range.clone()].char_indices() {
+                    // Marks belong to the letter before them.
+                    if c.general_category_group() == GeneralCategoryGroup::Mark {
+                        continue;
+                    }
+                    let class = Class::of(c, is_upright);
+                    if let (Some((before, both)), Some(class)) = (last, class) {
+                        let holder = around[both - 1];
+                        let space = holder.text.autospace;
+                        let is_apart = match (before, class) {
+                            (Class::Ideograph, Class::Letter) | (Class::Letter, Class::Ideograph) => {
+                                space.spaces_letters()
+                            }
+                            (Class::Ideograph, Class::Digit) | (Class::Digit, Class::Ideograph) => {
+                                space.spaces_digits()
+                            }
+                            _ => false,
+                        };
+                        if is_apart {
+                            found.push((range.start + at, holder.font_size / 8.0));
+                        }
+                    }
+                    last = class.map(|class| (class, around.len()));
+                }
+            }
+            Event::Close { .. } | Event::Clear(_) | Event::OutOfFlow(_) | Event::Float(_) => {}
+        }
+    }
+    found
 }
 
 /// What the line breaking rules of Unicode do not know about a text.

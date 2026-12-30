@@ -275,6 +275,10 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
             }
             _ => None,
         },
+        "text-autospace" => match &declarations.first()?.value {
+            Value::TextAutospace(space) => Some(space.text()),
+            _ => None,
+        },
         "text-emphasis-style" => match &declarations.first()?.value {
             Value::EmphasisStyle(mark) => Some(emphasis_style(mark)),
             _ => None,
@@ -1322,6 +1326,7 @@ impl ComputedStyle {
                 WordBreak::BreakWord => "break-word",
             }),
             "line-break" => word(text.line_break.name()),
+            "text-autospace" => text.autospace.text(),
             "hyphens" => on(text.hyphens, "manual", "none"),
             "text-justify" => on(text.justifies, "auto", "none"),
             "text-indent" => {

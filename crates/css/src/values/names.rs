@@ -301,6 +301,7 @@ pub const LONGHANDS: &[&str] = &[
     "table-layout",
     "text-align",
     "text-align-last",
+    "text-autospace",
     "text-anchor",
     "text-box-edge",
     "text-box-trim",

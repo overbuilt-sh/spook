@@ -51,7 +51,7 @@ u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 abbr[title], acronym[title] { text-decoration: dotted underline }
 a:link { color: LinkText; text-decoration: underline }
-code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace; text-autospace: no-autospace }
 pre, listing, plaintext, xmp { white-space: pre }
 small { font-size: smaller }
 big { font-size: larger }

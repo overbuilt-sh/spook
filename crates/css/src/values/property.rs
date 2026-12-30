@@ -29,8 +29,8 @@ use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{
-    Case, LineBreak, OverflowWrap, Spaces, TextIndent, TextTransform, TextWrapStyle, WhiteSpaceTrim,
-    WordBreak,
+    Case, LineBreak, OverflowWrap, Spaces, TextAutospace, TextIndent, TextTransform, TextWrapStyle,
+    WhiteSpaceTrim, WordBreak,
 };
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
@@ -104,6 +104,7 @@ pub enum Longhand {
     OverflowWrap,
     WordBreak,
     LineBreak,
+    TextAutospace,
     Hyphens,
     HyphenateCharacter,
     TextJustify,
@@ -345,6 +346,7 @@ pub enum Value {
     WhiteSpace(WhiteSpace),
     WhiteSpaceTrim(WhiteSpaceTrim),
     LineBreak(LineBreak),
+    TextAutospace(TextAutospace),
     /// Only with keywords. Otherwise it is a length.
     TextIndent(TextIndent<Length>),
     TextTransform(TextTransform),
@@ -999,6 +1001,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "overflow-wrap" | "word-wrap" => vec![Longhand::OverflowWrap],
         "word-break" => vec![Longhand::WordBreak],
         "line-break" => vec![Longhand::LineBreak],
+        "text-autospace" => vec![Longhand::TextAutospace],
         // The old name of this is one of the things by which Tailwind tells that a
         // browser does not know `@property`, and then sets all on each element.
         "hyphens" => vec![Longhand::Hyphens],
@@ -1568,6 +1571,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("strict", Value::LineBreak(LineBreak::Strict)),
             ],
         )?,
+        Longhand::TextAutospace => text_autospace(&mut cursor)?,
         Longhand::HyphenateCharacter => match cursor.next()? {
             Token::String(text) => Value::ListStyle(ListStyle::Text(text.as_str().into())),
             Token::Ident(word) if word.eq_ignore_ascii_case("auto") => Value::Auto,
@@ -2288,6 +2292,36 @@ fn white_space_trim(cursor: &mut Cursor) -> Option<Value> {
         }
     }
     Some(Value::WhiteSpaceTrim(trim))
+}
+
+/// <https://drafts.csswg.org/css-text-4/#propdef-text-autospace>
+fn text_autospace(cursor: &mut Cursor) -> Option<Value> {
+    let words = ident_words(*cursor)?;
+    *cursor = Cursor::new(&[]);
+    let space = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => return None,
+        ["no-autospace"] => TextAutospace::NONE,
+        ["normal"] => TextAutospace::NORMAL,
+        ["auto"] => TextAutospace::AUTO,
+        ref words => {
+            let mut space = TextAutospace::NONE;
+            for word in words {
+                let part = match *word {
+                    "ideograph-alpha" => TextAutospace::ALPHA,
+                    "ideograph-numeric" => TextAutospace::NUMERIC,
+                    "punctuation" => TextAutospace::PUNCTUATION,
+                    "insert" => TextAutospace::INSERT,
+                    "replace" => TextAutospace::REPLACE,
+                    _ => return None,
+                };
+                if !space.insert(part) {
+                    return None;
+                }
+            }
+            space
+        }
+    };
+    Some(Value::TextAutospace(space))
 }
 
 /// <https://drafts.csswg.org/css-text/#propdef-text-indent>

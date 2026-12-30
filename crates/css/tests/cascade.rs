@@ -236,6 +236,32 @@ fn text_indent_takes_keywords_in_any_order() {
 }
 
 #[test]
+fn text_autospace_grammar_and_cssom() {
+    for (given, written) in [
+        ("normal", "normal"),
+        ("AUTO", "auto"),
+        ("no-autospace", "no-autospace"),
+        ("punctuation ideograph-alpha", "ideograph-alpha punctuation"),
+        ("replace ideograph-numeric ideograph-alpha", "ideograph-alpha ideograph-numeric replace"),
+        ("insert punctuation", "punctuation insert"),
+    ] {
+        assert_eq!(value_text("text-autospace", given).as_deref(), Some(written), "{given}");
+        // It is inherited.
+        let style = style_of(&format!("div {{ text-autospace: {given} }}"), "<div><p id=t></div>");
+        assert_eq!(style.value_text("text-autospace").as_deref(), Some(written), "{given}");
+    }
+    for bad in ["normal insert", "auto punctuation", "insert replace", "punctuation punctuation", "none", "1"]
+    {
+        assert_eq!(value_text("text-autospace", bad), None, "{bad}");
+    }
+    let value =
+        |html: &str| style_of("div { text-autospace: normal }", html).value_text("text-autospace").unwrap();
+    assert_eq!(value("<p id=t>"), "no-autospace");
+    assert_eq!(value("<div><pre id=t></pre></div>"), "no-autospace");
+    assert_eq!(value("<div><code id=t></code></div>"), "no-autospace");
+}
+
+#[test]
 fn text_emphasis_grammar_and_cssom() {
     let value = |name, input| value_text(name, input).unwrap();
     assert_eq!(value("text-emphasis-position", "right under"), "under");

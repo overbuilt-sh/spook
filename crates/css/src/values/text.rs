@@ -21,6 +21,7 @@ pub struct TextStyle {
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub line_break: LineBreak,
+    pub autospace: TextAutospace,
     /// Whether soft hyphens allow breaks.
     pub hyphens: bool,
     /// What shows where a word is broken, if not a hyphen.
@@ -58,6 +59,7 @@ impl Default for TextStyle {
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             line_break: LineBreak::Auto,
+            autospace: TextAutospace::NONE,
             hyphens: true,
             hyphen: None,
             align_last: None,
@@ -232,6 +234,59 @@ impl TextIndent {
         let length = self.length.resolve(width);
         [!self.continues || self.each_line, self.each_line, false]
             .map(|is_first| if is_first != self.hanging { length } else { 0.0 })
+    }
+}
+
+/// Where a little space is added between scripts:
+/// <https://drafts.csswg.org/css-text-4/#text-autospace-property>
+///
+/// Bits are in the order the keywords are written. Nothing is added at first, as
+/// in other browsers, although the specification starts with `normal`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextAutospace(u8);
+
+impl TextAutospace {
+    pub const NONE: Self = Self(0);
+    pub const ALPHA: Self = Self(1);
+    pub const NUMERIC: Self = Self(2);
+    pub const PUNCTUATION: Self = Self(4);
+    pub const INSERT: Self = Self(8);
+    pub const REPLACE: Self = Self(16);
+    pub const NORMAL: Self = Self(32);
+    pub const AUTO: Self = Self(64);
+
+    /// Between ideographs and letters of other scripts.
+    pub fn spaces_letters(self) -> bool {
+        self.0 & (Self::ALPHA.0 | Self::NORMAL.0 | Self::AUTO.0) != 0
+    }
+
+    /// Between ideographs and digits.
+    pub fn spaces_digits(self) -> bool {
+        self.0 & (Self::NUMERIC.0 | Self::NORMAL.0 | Self::AUTO.0) != 0
+    }
+
+    /// Adds a keyword, unless it does not go with those before.
+    pub fn insert(&mut self, part: Self) -> bool {
+        let modes = Self::INSERT.0 | Self::REPLACE.0;
+        let is_free = self.0 & part.0 == 0 && (part.0 & modes == 0 || self.0 & modes == 0);
+        self.0 |= part.0;
+        is_free
+    }
+
+    /// The keywords, in canonical order.
+    pub fn text(self) -> String {
+        let words = [
+            (Self::ALPHA, "ideograph-alpha"),
+            (Self::NUMERIC, "ideograph-numeric"),
+            (Self::PUNCTUATION, "punctuation"),
+            (Self::INSERT, "insert"),
+            (Self::REPLACE, "replace"),
+            (Self::NORMAL, "normal"),
+            (Self::AUTO, "auto"),
+        ];
+        let words = words.into_iter().filter(|(part, _)| self.0 & part.0 != 0);
+        let words: Vec<&str> = words.map(|(_, name)| name).collect();
+        if words.is_empty() { "no-autospace".to_owned() } else { words.join(" ") }
     }
 }
 

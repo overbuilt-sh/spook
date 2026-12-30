@@ -87,6 +87,8 @@ enum Piece {
         style: Style,
         level: u8,
         origin: Option<Origin>,
+        /// Extra space after it, unless the line ends there.
+        space: f32,
     },
     Open {
         node: NodeId,
@@ -145,6 +147,17 @@ struct Chunk {
     floats: Vec<Rc<BoxNode>>,
 }
 
+impl Chunk {
+    /// Adds space after the last text, which is not there at the end of a line.
+    fn loosen(&mut self, by: f32) {
+        if let Some(Piece::Text { space, .. }) = self.pieces.last_mut() {
+            *space = by;
+            self.width += by;
+            self.trailing += by;
+        }
+    }
+}
+
 /// An inline box that is being filled.
 struct OpenBox {
     node: NodeId,
@@ -194,7 +207,7 @@ fn end_edge(style: &ComputedStyle, basis: f32, end: bool) -> InlineEdge {
 /// The room a piece takes on a line.
 fn advance(piece: &Piece, basis: f32) -> f32 {
     let edge = match piece {
-        Piece::Text { shaped, .. } => return shaped.width,
+        Piece::Text { shaped, space, .. } => return shaped.width + space,
         Piece::Atomic(atomic) => return atomic.width,
         Piece::OutOfFlow { .. } => return 0.0,
         Piece::Open { style, start, .. } => start_edge(style, basis, *start),
@@ -291,6 +304,7 @@ impl Layout<'_> {
         let order = Order::new(&text, &events, block);
         let mut edge_levels = (0..).map(|index| order.as_ref()?.edge(index));
         let mut breaks = text::breaks(&text, &events, smallest).into_iter().peekable();
+        let mut spaces = text::spaces(&text, &events, block, basis).into_iter().peekable();
         let joints = if atomics.len() > 0 { text::joints(&events, block) } else { Vec::new() };
         let mut joints = joints.into_iter();
         // Words are about this long.
@@ -324,7 +338,18 @@ impl Layout<'_> {
                         let next = breaks.peek().copied().filter(|(at, _)| *at <= range.end);
                         let end = next.map_or(range.end, |(at, _)| at);
                         let forced = next.is_some_and(|(_, forced)| forced);
-                        self.runs(&mut chunk, order.as_deref(), &text, start..end, (node, &from), &style);
+                        while let Some((at, space)) = spaces.next_if(|(at, _)| *at <= end) {
+                            self.runs(&mut chunk, order.as_deref(), &text, start..at, (node, &from), &style);
+                            // Where the direction changes, what is after this in
+                            // the text is not beside it.
+                            if order.as_ref().is_none_or(|order| order.level(at - 1) == order.level(at)) {
+                                chunk.loosen(space);
+                            }
+                            start = at;
+                        }
+                        if start < end {
+                            self.runs(&mut chunk, order.as_deref(), &text, start..end, (node, &from), &style);
+                        }
                         chunk.solid = true;
                         chunk.forced |= forced;
                         let wraps = joint.filter(|_| end == range.end).unwrap_or(style.white_space.wraps);
@@ -454,6 +479,7 @@ impl Layout<'_> {
                 style,
                 level,
                 origin: origin(first + at),
+                space: 0.0,
             });
         };
         if cuts && text.len() > MAX_CUT {
@@ -576,7 +602,7 @@ impl Layout<'_> {
         }
         let (index, at) = found?;
         let mut rest = chunk.pieces.split_off(index);
-        if let Some(Piece::Text { text, shaped, node, style, level, origin }) = rest.first_mut()
+        if let Some(Piece::Text { text, shaped, node, style, level, origin, .. }) = rest.first_mut()
             && at > 0
         {
             let level = *level;
@@ -587,7 +613,7 @@ impl Layout<'_> {
             let shaped = self.shape(style, &kept, level);
             let (node, style, start) = (*node, style.clone(), *origin);
             *origin = moved(start, at);
-            let kept = Piece::Text { text: kept, shaped, node, style, level, origin: start };
+            let kept = Piece::Text { text: kept, shaped, node, style, level, origin: start, space: 0.0 };
             chunk.pieces.push(kept);
             if whole {
                 rest.remove(0);
@@ -1253,6 +1279,7 @@ impl Lines<'_> {
                 style,
                 level: base,
                 origin: None,
+                space: 0.0,
             });
         }
         let mut top = self.contents.height;
@@ -1345,7 +1372,8 @@ impl Lines<'_> {
                 None => &mut fragments,
             };
             match piece {
-                Piece::Text { text, mut shaped, node, style, level, origin } => {
+                Piece::Text { text, mut shaped, node, style, level, origin, space } => {
+                    let gap = gap + space;
                     if gap > 0.0 && level % 2 == 1 {
                         // The space is to the left of the letters.
                         let glyphs =
@@ -1488,7 +1516,8 @@ impl Lines<'_> {
         for (index, piece) in pieces.iter_mut().enumerate() {
             let end = used + advance(piece, self.width);
             match piece {
-                Piece::Text { text, shaped, style, level, .. } if end > limit => {
+                Piece::Text { text, shaped, style, level, space, .. } if end > limit => {
+                    *space = 0.0;
                     let shape = |text: &str| self.layout.shape(style, text, *level);
                     let ends: Vec<usize> = text.grapheme_indices(true).map(|(at, _)| at).collect();
                     let fit = ends.partition_point(|at| used + shape(&text[..*at]).width <= limit);
@@ -1530,6 +1559,7 @@ impl Lines<'_> {
             style: self.block.clone(),
             level: base,
             origin: None,
+            space: 0.0,
         });
         pieces.extend(ends);
     }
@@ -1552,7 +1582,8 @@ impl Lines<'_> {
         for piece in pieces.iter_mut().rev() {
             match piece {
                 Piece::Text { text, .. } if text.is_empty() => {}
-                Piece::Text { text, shaped, style, level, .. } => {
+                Piece::Text { text, shaped, style, level, space, .. } => {
+                    *space = 0.0;
                     if style.white_space.collapses_spaces() && text.ends_with(' ') {
                         text.truncate(text.trim_end_matches(text::hangs).len());
                         *shaped = self.layout.shape(style, text, *level);
@@ -1569,7 +1600,7 @@ impl Lines<'_> {
     /// whatever is before them.
     fn loosen_end(&self, pieces: &mut Vec<Piece>, gaps: &mut Vec<f32>, base: u8) {
         for index in (0..pieces.len()).rev() {
-            let Piece::Text { text, shaped, node, style, level, origin } = &mut pieces[index] else {
+            let Piece::Text { text, shaped, node, style, level, origin, .. } = &mut pieces[index] else {
                 if matches!(pieces[index], Piece::Atomic(_)) { return } else { continue }
             };
             let kept = text.trim_end_matches(|c| c == '\t' || text::hangs(c)).len();
@@ -1585,7 +1616,8 @@ impl Lines<'_> {
                 *shaped = self.layout.shape(style, text, *level);
                 let shaped = self.layout.shape(style, &spaces, base);
                 let (node, style, origin) = (*node, style.clone(), moved(*origin, kept));
-                let spaces = Piece::Text { text: spaces, shaped, node, style, level: base, origin };
+                let spaces =
+                    Piece::Text { text: spaces, shaped, node, style, level: base, origin, space: 0.0 };
                 pieces.insert(index + 1, spaces);
                 if index < gaps.len() {
                     gaps.insert(index + 1, 0.0);
