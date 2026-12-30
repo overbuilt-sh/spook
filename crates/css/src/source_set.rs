@@ -260,6 +260,43 @@ mod tests {
     }
 
     #[test]
+    fn responsive_math_resolves_each_bound_in_the_current_view() {
+        let sizes = "clamp(10em, min(50vw, 50vh + 2rem), max(20rem, 25vw))";
+        for (width, height, expected) in [
+            (200.0, 600.0, 160.0),
+            (800.0, 400.0, 232.0),
+            (800.0, 600.0, 320.0),
+            (1600.0, 900.0, 400.0),
+        ] {
+            assert_eq!(source_size(sizes, Viewport::screen(width, height), None), expected);
+        }
+        assert_eq!(choose("small 300w, medium 320w, large 640w", sizes, 1.0), "medium 1");
+        assert_eq!(source_size("clamp(30em, 50vw, 10rem)", VIEW, None), 480.0);
+        assert_eq!(source_size("min(10em, infinity * 1px)", VIEW, None), 160.0);
+    }
+
+    #[test]
+    fn invalid_math_branches_skip_the_whole_source_size() {
+        for invalid in [
+            "min(25vw, 0px / 0)",
+            "max(0em / 0, 25vh)",
+            "clamp(1rem, min(20vw, 0vh / 0), 30em)",
+            "clamp(1rem, 20vw, NaN * 1px)",
+            "calc(max(2, 0 / 0) * 1em)",
+            "calc(min(NaN, 2) * 1vw)",
+            "min(10vw, 20%)",
+            "max(1em, 2)",
+            "clamp(1rem, 50vw, bogus(2px))",
+            "clamp(1rem, 50vw)",
+            "min(1em,, 20vh)",
+        ] {
+            let sizes = format!("(width >= 400px) {invalid}, max(10rem, 50vh)");
+            assert_eq!(source_size(&sizes, VIEW, None), 300.0, "{invalid}");
+            assert_eq!(source_size(invalid, VIEW, None), 800.0, "{invalid}");
+        }
+    }
+
+    #[test]
     fn sizes_depend_on_the_view() {
         let of = |sizes| source_size(sizes, VIEW, None);
         let sizes = "(width < 500px) 100px, auto, 50vw";

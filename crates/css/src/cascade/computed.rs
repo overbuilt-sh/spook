@@ -136,6 +136,8 @@ pub struct ComputedStyle {
     pub used_user_select: UserSelect,
     pub(super) in_editor: bool,
     pub color_scheme: ColorScheme,
+    pub keep_author_colors: bool,
+    forced_colors: bool,
     /// Whether that makes the element dark.
     pub dark: bool,
     pub cursor: MouseCursor,
@@ -505,6 +507,8 @@ impl Default for ComputedStyle {
             used_user_select: UserSelect::Text,
             in_editor: false,
             color_scheme: ColorScheme::default(),
+            keep_author_colors: false,
+            forced_colors: false,
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: false,
@@ -787,6 +791,7 @@ impl Longhand {
                 | Self::PointerEvents
                 | Self::Interactivity
                 | Self::ColorScheme
+                | Self::ForcedColorAdjust
                 | Self::Cursor
                 | Self::TextShadow
                 | Self::UnderlineOffset
@@ -805,6 +810,15 @@ impl Longhand {
 }
 
 impl ComputedStyle {
+    /// Forced colors affect paint, leaving the computed rule colors intact.
+    pub fn gap_rule_color(&self, color: Option<Color>) -> Color {
+        if self.forced_colors && !self.keep_author_colors {
+            canvas(self.dark)[1]
+        } else {
+            color.unwrap_or(self.color)
+        }
+    }
+
     /// Whether macOS is not to draw letters thicker than the font has them.
     pub fn set_thin(&mut self, is_thin: bool) {
         let smoothing = if is_thin { font::Smoothing::Antialiased } else { font::Smoothing::Auto };
@@ -849,6 +863,8 @@ impl ComputedStyle {
             },
             in_editor: parent.in_editor,
             color_scheme: parent.color_scheme.clone(),
+            keep_author_colors: parent.keep_author_colors,
+            forced_colors: parent.forced_colors,
             dark: parent.dark,
             cursor: parent.cursor,
             page: parent.page.clone(),
@@ -1112,6 +1128,7 @@ impl ComputedStyle {
         }
         style.copies_parent |= copies_zoom;
         style.dark = style.color_scheme.is_dark(viewport.dark);
+        style.forced_colors = viewport.needs.forced_colors;
         if root.is_none() {
             style.is_root = true;
             style.color = canvas(style.dark)[1];
@@ -2168,6 +2185,7 @@ impl ComputedStyle {
                 };
             }
             // This was the first thing to do.
+            (Longhand::ForcedColorAdjust, Value::Flag(keep)) => self.keep_author_colors = *keep,
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
@@ -2678,6 +2696,7 @@ impl ComputedStyle {
             Longhand::UserSelect => self.user_select = from.user_select,
             // This was the first thing to do.
             Longhand::ColorScheme => {}
+            Longhand::ForcedColorAdjust => self.keep_author_colors = from.keep_author_colors,
             Longhand::Appearance => self.appearance = from.appearance,
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,

@@ -25,9 +25,14 @@ const LONG: Duration = Duration::from_secs(60);
 /// are, and then those that failed.
 pub fn work(origin: &Address) -> Result<(), Box<dyn Error>> {
     trust_only(&origin.certificate, server::names());
-    let first = Page::new(WIDTH as f32, HEIGHT as f32);
+    let mut first = Page::new(WIDTH as f32, HEIGHT as f32);
     for path in std::io::stdin().lines() {
-        println!("{}", test(&first, origin, &path?).unwrap_or_else(|| "error\t0\t0".into()));
+        let path = path?;
+        // Both pages inherit the test environment, even for references in
+        // another directory. Reset it for the next test in this worker.
+        let forced_colors = path.trim_start_matches('/').starts_with("forced-colors-mode/");
+        first.set_needs(spook_engine::Needs { forced_colors, ..Default::default() });
+        println!("{}", test(&first, origin, &path).unwrap_or_else(|| "error\t0\t0".into()));
     }
     Ok(())
 }

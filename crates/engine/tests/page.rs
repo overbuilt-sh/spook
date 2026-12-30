@@ -261,6 +261,38 @@ fn corner_shape_overlapping_writes_keep_only_the_unaffected_corners() {
 }
 
 #[test]
+fn forced_colors_adjust_grid_rules_at_paint_and_respect_inherited_opt_out() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>
+         body { margin:0 }
+         #grid { display:grid; grid-template:40px 40px / 40px 40px; gap:10px;
+                 column-rule:4px solid blue; row-rule:4px solid red }
+         </style><div id=grid><i></i><i></i><i></i><i></i></div>",
+        None,
+    );
+    let rules = |page: &mut Page| [pixel(page, 45, 20), pixel(page, 20, 45)];
+    let author = [[0, 0, 255, 255], [255, 0, 0, 255]];
+    let forced = [[0, 0, 0, 255]; 2];
+    let media = "[matchMedia('(forced-colors)').matches, matchMedia('(forced-colors: active)').matches,
+                  matchMedia('(forced-colors: none)').matches].join()";
+    assert_eq!(rules(&mut page), author);
+    page.set_needs(Needs { more_contrast: true, ..Needs::default() });
+    assert_eq!(rules(&mut page), author);
+    assert_eq!(page.evaluate(media).unwrap(), "false,false,true");
+    page.set_needs(Needs { forced_colors: true, ..Needs::default() });
+    assert_eq!(page.evaluate(media).unwrap(), "true,true,false");
+    assert_eq!(rules(&mut page), forced);
+    page.evaluate("document.body.style.forcedColorAdjust = 'none'").unwrap();
+    assert_eq!(page.evaluate("getComputedStyle(grid).forcedColorAdjust").unwrap(), "none");
+    assert_eq!(rules(&mut page), author);
+    page.evaluate("grid.style.forcedColorAdjust = 'auto'").unwrap();
+    assert_eq!(rules(&mut page), forced);
+    page.set_needs(Needs::default());
+    assert_eq!(rules(&mut page), author);
+}
+
+#[test]
 fn draws_boxes_exactly() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
