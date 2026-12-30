@@ -100,19 +100,20 @@ impl Editor<'_, '_> {
 
     /// Makes the items that the selection starts and ends in have no lists.
     /// Returns those that had some.
-    fn normalize_items(&mut self) -> Vec<NodeId> {
+    fn normalize_items(&mut self, boundary: Option<NodeId>) -> Vec<NodeId> {
         let (start, end) = self.ends();
-        let mut items = self.inclusive_ancestors(start.0);
-        for node in self.inclusive_ancestors(end.0) {
+        let ancestors = |node| {
+            self.inclusive_ancestors(node).into_iter().take_while(move |n| Some(*n) != boundary)
+        };
+        let mut items: Vec<_> = ancestors(start.0).collect();
+        for node in ancestors(end.0) {
             if !items.contains(&node) {
                 items.push(node);
             }
         }
         // Only those that are selected with what is in their list stay together.
-        let nearest = |editor: &Self, node: NodeId| {
-            editor.inclusive_ancestors(node).into_iter().find(|outer| editor.is(*outer, &["li"]))
-        };
-        let (first, last) = (nearest(self, start.0), nearest(self, end.0));
+        let nearest = |node| ancestors(node).find(|outer| self.is(*outer, &["li"]));
+        let (first, last) = (nearest(start.0), nearest(end.0));
         let whole = first
             .filter(|first| start.0 != *first && last.is_some_and(|last| self.is_ancestor(*first, last)));
         items.retain(|item| self.normalize_sublists(*item) && whole == Some(*item));
@@ -155,7 +156,7 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-indent-command>
     pub fn indent(&mut self) {
-        let nested = self.normalize_items();
+        let nested = self.normalize_items(None);
         let mut nodes = self.contained_tops(self.extended(), |editor, node| {
             editor.is_editable(node)
                 && (editor.is_allowed_in_name(node, "div") || editor.is_allowed_in_name(node, "ol"))
@@ -255,7 +256,7 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-outdent-command>
     pub fn outdent_selection(&mut self) {
-        let nested = self.normalize_items();
+        let nested = self.normalize_items(None);
         let mut nodes = self.contained_tops(self.extended(), |editor, node| {
             editor.is_editable(node)
                 && (!editor.has_editable_inside(node)
@@ -287,8 +288,28 @@ impl Editor<'_, '_> {
     // Lists.
 
     /// The lines of the selection that can be items.
+    fn list_range(&self) -> (Point, Point) {
+        let (start, end) = self.ends();
+        let host = super::nodes::outer_host(&self.tree(), start.0);
+        self.block_extended_in((start, end), host)
+    }
+
+    // A partial text selection can move a whole paragraph, including
+    // protected descendants outside the original selection.
+    pub(super) fn can_toggle_list(&self) -> bool {
+        let (start, end) = self.ends();
+        let tree = self.tree();
+        let Some(host) = super::nodes::outer_host(&tree, start.0) else { return false };
+        let editable = |node| !tree.is_inert(node) && super::nodes::outer_host(&tree, node) == Some(host);
+        if self.is_plain_text(host) || !editable(start.0) || !editable(end.0) {
+            return false;
+        }
+        let (from, to) = self.list_range();
+        self.contained(from, to).into_iter().all(|node| tree.element(node).is_none() || editable(node))
+    }
+
     fn list_nodes(&self) -> Vec<NodeId> {
-        self.contained_tops(self.extended(), |editor, node| {
+        self.contained_tops(self.list_range(), |editor, node| {
             editor.is_editable(node)
                 && !editor.is_indentation(node)
                 && (editor.is(node, LISTS)
@@ -299,15 +320,20 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#selection's-list-state>
     pub fn list_state(&self) -> ListState {
+        if !self.can_toggle_list() {
+            return ListState::None;
+        }
         self.state_of(&self.with_lists(self.list_nodes()))
     }
 
     /// Whether the selection starts right in an item that has lists, and does not
     /// go beyond it.
-    fn is_in_item_with_lists(&self) -> bool {
+    fn is_in_item_with_lists(&self, boundary: Option<NodeId>) -> bool {
         let (start, end) = self.ends();
         let around = self.inclusive_ancestors(start.0).into_iter();
-        let item = around.take_while(|outer| !self.is(*outer, LISTS)).find(|outer| self.is(*outer, &["li"]));
+        let item = around
+            .take_while(|outer| Some(*outer) != boundary && !self.is(*outer, LISTS))
+            .find(|outer| self.is(*outer, &["li"]));
         item.is_some_and(|item| {
             self.is_in_list(item)
                 && self.tree().is_inclusive_descendant(end.0, item)
@@ -367,9 +393,10 @@ impl Editor<'_, '_> {
         let is_on = self.state_of(&self.list_nodes()) == ListState::All(name);
         let other = if name == "ol" { "ul" } else { "ol" };
         // An item that becomes one of another kind keeps the lists in it.
-        let stays = !is_on && self.is_in_item_with_lists();
-        let nested = if stays { Vec::new() } else { self.normalize_items() };
-        let (start, end) = self.extended();
+        let boundary = super::nodes::outer_host(&self.tree(), self.ends().0.0);
+        let stays = !is_on && self.is_in_item_with_lists(boundary);
+        let nested = if stays { Vec::new() } else { self.normalize_items(boundary) };
+        let (start, end) = self.list_range();
         if !is_on {
             let lists = self.contained(start, end).into_iter();
             let lists: Vec<NodeId> =

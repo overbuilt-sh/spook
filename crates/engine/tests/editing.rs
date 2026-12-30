@@ -4968,6 +4968,56 @@ fn the_outer_editor_says_whether_only_text_can_be_there() {
 }
 
 #[test]
+fn list_commands_check_the_whole_paragraph_before_moving_a_partial_selection() {
+    for command in ["insertOrderedList", "insertUnorderedList"] {
+        for selection in [
+            "s.collapse(a.firstChild,1)",
+            "s.setBaseAndExtent(b.firstChild,2,a.firstChild,1)",
+            "s.setBaseAndExtent(a.firstChild,1,inner.firstChild,2)",
+        ] {
+            let mut page = load(
+                "<div id=q contenteditable><p id=a>abc<span contenteditable=false>fixed\
+                 <span id=inner contenteditable>xyz</span></span></p><p id=b>def</p></div>",
+            );
+            run(&mut page, "q.focus(); const s=getSelection()");
+            run(&mut page, selection);
+            run(
+                &mut page,
+                "const saved=s.getRangeAt(0), markup=q.innerHTML; let edits=0; q.oninput=()=>edits++",
+            );
+            let check = format!(
+                "[document.queryCommandEnabled('{command}'),document.execCommand('{command}'),
+                  q.innerHTML===markup,s.getRangeAt(0)===saved,edits].join()"
+            );
+            assert_eq!(run(&mut page, &check), "false,false,true,true,0", "{command}: {selection}");
+        }
+    }
+}
+
+#[test]
+fn selected_paragraphs_form_a_list_only_inside_the_nested_editor_and_undo_together() {
+    for (command, tag, outer) in [("insertOrderedList", "ol", "ul"), ("insertUnorderedList", "ul", "ol")] {
+        let mut page = load(&format!(
+            "<div contenteditable id=root><{outer}><li>outside<div contenteditable=false>\
+             <div id=q contenteditable><p>abc</p><p>def</p><p>tail</p></div></div></li></{outer}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), original=root.innerHTML, parent=q.parentNode;
+             s.setBaseAndExtent(q.children[1].firstChild,2,q.firstChild.firstChild,1)",
+        );
+        assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true");
+        let expected = format!("<{tag}><li>abc</li><li>def</li></{tag}><p>tail</p>");
+        let state = "[root.firstChild.localName,q.parentNode===parent,q.innerHTML].join('|')";
+        assert_eq!(run(&mut page, state), format!("{outer}|true|{expected}"));
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "root.innerHTML===original"), "true");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, state), format!("{outer}|true|{expected}"));
+    }
+}
+
+#[test]
 fn lists_stay_in_items_of_another_kind() {
     let mut page = load("<div id=e contenteditable><ul><li>a<ol><li>b</ol><li>c</ul></div>");
     run(
