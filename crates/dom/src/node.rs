@@ -145,6 +145,15 @@ impl Animated {
     }
 }
 
+/// The direction of a text control's selection, independent of its sorted offsets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionDirection {
+    #[default]
+    None,
+    Forward,
+    Backward,
+}
+
 /// State of an element that its attributes do not show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
@@ -189,6 +198,7 @@ pub struct Extra {
     pub user_validity: bool,
     /// Selected text in a control, in UTF-16 units.
     pub selection: (u32, u32),
+    pub selection_direction: SelectionDirection,
     /// The part of the text in a control that an input method still changes.
     pub composing: Option<(u32, u32)>,
     /// The form a control belongs to because of where the parser found it.

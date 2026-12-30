@@ -575,7 +575,6 @@ pub const DOCUMENT: Interface = interface("Document")
         Handler("onpointerlockerror"),
         Handler("onreadystatechange"),
         Handler("onvisibilitychange"),
-        Handler("onselectionchange"),
     ])
     .mixins(&[
         parent_node::PARENT_NODE,

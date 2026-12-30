@@ -73,7 +73,7 @@ pub struct Editor<'a, 'b> {
 
 /// Follows a place in the document while that changes.
 fn follow(cx: &Cx, (start, end): (Point, Point)) -> Rc<LiveRange> {
-    let range = Rc::new(LiveRange { start: Cell::new(start), end: Cell::new(end) });
+    let range = Rc::new(LiveRange::new(start, end));
     cx.world.ranges.borrow_mut().push(Rc::downgrade(&range));
     range
 }

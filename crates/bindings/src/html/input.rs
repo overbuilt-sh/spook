@@ -20,7 +20,7 @@ use crate::embedder::{Alignment, Behavior, Clip, TextStep, TextUnit};
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
-use spook_dom::{Document, Element, Interaction, NodeId};
+use spook_dom::{Document, Element, Interaction, NodeId, SelectionDirection};
 use spook_js::{Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -124,6 +124,10 @@ pub struct Input {
 }
 
 impl Input {
+    pub(super) fn set_anchor(&self, (start, end): (u32, u32), direction: SelectionDirection) {
+        self.anchor.set(Some(if direction == SelectionDirection::Backward { end } else { start }));
+    }
+
     pub(super) fn forget_edits(&self, node: NodeId) {
         self.history.borrow_mut().forget(node);
     }
@@ -476,19 +480,13 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     }
     let text = forms::editing_value(&cx.world.document.borrow(), node);
     let at = offset.unwrap_or(length(&text)).min(length(&text));
-    let (start, end) = match count {
-        1 if mouse.modifiers.shift => {
-            let anchor = cx.world.input.anchor.get().unwrap_or(at);
-            (anchor.min(at), anchor.max(at))
-        }
+    let (anchor, focus) = match count {
+        1 if mouse.modifiers.shift => (cx.world.input.anchor.get().unwrap_or(at), at),
         1 => (at, at),
         2 => word_around(&text, at),
         _ => (0, length(&text)),
     };
-    if !(count == 1 && mouse.modifiers.shift) {
-        cx.world.input.anchor.set(Some(start));
-    }
-    forms::select(cx, node, start, end);
+    forms::select_from(cx, node, anchor, focus);
 }
 
 /// Where the mouse is in the text of a document.
@@ -723,7 +721,7 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
                 return;
             }
             let anchor = cx.world.input.anchor.get().unwrap_or(offset);
-            forms::select(cx, node, anchor.min(offset), anchor.max(offset));
+            forms::select_from(cx, node, anchor, offset);
         }
     });
 }
@@ -1398,12 +1396,10 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         } else {
             anchor
         };
-        cx.world.input.anchor.set(Some(anchor));
-        forms::select(cx, node, anchor.min(at), anchor.max(at));
+        forms::select_from(cx, node, anchor, at);
         return true;
     }
     if is_command && key.key.eq_ignore_ascii_case("a") {
-        cx.world.input.anchor.set(Some(0));
         forms::select(cx, node, 0, u32::MAX);
         return true;
     }
@@ -1676,7 +1672,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     if editable_part(cx, node).is_none() {
         return;
     }
-    {
+    let moved = {
         let mut document = cx.world.document.borrow_mut();
         let old = forms::editing_value(&document, node);
         let owner = document.owner(node);
@@ -1725,12 +1721,14 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
             return;
         }
         let keep = undo::allowed(element);
+        let editor = forms::has_editor(element);
         let extra = element.extra_mut();
         let before = extra.selection;
-        let anchor = cx.world.input.anchor.get().filter(|a| *a == before.1).unwrap_or(before.0);
+        let direction = extra.selection_direction;
         extra.value = Some(text);
         extra.user_edited = true;
         extra.selection = (caret, caret);
+        extra.selection_direction = SelectionDirection::None;
         extra.composing = is_composing.then_some((start, caret));
         if let Some((from, to)) = cx.world.input.composed.take().filter(|_| is_composing) {
             let within = |at: u32| (start + at).min(caret);
@@ -1738,9 +1736,13 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         }
         cx.world.input.anchor.set(Some(extra.selection.0));
         if keep {
-            let step = undo::Step { node, owner, text: old, before, after: extra.selection, anchor, kind };
+            let step = undo::Step { node, owner, text: old, before, after: extra.selection, direction, kind };
             cx.world.input.history.borrow_mut().record(step, extra, continuing);
         }
+        editor && (before != extra.selection || direction != extra.selection_direction)
+    };
+    if moved {
+        range::control_changed(cx, node);
     }
     changed(cx, node, target, kind, new);
 }
@@ -1773,7 +1775,11 @@ pub fn remember(cx: &mut Cx) {
         }
         input.selecting.set(None);
         range::select_control(cx, node);
-        date::enter(cx, node, false);
+        if !date::enter(cx, node, false)
+            && cx.world.document.borrow().element(node).is_some_and(forms::has_editor)
+        {
+            range::control_changed(cx, node);
+        }
     }
 }
 
@@ -1784,6 +1790,9 @@ fn remember_value(cx: &Cx) -> Option<NodeId> {
     *cx.world.input.before.borrow_mut() = text.map(|n| (n, forms::value(&document, n)));
     cx.world.input.edited.set(false);
     cx.world.input.anchor.set(None);
+    if let Some(extra) = text.and_then(|n| document.element(n)?.extra.as_ref()) {
+        cx.world.input.set_anchor(extra.selection, extra.selection_direction);
+    }
     text
 }
 

@@ -5,6 +5,7 @@ use super::{mutation, text};
 use crate::embedder::{Rect, TextStep};
 use crate::webidl::Member::{Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+use crate::window::Window;
 use crate::world::World;
 use spook_dom::{Document, NodeData, NodeId};
 use spook_js::{JsResult, Tracer, Value};
@@ -18,11 +19,24 @@ pub type Point = (NodeId, u32);
 pub struct LiveRange {
     pub start: Cell<Point>,
     pub end: Cell<Point>,
+    /// The document whose Selection currently uses this range, if any.
+    selected: Cell<Option<NodeId>>,
 }
 
 impl LiveRange {
     pub fn new(start: Point, end: Point) -> Self {
-        Self { start: Cell::new(start), end: Cell::new(end) }
+        Self { start: Cell::new(start), end: Cell::new(end), selected: Cell::new(None) }
+    }
+
+    pub(crate) fn move_to(&self, world: &World, start: Point, end: Point) {
+        if self.start.get() == start && self.end.get() == end {
+            return;
+        }
+        self.start.set(start);
+        self.end.set(end);
+        if let Some(document) = self.selected.get() {
+            document_changed(world, document);
+        }
     }
 }
 
@@ -142,18 +156,14 @@ pub const RANGE: Interface = interface("Range")
         }),
         Method("collapse", 0, |cx| {
             let range = this(cx)?;
-            if cx.bool(0) {
-                range.end.set(range.start.get())
-            } else {
-                range.start.set(range.end.get())
-            }
+            let point = if cx.bool(0) { range.start.get() } else { range.end.get() };
+            range.move_to(&cx.world, point, point);
             Ok(Value::Undefined)
         }),
         Method("selectNode", 1, |cx| {
             let (parent, index) = around(cx)?;
             let range = this(cx)?;
-            range.start.set((parent, index));
-            range.end.set((parent, index + 1));
+            range.move_to(&cx.world, (parent, index), (parent, index + 1));
             Ok(Value::Undefined)
         }),
         Method("selectNodeContents", 1, |cx| {
@@ -161,8 +171,8 @@ pub const RANGE: Interface = interface("Range")
             if matches!(cx.world.document.borrow().data(node), Some(NodeData::Doctype { .. })) {
                 return cx.throw("InvalidNodeTypeError", "A range cannot be in a document type");
             }
-            range.start.set((node, 0));
-            range.end.set((node, length(&cx.world.document.borrow(), node)));
+            let end = length(&cx.world.document.borrow(), node);
+            range.move_to(&cx.world, (node, 0), (node, end));
             Ok(Value::Undefined)
         }),
         Method("compareBoundaryPoints", 2, |cx| {
@@ -241,8 +251,7 @@ pub const RANGE: Interface = interface("Range")
                 (document.parent(node), document.index_of(node))
             };
             if let Some(parent) = parent {
-                range.start.set((parent, index));
-                range.end.set((parent, index + 1));
+                range.move_to(&cx.world, (parent, index), (parent, index + 1));
             }
             Ok(Value::Undefined)
         }),
@@ -318,7 +327,7 @@ pub const RANGE: Interface = interface("Range")
     ]);
 
 fn new_state(cx: &mut Cx, start: Point, end: Point) -> RangeState {
-    let live = Rc::new(LiveRange { start: Cell::new(start), end: Cell::new(end) });
+    let live = Rc::new(LiveRange::new(start, end));
     cx.world.ranges.borrow_mut().push(Rc::downgrade(&live));
     RangeState { live, world: cx.world.clone() }
 }
@@ -432,24 +441,18 @@ pub fn compare_composed(document: &Document, a: Point, b: Point) -> Ordering {
 fn set_start(cx: &mut Cx, point: Point) -> JsResult {
     let range = this(cx)?;
     let document = cx.world.document.borrow();
-    if document.root_of(point.0) != document.root_of(range.start.get().0)
-        || compare(&document, point, range.end.get()) == Ordering::Greater
-    {
-        range.end.set(point);
-    }
-    range.start.set(point);
+    let collapse = document.root_of(point.0) != document.root_of(range.start.get().0)
+        || compare(&document, point, range.end.get()) == Ordering::Greater;
+    range.move_to(&cx.world, point, if collapse { point } else { range.end.get() });
     Ok(Value::Undefined)
 }
 
 fn set_end(cx: &mut Cx, point: Point) -> JsResult {
     let range = this(cx)?;
     let document = cx.world.document.borrow();
-    if document.root_of(point.0) != document.root_of(range.start.get().0)
-        || compare(&document, point, range.start.get()) == Ordering::Less
-    {
-        range.start.set(point);
-    }
-    range.end.set(point);
+    let collapse = document.root_of(point.0) != document.root_of(range.start.get().0)
+        || compare(&document, point, range.start.get()) == Ordering::Less;
+    range.move_to(&cx.world, if collapse { point } else { range.start.get() }, point);
     Ok(Value::Undefined)
 }
 
@@ -553,8 +556,7 @@ fn extract(cx: &mut Cx, range: &LiveRange, how: Extract) -> JsResult<Option<Node
     };
     extract_into(cx, start, end, fragment, how)?;
     if how != Extract::Copy {
-        range.start.set(after);
-        range.end.set(after);
+        range.move_to(&cx.world, after, after);
     }
     Ok(fragment)
 }
@@ -686,7 +688,7 @@ fn insert_node(cx: &mut Cx, range: &LiveRange, node: NodeId) -> JsResult<()> {
     end += if is_fragment { length(&cx.world.document.borrow(), node) } else { 1 };
     mutation::pre_insert(cx, parent, node, reference)?;
     if range.start.get() == range.end.get() {
-        range.end.set((parent, end));
+        range.move_to(&cx.world, range.start.get(), (parent, end));
     }
     Ok(())
 }
@@ -729,8 +731,7 @@ fn rects(cx: &mut Cx) -> JsResult<Vec<Rect>> {
 
 fn each(world: &World, change: impl Fn(Point) -> Point) {
     for range in world.ranges.borrow().iter().filter_map(std::rc::Weak::upgrade) {
-        range.start.set(change(range.start.get()));
-        range.end.set(change(range.end.get()));
+        range.move_to(world, change(range.start.get()), change(range.end.get()));
     }
 }
 
@@ -823,6 +824,35 @@ impl State for Selection {
     }
 }
 
+impl Selection {
+    /// Replacing a range and moving the selection are separate operations. In
+    /// particular, collapse() must replace even an identical script-held Range.
+    fn replace(&self, cx: &Cx, range: Value, backwards: bool, control: Option<NodeId>) {
+        let old = cx.state_of::<RangeState>(self.range.replace(range));
+        let old_backwards = self.backwards.replace(backwards);
+        let old_control = self.control.replace(control);
+        if let Some(old) = &old {
+            old.live.selected.set(None);
+        }
+        // A field paints its own selection and notifies its own listeners.
+        if control.is_some() {
+            cx.view_of(self.document).set_selection(None);
+            return;
+        }
+        let live = cx.state_of::<RangeState>(range).map(|r| r.live.clone());
+        if let Some(live) = &live {
+            live.selected.set(Some(self.document));
+        }
+        let ends = |r: &LiveRange| (r.start.get(), r.end.get());
+        let moved = old_control.is_some() || old_backwards != backwards
+            || old.as_ref().map(|r| ends(&r.live)) != live.as_deref().map(ends);
+        cx.view_of(self.document).set_selection(live);
+        if moved {
+            document_changed(&cx.world, self.document);
+        }
+    }
+}
+
 pub fn new_selection(cx: &mut Cx, document: NodeId) -> JsResult {
     let state = Selection {
         document,
@@ -870,11 +900,7 @@ pub fn select_control(cx: &mut Cx, node: NodeId) {
             (tree.parent(node)?, tree.index_of(node))
         };
         let range = create(cx, point, point).ok()?;
-        selection.range.set(range);
-        selection.control.set(Some(node));
-        selection.backwards.set(false);
-        // The editor paints the selection itself. Retire any page highlight.
-        cx.view_of(owner).set_selection(None);
+        selection.replace(cx, range, false, Some(node));
         Some(())
     });
 }
@@ -922,9 +948,7 @@ pub fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
     };
     if inside {
         let range = if backwards { create(cx, focus, anchor)? } else { create(cx, anchor, focus)? };
-        selection.range.set(range);
-        selection.backwards.set(backwards);
-        changed(cx, selection.document);
+        selection.replace(cx, range, backwards, None);
     }
     Ok(Value::Undefined)
 }
@@ -959,17 +983,38 @@ pub fn ends_of(cx: &mut Cx, document: NodeId) -> Option<(Point, Point)> {
     with_selection(cx, document, |cx| Some((end_point(cx, false).ok()??, end_point(cx, true).ok()??)))?
 }
 
-fn changed(cx: &mut Cx, document: NodeId) {
-    let range = cx.state::<Selection>().ok().map(|selection| {
-        selection.control.set(None);
-        selection.range.get()
-    });
-    let live = range.and_then(|range| cx.state_of::<RangeState>(range)).map(|range| range.live.clone());
-    cx.view_of(document).set_selection(live);
-    if let Ok(target) = cx.wrap(document) {
-        cx.queue(vec![target], |cx, values| {
-            super::events::fire(cx, values[0], "selectionchange", false, false);
+/// <https://w3c.github.io/selection-api/#scheduling-selectionchange-event>
+fn schedule(world: &World, window: &Rc<Window>, node: NodeId, target: Value, bubbles: bool) {
+    if window.selection_changes.borrow_mut().insert(node) {
+        world.queue_for(Some(window), vec![target], move |cx, values| {
+            // A listener can schedule the next change, including on this target.
+            cx.window().selection_changes.borrow_mut().remove(&node);
+            super::events::fire(cx, values[0], "selectionchange", bubbles, false);
         });
+    }
+}
+
+fn document_changed(world: &World, document: NodeId) {
+    // A document with a Selection has a wrapper, which holds that Selection.
+    if let Some(window) = world.window_for(document)
+        && let Some(target) = world.wrapper(document)
+    {
+        schedule(world, &window, document, target.into(), false);
+    }
+}
+
+pub fn control_changed(cx: &mut Cx, node: NodeId) {
+    let target = {
+        let tree = cx.world.document.borrow();
+        if matches!(tree.data(tree.root_of(node)), Some(NodeData::ShadowRoot { .. })) {
+            tree.owner(node)
+        } else {
+            node
+        }
+    };
+    if let Ok(value) = cx.wrap(target) {
+        let window = cx.world.window_for(target).unwrap_or_else(|| cx.window());
+        schedule(&cx.world, &window, target, value, target == node);
     }
 }
 
@@ -1020,8 +1065,8 @@ fn collapse(cx: &mut Cx) -> JsResult {
 
 pub fn clear(cx: &mut Cx) -> JsResult {
     let selection = cx.state::<Selection>()?;
-    if selection.range.replace(Value::Null) != Value::Null {
-        changed(cx, selection.document);
+    if selection.range.get() != Value::Null {
+        selection.replace(cx, Value::Null, false, None);
     }
     Ok(Value::Undefined)
 }
@@ -1116,9 +1161,7 @@ pub const SELECTION: Interface = interface("Selection").members(&[
         let inside =
             cx.world.document.borrow().shadow_including_root(live.start.get().0) == selection.document;
         if inside && selected(cx)?.is_none() {
-            selection.range.set(range);
-            selection.backwards.set(false);
-            changed(cx, selection.document);
+            selection.replace(cx, range, false, None);
         }
         Ok(Value::Undefined)
     }),

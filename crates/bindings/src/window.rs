@@ -37,7 +37,7 @@ use spook_net::policies::isolation::Opener;
 use spook_net::policies::{Feature, Sandbox};
 use spook_net::{Mode, Navigated, Place, files};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -97,6 +97,8 @@ pub struct Window {
     pub elements: crate::html::custom_elements::Definitions,
     pub autofocus: crate::html::autofocus::Autofocus,
     pub editing: Rc<crate::editing::State>,
+    /// Documents and text controls with a selectionchange task in this window.
+    pub selection_changes: RefCell<HashSet<NodeId>>,
     pub user: User,
     pub services: Services,
     /// Prototypes of iterators by interface, and others that are made once.
@@ -627,6 +629,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         elements: Default::default(),
         autofocus: Default::default(),
         editing: Rc::default(),
+        selection_changes: RefCell::default(),
         types: Types::default(),
         user: User::default(),
         services: Services::default(),
