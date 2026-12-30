@@ -28,19 +28,23 @@ fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
 #[test]
 fn intercepted_back_restores_only_when_requested_and_before_success() {
     let url = serve(|path| html(path, "<div style='height:3000px'></div>"));
-    for (mode, expected) in
-        [("after-transition", "650,120,120"), ("manual", "650,650,650"), ("explicit", "650,120,333,333")]
-    {
+    for (mode, expected) in [
+        ("after-transition", "650,120,120"),
+        ("manual", "650,650,650"),
+        ("explicit", "650,120,333,333"),
+        ("scrolled", "650,50,50"),
+    ] {
         let mut page = at(url.clone());
         page.evaluate("scrollTo(0,120);history.pushState(1,'','#next');0").unwrap();
         page.wait();
         page.evaluate(&format!(
             "scrollTo(0,650); const mode='{mode}';let finish;
             navigation.onnavigate=e=>e.intercept({{
-                scroll:mode==='explicit'?'manual':mode,
+                scroll:mode==='explicit'?'manual':mode==='scrolled'?'after-transition':mode,
                 handler:()=>new Promise(resolve=>{{
                     log.push(scrollY);
                     finish=()=>{{
+                        if(mode==='scrolled') scrollTo(0,50);
                         if(mode==='explicit'){{e.scroll();log.push(scrollY);scrollTo(0,333)}}
                         resolve()
                     }}

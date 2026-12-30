@@ -3406,6 +3406,10 @@ impl Embedder for View {
         self.deferred_traversal.set(true);
     }
 
+    fn viewport_scroll_generation(&self) -> u64 {
+        self.viewport_requests.get()
+    }
+
     fn restore_traversal_scroll(&self, id: &str) {
         if !self.is_current_entry(id) || !self.deferred_traversal.get() {
             return;
