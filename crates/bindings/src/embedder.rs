@@ -1102,7 +1102,12 @@ pub trait Embedder {
     fn discard_picture_size(&self, _node: NodeId) {}
 
     /// Intrinsic dimensions available before decoding, never pixels.
-    fn partial_picture_size(&self, _node: NodeId, _source: &PictureSource, _density: f64) -> Option<[f64; 2]> {
+    fn partial_picture_size(
+        &self,
+        _node: NodeId,
+        _source: &PictureSource,
+        _density: f64,
+    ) -> Option<[f64; 2]> {
         None
     }
 

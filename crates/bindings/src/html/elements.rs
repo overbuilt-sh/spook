@@ -659,7 +659,9 @@ fn natural_size(cx: &mut Cx, axis: usize) -> JsResult {
         let density = super::loads::density(cx, node);
         match state {
             Some(crate::embedder::Picture::Loaded(..)) => window.view.picture_size(&source, density),
-            Some(crate::embedder::Picture::Loading) => window.view.partial_picture_size(node, &source, density),
+            Some(crate::embedder::Picture::Loading) => {
+                window.view.partial_picture_size(node, &source, density)
+            }
             _ => None,
         }
     });

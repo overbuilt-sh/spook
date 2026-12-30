@@ -1080,13 +1080,10 @@ fn list_context(tree: &Document, common: NodeId, start: Point) -> Option<spook_d
     };
     let reversed = list.attr("reversed").is_some();
     let number = |s: &str| s.trim().parse::<i32>().ok();
-    let mut ordinal = list.attr("start").and_then(number).unwrap_or_else(|| {
-        if reversed {
-            i32::try_from(items().count()).unwrap_or(i32::MAX)
-        } else {
-            1
-        }
-    });
+    let mut ordinal = list
+        .attr("start")
+        .and_then(number)
+        .unwrap_or_else(|| if reversed { i32::try_from(items().count()).unwrap_or(i32::MAX) } else { 1 });
     for (index, item) in items() {
         if let Some(value) = item.attr("value").and_then(number) {
             ordinal = value;

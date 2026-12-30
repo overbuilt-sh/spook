@@ -298,9 +298,9 @@ fn committed(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
 pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
     let ongoing = window.navigation.ongoing.borrow().clone();
     let current = window.navigable.entries.current();
-    if let Some(ongoing) = ongoing.filter(|ongoing| {
-        ongoing.entry.as_ref().zip(current.as_ref()).is_some_and(|(to, at)| to.id == at.id)
-    }) {
+    if let Some(ongoing) = ongoing
+        .filter(|ongoing| ongoing.entry.as_ref().zip(current.as_ref()).is_some_and(|(to, at)| to.id == at.id))
+    {
         if ongoing.stage.get() == Stage::Intercepted {
             window.view.defer_traversal_scroll();
             ongoing.stage.set(Stage::Committed);
