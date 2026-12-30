@@ -2881,6 +2881,54 @@ fn late_image_growth_keeps_the_visible_photo_in_place() {
 }
 
 #[test]
+fn late_image_growth_skips_excluded_photos_inside_contents_wrappers() {
+    for rule in ["position:sticky;top:0", "position:fixed", "overflow-anchor:none"] {
+        let mut page = wrapped_image_feed(rule);
+        // The first five visible pixels belong to an excluded image. Keep
+        // the next photo at y=5 as the first image grows by 80px.
+        page.evaluate("late.src = '/large.svg'").unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("position()").unwrap(), "90,285,5,0", "{rule}");
+    }
+}
+
+#[test]
+fn ordinary_contents_wrappers_preserve_the_first_visible_image_anchor() {
+    let mut page = wrapped_image_feed("position:relative");
+    // The first image is eligible. Its top stays put while the next photo moves.
+    page.evaluate("late.src = '/large.svg'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("position()").unwrap(), "90,205,85,0");
+}
+
+fn wrapped_image_feed(rule: &str) -> Page {
+    let url = serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><style>body {margin:0} #feed {height:100px;overflow:auto}
+             section,article {display:contents} img {display:block}</style>
+             <div id=feed><div style='height:200px'></div>
+             <section id=wrapper><article><img id=late src='/small.svg'></article></section>
+             <article><img id=photo src='/small.svg' width=160 height=180></article>
+             <div style='height:500px'></div></div>",
+        ),
+        ("/small.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>"),
+        ("/large.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='90'/>"),
+    ]);
+    let mut page = Page::new(240.0, 160.0);
+    page.navigate(url);
+    page.wait();
+    let setup = format!(
+        "wrapper.style.cssText = '{rule}'; feed.scrollTop = 205;
+         const position = () => [late.offsetHeight,feed.scrollTop,photo.getBoundingClientRect().top,scrollY].join();
+         position()"
+    );
+    assert_eq!(page.evaluate(&setup).unwrap(), "10,205,5,0", "{rule}");
+    page
+}
+
+#[test]
 fn expanding_a_list_above_a_photo_respects_scroll_boundaries_and_opt_out() {
     let mut page = Page::new(240.0, 200.0);
     page.load_html(
@@ -3007,6 +3055,35 @@ fn sticky_reveal_checks_scroll_margin_against_the_padded_port() {
 }
 
 #[test]
+fn feed_anchoring_skips_excluded_ancestors_without_boxes() {
+    for (rule, expected) in [
+        ("position:sticky;top:0", "260,40"),
+        ("position:fixed;top:0", "260,40"),
+        ("overflow-anchor:none", "260,40"),
+        ("position:relative", "200,100"),
+    ] {
+        let mut page = Page::new(240.0, 200.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>body {{margin:0}}
+                 #feed {{height:160px;overflow:auto}}
+                 section,article {{display:contents}} section {{{rule}}}
+                 #ad {{height:20px;overflow-anchor:none}}
+                 </style><div id=feed><div style='height:200px'></div>
+                 <section><article><div style='height:20px'></div></article></section>
+                 <div id=ad></div><div id=story style='height:30px'></div>
+                 <div style='height:500px'></div></div>"
+            ),
+            None,
+        );
+        let setup = "feed.scrollTop = 200;
+            const state = () => [feed.scrollTop,story.getBoundingClientRect().top].join(); state()";
+        assert_eq!(page.evaluate(setup).unwrap(), "200,40", "{rule}");
+        assert_eq!(page.evaluate("ad.style.height = '80px'; state()").unwrap(), expected, "{rule}");
+    }
+}
+
+#[test]
 fn revealing_a_sticky_box_on_one_axis_preserves_the_other() {
     let mut page = Page::new(320.0, 240.0);
     page.load_html(
@@ -3019,6 +3096,22 @@ fn revealing_a_sticky_box_on_one_axis_preserves_the_other() {
     let script = "panel.scrollTop = 200; bar.scrollIntoView({inline:'nearest',block:'nearest'});
                   [panel.scrollLeft,panel.scrollTop].join()";
     assert_eq!(page.evaluate(script).unwrap(), "80,200");
+}
+
+#[test]
+fn an_excluded_wrapper_does_not_disable_its_nested_feed_anchor() {
+    let mut page = Page::new(240.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body {margin:0}
+         section {display:contents;overflow-anchor:none}
+         #feed {height:120px;overflow:auto}
+         </style><section><div id=feed><div id=lead style='height:200px'></div>
+         <div id=story style='height:40px'></div><div style='height:500px'></div></div></section>",
+        None,
+    );
+    let script = "feed.scrollTop = 210; lead.style.height = '250px';
+        [feed.scrollTop,story.getBoundingClientRect().top,scrollY].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "260,-10,0");
 }
 
 #[test]
