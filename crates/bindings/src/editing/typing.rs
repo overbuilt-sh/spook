@@ -369,7 +369,9 @@ fn edit(
     // A nested undo can restore a different selection in the same editor.
     // Selection-only changes can still redirect the shortcut.
     let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
-    let check_history = formatting || (kind.starts_with("delete") && !clipboard && !input.is_composing);
+    let check_history = formatting
+        || kind == "insertFromPaste"
+        || (kind.starts_with("delete") && !clipboard && !input.is_composing);
     let revision = if check_history { history(cx) } else { None };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
         return false;
@@ -695,6 +697,10 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     let document = input::window_in_use(cx).document.get();
     let original = host_in_use(cx);
     let allow_html = original.is_some_and(|host| !is_plain(cx, host));
+    // A listener may redirect the selection, but a nested edit or undo owns
+    // its new selection and redo stack. Check before sending beforeinput too.
+    let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
+    let revision = history(cx);
     let transfer = data_transfer::new(cx, false, items);
     cx.hold(&[transfer]);
     let goes_on = clipboard_event(cx, document, "paste", transfer);
@@ -705,7 +711,7 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     // A paste listener can move the selection within the host, but must
     // not forward a second clipboard-bearing event to another editor.
     let current = host_in_use(cx);
-    if current != original {
+    if current != original || history(cx) != revision {
         return;
     }
     let find = |kind: &str| items.iter().find(|(known, _)| known == kind).map(|(_, text)| text.as_str());
