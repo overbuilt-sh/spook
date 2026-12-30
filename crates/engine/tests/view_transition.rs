@@ -461,3 +461,33 @@ fn pseudo_elements_have_styles_without_a_transition() {
                   style('::view-transition-image-pair(x)').isolation, 'done')");
     assert_eq!(result, "absolute,0.25s,auto,done");
 }
+
+#[test]
+fn browsers_can_name_elements() {
+    // What replaces an element with an id goes on from it, and others do not.
+    for (name, groups) in [("auto", 1), ("match-element", 2)] {
+        let mut page = started(
+            &format!(
+                "html {{ view-transition-name: none }} div {{ view-transition-name: {name}; height: 4px }}"
+            ),
+            "<div id=a></div>",
+            "document.body.innerHTML = '<div id=a></div>'",
+        );
+        let count = "new Set(document.getAnimations().map(a => a.effect.pseudoElement.split('(')[1])).size";
+        assert_eq!(page.evaluate(count).unwrap(), groups.to_string(), "{name}");
+    }
+}
+
+#[test]
+fn classes_and_types_choose_groups() {
+    let mut page = started(
+        "#a { view-transition-name: a; view-transition-class: card big; width: 8px; height: 8px }
+         ::view-transition-group(*.card.big) { background: red }
+         ::view-transition-group(.card.small) { background: blue }
+         html:active-view-transition::view-transition-group(a) { color: blue }",
+        "<div id=a></div>",
+        "",
+    );
+    assert_eq!(page.evaluate("part('group', 'a').backgroundColor").unwrap(), "rgb(255, 0, 0)");
+    assert_eq!(page.evaluate("part('group', 'a').color").unwrap(), "rgb(0, 0, 255)");
+}

@@ -127,9 +127,7 @@ impl View {
         for node in named.iter().map(|named| named.node).filter(|node| counts[node] == 1) {
             let Some(style) = styles.map().get(&node) else { continue };
             let Some(name) = style.generated.view_name.clone() else { continue };
-            if name.eq_ignore_ascii_case("match-element") || name.eq_ignore_ascii_case("auto") {
-                continue;
-            }
+            let name = self.own_name(node, &name).unwrap_or(name);
             let Some((size, matrix)) = self.whole_place(&frame.laid, root, node) else { continue };
             if !names.insert(name.clone()) {
                 return None;
@@ -142,6 +140,25 @@ impl View {
             all.push(Found { node, name, classes, size, matrix, place });
         }
         Some(all)
+    }
+
+    /// The name of an element that leaves it to the browser. It is the same in both
+    /// states: <https://drafts.csswg.org/css-view-transitions-2/#auto-vt-name>
+    fn own_name(&self, node: NodeId, name: &str) -> Option<Rc<str>> {
+        let is_auto = name.eq_ignore_ascii_case("auto");
+        if !is_auto && !name.eq_ignore_ascii_case("match-element") {
+            return None;
+        }
+        let document = self.document.borrow();
+        // An id in a shadow tree only means something there.
+        let is_in_page = || document.ancestors(node).last() == Some(self.root);
+        let id = document.element(node).and_then(|element| element.attr("id"));
+        let id = id.filter(|id| is_auto && !id.is_empty() && is_in_page());
+        let name = match id {
+            Some(id) => format!("-ua-id-{id}"),
+            None => format!("-ua-element-{}", node.to_bits()),
+        };
+        Some(name.into())
     }
 
     /// Draws an element by itself, from the corner of its box, or all of the page
