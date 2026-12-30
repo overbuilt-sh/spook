@@ -733,18 +733,24 @@ impl Editor<'_, '_> {
 
     // Joining blocks also moves unselected content from the final block.
     // Check it before trimming either endpoint or removing selected nodes.
-    fn delete_across_blocks(&mut self, start: Point, end: Point) {
+    fn can_delete_across_blocks(&self, start: Point, end: Point) -> bool {
+        let tree = self.tree();
+        let Some(host) = super::nodes::outer_host(&tree, start.0) else { return false };
+        if tree.is_inert(start.0)
+            || tree.is_inert(end.0)
+            || super::nodes::outer_host(&tree, end.0) != Some(host)
+        {
+            return false;
+        }
         if let (Some(first), Some(last)) = (self.merging_block(start.0), self.merging_block(end.0))
             && first != last
         {
-            let tree = self.tree();
-            let Some(host) = super::nodes::outer_host(&tree, start.0) else { return };
             let locked = |n| {
                 tree.element(n).is_some()
                     && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != Some(host))
             };
             if self.contained(start, end).into_iter().any(locked) {
-                return;
+                return false;
             }
             if self.is_ancestor(last, first) {
                 let mut outer = first;
@@ -754,22 +760,33 @@ impl Editor<'_, '_> {
                 let mut next = self.next(outer);
                 while let Some(node) = next.filter(|n| self.is_inline(*n)) {
                     if locked(node) || tree.descendants(node).any(locked) {
-                        return;
+                        return false;
                     }
                     next = self.next(node);
                 }
             } else if tree.descendants(last).any(locked) {
-                return;
+                return false;
             }
         }
-        self.delete_selection(PLAIN);
+        true
+    }
+
+    // A caret at a block edge also deletes a range. Validate it before
+    // replacing the live selection so a rejected join leaves the caret alone.
+    fn delete_across_blocks(&mut self, start: Point, end: Point, how: Deletion) {
+        if self.can_delete_across_blocks(start, end) {
+            if self.ends() != (start, end) {
+                self.place(start, end);
+            }
+            self.delete_selection(how);
+        }
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-delete-command>
     pub fn delete_backward(&mut self) {
         let (start, end) = self.ends();
         if start != end {
-            return self.delete_across_blocks(start, end);
+            return self.delete_across_blocks(start, end, PLAIN);
         }
         if self.delete_plain_newline(start, false) {
             return;
@@ -893,8 +910,7 @@ impl Editor<'_, '_> {
                 start = (child, self.length(child));
             }
         }
-        self.place(start, (node, offset));
-        self.delete_selection(Deletion { backward: true, ..PLAIN });
+        self.delete_across_blocks(start, (node, offset), Deletion { backward: true, ..PLAIN });
     }
 
     /// Makes an item be after its list, or beside it.
@@ -927,7 +943,7 @@ impl Editor<'_, '_> {
     pub fn delete_forward(&mut self) {
         let (start, end) = self.ends();
         if start != end {
-            return self.delete_across_blocks(start, end);
+            return self.delete_across_blocks(start, end, PLAIN);
         }
         if self.delete_plain_newline(start, true) {
             return;
@@ -1013,8 +1029,7 @@ impl Editor<'_, '_> {
                 end = (child, 0);
             }
         }
-        self.place((node, offset), end);
-        self.delete_selection(PLAIN);
+        self.delete_across_blocks((node, offset), end, PLAIN);
     }
 }
 

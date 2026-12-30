@@ -3447,6 +3447,50 @@ fn nested_paste_undo_supersedes_keyboard_deletion_and_preserves_redo() {
 }
 
 #[test]
+fn heading_joins_keep_styled_nodes_and_recheck_descendants_on_undo_and_redo() {
+    for (first, last) in [("h2", "p"), ("p", "h3")] {
+        for key in ["Backspace", "Delete"] {
+            let mut page = load(&format!(
+                "<div id=q contenteditable><{first}><em>ab</em></{first}>\
+                 <{last}><strong>cd<span style='color:red'>ef</span></strong></{last}></div>"
+            ));
+            run(
+                &mut page,
+                "q.focus(); const s=getSelection(), original=q.innerHTML, bold=q.querySelector('strong'),
+                 tail=bold.lastChild, left=q.querySelector('em').firstChild;
+                 const lock=()=>q.addEventListener('beforeinput',()=>{tail.contentEditable='false'},
+                   {once:true}), unlock=()=>tail.removeAttribute('contenteditable');
+                 let edits=0; q.oninput=()=>edits++",
+            );
+            let caret = if key == "Delete" { "s.collapse(left,2)" } else { "s.collapse(bold.firstChild,0)" };
+            run(&mut page, caret);
+            run(&mut page, "lock()");
+            keys(&mut page, key);
+            run(&mut page, "unlock()");
+            assert_eq!(run(&mut page, "[q.innerHTML===original,edits].join()"), "true,0", "{key}");
+            let joined = format!("<{first}><em>ab</em>{}</{first}>", run(&mut page, "bold.outerHTML"));
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.innerHTML"), joined, "{key}");
+            for redo in [false, true] {
+                let modifiers = Modifiers { shift: redo, ..COMMAND };
+                run(&mut page, "lock()");
+                press(&mut page, "z", modifiers);
+                run(&mut page, "unlock()");
+                assert_eq!(run(&mut page, "edits"), if redo { "2" } else { "1" });
+                press(&mut page, "z", modifiers);
+                let same = "q.querySelector('strong')===bold && bold.lastChild===tail";
+                assert_eq!(run(&mut page, same), "true");
+                if redo {
+                    assert_eq!(run(&mut page, "q.innerHTML"), joined);
+                } else {
+                    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn deleting_list_and_paragraph_boundaries_joins_lines_in_one_history_step() {
     for key in ["Backspace", "Delete"] {
         for (html, from, to, expected) in [
