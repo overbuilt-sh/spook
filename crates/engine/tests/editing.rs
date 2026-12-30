@@ -6657,6 +6657,86 @@ fn inline_commands_style_editable_text_between_locked_islands() {
 }
 
 #[test]
+fn formatting_a_selected_child_again_nests_inside_and_undoes_in_steps() {
+    for ends in ["q,0,q,1", "q,1,q,0"] {
+        let mut page = load("<div id=q contenteditable>abc</div>");
+        run(&mut page, &format!("q.focus(); const s=getSelection(); s.setBaseAndExtent({ends})"));
+        let steps = [
+            ("bold", "<b>abc</b>"),
+            ("italic", "<b><i>abc</i></b>"),
+            ("underline", "<b><i><u>abc</u></i></b>"),
+            ("strikeThrough", "<b><i><u><strike>abc</strike></u></i></b>"),
+            ("superscript", "<b><i><u><strike><sup>abc</sup></strike></u></i></b>"),
+            ("subscript", "<b><i><u><strike><sub>abc</sub></strike></u></i></b>"),
+        ];
+        for (command, expected) in steps {
+            assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true", "{command}");
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{ends}: {command}");
+            assert_eq!(run(&mut page, "String(s)"), "abc", "{ends}: {command}");
+        }
+        for at in (0..steps.len()).rev() {
+            let expected = if at == 0 { "abc" } else { steps[at - 1].1 };
+            assert_eq!(run(&mut page, "document.execCommand('undo')"), "true");
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{ends}: undo {}", steps[at].0);
+        }
+        for (command, expected) in steps {
+            assert_eq!(run(&mut page, "document.execCommand('redo')"), "true");
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{ends}: redo {command}");
+        }
+    }
+}
+
+#[test]
+fn formatting_goes_inside_an_element_only_if_nothing_else_is_selected() {
+    let inside = "abc<i><b>def</b></i>ghi";
+    let outside = "abc<b><i>def</i></b>ghi";
+    let whole = "abc<i>def</i>ghi";
+    let cases = [
+        (whole, "i.firstChild,0,i.firstChild,3", inside),
+        (whole, "i,0,i,1", inside),
+        (whole, "i.firstChild,0,q.lastChild,0", inside),
+        (whole, "q.firstChild,3,i.firstChild,3", inside),
+        (whole, "q.firstChild,3,q.lastChild,0", outside),
+        (whole, "q,1,q,2", outside),
+        // Both are selected as a whole, so they share one element.
+        ("<i>foo</i> <i>bar</i>", "i.firstChild,0,q.lastChild.firstChild,3", "<b><i>foo</i> <i>bar</i></b>"),
+        // The spaces of the author stay where they were.
+        ("a <i> b </i> c", "i,0,q.lastChild,0", "a <i><b> b </b></i> c"),
+    ];
+    for (html, ends, expected) in cases {
+        let mut page = load(&format!("<div id=q contenteditable>{html}</div>"));
+        run(
+            &mut page,
+            &format!(
+                "q.focus(); const i=q.querySelector('i'), s=getSelection(); s.setBaseAndExtent({ends});
+                 const text=q.textContent"
+            ),
+        );
+        assert_eq!(run(&mut page, "document.execCommand('bold')"), "true", "{html}: {ends}");
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{html}: {ends}");
+        assert_eq!(run(&mut page, "q.textContent===text"), "true", "{html}: {ends}");
+        assert_eq!(run(&mut page, "document.execCommand('undo')"), "true", "{html}: {ends}");
+        assert_eq!(run(&mut page, "q.innerHTML"), html, "{html}: {ends}");
+    }
+}
+
+#[test]
+fn formatting_the_contents_of_an_element_goes_around_its_locked_islands() {
+    let mut page =
+        load("<div id=q contenteditable><i id=i>one <span contenteditable=false>fixed</span> two</i></div>");
+    run(
+        &mut page,
+        "q.focus(); getSelection().selectAllChildren(i);
+         const island=i.children[0], original=q.innerHTML, locked=island.outerHTML",
+    );
+    assert_eq!(run(&mut page, "document.execCommand('bold')"), "true");
+    assert_eq!(run(&mut page, "i.innerHTML.replace(locked,'|')"), "<b>one </b>|<b> two</b>");
+    assert_eq!(run(&mut page, "[i.parentNode===q,island.parentNode===i].join()"), "true,true");
+    assert_eq!(run(&mut page, "document.execCommand('undo') && q.innerHTML===original"), "true");
+    assert_eq!(run(&mut page, "i.children[0]===island"), "true");
+}
+
+#[test]
 fn formatting_commands_reject_locked_and_independent_editor_ranges() {
     for selection in [
         "s.setBaseAndExtent(q.firstChild,1,locked.firstChild,2)",
