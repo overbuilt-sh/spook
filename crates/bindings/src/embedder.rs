@@ -452,6 +452,8 @@ pub enum Alignment {
     Nearest,
     /// The same, but in the middle if nothing of it can be seen.
     CenterIfHidden,
+    /// Like CenterIfHidden, but a sticky control can occupy its own reserved edge.
+    Focus,
 }
 
 /// Whether scrolling takes a moment.
@@ -618,7 +620,7 @@ pub trait Embedder {
     /// <https://html.spec.whatwg.org/multipage/interaction.html#dom-focus> says,
     /// but like in other browsers, what is seen already stays where it is.
     fn reveal(&self, node: NodeId) {
-        self.scroll_into_view(node, [Alignment::CenterIfHidden; 2], Behavior::Auto);
+        self.scroll_into_view(node, [Alignment::Focus; 2], Behavior::Auto);
     }
 
     /// The same, with inline and block alignment in each scrolling box.

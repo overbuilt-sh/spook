@@ -1746,6 +1746,30 @@ fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
 }
 
 #[test]
+fn sticky_header_focus_keeps_the_grid_position_while_revealing_both_frames() {
+    let mut page = nested_scroll_frames();
+    page.evaluate(
+        r#"const middle = outer.contentWindow;
+           const child = middle.document.getElementById('inner').contentWindow;
+           child.document.body.style.margin = '0';
+           child.document.body.innerHTML = `<div id="grid" style="height:100px;overflow:auto;scroll-padding-top:20px">
+             <table style="border-spacing:0"><thead style="position:sticky;top:0">
+             <tr><th style="padding:0"><div id="sorter" tabindex="0" style="height:20px;width:80px"></div></th></tr>
+             </thead><tbody><tr><td style="height:800px"></td></tr></tbody></table></div>`;
+           const grid = child.document.getElementById('grid');
+           const sorter = child.document.getElementById('sorter');
+           const offsets = () => [grid.scrollTop,child.scrollY,middle.scrollY,scrollY].join();
+           grid.scrollTop = 400; 0"#,
+    )
+    .unwrap();
+    page.wait();
+    // The control's center is 10px into the child and 75px into the middle frame.
+    assert_eq!(page.evaluate("sorter.focus(); offsets()").unwrap(), "400,0,185,375");
+    page.wait();
+    assert_eq!(page.evaluate("offsets()").unwrap(), "400,0,185,375");
+}
+
+#[test]
 fn focus_reveals_the_target_through_frames_unless_scrolling_is_prevented() {
     let mut page = nested_scroll_frames();
     let setup = "const middle = outer.contentWindow;
@@ -1929,6 +1953,68 @@ fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
     page.load_html(html, None);
     let script = "[a, b].map(link => (link.focus(), scrollY)).join()";
     assert_eq!(page.evaluate(script).unwrap(), "900,900");
+}
+
+#[test]
+fn tab_keeps_a_sticky_header_in_place_and_reveals_rows_below_it() {
+    let mut page = Page::new(240.0, 160.0);
+    let rows = "<tr><td></td></tr>".repeat(20);
+    page.load_html(
+        &format!(
+            "<!doctype html><style>body {{margin:0}}
+             #port {{height:100px;overflow:auto;scroll-padding-top:20px}}
+             table {{border-spacing:0}} th,td {{padding:0;width:120px;height:20px}}
+             thead {{position:sticky;top:0;background:white}}
+             [tabindex] {{height:20px}}
+             </style><div id=port><table>
+             <thead><tr><th><div id=sorter tabindex=0></div></th></tr></thead>
+             <tbody>{rows}<tr><td><div id=item tabindex=0></div></td></tr>{rows}</tbody>
+             </table></div>"
+        ),
+        None,
+    );
+    page.wait();
+    let tab = |page: &mut Page, shift| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        page.evaluate("[document.activeElement.id,port.scrollTop,scrollY].join()").unwrap()
+    };
+    page.evaluate("item.focus({preventScroll:true}); port.scrollTop = 410").unwrap();
+    assert_eq!(tab(&mut page, true), "sorter,410,0");
+    // Ten pixels of the row are behind the header.
+    assert_eq!(tab(&mut page, false), "item,400,0");
+    assert_eq!(page.evaluate("item.getBoundingClientRect().top").unwrap(), "20");
+    assert_eq!(tab(&mut page, true), "sorter,400,0");
+    assert_eq!(tab(&mut page, false), "item,400,0");
+    // Explicit scrolling releases the sticky distance to seek the padded
+    // alignment, clamping at the beginning of the grid.
+    let explicit = "sorter.scrollIntoView({block:'nearest'}); port.scrollTop";
+    assert_eq!(page.evaluate(explicit).unwrap(), "0");
+}
+
+#[test]
+fn sticky_focus_still_reveals_the_grid_in_a_padded_outer_panel() {
+    let mut page = Page::new(240.0, 160.0);
+    page.load_html(
+        "<!doctype html><style>body {margin:0}
+         #wrap,#port {height:100px;overflow:auto;scroll-padding-top:20px}
+         table {border-spacing:0} th,td {padding:0;width:120px}
+         th {position:sticky;top:0;height:20px}
+         </style><div id=wrap><div style='height:160px'></div><div id=port>
+         <table><thead><tr><th id=heading tabindex=0></th></tr></thead>
+         <tbody><tr><td style='height:800px'></td></tr></tbody></table></div></div>",
+        None,
+    );
+    page.wait();
+    let state = "[port.scrollTop,wrap.scrollTop,heading.getBoundingClientRect().top,scrollY].join()";
+    page.evaluate("port.scrollTop = 400; heading.focus({preventScroll:true})").unwrap();
+    assert_eq!(page.evaluate(state).unwrap(), "400,0,160,0");
+    page.evaluate("heading.blur(); heading.focus()").unwrap();
+    assert_eq!(page.evaluate(state).unwrap(), "400,110,50,0");
+    page.evaluate("port.scrollTop = 500; heading.focus()").unwrap();
+    assert_eq!(page.evaluate(state).unwrap(), "500,110,50,0");
 }
 
 #[test]
