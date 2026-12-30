@@ -1425,7 +1425,7 @@ impl ComputedStyle {
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
             "overflow-clip-margin" => {
                 let ClipMargin { area, by } = self.clip_margin;
-                clip_margin(area, Some(px(by)).filter(|_| by != 0.0))
+                clip_margin(area, (by != 0.0).then(|| px(by)))
             }
             "max-lines" => self.declared_clamp().lines_text(),
             "block-ellipsis" => self.declared_clamp().ellipsis_text(),
