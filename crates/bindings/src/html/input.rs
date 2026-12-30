@@ -1680,13 +1680,13 @@ pub fn finish_composing(vm: &mut Vm, world: &Rc<World>) {
 
 /// A handler can hide the field before the next rendering step moves
 /// focus. Do not send it an edit while it is inaccessible.
-fn reachable(cx: &Cx, node: NodeId) -> bool {
+pub(crate) fn reachable(cx: &Cx, node: NodeId) -> bool {
     !cx.world.document.borrow().is_inert(node) && cx.view_of(node).hidden_ancestor(node).is_none()
 }
 
 /// The part of a control's text that an input method changes, or what is
 /// selected if none does that yet. Nothing if the user cannot change the text.
-fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)> {
+pub(crate) fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)> {
     let document = cx.world.document.borrow();
     if document.interaction().focused != Some(node) || !reachable(cx, node) {
         return None;
@@ -1734,6 +1734,9 @@ pub fn selected_text(world: &World) -> Option<String> {
     let document = world.document.borrow();
     let node = document.interaction().focused?;
     let element = document.element(node)?;
+    if !element.is_text_control() || range::field_selection(world, document.owner(node)) != Some(node) {
+        return None;
+    }
     if let Some(date) = spook_dom::forms::date::DateEdit::get(element) {
         return date::selected(date);
     }
@@ -1777,6 +1780,21 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     if editable_part(cx, node).is_none() {
         return;
     }
+    // A cut handler may have moved the selection out of this field. Even
+    // when it stays, only delete what is still selected after beforeinput.
+    let (start, end) = if kind == "deleteByCut" {
+        let owner = cx.world.info_document(node);
+        if range::field_selection(&cx.world, owner) != Some(node) {
+            return;
+        }
+        let (from, to) = forms::selection(cx, node);
+        if from == to {
+            return;
+        }
+        (from, to)
+    } else {
+        (start, end)
+    };
     let moved = {
         let mut document = cx.world.document.borrow_mut();
         let old = forms::editing_value(&document, node);

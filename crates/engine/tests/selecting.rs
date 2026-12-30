@@ -320,8 +320,27 @@ fn only_visible_selectable_text_is_copied_even_when_the_result_is_empty() {
     assert!(page.copy(true).is_none());
     assert_eq!(page.evaluate("secret.textContent").as_deref(), Ok("two"));
     page.evaluate("q.oncut=null;q.onbeforeinput=e=>e.preventDefault()").unwrap();
-    assert_eq!(page.copy(true).unwrap().text, "");
+    assert!(page.copy(true).is_none());
     assert_eq!(page.evaluate("secret.textContent").as_deref(), Ok("two"));
+}
+
+#[test]
+fn invisible_gaps_do_not_replace_the_clipboard_or_remove_hidden_content() {
+    let mut page = load(
+        "<div id=q contenteditable><span id=a>one</span><span id=b>two</span><b id=x hidden>saved</b></div>",
+    );
+    page.evaluate("q.focus();const s=getSelection();s.setBaseAndExtent(a.firstChild,3,b.firstChild,0)")
+        .unwrap();
+    assert!(page.copy(false).is_none());
+    assert!(page.copy(true).is_none());
+    page.evaluate("s.selectAllChildren(x)").unwrap();
+    assert!(page.copy(false).is_none());
+    assert!(page.copy(true).is_none());
+    page.evaluate("x.hidden=false;x.oncut=()=>x.hidden=true").unwrap();
+    assert!(page.copy(true).is_none());
+    assert_eq!(page.evaluate("q.textContent").as_deref(), Ok("onetwosaved"));
+    page.evaluate("q.innerHTML='<img alt=icon>';s.selectAllChildren(q)").unwrap();
+    assert_eq!(page.copy(false).unwrap().html.as_deref(), Some("<img alt=\"icon\">"));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Keyboard, pointer and clipboard editing of the three parts of a date field.
 
 use super::{Key, Typed, changed, edit_event, editable_part};
+use crate::dom::range;
 use crate::webidl::Cx;
 use spook_dom::NodeId;
 use spook_dom::forms::date::{DateEdit, Part};
@@ -9,7 +10,8 @@ pub(super) fn current(cx: &Cx, node: NodeId) -> Option<DateEdit> {
     DateEdit::get(cx.world.document.borrow().element(node)?)
 }
 
-fn select(cx: &Cx, node: NodeId, mut date: DateEdit, part: Part) {
+fn select(cx: &mut Cx, node: NodeId, mut date: DateEdit, part: Part) {
+    range::select_control(cx, node);
     if date.part == part && date.digits == 0 {
         return;
     }
@@ -20,25 +22,25 @@ fn select(cx: &Cx, node: NodeId, mut date: DateEdit, part: Part) {
     }
 }
 
-pub(super) fn enter(cx: &Cx, node: NodeId, backward: bool) -> bool {
+pub(super) fn enter(cx: &mut Cx, node: NodeId, backward: bool) -> bool {
     let Some(date) = current(cx, node) else { return false };
     select(cx, node, date, if backward { Part::Year } else { Part::Month });
     true
 }
 
-pub(super) fn finish_part(cx: &Cx, node: NodeId) {
+pub(super) fn finish_part(cx: &mut Cx, node: NodeId) {
     if let Some(date) = current(cx, node) {
         select(cx, node, date, date.part);
     }
 }
 
-pub(in crate::html) fn select_all(cx: &Cx, node: NodeId) -> bool {
+pub(in crate::html) fn select_all(cx: &mut Cx, node: NodeId) -> bool {
     let Some(date) = current(cx, node) else { return false };
     select(cx, node, date, Part::All);
     true
 }
 
-pub(super) fn pick(cx: &Cx, node: NodeId, at: u32) -> bool {
+pub(super) fn pick(cx: &mut Cx, node: NodeId, at: u32) -> bool {
     let Some(date) = current(cx, node) else { return false };
     select(cx, node, date, DateEdit::at(at));
     true
@@ -193,6 +195,7 @@ fn apply(cx: &mut Cx, node: NodeId, date: DateEdit, next: DateEdit, kind: &str, 
         || editable_part(cx, node).is_none()
         || current(cx, node) != Some(date)
         || cx.world.document.borrow().owner(node) != owner
+        || kind == "deleteByCut" && range::field_selection(&cx.world, owner) != Some(node)
     {
         return;
     }

@@ -243,7 +243,7 @@ fn data_of(command: Command, value: &str) -> Option<String> {
     }
 }
 
-fn focused_control(cx: &Cx, document: NodeId) -> Option<NodeId> {
+pub(super) fn focused_control(cx: &Cx, document: NodeId) -> Option<NodeId> {
     let tree = cx.world.document.borrow();
     let focused = tree.interaction().focused.filter(|node| tree.owner(*node) == document)?;
     tree.element(focused).is_some_and(Element::is_text_control).then_some(focused)
