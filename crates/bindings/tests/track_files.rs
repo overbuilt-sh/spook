@@ -56,6 +56,23 @@ fn mode_changes_coalesce_per_player_and_rearm_before_dispatch() {
 }
 
 #[test]
+fn track_load_listeners_only_receive_subsequent_membership_events() {
+    let mut page = Page::new("<video></video>", &[("one.vtt", ONE)]);
+    let script = "const media = document.querySelector('video'), list = media.textTracks;
+        const node = document.createElement('track');
+        node.src = 'one.vtt';
+        node.track.mode = 'hidden';
+        list.onaddtrack = e => console.log('first', e.track === node.track);
+        node.onload = () => {
+            console.log('loaded');
+            list.onaddtrack = e => console.log('next', e.track === added);
+            const added = media.addTextTrack('subtitles');
+        };
+        media.append(node)";
+    assert_eq!(page.run(script), "first true\nloaded\nnext true");
+}
+
+#[test]
 fn automatic_selection_notifies_once_and_switches_default_files() {
     let mut page = Page::new("<video></video>", &[("one.vtt", ONE), ("two.vtt", TWO)]);
     let setup = "const media = document.querySelector('video'), list = media.textTracks;
