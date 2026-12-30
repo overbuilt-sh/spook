@@ -556,6 +556,16 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         return slider::press(cx, target, mouse);
     }
     let (Some(node), true) = (new, is_text) else { return };
+    if node == target
+        && cx.world.document.borrow().element(node).is_some_and(Element::is_number_input)
+        && let Some(window) = cx.world.window_for(node)
+    {
+        let [x, y] = place_of(cx, &window);
+        if let Some(up) = window.view.number_step_at(node, mouse.x - x, mouse.y - y) {
+            step_number(cx, node, up);
+            return;
+        }
+    }
     if date::pick(cx, node, offset.unwrap_or(0)) {
         let drag = FieldDrag { node, anchor: FieldAnchor::Date, changed: false };
         cx.world.input.field_drag.set(Some(drag));
@@ -1553,6 +1563,26 @@ fn deletion_range(text: &str, (start, end): (u32, u32), key: &Key) -> (u32, u32)
     (at.min(other), at.max(other))
 }
 
+fn step_number(cx: &mut Cx, node: NodeId, up: bool) -> bool {
+    let document = cx.world.document.borrow();
+    let Some(element) = document.element(node).filter(|e| e.is_number_input()) else { return false };
+    if document.is_disabled(node)
+        || element.attr("readonly").is_some()
+        || element.extra.as_ref().is_some_and(|e| e.composing.is_some())
+    {
+        return false;
+    }
+    let text = forms::editing_value(&document, node);
+    let next = forms::number_step(element, &text, if up { 1.0 } else { -1.0 });
+    drop(document);
+    if let Some(next) = next
+        && let Ok(value) = cx.text(next.into())
+    {
+        change(cx, node, (0, length(&text)), &value, "insertReplacementText");
+    }
+    true
+}
+
 /// What a key does in a text control.
 fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     let (text, (start, end), is_area, readonly) = {
@@ -1574,20 +1604,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         && !modifiers.alt
         && !modifiers.shift
     {
-        let document = cx.world.document.borrow();
-        if let Some(element) = document.element(node).filter(|e| e.is_number_input()) {
-            if readonly || element.extra.as_ref().is_some_and(|e| e.composing.is_some()) {
-                return false;
-            }
-            let direction = if key.key == "ArrowUp" { 1.0 } else { -1.0 };
-            let next = forms::number_step(element, &text, direction);
-            drop(document);
-            if let Some(next) = next
-                && let Ok(value) = cx.text(next.into())
-            {
-                change(cx, node, (0, length(&text)), &value, "insertReplacementText");
-            }
-            return true;
+        if cx.world.document.borrow().element(node).is_some_and(Element::is_number_input) {
+            return step_number(cx, node, key.key == "ArrowUp");
         }
     }
     let line_start = |at: u32| {

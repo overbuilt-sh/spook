@@ -3813,6 +3813,18 @@ impl Embedder for View {
         self.text_offset(node, x as f32, y as f32)
     }
 
+    fn number_step_at(&self, node: NodeId, x: f64, y: f64) -> Option<bool> {
+        let laid = self.lay_out(true);
+        let (fragment, matrix, link) = laid.locate(&self.document.borrow(), node)?;
+        let [a, b, c, d, e, f] = geometry::invert(matrix)?;
+        let [left, top] = laid.movers.on_window(link, self.scroll.get());
+        let (x, y) = (x as f32 - left, y as f32 - top);
+        let (x, y) = (a * x + c * y + e, b * x + d * y + f);
+        let area = controls::stepper(fragment)?;
+        (x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height)
+            .then_some(y < area.y + area.height / 2.0)
+    }
+
     fn slider_at(&self, node: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {
         // The thumb's size also depends on paint-only changes to appearance.
         let laid = self.lay_out(true);
