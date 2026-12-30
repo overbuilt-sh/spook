@@ -89,6 +89,9 @@ pub struct Range {
     pub now: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// Keyboard increment for a native range input.
+    #[serde(default)]
+    pub increment: Option<f64>,
 }
 
 impl Reader<'_> {
@@ -237,22 +240,29 @@ impl Reader<'_> {
             "input" if element.input_type() == "range" => {
                 let slider = Slider::new(element);
                 Range {
-                    now: self.source.host.value(node).parse().ok(),
+                    now: Some(slider.sanitize(&self.source.host.value(node))),
                     min: Some(slider.min),
                     max: Some(slider.max),
+                    increment: Some(slider.increment()),
                 }
             }
             "input" => Range {
                 now: self.source.host.value(node).parse().ok(),
                 min: number("min"),
                 max: number("max"),
+                increment: None,
             },
             "progress" | "meter" => {
                 let min = number("min").filter(|_| element.name == "meter").unwrap_or(0.0);
                 let is_whole = |max: &f64| *max > 0.0 || element.name == "meter";
                 let max = number("max").filter(is_whole).unwrap_or(1.0).max(min);
                 let now = number("value").or((element.name == "meter").then_some(0.0));
-                Range { now: now.map(|now| now.clamp(min, max)), min: Some(min), max: Some(max) }
+                Range {
+                    now: now.map(|now| now.clamp(min, max)),
+                    min: Some(min),
+                    max: Some(max),
+                    increment: None,
+                }
             }
             _ => {
                 let has_end = role != Role::SpinButton;
@@ -262,7 +272,7 @@ impl Reader<'_> {
                     Some((min, max)) => min + (max - min) / 2.0,
                     None => 0.0,
                 });
-                Range { now: number("aria-valuenow").or(middle), min, max }
+                Range { now: number("aria-valuenow").or(middle), min, max, increment: None }
             }
         };
         Some(range)

@@ -695,7 +695,10 @@ impl Outline<'_> {
         if is_pressable(node) && !node.states.has(State::Disabled) {
             actions.push("AXPress");
         }
-        if matches!(node.role, Role::Slider | Role::SpinButton) {
+        if matches!(node.role, Role::Slider | Role::SpinButton)
+            && !node.states.has(State::Disabled)
+            && !node.states.has(State::ReadOnly)
+        {
             actions.extend(["AXIncrement", "AXDecrement"]);
         }
         actions.push("AXScrollToVisible");
@@ -704,7 +707,14 @@ impl Outline<'_> {
 
     pub fn action(self, key: Key, name: &str) -> Option<Act> {
         let step = |sign: f64| {
-            let range = self.0.node(key)?.range?;
+            let node = self.0.node(key)?;
+            if node.states.has(State::Disabled) || node.states.has(State::ReadOnly) {
+                return None;
+            }
+            let range = node.range?;
+            if range.increment.is_some() {
+                return Some(Act::StepRange { increase: sign > 0.0 });
+            }
             let (low, high) = (range.min.unwrap_or(f64::MIN), range.max.unwrap_or(f64::MAX));
             // Nobody says how large the steps are.
             let is_wide = range.min.is_some() && range.max.is_some();
@@ -729,7 +739,12 @@ impl Outline<'_> {
             && !node.states.has(State::Disabled);
         match name {
             "AXFocused" => node.states.has(State::Focusable) || self.kind(key).0 == WEB_AREA,
-            "AXValue" => can_write || node.role == Role::Slider,
+            "AXValue" => {
+                can_write
+                    || node.role == Role::Slider
+                        && !node.states.has(State::Disabled)
+                        && !node.states.has(State::ReadOnly)
+            }
             "AXSelectedTextRange" => is_field(node),
             "AXSelectedTextMarkerRange" => self.kind(key).0 == WEB_AREA,
             _ => false,
