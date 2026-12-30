@@ -60,7 +60,7 @@ pub use html::geolocation::{NoPlace, Place, Seeker};
 pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::loads::allows_auto_sizes;
 pub use html::location::{FragmentTarget, fragment_target};
-pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
+pub use html::markup::{Decoding, Markup, encoding_so_far, escape, read as read_markup};
 pub use html::media::controls as media_controls;
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};

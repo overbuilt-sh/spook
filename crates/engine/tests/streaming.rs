@@ -1740,6 +1740,36 @@ fn a_short_html_prefix_can_declare_its_encoding_before_eof() {
 }
 
 #[test]
+fn a_page_without_an_encoding_shows_before_its_head_ends() {
+    let server = serve_as("text/html", "");
+    let start: &str = Box::leak(format!("<script>ran = 1</script>{}", " ".repeat(1024)).into_boxed_str());
+    let end = "<meta charset=utf-8><body><a href='?é'>café</a>";
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server.page.send(start).unwrap();
+    // Nothing else comes until this ran.
+    wait_for(&mut page, |page| run(page, "self.ran") == "1");
+    assert_eq!(run(&mut page, "document.characterSet"), "windows-1252");
+    server.page.send(end).unwrap();
+    let text = "document.body && document.body.textContent";
+    wait_for(&mut page, |page| run(page, text) == "café");
+    assert_eq!(run(&mut page, "document.characterSet + document.links[0].search"), "UTF-8?%C3%A9");
+    server.page.send("").unwrap();
+
+    let server = serve_as("text/html", "");
+    let mut page = with_frame(&server, "/", "");
+    server.page.send(start).unwrap();
+    wait_for(&mut page, |page| run(page, "f.contentWindow.ran") == "1");
+    // Without anything else, it has the encoding of the page around it.
+    assert_eq!(run(&mut page, "f.contentDocument.characterSet"), "UTF-8");
+    server.page.send("<meta charset=koi8-r><body><a href='?é'>é</a>").unwrap();
+    let text = "f.contentDocument.body && f.contentDocument.body.textContent";
+    wait_for(&mut page, |page| run(page, text) == "ц╘");
+    let state = "f.contentDocument.characterSet + f.contentDocument.links[0].search";
+    assert_eq!(run(&mut page, state), "KOI8-R?%C3%A9");
+}
+
+#[test]
 fn stopping_the_parser_discards_buffered_and_future_markup() {
     let server = serve("");
     let mut page = Page::new(100.0, 100.0);

@@ -4,7 +4,7 @@
 use super::{Cx, Encoding, Load, Markup, Navigated, Request, Response, Window, markup};
 use crate::embedder::Loader;
 use crate::html::feed::Feed;
-use spook_encoding::Decoder;
+use crate::html::markup::Decoding;
 use spook_net::{Event, Loading};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub(crate) struct FrameStream {
 
 struct Body {
     feed: Feed,
-    decoder: Decoder,
+    decoding: Decoding,
     plain: bool,
     navigation: Navigated,
 }
@@ -79,19 +79,19 @@ impl FrameStream {
     /// Called only after the usual embedding, policy and navigation checks.
     pub(super) fn begin(
         &mut self,
-        response: &Response,
+        response: &mut Response,
         around: Option<Encoding>,
         navigation: Navigated,
     ) -> (Markup, Feed) {
-        let (encoding, skip) = spook_encoding::sniff(&response.body)
-            .unwrap_or_else(|| (markup::encoding_of(response, around), 0));
+        let decoding = Decoding::new(response, around);
+        let encoding = decoding.encoding;
         let plain = response.mime_type() == "text/plain";
         let feed = Feed::default();
         if plain {
             feed.push("<pre>\n");
         }
-        let mut body = Body { feed: feed.clone(), decoder: Decoder::new(encoding, false), plain, navigation };
-        body.append(&response.body[skip..], false);
+        let mut body = Body { feed: feed.clone(), decoding, plain, navigation };
+        body.append(&response.body, false);
         self.body = Some(body);
         let content_type = if plain { "text/plain" } else { "text/html" };
         (Markup { encoding, content_type: content_type.to_owned(), text: String::new() }, feed)
@@ -161,7 +161,11 @@ impl FrameStream {
 
 impl Body {
     fn append(&mut self, bytes: &[u8], last: bool) {
-        let text = self.decoder.decode(bytes, last).unwrap_or_default();
+        let before = self.decoding.encoding;
+        let (text, _) = self.decoding.decode(bytes, last, false);
+        if self.decoding.encoding != before {
+            self.feed.set_encoding(self.decoding.encoding);
+        }
         if self.plain {
             self.feed.push(&markup::escape(&text));
             if last {
@@ -177,11 +181,11 @@ impl Body {
 fn a_frame_keeps_the_decoder_across_network_tasks() {
     let url = spook_net::Url::parse("https://example.org/").unwrap();
     let request = Request::get(url.clone(), None);
-    let response = Response::found(url, "text/plain;charset=windows-1252", b"\xef\xbb\xbfA\xc3".to_vec());
+    let mut response = Response::found(url, "text/plain;charset=windows-1252", b"\xef\xbb\xbfA\xc3".to_vec());
     let navigation = Navigated::new(&request, Instant::now(), &response);
     let mut stream =
         FrameStream { id: 1, _loading: None, arrived: None, head: None, body: None, parent: None, size: 0 };
-    let (markup, input) = stream.begin(&response, None, navigation);
+    let (markup, input) = stream.begin(&mut response, None, navigation);
     assert_eq!(markup.encoding, Encoding::Utf8);
     assert_eq!(input.take().0, "<pre>\nA");
     let body = stream.body.as_mut().unwrap();

@@ -1016,6 +1016,16 @@ fn parse(cx: &mut Cx) {
     }
 }
 
+/// Takes the markup that is new, and whether that was all. Its encoding is that
+/// of the document from then on.
+fn take(cx: &Cx, window: &Window, feed: &Feed) -> (String, bool) {
+    if let Some(encoding) = feed.take_encoding() {
+        cx.world.info(window.document.get()).encoding.set(encoding);
+        window.view.set_encoding(encoding);
+    }
+    feed.take()
+}
+
 /// Has the view ask for what comes after a script that the parser waits for:
 /// <https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing>
 fn look_ahead(cx: &Cx) {
@@ -1031,7 +1041,7 @@ fn look_ahead(cx: &Cx) {
         }
         if let Some(feed) = feed.filter(|_| !parser.is_known()) {
             // Whether that is all can wait until the parser gets there.
-            let (text, _) = feed.take();
+            let (text, _) = take(cx, &window, &feed);
             if !text.is_empty() {
                 parser.append(&text);
             }
@@ -1151,7 +1161,7 @@ fn read_more(cx: &mut Cx) -> bool {
         if parser.has_insertion_point() {
             return false;
         }
-        let (text, is_complete) = feed.take();
+        let (text, is_complete) = take(cx, &window, &feed);
         parser.append(&text);
         if is_complete {
             parser.close();

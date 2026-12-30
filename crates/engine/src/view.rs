@@ -174,7 +174,7 @@ pub struct View {
     pub signal: Arc<Signal>,
     network: Network,
     pub url: RefCell<Option<Url>>,
-    pub encoding: Encoding,
+    pub encoding: Cell<Encoding>,
 
     pub viewport: Cell<Viewport>,
     /// The size of the window while this is printed, so that scripts do not see
@@ -432,7 +432,7 @@ impl View {
             signal,
             network,
             url: RefCell::new(url),
-            encoding,
+            encoding: Cell::new(encoding),
             viewport: Cell::new(viewport),
             window: Cell::default(),
             scale: Cell::new(scale),
@@ -778,7 +778,7 @@ impl View {
         let document = self.document.borrow();
         document
             .base(self.root)
-            .and_then(|href| loader::resolve_in(self.encoding, fallback.as_ref(), href))
+            .and_then(|href| loader::resolve_in(self.encoding.get(), fallback.as_ref(), href))
             .filter(|url| {
                 !matches!(url.scheme(), "data" | "javascript") && self.network.policies.would_allow_base(url)
             })
@@ -862,7 +862,7 @@ impl View {
         let is_new = self.is_parsing.get() && self.sheets_seen.get() != document.version();
         if self.sheets_changed.take() || is_new {
             self.sheets_seen.set(document.version());
-            let base = loader::base(&document, self.root, self.url.borrow().as_ref(), self.encoding);
+            let base = loader::base(&document, self.root, self.url.borrow().as_ref(), self.encoding.get());
             let viewport = || self.current_viewport();
             self.sheets.borrow_mut().update(&document, self.root, base.as_ref(), viewport);
         }
@@ -1754,7 +1754,7 @@ impl View {
         detached: Option<&StyleMap>,
         run: impl FnOnce(&Scene, paint::Pictures) -> T,
     ) -> T {
-        let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding);
+        let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, picture, element| {
             let (address, is_shared, is_document) = match picture {
@@ -1775,7 +1775,7 @@ impl View {
                 return None;
             }
             let url = match element {
-                Some(_) => loader::resolve_in(self.encoding, base.as_ref(), plain)?,
+                Some(_) => loader::resolve_in(self.encoding.get(), base.as_ref(), plain)?,
                 None => loader::resolve(base.as_ref(), plain)?,
             };
             let mut source = match (element, &choice) {
@@ -1875,7 +1875,7 @@ impl View {
         images: &mut Images,
     ) -> Option<PictureChoice> {
         let source = |choice: &PictureChoice| {
-            let url = loader::resolve_in(self.encoding, base, link::split(&choice.address).0)?;
+            let url = loader::resolve_in(self.encoding.get(), base, link::split(&choice.address).0)?;
             Some(PictureSource::chosen(document.element(node)?, url, choice))
         };
         self.choices.borrow_mut().of(document, node, self.screen(), images, source)
@@ -3177,7 +3177,7 @@ impl View {
     /// only a fragment always mean the page itself.
     fn with_whole_addresses(&self, value: &str) -> String {
         let base =
-            loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref(), self.encoding);
+            loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref(), self.encoding.get());
         let mut out = String::new();
         let mut rest = value;
         while let Some((before, after)) = rest.split_once("url(\"") {
@@ -3338,7 +3338,8 @@ impl Embedder for View {
             now: self.base(),
             is_final: self.document.borrow().base(self.root).is_some(),
         };
-        let start = |parts| Lookahead::behind(parts, bases.clone(), self.encoding, self.network.clone());
+        let start =
+            |parts| Lookahead::behind(parts, bases.clone(), self.encoding.get(), self.network.clone());
         let is_known = |source: &PictureSource| self.images.borrow().known(source).is_some();
         let (stream, spent) = &mut *self.lookahead.borrow_mut();
         if let Some(parts) = written {
@@ -3350,6 +3351,11 @@ impl Embedder for View {
         if let Some(stream) = stream {
             stream.go_on(&more, screen, spent, &is_known);
         }
+    }
+
+    fn set_encoding(&self, encoding: Encoding) {
+        self.encoding.set(encoding);
+        self.sheets.borrow_mut().set_encoding(encoding);
     }
 
     fn preload_state(&self, request: &Request) -> Option<bool> {
@@ -4453,7 +4459,7 @@ impl Embedder for View {
 
     fn picture_choice(&self, node: NodeId) -> Option<PictureChoice> {
         let document = self.document.borrow();
-        let base = loader::base(&document, self.root, self.url.borrow().as_ref(), self.encoding);
+        let base = loader::base(&document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         self.choice(&document, base.as_ref(), node, &mut self.images.borrow_mut())
     }
 

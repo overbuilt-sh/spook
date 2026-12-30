@@ -7,9 +7,9 @@ use crate::page::{Failure, FailureKind, realm};
 use crate::prefetch::Arriving;
 use crate::sheets::{self, LoadedSheet};
 use crate::source::{self, page_of};
-use spook_bindings::{Feed, Markup, encoding_so_far, escape, read_markup};
+use spook_bindings::{Decoding, Feed, Markup, encoding_so_far, escape, read_markup};
 use spook_dom::{Document, NodeId};
-use spook_encoding::{Decoder, Encoding};
+use spook_encoding::Encoding;
 use spook_net::{Error, Event, Files, Navigated, Place, Request, Response, Url};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -283,7 +283,7 @@ fn stream(
     let content_type = if plain { "text/plain" } else { "text/html" };
     let mut ahead = Lookahead::new(Some(response.url.clone()), Encoding::Utf8, network.clone());
     ahead.links(&response);
-    let mut decoder: Option<(Encoding, Decoder)> = None;
+    let mut decoding: Option<Decoding> = None;
     // What was read before anyone needed it.
     let mut markup = String::new();
     let mut feed: Option<Feed> = None;
@@ -302,16 +302,25 @@ fn stream(
             show(failed(&response.url, error, network));
             return;
         }
-        let first = decoder.is_none();
-        if first && let Some(encoding) = encoding_so_far(&response, end.is_some()) {
-            let start = spook_encoding::sniff(&response.body).map_or(0, |(_, length)| length);
-            response.body.drain(..start);
-            decoder = Some((encoding, Decoder::new(encoding, false)));
-            ahead.set_encoding(encoding);
+        let first = decoding.is_none();
+        if first && encoding_so_far(&response, end.is_some()).is_some() {
+            let new = decoding.insert(Decoding::new(&mut response, None));
+            ahead.set_encoding(new.encoding);
         }
-        let Some((encoding, decoder)) = &mut decoder else { continue };
+        let Some(decoding) = &mut decoding else { continue };
         started = started.or_else(|| Some(Instant::now()));
-        let mut text = decoder.decode(&response.body, end.is_some()).unwrap_or_default();
+        let encoding = decoding.encoding;
+        let (mut text, is_all) = decoding.decode(&response.body, end.is_some(), feed.is_none());
+        if is_all {
+            markup.clear();
+            ahead = Lookahead::new(Some(response.url.clone()), decoding.encoding, network.clone());
+        }
+        if decoding.encoding != encoding {
+            ahead.set_encoding(decoding.encoding);
+            if let Some(feed) = &feed {
+                feed.set_encoding(decoding.encoding);
+            }
+        }
         response.body.clear();
         // Both the speculative parser and the live one must see only literal
         // text, even when a tag or character reference spans several reads.
@@ -344,7 +353,7 @@ fn stream(
                 url: Some(response.url.clone()),
                 content: Content::Arriving(new.reader(loading.take().expect("first show"))),
                 content_type: content_type.to_owned(),
-                encoding: *encoding,
+                encoding: decoding.encoding,
                 referrer: String::new(),
                 last_modified: None,
                 refresh: refresh.clone(),
@@ -367,7 +376,7 @@ fn stream(
             wake();
         }
         None => {
-            let encoding = decoder.map_or(Encoding::Utf8, |(encoding, _)| encoding);
+            let encoding = decoding.map_or(Encoding::Utf8, |decoding| decoding.encoding);
             let url = Some(response.url.clone());
             let failure = says_nothing(&response, if plain { size == 0 } else { markup.is_empty() });
             let loaded = finish(ahead, markup, url, content_type.to_owned(), encoding, network, refresh);

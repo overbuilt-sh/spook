@@ -1486,7 +1486,7 @@ impl Page {
         if let Some(scripts) = &self.shown.scripts {
             return scripts.world.resolve(view.root, &href);
         }
-        loader::resolve_in(view.encoding, view.base().as_ref(), &href)
+        loader::resolve_in(view.encoding.get(), view.base().as_ref(), &href)
     }
 
     /// The first answer for the element at a point or one around it.
@@ -2259,7 +2259,7 @@ impl Shown {
 
     fn scripts(&mut self) -> &mut Scripts {
         if self.scripts.is_none() {
-            let encoding = self.view.encoding;
+            let encoding = self.view.encoding.get();
             let origin = Origin { encoding, ..origin(self.view.url.borrow().as_ref(), self.view.policies()) };
             self.start_scripts(origin, Input::None);
         }

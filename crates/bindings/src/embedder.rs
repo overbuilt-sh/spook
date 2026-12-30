@@ -529,6 +529,10 @@ pub trait Embedder {
     /// it waits for a script. `None` says that the parser is done.
     fn look_ahead(&self, _ahead: Option<spook_html::Ahead>) {}
 
+    /// The head of the document named another encoding than its start seemed to
+    /// have.
+    fn set_encoding(&self, _encoding: spook_encoding::Encoding) {}
+
     /// Whether that worked, or `None` while it is on its way.
     fn preload_state(&self, _request: &Request) -> Option<bool> {
         Some(false)

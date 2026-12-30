@@ -1119,7 +1119,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             let markup = match stream {
                 Some(stream) => {
                     let load = Navigated::new(&asked, started, &response);
-                    let (markup, input) = stream.begin(&response, around, load.clone());
+                    let (markup, input) = stream.begin(&mut response, around, load.clone());
                     feed = Some((stream.id, input, load));
                     markup
                 }
