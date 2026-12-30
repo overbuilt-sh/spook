@@ -12,6 +12,7 @@ use spook_accessibility::{
 use spook_bindings::{
     Assist, Embedder, World, assist, default_of, editing_value, labeled_control, linked_elements, takes_focus,
 };
+use spook_dom::forms::date::DateEdit;
 use spook_dom::{Document, Namespace, NodeId};
 use spook_net::Url;
 use std::rc::{Rc, Weak};
@@ -42,6 +43,7 @@ impl PartialEq for ReadFrom {
 
 struct Surroundings<'a> {
     view: &'a View,
+    laid: &'a Laid,
     document: &'a Document,
     /// Pages without scripts have none.
     world: Option<&'a World>,
@@ -50,6 +52,7 @@ struct Surroundings<'a> {
 impl Host for Surroundings<'_> {
     fn takes_focus(&self, node: NodeId) -> bool {
         takes_focus(self.document, node)
+            || self.laid.movers.of_node(node).is_some_and(|(_, region)| region.allows_user_scroll())
     }
 
     fn linked(&self, node: NodeId, attribute: &str) -> Option<Vec<NodeId>> {
@@ -66,6 +69,9 @@ impl Host for Surroundings<'_> {
     }
 
     fn value(&self, node: NodeId) -> String {
+        if let Some(date) = self.document.element(node).and_then(DateEdit::get) {
+            return date.shown();
+        }
         editing_value(self.document, node)
     }
 
@@ -114,7 +120,28 @@ impl Host for Surroundings<'_> {
         let field =
             focused.and_then(|node| self.document.element(node)).filter(|field| field.is_text_control());
         if let (Some(node), Some(field)) = (focused, field) {
+            if let Some(date) = DateEdit::get(field) {
+                let (start, end) = date.selection(date.shown().len());
+                return Some([(node, start as u32), (node, end as u32)]);
+            }
             let (start, end) = field.extra.as_ref().map_or((0, 0), |extra| extra.selection);
+            if field.is_html("input") && field.input_type() == "password" {
+                // Each mask is one character even when the underlying
+                // character occupies two UTF-16 units. Only pass counts on.
+                let value = editing_value(self.document, node);
+                return Some([start, end.max(start)].map(|offset| {
+                    let mut units = 0;
+                    let mut masks = 0;
+                    for c in value.chars() {
+                        if units >= offset {
+                            break;
+                        }
+                        units += c.len_utf16() as u32;
+                        masks += 1;
+                    }
+                    (node, masks)
+                }));
+            }
             return Some([(node, start), (node, end.max(start))]);
         }
         let (start, end) = self.view.selected_range()?;
@@ -126,10 +153,10 @@ impl View {
     /// Calls `run` with what tells roles and names in this document.
     fn with_reader<T>(&self, world: Option<&World>, run: impl FnOnce(&Reader) -> T) -> T {
         // Everything has to be up to date before it is borrowed.
-        self.laid();
+        let laid = self.laid();
         let document = &*self.document.borrow();
         self.with_styled(|styles, counter_styles| {
-            let host = Surroundings { view: self, document, world };
+            let host = Surroundings { view: self, laid: &laid, document, world };
             run(&Reader::new(Source { document, root: self.root, styles, counter_styles, host: &host }))
         })
     }
@@ -269,8 +296,24 @@ impl Page {
                 return Some((node, source_of(&known.name, source, spot.at)));
             }
             if document.element(node)?.is_text_control() {
-                let is_secret = known.states.has(State::Protected);
-                let source = if is_secret { known.value.clone() } else { editing_value(&document, node) };
+                let field = document.element(node)?;
+                let secret = field.is_html("input") && field.input_type() == "password";
+                if secret != known.states.has(State::Protected) {
+                    return None;
+                }
+                if secret {
+                    let units = editing_value(&document, node)
+                        .chars()
+                        .take(spot.at as usize)
+                        .map(|c| c.len_utf16() as u32)
+                        .sum();
+                    return Some((node, units));
+                }
+                let source = if DateEdit::get(field).is_some() {
+                    known.value.clone()
+                } else {
+                    editing_value(&document, node)
+                };
                 return Some((node, source_of(&known.value, &source, spot.at)));
             }
             // Nothing is in it yet.

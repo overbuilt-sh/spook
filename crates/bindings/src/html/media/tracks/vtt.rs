@@ -3,9 +3,12 @@
 use super::cues;
 use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+use spook_dom::NodeId;
 use spook_html::webvtt;
 use spook_js::{JsResult, JsString, Tracer, Value};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::{Rc, Weak};
 
 /// A Web IDL enum attribute. Assigning an unknown keyword leaves it alone.
 struct Keyword {
@@ -24,8 +27,14 @@ impl Keyword {
 
     fn set(&self, cx: &mut Cx) -> JsResult {
         let text = cx.string(0)?;
-        if let Some(choice) = self.choices.iter().copied().find(|choice| *choice == text) {
-            self.value.set(choice);
+        let Some(choice) = self.choices.iter().copied().find(|choice| *choice == text) else {
+            return Ok(Value::Undefined);
+        };
+        let old = self.value.replace(choice);
+        if old != choice
+            && let Some(cue) = cx.state_of::<Cue>(cx.this)
+        {
+            cue.redraw(cx);
         }
         Ok(Value::Undefined)
     }
@@ -50,7 +59,9 @@ fn set_auto(cx: &mut Cx, field: fn(&Cue) -> &Cell<Option<f64>>, is_percent: bool
         return cx.type_error("Expected a number or 'auto'");
     };
     let cue = cx.state::<Cue>()?;
-    field(&cue).set(value);
+    if field(&cue).replace(value) != value {
+        cue.redraw(cx);
+    }
     Ok(Value::Undefined)
 }
 
@@ -79,7 +90,7 @@ pub(super) struct Cue {
     position_align: Keyword,
     size: Cell<f64>,
     align: Keyword,
-    text: RefCell<JsString>,
+    pub(super) text: RefCell<JsString>,
 }
 
 impl State for Cue {
@@ -151,6 +162,47 @@ fn new_cue(cx: &mut Cx) -> JsResult {
 }
 
 impl Cue {
+    pub(super) fn caption_region(
+        &self,
+        cx: &Cx,
+        node: NodeId,
+        subscriptions: &mut Vec<Subscription>,
+    ) -> Option<webvtt::CaptionRegion> {
+        let object = self.region.get();
+        let identity = object.as_object()?.to_bits();
+        let region = cx.state_of::<Region>(object)?;
+        region.subscribe(node, subscriptions);
+        Some(webvtt::CaptionRegion {
+            identity,
+            width: region.width.get(),
+            lines: region.lines.get(),
+            region_anchor: [region.region_x.get(), region.region_y.get()],
+            viewport_anchor: [region.viewport_x.get(), region.viewport_y.get()],
+        })
+    }
+
+    pub(super) fn settings(&self) -> webvtt::Settings {
+        webvtt::Settings {
+            region: None,
+            vertical: self.vertical.value.get(),
+            snap_to_lines: self.snap.get(),
+            line: self.line.get(),
+            line_align: self.line_align.value.get(),
+            position: self.position.get(),
+            position_align: self.position_align.value.get(),
+            size: self.size.get(),
+            align: self.align.value.get(),
+        }
+    }
+
+    fn redraw(&self, cx: &mut Cx) {
+        if let Some(track) = cx.state_of::<super::Track>(self.track.get())
+            && track.mode.get() == "showing"
+        {
+            super::timeline::redraw(cx, &track);
+        }
+    }
+
     fn new(document: Value, start: f64, end: f64, text: JsString, settings: webvtt::Settings) -> Self {
         Self {
             document,
@@ -203,7 +255,11 @@ pub const VTT_CUE: Interface =
                 if !region.is_nullish() && !cx.is(region, "VTTRegion") {
                     return cx.type_error("Expected a VTTRegion or null");
                 }
-                cx.state::<Cue>()?.region.set(if region.is_nullish() { Value::Null } else { region });
+                let cue = cx.state::<Cue>()?;
+                let region = if region.is_nullish() { Value::Null } else { region };
+                if cue.region.replace(region) != region {
+                    cue.redraw(cx);
+                }
                 Ok(Value::Undefined)
             },
         ),
@@ -212,7 +268,11 @@ pub const VTT_CUE: Interface =
             "snapToLines",
             |cx| Ok(cx.state::<Cue>()?.snap.get().into()),
             |cx| {
-                cx.state::<Cue>()?.snap.set(cx.bool(0));
+                let cue = cx.state::<Cue>()?;
+                let snap = cx.bool(0);
+                if cue.snap.replace(snap) != snap {
+                    cue.redraw(cx);
+                }
                 Ok(Value::Undefined)
             },
         ),
@@ -232,7 +292,11 @@ pub const VTT_CUE: Interface =
             "size",
             |cx| Ok(cx.state::<Cue>()?.size.get().into()),
             |cx| {
-                cx.state::<Cue>()?.size.set(percentage(cx)?);
+                let size = percentage(cx)?;
+                let cue = cx.state::<Cue>()?;
+                if cue.size.replace(size) != size {
+                    cue.redraw(cx);
+                }
                 Ok(Value::Undefined)
             },
         ),
@@ -245,14 +309,31 @@ pub const VTT_CUE: Interface =
             },
             |cx| {
                 let text = cx.vm.to_js_string(cx.arg(0))?;
-                cx.state::<Cue>()?.text.replace(text);
+                let cue = cx.state::<Cue>()?;
+                cue.text.replace(text);
+                cue.redraw(cx);
                 Ok(Value::Undefined)
             },
         ),
         Method("getCueAsHTML", 0, as_html),
     ]);
 
+/// Owned by one displayed sample. Neither end roots a JS object.
+pub(super) struct Subscription {
+    region: Weak<Region>,
+    node: NodeId,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(region) = self.region.upgrade() {
+            region.viewers.borrow_mut().remove(&self.node);
+        }
+    }
+}
+
 pub(super) struct Region {
+    viewers: RefCell<BTreeSet<NodeId>>,
     id: RefCell<JsString>,
     width: Cell<f64>,
     lines: Cell<u32>,
@@ -266,12 +347,14 @@ pub(super) struct Region {
 impl State for Region {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.add_bytes(size_of::<Self>() + self.id.borrow().len() * 2);
+        tracer.add_bytes(self.viewers.borrow().len() * size_of::<NodeId>());
     }
 }
 
 impl From<webvtt::Region> for Region {
     fn from(source: webvtt::Region) -> Self {
         Self {
+            viewers: RefCell::default(),
             id: RefCell::new(JsString::from(source.id.as_str())),
             width: Cell::new(source.width),
             lines: Cell::new(source.lines),
@@ -284,10 +367,28 @@ impl From<webvtt::Region> for Region {
     }
 }
 
+impl Region {
+    fn subscribe(self: &Rc<Self>, node: NodeId, subscriptions: &mut Vec<Subscription>) {
+        if self.viewers.borrow_mut().insert(node) {
+            subscriptions.push(Subscription { region: Rc::downgrade(self), node });
+        }
+    }
+
+    fn redraw(&self, cx: &mut Cx) {
+        // Queueing can allocate and collect another viewer's timeline.
+        let nodes: Vec<_> = self.viewers.borrow().iter().copied().collect();
+        for node in nodes {
+            super::timeline::redraw_video(cx, node);
+        }
+    }
+}
+
 fn set_region(cx: &mut Cx, field: fn(&Region) -> &Cell<f64>) -> JsResult {
     let number = percentage(cx)?;
     let region = cx.state::<Region>()?;
-    field(&region).set(number);
+    if field(&region).replace(number) != number {
+        region.redraw(cx);
+    }
     Ok(Value::Undefined)
 }
 
@@ -311,7 +412,11 @@ pub const REGION: Interface = interface("VTTRegion")
             "lines",
             |cx| Ok(cx.state::<Region>()?.lines.get().into()),
             |cx| {
-                cx.state::<Region>()?.lines.set(cx.ulong(0)?);
+                let lines = cx.ulong(0)?;
+                let region = cx.state::<Region>()?;
+                if region.lines.replace(lines) != lines {
+                    region.redraw(cx);
+                }
                 Ok(Value::Undefined)
             },
         ),
@@ -337,3 +442,41 @@ pub const REGION: Interface = interface("VTTRegion")
         ),
         Attr("scroll", |cx| cx.state::<Region>()?.scroll.get(cx), |cx| cx.state::<Region>()?.scroll.set(cx)),
     ]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_viewers_follow_live_samples_under_churn() {
+        let regions = [(); 8].map(|_| Rc::new(Region::from(webvtt::Region::default())));
+        let mut samples: Vec<_> = (0..128).map(|_| Vec::new()).collect();
+        for generation in 0..64_u64 {
+            for (index, sample) in samples.iter_mut().enumerate() {
+                sample.clear();
+                let node = NodeId::from_bits((generation << 32) | index as u64);
+                let region = &regions[(generation as usize + index) % regions.len()];
+                for _ in 0..webvtt::MAX_CAPTION_ROWS {
+                    region.subscribe(node, sample);
+                }
+                assert_eq!(sample.len(), 1);
+            }
+            for region in &regions {
+                assert_eq!(region.viewers.borrow().len(), 16);
+            }
+        }
+        drop(samples);
+        for region in regions {
+            assert!(region.viewers.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_live_sample_does_not_keep_a_discarded_region_alive() {
+        let mut sample = Vec::new();
+        let region = Rc::new(Region::from(webvtt::Region::default()));
+        region.subscribe(NodeId::from_bits(1), &mut sample);
+        drop(region);
+        assert!(sample[0].region.upgrade().is_none());
+    }
+}
