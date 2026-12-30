@@ -2502,6 +2502,13 @@ fn columns_without_a_height_fill_the_first_one() {
 }
 
 #[test]
+fn large_first_margins_end_with_the_column() {
+    let css = format!("{COLUMNS} #m{{columns:4;width:400px}} #t{{margin-top:200px;height:150px}}");
+    let body = "<div id=m><div id=t></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 100.0], [200.0, 0.0, 100.0, 50.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

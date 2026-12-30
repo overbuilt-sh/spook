@@ -1233,6 +1233,13 @@ impl<'a> Planner<'a> {
                     before = before.map(|before| Before { bottom: before.bottom.max(y - above), ..before });
                 }
             }
+            if before.is_none() && !is_float && self.floats.is_empty() {
+                // Margins end with the column.
+                let edge = top + fragment.breaking.as_ref().map_or(0.0, |breaking| breaking.edges[0]);
+                if y > edge + SLACK && y > self.next(edge) - SLACK {
+                    y = self.next(edge);
+                }
+            }
             let start = y;
             let stacks = fragment.breaking.as_ref().is_none_or(|breaking| breaking.stacks);
             let is_forced_float = is_float && (self.rules.is_forced)(child.style.breaks.before);
@@ -1267,7 +1274,8 @@ impl<'a> Planner<'a> {
             } else {
                 if before.is_none() && !is_float {
                     // It cannot be cut off from the start of the box.
-                    self.tallest = self.tallest.max(y - top + self.lead(child));
+                    let gap = if self.cuts.index(y) == self.cuts.index(top) { y - top } else { 0.0 };
+                    self.tallest = self.tallest.max(gap + self.lead(child));
                 }
                 if let Some(before) = before.filter(|_| !stacks) {
                     // Gaps end with the column, but margins of items do not.
