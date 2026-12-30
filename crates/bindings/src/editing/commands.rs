@@ -208,12 +208,15 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
         }
         _ if command.is_general() => true,
         Command::Look(Look::Link | Look::Unlink) => can_edit_links(cx, document),
+        Command::List(_) => {
+            formatting_host(cx, document).is_some()
+                && Editor::new(cx, document).is_some_and(|editor| editor.can_toggle_list())
+        }
         Command::Look(_)
         | Command::RemoveFormat
         | Command::FormatBlock
         | Command::Indent
         | Command::Outdent
-        | Command::List(_)
         | Command::Justify(_) => formatting_host(cx, document).is_some(),
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
