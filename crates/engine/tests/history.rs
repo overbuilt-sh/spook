@@ -351,6 +351,57 @@ fn fragment_scroll_is_visible_before_script_returns() {
 }
 
 #[test]
+fn scroll_restoration_is_copied_on_push_replace_and_fragment_navigation() {
+    let mut page = load("/start");
+    let modes = page
+        .evaluate(
+            "history.scrollRestoration = 'manual';
+             history.pushState(1, '', '/pushed');
+             log.push(history.scrollRestoration);
+             history.replaceState(2, '', '/edited');
+             log.push(history.scrollRestoration);
+             location.hash = 'next';
+             log.push(history.scrollRestoration);
+             history.scrollRestoration = 'auto';
+             log.join()",
+        )
+        .unwrap();
+    assert_eq!(modes, "manual,manual,manual");
+    page.wait();
+    let state = "location.pathname + location.hash + ':' + history.scrollRestoration";
+    page.go_back();
+    expect(&mut page, state, "/edited:manual");
+    page.evaluate("history.scrollRestoration = 'auto'").unwrap();
+    page.go_back();
+    expect(&mut page, state, "/start:manual");
+    page.go_forward();
+    expect(&mut page, state, "/edited:auto");
+    page.go_forward();
+    expect(&mut page, state, "/edited#next:auto");
+}
+
+#[test]
+fn popstate_replacement_can_take_over_scroll_restoration_at_the_same_url() {
+    let mut page = load("/start");
+    page.evaluate("document.body.style.height = '3000px'; scrollTo(0, 120)").unwrap();
+    page.evaluate("history.pushState(1, '', '/next')").unwrap();
+    page.wait();
+    page.evaluate(
+        "scrollTo(0, 400);
+         onpopstate = () => {
+             history.replaceState(2, '');
+             history.scrollRestoration = 'manual';
+             scrollTo(0, 250);
+         }; 0",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    let state = "[location.pathname, history.state, history.scrollRestoration, scrollY].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "/start,2,manual,250");
+}
+
+#[test]
 fn scroll_restoration_belongs_to_the_destination_entry() {
     let mut page = load("/top");
     page.evaluate("document.body.style.height='3000px'; history.scrollRestoration='manual'; scrollTo(0,120)")

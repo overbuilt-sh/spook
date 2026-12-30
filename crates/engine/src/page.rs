@@ -581,7 +581,14 @@ impl Page {
             }
             measure(Stage::Script, || traversed(vm, world, past));
         }
-        if !is_same && !place.manual_scroll.get() {
+        // A popstate handler can replace the entry (even at the same URL)
+        // before follow() receives the new entry and its restoration mode.
+        if !is_same
+            && !place.manual_scroll.get()
+            && self.shown.scripts.as_ref().is_none_or(|scripts| {
+                scripts.world.main().entries.current().is_some_and(|entry| entry.id == place.id)
+            })
+        {
             self.shown.view.set_scroll(scroll);
         }
         self.signal.wake();
