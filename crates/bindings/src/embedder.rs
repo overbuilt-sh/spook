@@ -852,6 +852,11 @@ pub trait Embedder {
         None
     }
 
+    /// True for the upper half of a native number stepper, false for the lower.
+    fn number_step_at(&self, _node: NodeId, _x: f64, _y: f64) -> Option<bool> {
+        None
+    }
+
     /// Position from the minimum end of a slider, and the thumb's hit radius,
     /// both as fractions of its travel. A drag can continue past either end.
     fn slider_at(&self, _node: NodeId, _x: f64, _y: f64) -> Option<(f64, f64)> {

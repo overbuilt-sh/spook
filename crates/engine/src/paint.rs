@@ -519,8 +519,9 @@ impl<'a> Painter<'a, '_> {
     fn inside(&mut self, parent: Placed<'a>) -> ([f32; 2], Around) {
         let Placed { fragment, x, y, mut around } = parent;
         if let Some(clip) = fragment.clip() {
+            let rect = controls::text_clip(self.document, fragment, clip.rect);
             around.flow =
-                Some(self.clip(fragment, Part::Content, around.flow, clip.rect.translate(x, y), clip.radii));
+                Some(self.clip(fragment, Part::Content, around.flow, rect.translate(x, y), clip.radii));
         }
         // The editor positions the value and caret together.
         if let Some(scroller) = self.movers.scroller(fragment)
@@ -1262,7 +1263,7 @@ impl<'a> Painter<'a, '_> {
                     fragment,
                     Part::Content,
                     around.flow,
-                    clip.rect.translate(placed.x, placed.y),
+                    controls::text_clip(self.document, fragment, clip.rect).translate(placed.x, placed.y),
                     clip.radii,
                 )
             });

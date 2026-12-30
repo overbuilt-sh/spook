@@ -677,6 +677,36 @@ fn range_slider_listeners_can_redirect_focus_reset_disable_or_remove_the_control
 }
 
 #[test]
+fn number_stepper_follows_direction_bounds_and_cancelation() {
+    let mut page = load(
+        "<input id=n type=number min=0 max=2 value=1 style='box-sizing:border-box;width:120px;height:32px'>",
+    );
+    run(
+        &mut page,
+        "let log=[]; for(const name of ['beforeinput','input','change'])
+        n.addEventListener(name,e=>log.push(e.type+':'+n.value))",
+    );
+    page.click(110.0, 8.0);
+    page.click(110.0, 8.0);
+    assert_eq!(run(&mut page, "log.splice(0).join()"), "beforeinput:1,input:2,change:2");
+    page.click(110.0, 24.0);
+    assert_eq!(run(&mut page, "log.splice(0).join()"), "beforeinput:2,input:1,change:1");
+    run(&mut page, "n.onbeforeinput=e=>e.preventDefault()");
+    page.click(110.0, 8.0);
+    assert_eq!(run(&mut page, "log.splice(0).join()"), "beforeinput:1");
+    run(&mut page, "n.onbeforeinput=null;n.dir='rtl'");
+    page.click(10.0, 24.0);
+    assert_eq!(run(&mut page, "log.splice(0).join()"), "beforeinput:1,input:0,change:0");
+    for script in
+        ["n.readOnly=true", "n.readOnly=false;n.disabled=true", "n.disabled=false;n.style.appearance='none'"]
+    {
+        run(&mut page, script);
+        page.click(10.0, 8.0);
+        assert_eq!(run(&mut page, "n.value+':'+log.length"), "0:0");
+    }
+}
+
+#[test]
 fn keyboard_number_steps_commit_each_change_without_repeating_on_exit() {
     let mut page = load(
         "<form id=f><input id=n name=amount type=number min=-2 max=0.95 step=0.1 value=0.8>

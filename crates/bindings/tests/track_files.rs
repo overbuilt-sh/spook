@@ -38,6 +38,73 @@ fn track_membership_events_preserve_transient_moves_and_identity() {
 }
 
 #[test]
+fn live_track_order_keeps_script_tracks_last_and_reports_only_membership_transitions() {
+    let mut page = Page::new("<video></video><audio></audio>", &[]);
+    let setup = "const v = document.querySelector('video'), other = document.querySelector('audio');
+        const list = v.textTracks, order = () => [...list].map(t => t.label).join('');
+        const make = label => { const t = document.createElement('track'); t.label = label; return t };
+        const a = make('a'), b = make('b'), c = make('c');
+        list.onaddtrack = list.onremovetrack = e => console.log(e.type, e.track.label, order());
+        other.textTracks.onaddtrack = e => console.log('other', e.track === a.track);
+        const x = v.addTextTrack('metadata', 'x');
+        v.append(a, b);
+        const y = v.addTextTrack('subtitles', 'y');
+        v.insertBefore(c, b);
+        console.log(order(), list[3] === x, list[4] === y)";
+    assert_eq!(
+        page.run(setup),
+        "acbxy true true\naddtrack x acbxy\naddtrack a acbxy\naddtrack b acbxy\n\
+         addtrack y acbxy\naddtrack c acbxy"
+    );
+    assert_eq!(page.run("v.moveBefore(b, a); console.log(order(), list[0] === b.track)"), "bacxy true");
+    assert_eq!(page.run("v.insertBefore(c, b)"), "removetrack c cbaxy\naddtrack c cbaxy");
+    assert_eq!(page.run("other.moveBefore(a, null)"), "removetrack a cbxy\nother true");
+    assert!(page.host.seen.borrow().is_empty());
+}
+
+#[test]
+fn membership_tasks_follow_adoption_and_skip_a_discarded_list() {
+    let mut page = Page::new("<iframe srcdoc='<video></video><audio></audio>'></iframe>", &[]);
+    let script = "const frame = document.querySelector('iframe'), doc = frame.contentDocument;
+        const video = doc.querySelector('video'), audio = doc.querySelector('audio');
+        const list = video.textTracks, t = doc.createElement('track'), track = t.track;
+        list.onaddtrack = list.onremovetrack = e => console.log(e.type, e.target === list,
+            e.track === track ? 'element' : e.track.label, list.length);
+        audio.textTracks.onaddtrack = () => console.log('stale');
+        video.append(t); t.remove();
+        audio.addTextTrack('metadata', 'discarded');
+        video.addTextTrack('metadata', 'first');
+        document.body.appendChild(document.adoptNode(video));
+        frame.remove();
+        video.addTextTrack('captions', 'second')";
+    turn(&mut page, script);
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(
+        page.log(),
+        "addtrack true element 2\nremovetrack true element 2\naddtrack true first 2\naddtrack true second 2"
+    );
+}
+
+#[test]
+fn closing_a_frame_in_addtrack_invalidates_later_membership_tasks() {
+    let mut page = Page::new("<iframe srcdoc='<video></video>'></iframe><video></video>", &[]);
+    let script = "const frame = document.querySelector('iframe');
+        const child = frame.contentDocument.querySelector('video');
+        const parentVideo = document.querySelector('video');
+        const t = document.createElement('track');
+        child.textTracks.onaddtrack = e => {
+            console.log('first', e.track === t.track);
+            frame.remove();
+            parentVideo.addTextTrack('metadata', 'live');
+        };
+        child.textTracks.onremovetrack = () => console.log('stale');
+        parentVideo.textTracks.onaddtrack = e => console.log(e.track.label);
+        child.append(t); t.remove()";
+    assert_eq!(page.run(script), "first true\nlive");
+}
+
+#[test]
 fn mode_changes_coalesce_per_player_and_rearm_before_dispatch() {
     let script = "const a = document.createElement('video'), b = document.createElement('video');
         const first = a.addTextTrack('captions'), other = a.addTextTrack('metadata');
