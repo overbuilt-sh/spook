@@ -1059,6 +1059,14 @@ fn new_elements(cx: &Cx, document: NodeId) -> Vec<NodeId> {
 fn find_new(cx: &mut Cx, document: NodeId) {
     let new = new_elements(cx, document);
     policy::find_new(cx, document, &new);
+    // Queue image selection before the parser's pre-script checkpoint.
+    // A following script can then resume a deferred lazy request without
+    // turning it into a new load blocker. At EOF this remains idempotent.
+    for &node in &new {
+        if cx.world.document.borrow().element(node).is_some_and(|e| e.is_html("img")) {
+            super::loads::image_connected(cx, node);
+        }
+    }
     super::custom_elements::upgrade_all(cx, &new);
     super::custom_elements::parser_added(cx, document, &new);
     super::navigable::find_containers(cx, &new);
@@ -1279,7 +1287,8 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
     for (node, name) in found {
         match name.as_str() {
             "body" | "frameset" => _ = cx.wrap(node),
-            "img" | "image" | "feImage" | "use" | "input" => super::loads::image_changed(cx, node),
+            "img" => super::loads::image_connected(cx, node),
+            "image" | "feImage" | "use" | "input" => super::loads::image_changed(cx, node),
             "link" => super::loads::link_changed(cx, node),
             _ => super::loads::style_changed(cx, node),
         }

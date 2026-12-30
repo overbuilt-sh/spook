@@ -61,10 +61,12 @@ struct CueBox {
 impl CueBox {
     fn visible(&self) -> Option<Area> {
         let [x, top, width, height] = self.placed?;
-        let Some([_, y, _, h]) = self.region_clip else { return self.placed };
+        let Some([rx, y, w, h]) = self.region_clip else { return self.placed };
+        let left = x.max(rx);
+        let right = (x + width).min(rx + w);
         let start = top.max(y);
         let end = (top + height).min(y + h);
-        (end > start).then_some([x, start, width, end - start])
+        (right > left && end > start).then_some([left, start, right - left, end - start])
     }
 }
 
@@ -387,7 +389,7 @@ impl Span {
         Self::anchored(settings, cue.rtl[0], width)
     }
 
-    fn anchored(settings: &Settings, rtl: bool, width: f32) -> Self {
+    fn position(settings: &Settings, rtl: bool) -> (f64, f64) {
         let align = settings.align;
         let auto = match settings.align {
             "left" => 0.0,
@@ -401,6 +403,11 @@ impl Span {
             "center" => 0.5,
             _ => f64::from(Self::alignment(align, rtl)),
         };
+        (position, anchor)
+    }
+
+    fn anchored(settings: &Settings, rtl: bool, width: f32) -> Self {
+        let (position, anchor) = Self::position(settings, rtl);
         let maximum = if anchor == 0.0 {
             1.0 - position
         } else if anchor == 1.0 {
@@ -412,7 +419,15 @@ impl Span {
         // 40% produce the same edge for collision and distance comparisons.
         let size = (settings.size / 100.0).min(maximum);
         let left = ((position - size * anchor) * f64::from(width)) as f32;
-        Self { left, width: (size * f64::from(width)) as f32, align }
+        Self { left, width: (size * f64::from(width)) as f32, align: settings.align }
+    }
+
+    // WebVTT §7: region children stretch to the region width. Position
+    // offsets that box after layout; only ordinary cues use maximum size.
+    fn in_region(settings: &Settings, rtl: bool, [x, _, width, height]: Area) -> Self {
+        let (position, anchor) = Self::position(settings, rtl);
+        let left = x + ((position - anchor) * f64::from(width)) as f32;
+        Self { left, width: if height > 0.0 { width } else { 0.0 }, align: settings.align }
     }
 
     /// Never walk from a script-supplied offscreen line.
@@ -604,17 +619,10 @@ impl Lines {
             let formatted = formatted(raw, whitespace(root));
             let cue = formatted.as_ref();
             let region_clip = cue.region.map(|region| geometry.region(region));
-            let mut span = Span::anchored(&cue.settings, cue.rtl[0], region_clip.map_or(width, |r| r[2]));
-            if let Some([x, _, w, h]) = region_clip {
-                if cue.settings.position.is_none() {
-                    span.left = 0.0;
-                    span.width = w;
-                }
-                span.left += x;
-                if h <= 0.0 {
-                    span.width = 0.0;
-                }
-            }
+            let span = match region_clip {
+                Some(region) => Span::in_region(&cue.settings, cue.rtl[0], region),
+                None => Span::anchored(&cue.settings, cue.rtl[0], width),
+            };
             let limit = if region_clip.is_some() { remaining } else { remaining.min(capacity) };
             let local_font;
             let face = if root.weight.is_some() || root.slant.is_some() {
@@ -839,9 +847,10 @@ impl Lines {
                     };
                     let fits =
                         choices.partition_point(|&end| full.prefix_width(fonts, font, &rest[..end]) <= width);
-                    if fits == 0 {
-                        return Vec::new();
-                    }
+                    // break-word cannot split a grapheme or ruby pair.
+                    // Let one indivisible unit overflow the existing clip
+                    // instead of dropping this cue and all its later lines.
+                    let fits = fits.max(1);
                     // Most captions fit a single line. Only segment a paragraph
                     // when it actually needs a break, and reuse its offsets.
                     if breaks.is_empty() {
@@ -864,7 +873,7 @@ impl Lines {
                     Row::shape(fonts, font, styled, start, &ends[..count])
                 };
                 let cost = 1 + usize::from(row.ruby);
-                if row.width > width || cost > remaining {
+                if cost > remaining {
                     return Vec::new();
                 }
                 remaining -= cost;
@@ -1087,7 +1096,8 @@ impl Caption {
                     top += step;
                     continue;
                 }
-                let left = clip[0] + span.offset(row);
+                // Clipping a shifted region child must not realign its text.
+                let left = x + rect[0] + span.offset(row);
                 // Reserve two grid slots for ruby. Center the half-size
                 // annotation and full-size base together within those slots.
                 let height = if row.ruby { step * 2.0 } else { step };
@@ -1721,7 +1731,7 @@ mod tests {
     }
 
     #[test]
-    fn wrapping_rejects_whole_cues_at_horizontal_and_row_limits() {
+    fn wrapping_clips_indivisible_units_but_rejects_whole_cues_over_the_row_limit() {
         let fonts = Fonts::new();
         let font = ComputedStyle::default().font();
         let cue = |text: &str| webvtt::Caption::parse(text, Settings::default());
@@ -1731,7 +1741,16 @@ mod tests {
         assert_eq!(wrap(&"W\n".repeat(MAX_CAPTION_ROWS)).len(), MAX_CAPTION_ROWS);
         assert!(wrap(&"W\n".repeat(MAX_CAPTION_ROWS + 1)).is_empty());
         assert!(wrap(&"W".repeat(300)).is_empty());
-        assert!(Lines::wrap(&font, width / 4.0, &fonts, &cue("W"), 1, &classes).is_empty());
+        let narrow = |text: &str, limit| Lines::wrap(&font, width / 4.0, &fonts, &cue(text), limit, &classes);
+        let rows = narrow("W\u{301}W", 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(&*rows[0].runs[0].shaped.text, "W\u{301}");
+        assert!(rows[0].width > width / 4.0);
+        assert!(narrow("WW", 1).is_empty());
+        let ruby = "<ruby>W<rt>wide</ruby>";
+        assert!(narrow(ruby, 1).is_empty());
+        assert_eq!(Row::cost(&narrow(ruby, 2)), 2);
+        assert!(Lines::wrap(&font, 0.0, &fonts, &cue("W"), 1, &classes).is_empty());
         let spaced = wrap("W\n\nW");
         assert_eq!(spaced.len(), 3);
         assert!(spaced[1].runs.is_empty());
@@ -1783,6 +1802,58 @@ mod tests {
         let rows = wrap("AAA\u{200b}AAA", "AAAA");
         assert_eq!(&*rows[0].runs[0].shaped.text, "AAA\u{200b}");
         assert_eq!(&*rows[1].runs[0].shaped.text, "AAA");
+    }
+
+    #[test]
+    fn automatic_size_clamps_at_both_edges_after_resolving_alignment() {
+        for (position, anchor, align, rtl, left, width) in [
+            (2.5, "auto", "center", false, 0.0, 20.0),
+            (97.5, "auto", "center", false, 380.0, 20.0),
+            (2.5, "auto", "start", true, 0.0, 10.0),
+            (97.5, "auto", "end", true, 390.0, 10.0),
+            (2.5, "line-left", "right", false, 10.0, 390.0),
+            (97.5, "line-right", "left", false, 0.0, 390.0),
+            (0.0, "center", "left", false, 0.0, 0.0),
+            (100.0, "line-left", "right", false, 400.0, 0.0),
+        ] {
+            let s = Settings {
+                position: Some(position),
+                position_align: anchor,
+                align,
+                ..Default::default()
+            };
+            assert_eq!(Span::anchored(&s, rtl, 400.0), Span { left, width, align });
+        }
+    }
+
+    #[test]
+    fn shifted_region_children_keep_their_width_and_unclipped_text_origin() {
+        let fonts = Fonts::new();
+        let style = ComputedStyle::default();
+        for (position, left, clip_left) in [(5.0, 10.0, 100.0), (95.0, 190.0, 190.0)] {
+            let settings = Settings { position: Some(position), ..Default::default() };
+            let mut cue = webvtt::Caption::parse("center", settings);
+            cue.region = Some(webvtt::CaptionRegion {
+                identity: 1,
+                width: 50.0,
+                lines: 1,
+                region_anchor: [50.0, 100.0],
+                viewport_anchor: [50.0, 100.0],
+            });
+            let caption = Caption::new(vec![unstyled(cue)]);
+            let mut items = Vec::new();
+            caption.draw([7.0, 0.0, 400.0, 200.0], film(), 0.0, &style, &fonts, &mut items);
+            let cache = caption.layout.borrow();
+            let layout = &cache.as_ref().unwrap().boxes[0];
+            assert_eq!((layout.span.left, layout.span.width), (left, 200.0));
+            let DisplayItem::PushClip { rect, .. } = &items[1] else { panic!() };
+            assert_eq!((rect[0], rect[2]), (7.0 + clip_left, 110.0));
+            let origin = items.iter().find_map(|item| match item {
+                DisplayItem::Text { origin, .. } => Some(origin[0]),
+                _ => None,
+            });
+            assert_eq!(origin, Some(7.0 + left + (200.0 - layout.rows[0].width) * 0.5));
+        }
     }
 
     #[test]

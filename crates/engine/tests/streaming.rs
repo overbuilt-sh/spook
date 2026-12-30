@@ -185,6 +185,63 @@ fn an_in_flight_eager_image_keeps_its_delay_until_completion_or_replacement() {
 }
 
 #[test]
+fn promoting_a_parser_created_lazy_image_does_not_delay_window_load() {
+    for height in [0, 10000] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><script>
+             const log = [];
+             window.addEventListener('load', () => log.push('window'));
+             </script>
+             <div style='height:{height}px'></div>
+             <img id=photo src='/' loading=lazy onload=\"log.push('image')\">
+             <script>
+             log.push(document.readyState);
+             document.getElementById('photo').loading = 'eager';
+             </script>"
+        );
+        page.load_html(&html, Some(server.url.join("feed").unwrap()));
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "log.join()") == "loading,window");
+        assert_eq!(run(&mut page, "photo.complete"), "false");
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "loading,window,image", "spacer: {height}");
+        assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/").count(), 1);
+    }
+}
+
+#[test]
+fn parser_images_keep_the_delay_of_the_request_that_actually_started() {
+    for (initial, change) in [
+        ("src='/' loading=eager", "photo.loading = 'lazy'"),
+        ("src='/old' loading=lazy", "photo.loading = 'eager'; photo.src = '/'"),
+    ] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><div style='height:10000px'></div><img id=photo {initial}>
+             <script>
+             const log = [];
+             window.onload = () => log.push('window');
+             photo.onload = photo.onerror = e => log.push(e.type);
+             {change};
+             </script>"
+        );
+        page.load_html(&html, Some(server.url.join("feed").unwrap()));
+        wait_for(&mut page, |page| {
+            server.has_seen("/") && run(page, "document.readyState") == "interactive"
+        });
+        assert_eq!(run(&mut page, "log.length"), "0");
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "load,window", "{change}");
+    }
+}
+
+#[test]
 fn eager_before_selection_blocks_load_but_resuming_a_deferred_image_does_not() {
     for deferred in [false, true] {
         let server = serve_as("image/svg+xml", "");
