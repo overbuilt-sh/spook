@@ -1728,6 +1728,91 @@ pub fn is_across(fragment: &Fragment, child: &Fragment) -> bool {
         && child.style.position == Position::Absolute
 }
 
+/// Moves the collapsed borders of a table along with its rows. Those between
+/// rows that are in different columns now are cut in half.
+fn move_borders(table: &mut Fragment, moves: &[(f32, Option<Plan>)]) {
+    let is_lines = |child: &Fragment| matches!(child.content, FragmentContent::Lines(_));
+    let Some(at) = table.children.iter().position(is_lines) else { return };
+    // Where each row starts and ends, and where it will.
+    let mut rows: Vec<[[f32; 2]; 2]> = Vec::new();
+    for (section, (dy, inner)) in table.children.iter().zip(moves).filter(|(child, _)| is_section(child)) {
+        for (index, row) in section.children.iter().enumerate().filter(|(_, row)| !is_aside(row)) {
+            let own = inner.as_ref().and_then(|plan| plan.moves.get(index));
+            let (moved, growth) = own.map_or((0.0, 0.0), |(moved, inner)| {
+                (*moved, inner.as_ref().map_or(0.0, |plan| plan.growth))
+            });
+            let top = section.rect.y + row.rect.y;
+            let new = top + dy + moved;
+            rows.push([[top, top + row.rect.height], [new, new + row.rect.height + growth]]);
+        }
+    }
+    if rows.iter().all(|[old, new]| old == new) {
+        return;
+    }
+    rows.sort_by(|[a, _], [b, _]| a[0].total_cmp(&b[0]));
+    table.children.edit(|children| {
+        let child = &mut children[at];
+        let base = child.rect.y;
+        let FragmentContent::Lines(segments) = &mut child.content else { return };
+        let mut moved = Vec::with_capacity(segments.len());
+        for segment in segments.iter() {
+            let (start, end) = (base + segment.rect.y, base + segment.rect.y + segment.rect.height);
+            let mut add = |from: f32, to: f32| {
+                let mut part = segment.clone();
+                (part.rect.y, part.rect.height) = (from - base, to - from);
+                if part.horizontal {
+                    part.border.width = part.rect.height;
+                }
+                moved.push(part);
+            };
+            if segment.horizontal {
+                let center = (start + end) / 2.0;
+                let above = rows.partition_point(|[old, _]| old[1] <= center + SLACK);
+                let above = above.checked_sub(1).map(|index| rows[index][1][1]);
+                let below = rows.get(rows.partition_point(|[old, _]| old[0] < center - SLACK));
+                let below = below.map(|[_, new]| new[0]);
+                match (above, below) {
+                    (Some(above), Some(below)) if (above - below).abs() > SLACK => {
+                        add(above + start - center, above);
+                        add(below, below + end - center);
+                    }
+                    (Some(new), _) | (_, Some(new)) => add(new + start - center, new + end - center),
+                    _ => add(start, end),
+                }
+                continue;
+            }
+            // The part next to each row goes along with that.
+            let first = rows.partition_point(|[old, _]| old[1] <= start + SLACK);
+            let last = rows.partition_point(|[old, _]| old[0] < end - SLACK);
+            let mut part: Option<[f32; 2]> = None;
+            for (index, [old, new]) in rows.iter().enumerate().take(last).skip(first) {
+                let from = match start - old[0] {
+                    // It only reaches into the end of this one.
+                    inside if inside > SLACK => new[1] + start - old[1],
+                    outside if index == first => new[0] + outside,
+                    _ => new[0],
+                };
+                let to = match end - old[1] {
+                    inside if inside < -SLACK => new[0] + end - old[0],
+                    outside if index + 1 == last => new[1] + outside,
+                    _ => new[1],
+                };
+                match &mut part {
+                    Some([_, bottom]) if (from - *bottom).abs() <= SLACK => *bottom = to,
+                    _ => {
+                        if let Some([from, to]) = part.replace([from, to]) {
+                            add(from, to);
+                        }
+                    }
+                }
+            }
+            let [from, to] = part.unwrap_or([start, end]);
+            add(from, to);
+        }
+        *segments = moved.into();
+    });
+}
+
 /// Moves everything to where the plan says.
 pub fn apply(fragment: &mut Fragment, plan: Plan) {
     let growth = plan.growth;
@@ -1756,6 +1841,9 @@ pub fn apply(fragment: &mut Fragment, plan: Plan) {
         if growth != 0.0 || plan.moves.iter().any(|(dy, _)| *dy != 0.0) {
             *cells = moved.collect();
         }
+    }
+    if fragment.style.display.is_table() {
+        move_borders(fragment, &plan.moves);
     }
     fragment.children.edit(|children| {
         for (child, (dy, inner)) in children.iter_mut().zip(plan.moves) {

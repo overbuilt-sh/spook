@@ -129,7 +129,9 @@ impl Cutter {
             let start = top + y;
             let end = start + line.rect.height;
             let first = self.index(start);
-            let last = if line.horizontal { first } else { self.index(end - 3. * SLACK).max(first) };
+            // Rules in gaps stay whole, unlike borders of tables.
+            let is_whole = line.horizontal && !rows.is_empty();
+            let last = if is_whole { first } else { self.index(end - 3. * SLACK).max(first) };
             for at in first..=last {
                 let mut part = line.clone();
                 let from = self.starts[at];
@@ -137,6 +139,9 @@ impl Cutter {
                 let b = if at == last { end } else { self.starts[at + 1] };
                 part.rect.y = a - from;
                 part.rect.height = b - a;
+                if line.horizontal {
+                    part.border.width = part.rect.height;
+                }
                 pieces.entry(at).or_default().push(part);
             }
         }
@@ -212,6 +217,7 @@ impl Cutter {
                 }
             }
         }
+        let has_borders = first != last && fragment.style.display.is_table();
         // Keyboard traversal uses the entire container's order across columns.
         let reading = fragment.children.reading_items();
         for (index, child) in std::mem::take(&mut fragment.children).into_vec().into_iter().enumerate() {
@@ -223,7 +229,8 @@ impl Cutter {
                 self.clones.push(edges, start + until);
             }
             let band = line.map(|line| [start + line.top, start + line.bottom]);
-            if !row_positions.is_empty() && matches!(child.content, FragmentContent::Lines(_)) {
+            let has_lines = has_borders || !row_positions.is_empty();
+            if has_lines && matches!(child.content, FragmentContent::Lines(_)) {
                 self.gap_lines(&child, start, &row_positions, &mut found);
             } else if is_across(&fragment, &child) {
                 let cut = |cutter: &mut Self| cutter.cut(child, start, band, &mut found);

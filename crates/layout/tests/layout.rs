@@ -2640,6 +2640,23 @@ fn table_columns_have_boxes_in_each_column() {
 }
 
 #[test]
+fn collapsed_borders_are_cut_and_follow_their_rows() {
+    let css = format!(
+        "{COLUMNS} table{{border-collapse:collapse}} td{{padding:0;border:10px solid}}\
+         b{{display:block;width:40px;height:60px}} td{{break-inside:avoid}}"
+    );
+    let one = css.replace("height:60px", "height:150px").replace("td{break-inside:avoid}", "");
+    let lines = gap_lines(&one, "<div id=m><table><tr><td><b></b></table></div>");
+    assert!(lines.iter().all(|line| line[1] >= -0.01 && line[1] + line[3] <= 100.01), "{lines:?}");
+    // The sides are in both columns.
+    assert_eq!(lines.iter().filter(|line| line[2] == 10.0).count(), 4);
+    // The border between rows is half in each column.
+    let lines = gap_lines(&css, "<div id=m><table><tr><td><b></b><tr><td><b></b></table></div>");
+    assert!(lines.iter().all(|line| line[1] >= -0.01 && line[1] + line[3] <= 100.01), "{lines:?}");
+    assert_eq!(lines.iter().filter(|line| line[2] > 10.0 && line[3] == 5.0).count(), 2, "{lines:?}");
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
