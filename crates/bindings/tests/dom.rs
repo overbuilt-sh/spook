@@ -1524,6 +1524,66 @@ fn checkbox_activation_before_a_radio_type_change_keeps_the_explicit_choice() {
 }
 
 #[test]
+fn canceled_click_uses_the_final_input_type_and_the_pre_click_values() {
+    for (from, to, expected) in [
+        ("checkbox", "text", "true,false"),
+        ("radio", "text", "true,false"),
+        ("text", "checkbox", "false,true"),
+        ("radio", "checkbox", "false,true"),
+        ("checkbox", "checkbox", "false,true"),
+        ("checkbox", "radio", "false,false"),
+    ] {
+        let mut page = page(&format!("<input id=q type={from} name=plan>"));
+        let script = format!(
+            "q.indeterminate = true;
+             q.oninput = q.onchange = e => console.log(e.type);
+             q.onclick = e => {{
+                 q.type = '{to}';
+                 q.checked = true;
+                 q.indeterminate = false;
+                 e.preventDefault();
+             }};
+             q.click();
+             console.log([q.checked,q.indeterminate].join());"
+        );
+        assert_eq!(page.run(&script), expected, "{from} to {to}");
+    }
+}
+
+#[test]
+fn canceled_radio_click_restores_only_a_peer_still_in_the_current_group() {
+    for (change, expected) in [
+        ("", "true,false,false"),
+        ("prior.name = 'other'", "false,false,true"),
+        ("prior.setAttribute('form', 'other')", "false,false,true"),
+        ("prior.remove()", "false,false,true"),
+        ("prior.type = 'checkbox'", "false,false,true"),
+        ("target.name = 'other'", "false,false,true"),
+        ("other.append(prior, target)", "true,false,true"),
+    ] {
+        let mut page = page(
+            "<form><input type=radio name=g checked><input type=radio name=g>
+             <input type=radio name=g></form><form id=other></form>",
+        );
+        let script = format!(
+            "const [prior,target,third] = document.querySelectorAll('input');
+             document.addEventListener('input', e => console.log(e.type));
+             document.addEventListener('change', e => console.log(e.type));
+             const state = () => [prior.checked,target.checked,third.checked].join();
+             target.onclick = e => {{
+                 console.log(state());
+                 third.checked = true;
+                 {change};
+                 e.preventDefault();
+             }};
+             target.click();
+             console.log(state());"
+        );
+        assert_eq!(page.run(&script), format!("false,true,false\n{expected}"), "{change}");
+    }
+}
+
+#[test]
 fn radio_groups_follow_nested_insertions_and_duplicate_form_ids() {
     let mut page = page(
         "<form id=ship><input id=a name=plan type=radio checked></form>

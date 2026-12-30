@@ -13,10 +13,11 @@ use spook_dom::NodeId;
 use spook_js::Value;
 use spook_net::policies::Sandbox;
 
-/// What a click changed before anyone was told, to take it back.
-pub enum Undo {
-    Checkbox { checked: bool, indeterminate: bool },
-    Radio { previous: Option<NodeId> },
+/// A listener can change any input into a checkbox before canceling the click.
+pub struct Undo {
+    checked: bool,
+    indeterminate: bool,
+    previous_radio: Option<NodeId>,
 }
 
 fn input_type(cx: &Cx, node: NodeId) -> &'static str {
@@ -98,46 +99,53 @@ pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/input.html#the-input-element:legacy-pre-activation-behavior>
 pub fn before(cx: &mut Cx, node: NodeId) -> Option<Undo> {
-    if html_name(cx, node) != "input" {
-        return None;
-    }
-    match input_type(cx, node) {
+    let (kind, mut undo) = {
+        let document = cx.world.document.borrow();
+        let element = document.element(node).filter(|e| e.is_html("input"))?;
+        let undo = Undo {
+            checked: element.is_checked(),
+            indeterminate: element.extra.as_ref().is_some_and(|extra| extra.indeterminate),
+            previous_radio: None,
+        };
+        (element.input_type(), undo)
+    };
+    match kind {
         "checkbox" => {
             let mut document = cx.world.document.borrow_mut();
             let element = document.element_mut(node)?;
-            let checked = element.is_checked();
             let extra = element.extra_mut();
-            extra.checked = Some(!checked);
+            extra.checked = Some(!undo.checked);
             extra.dirty_checked = true;
-            let indeterminate = std::mem::replace(&mut extra.indeterminate, false);
-            Some(Undo::Checkbox { checked, indeterminate })
+            extra.indeterminate = false;
         }
         "radio" => {
-            let previous = {
+            undo.previous_radio = {
                 let document = cx.world.document.borrow();
                 let is_checked = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_checked());
                 std::iter::once(node).chain(forms::radio_group(&document, node)).find(is_checked)
             };
             forms::set_checked(cx, node, true);
-            Some(Undo::Radio { previous })
         }
-        _ => None,
+        _ => {}
     }
+    Some(undo)
 }
 
+/// <https://html.spec.whatwg.org/multipage/input.html#the-input-element:legacy-canceled-activation-behavior>
 pub fn cancel(cx: &mut Cx, node: NodeId, undo: Undo) {
-    match undo {
-        Undo::Checkbox { checked, indeterminate } => {
+    match input_type(cx, node) {
+        "checkbox" => {
             if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
                 let extra = element.extra_mut();
-                extra.checked = Some(checked);
-                extra.indeterminate = indeterminate;
+                extra.checked = Some(undo.checked);
+                extra.indeterminate = undo.indeterminate;
             }
         }
-        Undo::Radio { previous } => {
+        "radio" => {
             let mut document = cx.world.document.borrow_mut();
-            let previous =
-                previous.filter(|id| *id == node || forms::radio_group(&document, node).contains(id));
+            let previous = undo
+                .previous_radio
+                .filter(|id| *id == node || forms::radio_group(&document, node).contains(id));
             if let Some(previous) = previous {
                 if let Some(element) = document.element_mut(previous) {
                     element.extra_mut().checked = Some(true);
@@ -147,6 +155,7 @@ pub fn cancel(cx: &mut Cx, node: NodeId, undo: Undo) {
                 element.extra_mut().checked = Some(false);
             }
         }
+        _ => {}
     }
 }
 
@@ -156,9 +165,7 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value, undo: Option<Undo>) {
         return;
     }
     // The click was dispatched, but a checked radio was already selected.
-    if matches!(undo, Some(Undo::Radio { previous: Some(id) }) if id == node)
-        && input_type(cx, node) == "radio"
-    {
+    if undo.is_some_and(|undo| undo.previous_radio == Some(node)) && input_type(cx, node) == "radio" {
         return;
     }
     let is_user = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());
