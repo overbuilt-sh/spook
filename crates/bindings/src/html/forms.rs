@@ -237,9 +237,12 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
         };
         if let Some(dialog) = dialog.filter(|n| mutation::attr(cx, *n, "open").is_some()) {
             let value = button.and_then(|node| {
-                let image = cx.world.document.borrow().element(node).is_some_and(|e| {
-                    e.is_html("input") && e.input_type() == "image"
-                });
+                let image = cx
+                    .world
+                    .document
+                    .borrow()
+                    .element(node)
+                    .is_some_and(|e| e.is_html("input") && e.input_type() == "image");
                 if image {
                     let [x, y] = super::activation::selected_coordinate(cx, node);
                     Some(format!("{x},{y}"))
