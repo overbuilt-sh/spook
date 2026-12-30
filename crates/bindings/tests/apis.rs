@@ -117,6 +117,37 @@ fn first_navigation_access_after_replacement_keeps_the_activation_url() {
 }
 
 #[test]
+fn restored_activation_traces_the_departing_entry_but_cannot_cross_an_origin_gap() {
+    use spook_bindings::{Entry, Past, next_serial, reactivated};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run("const saved = navigation.activation");
+    let first = page.world.main().entries.all.borrow()[0].clone();
+    let away = Entry::new(first.url.join("/away").unwrap(), next_serial());
+    let past = Past {
+        step: first.step,
+        entries: vec![first.clone(), away.clone()],
+        at: 0,
+        from: Some(away.clone()),
+    };
+    reactivated(&mut page.vm, &page.world, past);
+    page.run("const weak = new WeakRef(saved.from); history.pushState(1,'','#branch')");
+    page.vm.collect_garbage();
+    let kept = "[saved.from === weak.deref(),saved.from.index,new URL(saved.from.url).pathname].join()";
+    assert_eq!(page.eval(kept), "true,-1,/away");
+
+    let foreign = Entry::new("https://other.example/".parse().unwrap(), next_serial());
+    let step = first.step;
+    let past = Past { step, entries: vec![first, foreign, away.clone()], at: 0, from: Some(away) };
+    reactivated(&mut page.vm, &page.world, past);
+    page.vm.collect_garbage();
+    let state = "[saved === navigation.activation,saved.navigationType,saved.from === null].join()";
+    assert_eq!(page.eval(state), "true,traverse,true");
+}
+
+#[test]
 fn reactivation_refreshes_entries_before_pageshow_and_roots_pending_disposal() {
     use spook_bindings::{Past, reactivated};
 

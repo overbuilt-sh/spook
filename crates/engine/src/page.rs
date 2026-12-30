@@ -578,8 +578,9 @@ impl Page {
         }
         self.loading = None;
         self.save_scroll();
+        let from = self.history.get(self.current).filter(|_| is_kept).map(|entry| entry.place.clone());
         self.current = index;
-        let past = self.past(None);
+        let past = self.past(from);
         if let Some(shown) = self.kept.take(document) {
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
             self.replace(shown);
