@@ -9,7 +9,9 @@ use crate::dom::{events, mutation};
 use crate::webidl::Member::{ArrayLike, Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 pub use cues::CUES;
-pub use loading::{adopted, attribute_changed, children_changed, cors_changed, find_new, ready_state, removed};
+pub use loading::{
+    adopted, attribute_changed, children_changed, cors_changed, find_new, ready_state, removed,
+};
 use spook_dom::NodeId;
 use spook_js::{JsResult, Tracer, Value};
 use spook_media::Ready;
