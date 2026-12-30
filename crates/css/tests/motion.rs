@@ -409,7 +409,8 @@ fn track_layers_reopen_page_layers_and_reverse_for_important() {
     let document = &video.parts.as_ref().unwrap().cue_classes;
     let track = spook_css::CueClasses::from_webvtt(&[
         "@layer last { ::cue { color: green; background: green !important } }
-         @layer first { ::cue(.hot) { color: green; background: green !important } }".into(),
+         @layer first { ::cue(.hot) { color: green; background: green !important } }"
+            .into(),
     ]);
     let merged = document.with_track(&track);
     let green = Some(Color::rgb(0, 128, 0));
@@ -420,7 +421,8 @@ fn track_layers_reopen_page_layers_and_reverse_for_important() {
     assert_eq!((hot.color, hot.background), (red, green));
     let same = spook_css::CueClasses::from_webvtt(&[
         "@layer last { ::cue(.hot) { color: green; background: green !important } }
-         @layer first { ::cue { color: green } }".into(),
+         @layer first { ::cue { color: green } }"
+            .into(),
     ]);
     let merged = document.with_track(&same);
     assert_eq!(merged.root_style().color, None); // video::cue is more specific.
@@ -440,12 +442,11 @@ fn page_layer_statements_order_tracks_without_exposing_track_names() {
     ]);
     assert_eq!(track.root_style().color, Some(Color::rgb(255, 0, 0)));
     assert_eq!(document.with_track(&track).root_style().color, Some(Color::rgb(0, 128, 0)));
-    let local = spook_css::CueClasses::from_webvtt(&[
-        "@layer a.new { ::cue { color: red } }
+    let local = spook_css::CueClasses::from_webvtt(&["@layer a.new { ::cue { color: red } }
          @layer a { ::cue { color: green } }
          @layer { ::cue { background: blue !important } }
-         @layer { ::cue { background: red !important } }".into(),
-    ]);
+         @layer { ::cue { background: red !important } }"
+        .into()]);
     let root = document.with_track(&local).root_style();
     assert_eq!(root.color, Some(Color::rgb(0, 128, 0)));
     assert_eq!(root.background, Some(Color::rgb(0, 0, 255)));
@@ -463,8 +464,10 @@ fn track_layers_compare_with_unlayered_page_rules_and_remain_bounded() {
     let root = document.with_track(&track.for_viewport(VIEWPORT)).root_style();
     assert_eq!((root.color, root.background), (None, Some(Color::rgb(0, 128, 0))));
     let names = (0..32).map(|i| format!("@layer l{i};")).collect::<String>();
-    let sheet = format!("{names}@layer extra {{ ::cue {{ color: red }} }}
-        @layer l0 {{ ::cue {{ background: url(remote); color: green }} }}");
+    let sheet = format!(
+        "{names}@layer extra {{ ::cue {{ color: red }} }}
+        @layer l0 {{ ::cue {{ background: url(remote); color: green }} }}"
+    );
     let root = spook_css::CueClasses::from_webvtt(&[sheet]).root_style();
     assert_eq!((root.color, root.background), (Some(Color::rgb(0, 128, 0)), None));
 }
