@@ -432,7 +432,7 @@ impl Engine {
         graph.set_heard(heard);
         drop(state);
 
-        let Some(mut graph) = self.render_quantum(graph) else { return false };
+        let Some(graph) = self.render_quantum(graph) else { return false };
         tape.quiet = if graph.is_busy() { 0 } else { tape.quiet + self.quantum as u64 };
         let output = graph.output();
         let (left, right) = (output.channel(0), output.channel(output.channels().min(2) - 1));
