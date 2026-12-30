@@ -2,6 +2,7 @@
 //! UTF-16 units and can also be inside a character.
 
 use crate::dom::text::{byte, length};
+use spook_text::words;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// First caret position at or after the requested offset, in bytes and units.
@@ -37,25 +38,42 @@ pub(super) fn word_around(text: &str, at: u32) -> (u32, u32) {
     let left = before.graphemes(true).rev();
     let Some(here) = right.clone().next().or_else(|| left.clone().next()) else { return (0, 0) };
     let class = kind(here);
-    let same = |letter: &&str| kind(letter) == class;
-    let from = left.take_while(same).map(length).sum::<u32>();
-    let to = right.take_while(same).map(length).sum::<u32>();
+    let same = |letter: &str| kind(letter) == class;
+    let breaks = words::breaks(text);
+    let is_break = |at: usize| breaks.binary_search(&at).is_ok();
+    let mut start = pos;
+    let left = left.take_while(|letter| {
+        let is_in = same(letter) && !is_break(start);
+        start -= letter.len();
+        is_in
+    });
+    let from = left.map(length).sum::<u32>();
+    let mut end = pos;
+    let right = right.take_while(|letter| {
+        let is_in = same(letter) && (end == pos || !is_break(end));
+        end += letter.len();
+        is_in
+    });
+    let to = right.map(length).sum::<u32>();
     (at - from, at + to)
 }
 
-/// One letter, or the gap to the next word and that word.
-fn distance<'a>(letters: impl Iterator<Item = &'a str>, word: bool) -> u32 {
+/// One letter, or the gap to the next word and that word. `is_break` is for
+/// words without a gap, after a number of bytes.
+fn distance<'a>(letters: impl Iterator<Item = &'a str>, word: bool, is_break: impl Fn(usize) -> bool) -> u32 {
     let mut in_word = false;
     let mut units = 0;
+    let mut bytes = 0;
     for letter in letters {
         if word {
             let is_word = kind(letter).0;
-            if in_word && !is_word {
+            if in_word && (!is_word || is_break(bytes)) {
                 break;
             }
             in_word = is_word;
         }
         units += length(letter);
+        bytes += letter.len();
         if !word {
             break;
         }
@@ -66,10 +84,12 @@ fn distance<'a>(letters: impl Iterator<Item = &'a str>, word: bool) -> u32 {
 /// Both ends of a step, so deletion uses the same positions as movement.
 pub(super) fn travel(text: &str, at: u32, forward: bool, word: bool) -> (u32, u32) {
     let (pos, at) = edge(text, at);
+    let breaks = if word { words::breaks(text) } else { Vec::new() };
+    let is_break = |at: usize| breaks.binary_search(&at).is_ok();
     let next = if forward {
-        at + distance(text[pos..].graphemes(true), word)
+        at + distance(text[pos..].graphemes(true), word, |bytes| is_break(pos + bytes))
     } else {
-        at - distance(text[..pos].graphemes(true).rev(), word)
+        at - distance(text[..pos].graphemes(true).rev(), word, |bytes| is_break(pos - bytes))
     };
     (at, next)
 }

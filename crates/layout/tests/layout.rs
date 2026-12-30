@@ -530,6 +530,26 @@ fn text_indent_can_be_for_other_lines() {
 }
 
 #[test]
+fn lines_end_between_words_without_spaces() {
+    let lines =
+        [[0.0, 0.0, 40.0, 20.0], [40.0, 0.0, 30.0, 20.0], [70.0, 0.0, 40.0, 20.0], [0.0, 20.0, 30.0, 20.0]];
+    let words = "<p>ภาษาไทยภาษาไทย";
+    assert_eq!(texts("p{width:115px}", words), lines);
+    assert_eq!(texts("p{width:115px;word-break:keep-all}", words), lines);
+    // Elements in a word do not cut it.
+    let cut = texts("p{width:45px}", "<p>ภาษาไทยภา<b>ษา</b>ไทย");
+    assert_eq!(cut.iter().map(|text| text[1]).collect::<Vec<_>>(), [0.0, 20.0, 40.0, 40.0, 60.0]);
+    let nowrap = texts("p{width:45px;white-space:nowrap}", words);
+    assert!(nowrap.iter().all(|text| text[1] == 0.0));
+    let width = |css: &str| boxes(&format!("#t{{width:{css}}}"), "<p id=t>ภาษาไทยภาษาไทย", "t")[0][2];
+    assert_eq!([width("min-content"), width("max-content")], [40.0, 140.0]);
+    // A soft hyphen is only shown where the line ends at it.
+    let hyphen = |css: &str| texts(css, "<p>ภาษาไทยภาษาไทย&shy;XX")[3..].to_vec();
+    assert_eq!(hyphen("p{width:155px}"), [[110.0, 0.0, 40.0, 20.0], [0.0, 20.0, 20.0, 20.0]]);
+    assert_eq!(hyphen("p{width:145px}"), [[0.0, 20.0, 30.0, 20.0], [30.0, 20.0, 20.0, 20.0]]);
+}
+
+#[test]
 fn text_autospace_keeps_scripts_apart() {
     let lefts = |css: &str, html: &str| {
         texts(&format!("p{{{css}}}"), html).iter().map(|text| text[0]).collect::<Vec<_>>()

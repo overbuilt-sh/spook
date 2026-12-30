@@ -16,5 +16,7 @@ flate2.workspace = true
 fontdb.workspace = true
 harfrust.workspace = true
 icu_properties.workspace = true
+icu_segmenter.workspace = true
 skrifa.workspace = true
+unicode-linebreak.workspace = true
 unicode-normalization.workspace = true

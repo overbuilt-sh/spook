@@ -17,7 +17,7 @@ use spook_css::{
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, Origin};
 use spook_svg::{Highlight, Highlights};
-use spook_text::{Fonts, TextShaper};
+use spook_text::{Fonts, TextShaper, words};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -948,9 +948,29 @@ impl Paragraph {
             }
             at
         };
-        let (from, to) = (cut(at.saturating_sub(NEAR)), cut((at + NEAR).min(self.text.len())));
-        let words = self.text[from..to].split_word_bound_indices();
-        words.map(move |(start, word)| from + start..from + start + word.len())
+        let (mut from, mut to) = (cut(at.saturating_sub(NEAR)), cut((at + NEAR).min(self.text.len())));
+        // Words without spaces are only the same as in lines if all of them
+        // are looked at together.
+        while from > 0 && words::is_inside(&self.text, from) {
+            from = cut(from - 1);
+        }
+        while to < self.text.len() && words::is_inside(&self.text, to) {
+            to += self.text[to..].chars().next().map_or(1, char::len_utf8);
+        }
+        let text = &self.text[from..to];
+        let breaks = words::breaks(text);
+        let mut words: Vec<Range<usize>> = Vec::new();
+        for (start, word) in text.split_word_bound_indices() {
+            let end = from + start + word.len();
+            match words.last_mut() {
+                // Otherwise each letter would be one.
+                Some(last) if words::is_inside(text, start) && breaks.binary_search(&start).is_err() => {
+                    last.end = end;
+                }
+                _ => words.push(from + start..end),
+            }
+        }
+        words.into_iter()
     }
 }
 
@@ -1845,5 +1865,20 @@ mod tests {
         assert_eq!(step(4, true, true), Some(12));
         assert_eq!(step(12, true, false), Some(5));
         assert_eq!(step(16, true, true), None);
+    }
+
+    #[test]
+    fn steps_go_by_words_without_spaces() {
+        let paragraph =
+            Paragraph { text: "a ภาษาไทยภาษาไทย b".into(), pieces: Vec::new() };
+        let step = |at, forward| paragraph.step(at, true, forward, true);
+        assert_eq!([2, 14, 20, 23, 35].map(|at| step(at, true)), [14, 23, 23, 35, 44].map(Some));
+        assert_eq!([44, 35, 23, 17, 14].map(|at| step(at, false)), [35, 23, 14, 14, 2].map(Some));
+        // The same words are found in the middle of a long text.
+        let text = "ภาษาไทย".repeat(200);
+        let paragraph = Paragraph { text, pieces: Vec::new() };
+        let breaks = words::breaks(&paragraph.text);
+        let at = breaks[breaks.len() / 2];
+        assert_eq!(paragraph.step(at, true, true, true), Some(breaks[breaks.len() / 2 + 1]));
     }
 }
