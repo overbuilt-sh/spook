@@ -96,11 +96,8 @@ pub(super) fn changed(cx: &Cx, track: &Track) {
 /// without seeking or asking the player to present another picture.
 pub(super) fn redraw(cx: &mut Cx, track: &Track) {
     let Some(media) = track.owner(cx).and_then(|node| cx.world.players.of(node)) else { return };
-    if !media.is_paused.get() {
+    if !media.is_paused.get() || !visual(cx, track) {
         return children_changed(cx, media.node);
-    }
-    if !visual(cx, track) {
-        return;
     }
     media.cues.repaint.set(true);
     if media.ready.get() == Ready::Nothing

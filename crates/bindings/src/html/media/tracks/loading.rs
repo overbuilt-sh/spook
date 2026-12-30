@@ -113,11 +113,8 @@ fn change_mode(cx: &Cx, track: &Track, mode: &'static str) {
     {
         queue_change(cx, media, object, &list);
     }
-    if (old == "disabled") != (mode == "disabled") {
-        if mode == "disabled" {
-            track.cues.borrow_mut().reset();
-        }
-        timeline::changed(cx, track);
+    if mode == "disabled" {
+        track.cues.borrow_mut().reset();
     }
 }
 
@@ -154,17 +151,22 @@ pub(crate) fn media_adopted(cx: &Cx, media: NodeId) {
 pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
     let old = track.mode.get();
     change_mode(cx, track, mode);
-    // Switching between two enabled modes changes paint, not active flags.
-    if old != mode && old != "disabled" && mode != "disabled" {
-        timeline::changed(cx, track);
+    if let From::Element(element) = track.from {
+        track.resource.explicit.set(true);
+        if mode == "disabled" {
+            cancel(cx, track);
+        }
+        if let Some(media) = cx.node_of(element).and_then(|node| parent(cx, node)) {
+            children_changed(cx, media);
+        }
     }
-    let From::Element(element) = track.from else { return };
-    track.resource.explicit.set(true);
-    if mode == "disabled" {
-        cancel(cx, track);
-    }
-    if let Some(media) = cx.node_of(element).and_then(|node| parent(cx, node)) {
-        children_changed(cx, media);
+    // Queue after selection so its timeline update shares the same sample.
+    if old != mode {
+        if old == "showing" || mode == "showing" {
+            timeline::redraw(cx, track);
+        } else {
+            timeline::changed(cx, track);
+        }
     }
 }
 
