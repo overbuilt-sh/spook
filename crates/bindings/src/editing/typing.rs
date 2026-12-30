@@ -235,6 +235,30 @@ fn paragraph_edges(cx: &Cx, (mut start, mut end): (Point, Point)) -> (Point, Poi
     (start, end)
 }
 
+// Joining an empty paragraph to a nonempty one consumes its sole caret
+// placeholder. Only expand the event range, never the live selection.
+fn deletion_end(cx: &Cx, (start, end): (Point, Point)) -> Point {
+    if end.1 != 0 || start.0 == end.0 || start.1 == 0 {
+        return end;
+    }
+    let tree = cx.world.document.borrow();
+    if let Some(left) = tree.previous_sibling(end.0)
+        && tree.last_child(left) == Some(start.0)
+        && tree.text(start.0).is_some_and(|s| text::length(s) == start.1)
+        && let Some(br) = tree.first_child(end.0)
+        && tree.last_child(end.0) == Some(br)
+        && tree.element(br).is_some_and(|e| e.is_html("br"))
+        && !tree.is_inert(br)
+        && super::nodes::outer_host(&tree, br) == super::nodes::outer_host(&tree, start.0)
+        && [left, end.0].into_iter().all(|node| {
+            cx.view_of(node).layout_style(node).is_some_and(|s| s.display == Display::Block)
+        })
+    {
+        return (end.0, 1);
+    }
+    end
+}
+
 /// A script's range can outlive the boxes at its ends. Resolve the target
 /// for the event and again after the handler, without changing the selection
 /// if the event is canceled. Never move a deletion to unrelated text.
@@ -305,7 +329,10 @@ fn edit(
     let Some(target) = edit_range(cx, host, ends, insert, true) else { return false };
     let redirected = target != ends;
     let target = if input.range.is_none() { input::visible_selection(cx, target) } else { target };
-    let reported = into_texts(cx, target);
+    let mut reported = into_texts(cx, target);
+    if matches!(kind, "deleteContentForward" | "deleteContentBackward") {
+        reported.1 = deletion_end(cx, reported);
+    }
     let reported =
         if insert || kind.starts_with("delete") { paragraph_edges(cx, reported) } else { reported };
     let input = Input { kind, range: Some(reported), ..input };
