@@ -1861,6 +1861,69 @@ fn what_is_seen_stays_in_its_place() {
 }
 
 #[test]
+fn late_image_growth_keeps_the_visible_photo_in_place() {
+    let url = serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><style>body { margin:0 } img { display:block }</style>
+             <div style='height:300px'></div><img id=late src='/small.svg'>
+             <img id=photo src='/small.svg' width=160 height=240><div style='height:800px'></div>",
+        ),
+        ("/small.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>"),
+        ("/large.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='90'/>"),
+    ]);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    let setup = "history.scrollRestoration = 'manual'; scrollTo(0,350);
+        const position = () => [late.offsetHeight, scrollY, photo.getBoundingClientRect().top].join();
+        position()";
+    assert_eq!(page.evaluate(setup).unwrap(), "10,350,-40");
+    page.evaluate("late.src = '/large.svg'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("position()").unwrap(), "90,430,-40");
+
+    // An explicit move after the resize wins, including on a manual traversal.
+    page.evaluate("history.pushState(null, '', '#next'); scrollTo(0,500); 0").unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("position()").unwrap(), "90,500,-110");
+}
+
+#[test]
+fn expanding_a_list_above_a_photo_respects_scroll_boundaries_and_opt_out() {
+    let mut page = Page::new(240.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin:0 } #port { height:100px; overflow:auto }
+         #photo { display:block; width:100px; height:180px }</style>
+         <div id=port><div id=lead style='height:200px'></div>
+         <img id=photo src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>\">
+         <div style='height:800px'></div></div>",
+        None,
+    );
+    page.wait();
+    let script = "port.scrollTop = 225;
+        const position = () => [port.scrollTop, photo.getBoundingClientRect().top, scrollY].join();
+        lead.style.height = '260px'; position()";
+    assert_eq!(page.evaluate(script).unwrap(), "285,-25,0");
+    let explicit = "lead.style.height = '300px'; port.scrollTop = 320; position()";
+    assert_eq!(page.evaluate(explicit).unwrap(), "320,-20,0");
+    let disabled = "port.style.overflowAnchor = 'none'; position();
+        lead.style.height = '340px'; position()";
+    assert_eq!(page.evaluate(disabled).unwrap(), "320,20,0");
+    let start = "port.style.overflowAnchor = 'auto'; port.scrollTop = 0;
+        lead.style.height = '400px'; position()";
+    assert_eq!(page.evaluate(start).unwrap(), "0,400,0");
+    // Snap alignment still follows the photo even with anchoring disabled.
+    let snap = "port.style.overflowAnchor = 'none'; port.style.scrollSnapType = 'y mandatory';
+        photo.style.height = '80px'; photo.style.scrollSnapAlign = 'start';
+        port.scrollTop = 400; position(); lead.style.height = '460px'; position()";
+    assert_eq!(page.evaluate(snap).unwrap(), "460,0,0");
+}
+
+#[test]
 fn sticky_boxes_scroll_to_where_they_belong() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(

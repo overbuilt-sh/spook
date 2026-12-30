@@ -134,8 +134,11 @@ fn find(outer: &Fragment, at: [f32; 2], seen: Bounds, holds_absolute: bool, path
         if !is_shown && !reaches {
             return None;
         }
-        let is_block = child.is_box() && style.display != Display::Inline;
-        let Some(node) = child.node.filter(|_| is_block) else {
+        // Replaced elements have their own geometry even when inline. Falling
+        // back to the enclosing feed would miss growth above a visible image.
+        let can_anchor = (child.is_box() && style.display != Display::Inline)
+            || (child.is_replaced() && !style.is_part);
+        let Some(node) = child.node.filter(|_| can_anchor) else {
             // Text and such have no names, so what is around them has to do.
             let is_inside = !matches!(child.content, FragmentContent::Text { .. })
                 && find(child, [rect.x, rect.y], seen, holds_absolute, path).is_some();
