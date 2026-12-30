@@ -2722,6 +2722,35 @@ fn repeated_footers_follow_rows_before_forced_breaks() {
 }
 
 #[test]
+fn positioned_boxes_follow_grid_rows_through_breaks() {
+    let css = format!(
+        "{COLUMNS} #g{{position:relative;display:grid;grid-template-rows:50px auto 50px}}\
+         i{{display:block;break-inside:avoid}} #a,#b{{position:absolute;inset:0}}\
+         #a{{grid-row:2/3}} #b{{grid-row:3/4}}"
+    );
+    let (inside, rows) =
+        ("<div id=a></div><div id=b></div>", "<div><i style=height:20px></i><i style=height:50px></i></div>");
+    // Boxes deeper inside use the lines as well.
+    for body in [
+        format!("<div id=m><div id=g><div>{inside}</div>{rows}</div></div>"),
+        format!("<div id=m><div id=g><div></div>{rows}{inside}</div></div>"),
+    ] {
+        assert_eq!(boxes(&css, &body, "a"), [[0.0, 50.0, 100.0, 50.0], [100.0, 0.0, 100.0, 50.0]]);
+        assert_eq!(boxes(&css, &body, "b"), [[100.0, 50.0, 100.0, 50.0]]);
+    }
+}
+
+#[test]
+fn positioned_boxes_at_the_end_follow_the_growth_of_their_container() {
+    let css = format!(
+        "{COLUMNS} #a{{height:40px}} #f{{display:flex;flex-direction:column;position:relative;justify-content:end}}\
+         i{{display:block;contain:size;height:40px}} i+i{{height:100px}} #t{{position:absolute;width:50px;height:100px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><div id=t></div><div><i></i><i></i></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 50.0, 100.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

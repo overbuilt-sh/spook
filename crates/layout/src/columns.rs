@@ -9,7 +9,7 @@
 //! collapse, such boxes lose the opacity and the like of what they are in, and
 //! `contain: size` ignores columns.
 
-use crate::block::{Contents, Intrinsic, Layout};
+use crate::block::{Contents, Intrinsic, Layout, Settling};
 use crate::boxes::{BoxContent, BoxNode};
 use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, goes_on, hoist, is_solid};
 use crate::cut::Cutter;
@@ -368,9 +368,11 @@ impl Layout<'_> {
             ..Fragment::plain(anonymous(style).into(), area)
         };
         let around = Surroundings::unknown(style.writing);
+        let settling = self.settling.replace(Settling::Early);
         strip.children.edit(|children| {
             children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
         });
+        self.settling.set(settling);
 
         hoist(&mut strip, false, false);
         let mut spanners = Vec::new();
@@ -619,9 +621,11 @@ impl Layout<'_> {
         // What gets its place here can be cut like the rest.
         let (was_cutting, left) = (self.cutting.replace(true), self.fills.get());
         let around = Surroundings::unknown(style.writing);
+        let settling = self.settling.replace(Settling::Late);
         strip.children.edit(|children| {
             children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
         });
+        self.settling.set(settling);
         self.cutting.set(was_cutting);
         self.fills.set(left);
         if self.placed.get() != placed {

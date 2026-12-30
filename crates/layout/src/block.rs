@@ -206,6 +206,19 @@ pub struct LaidOut {
     pub formula: Metrics,
 }
 
+/// Which boxes stay placeholders in columns.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Settling {
+    /// Those whose containing block is somewhere else.
+    #[default]
+    All,
+    /// Also those that depend on heights which breaks can still change.
+    Early,
+    /// The same as for `All`, but breaks are known. The rest goes where the box
+    /// will start.
+    Late,
+}
+
 pub struct Layout<'a> {
     pub document: &'a Document,
     pub styles: &'a StyleMap,
@@ -220,6 +233,7 @@ pub struct Layout<'a> {
     pub retries: Cell<u32>,
     /// Whether the content will be cut in pieces.
     pub cutting: Cell<bool>,
+    pub settling: Cell<Settling>,
     /// How many fragments columns have added or copied.
     pub added: Cell<usize>,
     /// How often columns in others can still be filled.

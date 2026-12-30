@@ -60,6 +60,8 @@ pub struct Breaking {
     pub over: Vec<[f32; 2]>,
     /// Where the rows of a table end in the strip before breaks that are forced.
     pub ended: Vec<f32>,
+    /// Where breaks moved the rows of a grid, from the top border.
+    pub rows: Vec<MovedRow>,
     /// Content in columns, until there is a place for them.
     pub columns: Option<Box<Strips>>,
 }
@@ -88,6 +90,20 @@ struct Lane {
     last: usize,
     /// How many breaks were forced in it.
     forced: usize,
+}
+
+/// Where a row starts and ends without breaks, and where it does with them.
+pub type MovedRow = [[f32; 2]; 2];
+
+/// Where something at `y` goes that starts with the row below it, or ends with
+/// the one above it.
+pub fn moved_edge(rows: &[MovedRow], y: f32, is_end: bool) -> f32 {
+    let is_before = |[old, _]: &MovedRow| if is_end { old[0] < y - SLACK } else { old[0] <= y + SLACK };
+    match rows.partition_point(is_before).checked_sub(1).map(|at| rows[at]) {
+        None => y,
+        Some([old, new]) if y >= old[1] - SLACK => new[1] + y - old[1],
+        Some([old, new]) => new[0] + y - old[0],
+    }
 }
 
 /// Takes note of a height that the container of a box decided on.
@@ -291,6 +307,8 @@ pub struct Plan {
     over: Vec<[f32; 2]>,
     /// Where the rows of a table end before breaks that are forced.
     ended: Vec<f32>,
+    /// Where the rows of a grid are.
+    rows: Vec<MovedRow>,
     /// What is in the box, if its columns have found their place.
     filled: Option<Filled>,
 }
@@ -1579,6 +1597,7 @@ impl<'a> Planner<'a> {
                 end = end.min(self.end((filled - 3.0 * SLACK).max(y))).max(filled);
             }
             self.forced = forced;
+            plan.rows.push([[row.top, row.bottom], [y - top, end - top]]);
             ends.add(row.bottom, end - top);
             last = Some(row);
         }
@@ -2007,6 +2026,12 @@ pub fn apply(fragment: &mut Fragment, plan: Plan) {
     if let Some(breaking) = &mut fragment.breaking {
         breaking.over = plan.over;
         breaking.ended = plan.ended;
+        for [_, [top, bottom]] in &mut breaking.rows {
+            (*top, *bottom) = (moved_edge(&plan.rows, *top, false), moved_edge(&plan.rows, *bottom, true));
+        }
+        if breaking.rows.is_empty() && plan.rows.iter().any(|[old, new]| old != new) {
+            breaking.rows = plan.rows.clone();
+        }
         for line in &mut breaking.lines {
             let dy = plan.moves.get(line.children.start).map_or(0.0, |(dy, _)| *dy);
             (line.top, line.bottom) = (line.top + dy, line.bottom + dy);
@@ -2033,8 +2058,25 @@ pub fn apply(fragment: &mut Fragment, plan: Plan) {
     if fragment.style.display.is_table() {
         move_borders(fragment, &plan.moves);
     }
+    let edge = fragment.breaking.as_ref().map_or(0.0, |breaking| breaking.edges[1]);
+    let end = fragment.rect.height - growth - edge;
     fragment.children.edit(|children| {
         for (child, (dy, inner)) in children.iter_mut().zip(plan.moves) {
+            let Rect { y: top, height, .. } = child.rect;
+            if let FragmentContent::OutOfFlow(out) = &mut child.content {
+                match &mut out.area {
+                    Some(area) => {
+                        for (at, is_end) in area[1].iter_mut().zip([false, true]) {
+                            *at = at.map(|at| moved_edge(&plan.rows, top + at, is_end) - top);
+                        }
+                    }
+                    // It goes to the end of the box.
+                    None if out.align[1] != 0.0 && height > 0.0 && top + height >= end - SLACK => {
+                        child.rect.height = (height + growth).max(0.0);
+                    }
+                    None => {}
+                }
+            }
             child.rect.y += dy;
             if let Some(inner) = inner {
                 apply(child, inner);
