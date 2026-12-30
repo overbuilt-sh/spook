@@ -92,6 +92,10 @@ struct Chosen {
 #[derive(Default)]
 pub struct Choices {
     chosen: HashMap<NodeId, Chosen>,
+    /// The screen used for the last layout, independent of script reads
+    /// of currentSrc or naturalWidth between layouts.
+    layout_screen: Option<Screen>,
+    changed: bool,
     /// How wide elements are that pictures are chosen by.
     widths: HashMap<NodeId, f64>,
 }
@@ -99,7 +103,14 @@ pub struct Choices {
 impl Choices {
     /// Forgets about an element that has something else to choose from.
     pub fn forget(&mut self, node: NodeId) {
-        self.chosen.remove(&node);
+        self.changed |= self.chosen.remove(&node).is_some();
+    }
+
+    /// A descriptor or source size can change the intrinsic dimensions
+    /// without loading new bytes. Recheck the sizes already used by layout.
+    pub fn take_changes(&mut self, screen: Screen) -> bool {
+        let previous = self.layout_screen.replace(screen);
+        std::mem::take(&mut self.changed) || (!self.chosen.is_empty() && previous != Some(screen))
     }
 
     /// Says how wide an element is.
@@ -143,10 +154,14 @@ impl Choices {
                 // element's ordinary load task.
                 let had_no_source = known.as_ref().is_some_and(|known| known.now.is_none());
                 let shown = known.and_then(|known| known.before.or(known.now));
-                let is_other =
-                    |shown: &PictureChoice| now.as_ref().is_some_and(|now| now.address != shown.address);
-                let before = shown.filter(is_other);
-                let is_news = before.is_some() || (had_no_source && now.is_some());
+                // A density-only change updates the presentation and fires
+                // load, but the same resource needs no temporary fallback.
+                let is_news = now.as_ref().is_some_and(|next| {
+                    had_no_source || shown.as_ref().is_some_and(|old| {
+                        old.address != next.address || old.density != next.density
+                    })
+                });
+                let before = shown.filter(|old| now.as_ref().is_some_and(|next| old.address != next.address));
                 let is_there = |shown: &PictureChoice| matches!(status(shown, images), Status::Loaded(..));
                 Chosen { screen, now, before: before.filter(is_there), is_news }
             }
