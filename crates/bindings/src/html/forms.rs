@@ -2067,8 +2067,7 @@ fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool
                 let focused = cx.world.document.borrow().interaction().focused;
                 if focused == Some(target) && !stale(cx) {
                     cx.view_of(target).reveal(target);
-                } else if focused.is_none()
-                    && (stale(cx) || !cx.world.document.borrow().is_connected(target))
+                } else if focused.is_none() && (stale(cx) || !cx.world.document.borrow().is_connected(target))
                 {
                     continue;
                 }

@@ -1000,10 +1000,8 @@ fn matching_edits_after_a_failed_resize_keep_only_the_displayed_picture_until_re
     page.resize(400.0, 100.0);
     wait_for(&mut page, |_| server.has_seen("/broken"));
     page.wait();
-    page.evaluate(
-        "decode('shown'); offer.media = '(min-width:350px)'; offer.type = 'image/svg+xml'; 0",
-    )
-    .unwrap();
+    page.evaluate("decode('shown'); offer.media = '(min-width:350px)'; offer.type = 'image/svg+xml'; 0")
+        .unwrap();
     page.wait();
     assert_eq!(run(&mut page, "photo.currentSrc"), shown);
     assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok");
