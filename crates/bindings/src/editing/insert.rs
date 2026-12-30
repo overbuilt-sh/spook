@@ -276,6 +276,27 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-insertparagraph-command>
     pub fn insert_paragraph(&mut self) {
+        // Splitting an item can move an entire nested list. Check before
+        // deleting a selection or splitting the text at the caret.
+        let (start, end) = self.ends();
+        if let Some(item) = self
+            .inclusive_ancestors(start.0)
+            .into_iter()
+            .take_while(|n| self.is_editable(*n))
+            .find(|n| self.is(*n, &["li"]))
+        {
+            let tree = self.tree();
+            let host = super::nodes::outer_host(&tree, item);
+            let locked = |n| {
+                tree.element(n).is_some()
+                    && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != host)
+            };
+            if tree.descendants(item).any(locked)
+                || start != end && !self.can_delete_across_blocks(start, end)
+            {
+                return;
+            }
+        }
         // Two empty lines look like the one that was there.
         let how = if self.is_line_selected() { KEEPING } else { PLAIN };
         self.delete_selection(how);
@@ -368,10 +389,14 @@ impl Editor<'_, '_> {
         let children = self.children(container);
         let is_empty = match children.as_slice() {
             [] => true,
-            [only] => self.is(*only, &["br"]),
+            // A split at the end of styled text keeps its inline wrappers.
+            [only] => self.is(*only, &["br"]) || self.is(container, &["li"]) && self.is_collapsed_prop(*only),
             _ => false,
         };
         if self.is(container, &["li", "dt", "dd"]) && is_empty {
+            if self.is(container, &["li"]) && self.exit_nested_item(container) {
+                return;
+            }
             self.split_parent(&[container]);
             if children.is_empty() {
                 let line_break = self.create("br");
@@ -380,6 +405,44 @@ impl Editor<'_, '_> {
             return self.fix_item(container);
         }
         self.split_line(container, (node, offset));
+    }
+
+    // Promote the final empty item directly. Splitting its enclosing item
+    // would also move any siblings after the nested list.
+    fn exit_nested_item(&mut self, item: NodeId) -> bool {
+        let Some(list) = self.parent(item).filter(|n| self.is(*n, &["ol", "ul"])) else {
+            return false;
+        };
+        let Some(owner) = self.parent(list).filter(|n| self.is(*n, &["li"])) else {
+            return false;
+        };
+        let Some(outer) = self.parent(owner).filter(|n| self.is(*n, &["ol", "ul"])) else {
+            return false;
+        };
+        if !self.is_editable(list) || !self.is_editable(owner) || !self.in_same_host(item, outer) {
+            return true;
+        }
+        if self.next(item).is_some() {
+            // Generic splitting may reparent other items or trailing content.
+            let tree = self.tree();
+            if tree.descendants(owner).any(|n| {
+                tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(n, owner))
+            }) {
+                return true;
+            }
+            return false;
+        }
+        if self.first(item).is_none() {
+            let br = self.create("br");
+            self.append(br, item);
+        }
+        self.carry(item, outer, self.next(owner));
+        if self.first(list).is_none() {
+            self.remove(list);
+        }
+        let inner = self.first_inside(item);
+        self.place((inner, 0), (inner, 0));
+        true
     }
 
     /// Whether an element is a paragraph that Enter makes two of. What its
