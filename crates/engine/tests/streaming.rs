@@ -112,6 +112,297 @@ fn with_frame(server: &Server, src: &str, attributes: &str) -> Page {
     page
 }
 
+const SMALL_IMAGE: &str =
+    "data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/>";
+const LARGE_IMAGE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
+
+fn responsive_page(server: &Server, markup: &str) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<!doctype html>{markup}<script>
+         const log = [];
+         photo.onload = photo.onerror = e => log.push(e.type + ':' + photo.naturalWidth);
+         const decode = name => photo.decode().then(
+             () => log.push(name + ':ok'), e => log.push(name + ':' + e.name));
+         </script>"
+    );
+    page.load_html(&html, Some(server.url.join("feed").unwrap()));
+    page
+}
+
+#[test]
+fn adopting_a_pending_image_releases_the_old_document_but_detaching_does_not() {
+    for adopt in [false, true] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, "<img id=photo src='/'>");
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "document.readyState") == "interactive");
+        page.evaluate(
+            "const held = photo;
+             held.onload = held.onerror = e => log.push(e.type + ':' + held.naturalWidth);
+             window.onload = () => log.push('window');
+             decode('old'); held.remove(); 0",
+        )
+        .unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        if adopt {
+            page.evaluate("document.implementation.createHTMLDocument().adoptNode(held); 0").unwrap();
+            wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        if adopt {
+            assert_eq!(run(&mut page, "log.sort().join()"), "old:EncodingError,window");
+        } else {
+            assert_eq!(run(&mut page, "log.filter(x => x !== 'old:ok').join()"), "load:40,window");
+            assert_eq!(run(&mut page, "log.length"), "3");
+        }
+    }
+}
+
+#[test]
+fn an_in_flight_eager_image_keeps_its_delay_until_completion_or_replacement() {
+    for replace in [false, true] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, "<img id=photo src='/'>");
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "document.readyState") == "interactive");
+        page.evaluate("window.onload = () => log.push('window'); photo.loading = 'lazy'").unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        if replace {
+            page.evaluate("photo.style.cssText = 'display:block;margin-top:5000px'; photo.src = '/deferred'")
+                .unwrap();
+            wait_for(&mut page, |page| run(page, "log.join()") == "window");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        let expected = if replace { "window" } else { "load:40,window" };
+        assert_eq!(run(&mut page, "log.join()"), expected);
+        assert!(!server.has_seen("/deferred"));
+    }
+}
+
+#[test]
+fn eager_before_selection_blocks_load_but_resuming_a_deferred_image_does_not() {
+    for deferred in [false, true] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = Page::new(200.0, 100.0);
+        let promote = if deferred {
+            "Promise.resolve().then(() => photo.loading = 'eager')"
+        } else {
+            "photo.loading = 'eager'"
+        };
+        let html = format!(
+            "<!doctype html><script>
+             const log = [], photo = new Image();
+             window.onload = () => log.push('window');
+             photo.onload = () => log.push('image');
+             document.addEventListener('DOMContentLoaded', () => {{
+                 photo.loading = 'lazy'; photo.src = '/'; {promote};
+             }});
+             </script>"
+        );
+        page.load_html(&html, Some(server.url.join("feed").unwrap()));
+        wait_for(&mut page, |_| server.has_seen("/"));
+        if deferred {
+            wait_for(&mut page, |page| run(page, "log.join()") == "window");
+        } else {
+            assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        let expected = if deferred { "window,image" } else { "image,window" };
+        assert_eq!(run(&mut page, "log.join()"), expected);
+    }
+}
+
+#[test]
+fn lazy_resize_rejects_the_old_decode_without_requesting_either_candidate() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div>
+         <img id=photo loading=lazy width=40 height=20 sizes='100vw' srcset='/old 200w, / 400w'>",
+    );
+    page.wait();
+    page.evaluate("decode('old'); 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    assert_eq!(run(&mut page, "photo.complete"), "false");
+    assert!(!server.has_seen("/old") && !server.has_seen("/"));
+    page.evaluate("decode('new'); photo.loading = 'eager'; 0").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,new:ok,old:EncodingError");
+    assert!(!server.has_seen("/old"));
+}
+
+#[test]
+fn moving_a_lazy_picture_out_of_a_clipped_slot_resumes_its_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div id=host hidden><img id=photo loading=lazy width=40 height=20 src='/'></div>
+         <script>host.attachShadow({mode:'open'}).innerHTML =
+           `<div style='height:40px;overflow:clip'><div style='height:100px'></div><slot></slot></div>`;
+           host.hidden = false;
+         </script>",
+    );
+    // The image is inside the viewport margin but completely clipped by
+    // the slot's parent. The light DOM alone has no clipping ancestor.
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    page.evaluate("decode('moved'); 0").unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "[photo.complete,log.length].join()"), "false,0");
+    assert!(!server.has_seen("/"));
+    page.evaluate("document.body.append(photo)").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,moved:ok");
+}
+
+#[test]
+fn lazy_source_replacement_survives_a_move_and_only_loads_the_eager_selection() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div><div id=target></div>
+         <img id=photo loading=lazy width=40 height=20 src='/old'>",
+    );
+    page.wait();
+    page.evaluate("decode('old'); photo.src = '/'; target.append(photo); decode('new'); 0").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    assert!(!server.has_seen("/old") && !server.has_seen("/"));
+    page.evaluate("photo.loading = 'eager'; document.body.prepend(photo); 0").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:40,new:ok,old:EncodingError");
+    assert!(!server.has_seen("/old"));
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/").count(), 1);
+}
+
+#[test]
+fn resizing_back_to_the_displayed_image_discards_the_pending_load_event() {
+    for markup in [
+        format!(
+            "<picture><source media='(min-width:300px)' srcset='/'>
+             <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+        ),
+        format!("<img id=photo sizes='100vw' srcset=\"{SMALL_IMAGE} 200w, / 400w\">"),
+    ] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, &markup);
+        page.wait();
+        assert_eq!(run(&mut page, "log.length"), "1");
+        page.resize(400.0, 100.0);
+        wait_for(&mut page, |_| server.has_seen("/"));
+        page.poll();
+        run(&mut page, "log.length = 0; decode('shown')");
+        wait_for(&mut page, |page| run(page, "log.join()") == "shown:ok");
+        let shown = run(&mut page, "photo.currentSrc");
+        page.resize(200.0, 100.0);
+        page.poll();
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+        assert_eq!(run(&mut page, "log.join()"), "shown:ok");
+    }
+}
+
+#[test]
+fn changing_source_media_during_decode_only_completes_the_matching_picture() {
+    let server = serve_as("image/svg+xml", "");
+    let markup = format!(
+        "<picture><source id=offer media='(min-width:100px)' srcset='/'>
+         <img id=photo src=\"{SMALL_IMAGE}\"></picture>"
+    );
+    let mut page = responsive_page(&server, &markup);
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('old'); offer.media = '(min-width:500px)'; decode('new'); 0").unwrap();
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+    assert_eq!(run(&mut page, "photo.naturalHeight"), "10");
+}
+
+#[test]
+fn a_picture_can_gain_its_first_matching_source_after_resize() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture><source media='(min-width:300px)' srcset='/'><img id=photo></picture>",
+    );
+    page.wait();
+    run(&mut page, "log.length = 0");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/"));
+    run(&mut page, "decode('first')");
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "first:ok,load:40");
+}
+
+#[test]
+fn resizing_without_a_loaded_fallback_reports_failure_and_rejects_the_old_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(&server, "<img id=photo sizes='100vw' srcset='/ 200w, /broken 400w'>");
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.poll();
+    page.evaluate("decode('old'); 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/broken"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "error:0,old:EncodingError");
+    assert_eq!(run(&mut page, "[photo.complete,photo.naturalWidth].join()"), "true,0");
+    page.resize(200.0, 100.0);
+    run(&mut page, "decode('retry')");
+    page.wait();
+    assert_eq!(run(&mut page, "log.slice(2).sort().join()"), "load:40,retry:ok");
+}
+
+#[test]
+fn a_foreign_named_anchor_does_not_consume_a_pending_fragment() {
+    for action in ["none", "host", "script"] {
+        let server = serve("");
+        let mut page = Page::new(400.0, 200.0);
+        page.navigate(server.url.join("#late%20part").unwrap());
+        server
+            .page
+            .send(
+                "<!doctype html><body style='height:2500px'>
+                 <svg><a name='late part'><text>early</text></a></svg><div id=ready>ready</div>",
+            )
+            .unwrap();
+        wait_for(&mut page, |page| run(page, "document.getElementById('ready') !== null") == "true");
+        match action {
+            "host" => assert!(page.scroll_to(350.0)),
+            "script" => assert_eq!(run(&mut page, "scrollTo(0,350); scrollY"), "350"),
+            _ => {}
+        }
+        server
+            .page
+            .send("<div id='late part' style='position:absolute;top:1400px'>destination</div>")
+            .unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(page.scroll(), if action == "none" { 1400.0 } else { 350.0 });
+    }
+}
+
 #[test]
 fn a_redirected_frame_exposes_text_before_load_and_extends_the_same_node() {
     let server = serve("");

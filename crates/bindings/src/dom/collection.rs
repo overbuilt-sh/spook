@@ -2,6 +2,7 @@
 
 use crate::webidl::Member::{ArrayLike, Get, IterableList, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
+use spook_dom::forms::radio::is_radio;
 use spook_dom::{Document, Namespace, NodeId};
 use spook_js::{Call, Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::RefCell;
@@ -22,7 +23,7 @@ pub const RADIO_NODE_LIST: Interface =
             let nodes = nodes(cx)?;
             let checked = nodes.iter().copied().find(|n| {
                 let document = cx.world.document.borrow();
-                document.element(*n).is_some_and(|e| e.input_type() == "radio" && e.is_checked())
+                document.element(*n).is_some_and(|e| is_radio(e) && e.is_checked())
             });
             let value = checked.map(|n| super::mutation::attr(cx, n, "value").unwrap_or("on".to_owned()));
             cx.new_string(value.as_deref().unwrap_or(""))
@@ -30,9 +31,8 @@ pub const RADIO_NODE_LIST: Interface =
         |cx| {
             let value = cx.string(0)?;
             for node in nodes(cx)?.iter().copied() {
-                let is_radio =
-                    cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "radio");
-                if is_radio && super::mutation::attr(cx, node, "value").as_deref().unwrap_or("on") == value {
+                let radio = cx.world.document.borrow().element(node).is_some_and(is_radio);
+                if radio && super::mutation::attr(cx, node, "value").as_deref().unwrap_or("on") == value {
                     crate::html::forms::set_checked(cx, node, true);
                     break;
                 }
