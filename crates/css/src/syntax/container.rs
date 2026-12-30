@@ -5,6 +5,7 @@ use super::condition::{Condition, eat_word};
 use super::{Cursor, Token};
 use crate::cascade::{has_counts, with_counts};
 use crate::values::container::is_container_name;
+use crate::values::position_try::Try;
 use crate::values::registered::is_custom_name;
 use crate::values::{Length, number};
 use std::cmp::Ordering;
@@ -18,6 +19,12 @@ pub trait Container: OwnStyle {
     fn is_vertical(&self) -> bool;
     /// Whether it can be asked for its size along its lines and across them.
     fn has_size(&self) -> [bool; 2];
+    fn is_anchored(&self) -> bool {
+        false
+    }
+    fn fallback(&self) -> Option<&Try> {
+        None
+    }
     /// The width and height of its content area, if it has a box.
     fn size(&self) -> Option<[f32; 2]>;
     fn length(&self, length: &Length) -> f32;
@@ -116,6 +123,7 @@ pub(crate) enum Feature {
     /// The axis is known before we select the container and count its siblings.
     Counted(Quantity, Rc<[Token]>),
     Landscape(bool),
+    Anchored(Condition<Option<Try>>),
     /// `style(--name: value)`
     Style {
         property: Rc<str>,
@@ -159,8 +167,10 @@ impl ContainerQuery {
         let Some(condition) = &self.condition else { return true };
         let has = container.has_size();
         let is_vertical = container.is_vertical();
-        condition
-            .all(&|feature| feature.axes(is_vertical).into_iter().zip(has).all(|(asks, has)| has || !asks))
+        condition.all(&|feature| {
+            (!matches!(feature, Feature::Anchored(_)) || container.is_anchored())
+                && feature.axes(is_vertical).into_iter().zip(has).all(|(asks, has)| has || !asks)
+        })
     }
 }
 
@@ -190,7 +200,11 @@ impl Feature {
     }
 
     fn is_unknown(&self) -> bool {
-        matches!(self, Self::Styles(condition) if condition.has_unknown(&Self::is_unknown))
+        match self {
+            Self::Styles(condition) => condition.has_unknown(&Self::is_unknown),
+            Self::Anchored(condition) => condition.has_unknown(&|_| false),
+            _ => false,
+        }
     }
 
     /// Whether it asks for the size along the lines, and across them.
@@ -204,7 +218,7 @@ impl Feature {
                 Quantity::AspectRatio => [true; 2],
             },
             Self::Landscape(_) => [true; 2],
-            Self::Style { .. } | Self::StyleRange(..) | Self::Styles(_) => [false; 2],
+            Self::Style { .. } | Self::StyleRange(..) | Self::Styles(_) | Self::Anchored(_) => [false; 2],
         }
     }
 
@@ -233,6 +247,9 @@ impl Feature {
             })
         };
         Some(match self {
+            Self::Anchored(condition) => {
+                return condition.evaluate(&|wanted| container.fallback() == wanted.as_ref());
+            }
             Self::Some(asked) => quantity(*asked)? != 0.0,
             Self::Counted(_, tokens) => {
                 let tokens = with_counts(tokens, container.sibling_counts());
@@ -287,7 +304,29 @@ fn feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> {
         }
         None => size_feature(cursor),
         Some(name) if name.eq_ignore_ascii_case("style") => style_query(cursor),
+        Some(name) if name.eq_ignore_ascii_case("anchored") => {
+            let query = fallback(None, cursor)
+                .map(Condition::Test)
+                .or_else(|| Condition::parse(cursor, &fallback))?;
+            Some(Feature::Anchored(query))
+        }
         Some(_) => None,
+    }
+}
+
+fn fallback(function: Option<&str>, mut cursor: Cursor) -> Option<Option<Try>> {
+    cursor.trim();
+    if function.is_some() || !eat_word(&mut cursor, "fallback") || !cursor.eat(&Token::Colon) {
+        return None;
+    }
+    cursor.trim();
+    if eat_word(&mut cursor, "none") {
+        return cursor.is_empty().then_some(None);
+    }
+    match Try::parse(cursor)? {
+        option @ Try::Turned(..) => Some(Some(option)),
+        // Position areas require physical axis resolution and wildcard matching.
+        Try::Area(_) => None,
     }
 }
 

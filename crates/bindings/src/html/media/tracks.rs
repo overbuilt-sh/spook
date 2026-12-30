@@ -2,6 +2,7 @@
 
 mod cues;
 mod loading;
+pub(super) use loading::{initial_tracks, still_loading};
 pub(super) mod timeline;
 mod vtt;
 
@@ -17,6 +18,7 @@ use spook_dom::NodeId;
 use spook_js::{JsResult, Tracer, Value};
 use spook_media::Ready;
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 pub use vtt::{CUE, REGION, VTT_CUE};
 
@@ -77,6 +79,9 @@ impl Track {
 struct Tracks {
     element: Value,
     selecting: Cell<bool>,
+    change_pending: Cell<bool>,
+    /// Last reported DOM membership. Indexed reads still use the live tree.
+    children: RefCell<Vec<(NodeId, Value)>>,
     /// Those that `addTextTrack` added.
     added: RefCell<Vec<Value>>,
 }
@@ -84,6 +89,9 @@ struct Tracks {
 impl State for Tracks {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.element);
+        for &(_, track) in self.children.borrow().iter() {
+            tracer.value(track);
+        }
         self.added.borrow().iter().for_each(|track| tracer.value(*track));
     }
 }
@@ -91,7 +99,13 @@ impl State for Tracks {
 pub fn tracks(cx: &mut Cx) -> JsResult {
     let element = cx.this;
     cx.cached("textTracks", |cx| {
-        let list = Tracks { element, selecting: Cell::new(false), added: RefCell::default() };
+        let list = Tracks {
+            element,
+            selecting: Cell::new(false),
+            change_pending: Cell::new(false),
+            children: RefCell::default(),
+            added: RefCell::default(),
+        };
         cx.create("TextTrackList", list)
     })
 }
@@ -109,11 +123,47 @@ pub fn add(cx: &mut Cx) -> JsResult {
     if let Some(tracks) = cx.state_of::<Tracks>(list) {
         tracks.added.borrow_mut().push(track);
     }
-    cx.queue(vec![list, track], |cx, values| {
-        let event = events::create(cx, "TrackEvent", "addtrack", [false; 3], &[("track", values[1])]);
+    membership_event(cx, list, track, "addtrack");
+    Ok(track)
+}
+
+fn membership_event(cx: &Cx, list: Value, track: Value, name: &'static str) {
+    cx.queue(vec![list, track], move |cx, values| {
+        let event = events::create(cx, "TrackEvent", name, [false; 3], &[("track", values[1])]);
         events::dispatch(cx, values[0], event);
     });
-    Ok(track)
+}
+
+impl Tracks {
+    /// Record transitions before coalescing selection: a track can move
+    /// between players several times before the next microtask checkpoint.
+    fn sync_children(&self, cx: &mut Cx, list: Value, nodes: Vec<NodeId>) {
+        if self.children.borrow().iter().map(|&(node, _)| node).eq(nodes.iter().copied()) {
+            return;
+        }
+        let current: HashSet<_> = nodes.iter().copied().collect();
+        let previous: HashMap<_, _> = self.children.borrow().iter().copied().collect();
+        for &(node, track) in self.children.borrow().iter() {
+            if !current.contains(&node) {
+                membership_event(cx, list, track, "removetrack");
+            }
+        }
+        let mut children = Vec::with_capacity(nodes.len());
+        for (index, node) in nodes.into_iter().enumerate() {
+            if index.is_multiple_of(128) && cx.vm.check_budget().is_err() {
+                break;
+            }
+            let track = if let Some(&track) = previous.get(&node) {
+                track
+            } else {
+                let Ok(track) = track_for(cx, node) else { continue };
+                membership_event(cx, list, track, "addtrack");
+                track
+            };
+            children.push((node, track));
+        }
+        self.children.replace(children);
+    }
 }
 
 /// The track of the `<track>` that `this` is.
