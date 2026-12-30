@@ -64,6 +64,76 @@ fn restored_history_state_is_traced_by_the_history_and_then_the_retained_event()
 }
 
 #[test]
+fn navigation_state_survives_disposal_and_collection_as_a_fresh_clone() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let saved, disposed;
+         const shared = {n:1}, source = {a:shared,b:shared};
+         source.self = source;
+         navigation.updateCurrentEntry({state:source});
+         source.a.n = 2;
+         navigation.currentEntry.ondispose = e => disposed = e.target.getState().a.n;
+         navigation.oncurrententrychange = e => saved = e.from;
+         history.replaceState(3,'','#edited')",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("[disposed,saved.index,history.state].join()"), "1,-1,3");
+    page.run("const copy = saved.getState(); copy.a.n = 4");
+    page.vm.collect_garbage();
+    assert_eq!(
+        page.eval("copy.self === copy && copy.a === copy.b && saved.getState().a.n === 1"),
+        "true"
+    );
+}
+
+#[test]
+fn replacing_an_entry_during_serialization_keeps_the_update_on_the_retained_event() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "let change, before;
+         navigation.updateCurrentEntry({state:{n:1}});
+         navigation.oncurrententrychange = e => {
+             if (e.navigationType === 'replace') before = e.from.getState().n;
+             if (e.navigationType === null) change = e;
+         };
+         navigation.updateCurrentEntry({state:{
+             get nested() {
+                 history.replaceState({n:2}, '', '#edited');
+                 return {n:3};
+             }
+         }})",
+    );
+    page.vm.collect_garbage();
+    let state = "[before,change.from.index,change.from.getState().nested.n,history.state.n,
+        navigation.currentEntry.getState() === undefined].join()";
+    assert_eq!(page.eval(state), "1,-1,3,2,true");
+    page.run("change.from.getState().nested.n = 4; history.pushState(null, '', '#next')");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("change.from.getState().nested.n"), "3");
+}
+
+#[test]
+fn foreign_traversal_does_not_expose_navigation_state() {
+    use spook_bindings::{Entry, may_traverse, next_serial};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run(
+        "navigation.updateCurrentEntry({state:'private'});
+         let seen = false;
+         navigation.onnavigate = e => seen = e.destination.getState() === 'private'",
+    );
+    let mut foreign = Entry::new("https://other.example/".parse().unwrap(), next_serial());
+    foreign.own = page.world.main().entries.current().unwrap().own;
+    assert!(foreign.own.is_some());
+    assert!(may_traverse(&mut page.vm, &page.world, &foreign));
+    assert_eq!(page.eval("seen"), "false");
+}
+
+#[test]
 fn fullscreen_requires_input_and_escape_always_exits() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     let world = page.world.clone();

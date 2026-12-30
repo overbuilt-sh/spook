@@ -5,7 +5,7 @@ use super::ongoing::Tracker;
 use super::{current, fire_change, is_active, is_enabled, known, own};
 use crate::embedder::{Kind, State as Stored};
 use crate::html::navigable::{self, Trip};
-use crate::html::{history, location, session, structured_clone};
+use crate::html::{location, session, structured_clone};
 use crate::streams::{promise_of, resolved};
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -43,11 +43,19 @@ pub fn update_current_entry(cx: &mut Cx) -> JsResult {
         _ => None,
     };
     let Some(state) = state else { return cx.type_error("The option state is missing") };
+    cx.hold(&[state]);
     let Some(entry) = current(cx, &window) else {
         return cx.throw("InvalidStateError", "There is no current entry");
     };
+    // A getter can remove the entry from the window's traced wrapper list.
+    cx.hold(&[entry]);
     let state = store(cx, state)?;
-    history::keep(cx, &window, state);
+    // A replaced entry can still be retained, but a getter can also detach
+    // the entire frame. Do not dispatch into a window that has gone away.
+    if !is_active(&window) {
+        return Ok(Value::Undefined);
+    }
+    super::keep(cx, &window, entry, state);
     fire_change(cx, &window, Value::Null, entry);
     Ok(Value::Undefined)
 }

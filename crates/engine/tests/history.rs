@@ -1714,6 +1714,120 @@ fn rejected_replacements_leave_live_state_and_history_intact() {
 }
 
 #[test]
+fn navigation_snapshots_are_separate_from_classic_history_across_traversal() {
+    let mut page = load("/one");
+    page.evaluate(
+        "const first = navigation.currentEntry;
+         navigation.updateCurrentEntry({state:{n:1}});
+         first.getState().n = 99;
+         history.pushState({n:2}, '', '/two');
+         const second = navigation.currentEntry;
+         log.push(second.getState() === undefined, history.state.n);
+         navigation.updateCurrentEntry({state:{n:3}});
+         try { navigation.updateCurrentEntry({state:()=>{}}) } catch (e) { log.push(e.name) }
+         history.replaceState({n:4}, '', '/edited');
+         log.push(second.getState().n, navigation.currentEntry.getState() === undefined);
+         navigation.updateCurrentEntry({state:{n:5}});
+         navigation.onnavigate = e => log.push(e.destination.getState().n);
+         onpopstate = () => log.push(navigation.currentEntry.getState().n); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,2,DataCloneError,3,true");
+    page.go_back();
+    page.wait();
+    let restored = "navigation.currentEntry === first && history.state === null";
+    assert_eq!(page.evaluate(restored).unwrap(), "true");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,2,DataCloneError,3,true,1,1,5,5");
+    assert_eq!(page.evaluate("history.state.n").unwrap(), "4");
+}
+
+#[test]
+fn a_branch_created_during_back_keeps_navigation_state_on_the_traversed_entry() {
+    let mut page = load("/one");
+    page.evaluate(
+        "history.replaceState({n:1}, '', '#one');
+         navigation.updateCurrentEntry({state:{n:10}});
+         const first = navigation.currentEntry;
+         history.pushState({n:2}, '', '#two');
+         navigation.updateCurrentEntry({state:{n:20}});
+         const discarded = navigation.currentEntry;
+         onpopstate = e => {
+             onpopstate = null;
+             log.push(e.state === history.state, navigation.currentEntry === first);
+             navigation.updateCurrentEntry({state:{
+                 get n() {
+                     history.pushState({n:3}, '', '#branch');
+                     history.replaceState({n:4}, '', '#edited');
+                     return 11;
+                 }
+             }});
+             log.push(e.state.n, first.getState().n, discarded.index, discarded.getState().n);
+         };
+         onhashchange = e => log.push(new URL(e.oldURL).hash, new URL(e.newURL).hash); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,true,1,11,-1,20,#two,#one");
+    let state = "[location.hash,history.state.n,navigation.currentEntry.getState()?.n,history.length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "#edited,4,,2");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate(state).unwrap(), "#one,1,11,2");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate(state).unwrap(), "#edited,4,,2");
+}
+
+#[test]
+fn removing_a_frame_during_state_serialization_stops_change_dispatch() {
+    let mut page = load("/parent");
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "navigation.updateCurrentEntry({state:'parent'});
+         const nav = frame.contentWindow.navigation;
+         nav.oncurrententrychange = () => log.push('stale');
+         nav.updateCurrentEntry({state:{get n() { frame.remove(); return 1 }}});
+         log.push(frame.isConnected, navigation.currentEntry.getState()); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "false,parent");
+}
+
+#[test]
+fn navigation_update_targets_the_entry_selected_before_serialization() {
+    let mut page = load("/one");
+    page.evaluate(
+        "const original = navigation.currentEntry;
+         navigation.updateCurrentEntry({state:{
+             get n() { history.pushState(2,'','/two'); return 1 }
+         }}); 0",
+    )
+    .unwrap();
+    page.wait();
+    let untouched = "navigation.currentEntry.getState() === undefined && history.state === 2";
+    assert_eq!(page.evaluate(untouched).unwrap(), "true");
+    assert_eq!(page.evaluate("original.getState().n").unwrap(), "1");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("navigation.currentEntry.getState().n").unwrap(), "1");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate(untouched).unwrap(), "true");
+}
+
+#[test]
 fn listeners_navigate_themselves() {
     let mut page = load("/top");
     let script = "navigation.onnavigate = event => {
