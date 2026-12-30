@@ -2203,6 +2203,70 @@ fn nested_replacement_does_not_retarget_an_event_already_in_dispatch() {
 }
 
 #[test]
+fn intercepted_fragments_separate_destination_state_from_api_method_state() {
+    let mut page = load("/state");
+    page.evaluate(
+        "history.replaceState({n:1}, '');
+         const live = history.state;
+         live.n = 7;
+         navigation.updateCurrentEntry({state:{n:2}});
+         navigation.onnavigate = e => {
+             log.push(e.destination.getState().n);
+             e.intercept({precommitHandler(controller) {
+                 controller.redirect('#end', {state:{n:3}});
+                 log.push(e.destination.getState().n);
+             }, handler() {
+                 log.push(navigation.currentEntry.getState() === undefined, history.state === live);
+             }});
+         };
+         location.hash = 'start'; 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "2,3,true,true");
+    page.evaluate(
+        "navigation.onnavigate = e => e.intercept();
+         navigation.navigate('#api', {history:'replace', state:null}).finished.then(entry => {
+             log.push(entry.getState() === null, history.state === live, history.state.n);
+             return navigation.navigate('#next').finished;
+         }).then(entry => log.push(entry.getState() === undefined, history.state === live)); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "2,3,true,true,true,true,7,true,true");
+}
+
+#[test]
+fn cached_intercepted_entry_keeps_live_classic_state_and_independent_snapshots() {
+    let site = serve(|path| html(path, ""));
+    let mut page = at(site.join("/start").unwrap());
+    page.evaluate(
+        "const shared = {n:1}, input = {a:shared,b:shared};
+         history.replaceState(input,'');
+         const live = history.state;
+         live.a.n = 7;
+         navigation.onnavigate = e => e.intercept();
+         navigation.navigate('#next', {state:input}).finished.then(entry => {
+             navigation.onnavigate = null;
+             shared.n = 8;
+             entry.getState().a.n = 9;
+             onpageshow = e => {
+                 const copy = navigation.currentEntry.getState();
+                 log.push(e.persisted, history.state === live, history.state.b.n,
+                          copy.a === copy.b, copy.a.n, copy.a !== entry.getState().a);
+             };
+         }); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.navigate(site.join("/away").unwrap());
+    page.wait();
+    page.go_back();
+    expect(&mut page, "log.join()", "true,true,7,true,1,true");
+    page.go_back();
+    let restored = "[history.state!==live,history.state.a===history.state.b,history.state.b.n].join()";
+    expect(&mut page, restored, "true,true,1");
+}
+
+#[test]
 fn intercepted_url_changes_keep_live_state_but_traversal_restores_the_snapshot() {
     let mut page = load("/state");
     page.evaluate(

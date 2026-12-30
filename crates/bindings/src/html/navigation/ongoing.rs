@@ -272,7 +272,11 @@ fn commit(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
             super::fire_change(cx, window, reload, from);
         }
     } else {
-        let (url, own) = (ongoing.url.borrow().clone(), ongoing.own.borrow().clone());
+        let url = ongoing.url.borrow().clone();
+        // Only an API method tracker transfers Navigation API state to the
+        // new entry. A fragment or redirect can still expose destination
+        // state without a tracker.
+        let own = window.navigation.tracker.borrow().as_ref().and_then(|_| ongoing.own.borrow().clone());
         let classic = ongoing.classic.clone();
         cx.in_realm(window.realm, |cx| history::update(cx, url, &kind, classic, own, false));
     }
