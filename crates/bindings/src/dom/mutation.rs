@@ -492,7 +492,8 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         extra.defined = false;
         extra.form_associated = false;
         extra.custom_invalid = false;
-        extra.user_edited = false;
+        // The copied value still has the original length constraints. Only
+        // the feedback from interacting with the original field starts over.
         extra.user_validity = false;
         extra.animated = None;
         extra.parser_inserted = false;

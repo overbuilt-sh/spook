@@ -498,7 +498,9 @@ fn length_validation_distinguishes_user_edits_from_script_replacements() {
         assert_eq!(run(&mut page, "q.matches(':valid')"), "true");
         press(&mut page, "z", COMMAND);
         assert_eq!(run(&mut page, "invalid()"), "true");
-        assert_eq!(run(&mut page, "q.cloneNode().matches(':valid')"), "true");
+        let cloned = "const copy=q.cloneNode(true);
+            [copy.matches(':invalid'),copy.validity.tooShort,copy.matches(':user-invalid')].join()";
+        assert_eq!(run(&mut page, cloned), "true,true,false");
         assert_eq!(run(&mut page, "q.setRangeText('a',0,1); q.matches(':valid')"), "true");
         write(&mut page, "b");
         assert_eq!(run(&mut page, "invalid()"), "true");
@@ -506,6 +508,11 @@ fn length_validation_distinguishes_user_edits_from_script_replacements() {
         write(&mut page, "c");
         assert_eq!(run(&mut page, "q.maxLength=2; q.validity.tooLong && invalid()===false"), "true");
         assert_eq!(run(&mut page, "q.matches(':invalid')"), "true");
+        let clone = "q.blur(); const longer=q.cloneNode(true);
+            [q.matches(':user-invalid'),longer.matches(':user-invalid'),longer.validity.tooLong,
+             longer.matches(':invalid'),copy.validity.tooShort].join()";
+        assert_eq!(run(&mut page, clone), "true,false,true,true,true");
+        assert_eq!(run(&mut page, "longer.value='edited'; longer.matches(':valid')"), "true");
     }
 }
 
