@@ -30,6 +30,7 @@ use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
 use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
+use crate::values::emphasis::{self, Style as EmphasisStyle};
 use crate::values::font::FeatureGroup;
 use crate::values::font::Smoothing;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
@@ -224,6 +225,22 @@ fn text_wrap_value(wraps: bool, style: TextWrapStyle) -> String {
     parts.join(" ")
 }
 
+fn emphasis_style(style: &EmphasisStyle) -> String {
+    match style {
+        EmphasisStyle::None => "none".into(),
+        EmphasisStyle::String(text) => quoted(text),
+        EmphasisStyle::Keyword { open, shape: None } => (if *open { "open" } else { "filled" }).into(),
+        EmphasisStyle::Keyword { open: false, shape: Some(shape) } => shape.name().into(),
+        EmphasisStyle::Keyword { open: true, shape: Some(shape) } => format!("open {}", shape.name()),
+    }
+}
+
+fn emphasis_parts(value: Cursor) -> Option<[String; 2]> {
+    let (mark, color) = emphasis::parts(value)?;
+    let color = if color.is_empty() { "currentcolor".into() } else { checked("text-emphasis-color", color)? };
+    Some([emphasis_style(&mark), color])
+}
+
 /// The canonical form of a shorthand whose longhands are known, if they are.
 fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
     match name {
@@ -255,6 +272,14 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
                 let trimmed: Vec<&str> = trim.words().collect();
                 Some(if trimmed.is_empty() { "none".to_owned() } else { trimmed.join(" ") })
             }
+            _ => None,
+        },
+        "text-emphasis-style" => match &declarations.first()?.value {
+            Value::EmphasisStyle(mark) => Some(emphasis_style(mark)),
+            _ => None,
+        },
+        "text-emphasis-position" => match &declarations.first()?.value {
+            Value::EmphasisPosition(position) => Some(position.name().to_owned()),
             _ => None,
         },
         "text-wrap" => {
@@ -358,6 +383,14 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         return parts::rules(&text, None).or(Some(text));
     }
     match own {
+        "text-emphasis" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            let [mark, color] = emphasis_parts(Cursor::new(&tokens))?;
+            return Some(match (mark.as_str(), color.as_str()) {
+                (_, "currentcolor") => mark,
+                ("none", _) => color,
+                _ => format!("{mark} {color}"),
+            });
+        }
         "shape-outside"
             if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
         {
@@ -1178,6 +1211,14 @@ impl ComputedStyle {
             "text-decoration-color" => {
                 color_text(self.decoration.as_ref().and_then(|own| own.color).unwrap_or(self.color))
             }
+            "text-emphasis" => {
+                let mark = emphasis_style(&text.emphasis_style);
+                let color = color_text(text.emphasis_color.unwrap_or(self.color));
+                format!("{mark} {color}")
+            }
+            "text-emphasis-style" => emphasis_style(&text.emphasis_style),
+            "text-emphasis-color" => color_text(text.emphasis_color.unwrap_or(self.color)),
+            "text-emphasis-position" => word(text.emphasis_position.name()),
             "vertical-align" => {
                 let align = &self.vertical_align;
                 let shift = inline::shift(&align.shift, length);

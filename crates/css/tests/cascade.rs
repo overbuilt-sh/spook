@@ -67,6 +67,75 @@ fn explicit_and_animated_initial_positions_compare_equal() {
 }
 
 #[test]
+fn text_emphasis_grammar_and_cssom() {
+    let value = |name, input| value_text(name, input).unwrap();
+    assert_eq!(value("text-emphasis-position", "right under"), "under");
+    assert_eq!(value("text-emphasis-position", "left over"), "over left");
+    assert_eq!(value("text-emphasis-style", "double-circle OPEN"), "open double-circle");
+    assert_eq!(value("text-emphasis-style", "filled"), "filled");
+    for (shape, filled, open) in [
+        ("dot", "•", "◦"),
+        ("circle", "●", "○"),
+        ("double-circle", "◉", "◎"),
+        ("triangle", "▲", "△"),
+        ("sesame", "﹅", "﹆"),
+    ] {
+        for (fill, mark) in [("filled", filled), ("open", open)] {
+            let style = style_of(&format!("#t{{text-emphasis-style:{shape} {fill}}}"), "<p id=t>");
+            assert_eq!(style.text.emphasis_style.mark(), Some(mark));
+        }
+    }
+    assert_eq!(value("text-emphasis", "RED filled dot"), "dot red");
+    assert_eq!(value("text-emphasis", "#f00 'A B'"), "\"A B\" rgb(255, 0, 0)");
+    for bad in ["", "none dot", "circle dot", "filled open", "'x' open", "open red dot", "red blue"] {
+        assert_eq!(value_text("text-emphasis", bad), None, "{bad}");
+    }
+    for bad in ["auto left", "under over", "right", "left over right", "auto auto"] {
+        assert_eq!(value_text("text-emphasis-position", bad), None, "{bad}");
+    }
+    let mut list = declaration_texts("text-emphasis: rgb(4, 5, 6) 'A B'; text-emphasis-position: under");
+    let part = |name| find_sided(&list, name).unwrap().value;
+    assert_eq!(part("text-emphasis-style"), "\"A B\"");
+    assert_eq!(part("text-emphasis-color"), "rgb(4, 5, 6)");
+    list.extend(declaration_texts("text-emphasis-style: sesame open"));
+    assert_eq!(find_sided(&list, "text-emphasis").unwrap().value, "open sesame rgb(4, 5, 6)");
+    remove_declaration(&mut list, "text-emphasis");
+    assert_eq!(write_declarations(&list), "text-emphasis-position: under;");
+}
+
+#[test]
+fn text_emphasis_computes_before_inheritance_and_keeps_position() {
+    let html = "<div><span id=t>字</span></div>";
+    let style = |parent, child| style_of(&format!("div{{{parent}}} #t{{color:blue;{child}}}"), html);
+    let computed = |parent, child, name| style(parent, child).value_text(name).unwrap();
+    let mark = |parent, child| computed(parent, child, "text-emphasis");
+    assert_eq!(mark("", ""), "none rgb(0, 0, 255)");
+    assert_eq!(computed("", "", "text-emphasis-position"), "auto");
+    assert_eq!(mark("color:red;text-emphasis:open", ""), "open circle rgb(0, 0, 255)");
+    let parent = "text-emphasis:open red; writing-mode:vertical-rl; text-emphasis-position:left under";
+    assert_eq!(mark(parent, "writing-mode:horizontal-tb"), "open sesame rgb(255, 0, 0)");
+    assert_eq!(mark(parent, "text-emphasis:unset"), "open sesame rgb(255, 0, 0)");
+    assert_eq!(mark(parent, "text-emphasis:initial"), "none rgb(0, 0, 255)");
+    assert_eq!(mark(parent, "text-emphasis:triangle"), "triangle rgb(0, 0, 255)");
+    assert_eq!(mark(parent, "text-emphasis:green"), "none rgb(0, 128, 0)");
+    assert_eq!(computed(parent, "text-emphasis:dot", "text-emphasis-position"), "under left");
+    assert_eq!(mark("", "--m:filled circle;text-emphasis:var(--m)"), "circle rgb(0, 0, 255)");
+    let dark = "text-emphasis:'☆' light-dark(red, green);color-scheme:dark";
+    assert_eq!(mark("", dark), "\"☆\" rgb(0, 128, 0)");
+}
+
+#[test]
+fn text_emphasis_color_interpolates_from_currentcolor() {
+    let from = style_of("#t{color:red;text-emphasis:dot}", "<p id=t>");
+    let to = style_of("#t{color:red;text-emphasis:dot blue}", "<p id=t>");
+    let mut style = (*from).clone();
+    let mixed = style.mix(Longhand::EmphasisColor, &from, &to, mix::How::Between(0.5));
+    assert_eq!(mixed, Mixed::Smooth);
+    assert_eq!(style.value_text("text-emphasis-color").as_deref(), Some("rgb(128, 0, 128)"));
+    assert!(style.takes_same_room(&from));
+}
+
+#[test]
 fn white_space_and_wrapping() {
     let style = |css: &str| style_of(&format!("#t{{{css}}}"), "<div id=t>");
     let text = |css: &str, name: &str| style(css).value_text(name).unwrap();

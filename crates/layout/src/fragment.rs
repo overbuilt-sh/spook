@@ -28,12 +28,22 @@ impl Rect {
     }
 }
 
-/// Underlines and the like.
+/// Decorations placed relative to a text fragment's baseline.
 #[derive(Clone, Debug, Default)]
 pub struct TextLines {
     pub below: Vec<TextLine>,
     /// Those that go on top of the text.
     pub above: Vec<TextLine>,
+    pub emphasis: Option<Emphasis>,
+}
+
+/// One mark shared by the letters of a fragment.
+#[derive(Clone, Debug)]
+pub struct Emphasis {
+    pub shaped: Arc<ShapedText>,
+    pub size: f32,
+    /// The mark's baseline relative to that of the text, in line coordinates.
+    pub y: f32,
 }
 
 #[derive(Clone, Copy, Debug)]

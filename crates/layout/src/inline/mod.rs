@@ -15,7 +15,7 @@ use crate::breaks::LineSpan;
 use crate::clamp::Clamp;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
-use crate::{Fragment, FragmentContent, Fragments, Origin, Rect};
+use crate::{Emphasis, Fragment, FragmentContent, Fragments, Origin, Rect};
 use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
@@ -1081,7 +1081,7 @@ impl Lines<'_> {
     /// Vertical positions for everything on a line, in the order its open
     /// boxes, `Open` pieces and atomic pieces come. Also returns its height.
     /// <https://drafts.csswg.org/css2/visudet.html#line-height>
-    fn levels(&self, pieces: &[Piece]) -> (Vec<Group>, Vec<Level>, f32) {
+    fn levels(&self, pieces: &[Piece], marks: &mut Vec<(usize, Emphasis)>) -> (Vec<Group>, Vec<Level>, f32) {
         let Extent { metrics, above, below } = self.strut;
         let mut groups = vec![Group { part: None, above, below, baseline: 0.0 }];
         let line = Level { group: 0, shift: 0.0, metrics, font_size: self.block.font_size };
@@ -1103,7 +1103,7 @@ impl Lines<'_> {
         for open in &self.open {
             levels.push(enter(self, &open.style, &mut stack, &mut groups));
         }
-        for piece in pieces {
+        for (index, piece) in pieces.iter().enumerate() {
             match piece {
                 Piece::Open { style, .. } => levels.push(enter(self, style, &mut stack, &mut groups)),
                 Piece::Close { .. } => _ = stack.pop(),
@@ -1112,11 +1112,15 @@ impl Lines<'_> {
                     let parent = stack[stack.len() - 1];
                     levels.push(self.align(&atomic.align, parent, extent, None, &mut groups));
                 }
-                Piece::Text { shaped, style, .. } => {
+                Piece::Text { shaped, style, text, .. } => {
+                    let level = stack[stack.len() - 1].0;
+                    let group = &mut groups[level.group];
                     // Each font that is used counts.
                     if let ([above, below], LineHeight::Normal) = (shaped.fallback, style.line_height) {
-                        let Level { group, shift, .. } = stack[stack.len() - 1].0;
-                        groups[group].include(shift, above, below);
+                        group.include(level.shift, above, below);
+                    }
+                    if let Some(mark) = decoration::emphasis(style, text, self.layout.shaper, group, level) {
+                        marks.push((index, mark));
                     }
                 }
                 Piece::OutOfFlow { .. } => {}
@@ -1296,7 +1300,9 @@ impl Lines<'_> {
             (pieces, gaps, boxes) = self.reorder(pieces, &gaps, base);
             going_on = Some(boxes);
         }
-        let (groups, levels, height) = self.levels(&pieces);
+        let mut marks = Vec::new();
+        let (groups, levels, height) = self.levels(&pieces, &mut marks);
+        let mut marks = marks.into_iter().peekable();
         let mut levels = levels.into_iter();
         if solid && std::mem::take(&mut self.trims) {
             let is_flipped = self.block.writing.is_flipped();
@@ -1342,11 +1348,14 @@ impl Lines<'_> {
                         self.layout.shaper.metrics(&style.font())
                     };
                     let width = shaped.width;
-                    let lines = style.decorations.as_ref().map(|list| {
+                    let mut lines = style.decorations.as_ref().map(|list| {
                         let block = (&**self.block, own_baseline);
                         let text = (baseline, &metrics);
-                        Rc::new(decoration::lines(list, &open, block, text, self.layout.shaper))
+                        decoration::lines(list, &open, block, text, self.layout.shaper)
                     });
+                    if let Some((_, mark)) = marks.next_if(|(at, _)| *at == index) {
+                        lines.get_or_insert_default().emphasis = Some(mark);
+                    }
                     let siblings = open.last_mut().map_or(&mut fragments, |open| &mut open.children);
                     siblings.push(Fragment {
                         node,
@@ -1367,7 +1376,7 @@ impl Lines<'_> {
                             text: text.into(),
                             shaped,
                             ascent: metrics.ascent,
-                            lines,
+                            lines: lines.map(Rc::new),
                             rtl: level % 2 == 1,
                             origin,
                         },

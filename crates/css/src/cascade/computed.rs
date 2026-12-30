@@ -672,6 +672,9 @@ impl Longhand {
                 | Self::UnderlineOffset
                 | Self::UnderlinePosition
                 | Self::SkipInk
+                | Self::EmphasisStyle
+                | Self::EmphasisColor
+                | Self::EmphasisPosition
                 | Self::WritingMode
                 | Self::TextOrientation
                 | Self::TextCombine
@@ -775,6 +778,7 @@ impl ComputedStyle {
         like.user_select = other.user_select;
         like.shadows.clone_from(&other.shadows);
         like.text_shadows.clone_from(&other.text_shadows);
+        like.text.emphasis_color = other.text.emphasis_color;
         like.outline.clone_from(&other.outline);
         like.decoration.clone_from(&other.decoration);
         like.decorations.clone_from(&other.decorations);
@@ -1719,6 +1723,15 @@ impl ComputedStyle {
                 self.text.underline_position = *position;
             }
             (Longhand::SkipInk, Value::Flag(skips)) => self.text.skips_ink = *skips,
+            (Longhand::EmphasisStyle, Value::EmphasisStyle(mark)) => {
+                self.text.emphasis_style = mark.computed(context.font.vertical.is_some());
+            }
+            (Longhand::EmphasisColor, _) => {
+                self.text.emphasis_color = (*value != Value::CurrentColor).then(color);
+            }
+            (Longhand::EmphasisPosition, Value::EmphasisPosition(position)) => {
+                self.text.emphasis_position = *position;
+            }
             (Longhand::Display, Value::Display(display)) => {
                 (self.display, self.legacy_box) = (*display, false);
             }
@@ -2278,6 +2291,9 @@ impl ComputedStyle {
             Longhand::UnderlineOffset => self.text.underline_offset = from.text.underline_offset.clone(),
             Longhand::UnderlinePosition => self.text.underline_position = from.text.underline_position,
             Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
+            Longhand::EmphasisStyle => self.text.emphasis_style = from.text.emphasis_style.clone(),
+            Longhand::EmphasisColor => self.text.emphasis_color = from.text.emphasis_color,
+            Longhand::EmphasisPosition => self.text.emphasis_position = from.text.emphasis_position,
             Longhand::BaselineSource => self.vertical_align.source = from.vertical_align.source,
             Longhand::AlignmentBaseline => self.vertical_align.line = from.vertical_align.line,
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),

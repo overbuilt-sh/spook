@@ -1743,6 +1743,36 @@ fn text_controls_stretch_as_items() {
 }
 
 #[test]
+fn text_emphasis_uses_available_leading_and_only_expands_marked_lines() {
+    let css = "p{text-emphasis:dot}";
+    let height = |css, html| boxes(css, html, "t")[0][3];
+    assert_eq!(height(css, "<p id=t>字"), 30.0);
+    assert_eq!(texts(css, "<p lang=ja>字")[0], [0.0, 10.0, 10.0, 20.0]);
+    assert_eq!(texts(css, "<p lang=zh-Hans>字")[0], [0.0, 0.0, 10.0, 20.0]);
+    assert_eq!(height(css, "<p id=t>字<br>。"), 50.0);
+    assert_eq!(height(css, "<p id=t><span style='text-emphasis:none'>字</span>"), 20.0);
+    assert_eq!(height("p{text-emphasis:''}", "<p id=t>字"), 20.0);
+    assert_eq!(height("p{text-emphasis:circle;line-height:2}", "<p id=t>字"), 40.0);
+    let both = "p{text-emphasis:circle} span{text-emphasis-position:under}";
+    assert_eq!(height(both, "<p id=t>漢<span>字</span>"), 40.0);
+}
+
+#[test]
+fn text_emphasis_vertical_sides_are_physical() {
+    let x = |mode, side| {
+        let css = format!(
+            "#v{{writing-mode:{mode};width:100px;height:60px;text-emphasis:open;\
+             text-emphasis-position:over {side}}}"
+        );
+        texts(&css, "<div id=v>文</div>")[0][0]
+    };
+    assert_eq!(x("vertical-rl", "right"), 70.0);
+    assert_eq!(x("vertical-rl", "left"), 80.0);
+    assert_eq!(x("vertical-lr", "right"), 0.0);
+    assert_eq!(x("vertical-lr", "left"), 10.0);
+}
+
+#[test]
 fn vertical_blocks_follow_each_other_across() {
     let body = "<div id=v><p id=a>ab</p><p id=b>c</p></div>";
     let css = |mode: &str| format!("#v{{writing-mode:{mode};width:100px;height:60px}} p{{margin:0}}");
