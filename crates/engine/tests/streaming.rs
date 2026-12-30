@@ -363,6 +363,121 @@ fn partial_image_decodes_follow_the_selection_even_on_a_round_trip() {
 }
 
 #[test]
+fn equivalent_responsive_writes_preserve_partial_sizes_and_pending_decodes() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        "<img id=photo src='/unused' srcset='/pixel.gif 200w' sizes='100vw'>",
+    );
+    wait_for(&mut page, |page| server.has_seen("/pixel.gif") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('before'); 0").unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    let state = run(
+        &mut page,
+        "photo.srcset = './pixel.gif 200w, /other 400w';
+         photo.sizes = '200px'; photo.sizes = photo.sizes;
+         photo.src = '/fallback'; photo.removeAttribute('src');
+         decode('after'); [photo.naturalWidth,photo.complete,log.length].join()",
+    );
+    assert_eq!(state, "40,false,0");
+    // Same bytes, but the descriptor now represents twice the density.
+    assert_eq!(run(&mut page, "photo.sizes = '100px'; photo.naturalWidth"), "20");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,before:ok,after:ok");
+    page.evaluate("photo.srcset = photo.srcset; 0").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,before:ok,after:ok,load:20");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/pixel.gif"]);
+}
+
+#[test]
+fn equivalent_lazy_responsive_writes_leave_the_decode_deferred() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div>
+         <img id=photo loading=lazy width=200 height=100 sizes='200px' srcset='/ 200w' src='/unused'>",
+    );
+    page.wait();
+    page.evaluate(
+        "decode('lazy'); photo.sizes = 'auto, 200px';
+         photo.srcset = './ 200w'; photo.src = '/other'; 0",
+    )
+    .unwrap();
+    page.poll();
+    assert!(server.seen.lock().unwrap().is_empty());
+    assert_eq!(run(&mut page, "log.length"), "0");
+    page.evaluate("photo.loading = 'eager'; 0").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40,lazy:ok");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
+fn editing_an_unused_picture_fallback_preserves_the_selected_error() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture><source srcset='/retry'><img id=photo src='/unused'></picture>",
+    );
+    wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate(
+        "decode('selected'); photo.src = '/fallback'; photo.srcset = '/ignored 1x';
+         photo.removeAttribute('src'); photo.src = '/unused'; 0",
+    )
+    .unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "[photo.naturalWidth,log.length].join()"), "40,0");
+    server.page.send("abort").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0,selected:EncodingError");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry"]);
+}
+
+#[test]
+fn a_sizes_write_that_selects_another_candidate_supersedes_the_partial_decode() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        &format!("<img id=photo sizes='200px' srcset=\"{SMALL_IMAGE} 100w, /pixel.gif 200w\">"),
+    );
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate("decode('old'); photo.sizes = '100px'; decode('new'); 0").unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+}
+
+#[test]
+fn responsive_reuse_does_not_cross_request_policy_changes() {
+    for change in ["photo.crossOrigin = 'anonymous'", "photo.referrerPolicy = 'no-referrer'"] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(&server, "<img id=photo srcset='/retry 1x'>");
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+        page.evaluate(&format!(
+            "decode('old'); {change}; decode('new'); photo.srcset = './retry 1x'; 0"
+        ))
+        .unwrap();
+        server.page.send("finish").unwrap();
+        wait_for(&mut page, |_| server.seen.lock().unwrap().len() == 2);
+        server.page.send("GIF89a\x14\0\x0a\0\0\0\0").unwrap();
+        server.page.send("finish").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+        assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry", "/retry"]);
+    }
+}
+
+#[test]
 fn equivalent_src_writes_share_pending_decodes_and_one_terminal_event() {
     for (end, expected) in [
         ("finish", "load:40,before:ok,partial:ok,after:ok"),

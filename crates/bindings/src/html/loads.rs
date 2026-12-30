@@ -385,26 +385,37 @@ fn planned_decode(cx: &Cx, loads: &Loads, node: NodeId, source: &PictureSource) 
         })
 }
 
-/// A repeated src write can name the same pending request using a different
-/// spelling. Keep its event, load delay and decode promises together. Once
-/// completed, the ordinary update queues a new load or retries a failure.
+/// Recompute the candidate even when its request might be reusable: sizes
+/// and descriptors can change its density without changing the resource.
 pub fn src_changed(cx: &mut Cx, node: NodeId) {
     let Some(window) = cx.world.window_for(node) else { return };
-    if !has_choice(cx, node)
-        && let Some(source) = image_source(cx, node)
-    {
-        let loads = &window.loads;
-        let pending =
-            loads.waiting.borrow().iter().any(|(id, what)| {
-                *id == node && matches!(what, What::Picture(request, _) if *request == source)
-            });
-        if (pending && window.view.picture(&source) == Picture::Loading)
+    window.view.choices_changed(node);
+    let loads = &window.loads;
+    let pending = loads.waiting.borrow().iter().find_map(|(id, what)| match what {
+        What::Picture(source, _) if *id == node => Some(source.clone()),
+        _ => None,
+    });
+    if pending.is_none() && (loads.decoding.borrow().is_empty() || !loads.is_planned(node)) {
+        return request_image(cx, node);
+    }
+    // A new sizes=auto needs its measured width before comparing URLs.
+    let auto =
+        has_choice(cx, node) && cx.world.document.borrow().element(node).is_some_and(allows_auto_sizes);
+    if !auto {
+        loads.auto.borrow_mut().remove(&node);
+    } else if !loads.auto.borrow().contains(&node) {
+        prepare_auto(cx, node);
+    }
+    if let Some(source) = image_source(cx, node) {
+        // Compare the full request, including CORS and referrer policy.
+        // Completed images still queue a new load and failures can retry.
+        if (pending.as_ref() == Some(&source) && window.view.picture(&source) == Picture::Loading)
             || planned_decode(cx, loads, node, &source)
         {
             return;
         }
     }
-    image_changed(cx, node);
+    request_image(cx, node);
 }
 
 /// <https://html.spec.whatwg.org/multipage/images.html#update-the-image-data>

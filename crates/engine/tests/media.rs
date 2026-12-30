@@ -500,6 +500,37 @@ fn video_callbacks_registered_during_playback_wait_for_the_next_picture() {
 }
 
 #[test]
+fn video_metadata_tracks_presentations_across_repeated_seeks_and_rate_changes() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = "const v = document.querySelector('video');
+        const frame = () => new Promise(done => v.requestVideoFrameCallback((now, data) => {
+            done({now, ...data});
+        }));
+        const seekFrame = async time => {
+            const sample = frame(), sought = new Promise(done => v.onseeked = done);
+            v.currentTime = time; await sought;
+            return sample;
+        };
+        const loaded = new Promise(done => v.oncanplaythrough = done);
+        v.src = 'vp9.webm'; await loaded;
+        v.playbackRate = 0;
+        const a = await seekFrame(1.1), b = await seekFrame(1.1);
+        const c = await seekFrame(.25);
+        const next = frame();
+        await v.play();
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+        v.playbackRate = 4;
+        const d = await next; v.pause();
+        const samples = [a, b, c, d];
+        return [a.mediaTime === b.mediaTime, c.mediaTime < b.mediaTime, d.mediaTime > c.mediaTime,
+            samples.every((s, i) => s.presentationTime <= s.now &&
+                s.expectedDisplayTime >= s.presentationTime && (!i ||
+                (s.presentedFrames > samples[i-1].presentedFrames &&
+                 s.presentationTime >= samples[i-1].presentationTime)))]";
+    assert_eq!(run(&mut page, script), "true,true,true,true");
+}
+
+#[test]
 fn zero_rate_holds_the_timeline_without_pausing_or_blocking_seeks() {
     let mut page = load(serve("<video muted></video>"), None);
     let script = r#"

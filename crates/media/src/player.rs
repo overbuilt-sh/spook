@@ -511,6 +511,8 @@ struct Shown {
     now: Option<Arc<Picture>>,
     media_time: Nanos,
     presented: u64,
+    /// A seek retains the old pixels for drawing, but not their callback sample.
+    presented_at: Option<Instant>,
     /// How large it is shown.
     size: Option<[u32; 2]>,
     later: VecDeque<(Nanos, [u32; 2], Arc<Picture>)>,
@@ -530,8 +532,17 @@ impl Shown {
             due += 1;
         }
         self.dropped += u64::saturating_sub(due, 1);
-        self.presented += u64::from(due > 0);
+        if due > 0 {
+            self.record_presentation();
+        }
         due > 0
+    }
+
+    fn record_presentation(&mut self) {
+        self.presented += 1;
+        // A caller may select content for a predicted display time. Record
+        // the actual promotion under the same lock as the sequence number.
+        self.presented_at = Some(Instant::now());
     }
 }
 
@@ -794,7 +805,9 @@ impl Player {
             self.shared.clock.run(false, Instant::now());
             self.shared.clock.jump(to);
             // Nothing from elsewhere shows until there is a picture for here.
-            lock(&self.shared.shown).later.clear();
+            let mut shown = lock(&self.shared.shown);
+            shown.later.clear();
+            shown.presented_at = None;
         });
     }
 
@@ -957,9 +970,15 @@ impl Screen {
     /// Sequence number, presentation timestamp and decoded pixel dimensions.
     /// Queued and dropped pictures do not count as presentations.
     pub fn presentation(&self) -> Option<(u64, i64, [usize; 2])> {
+        self.timed_presentation().map(|(number, time, size, _)| (number, time, size))
+    }
+
+    /// Read the media timestamp and the monotonic presentation instant
+    /// together. A later playback-rate change cannot reconstruct this instant.
+    pub fn timed_presentation(&self) -> Option<(u64, i64, [usize; 2], Instant)> {
         let shown = lock(&self.0.shown);
         let picture = shown.now.as_ref()?;
-        Some((shown.presented, shown.media_time, [picture.width, picture.height]))
+        Some((shown.presented, shown.media_time, [picture.width, picture.height], shown.presented_at?))
     }
 
     /// What is to be seen at some moment, which must not be long ago or far away.
@@ -1880,7 +1899,7 @@ impl Seeing {
                 state.is_reading = true;
                 let mut shown = lock(&self.shared.shown);
                 shown.media_time = time;
-                shown.presented += 1;
+                shown.record_presentation();
                 (shown.now, shown.size) = (Some(picture), Some(size));
             }
             is_right
@@ -2225,6 +2244,48 @@ mod tests {
             }
             assert_eq!(Some(player.position()), player.buffered().last().map(|[_, end]| *end));
         }
+    }
+
+    #[test]
+    fn skipped_pictures_count_once_and_repeated_reads_keep_the_presentation_time() {
+        let mut shown = Shown::default();
+        let picture = Arc::new(Picture::default());
+        for time in [10, 20, 30, 40] {
+            shown.later.push_back((time, [64, 48], picture.clone()));
+        }
+        assert!(shown.advance(35));
+        let first = shown.presented_at.unwrap();
+        assert_eq!((shown.media_time, shown.presented, shown.dropped), (30, 1, 2));
+        assert!(!shown.advance(35));
+        assert_eq!(shown.presented_at, Some(first));
+        assert!(shown.advance(40));
+        assert_eq!((shown.media_time, shown.presented, shown.dropped), (40, 2, 2));
+        assert!(shown.presented_at.unwrap() >= first);
+    }
+
+    #[test]
+    fn seeking_keeps_pixels_but_retires_the_callback_sample_until_a_new_picture() {
+        let (player, news) = player(VP9);
+        wait_for(&news, &News::Ready(Ready::Enough));
+        let screen = player.screen();
+        player.set_watched(false);
+        let old = screen.picture(Instant::now()).unwrap();
+        let first = screen.timed_presentation().unwrap();
+        player.set_rate(0.0);
+        assert_eq!(screen.timed_presentation(), Some(first));
+        player.seek(SECOND);
+        wait_for(&news, &News::Seeked);
+        assert!(Arc::ptr_eq(&old, &screen.picture(Instant::now()).unwrap()));
+        assert_eq!(screen.timed_presentation(), None);
+        player.set_watched(true);
+        while screen.timed_presentation().is_none() {
+            wait_for(&news, &News::Picture);
+        }
+        let second = screen.timed_presentation().unwrap();
+        assert_eq!(second.0, first.0 + 1);
+        assert!(second.1 > first.1 && second.3 >= first.3);
+        player.set_rate(4.0);
+        assert_eq!(screen.timed_presentation(), Some(second));
     }
 
     #[test]
