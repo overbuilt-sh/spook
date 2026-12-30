@@ -2049,28 +2049,39 @@ fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool
     // Respect a listener that moved focus elsewhere. Removing the focused
     // field clears focus, so the next unhandled field still needs reporting.
     let after = cx.world.document.borrow().interaction().focused;
-    let lost_field = after.is_none() && before.is_some_and(|id| !cx.world.document.borrow().is_connected(id));
+    let lost_field = after.is_none()
+        && before.is_some_and(|id| {
+            let document = cx.world.document.borrow();
+            !document.is_connected(id) || document.is_disabled(id)
+        });
     let unchanged = after == before && cx.world.input.focus_revision.get() == revision;
     if report && (lost_field || unchanged) {
         for node in unhandled {
             let candidate = |cx: &Cx| {
-                if form.is_some_and(|form| owner(&cx.world.document.borrow(), node) != Some(form))
-                    || !is_invalid(cx, node)
+                let document = cx.world.document.borrow();
+                if !document.is_connected(node)
+                    || owner(&document, node) != form
+                    || valid_control(&document, node) != Some(false)
                 {
                     return None;
                 }
+                drop(document);
                 correction(cx, node)
             };
             if let Some(target) = candidate(cx) {
                 let stale = |cx: &Cx| candidate(cx) != Some(target);
                 super::focus::focus_correction(cx, target, &stale);
                 let focused = cx.world.document.borrow().interaction().focused;
-                if focused == Some(target) && !stale(cx) {
-                    cx.view_of(target).reveal(target);
-                } else if focused.is_none()
-                    && (stale(cx) || !cx.world.document.borrow().is_connected(target))
-                {
+                // A focus listener can also correct or reassign its own
+                // control. Keep looking unless it chose a different target.
+                if focused.is_some_and(|id| id != target) {
+                    break;
+                }
+                if stale(cx) {
                     continue;
+                }
+                if focused == Some(target) {
+                    cx.view_of(target).reveal(target);
                 }
                 break;
             }
@@ -2085,7 +2096,9 @@ pub fn check_form(cx: &mut Cx, form: NodeId, report: bool) -> bool {
 }
 
 pub(super) fn check_control(cx: &mut Cx, node: NodeId, report: bool) -> bool {
-    validate(cx, None, &[node], report)
+    // An unassociated control must still be unassociated when we report.
+    let form = owner(&cx.world.document.borrow(), node);
+    validate(cx, form, &[node], report)
 }
 
 pub const VALIDATION: &[Member] = &[

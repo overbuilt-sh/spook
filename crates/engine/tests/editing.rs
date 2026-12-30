@@ -2398,6 +2398,79 @@ fn canceling_all_invalid_events_still_blocks_the_current_enter() {
 }
 
 #[test]
+fn report_validity_dispatches_the_snapshot_but_skips_stale_and_canceled_targets() {
+    for action in [
+        "pending.remove()",
+        "pending.disabled=true",
+        "pending.setAttribute('form','other')",
+        "pending.value='fixed'",
+    ] {
+        let mut page = load(
+            "<form id=f><input id=first required><input id=pending required>\
+             <input id=lastField required></form><form id=other></form>",
+        );
+        let setup = format!(
+            "const log=[];
+             first.oninvalid=e=>{{log.push('first'); e.preventDefault(); {action}}};
+             pending.oninvalid=()=>log.push('pending');
+             lastField.oninvalid=()=>log.push('last');
+             [f.reportValidity(),document.activeElement.id,log].join()"
+        );
+        assert_eq!(run(&mut page, &setup), "false,lastField,first,pending,last", "{action}");
+    }
+}
+
+#[test]
+fn control_report_validity_does_not_follow_a_new_form_owner_until_the_next_call() {
+    for initial in ["", "form=f"] {
+        let mut page = load(&format!(
+            "<input id=keep><input id=bad required {initial}><form id=f></form><form id=other></form>"
+        ));
+        let setup = "keep.focus();
+            bad.addEventListener('invalid',()=>bad.setAttribute('form','other'),{once:true});
+            [bad.reportValidity(),bad.form.id,document.activeElement.id].join()";
+        assert_eq!(run(&mut page, setup), "false,other,keep");
+        assert_eq!(run(&mut page, "[bad.reportValidity(),document.activeElement.id].join()"), "false,bad");
+    }
+}
+
+#[test]
+fn report_validity_retries_after_focus_reassignment_and_respects_a_canceled_fallback() {
+    let mut page = load(
+        "<form id=f><input id=bad required><input id=skip required><input id=lastField required></form>\
+         <form id=other></form>",
+    );
+    let setup = "const log=[]; bad.onfocus=()=>{log.push('bad'); bad.setAttribute('form','other')};
+        skip.oninvalid=e=>e.preventDefault(); skip.onfocus=()=>log.push('skip');
+        lastField.onfocus=()=>log.push('last');
+        [f.reportValidity(),document.activeElement.id,log].join()";
+    assert_eq!(run(&mut page, setup), "false,lastField,bad,last");
+}
+
+#[test]
+fn report_validity_moves_on_when_the_focused_field_is_disabled_or_removed() {
+    for action in ["bad.disabled=true", "bad.remove()"] {
+        let mut page = load("<form id=f><input id=bad required><input id=nextField required></form>");
+        let setup = format!(
+            "bad.focus(); bad.oninvalid=()=>{{{action}}};
+             [f.reportValidity(),document.activeElement.id].join()"
+        );
+        assert_eq!(run(&mut page, &setup), "false,nextField", "{action}");
+    }
+}
+
+#[test]
+fn report_validity_keeps_the_snapshot_result_when_all_errors_disappear() {
+    let mut page =
+        load("<input id=keep><form id=f><input id=bad required><input id=pending required></form>");
+    let setup = "keep.focus(); let count=0;
+        bad.oninvalid=e=>{e.preventDefault(); bad.value='ok'; pending.disabled=true};
+        pending.oninvalid=()=>count++;
+        [f.reportValidity(),document.activeElement.id,count,f.reportValidity()].join()";
+    assert_eq!(run(&mut page, setup), "false,keep,1,true");
+}
+
+#[test]
 fn reporting_an_error_respects_cancellation_removal_and_focus_changes() {
     for action in [
         "bad.remove()",
