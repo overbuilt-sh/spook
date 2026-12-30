@@ -954,7 +954,7 @@ fn a_pressed_button_repaints_only_its_active_highlight() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
         "<!doctype html><style>body,button{margin:0;padding:0;border:0;outline:none}
-         button{display:block;font:20px/30px monospace;appearance:none;background:white}
+         button{display:block;width:24px;text-align:left;font:20px/30px monospace;appearance:none;background:white}
          button::highlight(note){color:blue}button:active::highlight(note){color:red}
          </style><button id=b>██</button>",
         None,
@@ -1710,6 +1710,16 @@ fn scroll_snap_reveals_the_named_card_in_the_nearest_scroller() {
     assert_eq!(page.evaluate("cards.scrollTo(270, 0); cards.scrollLeft").unwrap(), "260");
     let script = "cards.scrollLeft = 0; location.hash = 'fourth'; [cards.scrollLeft, rows.scrollTop].join()";
     assert_eq!(page.evaluate(script).unwrap(), "260,100");
+}
+
+#[test]
+fn a_conditional_reveal_and_an_explicit_alignment_treat_a_padded_row_differently() {
+    let mut page = carousel();
+    let script = "third.scrollIntoViewIfNeeded(false);
+        const before = [cards.scrollLeft, rows.scrollTop];
+        third.scrollIntoView({block:'start', inline:'nearest'});
+        [...before, cards.scrollLeft, rows.scrollTop].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "0,100,160,100");
 }
 
 #[test]

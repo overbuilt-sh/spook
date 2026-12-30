@@ -141,16 +141,16 @@ impl Snaps {
     /// A fragment or `scrollIntoView` names a particular box. Even if another
     /// box is closer, it is this one's snap position that must be used.
     /// <https://drafts.csswg.org/css-scroll-snap-1/#choosing>
-    pub fn for_element(&self, node: NodeId, aim: Aim, nearest: [bool; 2]) -> Option<[f32; 2]> {
+    pub fn for_element(&self, node: NodeId, aim: Aim, align: bool) -> Option<[f32; 2]> {
         let stop = self.stops.iter().find(|stop| stop.node == Some(node) && stop.at != [None; 2])?;
         let Aim { from, to, .. } = aim;
         let mut place = [0, 1].map(|axis| stop.at[axis].unwrap_or(to[axis]));
         for axis in 0..2 {
             let other = place[1 - axis];
-            // A nearest-edge reveal can ask for a small correction to a
-            // partially visible card. Snap that correction normally instead
-            // of jumping all the way across the card to its alignment.
-            let partial = nearest[axis] && from[axis] != to[axis] && self.is_seen(stop, axis, from[axis]);
+            // Conditional reveals can ask for a small correction to a
+            // partially visible card. An explicit alignment, even on the
+            // other axis, requests the named box's own snap position.
+            let partial = !align && from[axis] != to[axis] && self.is_seen(stop, axis, from[axis]);
             if stop.at[axis].is_none() || partial {
                 // Neither an independent snap nor a correction may hide the target.
                 if let Some((at, _)) = self.along(axis, aim, other)
