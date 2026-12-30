@@ -973,6 +973,10 @@ pub trait Embedder {
     /// The intercept handler controls when traversal restores the viewport.
     fn defer_traversal_scroll(&self) {}
 
+    fn viewport_scroll_generation(&self) -> u64 {
+        0
+    }
+
     fn restore_traversal_scroll(&self, _id: &str) {}
 
     /// Finish a same-document fragment after popstate. A handler may already

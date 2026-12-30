@@ -237,7 +237,7 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
             ("sourceElement", element),
         ];
         let event = events::create(cx, "NavigateEvent", "navigate", [false, is_cancelable, false], &fields);
-        Ok(Ongoing::new(event, signal, destination, &going))
+        Ok(Ongoing::new(event, signal, destination, &going, window.view.viewport_scroll_generation()))
     });
     let (Ok(ongoing), Ok(target)) = (made, object(cx, window)) else { return true };
     let ongoing = Rc::new(ongoing);

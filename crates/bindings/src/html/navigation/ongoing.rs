@@ -42,11 +42,19 @@ pub struct Ongoing {
     /// What a handler said about the focus and scrolling at the end.
     pub resets_focus: Cell<Option<bool>>,
     pub scrolls: Cell<Option<bool>>,
+    scroll_generation: u64,
 }
 
 impl Ongoing {
-    pub fn new(event: Value, signal: Value, destination: Value, going: &Going) -> Self {
+    pub fn new(
+        event: Value,
+        signal: Value,
+        destination: Value,
+        going: &Going,
+        scroll_generation: u64,
+    ) -> Self {
         Self {
+            scroll_generation,
             event,
             signal,
             destination,
@@ -76,6 +84,7 @@ impl Ongoing {
         if !matches!(*self.kind.borrow(), Kind::Traverse(_)) {
             window.view.scroll_to_fragment(self.url.borrow().fragment().unwrap_or(""));
         } else if Rc::ptr_eq(&window.navigable, &cx.world.main())
+            && window.view.viewport_scroll_generation() == self.scroll_generation
             && let Some(entry) = &self.entry
         {
             window.view.restore_traversal_scroll(&entry.id);
