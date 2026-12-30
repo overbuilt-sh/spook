@@ -92,13 +92,14 @@ fn children(document: &Document, node: NodeId, shows: Shows) -> Vec<Work> {
 
 fn shadow_tag(options: &ShadowOptions) -> String {
     let mut tag = format!("<template shadowrootmode=\"{}\"", if options.open { "open" } else { "closed" });
-    for (is_set, name) in [
-        (options.delegates_focus, "delegatesfocus"),
-        (options.serializable, "serializable"),
-        (options.clonable, "clonable"),
+    for (is_set, name, value) in [
+        (options.delegates_focus, "delegatesfocus", ""),
+        (options.serializable, "serializable", ""),
+        (options.manual_slots, "slotassignment", "manual"),
+        (options.clonable, "clonable", ""),
     ] {
         if is_set {
-            _ = write!(tag, " shadowroot{name}=\"\"");
+            _ = write!(tag, " shadowroot{name}=\"{value}\"");
         }
     }
     tag.push('>');

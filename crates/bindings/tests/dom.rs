@@ -397,6 +397,48 @@ fn custom_elements_and_shadow_trees_work() {
 }
 
 #[test]
+fn declarative_shadow_markup_preserves_manual_slots_and_omits_the_default() {
+    check(
+        "<div id=a><template shadowrootmode=closed shadowrootslotassignment=manual \
+         shadowrootclonable shadowrootserializable></template></div>\
+         <div id=b><template shadowrootmode=open shadowrootslotassignment=named></template></div>",
+        &[
+            ("a.getHTML() === ''", "true"),
+            (
+                "a.getHTML({serializableShadowRoots: true})",
+                concat!(
+                    r#"<template shadowrootmode="closed" shadowrootserializable="" "#,
+                    r#"shadowrootslotassignment="manual" shadowrootclonable=""></template>"#
+                ),
+            ),
+            ("b.getHTML({shadowRoots: [b.shadowRoot]})", r#"<template shadowrootmode="open"></template>"#),
+        ],
+    );
+}
+
+#[test]
+fn declarative_shadow_slots_stay_manual_when_components_are_restored_and_upgraded() {
+    let mut page = page(
+        "<section><x-card><template shadowrootmode=open shadowrootserializable \
+         shadowrootslotassignment=MANUAL><slot></slot></template>\
+         <i>first</i><b>second</b></x-card></section><div></div>",
+    );
+    let log = page.run(
+        "const source = document.querySelector('section'), mount = document.querySelector('div');
+         mount.setHTMLUnsafe(source.getHTML({serializableShadowRoots: true}));
+         customElements.define('x-card', class extends HTMLElement {
+             connectedCallback() {
+                 const root = this.shadowRoot, slot = root.firstChild;
+                 console.log(root.slotAssignment, slot.assignedNodes().length);
+                 slot.assign(this.lastChild);
+                 console.log(slot.assignedElements().map(n => n.textContent).join());
+             }
+         });",
+    );
+    assert_eq!(log, "manual 0\nsecond\nmanual 0\nsecond");
+}
+
+#[test]
 fn slots_hear_about_their_content() {
     let mut page = page("<div id=h><i>a</i><b slot=x>b</b></div>");
     let mut told = |script: &str| {
