@@ -537,7 +537,7 @@ impl Layout<'_> {
                 }
                 let inset = inset(style, columns.length(&grid.items[index].place[1]));
                 let vertical = inset.top + inset.bottom;
-                if let Some(min) = content_size(&style.min_height, None, vertical, style) {
+                if let Some(min) = content_size(&style.min_height, Some(0.0), vertical, style) {
                     return min + vertical + around;
                 }
                 let scrolls = style.overflow_y.scrolls() && node.replaced.is_none();
@@ -817,12 +817,13 @@ impl Layout<'_> {
                     if is_picture && (style.width.has_percentage() || style.max_width.has_percentage()) {
                         return self.outer_intrinsic(node, Intrinsic::Min);
                     }
-                    if !auto(&style.width) || !auto(&style.min_width) {
+                    if !auto(&style.width) || style.min_width != Size::Auto {
                         let set = !auto(&style.width);
                         return self.outer_width(node, Intrinsic::Min, |inset| match set {
                             true => content_size(&style.width, None, inset, style)
                                 .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
-                            false => 0.0,
+                            // Percentages are of nothing until tracks have a size.
+                            false => content_size(&style.min_width, Some(0.0), inset, style).unwrap_or(0.0),
                         });
                     }
                     let nothing = self.outer_width(node, Intrinsic::Min, |_| 0.0);

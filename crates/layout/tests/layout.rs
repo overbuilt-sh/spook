@@ -2570,6 +2570,24 @@ fn flexible_rows_settle_once_the_height_is_known() {
 }
 
 #[test]
+fn relative_least_sizes_of_grid_items_go_before_their_content() {
+    let area = |css: &str| {
+        let css = format!(
+            "#g{{display:grid;width:50px;height:50px;grid:auto / auto}} #i{{{css}}} p{{width:100px;height:100px}}\
+             #e{{grid-area:1/1}} #i{{grid-area:1/1}}"
+        );
+        boxes(&css, "<div id=g><div id=i><p></p></div><div id=e></div></div>", "e")[0][2..].to_vec()
+    };
+    assert_eq!(area(""), [100.0, 100.0]);
+    let min = "min-width:calc(100% + 60px);min-height:calc(100% + 60px)";
+    assert_eq!(area(min), [60.0, 60.0]);
+    let size = "width:calc(100% + 10px);height:calc(100% + 10px)";
+    assert_eq!(area(size), [100.0, 100.0]);
+    assert_eq!(area(&format!("{min};{size}")), [60.0, 60.0]);
+    assert_eq!(area("min-width:10%;min-height:10%"), [50.0, 50.0]);
+}
+
+#[test]
 fn stretched_boxes_in_grids_follow_their_ratio() {
     let size = |item: &str| {
         let css = format!("#g{{display:grid;grid:60px / 100px}} #t{{aspect-ratio:1/2;{item}}}");
