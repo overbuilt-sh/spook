@@ -239,6 +239,15 @@ fn caption_styles_follow_cue_nesting_and_decoded_byte_ranges() {
 }
 
 #[test]
+fn caption_pre_line_collapses_spaces_without_losing_style_offsets() {
+    let text = "A\t  <b>  B</b>\r&#10;\n<i>C&nbsp; D</i>";
+    let cue = spook_html::webvtt::Caption::parse(text, Default::default());
+    assert_eq!(cue.text, "A B\n\nC\u{a0} D");
+    assert_eq!(&cue.text[cue.spans[0].range.clone()], "B");
+    assert_eq!(&cue.text[cue.spans[1].range.clone()], "C\u{a0} D");
+}
+
+#[test]
 fn caption_styles_ignore_mismatched_closers_and_bound_fragmentation() {
     use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
     let cue = Caption::parse("<b>A<i>B</b>C</i>D</b>e", Default::default());

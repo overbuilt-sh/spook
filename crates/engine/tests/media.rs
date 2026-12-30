@@ -649,11 +649,11 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
     assert!(ink(&mut page, 30..55) > 0);
     edit(&mut page, "v.controls = false");
     // Equal decoded text with different markup must invalidate cached rows.
-    edit(&mut page, "c.text = 'I        I'");
+    edit(&mut page, "c.text = 'I&nbsp;&nbsp;&nbsp;&nbsp;I'");
     let plain = ink(&mut page, 70..96);
-    edit(&mut page, "c.text = '<u>I        I</u>'");
+    edit(&mut page, "c.text = '<u>I&nbsp;&nbsp;&nbsp;&nbsp;I</u>'");
     assert!(ink(&mut page, 70..96) > plain);
-    edit(&mut page, "c.text = 'I        I'");
+    edit(&mut page, "c.text = 'I&nbsp;&nbsp;&nbsp;&nbsp;I'");
     assert_eq!(ink(&mut page, 70..96), plain);
     edit(&mut page, "c.text = '<00:00.100><b></b>'");
     assert_eq!(ink(&mut page, 0..96), 0);
@@ -664,6 +664,13 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
         const data = ctx.getImageData(0, 0, 128, 96).data;
         return data.some((value, i) => i % 4 === 0 && value > 100)";
     assert_eq!(run(&mut page, isolated), "false");
+    // A too-tall half-width cue stays active, but no prefix should appear.
+    edit(&mut page, "c.size = 50; c.text = 'A long caption with several words. '.repeat(30)");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "c.text = 'prefix' + ' '.repeat(5000)");
+    assert_eq!(ink(&mut page, 0..96), 0);
+    edit(&mut page, "c.text = 'short'");
+    assert!(ink(&mut page, 70..96) > 0);
     let metadata = "const m = v.addTextTrack('metadata'); m.mode = 'showing';
         m.addCue(new VTTCue(0, 2, 'private')); t.mode = 'disabled';
         await new Promise(done => setTimeout(done, 0)); return m.activeCues.length";
