@@ -321,21 +321,17 @@ mod tests {
         let mut corrupt = header;
         corrupt[32] ^= 1;
         assert_eq!(Bitmap::png_size(&corrupt), None);
-        for (index, value) in [
-            (0, 0), (11, 14), (12, b'X'), (19, 0), (23, 0), (24, 4), (25, 1),
-            (26, 1), (27, 1), (28, 2),
-        ] {
+        for (index, value) in
+            [(0, 0), (11, 14), (12, b'X'), (19, 0), (23, 0), (24, 4), (25, 1), (26, 1), (27, 1), (28, 2)]
+        {
             let mut invalid = header;
             invalid[index] = value;
             seal(&mut invalid);
             assert_eq!(Bitmap::png_size(&invalid), None, "byte {index}");
         }
-        for (width, height, depth) in [
-            (MAX_SIDE + 1, 1u32, 8),
-            (u32::MAX, u32::MAX, 16),
-            (8192, 8193, 8),
-            (8192, 4097, 16),
-        ] {
+        for (width, height, depth) in
+            [(MAX_SIDE + 1, 1u32, 8), (u32::MAX, u32::MAX, 16), (8192, 8193, 8), (8192, 4097, 16)]
+        {
             header[16..20].copy_from_slice(&width.to_be_bytes());
             header[20..24].copy_from_slice(&height.to_be_bytes());
             header[24] = depth;

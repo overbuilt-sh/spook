@@ -781,9 +781,10 @@ impl Editor<'_, '_> {
         // before replacing any text if an island has been locked.
         {
             let tree = self.tree();
-            if tree.descendants(p).any(|n| {
-                tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(p, n))
-            }) {
+            if tree
+                .descendants(p)
+                .any(|n| tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(p, n)))
+            {
                 return true;
             }
         }
