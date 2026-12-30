@@ -32,14 +32,14 @@ pub struct Decks {
 }
 
 impl Decks {
-    pub fn set_captions(&mut self, node: NodeId, text: String) -> bool {
-        if text.is_empty() {
+    pub fn set_captions(&mut self, node: NodeId, cues: Vec<spook_html::webvtt::Caption>) -> bool {
+        if cues.is_empty() {
             return self.captions.remove(&node).is_some();
         }
-        if self.captions.get(&node).is_some_and(|known| known.text == text) {
+        if self.captions.get(&node).is_some_and(|known| known.cues == cues) {
             return false;
         }
-        self.captions.insert(node, captions::Caption::new(text));
+        self.captions.insert(node, captions::Caption::new(cues));
         true
     }
 

@@ -8,6 +8,16 @@ use crate::tree_builder::MAX_DEPTH;
 pub use file::{Cue, File, FileError, MAX_FILE_BYTES, Region, Settings, parse_file};
 use spook_dom::{Attribute, Document, NodeData, NodeId};
 
+/// One active cue for presentation. Keep its box separate from adjacent cues.
+#[derive(Debug, PartialEq)]
+pub struct Caption {
+    pub text: String,
+    pub settings: Settings,
+}
+
+/// Shared budget across all showing tracks in a single video.
+pub const MAX_CAPTION_ROWS: usize = 16;
+
 /// Plain caption ink, without allocating DOM nodes in the playing document.
 /// As in the cue tokenizer, a literal '<' starts a tag even at EOF; a '<'
 /// produced by a character reference stays text.

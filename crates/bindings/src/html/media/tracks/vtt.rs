@@ -24,8 +24,14 @@ impl Keyword {
 
     fn set(&self, cx: &mut Cx) -> JsResult {
         let text = cx.string(0)?;
-        if let Some(choice) = self.choices.iter().copied().find(|choice| *choice == text) {
-            self.value.set(choice);
+        let Some(choice) = self.choices.iter().copied().find(|choice| *choice == text) else {
+            return Ok(Value::Undefined);
+        };
+        let old = self.value.replace(choice);
+        if old != choice
+            && let Some(cue) = cx.state_of::<Cue>(cx.this)
+        {
+            cue.redraw(cx);
         }
         Ok(Value::Undefined)
     }
@@ -50,7 +56,9 @@ fn set_auto(cx: &mut Cx, field: fn(&Cue) -> &Cell<Option<f64>>, is_percent: bool
         return cx.type_error("Expected a number or 'auto'");
     };
     let cue = cx.state::<Cue>()?;
-    field(&cue).set(value);
+    if field(&cue).replace(value) != value {
+        cue.redraw(cx);
+    }
     Ok(Value::Undefined)
 }
 
@@ -151,6 +159,28 @@ fn new_cue(cx: &mut Cx) -> JsResult {
 }
 
 impl Cue {
+    pub(super) fn settings(&self) -> webvtt::Settings {
+        webvtt::Settings {
+            region: None,
+            vertical: self.vertical.value.get(),
+            snap_to_lines: self.snap.get(),
+            line: self.line.get(),
+            line_align: self.line_align.value.get(),
+            position: self.position.get(),
+            position_align: self.position_align.value.get(),
+            size: self.size.get(),
+            align: self.align.value.get(),
+        }
+    }
+
+    fn redraw(&self, cx: &Cx) {
+        if let Some(track) = cx.state_of::<super::Track>(self.track.get())
+            && track.mode.get() == "showing"
+        {
+            super::timeline::changed(cx, &track);
+        }
+    }
+
     fn new(document: Value, start: f64, end: f64, text: JsString, settings: webvtt::Settings) -> Self {
         Self {
             document,
@@ -212,7 +242,11 @@ pub const VTT_CUE: Interface =
             "snapToLines",
             |cx| Ok(cx.state::<Cue>()?.snap.get().into()),
             |cx| {
-                cx.state::<Cue>()?.snap.set(cx.bool(0));
+                let cue = cx.state::<Cue>()?;
+                let snap = cx.bool(0);
+                if cue.snap.replace(snap) != snap {
+                    cue.redraw(cx);
+                }
                 Ok(Value::Undefined)
             },
         ),
@@ -232,7 +266,11 @@ pub const VTT_CUE: Interface =
             "size",
             |cx| Ok(cx.state::<Cue>()?.size.get().into()),
             |cx| {
-                cx.state::<Cue>()?.size.set(percentage(cx)?);
+                let size = percentage(cx)?;
+                let cue = cx.state::<Cue>()?;
+                if cue.size.replace(size) != size {
+                    cue.redraw(cx);
+                }
                 Ok(Value::Undefined)
             },
         ),
@@ -247,11 +285,7 @@ pub const VTT_CUE: Interface =
                 let text = cx.vm.to_js_string(cx.arg(0))?;
                 let cue = cx.state::<Cue>()?;
                 cue.text.replace(text);
-                if let Some(track) = cx.state_of::<super::Track>(cue.track.get())
-                    && track.mode.get() == "showing"
-                {
-                    super::timeline::changed(cx, &track);
-                }
+                cue.redraw(cx);
                 Ok(Value::Undefined)
             },
         ),
