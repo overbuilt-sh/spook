@@ -4305,6 +4305,10 @@ impl Embedder for View {
         self.choices.borrow_mut().fit(node, width);
     }
 
+    fn initial_picture_width(&self, node: NodeId, width: f64) {
+        self.choices.borrow_mut().initial_width(node, width);
+    }
+
     fn choices_changed(&self, node: NodeId) {
         self.choices.borrow_mut().forget(node);
     }
@@ -4515,6 +4519,30 @@ mod tests {
         page.scene(1.0);
         let height = page.evaluate("high() + ' ' + heard").unwrap();
         (LAID.get() - before, height)
+    }
+
+    #[test]
+    fn resizing_auto_images_does_not_lay_out_once_per_image() {
+        let mut page = Page::new(400.0, 200.0);
+        let image = "<img loading=lazy sizes=auto style='width:50vw;height:20px' srcset='data:,x 400w'>";
+        page.load_html("<!doctype html><div style='height:5000px'></div><div id=gallery></div>", None);
+        page.wait();
+        let before = LAID.get();
+        page.evaluate(&format!("gallery.innerHTML = \"{image}\".repeat(32); 0")).unwrap();
+        page.wait();
+        page.scene(1.0);
+        let layouts = LAID.get() - before;
+        assert!(layouts < 8, "{layouts} layouts for one insertion");
+        let before = LAID.get();
+        page.resize(600.0, 200.0);
+        page.wait();
+        page.scene(1.0);
+        let layouts = LAID.get() - before;
+        assert!(layouts < 8, "{layouts} layouts for one resize");
+        let before = LAID.get();
+        page.poll();
+        page.scene(1.0);
+        assert_eq!(LAID.get(), before);
     }
 
     #[test]

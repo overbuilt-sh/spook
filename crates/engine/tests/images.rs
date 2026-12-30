@@ -56,6 +56,84 @@ fn the_screen_decides_which_picture_is_shown() {
 }
 
 #[test]
+fn lazy_auto_sizes_follow_the_content_box_after_layout_changes() {
+    let mut page = Page::new(240.0, 300.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    page.load_html(
+        &format!(
+            "<!doctype html><img id=photo loading=lazy sizes='AUTO, 220px'
+             style='display:block;box-sizing:border-box;width:50vw;padding:10px;height:80px'
+             srcset=\"{small} 120w, {large} 240w\">"
+        ),
+        None,
+    );
+    let state = "[photo.complete, photo.currentSrc.includes('lime'), photo.naturalWidth].join()";
+    wait_for(&mut page, state, "true,false,100");
+    page.evaluate("const log = []; photo.onload = () => log.push(photo.naturalWidth); 0").unwrap();
+    page.resize(400.0, 300.0);
+    wait_for(&mut page, state, "true,true,180");
+    wait_for(&mut page, "log.join()", "180");
+    page.evaluate("photo.style.width = '100px'").unwrap();
+    wait_for(&mut page, state, "true,false,80");
+    wait_for(&mut page, "log.join()", "180,80");
+    page.evaluate("photo.style.height = '70px'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "180,80");
+}
+
+#[test]
+fn a_cached_fallback_does_not_override_the_rendered_auto_width() {
+    let mut page = Page::new(400.0, 300.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    page.load_html(&format!("<img id=warm src=\"{large}\">"), None);
+    page.wait();
+    page.evaluate(&format!(
+        "const photo = new Image();
+         photo.loading = 'lazy'; photo.width = 90; photo.height = 60;
+         photo.sizes = 'auto, 220px'; photo.srcset = \"{small} 120w, {large} 240w\";
+         warm.replaceWith(photo);
+         let decoded = ''; photo.decode().then(() => decoded = 'ok', e => decoded = e.name); 0"
+    ))
+    .unwrap();
+    wait_for(&mut page, SHOWN, "true red 90 90");
+    wait_for(&mut page, "decoded", "ok");
+}
+
+#[test]
+fn an_unrendered_lazy_image_uses_the_cached_fallback_until_it_has_a_box() {
+    let mut page = Page::new(400.0, 300.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    page.load_html(&format!("<img id=warm src=\"{small}\">"), None);
+    page.wait();
+    page.evaluate(&format!(
+        "const photo = new Image(); photo.hidden = true;
+         photo.loading = 'lazy'; photo.width = 200; photo.height = 60;
+         photo.sizes = 'auto, 100px'; photo.srcset = \"{small} 120w, {large} 240w\";
+         warm.replaceWith(photo); 0"
+    ))
+    .unwrap();
+    wait_for(&mut page, "photo.naturalWidth", "100");
+    page.evaluate("photo.hidden = false").unwrap();
+    wait_for(&mut page, SHOWN, "true lime 200 200");
+}
+
+#[test]
+fn picture_sources_without_sizes_inherit_the_images_fallback_list() {
+    let mut page = Page::new(400.0, 300.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    for (loading, sizes) in [("eager", "auto, 100px"), ("lazy", " auto, 100px")] {
+        page.load_html(
+            &format!(
+                "<picture><source srcset=\"{small} 120w, {large} 240w\">
+                 <img loading='{loading}' sizes='{sizes}' width=200 height=60></picture>"
+            ),
+            None,
+        );
+        wait_for(&mut page, SHOWN, "true red 100 200");
+    }
+}
+
+#[test]
 fn editing_a_picture_descriptor_resizes_the_cached_image_and_following_content() {
     let mut page = Page::new(200.0, 160.0);
     let image = square("lime", 120);

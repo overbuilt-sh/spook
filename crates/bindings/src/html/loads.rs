@@ -51,6 +51,8 @@ pub struct Loads {
     tracks: Rc<()>,
     decoding: RefCell<Vec<Decoding>>,
     lazy: RefCell<Vec<(NodeId, Lazy, Cause)>>,
+    /// Keep watching rendered widths after the first lazy request starts.
+    auto: RefCell<std::collections::HashSet<NodeId>>,
     /// A selection survives moving an image, but not replacing its source,
     /// even when a later request returns to the same URL.
     started: RefCell<HashMap<NodeId, Rc<()>>>,
@@ -79,6 +81,7 @@ impl Loads {
     /// Keep the original deferral and load history until the node itself is gone.
     pub fn sweep(&self, document: &Document) {
         self.lazy.borrow_mut().retain(|(node, ..)| document.contains(*node));
+        self.auto.borrow_mut().retain(|node| document.contains(*node));
         self.started.borrow_mut().retain(|node, _| document.contains(*node));
     }
 
@@ -87,7 +90,7 @@ impl Loads {
     }
 
     pub fn has_lazy(&self) -> bool {
-        !self.lazy.borrow().is_empty()
+        !self.lazy.borrow().is_empty() || !self.auto.borrow().is_empty()
     }
 
     /// Whether an element waits for the user to come near.
@@ -307,25 +310,59 @@ pub fn screen_changed(cx: &mut Cx) {
         let all = document.descendants(window.document.get());
         all.filter(|node| document.element(*node).is_some_and(|e| e.is_html("img"))).collect()
     };
+    fit_all(cx, &window);
     for image in images.into_iter().filter(|image| has_choice(cx, *image)) {
-        if let Some(next) = window.view.next_choice(image)
-            && !window.loads.is_planned(image)
-            && let Some(source) = source_of(cx, image, &next)
-        {
-            // Only a loaded fallback can mask a replacement failure. When
-            // the old request was still loading, the new one owns its load
-            // delay and must report an error if it fails.
-            if image_source(cx, image).as_ref() == Some(&source) {
-                window.loads.wait(image, What::Picture(source, !is_lazy(cx, image)));
-            } else {
-                window.loads.wait(image, What::Next(source));
-            }
-        }
+        update_choice(cx, image);
     }
     // Observe a changed current request before another resize can select
     // the original URL again. A retained, displayed fallback is still valid.
     if !window.loads.decoding.borrow().is_empty() {
         decoded(cx);
+    }
+}
+
+fn update_choice(cx: &Cx, image: NodeId) {
+    let window = loads_of(cx, image);
+    if let Some(next) = window.view.next_choice(image)
+        && !window.loads.is_planned(image)
+        && let Some(source) = source_of(cx, image, &next)
+    {
+        // Only a loaded fallback can mask a replacement failure.
+        if image_source(cx, image).as_ref() == Some(&source) {
+            window.loads.wait(image, What::Picture(source, !is_lazy(cx, image)));
+        } else {
+            window.loads.wait(image, What::Next(source));
+        }
+    }
+}
+
+pub fn allows_auto_sizes(element: &Element) -> bool {
+    element.is_html("img")
+        && element.attr("loading").is_some_and(|s| s.eq_ignore_ascii_case("lazy"))
+        && element.attr("sizes").is_some_and(|s| {
+            s.split(',').next().is_some_and(|first| first.eq_ignore_ascii_case("auto"))
+        })
+}
+
+fn auto_width(cx: &Cx, window: &Window, node: NodeId) -> Option<f64> {
+    // No box means retain the last rendered width, or use the list's
+    // fallback if there has never been one. Zero is a real width.
+    (super::is_shown(cx, node) && !window.view.boxes(node).is_empty())
+        .then(|| observers::content_size(cx, node)[0])
+}
+
+fn fit_all(cx: &Cx, window: &Window) {
+    // Applying a width invalidates picture sizes. Finish the layout reads
+    // first so the next image doesn't force another layout for each write.
+    let widths: Vec<_> = window
+        .loads
+        .auto
+        .borrow()
+        .iter()
+        .filter_map(|&node| auto_width(cx, window, node).map(|width| (node, width)))
+        .collect();
+    for (node, width) in widths {
+        window.view.fit_picture(node, width);
     }
 }
 
@@ -345,6 +382,7 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
 
 fn request_image(cx: &mut Cx, node: NodeId) {
     let window = loads_of(cx, node);
+    window.loads.auto.borrow_mut().remove(&node);
     window.loads.forget(node);
     window.loads.started.borrow_mut().insert(node, Rc::new(()));
     // What is there already shows at once.
@@ -383,6 +421,7 @@ pub fn leaving_document(cx: &Cx, node: NodeId) {
     let Some(window) = cx.world.window_for(node) else { return };
     window.loads.forget(node);
     window.loads.started.borrow_mut().remove(&node);
+    window.loads.auto.borrow_mut().remove(&node);
     window.view.discard_picture_size(node);
     window.view.choices_changed(node);
 }
@@ -445,8 +484,16 @@ pub fn look_around(cx: &mut Cx) {
     let around = window.navigable.around().last().and_then(|top| top.window());
     let outer = around.map_or([0; 2], |top| top.view.layout_number());
     let now = [window.view.layout_number(), outer];
-    if window.loads.seen.replace(now) == now {
+    let previous = window.loads.seen.replace(now);
+    if previous == now {
         return;
+    }
+    if previous[0][0] != now[0][0] {
+        fit_all(cx, &window);
+        let images: Vec<_> = window.loads.auto.borrow().iter().copied().collect();
+        for image in images {
+            update_choice(cx, image);
+        }
     }
     let nodes: Vec<NodeId> = window.loads.lazy.borrow().iter().map(|(node, ..)| *node).collect();
     for node in nodes {
@@ -485,6 +532,9 @@ pub fn poster_changed(cx: &mut Cx, node: NodeId) {
 pub fn hurry(cx: &mut Cx, node: NodeId) {
     let lazy = is_lazy(cx, node);
     let window = loads_of(cx, node);
+    if !lazy && window.loads.auto.borrow_mut().remove(&node) {
+        window.view.choices_changed(node);
+    }
     for (id, what) in window.loads.waiting.borrow_mut().iter_mut() {
         if *id == node
             && let What::Planned(_, needed) = what
@@ -503,12 +553,8 @@ fn come_near(cx: &mut Cx, node: NodeId) {
     let found = window.loads.lazy.borrow().iter().position(|(known, ..)| *known == node);
     let Some(at) = found else { return };
     let (_, what, cause) = window.loads.lazy.borrow_mut().remove(at);
-    if has_choice(cx, node) {
-        let [width, _] = observers::content_size(cx, node);
-        if width > 0.0 {
-            cx.view_of(node).fit_picture(node, width);
-        }
-    }
+    // Visibility was checked after fitting the whole batch. Eager
+    // promotion instead uses the fallback list and needs no layout.
     match what {
         Lazy::Image => match image_source(cx, node) {
             Some(source) => ask(cx, node, source, cause, false),
@@ -521,12 +567,27 @@ fn come_near(cx: &mut Cx, node: NodeId) {
     }
 }
 
+fn prepare_auto(cx: &Cx, node: NodeId) {
+    if has_choice(cx, node) && cx.world.document.borrow().element(node).is_some_and(allows_auto_sizes) {
+        let window = loads_of(cx, node);
+        window.loads.auto.borrow_mut().insert(node);
+        if let Some(width) = auto_width(cx, &window, node) {
+            window.view.initial_picture_width(node, width);
+        }
+    }
+}
+
 /// Asks for a picture as it is wanted now.
 fn start_picture(cx: &mut Cx, node: NodeId) {
     let window = loads_of(cx, node);
     let Some(cause) = window.loads.take_planned(node) else { return };
+    prepare_auto(cx, node);
     let source = image_source(cx, node);
     let is_known = source.as_ref().is_some_and(|source| cx.view_of(node).has_picture(source));
+    if is_known && window.loads.auto.borrow().contains(&node) {
+        // A cache hit won't advance the image generation to refresh layout.
+        window.view.choices_changed(node);
+    }
     let can_fail = source.is_none() && super::is_shown(cx, node);
     if !is_known && !can_fail && put_off(cx, node, Lazy::Image) {
         return;
@@ -599,6 +660,9 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
 pub fn decode(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let window = loads_of(cx, node);
+    if window.loads.is_planned(node) {
+        prepare_auto(cx, node);
+    }
     let promise = cx.vm.new_host_promise();
     let is_shown = cx.world.window_for(node).is_some_and(|window| !window.navigable.is_gone());
     match image_source(cx, node).filter(|_| is_shown) {

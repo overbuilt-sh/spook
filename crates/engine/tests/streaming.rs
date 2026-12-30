@@ -220,6 +220,37 @@ fn eager_before_selection_blocks_load_but_resuming_a_deferred_image_does_not() {
 }
 
 #[test]
+fn early_auto_resizes_wait_for_visibility_then_report_same_url_density_once() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div>
+         <img id=photo loading=lazy style='width:50vw;height:20px' sizes='auto, 100px'
+              srcset='/small 100w, / 200w'>",
+    );
+    assert_eq!(run(&mut page, "photo.naturalWidth"), "0");
+    page.resize(400.0, 100.0);
+    page.wait();
+    page.resize(320.0, 100.0);
+    page.wait();
+    assert_eq!(run(&mut page, "[photo.complete,photo.naturalWidth,log.length].join()"), "false,0,0");
+    assert!(!server.has_seen("/small") && !server.has_seen("/"));
+    page.evaluate("scrollTo(0, 4500)").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "load:32");
+    page.evaluate("const shown = photo.currentSrc; 0").unwrap();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |page| run(page, "log.join()") == "load:32,load:40");
+    page.resize(400.0, 150.0);
+    page.wait();
+    assert_eq!(run(&mut page, "photo.currentSrc === shown && log.join()"), "load:32,load:40");
+    assert!(!server.has_seen("/small"));
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/").count(), 1);
+}
+
+#[test]
 fn lazy_resize_rejects_the_old_decode_without_requesting_either_candidate() {
     let server = serve_as("image/svg+xml", "");
     let mut page = responsive_page(
