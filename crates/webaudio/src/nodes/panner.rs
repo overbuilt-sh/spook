@@ -420,7 +420,9 @@ mod tests {
     fn the_nearer_ear_hears_first() {
         let place = Place { azimuth: 90.0, elevation: 0.0, volume: 1.0 };
         let [left, right] = [-1.0, 1.0].map(|side| Ways::find(place, side, 48_000.0));
-        assert!(left.echoes[0].0 > right.echoes[0].0 + 20.0 && left.treble < 0.2 && right.treble > 1.9);
+        assert!(left.echoes[0].0 > right.echoes[0].0 + 20.0);
+        // 1.05 + 0.95 * cos(216 degrees), as the deepest shadow is at 150 degrees.
+        assert!((left.treble - 0.2814).abs() < 1e-3 && (right.treble - 2.0).abs() < 1e-9);
         // All delays fit in what is kept.
         for step in 0..=360 {
             for elevation in [-90.0, -45.0, 0.0, 90.0] {
