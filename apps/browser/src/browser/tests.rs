@@ -200,6 +200,34 @@ fn the_mouse_selects_text_of_the_address() {
 }
 
 #[test]
+fn graphemes_in_address_and_password_field_commands() {
+    let mut browser = browser();
+    browser.paste("cafe\u{301}🇱🇧".to_owned().into());
+    let mut select = key("ArrowLeft");
+    select.modifiers.shift = true;
+    browser.key_pressed(&select, None);
+    browser.run(Command::Cut);
+    assert_eq!(browser.effects, [Effect::Copy("🇱🇧".to_owned().into())]);
+    assert_eq!(typed(&browser), "cafe\u{301}");
+    let mut erase = key("Backspace");
+    erase.modifiers.alt = cfg!(target_os = "macos");
+    erase.modifiers.control = !erase.modifiers.alt;
+    browser.key_pressed(&erase, None);
+    assert_eq!(typed(&browser), "");
+
+    browser.start_typing(Field::Password, "a🇱🇧");
+    browser.key_pressed(&key("ArrowRight"), None);
+    browser.key_pressed(&select, None);
+    let (_, shown) = browser.typed().unwrap();
+    assert_eq!((shown.before.as_str(), shown.selected.as_str()), ("•", "••"));
+    browser.effects.clear();
+    browser.run(Command::Copy);
+    browser.run(Command::Cut);
+    assert!(browser.effects.is_empty());
+    assert_eq!(typed(&browser), "a🇱🇧");
+}
+
+#[test]
 fn closed_tabs_can_be_reopened_with_their_history() {
     let mut browser = browser();
     go(&mut browser, &page("one.html", "<title>One</title>"), "One");

@@ -4186,6 +4186,7 @@ dependencies = [
  "spook-pdf",
  "sys-locale",
  "tikv-jemallocator",
+ "unicode-segmentation",
  "winit",
  "zbus",
 ]
