@@ -2582,6 +2582,25 @@ fn free_room_before_flex_items_goes_on_in_the_next_column() {
 }
 
 #[test]
+fn stretched_boxes_use_up_their_room_at_breaks() {
+    let css = format!(
+        "{COLUMNS} #g{{display:grid;grid-template:auto 40px/25px 25px}} #c{{grid-column:1/3}}\
+         i{{display:block;break-inside:avoid}}"
+    );
+    let body = "<div id=m><div id=g><div><i style=height:80px></i><i style=height:50px></i></div>\
+                <div id=b><i style=height:60px></i><i style=height:60px></i></div><div id=c></div></div></div>";
+    assert_eq!(boxes(&css, body, "b"), [[25.0, 0.0, 25.0, 100.0], [125.0, 0.0, 25.0, 60.0]]);
+    assert_eq!(boxes(&css, body, "c"), [[100.0, 60.0, 50.0, 40.0]]);
+    // Content that is too high for its row stays that way.
+    let css = format!(
+        "{COLUMNS} #g{{display:grid;grid-template-rows:120px}} #t{{line-height:0}}\
+         i{{display:inline-block;width:100%;height:70px;vertical-align:top}}"
+    );
+    let body = "<div id=m><div id=g><div id=t><i></i><i></i></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 100.0, 100.0], [100.0, 0.0, 100.0, 20.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

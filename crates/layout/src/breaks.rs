@@ -36,6 +36,8 @@ pub struct Breaking {
     pub groups: Groups,
     /// Whether the height follows from the content.
     pub grows: bool,
+    /// Whether the container decided on the height, as for what is stretched.
+    pub given: bool,
     /// How high `max-height` lets it get.
     pub limit: Option<f32>,
     /// Whether this is never cut.
@@ -68,6 +70,14 @@ pub enum Groups {
     Rows(Vec<Row>),
     /// Children one after the other, in lanes that do not depend on each other.
     Lanes(Vec<Vec<usize>>),
+}
+
+/// Takes note of a height that the container of a box decided on.
+pub fn stretch(fragment: &mut Fragment, height: f32) {
+    fragment.rect.height = height;
+    if let Some(breaking) = &mut fragment.breaking {
+        breaking.given = true;
+    }
 }
 
 /// Children that start in the same row, relative to the box they are in.
@@ -1024,7 +1034,18 @@ impl<'a> Planner<'a> {
         if breaking.is_none_or(|breaking| breaking.grows) {
             let below = breaking.map_or(0.0, |breaking| breaking.edges[1]);
             let is_free = fragment.style.min_height == Size::Auto;
-            plan.growth = if is_free { new - old } else { (new - (height - below).max(old)).max(0.0) };
+            let room = height - below;
+            let is_given = breaking.is_some_and(|breaking| breaking.given)
+                && plan.over.is_empty()
+                && (old - room).abs() > SLACK;
+            plan.growth = if is_given && old > room {
+                // It was not high enough before either.
+                0.0
+            } else if is_free && !is_given {
+                new - old
+            } else {
+                (new - room.max(old)).max(0.0)
+            };
             // What is left empty at the end of a column counts as well.
             let past: f32 = plan.over.iter().map(|[_, by]| by).sum();
             if let Some(limit) = breaking.and_then(|breaking| breaking.limit)

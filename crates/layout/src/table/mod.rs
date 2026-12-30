@@ -299,6 +299,7 @@ impl Layout<'_> {
             let style = Rc::make_mut(&mut fragment.style);
             (style.overflow_x, style.overflow_y) = (Overflow::Hidden, Overflow::Hidden);
         }
+        crate::breaks::stretch(&mut fragment, area.height);
         fragment.rect = area;
         if offset != 0.0 {
             fragment
@@ -322,6 +323,7 @@ impl Layout<'_> {
             _ if !content.is_normal() && !content.is_baseline() => spare_before(content, free.max(0.0)),
             part => free.max(0.0) * part.unwrap_or(0.0),
         };
+        crate::breaks::stretch(&mut fragment, area.height);
         fragment.rect = area;
         if offset != 0.0 {
             fragment.children.edit(|list| list.iter_mut().for_each(|child| child.shift([0.0, offset])));

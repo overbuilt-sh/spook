@@ -816,7 +816,7 @@ impl Layout<'_> {
             return self.block(item.node, Space { exact_height: Some(item.cross.size), ..space });
         }
         let mut laid = self.block(item.node, space);
-        laid.fragment.rect.height = item.cross.size;
+        crate::breaks::stretch(&mut laid.fragment, item.cross.size);
         laid
     }
 
