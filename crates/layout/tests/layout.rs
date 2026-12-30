@@ -868,6 +868,16 @@ fn gap_rules_cycle_across_flex_lines_but_restart_in_packed_tracks() {
 }
 
 #[test]
+fn normal_lane_rule_insets_use_the_whole_overlapping_spanner_gap() {
+    let css = "div{display:grid-lanes;grid-template-columns:80px 80px;gap:40px;width:200px;\
+               column-rule:4px solid;column-rule-inset:25%}p{height:40px;grid-column:1}\
+               .right{grid-column:2}.short{height:20px;margin-bottom:-40px}#span{grid-column:1/3}";
+    let body = "<div><p></p><p class=right style='height:45px'></p><p class=short></p>\
+                <p class=short id=span></p><p></p><p class=right></p></div>";
+    assert_eq!(gap_lines(css, body), [[98., 0., 4., 20.], [98., 140., 4., 20.]]);
+}
+
+#[test]
 fn gap_rules_ignore_collapsed_lanes_and_fragmentation_breaks() {
     let css =
         "div{display:grid-lanes;grid-template-columns:repeat(auto-fit,40px);height:70px;gap:10px;rule:solid}";
@@ -2007,6 +2017,37 @@ fn boxes_in_svg() {
 }
 
 const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
+
+#[test]
+fn column_lanes_keep_start_margins_only_after_forced_breaks() {
+    let body = "<div id=m><section><p id=a></p><p id=b></p><p id=c></p></section></div>";
+    for span in [1, 2] {
+        let cases = [
+            ("#a{break-after:column}", 10.),
+            ("#b{break-before:column}", 10.),
+            ("#a{height:90px}", 0.),
+        ];
+        for (rule, margin) in cases {
+            let css = format!(
+                "{COLUMNS}section{{display:grid-lanes;grid-template-columns:50px 50px}}\
+                 p{{grid-column:1;height:20px}}#b{{margin-block-start:10px;break-inside:avoid;\
+                 grid-column:1/span {span}}}{rule}"
+            );
+            assert_eq!(boxes(&css, body, "b")[0][..2], [100., margin]);
+            assert_eq!(boxes(&css, body, "c")[0][..2], [100., margin + 20.]);
+        }
+    }
+}
+
+#[test]
+fn single_row_lane_stretches_before_column_fragmentation() {
+    let body = "<div id=m><section><div id=t><p></p></div></section></div>";
+    let css = format!(
+        "{COLUMNS}section{{display:grid-lanes;grid-template-rows:200px;height:200px;justify-items:stretch}}\
+         #t{{height:200px}}p{{width:5px;height:50px}}"
+    );
+    assert_eq!(boxes(&css, body, "t"), [[0., 0., 100., 100.], [100., 0., 100., 100.]]);
+}
 
 #[test]
 fn breaks_are_avoided_around_nested_boxes() {

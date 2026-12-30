@@ -310,6 +310,9 @@ impl<'a> Grid<'a> {
                 cursor += span;
             }
         }
+        // A lone row item owns the full stacking extent. With competing
+        // items, the space available for stretch isn't known until packing.
+        let lone = placement.places.len() == 1;
         let items = inside().zip(std::mem::take(&mut placement.places)).map(|((index, node), place)| {
             let own = &node.style.flex;
             let replaced = node.replaced.is_some();
@@ -330,7 +333,11 @@ impl<'a> Grid<'a> {
                 node,
                 place,
                 align: used(align.item(down, 0.0), has_ratio),
-                justify: if across { Align::Start } else { used(justify.item(direction, 0.0), replaced) },
+                justify: if across && !(lone && justify.place == spook_css::align::Place::Stretch) {
+                    Align::Start
+                } else {
+                    used(justify.item(direction, 0.0), replaced)
+                },
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
             }
