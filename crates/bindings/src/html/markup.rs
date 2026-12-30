@@ -50,7 +50,7 @@ pub fn read_inside(response: &Response, around: Option<Encoding>) -> Markup {
     Markup { text, encoding, ..Markup::default() }
 }
 
-fn encoding_of(response: &Response, around: Option<Encoding>) -> Encoding {
+pub(super) fn encoding_of(response: &Response, around: Option<Encoding>) -> Encoding {
     let declared = response.charset();
     let found = if matches!(response.mime_type().as_str(), "" | "text/html") {
         spook_html::encoding(&response.body, declared.as_deref())

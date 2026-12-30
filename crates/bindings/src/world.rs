@@ -144,6 +144,7 @@ pub struct World {
     /// Callbacks of the frame that is being made, the last first.
     pub running_frames: RefCell<Vec<(u32, Value)>>,
     pub pending: RefCell<HashMap<u64, Pending>>,
+    pub(crate) frame_loads: RefCell<HashMap<u64, crate::html::navigable::FrameStream>>,
     /// Requests whose answers scripts get in parts.
     pub streams: Streams,
     next_request: Cell<u64>,
@@ -316,6 +317,7 @@ impl World {
             frames: RefCell::default(),
             running_frames: RefCell::default(),
             pending: RefCell::default(),
+            frame_loads: RefCell::default(),
             streams: Streams::default(),
             next_request: Cell::new(1),
             step: Cell::new(0),
@@ -407,6 +409,7 @@ impl World {
         self.notices.close(None);
         self.statuses.close(None);
         self.pending.take();
+        self.frame_loads.take();
         self.streams.close(|_| true);
     }
 
@@ -518,7 +521,7 @@ impl World {
     /// [`Self::close_realm`], as another window may take that over.
     pub fn close_window(&self, window: &Rc<Window>) {
         window.is_closed.set(true);
-        window.scripts.stop();
+        window.scripts.stop(self);
         self.info(window.document.get()).realm.set(None);
         self.overlays.forget(&self.document, window.document.get());
         let is_own = |of: &Option<Weak<Window>>| {
@@ -1054,6 +1057,7 @@ impl World {
     }
 
     pub fn cancel(&self, id: u64) {
+        self.frame_loads.borrow_mut().remove(&id);
         if self.pending.borrow_mut().remove(&id).is_some() {
             self.embedder.cancel(id);
         }
@@ -1312,6 +1316,7 @@ impl World {
         let is_busy = !self.tasks.borrow().is_empty()
             || self.scheduler.next(self) == Some(Duration::ZERO)
             || !self.pending.borrow().is_empty()
+            || !self.frame_loads.borrow().is_empty()
             || self.streams.is_busy()
             || !self.post.is_empty()
             || self.databases.is_busy()

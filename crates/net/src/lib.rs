@@ -68,7 +68,7 @@ use std::io::Read;
 pub const USER_AGENT: &str = concat!("Mozilla/5.0 (compatible; Spook/", env!("CARGO_PKG_VERSION"), ")");
 
 /// The largest response body accepted.
-const MAX_BODY: u64 = 32 * 1024 * 1024;
+pub const MAX_BODY: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Error {

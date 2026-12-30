@@ -477,6 +477,12 @@ pub trait Embedder {
     /// Starts to load something. The answer goes to `World::respond`.
     fn request(&self, id: u64, request: Request);
 
+    /// A streaming equivalent of `request` for child document navigations.
+    /// Embedders with a separate request path keep delivering whole answers.
+    fn frame_loader(&self) -> Option<Arc<dyn Loader>> {
+        None
+    }
+
     fn cancel(&self, id: u64);
 
     /// Says who may answer what the document asks for by itself, in place of a
