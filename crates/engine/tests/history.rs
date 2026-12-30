@@ -92,6 +92,43 @@ fn history_snapshots_nested_values_before_later_getters_and_restores_them() {
 }
 
 #[test]
+fn history_clones_deep_cycles_and_aliases_without_recursion() {
+    let mut page = load("/start");
+    let script = "
+        const depth = 20000, root = {}, shared = { n: 1 };
+        let tail = root;
+        for (let i = 0; i < depth; i++) {
+            tail.next = { shared };
+            tail = tail.next;
+        }
+        const map = new Map(), set = new Set([root, shared, map]);
+        map.set(root, set);
+        map.set(map, map);
+        tail.links = [root, map, set];
+        root.alias = shared;
+        history.pushState(root, '', '/deep');
+        shared.n = 2;
+        const copy = history.state;
+        let node = copy;
+        for (let i = 0; i < depth; i++) {
+            node = node.next;
+            if (node.shared !== copy.alias) throw Error('lost alias');
+        }
+        const [back, m, s] = node.links;
+        [copy !== root, copy.alias !== shared, copy.alias.n, back === copy,
+            m.get(copy) === s, m.get(m) === m, s.has(copy), s.has(copy.alias), s.has(m)].join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true,true,1,true,true,true,true,true,true"));
+
+    // Discarding the pending work after a deep error must also be stack safe.
+    let failed = "
+        tail.invalid = Symbol();
+        let failure = 'accepted';
+        try { history.replaceState(root, '', '/invalid') } catch (e) { failure = e.name }
+        [failure, history.state === copy, location.pathname].join()";
+    assert_eq!(page.evaluate(failed).as_deref(), Ok("DataCloneError,true,/deep"));
+}
+
+#[test]
 fn failed_history_writes_preserve_the_entry_and_first_exception() {
     let mut page = load("/start");
     let script = "
