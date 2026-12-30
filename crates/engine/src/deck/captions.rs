@@ -2662,11 +2662,9 @@ mod tests {
     #[test]
     fn fractional_percentage_collisions_prefer_highest_then_leftmost() {
         let geometry = Geometry { width: 100.0, height: 100.0, step: 10.0, bar: 0.0 };
-        for (anchor, line_align, position_align) in [
-            (30.1, "start", "line-left"),
-            (35.1, "center", "center"),
-            (40.1, "end", "line-right"),
-        ] {
+        for (anchor, line_align, position_align) in
+            [(30.1, "start", "line-left"), (35.1, "center", "center"), (40.1, "end", "line-right")]
+        {
             let s = Settings {
                 snap_to_lines: false,
                 line: Some(anchor),
