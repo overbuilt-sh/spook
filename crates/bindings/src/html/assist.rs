@@ -199,13 +199,10 @@ fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
     forms::set_value(cx, node, &written);
     let focus = cx.world.input.focus_revision.get();
     activation::fire_input(cx, node);
-    if writable_kind(cx, node) == Some(kind)
-        && cx.world.input.focus_revision.get() == focus
-        && {
-            let current = forms::value(&cx.world.document.borrow(), node);
-            if kind == "number" { current == written } else { current != before }
-        }
-    {
+    if writable_kind(cx, node) == Some(kind) && cx.world.input.focus_revision.get() == focus && {
+        let current = forms::value(&cx.world.document.borrow(), node);
+        if kind == "number" { current == written } else { current != before }
+    } {
         events::fire_at(cx, node, "change", true, false);
     }
 }
