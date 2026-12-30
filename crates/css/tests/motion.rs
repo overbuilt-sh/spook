@@ -161,6 +161,9 @@ fn values_have_others_between_them() {
     between("text-align", "left", "right", 0.4, "left");
     between("text-align", "left", "right", 0.5, "right");
     between("font-weight", "400", "700", 0.5, "550");
+    between("text-indent", "0px hanging", "2em hanging", 0.5, "10px hanging");
+    between("text-indent", "10px each-line", "50px hanging", 0.4, "10px each-line");
+    between("text-indent", "10px each-line", "50px hanging", 0.6, "50px hanging");
 }
 
 #[test]

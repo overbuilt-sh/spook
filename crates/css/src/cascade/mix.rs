@@ -14,7 +14,7 @@ use crate::values::inline::Shift;
 use crate::values::mix::{How, positive};
 use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
-use crate::values::text::TabSize;
+use crate::values::text::{TabSize, TextIndent};
 use crate::values::transform::{self, OffsetPosition, TransformStyle};
 use crate::values::{AspectRatio, Color, Display, LengthPercentage, LineHeight, Longhand, Size};
 use std::rc::Rc;
@@ -285,7 +285,10 @@ impl ComputedStyle {
             L::WordSpacing => {
                 put(&mut self.text.word_spacing, &a.text.word_spacing, &b.text.word_spacing, how, length)
             }
-            L::TextIndent => put(&mut self.text_indent, &a.text_indent, &b.text_indent, how, length),
+            L::TextIndent => put(&mut self.text_indent, &a.text_indent, &b.text_indent, how, |a, b| {
+                let is_same = (a.hanging, a.each_line) == (b.hanging, b.each_line);
+                is_same.then(|| TextIndent { length: how.length(&a.length, &b.length), ..b.clone() })
+            }),
             L::TabSize => put(&mut self.text.tab_size, &a.text.tab_size, &b.text.tab_size, how, |a, b| {
                 Some(match (a, b) {
                     (TabSize::Px(a), TabSize::Px(b)) => TabSize::Px(how.number(*a, *b).max(0.0)),

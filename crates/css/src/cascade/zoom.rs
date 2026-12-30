@@ -96,7 +96,7 @@ impl ComputedStyle {
         if let LineHeight::Px(height) = &mut style.line_height {
             *height *= by;
         }
-        change(&mut style.text_indent);
+        change(&mut style.text_indent.length);
         style.table.spacing = style.table.spacing.map(|spacing| spacing * by);
         let text = &mut style.text;
         change(&mut text.letter_spacing);

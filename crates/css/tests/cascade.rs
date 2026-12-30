@@ -193,6 +193,49 @@ fn explicit_and_animated_initial_positions_compare_equal() {
 }
 
 #[test]
+fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
+    let radius = |css: &str, html: &str| {
+        style_of(&format!("#t {{ {css} }}"), html).value_text("border-top-left-radius").unwrap()
+    };
+    for html in
+        ["<textarea id=t></textarea>", "<input id=t>", "<button id=t></button>", "<select id=t></select>"]
+    {
+        assert_eq!(radius("", html), "4px", "{html}");
+        assert_eq!(radius("color: red; padding: 0", html), "4px", "{html}");
+        assert_eq!(radius("background: revert", html), "4px", "{html}");
+        assert_eq!(radius("border: none", html), "0px", "{html}");
+        assert_eq!(radius("background: red", html), "0px", "{html}");
+        assert_eq!(radius("border-color: red !important", html), "0px", "{html}");
+        assert_eq!(radius("background: red; border-radius: 6px", html), "6px", "{html}");
+    }
+    let inline = "<textarea id=t style='background-color: red'></textarea>";
+    assert_eq!(radius("", inline), "0px");
+}
+
+#[test]
+fn text_indent_takes_keywords_in_any_order() {
+    for (given, written) in [
+        ("10px", "10px"),
+        ("HANGING 20%", "20% hanging"),
+        ("each-line 0", "0px each-line"),
+        ("each-line hanging calc(50% + 60px)", "calc(50% + 60px) hanging each-line"),
+    ] {
+        assert_eq!(value_text("text-indent", given).as_deref(), Some(written), "{given}");
+        let style = style_of(&format!("#t {{ text-indent: {given} }}"), "<p id=t>");
+        assert_eq!(style.value_text("text-indent").as_deref(), Some(written), "{given}");
+    }
+    for bad in ["hanging", "each-line", "10px hanging 20px", "hanging 1px hanging", "each-line each-line"] {
+        assert_eq!(value_text("text-indent", bad), None, "{bad}");
+    }
+    let style = style_of("div { font-size: 10px; text-indent: 2em hanging }", "<div><p id=t></div>");
+    assert_eq!(style.value_text("text-indent").as_deref(), Some("20px hanging"));
+    // Only the length is one for a registered property.
+    let css = "@property --a { syntax: '<length-percentage>'; inherits: false; initial-value: 1px }";
+    let style = style_of(&format!("{css} #t {{ --a: 5px hanging }}"), "<p id=t>");
+    assert_eq!(style.value_text("--a").as_deref(), Some("1px"));
+}
+
+#[test]
 fn text_emphasis_grammar_and_cssom() {
     let value = |name, input| value_text(name, input).unwrap();
     assert_eq!(value("text-emphasis-position", "right under"), "under");

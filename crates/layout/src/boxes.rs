@@ -13,7 +13,7 @@ use crate::{Input, Origin, Picture, Pictures};
 use spook_css::content::ContentItem;
 use spook_css::image::Image;
 use spook_css::math::italic;
-use spook_css::text::TextTransform;
+use spook_css::text::{TextIndent, TextTransform};
 use spook_css::writing::Combine;
 use spook_css::{
     Color, ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position,
@@ -1028,7 +1028,7 @@ impl Builder<'_> {
         style.display = Display::Inline;
         style.white_space = WhiteSpace::PRE;
         style.text.transform = TextTransform::default();
-        style.text_indent = LengthPercentage::ZERO;
+        style.text_indent = TextIndent::default();
         style.text_align = TextAlign::Start;
         style.text.align_last = None;
         if own.is_none() {
@@ -1195,6 +1195,11 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
         anonymous.overflow_marker.clone_from(&parent.overflow_marker);
     }
     let anonymous = Rc::new(anonymous);
+    // The first line is that of the whole block, not of each run of text:
+    // <https://drafts.csswg.org/css-pseudo-4/#first-formatted-line>
+    let has_indent = parent.text_indent.length != LengthPercentage::ZERO && !holds_items(parent.display);
+    let mut later = None;
+    let mut is_later = false;
     let mut blocks = Vec::new();
     let mut run = Vec::new();
     // Spaces alone are never an item, not even where `white-space` keeps them:
@@ -1203,7 +1208,7 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
         InlineItem::Text { text, .. } if holds_items(parent.display) => !is_blank(text),
         item => matters(item),
     };
-    let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<Rc<BoxNode>>| {
+    let mut flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<Rc<BoxNode>>, is_later: &mut bool| {
         let run = std::mem::take(run);
         // One without lines can still be the first or last box, which is where
         // text is trimmed, unless it is only what a block left of an element.
@@ -1219,19 +1224,26 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
                 _ => None,
             }));
         } else {
-            blocks.push(BoxNode::new(None, anonymous.clone(), BoxContent::Inlines(run)).into());
+            let style = match has_indent && *is_later {
+                true => &*later
+                    .get_or_insert_with(|| change(&anonymous, |style| style.text_indent.continues = true)),
+                false => &anonymous,
+            };
+            blocks.push(BoxNode::new(None, style.clone(), BoxContent::Inlines(run)).into());
+            *is_later = true;
         }
     };
     for item in items {
         match item {
             Item::Inline(item) => run.push(item),
             Item::Block(block) | Item::Part(block) => {
-                flush(&mut run, &mut blocks);
+                flush(&mut run, &mut blocks, &mut is_later);
                 blocks.push(block);
+                is_later = true;
             }
         }
     }
-    flush(&mut run, &mut blocks);
+    flush(&mut run, &mut blocks, &mut is_later);
     blocks
 }
 

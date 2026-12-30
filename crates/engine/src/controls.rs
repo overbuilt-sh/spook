@@ -126,7 +126,7 @@ impl<'a> Control<'a> {
         let ([left, _, right, _], style) = (self.inside(), &self.fragment.style);
         // The caret has to fit in.
         let last = (right - 1.0).max(left);
-        let indent = style.text_indent.resolve(right - left);
+        let [indent, ..] = style.text_indent.starts(right - left);
         match style.text_align {
             TextAlign::Center | TextAlign::BlocksCenter => {
                 (left + right + if style.rtl { -indent } else { indent }) / 2.0

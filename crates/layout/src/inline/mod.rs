@@ -631,13 +631,14 @@ impl Layout<'_> {
     /// The width that makes lines about equally long without adding any:
     /// <https://drafts.csswg.org/css-text-4/#text-wrap-style>
     fn balanced(&self, mut chunks: &[Chunk], width: f32, block: &Style, clamp: Option<&Clamp>) -> f32 {
-        let indent = block.text_indent.resolve(width);
+        let starts = block.text_indent.starts(width);
+        let [first, forced, soft] = starts;
         let mut ellipsis = 0.0;
         // Only lines that show count.
         if let Some(clamp) = clamp
             && let Some(left) = clamp.left()
         {
-            let shown = shown(chunks, width, indent, left);
+            let shown = shown(chunks, width, starts, left);
             if shown < chunks.len() || clamp.more {
                 let text = clamp.ellipsis.as_deref().unwrap_or_default();
                 ellipsis = self.shaper.shape(&block.font(), text).width;
@@ -645,16 +646,16 @@ impl Layout<'_> {
             chunks = &chunks[..shown];
         }
         let count = |limit: f32| {
-            let (mut lines, mut used, mut solid) = (1, indent, false);
+            let (mut lines, mut used, mut solid) = (1, first, false);
             for (index, chunk) in chunks.iter().enumerate() {
                 let limit = if index + 1 == chunks.len() { limit - ellipsis } else { limit };
                 if solid && used + chunk.width - chunk.trailing > limit + 0.01 {
-                    (lines, used, solid) = (lines + 1, 0.0, false);
+                    (lines, used, solid) = (lines + 1, soft, false);
                 }
                 used += chunk.width;
                 solid |= chunk.solid;
                 if chunk.forced {
-                    (lines, used, solid) = (lines + 1, 0.0, false);
+                    (lines, used, solid) = (lines + 1, forced, false);
                 }
             }
             lines
@@ -678,7 +679,7 @@ impl Layout<'_> {
     /// The width of the longest line if lines only end where they must, or
     /// wherever they can.
     pub fn intrinsic_inline(&self, items: &[InlineItem], block: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
-        let indent = block.text_indent.resolve(0.0);
+        let [first, forced, soft] = block.text_indent.starts(0.0);
         let measure = |node: &BoxNode| Atomic {
             width: self.outer_intrinsic(node, intrinsic),
             height: 0.0,
@@ -687,7 +688,9 @@ impl Layout<'_> {
             level: 0,
             fragment: None,
         };
-        let (mut widest, mut line, mut trailing, mut preserved) = (0.0f32, indent, 0.0, false);
+        let (mut widest, mut line, mut trailing, mut preserved) = (0.0f32, first, 0.0, false);
+        // Whether anything is on the line, as the space before it is not enough.
+        let mut is_there = true;
         for mut chunk in self.chunks(items, block, 0.0, intrinsic == Intrinsic::Min, &measure) {
             self.tabs(&mut chunk, line, 0.0, None);
             for float in &chunk.floats {
@@ -698,6 +701,7 @@ impl Layout<'_> {
                 }
             }
             line += chunk.width;
+            is_there |= chunk.solid || !chunk.floats.is_empty();
             trailing = if chunk.preserved && chunk.forced && intrinsic == Intrinsic::Max {
                 0.0
             } else {
@@ -705,15 +709,18 @@ impl Layout<'_> {
             };
             preserved = chunk.preserved;
             if chunk.forced || intrinsic == Intrinsic::Min {
-                widest = widest.max(line - trailing);
-                line = 0.0;
+                if is_there {
+                    widest = widest.max(line - trailing);
+                }
+                line = if chunk.forced { forced } else { soft };
                 trailing = 0.0;
+                is_there = false;
             }
         }
         if preserved && intrinsic == Intrinsic::Max {
             trailing = 0.0;
         }
-        widest.max(line - trailing).max(0.0)
+        if is_there { widest.max(line - trailing).max(0.0) } else { widest }
     }
 
     pub fn inline(
@@ -761,7 +768,7 @@ impl Layout<'_> {
     ) -> Contents {
         let trims = self.trims.take();
         let strut = self.extent(block);
-        let indent = block.text_indent.resolve(width);
+        let [indent, forced_indent, soft_indent] = block.text_indent.starts(width);
         let contents = Contents::default();
         let line_height = strut.above + strut.below;
         let mut lines = Lines {
@@ -833,7 +840,8 @@ impl Layout<'_> {
                     return lines.contents;
                 }
                 lines.next(&mut waiting, line_height, flow);
-                used = 0.0;
+                lines.indent = soft_indent;
+                used = soft_indent;
                 tall = if flow.is_empty() { line_height } else { line_height.max(self.chunk_height(&chunk)) };
                 solid = false;
                 self.tabs(&mut chunk, used, width, Some(block));
@@ -867,7 +875,8 @@ impl Layout<'_> {
                     lines.contents.height = end;
                     lines.edges = flow.free(end, line_height, width);
                 }
-                (used, trailing, tall) = (0.0, 0.0, line_height);
+                lines.indent = if forced { forced_indent } else { soft_indent };
+                (used, trailing, tall) = (lines.indent, 0.0, line_height);
                 solid = false;
             }
         }
@@ -1009,7 +1018,7 @@ struct Lines<'a> {
     height: Option<f32>,
     /// Where the current line starts and ends between the floats.
     edges: (f32, f32),
-    /// Space before the next line, which only the first one has.
+    /// Space before the next line.
     indent: f32,
     contents: Contents,
     /// Whether to leave out what is above the text in the first line.
@@ -1684,11 +1693,11 @@ fn final_spaces(piece: &Piece) -> usize {
 }
 
 /// How many chunks go on this many lines.
-fn shown(chunks: &[Chunk], width: f32, indent: f32, mut lines: u32) -> usize {
-    let (mut used, mut solid) = (indent, false);
+fn shown(chunks: &[Chunk], width: f32, [first, forced, soft]: [f32; 3], mut lines: u32) -> usize {
+    let (mut used, mut solid) = (first, false);
     for (index, chunk) in chunks.iter().enumerate() {
         if solid && used + chunk.width - chunk.trailing > width + 0.01 {
-            (lines, used, solid) = (lines.saturating_sub(1), 0.0, false);
+            (lines, used, solid) = (lines.saturating_sub(1), soft, false);
         }
         if lines == 0 {
             return index;
@@ -1696,7 +1705,7 @@ fn shown(chunks: &[Chunk], width: f32, indent: f32, mut lines: u32) -> usize {
         used += chunk.width;
         solid |= chunk.solid;
         if chunk.forced {
-            (lines, used, solid) = (lines - 1, 0.0, false);
+            (lines, used, solid) = (lines - 1, forced, false);
         }
     }
     chunks.len()

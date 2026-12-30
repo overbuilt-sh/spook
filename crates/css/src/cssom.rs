@@ -415,6 +415,18 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
+        "text-indent" if matches!(declarations.first().map(|d| &d.value), Some(Value::TextIndent(_))) => {
+            let mut words = parts::words(&text);
+            words.sort_by_key(|word| match *word {
+                "hanging" => 1,
+                "each-line" => 2,
+                _ => 0,
+            });
+            if let Some(zero) = words.first_mut().filter(|word| **word == "0") {
+                *zero = "0px";
+            }
+            return Some(words.join(" "));
+        }
         "position-area" => return Some(anchor::area_text(&text).unwrap_or(text)),
         "position-try" | "position-try-fallbacks" | "position-try-order" | "position-visibility" => {
             return Some(position_try::specified(own, &text).unwrap_or(text));
@@ -1331,7 +1343,12 @@ impl ComputedStyle {
             "line-break" => word(text.line_break.name()),
             "hyphens" => on(text.hyphens, "manual", "none"),
             "text-justify" => on(text.justifies, "auto", "none"),
-            "text-indent" => length(&self.text_indent),
+            "text-indent" => {
+                let indent = &self.text_indent;
+                let words = [(indent.hanging, " hanging"), (indent.each_line, " each-line")];
+                let words = words.into_iter().filter(|(is_set, _)| *is_set).map(|(_, word)| word);
+                std::iter::once(length(&indent.length).as_str()).chain(words).collect()
+            }
             "text-shadow" => shadows(self.text_shadows.as_deref(), self.color, true),
             "link-parameters" => link::text(self.link_parameters.as_deref()),
             "text-overflow" => match &self.overflow_marker {

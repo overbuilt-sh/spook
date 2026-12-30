@@ -29,7 +29,8 @@ use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{
-    Case, LineBreak, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak,
+    Case, LineBreak, OverflowWrap, Spaces, TextIndent, TextTransform, TextWrapStyle, WhiteSpaceTrim,
+    WordBreak,
 };
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
@@ -344,6 +345,8 @@ pub enum Value {
     WhiteSpace(WhiteSpace),
     WhiteSpaceTrim(WhiteSpaceTrim),
     LineBreak(LineBreak),
+    /// Only with keywords. Otherwise it is a length.
+    TextIndent(TextIndent<Length>),
     TextTransform(TextTransform),
     TextWrapStyle(TextWrapStyle),
     OverflowWrap(OverflowWrap),
@@ -1466,7 +1469,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             ],
         )?,
         Longhand::Clear => clear(&mut cursor)?,
-        Longhand::TextIndent => Value::Length(length(&mut cursor)?),
+        Longhand::TextIndent => text_indent(&mut cursor)?,
         Longhand::Padding(_) => non_negative(&mut cursor)?,
         Longhand::BorderRadius(_) => {
             let horizontal = radius(&mut cursor)?;
@@ -2291,6 +2294,33 @@ fn white_space_trim(cursor: &mut Cursor) -> Option<Value> {
         }
     }
     Some(Value::WhiteSpaceTrim(trim))
+}
+
+/// <https://drafts.csswg.org/css-text/#propdef-text-indent>
+fn text_indent(cursor: &mut Cursor) -> Option<Value> {
+    let (mut indent, mut hanging, mut each_line) = (None, false, false);
+    while !cursor.is_empty() {
+        let slot = match cursor.peek()? {
+            Token::Ident(word) if word.eq_ignore_ascii_case("hanging") => &mut hanging,
+            Token::Ident(word) if word.eq_ignore_ascii_case("each-line") => &mut each_line,
+            _ if indent.is_some() => return None,
+            _ => {
+                indent = Some(length(cursor)?);
+                cursor.skip_whitespace();
+                continue;
+            }
+        };
+        if std::mem::replace(slot, true) {
+            return None;
+        }
+        cursor.next();
+        cursor.skip_whitespace();
+    }
+    let length = indent?;
+    Some(match hanging || each_line {
+        true => Value::TextIndent(TextIndent { length, hanging, each_line, continues: false }),
+        false => Value::Length(length),
+    })
 }
 
 /// <https://drafts.csswg.org/css-text-4/#propdef-white-space>
