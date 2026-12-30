@@ -1153,7 +1153,12 @@ fn text_emphasis_distinguishes_control_pictures_from_authored_symbols() {
         pixels.as_chunks::<4>().0.iter().filter(|rgba| rgba[0] == 255 && rgba[1] == 0).count()
     };
     assert_eq!(marks(&mut page), 0);
-    page.evaluate("t.textContent=String.fromCodePoint(0x2401,0xfffd)").unwrap();
+    // Keep both marks at the same fractional pixel positions in the reference.
+    // Fallback glyph advances vary by platform and affect antialiasing.
+    page.evaluate(
+        "t.innerHTML='<span style=\"text-emphasis:none\">␁</span>␁<span style=\"text-emphasis:none\">�</span>�'",
+    )
+    .unwrap();
     let authored = marks(&mut page);
     assert!(authored > 0);
     page.evaluate("t.textContent=String.fromCodePoint(1,0x2401,128,0xfffd)").unwrap();

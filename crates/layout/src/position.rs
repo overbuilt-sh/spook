@@ -12,10 +12,13 @@ use crate::anchors::Frame;
 use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset, is_by_content};
 use crate::boxes::BoxNode;
 use crate::fragment::OutOfFlow;
+use crate::grid::GridLines;
 use crate::replaced::Proportion;
+use crate::turn::turn;
 use crate::{Fragment, FragmentContent, Fragments, Rect};
 use spook_css::align::{Alignment, Place};
 use spook_css::anchor::Flow;
+use spook_css::grid::GridStyle;
 use spook_css::{ComputedStyle, Display, Edges, Position, Size, WritingMode};
 use spook_dom::NodeId;
 use std::rc::Rc;
@@ -56,7 +59,7 @@ pub fn placeholder(node: &Rc<BoxNode>, area: Rect, align: [f32; 2]) -> Fragment 
 
 /// A containing block. Rectangles are in page coordinates.
 #[derive(Clone, Copy)]
-pub struct Containing {
+pub struct Containing<'a> {
     /// The element that makes it, unless it is the window.
     pub node: Option<NodeId>,
     pub area: Rect,
@@ -71,23 +74,56 @@ pub struct Containing {
     writing: WritingMode,
     /// Whether all this is known yet.
     is_known: bool,
+    /// Set if it is a grid with lines that boxes deeper inside can ask for.
+    grid: Option<&'a GridBox<'a>>,
+}
+
+/// The padding box of a grid, as the grid itself sees it.
+struct GridBox<'a> {
+    lines: &'a GridLines,
+    /// Where its content starts.
+    content: [f32; 2],
+    size: [f32; 2],
+    writing: WritingMode,
+}
+
+impl GridBox<'_> {
+    /// The area that a box asks for. `whole` is the padding box for those who
+    /// see it in `writing`.
+    fn area(&self, style: &GridStyle, whole: Rect, writing: WritingMode) -> Rect {
+        let [[left, right], [top, bottom]] = self.lines.area(style);
+        let ([x, y], [width, height]) = (self.content, self.size);
+        let sides = Edges {
+            top: top.map_or(0.0, |at| y + at),
+            right: right.map_or(0.0, |at| width - x - at),
+            bottom: bottom.map_or(0.0, |at| height - y - at),
+            left: left.map_or(0.0, |at| x + at),
+        };
+        let Edges { top, right, bottom, left } = turn(sides, self.writing, writing);
+        Rect {
+            x: whole.x + left,
+            y: whole.y + top,
+            width: (whole.width - left - right).max(0.0),
+            height: (whole.height - top - bottom).max(0.0),
+        }
+    }
 }
 
 /// What applies to a fragment because of those around it.
 #[derive(Clone, Copy)]
-pub struct Surroundings {
+pub struct Surroundings<'a> {
     /// For `position: absolute` and `fixed`.
-    absolute: Containing,
-    fixed: Containing,
+    absolute: Containing<'a>,
+    fixed: Containing<'a>,
     /// For what is on top of the page.
-    window: Containing,
+    window: Containing<'a>,
     /// How the boxes here see the page.
     writing: WritingMode,
     /// The whole page, if it is known where that is.
     page: Option<Rect>,
 }
 
-impl Surroundings {
+impl<'a> Surroundings<'a> {
     pub fn new(window: Rect, flow: Flow) -> Self {
         let writing = flow.writing;
         let block = Containing {
@@ -99,6 +135,7 @@ impl Surroundings {
             scrolls: [false; 2],
             writing,
             is_known: true,
+            grid: None,
         };
         Self { absolute: block, fixed: block, window: block, writing, page: Some(window) }
     }
@@ -144,7 +181,8 @@ impl Surroundings {
         let scrolls = [style.overflow_x.scrolls(), style.overflow_y.scrolls()];
         let flow = Flow { writing: style.writing, rtl: style.rtl };
         let node = fragment.node;
-        self.absolute = Containing { node, area, flow, reach, ends, scrolls, writing, is_known: true };
+        self.absolute =
+            Containing { node, area, flow, reach, ends, scrolls, writing, is_known: true, grid: None };
         if style.contains_fixed() {
             self.fixed = Containing { scrolls: [false; 2], ..self.absolute };
         }
@@ -155,7 +193,7 @@ impl Surroundings {
     fn turned(self, corner: Rect, writing: WritingMode) -> Self {
         let from = self.writing;
         let is_across = from.is_vertical() != writing.is_vertical();
-        let turned = |mut containing: Containing| {
+        let turned = |mut containing: Containing<'a>| {
             for area in [&mut containing.area, &mut containing.reach] {
                 let own = area.translate(-corner.x, -corner.y);
                 *area = own.turned([corner.width, corner.height], from, writing);
@@ -306,6 +344,8 @@ impl Layout<'_> {
                 (area.x, area.width) = edges(place.x, *across, area.x, area.width);
                 (area.y, area.height) = edges(place.y, *down, area.y, area.height);
                 place = *area;
+            } else if let Some(grid) = containing.grid {
+                containing.area = grid.area(&node.style.grid, containing.area, around.writing);
             }
             let is_placed = node.style.anchor.as_ref().is_some_and(|anchor| anchor.is_placed());
             let mut laid = match around.frame() {
@@ -345,6 +385,24 @@ impl Layout<'_> {
             corner = [0.0; 2];
         }
         if fragment.children.summary().is_open {
+            let contains = fragment.is_box() && fragment.style.contains_absolute();
+            let lines = fragment.children.grid_lines().filter(|_| contains);
+            let own = lines.as_ref().map(|(lines, [x, y])| {
+                let Rect { x: left, y: top, width, height } = around.absolute.area;
+                GridBox {
+                    lines,
+                    content: [corner[0] + x - left, corner[1] + y - top],
+                    size: [width, height],
+                    writing: fragment.style.writing,
+                }
+            });
+            let mut around = around;
+            if own.is_some() {
+                around.absolute.grid = own.as_ref();
+                if fragment.style.contains_fixed() {
+                    around.fixed.grid = own.as_ref();
+                }
+            }
             let mut found = Vec::new();
             is_part = is_part || Self::is_split(fragment);
             if !is_part {
@@ -548,7 +606,7 @@ impl Aligned {
     }
 }
 
-impl Containing {
+impl Containing<'_> {
     /// How a box in here is aligned, from left to right and from top to bottom
     /// for those who see it in `writing`.
     fn alignment(&self, style: &ComputedStyle, writing: WritingMode) -> [Aligned; 2] {

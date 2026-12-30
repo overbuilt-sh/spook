@@ -80,7 +80,9 @@ pub fn inner_style(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
     inner.padding = Edges::all(LengthPercentage::ZERO);
     inner.border_width = Edges::all(0.0);
     inner.inset = Edges::all(Size::Auto);
-    inner.position = Position::Static;
+    // A grid has to know whether its areas are containing blocks.
+    let is_area = inner.display.is_grid() && inner.contains_absolute();
+    inner.position = if is_area { Position::Relative } else { Position::Static };
     inner.is_on_top = false;
     inner.float = Float::None;
     for size in [&mut inner.width, &mut inner.height, &mut inner.min_width, &mut inner.min_height] {
@@ -163,6 +165,7 @@ impl Layout<'_> {
                 let laid = self.block(inner, given);
                 contents.grid = laid.fragment.children.used_grid();
                 contents.reading = laid.fragment.children.reading_items();
+                contents.grid_lines = laid.fragment.children.grid_lines();
                 contents.height = laid.fragment.rect.height;
                 // Blocks can follow each other the other way.
                 let is_reversed = turn_ends_block(around, writing);
@@ -178,6 +181,7 @@ impl Layout<'_> {
                 let children = self.block(inner, inner_space(height, across)).fragment.children;
                 contents.grid = children.used_grid();
                 contents.reading = children.reading_items();
+                contents.grid_lines = children.grid_lines();
                 children.into_vec()
             }
             // A table is a box of its own in there.
@@ -194,6 +198,9 @@ impl Layout<'_> {
         let seen = turn(edges, around, writing);
         let shift = [seen.left - edges.left, seen.top - edges.top];
         fragments.iter_mut().for_each(|fragment| fragment.shift(shift));
+        if let Some((_, [x, y])) = &mut contents.grid_lines {
+            (*x, *y) = (*x + shift[0], *y + shift[1]);
+        }
         contents.fragments = fragments;
         contents
     }

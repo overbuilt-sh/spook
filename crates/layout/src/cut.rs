@@ -314,7 +314,7 @@ impl Cutter {
                     height: if is_outside { 0.0 } else { (until - y).max(0.0) + over },
                     ..fragment.rect
                 },
-                children: crate::fragment::Fragments::with_grid(children, None, reading.clone()),
+                children: crate::fragment::Fragments::with_grid(children, None, reading.clone(), None),
                 cut: whole.clone().map(|whole| Box::new(Cut { whole, at: [0.0, before + above] })),
                 ..fragment.clone()
             };

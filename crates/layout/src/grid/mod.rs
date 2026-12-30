@@ -2,6 +2,7 @@
 //!
 //! Known gaps: intrinsic contributions across subgrids and dense lane packing.
 
+mod areas;
 mod packing;
 mod place;
 mod rules;
@@ -16,6 +17,7 @@ use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
 use crate::fragment::UsedTracks;
 use crate::position::{placeholder, relative_offset};
+pub use areas::GridLines;
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
 use spook_css::grid::{Breadth, GridLine, GridStyle, MAX_TRACKS, Template, Track};
@@ -27,6 +29,7 @@ use tracks::{Demand, Room, size_tracks};
 
 /// Store start and size separately so a subgrid far from the origin
 /// inherits the same track sizes as one at the origin.
+#[derive(Debug)]
 struct Lanes {
     tracks: Vec<[f32; 2]>,
     gap: f32,
@@ -641,6 +644,20 @@ impl Layout<'_> {
         contents.first_baseline = first.map(|(_, baseline)| baseline);
         contents.last_baseline = last.map(|(_, baseline)| baseline);
 
+        let decorations = crate::gaps::Decorations::new(style).map(|mut decorations| {
+            rules::grid(&mut decorations, &grid, [&rows, &columns], width, style.rtl);
+            decorations
+        });
+        // Boxes deeper inside only get their place once all others have one.
+        let is_open = fragments.iter().any(|(_, fragment)| fragment.children.summary().is_open);
+        let is_asked = is_open || nodes.iter().any(|node| node.style.position.leaves_flow());
+        let grid_lines = (is_asked && style.contains_absolute()).then(|| GridLines {
+            explicit: [grid.rows, grid.columns],
+            lanes: [rows, columns],
+            before,
+            width,
+            rtl: style.rtl,
+        });
         let whole = Rect { x: 0.0, y: 0.0, width, height: used_height };
         for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {
             let own = &node.style.flex;
@@ -656,41 +673,15 @@ impl Layout<'_> {
             let down = factor(flex.align_of(own).item(down, 0.0));
             let align = [if style.rtl { 1.0 - across } else { across }, down];
             let mut fragment = placeholder(node, whole, align);
-            let [row, column] = lines(&node.style.grid);
-            let edges = |explicit: &Explicit, lanes: &Lanes, wanted: &[GridLine; 2], axis: usize| {
-                explicit.bounds(wanted).map(|line| {
-                    // Lines that do not exist count as `auto`.
-                    let line = usize::try_from(line? + before[axis] as i32).ok()?;
-                    (line <= lanes.tracks.len()).then_some(line)
-                })
-            };
-            let rows = (edges(&grid.rows, &rows, row, 0), &rows);
-            let columns = (edges(&grid.columns, &columns, column, 1), &columns);
             let contains = match node.style.position {
                 Position::Fixed => style.contains_fixed(),
                 _ => style.contains_absolute(),
             };
             if contains
-                && (rows.0, columns.0) != ([None; 2], [None; 2])
+                && let Some(lines) = &grid_lines
                 && let crate::FragmentContent::OutOfFlow(out) = &mut fragment.content
             {
-                let at = |([start, end], lanes): ([Option<usize>; 2], &Lanes)| {
-                    let start = start.map(|line| match lanes.tracks.get(line) {
-                        Some(track) => track[0],
-                        None => lanes.last(),
-                    });
-                    let end = end.map(|line| match line {
-                        0 => lanes.tracks.first().map_or(0.0, |track| track[0]),
-                        line => lanes.end(line),
-                    });
-                    [start, end]
-                };
-                let [mut left, mut right] = at(columns);
-                if style.rtl {
-                    let mirror = |edge: Option<f32>| edge.map(|x| width - x);
-                    (left, right) = (mirror(right), mirror(left));
-                }
-                out.area = Some(Box::new([[left, right], at(rows)]));
+                out.area = Some(Box::new(lines.area(&node.style.grid)));
             }
             fragments.push((index, fragment));
         }
@@ -698,8 +689,8 @@ impl Layout<'_> {
         fragments.sort_by_key(|(index, _)| *index);
         contents.fragments = fragments.into_iter().map(|(_, fragment)| fragment).collect();
         contents.groups = Groups::Rows(groups.into_values().collect());
-        if let Some(mut decorations) = crate::gaps::Decorations::new(style) {
-            rules::grid(&mut decorations, &grid, [&rows, &columns], width, style.rtl);
+        contents.grid_lines = grid_lines.filter(|_| is_open).map(|lines| (Rc::new(lines), [0.0; 2]));
+        if let Some(decorations) = decorations {
             decorations.paint(&mut contents);
         }
         contents

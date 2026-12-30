@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 /// The explicit part of a grid in one direction. Lines count from zero.
+#[derive(Debug)]
 pub struct Explicit {
     pub tracks: Vec<Track<LengthPercentage>>,
     /// Tracks from `auto-fit`, which vanish when empty.

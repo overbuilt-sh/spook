@@ -2465,6 +2465,85 @@ fn static_positions_are_aligned() {
 }
 
 #[test]
+fn vertical_grids_place_positioned_children_in_their_areas() {
+    let place = |grid: &str, item: &str| {
+        let css = format!(
+            "#g{{position:relative;display:grid;width:250px;height:250px;grid:150px 100px/100px 150px;{grid}}} \
+             #t{{position:absolute;grid-area:2/2/3/3;width:10px;height:60px;{item}}}"
+        );
+        boxes(&css, "<div id=g><div id=t></div></div>", "t")[0]
+    };
+    let (lr, rl) = ("writing-mode:vertical-lr", "writing-mode:vertical-rl");
+    let (start, end) = ("place-self:start", "place-self:end");
+    assert_eq!(place(lr, start), [150.0, 100.0, 10.0, 60.0]);
+    assert_eq!(place(lr, end), [240.0, 190.0, 10.0, 60.0]);
+    assert_eq!(place(rl, start), [90.0, 100.0, 10.0, 60.0]);
+    assert_eq!(place(rl, end), [0.0, 190.0, 10.0, 60.0]);
+    // The columns count from the bottom.
+    assert_eq!(place("writing-mode:vertical-lr;direction:rtl", start), [150.0, 90.0, 10.0, 60.0]);
+    // Insets and percentages are those of the area too.
+    assert_eq!(place(lr, "left:5px"), [155.0, 100.0, 10.0, 60.0]);
+    assert_eq!(place(rl, "width:50%;height:50%"), [50.0, 100.0, 50.0, 75.0]);
+    // Only a containing block has areas.
+    assert_eq!(place("position:static;writing-mode:vertical-lr", "left:5px;top:6px")[..2], [5.0, 6.0]);
+}
+
+#[test]
+fn positioned_boxes_deeper_in_a_grid_use_its_areas() {
+    let place = |grid: &str, item: &str, own: &str| {
+        let css = format!(
+            "#o{{position:relative;width:150px}} \
+             #g{{position:relative;display:grid;width:100px;height:100px;padding:10px;\
+             grid:40px 60px/30px 70px;{grid}}} #i{{{item}}} \
+             #t{{position:absolute;grid-area:2/2/3/3;{own}}}"
+        );
+        boxes(&css, "<div id=o><div id=g><div id=i><div id=t></div></div></div></div>", "t")[0]
+    };
+    assert_eq!(place("", "", "inset:0"), [40.0, 50.0, 70.0, 60.0]);
+    assert_eq!(place("", "", "left:5px;top:6px;width:50%;height:50%"), [45.0, 56.0, 35.0, 30.0]);
+    assert_eq!(place("", "", "right:5px;bottom:6px;width:10px;height:10px"), [95.0, 94.0, 10.0, 10.0]);
+    assert_eq!(place("border:3px solid", "", "inset:0"), [43.0, 53.0, 70.0, 60.0]);
+    // The place it has by itself stays, while the area decides its size.
+    assert_eq!(place("", "", "width:50%;height:50%"), [10.0, 10.0, 35.0, 30.0]);
+    // Lines that are not there count as those around the padding.
+    assert_eq!(place("", "", "inset:0;grid-area:auto/2/auto/3"), [40.0, 0.0, 70.0, 120.0]);
+    assert_eq!(place("", "", "inset:0;grid-area:auto"), [0.0, 0.0, 120.0, 120.0]);
+    assert_eq!(place("", "", "inset:0;grid-area:5/5"), [0.0, 0.0, 120.0, 120.0]);
+    // Columns and rows can go the other way, or across.
+    assert_eq!(place("direction:rtl", "", "inset:0"), [10.0, 50.0, 70.0, 60.0]);
+    let vertical = "writing-mode:vertical-rl";
+    assert_eq!(place(vertical, "", "inset:0"), [10.0, 40.0, 60.0, 70.0]);
+    assert_eq!(place(vertical, "writing-mode:horizontal-tb", "inset:0"), [10.0, 40.0, 60.0, 70.0]);
+    assert_eq!(place("", vertical, "inset:0"), [40.0, 50.0, 70.0, 60.0]);
+    // Areas do not count if something else is the containing block.
+    assert_eq!(place("", "position:relative", "inset:0"), [10.0, 10.0, 30.0, 40.0]);
+    assert_eq!(place("position:static", "", "inset:0"), [0.0, 0.0, 150.0, 120.0]);
+    // The same goes for fixed boxes.
+    assert_eq!(place("", "", "position:fixed;inset:0 auto auto 0;width:10px;height:10px")[..2], [0.0, 0.0]);
+    assert_eq!(place("transform:scale(1)", "", "position:fixed;inset:0"), [40.0, 50.0, 70.0, 60.0]);
+}
+
+#[test]
+fn positioned_children_of_a_grid_start_at_its_padding() {
+    let place = |grid: &str, item: &str| {
+        let css = format!(
+            "#o{{position:relative;width:150px}} \
+             #g{{position:relative;display:grid;width:100px;height:100px;padding:10px;\
+             grid:40px 60px/30px 70px;{grid}}} #t{{position:absolute;width:10px;height:10px;{item}}}"
+        );
+        boxes(&css, "<div id=o><div id=g><div id=t></div></div></div>", "t")[0]
+    };
+    assert_eq!(place("", "")[..2], [0.0, 0.0]);
+    assert_eq!(place("", "place-self:end")[..2], [110.0, 110.0]);
+    assert_eq!(place("direction:rtl", "")[..2], [110.0, 0.0]);
+    assert_eq!(place("", "width:100%;height:100%"), [0.0, 0.0, 120.0, 120.0]);
+    assert_eq!(place("", "grid-row:1/2")[..2], [0.0, 10.0]);
+    // Without a containing block of its own this is where the content starts.
+    assert_eq!(place("position:static", "")[..2], [10.0, 10.0]);
+    assert_eq!(place("position:static", "place-self:end")[..2], [100.0, 100.0]);
+}
+
+#[test]
 fn blocks_are_aligned() {
     let place = |container: &str, item: &str| {
         let css = format!("img{{display:block}} #c{{width:100px;{container}}} #t{{{item}}}");

@@ -1,5 +1,6 @@
 use crate::boxes::BoxNode;
 use crate::breaks::Breaking;
+use crate::grid::GridLines;
 use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
@@ -149,7 +150,12 @@ struct Inside {
     summary: Summary,
     grid: Option<Rc<[UsedTracks; 2]>>,
     reading: Option<Rc<Vec<spook_dom::NodeId>>>,
+    lines: Option<PlacedLines>,
 }
+
+/// The lines of a grid with positioned boxes deeper inside, and where its
+/// content starts.
+pub(crate) type PlacedLines = (Rc<GridLines>, [f32; 2]);
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UsedTracks {
@@ -195,6 +201,10 @@ impl Fragments {
         self.0.as_ref()?.grid.clone()
     }
 
+    pub(crate) fn grid_lines(&self) -> Option<PlacedLines> {
+        self.0.as_ref()?.lines.clone()
+    }
+
     /// In-flow items in logical reading order, before reading-order groups.
     pub fn reading_items(&self) -> Option<Rc<Vec<spook_dom::NodeId>>> {
         self.0.as_ref()?.reading.clone()
@@ -204,12 +214,13 @@ impl Fragments {
         list: Vec<Fragment>,
         grid: Option<Rc<[UsedTracks; 2]>>,
         reading: Option<Rc<Vec<spook_dom::NodeId>>>,
+        lines: Option<PlacedLines>,
     ) -> Self {
-        if grid.is_none() && reading.is_none() {
+        if grid.is_none() && reading.is_none() && lines.is_none() {
             return list.into();
         }
         let summary = Summary::of(&list);
-        Self(Some(Rc::new(Inside { list, summary, grid, reading })))
+        Self(Some(Rc::new(Inside { list, summary, grid, reading, lines })))
     }
 
     /// Used sizes, implicit tracks before the template, and auto-repeat count.
@@ -286,7 +297,7 @@ impl From<Vec<Fragment>> for Fragments {
         // has room for four.
         list.shrink_to_fit();
         let summary = Summary::of(&list);
-        Self(Some(Rc::new(Inside { list, summary, grid: None, reading: None })))
+        Self(Some(Rc::new(Inside { list, summary, grid: None, reading: None, lines: None })))
     }
 }
 

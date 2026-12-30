@@ -53,8 +53,12 @@ def check(process, root, url):
     loops = 0
     while time.monotonic() - start < 120:
         command("wait 500")
-        assert evaluate("!v.error && !v.paused && !v.ended") == "true"
-        current = float(evaluate("v.currentTime"))
+        state = json.loads(evaluate(
+            "JSON.stringify({error:v.error && v.error.code,paused:v.paused,"
+            "ended:v.ended,time:v.currentTime,seeking:v.seeking,ready:v.readyState})"
+        ))
+        assert state["error"] is None and not state["paused"] and not state["ended"], state
+        current = state["time"]
         loops += current < previous
         previous = current
     assert loops >= 45, loops
