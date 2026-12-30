@@ -504,6 +504,8 @@ pub struct ShadowOptions {
     pub manual_slots: bool,
     /// Whether it came from markup.
     pub declarative: bool,
+    /// Set at attachment, independently of whether the root is open.
+    pub available_to_internals: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

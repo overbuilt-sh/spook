@@ -686,7 +686,7 @@ fn insert_node(cx: &mut Cx, range: &LiveRange, node: NodeId) -> JsResult<()> {
     let mut reference =
         if is_text { Some(start) } else { cx.world.document.borrow().children(start).nth(offset as usize) };
     let parent = if is_text { parent_of_text.unwrap_or(start) } else { start };
-    mutation::ensure_valid(cx, parent, node, reference, None)?;
+    mutation::ensure_valid(cx, parent, node, mutation::Insertion::Before(reference))?;
     if is_text {
         reference = Some(super::character_data::split(cx, start, offset)?);
     }
@@ -700,7 +700,7 @@ fn insert_node(cx: &mut Cx, range: &LiveRange, node: NodeId) -> JsResult<()> {
         let document = cx.world.document.borrow();
         reference.map_or_else(|| length(&document, parent), |r| document.index_of(r))
     };
-    let is_fragment = matches!(cx.world.document.borrow().data(node), Some(NodeData::Fragment));
+    let is_fragment = mutation::is_fragment(cx.world.document.borrow().data(node));
     end += if is_fragment { length(&cx.world.document.borrow(), node) } else { 1 };
     mutation::pre_insert(cx, parent, node, reference)?;
     if range.start.get() == range.end.get() {

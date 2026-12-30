@@ -837,7 +837,14 @@ pub const INTERNALS: Interface = interface("ElementInternals")
         Get("states", states::get),
         Get("shadowRoot", |cx| {
             let node = internals_target(cx)?;
-            let root = cx.world.document.borrow().shadow_root(node);
+            // A root attached before upgrade is not made available by
+            // upgrading its host, even if the component can see it publicly.
+            let root = {
+                let tree = cx.world.document.borrow();
+                tree.shadow_root(node).filter(|root| {
+                    matches!(tree.data(*root), Some(NodeData::ShadowRoot { options, .. }) if options.available_to_internals)
+                })
+            };
             cx.wrap_opt(root)
         }),
         Get("form", |cx| {

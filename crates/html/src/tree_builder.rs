@@ -979,6 +979,7 @@ impl TreeBuilder {
                 .attr("shadowrootslotassignment")
                 .is_some_and(|v| v.eq_ignore_ascii_case("manual")),
             declarative: true,
+            available_to_internals: true,
         };
         let shadow = document.create(NodeData::ShadowRoot { host, options });
         document.set_owner(shadow, document.owner(host));

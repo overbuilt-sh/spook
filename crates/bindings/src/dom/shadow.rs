@@ -80,6 +80,7 @@ pub fn attach(cx: &mut Cx) -> JsResult {
         serializable: cx.member_bool(dict, "serializable")?,
         manual_slots,
         declarative: false,
+        available_to_internals: crate::html::custom_elements::is_defined(cx, node),
     };
     let (can_host, known) = {
         let document = cx.world.document.borrow();

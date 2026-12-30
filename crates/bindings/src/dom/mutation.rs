@@ -14,15 +14,21 @@ fn is_parent(data: Option<&NodeData>) -> bool {
     )
 }
 
+/// ShadowRoot inherits DocumentFragment. Insertion uses the children of
+/// either kind of fragment, leaving the fragment itself in place.
+pub(super) fn is_fragment(data: Option<&NodeData>) -> bool {
+    matches!(data, Some(NodeData::Fragment | NodeData::ShadowRoot { .. }))
+}
+
+#[derive(Clone, Copy)]
+pub enum Insertion {
+    Before(Option<NodeId>),
+    Replace(NodeId),
+    ReplaceAll,
+}
+
 /// <https://dom.spec.whatwg.org/#concept-node-ensure-pre-insertion-validity>
-/// With `replaced`, for putting the node in its place.
-pub fn ensure_valid(
-    cx: &mut Cx,
-    parent: NodeId,
-    node: NodeId,
-    before: Option<NodeId>,
-    replaced: Option<NodeId>,
-) -> JsResult<()> {
+pub fn ensure_valid(cx: &mut Cx, parent: NodeId, node: NodeId, at: Insertion) -> JsResult<()> {
     enum Problem {
         Hierarchy,
         NotFound,
@@ -32,12 +38,17 @@ pub fn ensure_valid(
         if !is_parent(document.data(parent)) || document.is_host_including_ancestor(node, parent) {
             return Err(Problem::Hierarchy);
         }
-        if before.or(replaced).is_some_and(|child| document.parent(child) != Some(parent)) {
+        let child = match at {
+            Insertion::Before(child) => child,
+            Insertion::Replace(child) => Some(child),
+            Insertion::ReplaceAll => None,
+        };
+        if child.is_some_and(|child| document.parent(child) != Some(parent)) {
             return Err(Problem::NotFound);
         }
         let is_document = matches!(document.data(parent), Some(NodeData::Document(_)));
         match document.data(node) {
-            None | Some(NodeData::Document(_) | NodeData::ShadowRoot { .. } | NodeData::Attribute { .. }) => {
+            None | Some(NodeData::Document(_) | NodeData::Attribute { .. }) => {
                 return Err(Problem::Hierarchy);
             }
             Some(NodeData::Text(_) | NodeData::CData(_)) if is_document => return Err(Problem::Hierarchy),
@@ -49,11 +60,16 @@ pub fn ensure_valid(
         }
         let is_element = |n: &NodeId| document.element(*n).is_some();
         let is_doctype = |n: &NodeId| matches!(document.data(*n), Some(NodeData::Doctype { .. }));
-        let others = || document.children(parent).filter(|n| Some(*n) != replaced);
+        let remains = |n: &NodeId| match at {
+            Insertion::Before(_) => true,
+            Insertion::Replace(child) => *n != child,
+            Insertion::ReplaceAll => false,
+        };
+        let others = || document.children(parent).filter(remains);
         // What will come after the node.
-        let next = match replaced {
-            Some(replaced) => document.next_sibling(replaced),
-            None => before,
+        let next = match at {
+            Insertion::Replace(replaced) => document.next_sibling(replaced),
+            _ => child,
         };
         let following = || std::iter::successors(next, |n| document.next_sibling(*n));
         let preceding = || {
@@ -61,10 +77,10 @@ pub fn ensure_valid(
                 Some(next) => document.previous_sibling(next),
                 None => document.last_child(parent),
             };
-            std::iter::successors(last, |n| document.previous_sibling(*n)).filter(|n| Some(*n) != replaced)
+            std::iter::successors(last, |n| document.previous_sibling(*n)).filter(remains)
         };
         let adds_element = match document.data(node) {
-            Some(NodeData::Fragment) => {
+            data if is_fragment(data) => {
                 let is_text = |n: NodeId| document.text(n).is_some();
                 if document.children(node).any(is_text) {
                     return Err(Problem::Hierarchy);
@@ -99,7 +115,7 @@ pub fn ensure_valid(
 
 /// <https://dom.spec.whatwg.org/#concept-node-pre-insert>
 pub fn pre_insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>) -> JsResult<()> {
-    ensure_valid(cx, parent, node, before, None)?;
+    ensure_valid(cx, parent, node, Insertion::Before(before))?;
     let before = if before == Some(node) { cx.world.document.borrow().next_sibling(node) } else { before };
     insert(cx, parent, node, before, true);
     Ok(())
@@ -119,7 +135,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
     let Some(old) = old.filter(|_| same_root) else {
         return cx.throw("HierarchyRequestError", "The nodes must belong to the same tree");
     };
-    ensure_valid(cx, parent, node, before, None)?;
+    ensure_valid(cx, parent, node, Insertion::Before(before))?;
     // Unlike insertion, a move only accepts elements and character data.
     if matches!(cx.world.document.borrow().data(node), Some(NodeData::Doctype { .. } | NodeData::Fragment)) {
         return cx.throw("HierarchyRequestError", "The node cannot be moved");
@@ -160,7 +176,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
 
 /// <https://dom.spec.whatwg.org/#concept-node-insert>
 pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>, records: bool) {
-    let is_fragment = matches!(cx.world.document.borrow().data(node), Some(NodeData::Fragment));
+    let is_fragment = is_fragment(cx.world.document.borrow().data(node));
     let nodes: Vec<NodeId> =
         if is_fragment { cx.world.document.borrow().children(node).collect() } else { vec![node] };
     if nodes.is_empty() {
@@ -305,7 +321,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
 
 /// <https://dom.spec.whatwg.org/#concept-node-replace>
 pub fn replace(cx: &mut Cx, parent: NodeId, node: NodeId, child: NodeId) -> JsResult<()> {
-    ensure_valid(cx, parent, node, None, Some(child))?;
+    ensure_valid(cx, parent, node, Insertion::Replace(child))?;
     let (previous, mut next) = {
         let document = cx.world.document.borrow();
         (document.previous_sibling(child), document.next_sibling(child))
@@ -326,10 +342,7 @@ pub fn replace(cx: &mut Cx, parent: NodeId, node: NodeId, child: NodeId) -> JsRe
 
 fn inserted_nodes(cx: &Cx, node: NodeId) -> Vec<NodeId> {
     let document = cx.world.document.borrow();
-    match document.data(node) {
-        Some(NodeData::Fragment) => document.children(node).collect(),
-        _ => vec![node],
-    }
+    if is_fragment(document.data(node)) { document.children(node).collect() } else { vec![node] }
 }
 
 /// <https://dom.spec.whatwg.org/#concept-node-replace-all>
@@ -506,13 +519,12 @@ fn changed(
 
 /// <https://dom.spec.whatwg.org/#concept-node-clone>
 pub fn clone(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<NodeId> {
-    // A stack of what to copy, as trees can be deep.
-    let copy = clone_one(cx, node, target)?;
-    if deep {
-        let mut work = Vec::new();
-        let children = |cx: &Cx, work: &mut Vec<_>, node, copy| {
-            let tree = cx.world.document.borrow();
-            let mark = work.len();
+    // Queue upgrades for each host, its light tree, then its shadow tree.
+    // All three share the same stack, even with deeply nested components.
+    let children = |cx: &Cx, work: &mut Vec<_>, node, copy, deep| {
+        let tree = cx.world.document.borrow();
+        let mark = work.len();
+        if deep {
             let content = |n| tree.element(n).and_then(|e| e.extra.as_ref()?.content);
             // Creation supplies a fresh, correctly owned fragment even for
             // a shallow copy. Only deep copies populate it.
@@ -520,14 +532,21 @@ pub fn clone(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
                 work.extend(tree.children(from).map(|c| (c, to)));
             }
             work.extend(tree.children(node).map(|c| (c, copy)));
-            work[mark..].reverse();
-        };
-        children(cx, &mut work, node, copy);
-        while let Some((node, parent)) = work.pop() {
-            let copy = clone_one(cx, node, parent)?;
-            cx.world.document.borrow_mut().append(parent, copy);
-            children(cx, &mut work, node, copy);
         }
+        // Clonable roots always include their full subtree, even on a
+        // shallow copy of the host.
+        if let (Some(to), Some(from)) = (tree.shadow_root(copy), tree.shadow_root(node)) {
+            work.extend(tree.children(from).map(|c| (c, to)));
+        }
+        work[mark..].reverse();
+    };
+    let copy = clone_one(cx, node, target)?;
+    let mut work = Vec::new();
+    children(cx, &mut work, node, copy, deep);
+    while let Some((node, parent)) = work.pop() {
+        let copy = clone_one(cx, node, parent)?;
+        cx.world.document.borrow_mut().append(parent, copy);
+        children(cx, &mut work, node, copy, true);
     }
     Some(copy)
 }
@@ -594,12 +613,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
             _ => None,
         };
         if let Some(options) = options {
-            let new = create_in(cx, target, NodeData::ShadowRoot { host: copy, options });
-            let children: Vec<NodeId> = cx.world.document.borrow().children(shadow).collect();
-            for child in children {
-                let child = clone(cx, child, target, true)?;
-                cx.world.document.borrow_mut().append(new, child);
-            }
+            let new = create_in(cx, copy, NodeData::ShadowRoot { host: copy, options });
             cx.world.document.borrow_mut().element_mut(copy)?.extra_mut().shadow_root = Some(new);
         }
     }

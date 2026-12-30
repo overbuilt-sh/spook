@@ -992,7 +992,7 @@ fn construct(cx: &mut Cx, token: NodeId, parent: NodeId, before: Option<NodeId>,
     // Insertion has its own reaction queue. Connected callbacks see the
     // attributes, and can change the tree before the next token is read.
     custom_elements::enter(cx);
-    if mutation::ensure_valid(cx, parent, node, before, None).is_ok() {
+    if mutation::ensure_valid(cx, parent, node, mutation::Insertion::Before(before)).is_ok() {
         if let Some(form) = form {
             mutation::adopt(cx, node, parent);
             let mut tree = cx.world.document.borrow_mut();

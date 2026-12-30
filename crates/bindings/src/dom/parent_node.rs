@@ -66,7 +66,7 @@ pub const PARENT_NODE: &[Member] = &[
     Method("replaceChildren", 0, |cx| {
         let parent = cx.this_node()?;
         let node = nodes_argument(cx, parent)?;
-        mutation::ensure_valid(cx, parent, node, None, None)?;
+        mutation::ensure_valid(cx, parent, node, mutation::Insertion::ReplaceAll)?;
         mutation::replace_all(cx, parent, Some(node));
         Ok(Value::Undefined)
     }),

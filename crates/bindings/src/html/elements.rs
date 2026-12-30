@@ -1321,7 +1321,7 @@ fn set_part(cx: &mut Cx, name: &str) -> JsResult {
     }
     delete_part(cx, name)?;
     if let Some(new) = new {
-        mutation::ensure_valid(cx, table, new, None, None)?;
+        mutation::ensure_valid(cx, table, new, mutation::Insertion::Before(None))?;
         insert_part(cx, table, new, name);
     }
     Ok(Value::Undefined)
