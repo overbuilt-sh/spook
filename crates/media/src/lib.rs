@@ -12,6 +12,7 @@ mod mixer;
 mod mp3;
 mod mp4;
 mod mpeg;
+mod ogg;
 mod picture;
 mod player;
 mod reader;

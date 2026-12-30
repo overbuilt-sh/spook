@@ -17,9 +17,9 @@ the rest, and what stays out.
 | | WAV | ours | | none |
 | Both | H.264, AAC | those of macOS, see below | | |
 
-Containers are WebM, MP4, Ogg, and the bare files of MP3, FLAC and WAV. We write the readers for WebM and MP4: Media Source
-Extensions hand over pieces that end anywhere, with rules of their own about what may be in them, while
-`matroska-demuxer` and `re_mp4` read whole files. One reader then serves files and pieces.
+Containers are WebM, MP4, Ogg, and the bare files of MP3, FLAC and WAV. We write the readers. For WebM and MP4 that is
+because Media Source Extensions hand over pieces that end anywhere, with rules of their own about what may be in them,
+while `matroska-demuxer` and `re_mp4` read whole files. One reader then serves files and pieces.
 
 All of this is Rust. The files come from strangers, so that matters more here than the last bit of speed.
 
@@ -141,6 +141,20 @@ first picture came after 0.2 seconds; before, all 191 MB had to come first.
 
 **Missing:** the index of films in fragments (`sidx`), and jumps in WebM files without an index, which read all in between.
 
+## Ogg
+
+We read files with one stream of Vorbis or Opus, and Skeleton next to it, which is passed. `canPlayType` says yes to
+`audio/ogg` with one of these two, and no to FLAC, Speex and Theora, and to `video/ogg` and `application/ogg`. Scripts
+cannot append Ogg. Files with several streams, at once or after each other, are refused. If any part of the file can be
+had, that is known before it plays. Otherwise it fails where the second stream begins.
+
+The checksum, the number, the stream and the time of each page have to be right, or the file fails there. Only what is cut
+off at the end is left out. A packet can have 1 MiB, and comments 16 MiB, which are counted but not kept.
+
+There is no index. The last page tells how long the file is, and jumps guess a place, look at the time of the page there,
+and guess again. Times are counted back from the end of each page, so they are the same after a jump. For Vorbis that
+needs the length of each packet, which the modes at the end of its setup header tell.
+
 ## MP3
 
 We read the files, and [`nanomp3-core`](https://github.com/robbie01/nanomp3) 0.2.0 decodes the frames (MIT or Apache-2.0,
@@ -175,7 +189,7 @@ page.
 4. Simple controls, painted with the element: `deck.rs` in the engine. Done.
 5. AV1 in WebM and MP4. Done for files. Media Source Extensions say no to it: YouTube then takes it in place of VP9, and
    with 1080p and 60 pictures a second we lost 9% of them, and 0.6% with VP9 (4 processors, no graphics card).
-6. Loading long files in parts, and MP3. Done, see below. Then WAV, FLAC and Ogg.
+6. Loading long files in parts, and MP3. Done, see below. Then WAV, and Ogg with Vorbis or Opus. Done. FLAC is next.
 7. Sound and muting for tabs, media keys, full screen.
 
 Web Audio is built next to this and uses the same way to the sound card.
