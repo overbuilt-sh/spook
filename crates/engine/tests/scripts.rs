@@ -666,6 +666,13 @@ fn addresses_in_attributes_are_in_the_encoding_of_the_document() {
     }
 }
 
+#[test]
+fn event_sources_are_in_the_encoding_of_the_document() {
+    let mut page = load(serve(&[("/", "text/html; charset=windows-1252", "<body>")]));
+    let script = "source = new EventSource('?\\xFF'); source.close(); new URL(source.url).search";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("?%FF"));
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]
