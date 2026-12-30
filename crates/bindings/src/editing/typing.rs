@@ -12,6 +12,7 @@ use crate::webidl::Cx;
 use spook_css::{Display, WhiteSpace};
 use spook_dom::{Element, NodeId};
 use spook_js::Value;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// What the user is about to do, as events tell it.
@@ -368,6 +369,12 @@ fn edit(
     let reported =
         if insert || kind.starts_with("delete") { paragraph_edges(cx, reported) } else { reported };
     let input = Input { kind, range: Some(reported), ..input };
+    // Listeners can lock more, which then has to stay.
+    let islands: HashSet<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let is_locked = |node: &NodeId| super::nodes::is_locked(&tree, *node);
+        range::contained(&tree, &LiveRange::new(target.0, target.1)).filter(is_locked).collect()
+    };
     // A nested undo can restore a different selection in the same editor.
     // Selection-only changes can still redirect the shortcut.
     let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
@@ -403,6 +410,7 @@ fn edit(
     }
     let Some(mut editor) = Editor::new(cx, document) else { return false };
     editor.is_typed = true;
+    editor.islands = Some(islands);
     if !input.is_composing {
         let selection = editor.ends();
         if kind == "deleteByCut" && selection.0 == selection.1 {
@@ -411,7 +419,11 @@ fn edit(
         let reset_inert = redirected && selection == ends;
         let Some(range) = edit_range(editor.cx, host, selection, insert, reset_inert) else { return false };
         let (start, end) = input::visible_selection(editor.cx, range);
-        if kind == "insertText" && only_locked(editor.cx, start, end) {
+        let is_replaced = |editor: &Editor| {
+            let is_element = |node: &NodeId| editor.tree().element(*node).is_some();
+            editor.contained(start, end).into_iter().filter(is_element).all(|node| editor.is_in_island(node))
+        };
+        if kind == "insertText" && only_locked(editor.cx, start, end) && !is_replaced(&editor) {
             return false;
         }
         if (start, end) != selection {

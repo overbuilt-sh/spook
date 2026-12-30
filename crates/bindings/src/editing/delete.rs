@@ -7,6 +7,7 @@ use crate::dom::range::{self, Point};
 use crate::dom::text;
 use icu_properties::{CodePointSetData, props::Emoji};
 use spook_dom::NodeId;
+use std::collections::HashSet;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// How the selection is deleted.
@@ -302,7 +303,9 @@ impl Editor<'_, '_> {
             self.replace_text(start.0, start.1, length, "");
         }
         let doomed = self.contained_tops(self.ends(), |editor, node| {
-            editor.is_editable(node) && !editor.is(node, &["thead", "tbody", "tfoot", "tr", "th", "td"])
+            editor.is_island(node)
+                || editor.is_editable(node)
+                    && !editor.is(node, &["thead", "tbody", "tfoot", "tr", "th", "td"])
         });
         for node in doomed {
             let Some(mut parent) = self.parent(node) else { continue };
@@ -756,11 +759,16 @@ impl Editor<'_, '_> {
         if let (Some(first), Some(last)) = (self.merging_block(start.0), self.merging_block(end.0))
             && first != last
         {
+            let contained = self.contained(start, end);
+            // Mentions and the like go with what is around them, but do not move.
+            let gone: HashSet<NodeId> =
+                contained.iter().copied().filter(|node| self.is_in_island(*node)).collect();
             let locked = |n| {
                 tree.element(n).is_some()
                     && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != Some(host))
+                    && !gone.contains(&n)
             };
-            if self.contained(start, end).into_iter().any(locked) {
+            if contained.into_iter().any(locked) {
                 return false;
             }
             if self.is_ancestor(last, first) {

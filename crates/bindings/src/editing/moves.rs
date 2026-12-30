@@ -45,11 +45,8 @@ impl Editor<'_, '_> {
         let before = self.next(node);
         let locked = {
             let tree = self.tree();
-            let is_locked = |node: &NodeId| {
-                let value = tree.element(*node).and_then(|element| element.attr("contenteditable"));
-                value.is_some_and(|value| value.eq_ignore_ascii_case("false"))
-            };
-            std::iter::once(node).chain(tree.descendants(node)).filter(is_locked).collect()
+            let all = std::iter::once(node).chain(tree.descendants(node));
+            all.filter(|node| super::nodes::is_locked(&tree, *node)).collect()
         };
         mutation::remove(self.cx, node, true);
         self.changes.push(Change::Removed { node, parent, before, locked });

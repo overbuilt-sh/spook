@@ -2820,19 +2820,61 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
 }
 
 #[test]
-fn typing_does_not_insert_beside_an_unreplaceable_selection() {
-    let mut page = load("<p id=q contenteditable>abc<span id=locked contenteditable=false>def</span>ghi</p>");
-    run(
-        &mut page,
-        "q.focus();const s=getSelection(),a=q.firstChild,b=q.lastChild;
-        let edits=0,before=0;q.oninput=()=>edits++;q.onbeforeinput=()=>before++;
-        s.setBaseAndExtent(a,3,b,0)",
-    );
-    keys(&mut page, "a");
-    assert_eq!(run(&mut page, "[q.textContent,before,edits].join()"), "abcdefghi,1,0");
+fn typing_replaces_a_selected_mention_unless_it_was_locked_meanwhile() {
+    let load = |locked: &str| {
+        let mut page = load(&format!("<p id=q contenteditable>abc<span id=m {locked}>def</span>ghi</p>"));
+        run(
+            &mut page,
+            "q.focus();const s=getSelection(),a=q.firstChild,b=q.lastChild,original=q.innerHTML;
+            let edits=0,before=0;q.oninput=()=>edits++;q.onbeforeinput=()=>before++;
+            s.setBaseAndExtent(a,3,b,0)",
+        );
+        page
+    };
+    let mut page = load("contenteditable=false");
+    keys(&mut page, "x");
+    assert_eq!(run(&mut page, "[q.textContent,before,edits].join()"), "abcxghi,1,1");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.textContent"), "abcxghi");
+    for key in ["x", "Backspace", "Delete"] {
+        let mut page = load("");
+        run(&mut page, "q.onbeforeinput=()=>{ before++; m.contentEditable='false' }");
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "[q.textContent,before].join()"), "abcdefghi,1", "{key}");
+    }
+    let mut page = load("contenteditable=false");
     run(&mut page, "s.setBaseAndExtent(q,2,q,1);q.onbeforeinput=()=>s.setBaseAndExtent(a,1,a,2)");
     keys(&mut page, "x");
     assert_eq!(run(&mut page, "[q.textContent,edits].join()"), "axcdefghi,1");
+}
+
+#[test]
+fn deleting_a_selection_takes_the_mentions_in_it() {
+    let chip = "<span contenteditable=\"false\">@<b>x</b></span>";
+    for key in ["Backspace", "Delete"] {
+        for (html, expected) in [
+            (format!("<p>a[b{chip}c]d</p>"), "ad"),
+            (format!("<p>a[b</p><p>c{chip}</p><p>d]e</p>"), "ae"),
+            (format!("<p>a[b</p><p>c{chip}d]e</p>"), "ae"),
+            (format!("{{<p>{chip}</p><p>b</p>}}"), ""),
+            // What only moves up could not be deleted by the user.
+            (format!("<p>a[b</p><p>c]d{chip}</p>"), "abcd@x"),
+        ] {
+            let mut page = list_editor(&html);
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.textContent"), expected, "{key}: {html}");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}: {html}");
+        }
+        let mut page = list_editor(&format!("<p>{chip}a</p><p>b{chip}[]</p>"));
+        press(&mut page, "a", COMMAND);
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "q.textContent"), "", "{key}");
+        write(&mut page, "n");
+        assert_eq!(run(&mut page, "q.textContent"), "n", "{key}");
+    }
 }
 
 #[test]

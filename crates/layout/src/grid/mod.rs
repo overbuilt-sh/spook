@@ -651,7 +651,7 @@ impl Layout<'_> {
         // Boxes deeper inside only get their place once all others have one.
         let is_open = fragments.iter().any(|(_, fragment)| fragment.children.summary().is_open);
         let is_asked = is_open || nodes.iter().any(|node| node.style.position.leaves_flow());
-        let grid_lines = (is_asked && style.contains_absolute()).then(|| GridLines {
+        let grid_lines = (is_asked && style.contains_absolute()).then_some(GridLines {
             explicit: [grid.rows, grid.columns],
             lanes: [rows, columns],
             before,
