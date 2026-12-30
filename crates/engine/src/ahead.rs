@@ -44,7 +44,7 @@ impl Ahead {
             self.scroll,
             |mover, _| shifts[mover as usize],
             |live| live.get().transform,
-            |node, _, link, marker| Some((node, link, marker.map(|m| m.host()))),
+            |node, _, link, marker| Some((node, link, marker.and_then(|m| m.host()))),
         );
         if hit.is_some_and(|(node, ..)| self.embedded.contains(&node) || self.blocked.contains(&node)) {
             return false;

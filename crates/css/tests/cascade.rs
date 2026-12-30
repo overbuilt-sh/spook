@@ -1250,6 +1250,40 @@ fn zoom() {
 }
 
 #[test]
+fn all_but_the_first_summary_inherits_from_the_details_content() {
+    let css = "details { color: red } details::details-content { color: green }
+               div::details-content { color: green }";
+    let html = |t: &str| t.replace("T", "id=t");
+    for (body, expected) in [
+        ("<details><summary T>a</summary><p>b</p></details>", RED),
+        ("<details><summary>a</summary><p T>b</p></details>", GREEN),
+        ("<details><p T>b</p><summary>a</summary></details>", GREEN),
+        ("<details><summary>a</summary><summary T>b</summary></details>", GREEN),
+        ("<details><p><summary T>b</summary></p></details>", GREEN),
+    ] {
+        assert_eq!(style_of(css, &html(body)).color, expected, "{body}");
+    }
+    assert!(style_of(css, "<div id=t></div>").details_content().is_none());
+
+    let content = |html: &str, css: &str| style_of(css, html).details_content().unwrap().clone();
+    assert!(content("<details id=t>a</details>", "").skips_content());
+    assert!(!content("<details id=t open>a</details>", "").skips_content());
+    let shown = "::details-content { content-visibility: visible }";
+    assert!(!content("<details id=t>a</details>", shown).skips_content());
+
+    // It can have pseudo-elements of its own.
+    let css = "::details-content { color: green } ::details-content::before { content: 'x' }
+               ::details-content::after { color: red }";
+    let content = content("<details id=t>a</details>", css);
+    let parts = content.parts.clone().unwrap();
+    assert_eq!(parts.before.as_ref().map(|before| before.color), Some(GREEN));
+    assert!(parts.after.is_none());
+    for selector in ["::before::before", "::details-content::details-content", "::before::details-content"] {
+        assert!(parse_selector_list(selector).is_none(), "{selector}");
+    }
+}
+
+#[test]
 fn only_html_elements_are_hidden_by_an_attribute() {
     let look = |html: &str| {
         let style = style_of("", html);

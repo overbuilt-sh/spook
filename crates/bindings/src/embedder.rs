@@ -1054,6 +1054,11 @@ pub trait Embedder {
         None
     }
 
+    /// Whether a point is on the summary that a `<details>` without one shows.
+    fn is_on_default_summary(&self, _details: NodeId, _x: f64, _y: f64) -> bool {
+        false
+    }
+
     fn current_marker(&self, _targets: &[NodeId]) -> Option<NodeId> {
         None
     }

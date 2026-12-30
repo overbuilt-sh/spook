@@ -274,7 +274,7 @@ fn send_styled(cx: &mut Cx, event: &Event) {
     events::dispatch(cx, target, event);
 }
 
-const PARTS: [(&str, PseudoElement); 8] = [
+const PARTS: [(&str, PseudoElement); 9] = [
     ("::view-transition", PseudoElement::ViewTransition),
     ("::before", PseudoElement::Before),
     ("::after", PseudoElement::After),
@@ -283,6 +283,7 @@ const PARTS: [(&str, PseudoElement); 8] = [
     ("::scroll-marker-group", PseudoElement::ScrollMarkerGroup),
     ("::backdrop", PseudoElement::Backdrop),
     ("::first-letter", PseudoElement::FirstLetter),
+    ("::details-content", PseudoElement::DetailsContent),
 ];
 
 // Effects can outlive a transition and move between elements. Keep the

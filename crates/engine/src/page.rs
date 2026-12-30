@@ -1769,7 +1769,7 @@ impl Page {
         let (inside, x, y) = self.shown.view.view_at(x, y);
         let hit = inside.hit_detail(x, y);
         let node = hit.map(|(node, ..)| node);
-        let group = hit.and_then(|(_, _, marker)| marker.map(|m| m.host()));
+        let group = hit.and_then(|(_, _, marker)| marker?.host());
         let (by, mut gesture) = Gesture::turn(self.gesture.take(), by, at);
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {

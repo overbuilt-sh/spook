@@ -910,6 +910,22 @@ impl Document {
         Children { document: self, next: self.first_child(id) }
     }
 
+    /// The first `<summary>` of a `<details>`, which shows even if that is closed.
+    pub fn main_summary(&self, details: NodeId) -> Option<NodeId> {
+        let is = |id: NodeId, name: &str| self.element(id).is_some_and(|element| element.is_html(name));
+        if !is(details, "details") {
+            return None;
+        }
+        self.children(details).find(|child| is(*child, "summary"))
+    }
+
+    /// Whether this is that of its parent. Few elements are a `<summary>`, so
+    /// this seldom looks at others.
+    pub fn is_main_summary(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|element| element.is_html("summary"))
+            && self.parent(id).and_then(|parent| self.main_summary(parent)) == Some(id)
+    }
+
     /// `id`'s parent, then its parent, up to the document node.
     pub fn ancestors(&self, id: NodeId) -> Ancestors<'_> {
         Ancestors { document: self, next: self.parent(id) }

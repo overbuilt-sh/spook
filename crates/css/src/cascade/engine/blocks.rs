@@ -3,7 +3,7 @@
 
 use super::{IndexedRule, Matches, Origin, Owned, Scope, StyleEngine, UNLAYERED, owner, rank};
 use crate::hash::{FastMap, FastSet};
-use crate::selectors::PseudoElement;
+use crate::selectors::{Compound, PseudoElement};
 use crate::syntax::{PageRule, Stylesheet};
 use spook_dom::NodeId;
 use std::collections::HashMap;
@@ -278,7 +278,8 @@ impl StyleEngine {
                 around = rule.outer.as_ref();
             }
             for selector in &rule.selectors.0 {
-                if selector.subject.pseudo_element == Some(PseudoElement::Other) {
+                let Compound { pseudo_element, nested, .. } = &selector.subject;
+                if [pseudo_element, nested].contains(&&Some(PseudoElement::Other)) {
                     continue;
                 }
                 let index = self.rules.len();

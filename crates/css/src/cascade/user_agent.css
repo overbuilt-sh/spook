@@ -132,8 +132,13 @@ table[rules="rows" i] > tfoot > tr { border-block: 1px solid }
 
 fieldset, input, select, textarea { line-clamp: none !important }
 
-/* Pages that style the contents do not open it. */
-details:not([open]) > :not(summary:first-of-type) { display: none !important }
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-details-and-summary-elements */
+details > summary:first-of-type {
+  display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside
+}
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
+details::details-content { display: block; content-visibility: hidden }
+details[open]::details-content { content-visibility: visible }
 dialog:not([open]) { display: none }
 
 dialog {

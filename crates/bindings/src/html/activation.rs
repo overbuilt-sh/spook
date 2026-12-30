@@ -301,14 +301,19 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 document.parent(node)
             };
             if let Some(details) = details {
-                if mutation::attr(cx, details, "open").is_some() {
-                    mutation::remove_attr(cx, details, "open");
-                } else {
-                    mutation::set_attr(cx, details, "open", "");
-                }
+                toggle_details(cx, details);
             }
         }
         _ => {}
+    }
+}
+
+/// Opens a `<details>` or closes it, as a click on its summary does.
+pub fn toggle_details(cx: &mut Cx, details: NodeId) {
+    if mutation::attr(cx, details, "open").is_some() {
+        mutation::remove_attr(cx, details, "open");
+    } else {
+        mutation::set_attr(cx, details, "open", "");
     }
 }
 

@@ -1900,7 +1900,7 @@ impl View {
             then.unwrap_or_else(|| live.get().transform)
         };
         frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
-            if document.is_inert(node) || marker.is_some_and(|hit| document.is_inert(hit.host())) {
+            if document.is_inert(node) || marker.and_then(|hit| hit.host()).is_some_and(|host| document.is_inert(host)) {
                 return None;
             }
             if above.contains(&node)
@@ -4121,6 +4121,11 @@ impl Embedder for View {
         (node == target).then_some((host, column))
     }
 
+    fn is_on_default_summary(&self, details: NodeId, x: f64, y: f64) -> bool {
+        let hit = self.hit_detail(x as f32, y as f32);
+        hit.is_some_and(|(node, _, part)| node == details && part == Some(crate::hits::MarkerHit::Summary))
+    }
+
     fn current_marker(&self, targets: &[NodeId]) -> Option<NodeId> {
         self.update_styles();
         let styles = self.styles.borrow();
@@ -4182,6 +4187,7 @@ impl Embedder for View {
                 "scroll-marker-group" => parts.and_then(|p| p.scroll_marker_group.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
+                "details-content" => parts.and_then(|p| p.details_content.clone()),
                 name if name.starts_with("view-transition") => {
                     let part = self.transition_style(node, name);
                     if property == "transform"
