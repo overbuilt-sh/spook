@@ -203,6 +203,69 @@ fn selected_lines_follow_layout_while_ranges_keep_their_source_text() {
 }
 
 #[test]
+fn a_selection_can_consist_of_just_the_break_between_two_lines() {
+    for (tag, lines) in [("p", "\n\n"), ("div", "\n"), ("span", "")] {
+        let mut page = load(&format!(
+            "<div contenteditable id=q><{tag} id=a>ab</{tag}><{tag} id=b><b>cd</b></{tag}></div>"
+        ));
+        page.evaluate(
+            "const s=getSelection(), x=a.firstChild, y=b.firstChild.firstChild;
+             const pick=(...points)=>{s.setBaseAndExtent(...points);return String(s)}",
+        )
+        .unwrap();
+        let edge = if lines.is_empty() { "" } else { "\n" };
+        for range in ["x,2,b,0", "x,2,y,0", "y,0,x,2", "a,1,b,0"] {
+            assert_eq!(page.evaluate(&format!("pick({range})")).unwrap(), edge, "{tag}: {range}");
+            assert_eq!(page.copy(false).unwrap().text, edge);
+            assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok(""));
+        }
+        assert_eq!(page.evaluate("pick(x,2,y,1)").unwrap(), format!("{edge}c"));
+        assert_eq!(page.evaluate("pick(x,1,y,0)").unwrap(), format!("b{lines}"));
+        assert_eq!(page.evaluate("pick(x,1,y,1)").unwrap(), format!("b{lines}c"));
+        assert_eq!(page.evaluate("pick(x,0,a,1)").as_deref(), Ok("ab"));
+        assert_eq!(page.evaluate("pick(b,0,y,2)").as_deref(), Ok("cd"));
+        assert_eq!(page.evaluate("pick(q,0,q,2)").unwrap(), format!("ab{lines}cd"));
+    }
+}
+
+#[test]
+fn a_line_selected_up_to_a_read_only_label_copies_its_separator() {
+    for first in ["abc", "<br>"] {
+        let mut page = load(&format!(
+            "<div contenteditable id=q><p id=a>{first}</p><p id=b><span contenteditable=false>@Lee</span>end</p></div>"
+        ));
+        page.evaluate("const s=getSelection();s.collapse(a.firstChild,a.firstChild.length||0)").unwrap();
+        press(&mut page, "ArrowRight", SHIFT);
+        assert_eq!(selected(&page), "\n");
+        assert_eq!(page.copy(false).unwrap().text, "\n");
+        press(&mut page, "ArrowRight", SHIFT);
+        assert_eq!(selected(&page), "\n@Lee");
+        assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("@Lee"));
+        press(&mut page, "ArrowLeft", SHIFT);
+        assert_eq!(selected(&page), "\n");
+    }
+}
+
+#[test]
+fn block_separators_need_rendered_lines_on_both_sides() {
+    let mut page = load("<main id=q><div id=a>ab</div><div id=b>cd</div></main>");
+    let init = "const s=getSelection();s.setBaseAndExtent(a.firstChild,2,b.firstChild,0);String(s)";
+    assert_eq!(page.evaluate(init).as_deref(), Ok("\n"));
+    assert_eq!(page.evaluate("b.hidden=true;String(s)").as_deref(), Ok(""));
+    assert_eq!(page.evaluate("b.hidden=false;a.style.visibility='hidden';String(s)").as_deref(), Ok(""));
+    assert_eq!(page.evaluate("a.style.visibility='';String(s)").as_deref(), Ok("\n"));
+    let whole = "const r=new Range();r.selectNode(a);s.removeAllRanges();s.addRange(r);String(s)";
+    assert_eq!(page.evaluate(whole).as_deref(), Ok("ab\n"));
+    assert_eq!(page.evaluate("String(r)").as_deref(), Ok("ab"));
+    assert_eq!(page.evaluate("b.hidden=true;String(s)").as_deref(), Ok("ab"));
+    assert_eq!(page.evaluate("s.selectAllChildren(q);String(s)").as_deref(), Ok("ab"));
+    assert_eq!(
+        page.evaluate("q.innerHTML='<p>only</p>';s.selectAllChildren(q);String(s)").as_deref(),
+        Ok("only")
+    );
+}
+
+#[test]
 fn line_breaks_can_separate_selected_lines_without_showing_their_contents() {
     let mut page = load("<div id=q>a <span id=h style='visibility:hidden'>hide<br>hide</span>b</div>");
     let all = "const s=getSelection();s.selectAllChildren(q);String(s)";

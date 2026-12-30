@@ -1084,6 +1084,22 @@ impl View {
                 _ => 1,
             })
         };
+        // A caret at the end of a line can select just the transition to
+        // the next one, without selecting a character on either side.
+        let shown = |node: &NodeId| {
+            (texts.of_node.contains_key(node) || texts.spans.contains_key(node))
+                && included(*node)
+                && !document.is_inert(*node)
+        };
+        let before = std::cell::LazyCell::new(|| {
+            if texts.of_node.contains_key(&start.0) {
+                return Some(start.0).filter(shown);
+            }
+            let index = start.1.checked_sub(1)?;
+            let previous = document.children(start.0).nth(index as usize);
+            std::iter::successors(previous, |node| document.previous_sibling(*node)).find(shown)
+        });
+        let mut leading = false;
         visit(document, start, end, &mut |visit| match visit {
             Visit::Text(node, part) => {
                 let of_svg = || {
@@ -1130,6 +1146,8 @@ impl View {
                     if !out.is_empty() {
                         let present = usize::from(out.ends_with('\n'));
                         out.extend(std::iter::repeat_n('\n', breaks - present));
+                    } else if leading {
+                        out.push('\n');
                     }
                     breaks = 0;
                 }
@@ -1168,12 +1186,37 @@ impl View {
                     out.push('\t');
                     trim_space = false;
                 }
+                // A range starting between two whole blocks starts on the
+                // second line. An inline prefix ends on the previous one.
+                if space > 0 && out.is_empty() && !leading && shown(&node) {
+                    leading |= before.is_some_and(|previous| {
+                        around(previous).unwrap_or(0) == 0 || document.is_editing_host(node)
+                    });
+                }
                 breaks = breaks.max(space);
             }
             Visit::Leave(node) => breaks = breaks.max(around(node).unwrap_or(0)),
         });
         if trim_space {
             out.pop();
+        }
+        // A range that stops inside the following line, or immediately
+        // before it in the parent, includes the preceding block's ending.
+        // Selecting all the contents of a container stops inside it.
+        if breaks > 0 {
+            let next = if texts.of_node.contains_key(&end.0) {
+                Some(end.0).filter(shown)
+            } else {
+                document.children(end.0).skip(end.1 as usize).find(shown)
+            };
+            if out.is_empty() {
+                if leading || before.is_some() && next.is_some_and(|node| around(node).unwrap_or(0) > 0) {
+                    out.push('\n');
+                }
+            } else if next.is_some() {
+                let present = usize::from(out.ends_with('\n'));
+                out.extend(std::iter::repeat_n('\n', breaks - present));
+            }
         }
         out
     }
