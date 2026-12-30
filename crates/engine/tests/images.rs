@@ -56,6 +56,26 @@ fn the_screen_decides_which_picture_is_shown() {
 }
 
 #[test]
+fn calculated_media_limits_reselect_images_at_the_inclusive_breakpoint() {
+    let mut page = Page::new(280.0, 200.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    page.load_html(
+        &format!(
+            "<img sizes='(min-width: calc(50vw + 150px)) calc(100vw - 100px), 100px'
+             srcset=\"{small} 120w, {large} 240w\">"
+        ),
+        None,
+    );
+    wait_for(&mut page, SHOWN, "true red 100 100");
+    page.resize(300.0, 200.0);
+    wait_for(&mut page, SHOWN, "true lime 200 200");
+    page.resize(299.0, 200.0);
+    wait_for(&mut page, SHOWN, "true red 100 100");
+    page.evaluate("i.sizes = 'calc(50% + 180px), 90px'").unwrap();
+    wait_for(&mut page, SHOWN, "true red 90 90");
+}
+
+#[test]
 fn lazy_auto_sizes_follow_the_content_box_after_layout_changes() {
     let mut page = Page::new(240.0, 300.0);
     let (small, large) = (square("red", 120), square("lime", 240));
