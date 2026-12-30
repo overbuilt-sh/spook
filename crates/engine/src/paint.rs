@@ -620,7 +620,7 @@ impl<'a> Painter<'a, '_> {
         part: Part,
         parent: Option<u32>,
         rect: Rect,
-        radii: [[f32; 2]; 4],
+        radii: Radii,
     ) -> u32 {
         self.link(fragment, part, parent, || LinkKind::Clip { rect: sides(rect), radii })
     }
@@ -1384,9 +1384,8 @@ impl<'a> Painter<'a, '_> {
                     // Not further in than the middle.
                     let reach = reach.max(outline.width - rect.width.min(rect.height) / 2.0);
                     // The inner edge goes along the corners of the box.
-                    let mut radii = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
-                    let round = radii.iter_mut().filter(|[x, y]| *x > 0.0 && *y > 0.0);
-                    round.flatten().for_each(|radius| *radius += outline.width);
+                    let inner = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
+                    let radii = inner.inset([-outline.width; 4]);
                     let item = DisplayItem::Border {
                         rect: grow(area, reach),
                         radii,
@@ -1649,7 +1648,7 @@ fn grow([x, y, width, height]: [f32; 4], by: f32) -> [f32; 4] {
 /// Corners of something `by` further out. Sharp ones stay sharp, and nearly
 /// sharp ones change little: <https://drafts.csswg.org/css-backgrounds/#shadow-shape>
 fn grow_radii(radii: Radii, size: [f32; 2], by: f32) -> Radii {
-    radii.map(|[x, y]| {
+    let lengths = radii.lengths.map(|[x, y]| {
         if x <= 0.0 || y <= 0.0 {
             return [0.0; 2];
         }
@@ -1662,5 +1661,6 @@ fn grow_radii(radii: Radii, size: [f32; 2], by: f32) -> Radii {
             let sharpness = (1.0 - radius / by).powi(3) * (1.0 - coverage.powi(3));
             radius + by * (1.0 - sharpness)
         })
-    })
+    });
+    Radii { lengths, ..radii }
 }

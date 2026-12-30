@@ -38,6 +38,7 @@ use super::{
     UserSelect, WhiteSpace,
 };
 use crate::cascade::{is_valid, waits, with_counts};
+use crate::corners;
 use crate::syntax::{Cursor, Token};
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -121,6 +122,7 @@ pub enum Longhand {
     BorderColor(u8),
     /// Corners count from the top left, clockwise.
     BorderRadius(u8),
+    CornerShape(u8),
     BorderImage(BorderImagePart),
     Anchor(AnchorPart),
     OverflowX,
@@ -478,6 +480,7 @@ impl Declaration {
             Longhand::Inset(at) => Longhand::Inset(side(at)),
             Longhand::Scroll(part) => Longhand::Scroll(part.moved(side)),
             Longhand::BorderRadius(at) => Longhand::BorderRadius(corner(at)),
+            Longhand::CornerShape(at) => Longhand::CornerShape(corner(at)),
             property if writing.is_vertical() => across(property),
             property => property,
         };
@@ -517,8 +520,11 @@ pub fn placed_name(name: &str, writing: WritingMode, rtl: bool) -> Cow<'_, str> 
     let targets = longhands(&straight).unwrap_or_default();
     let [target] = targets[..] else { return straight };
     let declaration = Declaration { property: target, value: Value::Auto, important: false, logical: true };
-    let is_named =
-        |other: &str| longhands(other).is_some_and(|all| all == [declaration.placed(writing, rtl).property]);
+    let placed = declaration.placed(writing, rtl).property;
+    if let Longhand::CornerShape(at) = placed {
+        return Cow::Borrowed(corners::PHYSICAL[usize::from(at)]);
+    }
+    let is_named = |other: &str| longhands(other).is_some_and(|all| all == [placed]);
     let parts: Vec<&str> = straight.split('-').collect();
     let swap = |from: &str, to: &str| {
         parts.iter().map(|part| if *part == from { to } else { part }).collect::<Vec<_>>().join("-")
@@ -619,6 +625,10 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         }
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
+        "corner-shape" => sides(cursor, Longhand::CornerShape, corner_shape),
+        _ if matches!(targets[0], Longhand::CornerShape(_)) && targets.len() == 2 => {
+            start_and_end(cursor, &targets, corner_shape)
+        }
         "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
         "position-try" => position_try::shorthand(cursor, &targets),
@@ -801,7 +811,8 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
         return value.iter().any(|token| matches!(token, Token::Ident(word) if has(word, "inline-")));
     }
     ["-inline", "-block", "inline-size", "block-size"].iter().any(|part| has(name, part))
-        || (has(name, "-radius") && (has(name, "-start-") || has(name, "-end-")))
+        || ((has(name, "-radius") || has(name, "corner-"))
+            && (has(name, "-start-") || has(name, "-end-")))
 }
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
@@ -812,6 +823,10 @@ pub(super) fn physical(name: &str) -> Cow<'_, str> {
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
+        _ if name.starts_with("corner-") => {
+            let at = corners::LOGICAL.iter().position(|&corner| corner == name);
+            at.map_or(name, |i| corners::PHYSICAL[i])
+        }
         _ if name.contains("inline") || name.contains("block") => {
             let name = name
                 .replace("inline-start", "left")
@@ -997,6 +1012,14 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "border-top-right-radius" => vec![Longhand::BorderRadius(1)],
         "border-bottom-right-radius" => vec![Longhand::BorderRadius(2)],
         "border-bottom-left-radius" => vec![Longhand::BorderRadius(3)],
+        _ if name.starts_with("corner-") => {
+            if let Some(indices) = corners::shape_indices(name) {
+                indices.iter().copied().map(Longhand::CornerShape).collect()
+            } else {
+                let at = corners::PHYSICAL.iter().position(|&corner| corner == name)?;
+                vec![Longhand::CornerShape(at as u8)]
+            }
+        }
         "overflow" => vec![Longhand::OverflowX, Longhand::OverflowY],
         "overflow-x" | "overflow-inline" => vec![Longhand::OverflowX],
         "overflow-y" | "overflow-block" => vec![Longhand::OverflowY],
@@ -1388,6 +1411,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             let vertical = if cursor.is_empty() { horizontal.clone() } else { radius(&mut cursor)? };
             Value::Radius(horizontal, vertical)
         }
+        Longhand::CornerShape(_) => corner_shape(&mut cursor)?,
         Longhand::OverflowX | Longhand::OverflowY => overflow(&mut cursor)?,
         Longhand::LinkParameters => return link::link_parameters(cursor).map(Value::LinkParameters),
         Longhand::TextOverflow => {
@@ -1865,6 +1889,29 @@ pub(super) fn corner_radii(mut cursor: Cursor) -> Option<[[Length; 2]; 4]> {
 fn border_radius(cursor: Cursor) -> Parsed {
     let radii = corner_radii(cursor)?.into_iter().enumerate();
     Some(radii.map(|(i, [h, v])| (Longhand::BorderRadius(i as u8), Value::Radius(h, v))).collect())
+}
+
+/// The superellipse parameter, including its two limiting shapes.
+fn corner_shape(cursor: &mut Cursor) -> Option<Value> {
+    let names = [
+        ("round", 1.0),
+        ("squircle", 2.0),
+        ("bevel", 0.0),
+        ("scoop", -1.0),
+        ("square", f32::INFINITY),
+        ("notch", f32::NEG_INFINITY),
+    ];
+    if let Some(k) = keyword(cursor, &names) {
+        return Some(Value::Number(k));
+    }
+    if !matches!(cursor.next(), Some(Token::Function(name)) if name == "superellipse") {
+        return None;
+    }
+    let mut body = cursor.block(&Token::CloseParen);
+    body.trim();
+    let limits = [("infinity", f32::INFINITY), ("-infinity", f32::NEG_INFINITY)];
+    let k = keyword(&mut body, &limits).or_else(|| number(&mut body))?;
+    body.is_empty().then_some(Value::Number(k))
 }
 
 fn overflow(cursor: &mut Cursor) -> Option<Value> {

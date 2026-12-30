@@ -24,6 +24,7 @@ pub(crate) use sums::simplify as simplify_sums;
 pub(crate) use transforms::functions as transform_functions;
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
+use crate::corners;
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, Shadow};
@@ -1558,6 +1559,20 @@ impl ComputedStyle {
 
     /// Properties with a value for each side or corner, and their shorthands.
     fn sided(&self, name: &str) -> Option<String> {
+        if name.starts_with("corner-") {
+            if let Some(names) = side_names(name) {
+                let values = names.iter().map(|name| self.sided(name)).collect::<Option<_>>()?;
+                return Some(join_sides(values));
+            }
+            let name = self.placed_name(name);
+            let at = corners::PHYSICAL.iter().position(|&corner| corner == name.as_ref())?;
+            let value = match self.corner_shape[at] {
+                f32::INFINITY => "infinity".to_owned(),
+                f32::NEG_INFINITY => "-infinity".to_owned(),
+                k => number(k),
+            };
+            return Some(format!("superellipse({value})"));
+        }
         let sides = |prefix: &str, suffix: &str, value: &dyn Fn(u8) -> String| {
             if name.strip_prefix(prefix).map(|r| r.trim_start_matches('-')) == Some(suffix) {
                 return Some(four([0, 1, 2, 3].map(value)));

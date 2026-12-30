@@ -54,6 +54,97 @@ fn pages_do_not_ask_for_scripts_that_run() {
 }
 
 #[test]
+fn corner_shape_draws_bevels_and_notches_through_the_border() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 }
+         #t { width: 90px; height: 90px; border: 5px solid blue; background: red;
+              border-radius: 25px; corner-shape: bevel notch scoop squircle }</style><div id=t></div>",
+        None,
+    );
+    let (white, blue, red) = ([255; 4], [0, 0, 255, 255], [255, 0, 0, 255]);
+    for (x, y, color) in [
+        // The diagonal border runs from x + y = 25 to x + y = 25 + 5 * sqrt(2).
+        (9, 9, white),
+        (13, 14, blue),
+        (17, 17, red),
+        // The two legs of the notch each have a five-pixel border.
+        (79, 20, white),
+        (73, 17, blue),
+        (67, 17, red),
+        (82, 27, blue),
+        (82, 32, red),
+        // The scoop cuts into the box, and the squircle reaches further out than a circle.
+        (83, 83, white),
+        (6, 93, blue),
+    ] {
+        assert_eq!(pixel(&mut page, x, y), color, "{x},{y}");
+        let target = page.element_id_at(x as f32 + 0.5, y as f32 + 0.5);
+        assert_eq!(target.as_deref() == Some("t"), color != white, "{x},{y}");
+    }
+}
+
+#[test]
+fn corner_shape_dashes_follow_the_notch() {
+    for style in ["dashed", "dotted"] {
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<body style='margin:0'><div style='width:88px;height:88px;border:6px {style} black;
+             border-radius:30px;corner-shape:notch'></div>"
+        );
+        page.load_html(&html, None);
+        let mut pixels = vec![0; 200 * 100 * 4];
+        assert!(page.render(&mut pixels, 200, 100, 1.0));
+        let ink = |x: usize, y: usize| pixels[(y * 200 + x) * 4] < 128;
+        // A mark runs along the vertical leg, with none on the cut-away top edge.
+        assert!((4..28).any(|y| ink(33, y)), "{style}");
+        assert!(!(0..28).any(|x| ink(x, 3)), "{style}");
+    }
+}
+
+#[test]
+fn corner_shape_updates_from_script_repaint_and_retarget() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><body style='margin:0'>
+         <div id=t style='width:100px;height:100px;border-radius:40px;background:red'></div>",
+        None,
+    );
+    let red = [255, 0, 0, 255];
+    assert_eq!(pixel(&mut page, 14, 14), red);
+    assert_eq!(page.evaluate("t.style.cornerShape = 'bevel'; t.style.cornerTopShape").unwrap(), "bevel");
+    assert_eq!(page.evaluate("getComputedStyle(t).cornerShape").unwrap(), "superellipse(0)");
+    assert_eq!(pixel(&mut page, 14, 14), [255; 4]);
+    assert_eq!(page.element_id_at(14.0, 14.0), None);
+    let change = "t.style.cornerTopLeftShape = 'squircle'; t.style.cornerShape";
+    assert_eq!(page.evaluate(change).unwrap(), "squircle bevel bevel");
+    assert_eq!(pixel(&mut page, 8, 8), red);
+    assert_eq!(page.element_id_at(8.0, 8.0).as_deref(), Some("t"));
+    let invalid = "t.style.cornerShape = 'superellipse(1px)'; getComputedStyle(t).cornerTopLeftShape";
+    assert_eq!(page.evaluate(invalid).unwrap(), "superellipse(2)");
+}
+
+#[test]
+fn corner_shape_overlapping_writes_keep_only_the_unaffected_corners() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=t style='corner-shape: round !important'></div>", None);
+    let change = "t.style.cornerTopShape = 'bevel scoop'; t.style.cornerLeftShape = 'notch square';
+                  t.style.cornerShape = 'squircle'; t.style.cornerTopShape";
+    assert_eq!(page.evaluate(change).unwrap(), "squircle");
+    assert_eq!(page.evaluate("t.style.length").unwrap(), "4");
+    assert_eq!(page.evaluate("getComputedStyle(t).cornerShape").unwrap(), "superellipse(2)");
+    let remove = "t.style.cornerRightShape = 'bevel scoop'; t.style.removeProperty('corner-top-shape')";
+    assert_eq!(page.evaluate(remove).unwrap(), "squircle bevel");
+    assert_eq!(page.evaluate("t.style.cornerBottomShape").unwrap(), "squircle scoop");
+    assert_eq!(page.evaluate("t.style.cornerShape").unwrap(), "");
+    assert_eq!(page.evaluate("t.style.length").unwrap(), "2");
+    let partial = "t.style.setProperty('--corners', 'bevel square');
+                   t.style.cornerShape = 'var(--corners)'; t.style.cornerTopShape = 'round';
+                   getComputedStyle(t).cornerBottomShape";
+    assert_eq!(page.evaluate(partial).unwrap(), "superellipse(infinity) superellipse(0)");
+}
+
+#[test]
 fn draws_boxes_exactly() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

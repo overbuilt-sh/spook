@@ -151,11 +151,11 @@ impl<'a> Placed<'a> {
         else {
             return Some(vec![all]);
         };
-        if place.carried.is_some() || !is_upright(place.transform) {
+        if place.carried.is_some() || !is_upright(place.transform) || radii.shapes.iter().any(|k| *k < 1.0) {
             return Some(vec![all]);
         }
         // Between its corners, a side is as wide as it says.
-        let [first, second, third, fourth] = radii.map(|[_, y]| y);
+        let [first, second, third, fourth] = radii.lengths.map(|[_, y]| y);
         let (top, bottom) = (top.max(first).max(second), bottom.max(third).max(fourth));
         let [x, y, width, height] = *rect;
         let inside = [x + left, y + top, width - left - right, height - top - bottom];

@@ -4,7 +4,7 @@ use super::custom::{self, CustomProperties, Substitutions};
 use super::effects::Overlay;
 use super::functions::Facts;
 use super::rollback::{self, Cascaded, Whole};
-use crate::corners::fit_corners;
+use crate::corners::Radii;
 use crate::selectors::PseudoElement;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
@@ -235,6 +235,8 @@ pub struct ComputedStyle {
     pub border_color: Edges<Color>,
     /// Horizontal and vertical, clockwise from the top left corner.
     pub border_radius: [[LengthPercentage; 2]; 4],
+    /// Superellipse parameters, in the same order as `border_radius`.
+    pub corner_shape: [f32; 4],
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
     /// Whether lines that do not fit end in an ellipsis.
@@ -453,6 +455,7 @@ impl Default for ComputedStyle {
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: [const { [LengthPercentage::ZERO; 2] }; 4],
+            corner_shape: [1.0; 4],
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             ellipsis: false,
@@ -1359,17 +1362,17 @@ impl ComputedStyle {
     /// The radii of a border box of this size, as `[horizontal, vertical]`
     /// pairs clockwise from the top left corner. They get smaller together if
     /// there is no room: <https://drafts.csswg.org/css-backgrounds/#corner-overlap>
-    pub fn corner_radii(&self, width: f32, height: f32) -> [[f32; 2]; 4] {
+    pub fn corner_radii(&self, width: f32, height: f32) -> Radii {
         self.radii_of([true; 4], width, height)
     }
 
     /// The same if it only has some of its corners.
-    pub fn radii_of(&self, corners: [bool; 4], width: f32, height: f32) -> [[f32; 2]; 4] {
-        let mut radii = self.border_radius.each_ref().map(|[x, y]| [x.resolve(width), y.resolve(height)]);
-        for (radius, _) in radii.iter_mut().zip(corners).filter(|(_, is_there)| !is_there) {
+    pub fn radii_of(&self, corners: [bool; 4], width: f32, height: f32) -> Radii {
+        let mut lengths = self.border_radius.each_ref().map(|[x, y]| [x.resolve(width), y.resolve(height)]);
+        for (radius, _) in lengths.iter_mut().zip(corners).filter(|(_, is_there)| !is_there) {
             *radius = [0.0; 2];
         }
-        fit_corners([width, height], radii)
+        Radii { lengths, shapes: self.corner_shape }.fitted([width, height])
     }
 
     pub(super) fn shape_mut(&mut self) -> &mut FlowShape {
@@ -1766,6 +1769,7 @@ impl ComputedStyle {
                 self.border_radius[usize::from(corner)] =
                     [horizontal, vertical].map(|radius| context.length(radius, font_size));
             }
+            (Longhand::CornerShape(corner), Value::Number(k)) => self.corner_shape[usize::from(corner)] = *k,
             (Longhand::OverflowX, Value::Overflow(overflow)) => self.overflow_x = *overflow,
             (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
             (Longhand::LinkParameters, Value::LinkParameters(all)) => self.link_parameters.clone_from(all),
@@ -2307,6 +2311,9 @@ impl ComputedStyle {
             }
             Longhand::BorderRadius(corner) => {
                 self.border_radius[usize::from(corner)] = from.border_radius[usize::from(corner)].clone();
+            }
+            Longhand::CornerShape(corner) => {
+                self.corner_shape[usize::from(corner)] = from.corner_shape[usize::from(corner)];
             }
             Longhand::OverflowX => self.overflow_x = from.overflow_x,
             Longhand::OverflowY => self.overflow_y = from.overflow_y,
