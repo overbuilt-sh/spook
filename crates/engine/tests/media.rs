@@ -745,6 +745,36 @@ fn played_ranges_start_at_play_and_seek_positions_without_notification_gaps() {
 }
 
 #[test]
+fn replacement_seeks_complete_only_the_last_destination() {
+    let script = "film.onseeking = () => log.push('seeking', film.seeking);
+        film.ontimeupdate = () => log.push('time', film.currentTime, film.seeking);
+        film.onseeked = () => log.push('seeked', film.currentTime);
+        film.onended = () => log.push('ended');
+        film.currentTime = film.duration;
+        film.currentTime = .5;
+        await seek(.5);
+        await seek(1);
+        return log";
+    assert_eq!(
+        cue_script(script),
+        "seeking,true,seeking,true,seeking,true,time,0.5,false,seeked,0.5,seeking,true,time,1,false,seeked,1"
+    );
+}
+
+#[test]
+fn paused_loop_seek_to_end_completes_at_the_start() {
+    let script = "await seek(.5);
+        film.loop = true;
+        film.onseeking = () => log.push('seeking', film.seeking);
+        film.ontimeupdate = () => log.push('time', film.currentTime, film.seeking);
+        film.onseeked = () => log.push('seeked', film.currentTime);
+        film.onended = () => log.push('ended');
+        await seek(film.duration);
+        return [...log, film.ended, film.paused]";
+    assert_eq!(cue_script(script), "seeking,true,time,0,false,seeked,0,false,true");
+}
+
+#[test]
 fn terminal_pause_on_exit_rewinds_a_loop_without_resuming_or_ending() {
     let script = "const whole = add(track, 0, film.duration, 'whole');
         whole.pauseOnExit = true;
