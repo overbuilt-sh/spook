@@ -95,9 +95,17 @@ pub(super) fn changed(cx: &Cx, track: &Track) {
 /// next media task. Publish the final overlay at the microtask checkpoint
 /// without seeking or asking the player to present another picture.
 pub(super) fn redraw(cx: &mut Cx, track: &Track) {
-    let Some(media) = track.owner(cx).and_then(|node| cx.world.players.of(node)) else { return };
-    if !media.is_paused.get() || !visual(cx, track) {
-        return children_changed(cx, media.node);
+    let Some(node) = track.owner(cx) else { return };
+    if !visual(cx, track) {
+        return children_changed(cx, node);
+    }
+    redraw_video(cx, node);
+}
+
+pub(super) fn redraw_video(cx: &mut Cx, node: NodeId) {
+    let Some(media) = cx.world.players.of(node) else { return };
+    if !media.is_paused.get() {
+        return children_changed(cx, node);
     }
     media.cues.repaint.set(true);
     if media.ready.get() == Ready::Nothing
