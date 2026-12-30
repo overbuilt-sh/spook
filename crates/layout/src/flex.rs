@@ -192,6 +192,7 @@ pub fn height_matters(node: &BoxNode) -> bool {
     };
     match &node.content {
         _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,
+        _ if node.legend.as_deref().is_some_and(is_relative) => true,
         BoxContent::Inlines(items) => items.iter().any(
             |item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(node)),
         ),
@@ -635,7 +636,7 @@ impl Layout<'_> {
             return self.block(item.node, Space { exact_height: Some(item.cross.size), ..space });
         }
         let mut laid = self.block(item.node, space);
-        laid.fragment.rect.height = item.cross.size;
+        laid.fragment.set_height(item.cross.size);
         laid
     }
 

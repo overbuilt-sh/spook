@@ -38,8 +38,8 @@ pub use anchors::{Known, Remembered, Scrolls, has_room};
 pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{
-    Anchored, Clip, Cut, Emphasis, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, Summary,
-    TextLine, TextLines,
+    Anchored, Clip, Cut, Emphasis, Fragment, FragmentContent, Fragments, Origin, OverBorder, Painted, Rect,
+    Summary, TextLine, TextLines,
 };
 pub use generated::{Part, Spoken, spoken};
 pub use inline::{highlight_lines, transform::push as push_transformed};

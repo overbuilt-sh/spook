@@ -451,10 +451,13 @@ pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
         }
         _ => {}
     }
-    if let Some(Cut { whole, at: [x, y] }) = fragment.cut.as_deref_mut() {
+    if let Some(Cut { whole, at: [x, y], legend }) = fragment.cut.as_deref_mut() {
         let all = [whole.rect.width, whole.rect.height];
         let piece = Rect { x: *x, y: *y, width: own[0], height: own[1] }.turned(all, writing, page);
         [*x, *y] = [piece.x, piece.y];
+        if let Some(legend) = legend {
+            legend.gap = legend.gap.turned(all, writing, page);
+        }
         upright(Rc::make_mut(whole), writing, all);
     }
     if let Some(scrolling) = &mut fragment.scrolling {

@@ -38,6 +38,8 @@ pub struct BoxNode {
     pub picture: Option<Rc<str>>,
     /// The marker of a list item, if it hangs beside it.
     pub marker: Option<Marker>,
+    /// The legend that goes over the border of a fieldset.
+    pub legend: Option<Rc<Self>>,
     /// How many letters a text control has room for by itself, whatever is in
     /// it.
     pub columns: Option<u32>,
@@ -227,6 +229,7 @@ pub fn build(
         body: body.map(|(body, _)| body),
         collapses: false,
         rtl: false,
+        legend: Legend::No,
     };
     if style.display == Display::None {
         return None;
@@ -262,6 +265,7 @@ pub fn build_margin(
         body: None,
         collapses: false,
         rtl: false,
+        legend: Legend::No,
     };
     let mut node = builder.container(Source::Generated(root), style);
     // It is no part of the element.
@@ -286,6 +290,7 @@ impl BoxNode {
             replaced: None,
             picture: None,
             marker: None,
+            legend: None,
             columns: None,
             is_slider: false,
             is_button: false,
@@ -311,6 +316,7 @@ impl BoxNode {
             replaced: self.replaced,
             picture: self.picture.clone(),
             marker: self.marker.clone(),
+            legend: self.legend.clone(),
             columns: self.columns,
             is_slider: self.is_slider,
             is_button: self.is_button,
@@ -371,6 +377,15 @@ struct Builder<'a> {
     collapses: bool,
     /// The direction of the block around.
     rtl: bool,
+    legend: Legend,
+}
+
+/// Whether the box that is being made shows a legend over its border.
+enum Legend {
+    No,
+    /// The first one that is found in it will be that.
+    Wanted,
+    Found(Rc<BoxNode>),
 }
 
 /// Where the content of a box comes from.
@@ -514,6 +529,7 @@ impl Builder<'_> {
         if flex || has_letter {
             self.letter = own_letter;
         }
+        let mut legend = None;
         let marker =
             (style.display == Display::ListItem).then(|| self.marker(id, style, &mut items)).flatten();
         let (replaced, picture) = self.replaced(source, style).unzip();
@@ -528,13 +544,21 @@ impl Builder<'_> {
             if style.display.is_table() {
                 self.collapses = style.table.collapse;
             }
+            let is_fieldset = matches!(source, Source::Element(id) if self.document.element(id)
+                .is_some_and(|element| element.is_html("fieldset")));
+            let wanted = if is_fieldset { Legend::Wanted } else { Legend::No };
+            let outer = std::mem::replace(&mut self.legend, wanted);
             self.inside(source, style, &mut Vec::new(), &mut items);
+            if let Legend::Found(node) = std::mem::replace(&mut self.legend, outer) {
+                legend = Some(node);
+            }
             (self.collapses, self.rtl) = around;
         }
         if has_letter {
             self.letter = None;
         }
         let mut node = self.filled(source, style, items, flex, (replaced, picture.flatten()), marker);
+        node.legend = legend;
         if replaced.is_some() && !style.skips_content() {
             self.strangers(id, &mut node);
         }
@@ -611,6 +635,7 @@ impl Builder<'_> {
             replaced,
             picture,
             marker,
+            legend: None,
             columns: match source {
                 Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
@@ -896,6 +921,14 @@ impl Builder<'_> {
             return add(items, InlineItem::LineBreak { node: id, style: style.clone() });
         }
         let leaves_flow = style.position.leaves_flow() || style.float != Float::None;
+        // Those in an element that is part of a line are not in the fieldset itself.
+        if matches!(self.legend, Legend::Wanted)
+            && !leaves_flow
+            && open.is_empty()
+            && element.is_some_and(|element| element.is_html("legend"))
+        {
+            return self.over_border(source, style);
+        }
         let display = style.display;
         // Pictures cannot be part of a table, or be one. They are laid out as a
         // unit, like an inline-block.
@@ -929,6 +962,24 @@ impl Builder<'_> {
             self.letter = letter;
         }
         place(node, style, (open, self.rtl), items);
+    }
+
+    /// Makes the box of the legend that a fieldset shows over its border. Nothing
+    /// about it depends on how the rest of the fieldset is laid out:
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#rendered-legend>
+    #[inline(never)]
+    fn over_border(&mut self, source: Source, style: &Rc<ComputedStyle>) {
+        // It does not have the first letter of the fieldset.
+        let letter = self.letter.take();
+        let display = style.display.blockify();
+        let node = if display == style.display && !style.is_item {
+            self.boxed(source, style)
+        } else {
+            let own = change(style, |style| (style.display, style.is_item) = (display, false));
+            self.boxed_anew(source, &own)
+        };
+        self.letter = letter;
+        self.legend = Legend::Found(node);
     }
 
     /// The boxes of elements in each other are made by functions in each other,

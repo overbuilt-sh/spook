@@ -17,6 +17,8 @@ pub struct Placed {
     /// The corner of the border box without any transforms.
     pub corner: [f32; 2],
     pub border: Edges<f32>,
+    /// How much of the borders is really room for the legend of a fieldset.
+    pub title: [f32; 2],
     /// The size of the border box before any transform.
     pub size: [f32; 2],
     /// The width of the box around it, which percentages refer to.
@@ -115,6 +117,7 @@ impl Around {
     pub fn part(&self, [width, height]: [f32; 2], writing: WritingMode, [from, to]: [f32; 2]) -> Rect {
         let [a, b, c, d, e, f] = self.matrix;
         let (x, y, size) = match writing {
+            title: [0.0; 2],
             WritingMode::HorizontalTb => (from, 0.0, [to - from, height]),
             WritingMode::SidewaysLr => (0.0, height - to, [width, to - from]),
             _ => (0.0, from, [width, to - from]),
@@ -135,6 +138,14 @@ fn is_own_box(fragment: &Fragment) -> bool {
 
 /// How the box of an element or of a part of it was placed next to another.
 pub fn anchored<'a>(
+/// How much wider the borders of a fieldset are because of its legend.
+fn title(fragment: &Fragment) -> [f32; 2] {
+    let Some(cut) = fragment.cut.as_deref().filter(|cut| cut.legend.is_some()) else { return [0.0; 2] };
+    let around = |border: &Edges<f32>| [border.left + border.right, border.top + border.bottom];
+    let (used, own) = (around(&fragment.border), around(&cut.whole.border));
+    [0, 1].map(|axis| (used[axis] - own[axis]).max(0.0))
+}
+
     fragment: &'a Fragment,
     around: &HashSet<NodeId>,
     node: NodeId,
@@ -231,6 +242,7 @@ fn walk(
     if fragment.is_box() {
         // Percentages refer to how long the lines in a box can be.
         let (style, border) = (&fragment.style, fragment.border);
+            title: title(fragment),
         let is_vertical = style.writing.is_vertical();
         let (outer, edges, padding) = match is_vertical {
             true => (rect.height, border.top + border.bottom, [&style.padding.top, &style.padding.bottom]),
