@@ -140,6 +140,30 @@ const EVENTS: &str = "const film = document.querySelector('video'), log = [];
         });";
 
 #[test]
+fn video_sources_recheck_the_frame_viewport_only_on_reload() {
+    let mut page = load(serve("<iframe width=300 srcdoc='<video muted></video>'></iframe>"), None);
+    let script = r#"
+        const frame = document.querySelector('iframe');
+        const video = frame.contentDocument.querySelector('video');
+        const loaded = () => new Promise(resolve => video.onloadeddata = resolve);
+        video.getBoundingClientRect();
+        const first = loaded();
+        video.innerHTML = '<source src="vp9.webm" media="(min-width: 250px)"><source src="vp8.webm">';
+        await first;
+        const path = () => new URL(video.currentSrc).pathname;
+        const log = [path()];
+        frame.width = 150;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        log.push(path());
+        const second = loaded();
+        video.load();
+        await second;
+        return [...log, path()].join();
+    "#;
+    assert_eq!(run(&mut page, script), "/vp9.webm,/vp9.webm,/vp8.webm");
+}
+
+#[test]
 fn video_callbacks_follow_pictures_and_can_cancel_during_dispatch() {
     let mut page = load(serve("<video muted></video>"), None);
     let script = r#"
