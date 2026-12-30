@@ -1,6 +1,7 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+mod following;
 mod markers;
 mod nested;
 mod print;
@@ -39,7 +40,7 @@ use crate::turning::{Group, Turning};
 use crate::unseen::Unseen;
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
-use spook_animation::{Animations, Handle, Target};
+use spook_animation::{Animations, Handle, Line, Target};
 use spook_bindings::media_controls::{Act, Look};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
@@ -259,6 +260,8 @@ pub struct View {
     marker_targets: RefCell<HashMap<NodeId, (markers::Marker, [f32; 2])>>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
+    /// The styles and the document that the names of timelines were looked up in.
+    followed: Cell<Option<[u64; 2]>>,
     /// What screen readers know of the document, once there are any.
     pub accessible: RefCell<spook_accessibility::Tree>,
     /// What that was made from.
@@ -470,6 +473,7 @@ impl View {
             marker_targets: RefCell::default(),
             counter_styles: RefCell::default(),
             motion: Motion::default(),
+            followed: Cell::default(),
             accessible: RefCell::default(),
             read_from: RefCell::default(),
             restyled: Cell::new(0),
@@ -1192,15 +1196,20 @@ impl View {
 
     /// Moves what is animated in a page without scripts.
     pub fn play_alone(&self) {
-        if self.next_step().is_some_and(|next| next <= Instant::now()) {
+        // Nobody else looks at what is scrolled here.
+        let has_moved = self.sample(false);
+        if has_moved || self.next_step().is_some_and(|next| next <= Instant::now()) {
             self.motion.advance_alone();
+            self.sample(true);
         }
         self.children().iter().for_each(|child| child.play_alone());
     }
 
     /// The same whether it is time for that or not.
     pub fn advance_alone(&self) {
+        self.sample(false);
         self.motion.advance_alone();
+        self.sample(true);
         self.children().iter().for_each(|child| child.advance_alone());
     }
 
@@ -4240,6 +4249,7 @@ impl Embedder for View {
             self.laid();
             self.remembered.borrow_mut().values_mut().for_each(Known::show);
         }
+        self.sample(true);
         self.children().iter().for_each(|child| child.settle_places());
     }
 
@@ -4314,7 +4324,21 @@ impl Embedder for View {
         View::end_transition(self);
     }
 
+    fn settle_timelines(&self) {
+        self.update_styles();
+        self.follow_names();
+    }
+
+    fn add_timeline(&self, line: &Rc<Line>) {
+        self.sample_line(line);
+    }
+
+    fn timeline_source(&self, line: &Line) -> Option<Option<NodeId>> {
+        self.source_of(&self.laid(), line)
+    }
+
     fn animate(&self, now: f64) -> Vec<spook_animation::Event> {
+        self.sample(false);
         let events = self.motion.advance(now);
         if let Some(next) = self.next_step() {
             self.wake_at(next);

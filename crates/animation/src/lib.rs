@@ -4,18 +4,23 @@
 mod animation;
 mod course;
 mod events;
+mod line;
 mod style;
 mod timing;
 
-pub use animation::{Animation, Content, Fault, Handle, News, PlayState, Reversing, Set, Source, Target};
+pub use animation::{
+    Animation, Clock, Content, Fault, Handle, News, PlayState, Reversing, Set, Source, Target,
+};
 pub use course::{Course, Span};
 pub use events::{Event, EventKind};
+pub use line::{Kind as LineKind, Line, Place, Source as LineSource, Subject, WHOLE};
 pub use timing::{Moment, Phase, Timing};
 
 use spook_css::{Effect, Effects, Longhand};
 use spook_dom::NodeId;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use style::Styled;
 
 /// How somebody watches an animation that is on its way.
@@ -53,6 +58,14 @@ pub struct Animations {
     leaving: Vec<Handle>,
     /// Elements where some may hide others by now.
     crowded: HashSet<NodeId>,
+    /// All that somebody follows, or a script knows.
+    lines: Vec<Weak<Line>>,
+    /// Those whose style says what to follow.
+    askers: Vec<Weak<RefCell<Animation>>>,
+    /// Whether nobody has looked for what some of them follow yet.
+    has_new_askers: bool,
+    /// Whether nobody knows yet where some line is, so that it takes a frame.
+    has_new_lines: bool,
 }
 
 impl Animations {
@@ -155,6 +168,58 @@ impl Animations {
         }
     }
 
+    /// Whether anything follows something else than time.
+    pub fn has_lines(&self) -> bool {
+        !self.lines.is_empty() || !self.askers.is_empty()
+    }
+
+    pub fn has_askers(&self) -> bool {
+        !self.askers.is_empty()
+    }
+
+    pub fn has_new_askers(&self) -> bool {
+        self.has_new_askers
+    }
+
+    /// Everything that anybody follows, for whoever finds out where that is.
+    pub fn take_lines(&mut self) -> Vec<Rc<Line>> {
+        self.has_new_lines = false;
+        self.lines()
+    }
+
+    fn lines(&mut self) -> Vec<Rc<Line>> {
+        self.lines.retain(|line| line.strong_count() > 0);
+        self.lines.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Has a line be among [`Self::lines`] for as long as it is used.
+    pub fn add_line(&mut self, line: &Rc<Line>) {
+        if !self.lines.iter().any(|known| std::ptr::eq(known.as_ptr(), Rc::as_ptr(line))) {
+            self.lines.push(Rc::downgrade(line));
+        }
+    }
+
+    /// Goes on with what follows a line, after some of these have moved but
+    /// before the next frame.
+    pub fn catch_up(&mut self) {
+        let all: Vec<Handle> = self.all().filter(|one| one.borrow().line().is_some()).cloned().collect();
+        for handle in all {
+            let now = self.now;
+            handle.borrow_mut().catch_up(now);
+            if handle.borrow_mut().has_moved(now) {
+                let target = handle.borrow().target;
+                self.touch(target);
+            }
+            self.note(&handle);
+        }
+    }
+
+    /// Forgets one that nobody can reach any more.
+    pub fn let_go(&mut self, handle: &Handle) {
+        let target = handle.borrow().target;
+        self.leave(handle, target);
+    }
+
     /// What promises have to be told, in the order that it happened.
     pub fn take_news(&mut self) -> Vec<(Handle, Vec<News>)> {
         let noted = std::mem::take(&mut self.noted);
@@ -245,7 +310,7 @@ impl Animations {
     /// current time if something always moves. If scripts hear of iterations,
     /// `has_listeners`.
     pub fn next_change(&self, has_listeners: bool, watch: &dyn Fn(&Animation) -> Watch) -> Option<f64> {
-        if !self.leaving.is_empty() || !self.noted.is_empty() {
+        if !self.leaving.is_empty() || !self.noted.is_empty() || self.has_new_askers || self.has_new_lines {
             return Some(self.now);
         }
         let mut next: Option<f64> = None;

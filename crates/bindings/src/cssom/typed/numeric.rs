@@ -673,7 +673,7 @@ fn item_to_unit(cx: &mut Cx, item: &SumItem) -> JsResult {
     new_unit(cx, value, current)
 }
 
-pub(super) fn converted(cx: &Cx, numeric: &Numeric, unit: &str) -> Option<f64> {
+pub(crate) fn converted(cx: &Cx, numeric: &Numeric, unit: &str) -> Option<f64> {
     let sum = sum_value(cx, numeric)?;
     let [item] = sum.as_slice() else { return None };
     let current = match item.units.as_slice() {

@@ -2,15 +2,17 @@
 //! <https://drafts.csswg.org/css-animations/#animations>,
 //! <https://drafts.csswg.org/css-transitions/#starting>
 
-use crate::animation::{Animation, Content, Handle, PlayState, Reversing, Source, Target};
+use crate::animation::{Animation, Clock, Content, Handle, PlayState, Reversing, Source, Target};
+use crate::line::{Kind, Line};
 use crate::timing::{Phase, Timing};
 use crate::{Animations, Fault};
 use spook_css::easing::Easing;
 use spook_css::mix::How;
 use spook_css::motion::{self, Fill, MotionStyle, cycled};
+use spook_css::timeline::{RangeEdge, Timeline};
 use spook_css::{ComputedStyle, Display, Keyframe, Longhand, Mixed, PARTS, PseudoElement};
 use spook_dom::NodeId;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// What the style of an element or pseudo-element asked for.
 #[derive(Default)]
@@ -91,7 +93,7 @@ fn take(animation: &mut Animation, timing: Timing, content: Content) {
     let set = animation.set_by_script;
     let own = &mut animation.timing;
     if !set.duration {
-        own.duration = timing.duration;
+        (own.duration, own.is_auto) = (timing.duration, timing.is_auto);
     }
     if !set.delay {
         own.delay = timing.delay;
@@ -120,7 +122,84 @@ fn take(animation: &mut Animation, timing: Timing, content: Content) {
     }
 }
 
+/// What a style wants, as far as nobody has to look for it.
+fn clock(wanted: &Timeline) -> Option<Clock> {
+    match wanted {
+        Timeline::Auto => Some(Clock::Document(0.0)),
+        Timeline::None => Some(Clock::Nothing),
+        Timeline::Named(_) | Timeline::Scroll(..) | Timeline::View(..) => None,
+    }
+}
+
+impl Animation {
+    /// Follows what its style wants from now on.
+    fn want(&mut self, wanted: Timeline, now: f64) {
+        if self.wanted == wanted {
+            return;
+        }
+        if !self.set_by_script.timeline {
+            match clock(&wanted) {
+                Some(clock) => self.set_timeline(clock, now),
+                // It goes on as before until somebody has looked.
+                None if self.line().is_some() => {}
+                None => self.set_timeline(Clock::Line(Line::missing()), now),
+            }
+        }
+        self.wanted = wanted;
+    }
+
+    fn want_range(&mut self, [start, end]: [RangeEdge; 2], now: f64) {
+        let [old_start, old_end] = self.range().clone();
+        let [keeps_start, keeps_end] = self.set_by_script.range;
+        let start = if keeps_start { old_start } else { start };
+        self.set_range([start, if keeps_end { old_end } else { end }], now);
+    }
+
+    /// Whether somebody has to look for what it follows.
+    fn asks(&self) -> bool {
+        self.is_owned && !self.set_by_script.timeline && clock(&self.wanted).is_none()
+    }
+}
+
 impl Animations {
+    /// Those whose styles say what to follow, in words that depend on what is
+    /// around them.
+    pub fn askers(&mut self) -> Vec<(Handle, Target, Timeline)> {
+        self.has_new_askers = false;
+        self.askers.retain(|weak| weak.upgrade().is_some_and(|handle| handle.borrow().asks()));
+        let all = self.askers.iter().filter_map(|weak| {
+            let handle = weak.upgrade()?;
+            let (owner, wanted) = (handle.borrow().owner?, handle.borrow().wanted.clone());
+            Some((handle, owner, wanted))
+        });
+        all.collect()
+    }
+
+    /// Has one of them follow something, or nothing if that is not there.
+    pub fn follow(&mut self, handle: &Handle, kind: Option<Kind>) {
+        let kind = kind.unwrap_or(Line::NOWHERE);
+        if handle.borrow().line().is_some_and(|line| line.is_styled && line.kind == kind) {
+            return;
+        }
+        let known = self.lines().into_iter().find(|line| line.is_styled && line.kind == kind);
+        let line = known.unwrap_or_else(|| {
+            self.has_new_lines = true;
+            Line::new(kind, true)
+        });
+        self.add_line(&line);
+        self.change(handle, |animation, now| animation.set_timeline(Clock::Line(line), now));
+    }
+
+    fn ask(&mut self, handle: &Handle) {
+        let is_known = |weak: &Weak<_>| std::ptr::eq(weak.as_ptr(), Rc::as_ptr(handle));
+        if handle.borrow().asks() {
+            self.has_new_askers = true;
+            if !self.askers.iter().any(is_known) {
+                self.askers.push(Rc::downgrade(handle));
+            }
+        }
+    }
+
     /// An element has another style, apart from what animates it. `after` is
     /// `None` if it has none any more. In what `is_hidden` nothing moves.
     pub fn restyle(
@@ -219,9 +298,11 @@ impl Animations {
             let Some(name) = name else { continue };
             let Some(frames) = find(name) else { continue };
             let known = old.iter().rposition(|(other, _)| other == name).map(|at| old.remove(at).1);
+            let duration = cycled(&motion.durations, index).flatten();
             let timing = Timing {
                 delay: cycled(&motion.delays, index).flatten().unwrap_or(0.0),
-                duration: cycled(&motion.durations, index).flatten().unwrap_or(0.0),
+                duration: duration.unwrap_or(0.0),
+                is_auto: duration.is_none(),
                 iterations: cycled(&motion.counts, index).unwrap_or(1.0),
                 direction: cycled(&motion.directions, index).unwrap_or_default(),
                 fill: cycled(&motion.fills, index).unwrap_or_default(),
@@ -231,15 +312,15 @@ impl Animations {
             let composite = cycled(&motion.composites, index).unwrap_or_default();
             let content = Content::Keyframes { frames, easing, composite, accumulates: false };
             let is_paused = cycled(&motion.paused, index).unwrap_or(false);
-            let has_timeline = cycled(&motion.timelines, index).unwrap_or(true);
+            let wanted = cycled(&motion.timelines, index).unwrap_or_default();
+            let range = [&motion.range_starts, &motion.range_ends].map(|all| cycled(all, index).flatten());
+            let is_other = known.as_ref().is_none_or(|known| known.borrow().wanted != wanted);
             let handle = if let Some(handle) = known {
                 self.change(&handle, |animation, now| {
                     animation.index = index;
                     take(animation, timing, content);
-                    if !animation.set_by_script.timeline && animation.had_timeline != has_timeline {
-                        animation.set_timeline(has_timeline.then_some(0.0), now);
-                    }
-                    animation.had_timeline = has_timeline;
+                    animation.want(wanted, now);
+                    animation.want_range(range, now);
                     animation.changed(now);
                     if !animation.set_by_script.playing
                         && animation.was_paused != is_paused
@@ -255,9 +336,13 @@ impl Animations {
                 let source = Source::Style(name.clone());
                 let mut animation = Animation::new(self.next_id(), Some(target), timing, content, source);
                 (animation.index, animation.was_paused) = (index, is_paused);
-                (animation.has_timeline, animation.had_timeline) = (has_timeline, has_timeline);
+                animation.want(wanted, self.now);
+                animation.want_range(range, self.now);
                 self.begin(animation, is_paused)
             };
+            if is_other {
+                self.ask(&handle);
+            }
             styled.animations.push((name.clone(), handle));
         }
         styled.animations.reverse();

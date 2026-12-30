@@ -4,20 +4,21 @@
 pub mod effect;
 mod keyframes;
 pub mod player;
+pub mod timeline;
 mod timing;
 pub mod transition;
 
 use crate::dom::events;
-use crate::webidl::Member::{self, Get, Method};
-use crate::webidl::{Cx, Interface, State, interface};
+use crate::webidl::Cx;
+use crate::webidl::Member::{self, Method};
 use crate::window::Window;
 use player::Player;
-use spook_animation::{Animations, Event, EventKind, Handle, Source, Target};
+use spook_animation::{Animations, Event, EventKind, Handle, Line, LineKind, LineSource, Source, Target};
 use spook_css::PseudoElement;
-use spook_dom::NodeId;
-use spook_js::{JsResult, Tracer, Value};
+use spook_dom::{Document, NodeId};
+use spook_js::{JsResult, ObjectId, Tracer, Value};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// What scripts of a window have to do with animations.
@@ -27,7 +28,17 @@ pub struct Objects {
     known: RefCell<HashMap<usize, (Handle, Value)>>,
     /// Events about animations that wait for the next frame.
     waiting: RefCell<Vec<Told>>,
+    /// The objects of what styles have animations follow, as long as something
+    /// else keeps them.
+    lines: RefCell<Vec<(Rc<Line>, ObjectId)>>,
+    /// Those of `known` that something else has to keep.
+    loose: RefCell<HashSet<usize>>,
+    /// Animations that nobody can reach any more.
+    unused: RefCell<Vec<Handle>>,
 }
+
+/// Animations that only elements outside of any document keep, by these.
+pub type Loose = HashMap<NodeId, Vec<Value>>;
 
 /// An event that goes to an animation itself.
 struct Told {
@@ -36,13 +47,58 @@ struct Told {
     /// When it happened. Those without a time come first.
     at: Option<f64>,
     current: Option<f64>,
+    /// The time of the timeline.
+    timeline: Option<f64>,
+    is_percent: bool,
     order: (u8, usize, u64),
 }
 
 impl Objects {
     pub fn trace(&self, tracer: &mut Tracer) {
-        self.known.borrow().values().for_each(|(_, object)| tracer.value(*object));
+        let loose = self.loose.borrow();
+        for (key, (_, object)) in &*self.known.borrow() {
+            if tracer.is_partial() || !loose.contains(key) {
+                tracer.value(*object);
+            }
+        }
+        if tracer.is_partial() {
+            self.lines.borrow().iter().for_each(|(_, object)| tracer.object(*object));
+        }
         self.waiting.borrow().iter().for_each(|told| tracer.value(told.animation));
+    }
+
+    /// Finds animations that go on only if something outside of any document
+    /// scrolls, and that would change nothing in one. Whoever has these elements
+    /// can get to them, but nobody else. Nothing is known without a `document`.
+    pub fn sort_out(&self, document: Option<&Document>, found: &mut Loose) {
+        let mut loose = self.loose.borrow_mut();
+        loose.clear();
+        let Some(document) = document else { return };
+        for (key, (handle, object)) in &*self.known.borrow() {
+            let animation = handle.borrow();
+            let Some(line) = animation.line() else { continue };
+            let nodes = [line.node(), animation.target.map(|(node, _)| node)];
+            // The page can always be scrolled.
+            let is_page = matches!(line.kind, LineKind::Scroll(LineSource::Root, _));
+            if is_page || nodes.iter().flatten().any(|node| document.is_connected(*node)) {
+                continue;
+            }
+            loose.insert(*key);
+            for node in nodes.into_iter().flatten() {
+                found.entry(node).or_default().push(*object);
+            }
+        }
+    }
+
+    pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
+        self.lines.borrow_mut().retain(|(_, object)| is_live(*object));
+        self.known.borrow_mut().retain(|_, (handle, object)| {
+            let is_used = object.as_object().is_none_or(is_live);
+            if !is_used {
+                self.unused.borrow_mut().push(handle.clone());
+            }
+            is_used
+        });
     }
 
     fn find(&self, handle: &Handle) -> Option<Value> {
@@ -98,6 +154,10 @@ fn object_of(cx: &mut Cx, handle: &Handle) -> JsResult {
 /// <https://drafts.csswg.org/web-animations/#update-animations-and-send-events>
 pub fn run_frame(cx: &mut Cx, now: f64) {
     let window = cx.window();
+    if let Some(animations) = window.view.animations() {
+        let unused = window.animations.unused.take();
+        unused.iter().for_each(|handle| animations.borrow_mut().let_go(handle));
+    }
     let mut happened = window.view.animate(now);
     let Some(animations) = window.view.animations() else { return };
     let news = animations.borrow_mut().take_news();
@@ -161,8 +221,11 @@ fn send(cx: &mut Cx, window: &Window, happened: Vec<Event>) {
         match sent {
             Sent::Styled(event) => send_styled(cx, &event),
             Sent::Told(told) => {
-                let time = |time: Option<f64>| time.map_or(Value::Null, Value::from);
-                let fields = [("currentTime", time(told.current)), ("timelineTime", time(told.at))];
+                let mut times = [told.current, told.timeline].into_iter();
+                let mut time = || timeline::time(cx, times.next().flatten(), told.is_percent);
+                let (Ok(current), Ok(timeline)) = (time(), time()) else { continue };
+                cx.hold(&[current, timeline]);
+                let fields = [("currentTime", current), ("timelineTime", timeline)];
                 let event = events::create(cx, "AnimationPlaybackEvent", told.kind, [false; 3], &fields);
                 events::dispatch(cx, told.animation, event);
             }
@@ -315,49 +378,6 @@ fn part(cx: &mut Cx, name: Option<Value>) -> JsResult<Option<PseudoElement>> {
         }
     }
 }
-
-// Timelines.
-
-/// A timeline that starts at some time of the document.
-struct Line {
-    origin: f64,
-}
-
-impl State for Line {}
-
-/// `document.timeline`
-pub fn timeline(cx: &mut Cx) -> JsResult {
-    cx.cached("timeline", |cx| cx.create("DocumentTimeline", Line { origin: 0.0 }))
-}
-
-/// The timeline of this window's document.
-fn own_timeline(cx: &mut Cx) -> JsResult {
-    let document = cx.window().document.get();
-    let document = cx.wrap(document)?;
-    let this = std::mem::replace(&mut cx.this, document);
-    let line = timeline(cx);
-    cx.this = this;
-    line
-}
-
-pub const TIMELINE: Interface = interface("AnimationTimeline").members(&[
-    Get("currentTime", |cx| {
-        let origin = cx.state::<Line>()?.origin;
-        let window = cx.window();
-        with(cx, &window, |animations| (animations.now() - origin).into())
-    }),
-    Get("duration", |_| Ok(Value::Null)),
-]);
-
-pub const DOCUMENT_TIMELINE: Interface =
-    interface("DocumentTimeline").extends("AnimationTimeline").constructor(0, |cx| {
-        let options = cx.dict(0)?;
-        let origin = match cx.member(options, "originTime")? {
-            Some(origin) => cx.finite(origin)?,
-            None => 0.0,
-        };
-        cx.construct(Line { origin })
-    });
 
 // Elements, and trees of them.
 

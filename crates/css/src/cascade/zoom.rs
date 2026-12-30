@@ -8,6 +8,7 @@ use crate::values::background::{BackgroundSize, BackgroundStyle};
 use crate::values::decoration::Thickness;
 use crate::values::grid::GridStyle;
 use crate::values::inline::Shift;
+use crate::values::motion::MotionStyle;
 use crate::values::scroll::ScrollStyle;
 use crate::values::shape::FlowShape;
 use crate::values::text::TabSize;
@@ -196,6 +197,9 @@ impl ComputedStyle {
             for track in grid.auto_columns.iter_mut().chain(&mut grid.auto_rows) {
                 *track = track.map(&length);
             }
+        }
+        if let Some(motion) = &mut style.motion {
+            MotionStyle::zoom(motion, by);
         }
         if *style.scroll != ScrollStyle::default() {
             let scroll = Rc::make_mut(&mut style.scroll);

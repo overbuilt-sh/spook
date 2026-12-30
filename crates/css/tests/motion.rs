@@ -966,3 +966,73 @@ fn motion_is_written_out() {
     assert_eq!(page.text("p", "animation"), "1s a");
     assert_eq!(page.text("i", "animation"), "none");
 }
+
+#[test]
+fn timelines_are_written_out() {
+    let is =
+        |name: &str, from: &str, to: &str| assert_eq!(value_text(name, from).as_deref(), Some(to), "{from}");
+    is("animation-timeline", "AUTO, none, --Own", "auto, none, --Own");
+    is("animation-timeline", "scroll(block nearest)", "scroll()");
+    is("animation-timeline", "scroll(y root)", "scroll(root y)");
+    is("animation-timeline", "scroll(inline self)", "scroll(self inline)");
+    is("animation-timeline", "view(1px 2px y)", "view(y 1px 2px)");
+    is("animation-timeline", "view(auto auto)", "view()");
+    is("animation-timeline", "view(3px 3px)", "view(3px)");
+    is("scroll-timeline-axis", "block, X", "block, x");
+    is("scroll-timeline", "--a block, --b x", "--a, --b x");
+    is("view-timeline", "--a inline 1px auto", "--a inline 1px auto");
+    is("view-timeline-inset", "auto auto, 1px 2px", "auto, 1px 2px");
+    is("timeline-scope", "--a, --B", "--a, --B");
+    is("timeline-scope", "all", "all");
+    is("animation-range", "normal normal", "normal");
+    is("animation-range", "entry 0% entry 100%", "entry");
+    is("animation-range", "entry 10% exit 20px", "entry 10% exit 20px");
+    is("animation-range", "0% 100%", "0%");
+    is("animation-range-start", "cover 0%", "cover");
+    is("animation-range-end", "cover 100%", "cover");
+    is("animation-range-end", "cover 0%", "cover 0%");
+    for (name, value) in [
+        ("animation-timeline", "own"),
+        ("animation-timeline", "scroll(root root)"),
+        ("animation-timeline", "scroll(1px)"),
+        ("animation-timeline", "view(x y)"),
+        ("animation-timeline", "view(1px 2px 3px)"),
+        ("animation", "1s a scroll()"),
+        ("scroll-timeline-name", "auto"),
+        ("scroll-timeline", "x --a"),
+        ("timeline-scope", "all, --a"),
+        ("timeline-scope", "none, --a"),
+        ("animation-range", "normal entry 1% 2% 3%"),
+        ("animation-range-start", "entry exit"),
+        ("view-timeline-inset", "1px 2px 3px"),
+    ] {
+        assert_eq!(value_text(name, value), None, "{name}: {value}");
+    }
+}
+
+#[test]
+fn timelines_are_computed() {
+    let page = Page::new(
+        "p { font-size: 10px; view-timeline: --a x 2em 10%; animation: 1s a;
+             animation-timeline: view(1em); animation-range: entry 3em exit calc(10% + 1em) }
+         i { animation-timeline: scroll(); animation: 1s a; scroll-timeline-name: --a, --b }
+         b { zoom: 2; animation-range-start: 5px; view-timeline-inset: 3px }",
+        "<p></p><i></i><b></b>",
+    );
+    assert_eq!(page.text("p", "view-timeline"), "--a x 20px 10%");
+    assert_eq!(page.text("p", "animation-timeline"), "view(10px)");
+    assert_eq!(page.text("p", "animation-range-start"), "entry 30px");
+    assert_eq!(page.text("p", "animation-range-end"), "exit calc(10% + 10px)");
+    // There is no way to say this in one.
+    assert_eq!(page.text("p", "animation"), "");
+    // The shorthand goes back to the time of the document.
+    assert_eq!(page.text("i", "animation-timeline"), "auto");
+    assert_eq!(page.text("i", "scroll-timeline"), "");
+    // None of these are inherited.
+    assert_eq!(page.text("body", "view-timeline-name"), "none");
+    let node = page.node("b");
+    let style = page.styles.map().get(&node).unwrap().without_zoom();
+    assert_eq!(style.value_text("animation-range-start").unwrap(), "5px");
+    assert_eq!(style.value_text("view-timeline-inset").unwrap(), "3px");
+    assert_eq!(page.text("b", "view-timeline-inset"), "6px");
+}

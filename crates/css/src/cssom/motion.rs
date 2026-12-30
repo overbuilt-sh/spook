@@ -3,9 +3,9 @@
 use super::{declarations_for, list, number, quoted, write_ident};
 use crate::values::easing::{Easing, Jump};
 use crate::values::motion::{
-    BEHAVIORS, COMPOSITES, DIRECTIONS, FILLS, MotionPart, MotionStyle, MotionValues, STATES, TIMELINES,
-    Target, cycled,
+    BEHAVIORS, COMPOSITES, DIRECTIONS, FILLS, MotionPart, MotionStyle, MotionValues, STATES, Target, cycled,
 };
+use crate::values::timeline::{self, Scope, Timeline};
 use crate::values::{Declaration, Longhand, Value};
 
 pub fn easing(easing: &Easing) -> String {
@@ -71,7 +71,6 @@ pub fn text(part: MotionPart, values: &MotionValues) -> String {
         MotionValues::Flags(all) => {
             let words = match part {
                 MotionPart::State => &STATES,
-                MotionPart::Timeline => &TIMELINES,
                 _ => &BEHAVIORS,
             };
             list(all, |value| word(words, value))
@@ -80,12 +79,60 @@ pub fn text(part: MotionPart, values: &MotionValues) -> String {
             Target::All => "all".to_owned(),
             Target::Named(name) => ident(name),
         }),
+        MotionValues::Timelines(all) => list(all, |value| timeline::timeline_text(value, ident)),
+        MotionValues::Ranges(all) => {
+            let usual = if part == MotionPart::RangeEnd { 100.0 } else { 0.0 };
+            list(all, |edge| timeline::range_edge_text(edge, usual))
+        }
+        MotionValues::Axes(all) => list(all, |axis| timeline::axis_text(*axis).to_owned()),
+        MotionValues::Insets(all) => list(all, timeline::inset_text),
+        MotionValues::Scope(Scope::None) => "none".to_owned(),
+        MotionValues::Scope(Scope::All) => "all".to_owned(),
+        MotionValues::Scope(Scope::Names(names)) => list(&**names, |name| ident(name)),
     }
+}
+
+/// The value of `animation-range`, `scroll-timeline` or `view-timeline`. Empty
+/// if the lists do not go together.
+fn timeline_shorthand_text(style: &MotionStyle, parts: &[MotionPart]) -> String {
+    let values: Vec<_> = parts.iter().map(|part| style.get(*part)).collect();
+    let items: Vec<String> = match &values[..] {
+        [MotionValues::Ranges(starts), MotionValues::Ranges(ends)] if starts.len() == ends.len() => {
+            starts.iter().zip(ends).map(|(start, end)| timeline::range_text(start, end)).collect()
+        }
+        [MotionValues::Names(names), MotionValues::Axes(axes), rest @ ..] if names.len() == axes.len() => {
+            let insets = match rest {
+                [MotionValues::Insets(insets)] if insets.len() == names.len() => insets.clone(),
+                [] => vec![Default::default(); names.len()],
+                _ => return String::new(),
+            };
+            let one = |((own, axis), inset): ((&_, &_), &_)| {
+                let mut words = vec![name(own)];
+                words.extend(timeline::axis_and_inset_text(*axis, inset));
+                words.join(" ")
+            };
+            names.iter().zip(axes).zip(&insets).map(one).collect()
+        }
+        _ => Vec::new(),
+    };
+    items.join(", ")
+}
+
+/// Whether a property, named without `-webkit-`, is one of those in here.
+pub fn has(name: &str) -> bool {
+    name.starts_with("animation")
+        || name.starts_with("transition")
+        || name.starts_with("scroll-timeline")
+        || name.starts_with("view-timeline")
+        || name == "timeline-scope"
 }
 
 /// The value of `animation` or `transition`, which says nothing that would be so
 /// anyway. Empty if the lists do not go together.
 pub fn shorthand_text(style: &MotionStyle, parts: &[MotionPart]) -> String {
+    if !parts.contains(&MotionPart::Name) && !parts.contains(&MotionPart::TransitionProperty) {
+        return timeline_shorthand_text(style, parts);
+    }
     let usual = MotionStyle::default();
     let is_transition = parts.contains(&MotionPart::TransitionProperty);
     let count = if is_transition { style.targets.len() } else { style.names.len() };
@@ -95,7 +142,10 @@ pub fn shorthand_text(style: &MotionStyle, parts: &[MotionPart]) -> String {
     let mut items: Vec<Vec<String>> = vec![Vec::new(); count];
     for part in parts {
         let values = style.get(*part);
-        let is_apart = matches!(part, MotionPart::Composition | MotionPart::Timeline);
+        let is_apart = matches!(
+            part,
+            MotionPart::Composition | MotionPart::Timeline | MotionPart::RangeStart | MotionPart::RangeEnd
+        );
         if is_apart {
             // There is no way to say this.
             if values != usual.get(*part) {
@@ -137,7 +187,12 @@ pub fn part_names(shorthand: &str) -> Option<&'static [&'static str]> {
             "animation-name",
             "animation-composition",
             "animation-timeline",
+            "animation-range-start",
+            "animation-range-end",
         ]),
+        "animation-range" => Some(&["animation-range-start", "animation-range-end"]),
+        "scroll-timeline" => Some(&["scroll-timeline-name", "scroll-timeline-axis"]),
+        "view-timeline" => Some(&["view-timeline-name", "view-timeline-axis", "view-timeline-inset"]),
         "transition" => Some(&[
             "transition-property",
             "transition-duration",
@@ -192,7 +247,7 @@ pub fn specified(name: &str, written: String, declarations: &[Declaration]) -> S
         parts.push(part);
     }
     match (name, &parts[..]) {
-        ("animation" | "transition", _) => shorthand_text(&style, &parts),
+        _ if parts.len() > 1 => shorthand_text(&style, &parts),
         (
             _,
             [
@@ -212,13 +267,16 @@ pub fn computed(style: &MotionStyle, name: &str) -> Option<String> {
     match name {
         "animation" => return Some(shorthand_text(style, &MotionPart::ANIMATION)),
         "transition" => return Some(shorthand_text(style, &MotionPart::TRANSITION)),
+        "animation-range" => return Some(shorthand_text(style, &MotionPart::RANGE)),
+        "scroll-timeline" => return Some(shorthand_text(style, &MotionPart::SCROLL_TIMELINE)),
+        "view-timeline" => return Some(shorthand_text(style, &MotionPart::VIEW_TIMELINE)),
         _ => {}
     }
     let part = MotionPart::from_name(name)?;
     let mut values = style.get(part);
     // For the time of the document `auto` means that it takes none.
     if let MotionValues::Times(times) = &mut values
-        && style.timelines == [true]
+        && style.timelines == [Timeline::Auto]
     {
         times.iter_mut().for_each(|time| _ = time.get_or_insert(0.0));
     }

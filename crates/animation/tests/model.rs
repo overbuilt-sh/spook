@@ -1,8 +1,11 @@
 //! Animations as time goes on, without a page.
 
-use spook_animation::{Animations, Content, EventKind, Phase, PlayState, Timing, Watch};
+use spook_animation::{
+    Animations, Clock, Content, EventKind, Line, LineKind, LineSource, Phase, Place, PlayState, Timing, Watch,
+};
 use spook_css::easing::Easing;
 use spook_css::motion::{Composite, Fill};
+use spook_css::timeline::Axis;
 
 fn playing(animations: &mut Animations, duration: f64) -> spook_animation::Handle {
     let timing = Timing { duration, ..Timing::default() };
@@ -53,6 +56,30 @@ fn only_what_goes_on_needs_frames() {
         animations.take_news();
     }
     assert!(animations.next_change(true, &|_| Watch::Closely).is_none());
+}
+
+#[test]
+fn only_scrolling_moves_what_follows_it() {
+    let mut animations = Animations::default();
+    let handle = playing(&mut animations, 50.0);
+    let line = Line::new(LineKind::Scroll(LineSource::Root, Axis::Block), false);
+    animations.change(&handle, |animation, now| animation.set_timeline(Clock::Line(line.clone()), now));
+    let mut time = 0.0;
+    let mut step = |at: Option<f64>| {
+        line.set_place(at.map(|at| Place { at, limits: [0.0, 200.0], subject: None }), false);
+        time += 10.0;
+        animations.advance(time);
+        animations.take_news();
+        assert!(animations.next_change(true, &|_| Watch::Closely).is_none(), "{at:?}");
+        let animation = handle.borrow();
+        (animation.current_time(time), animation.play_state(time), animation.is_pending())
+    };
+    // It waits for something to scroll.
+    assert_eq!(step(None), (None, PlayState::Running, true));
+    assert_eq!(step(Some(100.0)), (Some(50.0), PlayState::Running, false));
+    assert_eq!(step(Some(200.0)), (Some(100.0), PlayState::Finished, false));
+    assert_eq!(step(Some(40.0)), (Some(20.0), PlayState::Running, false));
+    assert_eq!(step(None).0, None);
 }
 
 #[test]

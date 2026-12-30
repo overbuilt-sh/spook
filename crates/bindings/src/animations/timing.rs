@@ -7,11 +7,18 @@ use spook_css::motion::{DIRECTIONS, FILLS, Fill};
 use spook_js::{JsResult, ObjectId, Value};
 
 /// How an effect plays, with what the browser decides for `auto`.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Given {
     pub timing: Timing,
     pub has_duration: bool,
     pub has_fill: bool,
+}
+
+impl Default for Given {
+    fn default() -> Self {
+        let timing = Timing { is_auto: true, ..Timing::default() };
+        Self { timing, has_duration: false, has_fill: false }
+    }
 }
 
 pub fn easing(cx: &mut Cx, text: &str) -> JsResult<Easing> {
@@ -48,10 +55,11 @@ pub fn read(cx: &mut Cx, options: Option<ObjectId>, given: &mut Given) -> JsResu
             if cx.text(duration)? != "auto" {
                 return cx.type_error("The duration is neither a number nor \"auto\"");
             }
-            (timing.duration, new.has_duration) = (0.0, false);
+            timing.duration = 0.0;
+            (timing.is_auto, new.has_duration) = (true, false);
         } else {
             timing.duration = positive(cx, duration)?;
-            new.has_duration = true;
+            (timing.is_auto, new.has_duration) = (false, true);
         }
     }
     let curve = cx.member_string(options, "easing")?;

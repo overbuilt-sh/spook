@@ -22,6 +22,8 @@ pub use value::{
     CSS_STYLE_VALUE, CSSIMAGE_VALUE, CSSKEYWORD_VALUE, CSSUNPARSED_VALUE, CSSVARIABLE_REFERENCE_VALUE,
 };
 
+pub(crate) use numeric::{converted, from_math_expr, new_unit, numeric_of};
+
 use crate::webidl::Cx;
 use spook_css::typed::{MAX_COMPONENTS, MAX_TEXT_BYTES};
 use spook_js::{JsResult, Value};
