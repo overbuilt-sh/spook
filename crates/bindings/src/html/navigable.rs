@@ -481,6 +481,7 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     if navigable.is_closed.replace(true) {
         return;
     }
+    session::discard_frame(cx, navigable);
     navigable.entries.forget_edits();
     if let Some(window) = navigable.window() {
         navigation::gone(cx, &window);

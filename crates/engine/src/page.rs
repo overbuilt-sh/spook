@@ -840,6 +840,9 @@ impl Page {
                         self.update_history();
                     }
                 }
+                Wanted::ForgetInside { steps, .. } => {
+                    self.forget_inside(&steps);
+                }
                 Wanted::Traverse(by) => {
                     let target = isize::try_from(by).ok().and_then(|by| self.current.checked_add_signed(by));
                     if let Some(target) = target.filter(|target| *target < self.history.len()) {
@@ -1052,6 +1055,29 @@ impl Page {
                 request: self.shown.view.viewport_requests.get(),
                 until: None,
             });
+        }
+        self.update_history();
+    }
+
+    fn forget_inside(&mut self, steps: &[u64]) {
+        let mut removed = Vec::new();
+        let mut index = 0;
+        self.history.retain(|entry| {
+            // Keep the oldest retained position and every top-level visit.
+            let discard = index != 0
+                && entry.place.document == self.shown.id
+                && entry.step != entry.place.step
+                && steps.binary_search(&entry.step).is_ok();
+            if discard {
+                removed.push(index);
+            }
+            index += 1;
+            !discard
+        });
+        let adjust = |at| at - removed.partition_point(|&i| i <= at);
+        self.current = adjust(self.current);
+        if let Some(Navigation { kind: NavigationKind::Traverse(index), .. }) = &mut self.loading {
+            *index = adjust(*index);
         }
         self.update_history();
     }

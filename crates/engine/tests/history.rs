@@ -332,6 +332,85 @@ fn child_history_checks_the_effective_origin_even_at_the_same_url() {
 }
 
 #[test]
+fn back_skips_removed_frame_steps_and_keeps_the_replacement() {
+    let mut page = load("/top");
+    page.evaluate(
+        "history.pushState('parent', '', '/parent');
+         const frame = document.createElement('iframe');
+         frame.src = '/old'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/old");
+    page.wait();
+    let replace = "
+        const h = frame.contentWindow.history;
+        h.pushState(1, '', '#one'); h.pushState(2, '', '#two');
+        const replacement = document.createElement('iframe');
+        replacement.src = '/new'; frame.replaceWith(replacement);
+        history.length";
+    assert_eq!(page.evaluate(replace).as_deref(), Ok("2"));
+    expect(&mut page, "replacement.contentDocument.title", "/new");
+    page.wait();
+    let state = "[location.pathname, replacement.contentDocument.title, history.length].join()";
+    page.go_back();
+    expect(&mut page, state, "/top,/new,2");
+    page.go_forward();
+    expect(&mut page, state, "/parent,/new,2");
+    assert!(!page.can_go_forward());
+}
+
+#[test]
+fn removing_a_frame_prunes_forward_steps_without_losing_a_sibling_visit() {
+    let mut page = load("/top");
+    page.evaluate(
+        "function add(path) {
+            const f = document.createElement('iframe');
+            f.src = path; document.body.append(f); return f;
+         }
+         const a = add('/a'), b = add('/b'); 0",
+    )
+    .unwrap();
+    expect(&mut page, "[a.contentDocument.title, b.contentDocument.title].join()", "/a,/b");
+    page.wait();
+    page.evaluate(
+        "a.contentWindow.history.pushState(1, '', '#one');
+         b.contentWindow.history.pushState(2, '', '#two');
+         a.contentWindow.history.pushState(3, '', '#three'); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    expect(&mut page, "a.contentWindow.location.hash", "#one");
+    assert_eq!(page.evaluate("a.remove(); history.length").as_deref(), Ok("2"));
+    page.wait();
+    assert!(!page.can_go_forward());
+    page.go_back();
+    expect(&mut page, "b.contentWindow.location.hash", "");
+    assert!(!page.can_go_back());
+    page.go_forward();
+    expect(&mut page, "b.contentWindow.location.hash", "#two");
+}
+
+#[test]
+fn an_opened_window_drops_its_removed_frame_steps_independently() {
+    let mut page = open_child(with_form(""));
+    page.evaluate(
+        "child.history.pushState(1, '', '#parent');
+         const frame = child.document.createElement('iframe');
+         frame.src = '/nested'; child.document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/nested");
+    page.wait();
+    page.evaluate(
+        "frame.contentWindow.history.pushState(2, '', '#nested');
+         frame.remove(); child.history.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "[child.location.hash, child.history.length, history.length].join()", ",2,1");
+}
+
+#[test]
 fn clearing_a_fragment_keeps_the_live_page_and_its_history() {
     let mut page = load("/edit?q=1");
     let setup = "const original=document, draft=document.createElement('input');
