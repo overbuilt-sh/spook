@@ -145,6 +145,36 @@ fn resetting_a_form_clears_file_selection_without_changing_prior_snapshots() {
 }
 
 #[test]
+fn shared_upload_keeps_the_picked_file_after_reset_and_type_changes() {
+    let (mut page, _) = page(None);
+    page.load_html(
+        "<body style=margin:0><form id=f><input type=file id=source name=doc
+         style='display:block;width:200px;height:40px'></form><input type=file id=other required>",
+        None,
+    );
+    page.wait();
+    page.click(100.0, 20.0);
+    assert!(page.file_request().is_some());
+    page.give_files(vec![ChosenFile {
+        name: "receipt.txt".into(),
+        kind: "text/plain".into(),
+        bytes: b"order".to_vec(),
+        modified: 8.0,
+    }]);
+    let check = "const picked = source.files, file = picked[0];
+        other.files = picked;
+        const copy = other.cloneNode(), data = new FormData(f);
+        f.reset();
+        const same = other.files === picked && other.files[0] === file && other.validity.valid;
+        other.type = 'text';
+        other.type = 'file';
+        [source.files.length, same, data.get('doc') === file, data.get('doc').size,
+         copy.files.length, copy.value, copy.validity.valueMissing,
+         other.files.length, other.value, other.validity.valueMissing].join()";
+    assert_eq!(page.evaluate(check).unwrap(), "0,true,true,5,0,,true,0,,true");
+}
+
+#[test]
 fn chosen_files_are_read_and_sent() {
     const SOURCE: &str = "<body style=margin:0><form><input type=file name=f multiple accept='.TXT, image/*'
         style='display:block;width:200px;height:40px'></form><script>

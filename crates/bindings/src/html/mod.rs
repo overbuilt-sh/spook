@@ -297,6 +297,10 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
     if name == "type" && old != new && html_name(cx, node) == "input" {
         cx.world.input.forget_edits(node);
+        let file = |kind: Option<&str>| kind.is_some_and(|k| k.eq_ignore_ascii_case("file"));
+        if file(old) != file(new) {
+            files::type_changed(cx, node);
+        }
     }
     if let Some(kind) = name.strip_prefix("on") {
         handlers::attribute_changed(cx, node, kind, new);

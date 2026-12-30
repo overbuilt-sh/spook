@@ -1,0 +1,121 @@
+//! The form entry list, including the submitter and files it was built with.
+
+mod common;
+use common::Page;
+
+#[test]
+fn form_data_rejects_invalid_submitters_before_running_listeners() {
+    let mut page = Page::new(
+        "<button id=outside form=f name=action value=save></button>\
+         <form id=f><input id=textbox name=city value=Paris><input type=submit id=send name=s value=go>\
+         <input type=image id=picture name=at><button type=button id=plain></button>\
+         <button type=reset id=undo></button></form><form><button id=other></button></form>",
+        &[],
+    );
+    let log = page.run(
+        "let calls = 0;
+         f.addEventListener('formdata', () => calls++);
+         function read(who) {
+           try { return new URLSearchParams(new FormData(f, who)).toString() }
+           catch (e) { return e.name }
+         }
+         console.log(read(textbox), read(plain), read(undo), read(other), calls);
+         console.log(read(outside), read(send), read(picture));
+         outside.disabled = true;
+         console.log(read(outside), read(null), calls);
+         const detached = outside;
+         detached.remove();
+         console.log(read(detached), calls);",
+    );
+    assert_eq!(
+        log,
+        "TypeError TypeError TypeError NotFoundError 0\n\
+         action=save&city=Paris city=Paris&s=go city=Paris&at.x=0&at.y=0\n\
+         city=Paris city=Paris 5\nNotFoundError 5"
+    );
+}
+
+#[test]
+fn form_data_uses_utf8_except_during_actual_submission() {
+    let mut page =
+        Page::new("<form id=f accept-charset=windows-1252><input type=hidden name=_charset_></form>", &[]);
+    let log = page.run(
+        "f.addEventListener('formdata', e => console.log(e.formData.get('_charset_')));
+         console.log(new FormData(f).get('_charset_'));
+         f.submit();",
+    );
+    assert_eq!(log, "UTF-8\nUTF-8\nwindows-1252");
+}
+
+#[test]
+fn form_data_shares_a_selection_but_keeps_its_own_entries() {
+    let mut page = Page::new(
+        "<form id=f><input type=file name=a id=first required></form>\
+         <input type=file id=second required><input id=textbox value=initial>",
+        &[],
+    );
+    let log = page.run(
+        "const dt = new DataTransfer(), list = dt.files;
+         const file = new File(['order'], 'order.txt');
+         const bad = value => { try { first.files = value } catch (e) { return e.name } };
+         first.files = second.files = list;
+         dt.items.add(file);
+         dt.setData('text/plain', 'description');
+         first.files = null;
+         console.log(first.files === list, dt.files === list, list[0] === file, first.validity.valid);
+         console.log(bad([]), bad([file]), first.files === second.files);
+         const data = new FormData(f), copy = first.cloneNode();
+         console.log(data.get('a') === file, copy.files.length, copy.value === '', copy.validity.valid);
+         f.reset();
+         console.log(first.files.length, second.files === list, second.files[0] === file);
+         dt.items.remove(0);
+         console.log(list.length, second.files.length, second.validity.valueMissing, data.get('a') === file);
+         dt.items.add(file);
+         second.type = 'text';
+         second.type = 'file';
+         console.log(second.files.length, second.value === '', list.length);
+         dt.items.clear();
+         console.log(list.length, data.get('a').size);
+         textbox.value = 'edited';
+         textbox.type = 'file';
+         textbox.type = 'text';
+         console.log(textbox.value);
+         textbox.defaultValue = 'new';
+         console.log(textbox.value);",
+    );
+    assert_eq!(
+        log,
+        "true true true true\nTypeError TypeError true\ntrue 0 true false\n0 true true\n\
+         0 0 true true\n0 true 1\n0 5\ninitial\nnew"
+    );
+}
+
+#[test]
+fn form_data_files_live_only_as_long_as_the_selection_or_snapshot() {
+    let mut page = Page::new("<form id=f><input type=file name=doc id=upload></form>", &[]);
+    let log = page.run(
+        "function select(input) {
+           const dt = new DataTransfer(), file = new File(['order'], 'receipt.txt');
+           dt.items.add(file);
+           input.files = dt.files;
+           return [new WeakRef(file), new WeakRef(dt.files)];
+         }
+         const [file, list] = select(upload);
+         const [gone, unused] = select(upload.cloneNode());",
+    );
+    assert_eq!(log, "");
+    page.vm.collect_garbage();
+    let log = page.run(
+        "console.log(file.deref()?.name, list.deref() === upload.files, gone.deref(), unused.deref());
+         let saved = new FormData(f);
+         upload.value = '';",
+    );
+    assert_eq!(log, "receipt.txt true undefined undefined");
+    page.vm.collect_garbage();
+    assert_eq!(
+        page.run("console.log(file.deref() === saved.get('doc'), list.deref()); saved = null;"),
+        "true undefined"
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("!file.deref()"), "true");
+}
