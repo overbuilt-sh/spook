@@ -259,7 +259,8 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
         && super::is_shown(cx, node)
     {
         let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
-        let target = target_of(cx, node, None);
+        let own = mutation::attr(cx, node, "target").filter(|target| !target.is_empty());
+        let target = target_of(cx, node, own);
         let rel = mutation::attr(cx, node, "rel").unwrap_or_default().to_ascii_lowercase();
         let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
         let is_apart = has("noopener") || has("noreferrer");
@@ -300,8 +301,8 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
 /// The name of the window that a link or form is for:
 /// <https://html.spec.whatwg.org/multipage/semantics.html#get-an-element's-target>
 pub fn target_of(cx: &Cx, node: NodeId, own: Option<String>) -> String {
-    // One that is empty is as good as none, as in other browsers.
-    let own = own.or_else(|| mutation::attr(cx, node, "target")).filter(|target| !target.is_empty());
+    // An explicit empty formtarget selects the current window, even when
+    // the document supplies a base target.
     let target = own.or_else(|| {
         let document = cx.world.document.borrow();
         let mut all = document.descendants(document.owner(node)).filter_map(|n| document.element(n));

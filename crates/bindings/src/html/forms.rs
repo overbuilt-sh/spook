@@ -209,12 +209,14 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     let charset = form_data::charset_of(cx, form);
     let Some(entries) = form_data::entry_list(cx, form, submitter, charset) else { return };
+    // Both submit and formdata listeners can change the button's type.
+    // Keep the original event source and entries, but read overrides only
+    // from an element that is still a submit button at navigation time.
+    let button = submitter.filter(|node| is_submit_button(&cx.world.document.borrow(), *node));
     let choose = |own: &str, of_form: &str| {
-        let value =
-            submitter.and_then(|n| mutation::attr(cx, n, own)).or_else(|| mutation::attr(cx, form, of_form));
-        value.unwrap_or_default()
+        button.and_then(|n| mutation::attr(cx, n, own)).or_else(|| mutation::attr(cx, form, of_form))
     };
-    let method = choose("formmethod", "method").to_ascii_lowercase();
+    let method = choose("formmethod", "method").unwrap_or_default().to_ascii_lowercase();
     if method == "dialog" {
         let dialog = {
             let document = cx.world.document.borrow();
@@ -226,19 +228,22 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         }
         return;
     }
-    let action = choose("formaction", "action");
+    let action = choose("formaction", "action").unwrap_or_default();
     let url = if action.is_empty() {
         Some(cx.world.info(form).url.borrow().clone())
     } else {
         cx.world.resolve(form, &action)
     };
     let Some(mut url) = url else { return };
-    let own = submitter.and_then(|n| mutation::attr(cx, n, "formtarget"));
-    let target = super::activation::target_of(cx, form, own);
+    let target = super::activation::target_of(cx, form, choose("formtarget", "target"));
+    let rel = mutation::attr(cx, form, "rel").unwrap_or_default();
+    let has = |name: &str| rel.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case(name));
+    let is_apart = has("noopener") || has("noreferrer");
+    let has_opener = !is_apart && (has("opener") || !target.eq_ignore_ascii_case("_blank"));
     let window = cx.world.window_for(form).unwrap_or_else(|| cx.window());
     let element = submitter.or(Some(form));
     let reason = Cause { is_by_user: cx.world.input.is_by_user.get(), element };
-    let chosen = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, true, Some(&url)));
+    let chosen = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, has_opener, Some(&url)));
     let Some((target, _)) = chosen else { return };
     let is_own = Rc::ptr_eq(&target, &window.navigable);
     let kind = Some(navigable::kind_for(cx, &target)).filter(|kind| is_own && *kind == Kind::Replace);
@@ -254,12 +259,7 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         return;
     }
     let client = cx.world.info(form).client();
-    let rel = mutation::attr(cx, form, "rel").unwrap_or_default().to_ascii_lowercase();
-    let referrer_policy = if rel.split_ascii_whitespace().any(|word| word == "noreferrer") {
-        ReferrerPolicy::NoReferrer
-    } else {
-        ReferrerPolicy::Unset
-    };
+    let referrer_policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
     if method != "post" || url.scheme() == "file" {
         url.set_query(Some(&form_data::to_query(cx, &entries, charset)));
         let mut request = Request::get(url, client);
@@ -270,7 +270,7 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         });
         return;
     }
-    let (body, kind) = match form_data::encoding_of(cx, form, submitter).as_str() {
+    let (body, kind) = match form_data::encoding_of(cx, form, button).as_str() {
         "multipart/form-data" => {
             let (body, boundary) = form_data::to_multipart(cx, &entries, charset);
             (body, format!("multipart/form-data; boundary={boundary}"))
