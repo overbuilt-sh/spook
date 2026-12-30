@@ -507,6 +507,8 @@ struct Shared {
 #[derive(Default)]
 struct Shown {
     now: Option<Arc<Picture>>,
+    media_time: Nanos,
+    presented: u64,
     /// How large it is shown.
     size: Option<[u32; 2]>,
     later: VecDeque<(Nanos, [u32; 2], Arc<Picture>)>,
@@ -519,12 +521,14 @@ impl Shown {
     fn advance(&mut self, time: Nanos) -> bool {
         let mut due = 0;
         while self.later.front().is_some_and(|(at, ..)| *at <= time) {
-            if let Some((_, size, picture)) = self.later.pop_front() {
+            if let Some((at, size, picture)) = self.later.pop_front() {
+                self.media_time = at;
                 (self.now, self.size) = (Some(picture), Some(size));
             }
             due += 1;
         }
         self.dropped += u64::saturating_sub(due, 1);
+        self.presented += u64::from(due > 0);
         due > 0
     }
 }
@@ -917,6 +921,14 @@ fn both(a: &[Range], b: &[Range]) -> Vec<Range> {
 pub struct Screen(Arc<Shared>);
 
 impl Screen {
+    /// Sequence number, presentation timestamp and decoded pixel dimensions.
+    /// Queued and dropped pictures do not count as presentations.
+    pub fn presentation(&self) -> Option<(u64, i64, [usize; 2])> {
+        let shown = lock(&self.0.shown);
+        let picture = shown.now.as_ref()?;
+        Some((shown.presented, shown.media_time, [picture.width, picture.height]))
+    }
+
     /// What is to be seen at some moment, which must not be long ago or far away.
     pub fn picture(&self, when: Instant) -> Option<Arc<Picture>> {
         let time = self.0.clock.now(when);
@@ -1640,7 +1652,7 @@ struct Aim {
     shown_at: Nanos,
     waiting: Vec<Decoded>,
     /// The last picture, in case nothing comes after it.
-    newest: Option<([u32; 2], Arc<Picture>)>,
+    newest: Option<(Nanos, [u32; 2], Arc<Picture>)>,
 }
 
 impl Seeing {
@@ -1726,8 +1738,8 @@ impl Seeing {
                     self.release(&mut aim, Nanos::MAX, is_file);
                     continue;
                 }
-                if let Some((size, picture)) = aim.newest.take().filter(|_| is_last) {
-                    self.show(picture, size, aim.jumps);
+                if let Some((time, size, picture)) = aim.newest.take().filter(|_| is_last) {
+                    self.show(picture, size, time, aim.jumps);
                     continue;
                 }
                 self.shared.wait(version, IDLE);
@@ -1790,9 +1802,9 @@ impl Seeing {
                 drop(state);
                 // The first one is there from the start, even if it begins later.
                 if end > aim.target || is_file && aim.target <= 0 {
-                    self.show(picture, size, aim.jumps);
+                    self.show(picture, size, time, aim.jumps);
                 } else {
-                    aim.newest = Some((size, picture));
+                    aim.newest = Some((time, size, picture));
                 }
                 continue;
             }
@@ -1808,13 +1820,15 @@ impl Seeing {
     }
 
     /// Shows the picture for where it is.
-    fn show(&self, picture: Arc<Picture>, size: [u32; 2], jumps: Option<u64>) {
+    fn show(&self, picture: Arc<Picture>, size: [u32; 2], time: Nanos, jumps: Option<u64>) {
         let is_right = self.shared.change(|state| {
             let is_right = jumps == Some(state.jumps);
             if is_right {
                 (state.has_picture, state.had_picture) = (true, true);
                 state.is_reading = true;
                 let mut shown = lock(&self.shared.shown);
+                shown.media_time = time;
+                shown.presented += 1;
                 (shown.now, shown.size) = (Some(picture), Some(size));
             }
             is_right

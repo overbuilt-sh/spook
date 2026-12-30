@@ -1191,7 +1191,7 @@ impl World {
         if self.document.borrow().has_animations() {
             crate::svg::smil::update(self);
         }
-        if !self.frames.borrow().is_empty() {
+        if !self.frames.borrow().is_empty() || self.players.wants_video_frame() {
             self.task(vm, crate::html::timers::run_frames);
         }
         if self.players.has_lazy() {
@@ -1276,7 +1276,9 @@ impl World {
             has_new |= !has_begun && !rendering::is_blocked(self, &window);
             has_any |= has_begun;
         }
-        has_new || has_any && !self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now())
+        has_new
+            || has_any && (!self.frames.borrow().is_empty() || self.players.wants_video_frame())
+            || self.smil.is_due(self.precise_now())
     }
 
     /// How long the animations of SVG can wait for a frame, unless they want
