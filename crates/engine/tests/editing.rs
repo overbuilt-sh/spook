@@ -37,6 +37,43 @@ fn press(page: &mut Page, key: &str, modifiers: Modifiers) {
     page.key_pressed(&Key { key: key.into(), modifiers, ..Key::default() });
 }
 
+#[test]
+fn word_deletion_reports_content_when_a_range_is_selected() {
+    let word = Modifiers {
+        alt: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    for html in [
+        "<div id=t contenteditable>hello world</div>",
+        "<textarea id=t>hello world</textarea>",
+        "<input id=t value='hello world'>",
+    ] {
+        for (key, direction) in [("Backspace", "Backward"), ("Delete", "Forward")] {
+            let mut page = load(&format!("{html}{SCRIPT}"));
+            run(
+                &mut page,
+                "t.focus(); const select=(a,b)=>t.isContentEditable ?
+                getSelection().setBaseAndExtent(t.firstChild,b,t.firstChild,a) :
+                t.setSelectionRange(a,b,'backward');select(6,8)",
+            );
+            press(&mut page, key, word);
+            assert_eq!(run(&mut page, "t.value ?? t.textContent"), "hello rld");
+            assert_eq!(
+                run(&mut page, "take()"),
+                format!("beforeinput deleteContent{direction},input deleteContent{direction}")
+            );
+            let offset = if key == "Backspace" { 9 } else { 0 };
+            run(&mut page, &format!("select({offset},{offset})"));
+            press(&mut page, key, word);
+            assert_eq!(
+                run(&mut page, "take()"),
+                format!("beforeinput deleteWord{direction},input deleteWord{direction}")
+            );
+        }
+    }
+}
+
 fn write(page: &mut Page, text: &str) {
     for letter in text.chars() {
         press(page, letter.encode_utf8(&mut [0; 4]), Modifiers::default());

@@ -454,7 +454,9 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     let document = cx.world.document.borrow().owner(host);
     let Some((start, end)) = selected(cx, document) else { return };
     let (start, end) = input::visible_selection(cx, (start, end));
-    let kind = match (step, forward) {
+    let is_caret = start == end;
+    // A modifier chooses the extent only when there is no selection.
+    let kind = match (if is_caret { step } else { TextStep::Letter }, forward) {
         (TextStep::Word, true) => "deleteWordForward",
         (TextStep::Word, false) => "deleteWordBackward",
         (TextStep::LineEnd, true) => "deleteSoftLineForward",
@@ -462,7 +464,6 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
         (_, true) => "deleteContentForward",
         (_, false) => "deleteContentBackward",
     };
-    let is_caret = start == end;
     let mut range = (start, end);
     if is_caret {
         let to = cx.view_of(start.0).text_step(start, step, forward);

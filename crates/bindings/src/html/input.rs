@@ -1654,7 +1654,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         "Backspace" | "Delete" => {
             let forward = key.key == "Delete";
             let (from, to) = deletion_range(&text, (start, end), key);
-            let kind = match (forward, by_word) {
+            let kind = match (forward, by_word && start == end) {
                 (true, true) => "deleteWordForward",
                 (true, false) => "deleteContentForward",
                 (false, true) => "deleteWordBackward",
