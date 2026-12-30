@@ -2502,3 +2502,11 @@ fn names_of_subgrids_fill_their_lines() {
     page.evaluate("s.style.gridTemplateColumns='subgrid repeat(2,[x]) [y]'").unwrap();
     assert_eq!(page.evaluate(read).unwrap(), "subgrid [x] [x] [y] [] []");
 }
+
+#[test]
+fn computed_grid_areas_and_flows_are_readable() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let read = "g.style.gridTemplateAreas='\"a a .\" \"a a b\"';g.style.gridAutoFlow='row dense';\
+                [getComputedStyle(g).gridTemplateAreas,getComputedStyle(g).gridAutoFlow].join('|')";
+    assert_eq!(page.evaluate(read).unwrap(), "\"a a .\" \"a a b\"|dense");
+}

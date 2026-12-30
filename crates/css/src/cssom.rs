@@ -257,6 +257,16 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
                 .collect::<Option<Vec<_>>>()?;
             Some(placement(&lines))
         }
+        "grid-template-areas" => match declarations {
+            [Declaration { value: Value::GridAreas(areas), .. }] => Some(grids::areas(areas)),
+            _ => None,
+        },
+        "grid-auto-flow" => match declarations {
+            [Declaration { value: Value::GridFlow { by_column, dense }, .. }] => {
+                Some(grids::flow(*by_column, *dense))
+            }
+            _ => None,
+        },
         "white-space" => {
             let (mut spaces, mut wraps, mut trim) = (Spaces::Collapse, true, WhiteSpaceTrim::NONE);
             for declaration in declarations {
@@ -1565,6 +1575,7 @@ impl ComputedStyle {
             "gap" => two(self.value_text("row-gap")?, self.value_text("column-gap")?),
             "grid-template-columns" => grids::template(&grid.columns),
             "grid-template-rows" => grids::template(&grid.rows),
+            "grid-template-areas" => grids::areas(&grid.areas),
             "grid-lanes-direction" => grid.lane_direction.text(),
             "grid-lanes-pack" => word(if grid.lane_dense { "dense" } else { "normal" }),
             "fit-tolerance" => match &grid.fit_tolerance {
@@ -1576,10 +1587,7 @@ impl ComputedStyle {
             "grid-auto-rows" if grid.auto_rows.is_empty() => word("auto"),
             "grid-auto-columns" => grid.auto_columns.iter().map(grids::track).collect::<Vec<_>>().join(" "),
             "grid-auto-rows" => grid.auto_rows.iter().map(grids::track).collect::<Vec<_>>().join(" "),
-            "grid-auto-flow" => {
-                let direction = if grid.by_column { "column" } else { "row" };
-                if grid.dense { format!("{direction} dense") } else { word(direction) }
-            }
+            "grid-auto-flow" => grids::flow(grid.by_column, grid.dense),
             "grid-area" => placement(&[&grid.row[0], &grid.column[0], &grid.row[1], &grid.column[1]]),
             "grid-row" => placement(&[&grid.row[0], &grid.row[1]]),
             "grid-column" => placement(&[&grid.column[0], &grid.column[1]]),
@@ -1677,7 +1685,7 @@ impl ComputedStyle {
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "perspective" | "resize" | "contain" | "grid-template-areas" | "float-reference" => "none",
+                "perspective" | "resize" | "contain" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
                 "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
                 | "column-count" | "column-width" => "auto",
@@ -1769,6 +1777,17 @@ mod tests {
         ];
         for value in invalid {
             assert_eq!(text(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn grid_areas_and_flows_are_written_in_one_way() {
+        let areas = |value| value_text("grid-template-areas", value);
+        assert_eq!(areas("'  a  \t b ' 'c ...'").as_deref(), Some("\"a b\" \"c .\""));
+        assert_eq!(areas("NONE").as_deref(), Some("none"));
+        assert_eq!(areas("inherit").as_deref(), Some("inherit"));
+        for (value, text) in [("row dense", "dense"), ("dense column", "column dense"), ("row", "row")] {
+            assert_eq!(value_text("grid-auto-flow", value).as_deref(), Some(text));
         }
     }
 }

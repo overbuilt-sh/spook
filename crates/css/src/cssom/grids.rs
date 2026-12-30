@@ -1,8 +1,8 @@
 //! Grid templates as text.
 
-use super::{length, number, write_ident};
+use super::{length, number, quoted, write_ident};
 use crate::values::LengthPercentage;
-use crate::values::grid::{Breadth, Template, Times, Track, Written};
+use crate::values::grid::{Areas, Breadth, Template, Times, Track, Written};
 use std::rc::Rc;
 
 pub fn track(track: &Track<LengthPercentage>) -> String {
@@ -59,4 +59,27 @@ pub fn template(template: &Template<LengthPercentage>) -> String {
         (None, true) => "none".to_owned(),
         (None, false) => text,
     }
+}
+
+pub fn areas(areas: &Areas) -> String {
+    if areas.rows == 0 {
+        return "none".to_owned();
+    }
+    let mut cells = vec![vec!["."; areas.columns]; areas.rows];
+    for area in &areas.named {
+        for row in &mut cells[area.rows[0]..area.rows[1]] {
+            row[area.columns[0]..area.columns[1]].fill(&area.name);
+        }
+    }
+    cells.iter().map(|row| quoted(&row.join(" "))).collect::<Vec<_>>().join(" ")
+}
+
+pub fn flow(by_column: bool, dense: bool) -> String {
+    match (by_column, dense) {
+        (false, false) => "row",
+        (false, true) => "dense",
+        (true, false) => "column",
+        (true, true) => "column dense",
+    }
+    .to_owned()
 }
