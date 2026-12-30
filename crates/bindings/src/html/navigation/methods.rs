@@ -72,7 +72,10 @@ fn objection(window: &Rc<Window>) -> Option<&'static str> {
 }
 
 fn info(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Value> {
-    Ok(cx.member(options, "info")?.unwrap_or_default())
+    let info = cx.member(options, "info")?.unwrap_or_default();
+    // State serialization can invoke getters before the tracker is installed.
+    cx.hold(&[info]);
+    Ok(info)
 }
 
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation-navigate>

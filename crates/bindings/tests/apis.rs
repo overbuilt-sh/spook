@@ -115,6 +115,47 @@ fn a_foreign_history_boundary_disposes_only_previously_visible_wrappers() {
 }
 
 #[test]
+fn interrupted_precommit_keeps_its_own_promises_and_cannot_finish_the_next_transition() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "const log = [], start = navigation.currentEntry;
+         let late, release, signal;
+         navigation.onnavigate = e => {
+             if (e.info === 'first') {
+                 signal = e.signal;
+                 e.intercept({precommitHandler:() => new Promise(r => late = r)});
+             } else {
+                 e.intercept({handler:() => new Promise(r => release = r)});
+             }
+         };
+         const result = navigation.navigate('#first',{info:'first'});
+         const weak = new WeakRef(navigation.transition);
+         for (const p of [result.committed,result.finished,
+                          navigation.transition.committed,navigation.transition.finished]) {
+             p.catch(error => log.push(error === signal.reason && error.name === 'AbortError'));
+         }",
+    );
+    page.vm.collect_garbage();
+    let pending = "weak.deref() === navigation.transition && navigation.currentEntry === start";
+    assert_eq!(page.eval(pending), "true");
+    page.run(
+        "const next = navigation.navigate('#next');
+         const winner = navigation.transition;
+         next.finished.then(entry => log.push(entry === navigation.currentEntry));
+         winner.finished.then(() => log.push('done'));
+         late()",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("log.join()"), "true,true,true,true");
+    assert_eq!(page.eval("navigation.transition === winner && winner.from === start"), "true");
+    page.run("release()");
+    assert_eq!(page.eval("log.join()"), "true,true,true,true,true,done");
+    assert_eq!(page.eval("navigation.transition === null && location.hash === '#next'"), "true");
+}
+
+#[test]
 fn navigation_state_survives_disposal_and_collection_as_a_fresh_clone() {
     common::STRESS.set(7);
     let mut page = Page::new("<!doctype html><body>", &[]);
