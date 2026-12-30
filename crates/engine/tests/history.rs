@@ -298,12 +298,13 @@ fn article_range_needs_a_visible_end_and_matching_suffix() {
     let url = serve(|path| {
         html(
             path,
-            "<div id='intro'>Start</div><div style='height:900px'></div>\
+            "<div style='height:120px'></div><div id='intro'>Start</div><div style='height:900px'></div>\
             <p>Chapter</p><p hidden>End here</p><p>End elsewhere</p>",
         )
     });
     let mut page = at(url.join("#intro:~:text=chapter,end,-here").unwrap());
-    expect(&mut page, "scrollY", "0");
+    // Distinguish ordinary anchor fallback from both no scroll and a text match.
+    expect(&mut page, "scrollY > 0 && document.getElementById('intro').getBoundingClientRect().top === 0", "true");
 }
 
 #[test]
