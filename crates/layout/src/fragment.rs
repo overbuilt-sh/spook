@@ -345,6 +345,8 @@ pub struct Scrolling {
 /// How a box was placed next to another one.
 #[derive(Clone, Debug)]
 pub struct Anchored {
+    /// Index in the declared fallback list, absent for the base placement.
+    pub fallback: Option<usize>,
     /// What it moves along with when that scrolls.
     pub anchor: Option<NodeId>,
     /// Whether it does so across and down.

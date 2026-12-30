@@ -868,10 +868,25 @@ impl Styles {
         self.containers.asked()
     }
 
-    /// Takes in the size of their content boxes. Returns whether that is
-    /// another one, so that styles need an update.
+    /// Takes in the size of content boxes for a layout without position tries.
     pub fn resize_containers(&mut self, sizes: Vec<(NodeId, [f32; 2])>) -> bool {
-        self.containers.resize(sizes.into_iter().collect())
+        self.update_containers(sizes, Vec::new())
+    }
+
+    /// Commit size and fallback results from the same layout pass.
+    pub fn update_containers(
+        &mut self,
+        sizes: Vec<(NodeId, [f32; 2])>,
+        choices: Vec<(NodeId, usize)>,
+    ) -> bool {
+        let fallbacks = choices
+            .into_iter()
+            .filter_map(|(node, index)| {
+                let anchor = self.map.get(&node)?.anchor.as_ref()?;
+                Some((node, anchor.tries.as_ref()?.get(index)?.clone()))
+            })
+            .collect();
+        self.containers.resize(sizes.into_iter().collect(), fallbacks)
     }
 
     /// Whether effects wait for an update.
