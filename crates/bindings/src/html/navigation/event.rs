@@ -86,8 +86,12 @@ pub const CHANGE_EVENT: Interface = events::event(
 /// The window of an event and its navigation, if a script may still change that:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigateevent-perform-shared-checks>
 fn shared_checks(cx: &mut Cx) -> JsResult<(Rc<Window>, Option<Rc<Ongoing>>)> {
-    let window = cx.vm.realm_of(cx.this).and_then(|realm| cx.world.window_in(realm));
-    let window = window.unwrap_or_else(|| cx.window());
+    // A borrowed method runs in its own realm. NavigateEvent is a platform
+    // object, not a function: use the event's original realm even when the
+    // listener or the method belongs to another same-origin window.
+    let Some(window) = cx.platform().and_then(|event| cx.world.window_in(event.realm)) else {
+        return cx.throw("InvalidStateError", "The document is gone");
+    };
     if !is_active(&window) {
         return cx.throw("InvalidStateError", "The document is gone");
     }

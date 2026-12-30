@@ -295,6 +295,122 @@ fn documents_that_are_opened_take_the_address_of_who_did_it() {
 }
 
 #[test]
+fn borrowed_navigation_methods_use_the_child_event_and_document() {
+    let child = "<base href='/child/'><body>child";
+    let mut page = Page::new(
+        "<base href='/parent/'><button>go</button><iframe src='/dir/child.html'></iframe>",
+        &[("child.html", child)],
+    );
+    page.settle();
+    page.run(
+        "const w = frames[0], nav = w.navigation, before = nav.currentEntry;
+         const activation = nav.activation, parentEntry = navigation.currentEntry;
+         const token = {}, checks = [];
+         let release, result, transition;
+         nav.onnavigate = e => {
+             checks.push(e.target===nav, e instanceof w.NavigateEvent, !(e instanceof NavigateEvent),
+                         e.destination instanceof w.NavigationDestination, e.signal instanceof w.AbortSignal,
+                         e.sourceElement===null, !e.userInitiated, e.info===token,
+                         e.destination.url==='https://example.org/child/next?q=%C3%A9#part',
+                         e.destination.getState().value===1);
+             NavigateEvent.prototype.intercept.call(e, {
+                 scroll:'manual',
+                 precommitHandler(c) {
+                     checks.push(c instanceof w.NavigationPrecommitController);
+                     return new Promise(r=>release=r);
+                 },
+                 handler() {
+                     NavigateEvent.prototype.scroll.call(e);
+                     checks.push(nav.currentEntry.getState().value===1);
+                 }
+             });
+         };
+         nav.oncurrententrychange = e => checks.push(e instanceof w.NavigationCurrentEntryChangeEvent,
+                                                     e.from===before);
+         const button = document.querySelector('button');
+         button.onclick = () => {
+             result = Navigation.prototype.navigate.call(nav,'next?q=é#part',{info:token,state:{value:1}});
+             transition = nav.transition;
+             result.finished.then(entry=>checks.push(entry===nav.currentEntry));
+         };
+         button.click();",
+    );
+    page.vm.collect_garbage();
+    let pending = "[checks.length,checks.every(Boolean),nav.currentEntry===before,
+                    transition instanceof w.NavigationTransition,transition.from===before,
+                    result.committed instanceof w.Promise,navigation.transition===null].join()";
+    assert_eq!(page.eval(pending), "11,true,true,true,true,true,true");
+    page.run("release()");
+    let done = "[checks.length,checks.every(Boolean),nav.activation===activation,activation.entry===before,
+                 nav.currentEntry.url,nav.transition===null,navigation.currentEntry===parentEntry].join()";
+    assert_eq!(page.eval(done), "15,true,true,true,https://example.org/child/next?q=%C3%A9#part,true,true");
+}
+
+#[test]
+fn cross_window_navigation_activates_the_child_entry_from_the_child_base() {
+    let mut page = Page::new(
+        "<base href='/parent/'><iframe src='/dir/child.html'></iframe>",
+        &[("child.html", "<base href='/dir/sub/'><body>old"), ("next.html", "<body>new")],
+    );
+    page.settle();
+    page.run(
+        "const w = frames[0], parentEntry = navigation.currentEntry, parentActivation = navigation.activation;
+         const oldId = w.navigation.currentEntry.id, checks = [];
+         w.navigation.onnavigate = e => checks.push(e instanceof w.NavigateEvent, e.sourceElement===null,
+             !e.destination.sameDocument, e.destination.url==='https://example.org/dir/next.html');
+         w.navigation.navigate('../next.html',{history:'push',state:{value:7}});",
+    );
+    page.vm.collect_garbage();
+    let state = "[checks.length,checks.every(Boolean),w.document.body.textContent,
+                  w.navigation.activation.from.id===oldId,w.navigation.activation.navigationType,
+                  w.navigation.activation.entry===w.navigation.currentEntry,
+                  w.navigation.currentEntry.getState().value,
+                  navigation.currentEntry===parentEntry,navigation.activation===parentActivation].join()";
+    assert_eq!(page.eval(state), "4,true,new,true,push,true,7,true,true");
+}
+
+#[test]
+fn borrowed_event_checks_do_not_fall_back_to_the_parent_after_detachment() {
+    let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>child")]);
+    page.settle();
+    page.run(
+        "const w = frames[0], log = [];
+         let synthetic;
+         w.navigation.onnavigate = e => {
+             synthetic = new w.NavigateEvent('navigate', {
+                 navigationType:'push',destination:e.destination,signal:e.signal
+             });
+         };
+         w.navigation.navigate('#part');
+         function probe() {
+             try { NavigateEvent.prototype.intercept.call(synthetic) }
+             catch (error) { log.push(error.name) }
+         }
+         probe();
+         document.querySelector('iframe').remove();",
+    );
+    page.vm.collect_garbage();
+    page.run("probe()");
+    assert_eq!(page.eval("log.join()"), "SecurityError,InvalidStateError");
+}
+
+#[test]
+fn invalid_cross_window_navigation_url_rejects_in_the_child_without_dispatch() {
+    let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>child")]);
+    page.settle();
+    page.run(
+        "const w = frames[0], nav = w.navigation, old = nav.currentEntry, activation = nav.activation;
+         const log = [];
+         nav.onnavigate = () => log.push('unexpected');
+         const result = nav.navigate('http://[');
+         result.committed.catch(e=>log.push(e.name,e instanceof w.DOMException));
+         result.finished.catch(e=>log.push(e.name,e instanceof w.DOMException));",
+    );
+    let state = "[log.join(),nav.currentEntry===old,nav.activation===activation].join()";
+    assert_eq!(page.eval(state), "SyntaxError,true,SyntaxError,true,true,true");
+}
+
+#[test]
 fn frames_go_to_other_documents() {
     let resources = [("b.html", "<body onload='parent.log.push(location.hash)'><p id=x>")];
     let mut page = Page::new(LOG, &resources);
