@@ -1163,6 +1163,54 @@ fn text_runs_from_right_to_left() {
 }
 
 #[test]
+fn nonmodal_close_uses_the_frame_in_the_dialog_as_the_focus_anchor() {
+    let mut page = Page::new(640.0, 480.0);
+    page.load_html(
+        "<button id=launch>Open</button><button id=other>Other</button>
+         <dialog id=d><iframe id=child srcdoc='<button>Inside</button>'></iframe></dialog>",
+        None,
+    );
+    page.wait();
+    let script = "const inner = child.contentDocument.querySelector('button');
+        launch.focus(); d.show(); inner.focus();
+        const inside = document.activeElement === child && child.contentDocument.activeElement === inner;
+        d.onclose = () => other.focus();
+        d.close();
+        [inside, document.activeElement.id].join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true,launch"));
+    page.wait();
+    assert_eq!(page.evaluate("document.activeElement.id").as_deref(), Ok("other"));
+    let outside = "d.onclose = null; launch.focus(); d.show(); inner.focus();
+        d.addEventListener('beforetoggle', () => other.focus());
+        d.close(); document.activeElement.id";
+    assert_eq!(page.evaluate(outside).as_deref(), Ok("other"));
+}
+
+#[test]
+fn modal_close_rechecks_the_invoker_and_respects_the_remaining_modal() {
+    for change in ["launch.remove()", "group.inert = true"] {
+        let mut page = Page::new(640.0, 480.0);
+        page.load_html(
+            "<div id=group><button id=launch>Open</button></div>
+             <dialog id=outer><button id=nextStep>Next</button></dialog>
+             <dialog id=inner><button id=finish>Finish</button></dialog>",
+            None,
+        );
+        page.wait();
+        let script = "launch.focus(); outer.showModal(); nextStep.focus(); inner.showModal();
+            finish.focus(); inner.close(); document.activeElement.id";
+        assert_eq!(page.evaluate(script).as_deref(), Ok("nextStep"));
+        let close = format!(
+            "outer.addEventListener('beforetoggle', () => {change});
+             outer.close(); document.activeElement.id"
+        );
+        assert_eq!(page.evaluate(&close).as_deref(), Ok("nextStep"), "{change}");
+        page.wait();
+        assert_eq!(page.evaluate("document.activeElement === document.body").as_deref(), Ok("true"));
+    }
+}
+
+#[test]
 fn dialogs_and_popovers_are_on_top() {
     let html = "<style>body{margin:0} #cover{position:absolute;inset:0;background:#0f0;z-index:9}\
                 dialog,[popover]{border:0;padding:0;width:40px;height:40px;background:red} button{position:absolute;\

@@ -66,6 +66,7 @@ pub struct Host {
     pub requests: RefCell<Vec<(u64, Request)>>,
     pub seen: RefCell<Vec<Request>>,
     pub navigations: RefCell<Vec<Navigation>>,
+    pub frame_requested: Cell<bool>,
     pub scroll: Cell<[f64; 2]>,
     pub width: Cell<f64>,
     pub under_mouse: Cell<Option<NodeId>>,
@@ -126,7 +127,9 @@ impl Embedder for Host {
         self
     }
     fn wake_after(&self, _: Duration) {}
-    fn wake_for_frame(&self) {}
+    fn wake_for_frame(&self) {
+        self.frame_requested.set(true);
+    }
     fn fonts(&self) -> Rc<spook_text::Fonts> {
         self.fonts.clone()
     }

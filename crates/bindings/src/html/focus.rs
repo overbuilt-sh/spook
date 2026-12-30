@@ -120,14 +120,11 @@ fn is_never_drawn(document: &Document, node: NodeId) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focusable-area>
 pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
-    !cx.world.document.borrow().is_disabled(node) && can_keep_focus(cx, node)
-}
-
-/// Whether an element that has the focus is still there for the user. One that
-/// was disabled meanwhile is.
-fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
     let intrinsic = {
         let document = cx.world.document.borrow();
+        if document.is_disabled(node) {
+            return false;
+        }
         // Dialogs can have it, but only if a script says so.
         let is_dialog =
             || document.element(node).is_some_and(|e| e.is_html("dialog") && e.attr("open").is_some());
@@ -389,11 +386,16 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     tell(cx, &windows[0], "blur");
     // A listener may have moved it elsewhere.
     let now = cx.world.document.borrow().interaction();
-    let is_there = new.is_some_and(|n| cx.world.document.borrow().is_connected(n));
     if now.focused.is_some() {
         return;
     }
-    if !is_there {
+    // A blur listener can disable the destination or make its slot inert.
+    // Do not install focus (or select its text) even for a single frame.
+    let available = new.is_some_and(|node| {
+        let document = cx.world.document.borrow();
+        document.is_connected(node) && !document.is_disabled(node) && !document.is_inert(node)
+    });
+    if !available {
         service_workers::focus_moved(&cx.world);
         if new.is_none() {
             tell(cx, &windows[1], "focus");
@@ -420,11 +422,23 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret) {
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
 }
 
-/// An element hidden during rendering loses focus to its document's viewport.
+/// A page waiting only for blur may have no animation callbacks or timers.
+/// Schedule rendering, leaving the final decision to fixup after scripts run.
+pub(crate) fn eligibility_changed(cx: &Cx) {
+    let document = cx.world.document.borrow();
+    if let Some(node) = document.interaction().focused
+        && (document.is_disabled(node) || document.is_inert(node))
+    {
+        cx.world.embedder.wake_for_frame();
+    }
+}
+
+/// Recheck effective disabledness here: a fieldset's first legend can change
+/// without any attribute change on the focused control itself.
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering>
 pub fn fix(cx: &mut Cx) {
     let focused = cx.world.document.borrow().interaction().focused;
-    if let Some(node) = focused.filter(|node| !can_keep_focus(cx, *node)) {
+    if let Some(node) = focused.filter(|node| !is_focusable(cx, *node)) {
         focus_viewport(cx, node);
     }
 }
