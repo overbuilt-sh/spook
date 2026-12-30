@@ -928,6 +928,12 @@ pub trait Embedder {
     /// Shows what a fragment names.
     fn scroll_to_fragment(&self, _: &str) {}
 
+    /// Finish a same-document fragment after entry and popstate listeners.
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        self.scroll_to_fragment(fragment);
+        true
+    }
+
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {
         [0.0; 2]

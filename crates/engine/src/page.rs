@@ -574,6 +574,7 @@ impl Page {
         self.update_history();
         self.shown.view.set_url(url.clone());
         self.shown.update();
+        let request = self.shown.view.viewport_requests.get();
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if is_kept {
                 world.post.set_asleep(false);
@@ -581,7 +582,7 @@ impl Page {
             }
             measure(Stage::Script, || traversed(vm, world, past));
         }
-        if !is_same && !place.manual_scroll.get() {
+        if !is_same && !place.manual_scroll.get() && self.shown.view.viewport_requests.get() == request {
             self.shown.view.set_scroll(scroll);
         }
         self.signal.wake();
@@ -878,7 +879,7 @@ impl Page {
             Some(Goal::Fragment(name)) => {
                 let is_seen = is_complete && self.drawn.is_some();
                 let behavior = if is_seen { Behavior::Auto } else { Behavior::Instant };
-                self.shown.view.show_fragment(name, behavior)
+                !self.shown.view.fragment_pending.get() || self.shown.view.show_fragment(name, behavior)
             }
             Some(Goal::Position(position)) => {
                 self.shown.view.set_scroll(*position);

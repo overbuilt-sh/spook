@@ -157,6 +157,9 @@ pub struct View {
     looked: Cell<(u64, bool)>,
     /// Counts all scrolling, and changes of what is searched.
     pub scrolls: Cell<u64>,
+    pub fragment_pending: Cell<bool>,
+    /// A listener may navigate or request even the current offset during Back.
+    pub viewport_requests: Cell<u64>,
     search: RefCell<Option<Search>>,
     /// What the user or a script selected in this document.
     selection: RefCell<Option<Rc<LiveRange>>>,
@@ -388,6 +391,8 @@ impl View {
             remembered: RefCell::default(),
             looked: Cell::default(),
             scrolls: Cell::default(),
+            fragment_pending: Cell::new(true),
+            viewport_requests: Cell::default(),
             search: RefCell::default(),
             selection: RefCell::default(),
             custom_highlights: RefCell::default(),
@@ -1866,6 +1871,12 @@ impl View {
 
     /// Scrolls something as far as it goes, and returns whether it moved.
     pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if node.is_none() || by_user {
+            self.fragment_pending.set(false);
+        }
+        if node.is_none() {
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
+        }
         // This is where it stays.
         self.glides.borrow_mut().retain(|glide| glide.node != node);
         self.put_at(node, to, by_user)
@@ -1899,6 +1910,10 @@ impl View {
 
     /// Scrolls something bit by bit.
     fn glide_to(&self, node: Option<NodeId>, to: [f32; 2]) -> bool {
+        if node.is_none() {
+            self.fragment_pending.set(false);
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
+        }
         if self.current_viewport().needs.less_motion {
             return self.scroll_target(node, to, false);
         }
@@ -2958,14 +2973,11 @@ impl Embedder for View {
         self.network.use_blobs(blobs);
     }
 
-    fn navigate(&self, mut navigation: Navigation) {
-        if let Navigation::SameDocument { entry, scrolls, .. } = &mut navigation {
+    fn navigate(&self, navigation: Navigation) {
+        if let Navigation::SameDocument { entry, scrolls, .. } = &navigation {
             self.set_url(entry.url.clone());
-            // Script can read the new position before the host drains this
-            // queue. Only defer a fragment that has not been parsed yet.
-            if *scrolls {
-                *scrolls = !self.show_fragment(entry.url.fragment().unwrap_or(""), Behavior::Auto);
-            }
+            self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
+            self.fragment_pending.set(*scrolls);
             if self.around.is_some() {
                 return;
             }
@@ -2985,6 +2997,15 @@ impl Embedder for View {
 
     fn scroll_to_fragment(&self, fragment: &str) {
         self.show_fragment(fragment, Behavior::Auto);
+    }
+
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        if !self.fragment_pending.get() {
+            return false;
+        }
+        let found = self.show_fragment(fragment, Behavior::Auto);
+        self.fragment_pending.set(!found);
+        found
     }
 
     fn print(&self) {

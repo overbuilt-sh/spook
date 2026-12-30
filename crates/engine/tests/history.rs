@@ -272,6 +272,110 @@ fn child_history_checks_the_effective_origin_even_at_the_same_url() {
 }
 
 #[test]
+fn reentrant_fragment_events_keep_each_commits_urls_and_queue_in_dispatch_order() {
+    let mut page = load("/article");
+    let script = "
+        navigation.oncurrententrychange = () => log.push('entry' + location.hash);
+        onpopstate = e => {
+            log.push('pop' + location.hash);
+            if (location.hash === '#a') location.hash = 'b';
+        };
+        onhashchange = e => {
+            const from = new URL(e.oldURL).hash, to = new URL(e.newURL).hash;
+            log.push(from + '>' + to);
+            if (to === '#b') location.hash = 'c';
+        };
+        location.hash = 'a';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "entry#a,pop#a,entry#b,pop#b");
+    expect(&mut page, "log.join()", "entry#a,pop#a,entry#b,pop#b,#a>#b,entry#c,pop#c,>#a,#b>#c");
+    assert_eq!(page.evaluate("history.length").unwrap(), "4");
+    page.evaluate("onhashchange=onpopstate=null; 0").unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("location.hash").unwrap(), "#b");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate("location.hash").unwrap(), "#c");
+}
+
+#[test]
+fn same_fragment_link_replaces_and_refocuses_without_a_second_hashchange() {
+    let mut page = load("/article");
+    page.evaluate(
+        "document.body.style.height='2400px';
+         document.body.innerHTML='<a id=jump href=#part>Go</a>\
+             <h2 id=part tabindex=-1 style=\"position:absolute;top:800px;margin:0\">Part</h2>';
+         navigation.updateCurrentEntry({state:'kept'});
+         onpopstate=e=>log.push('pop:'+e.state);
+         onhashchange=()=>log.push('hash');
+         jump.click(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "pop:null,hash");
+    let script = "
+        const key=navigation.currentEntry.key, id=navigation.currentEntry.id;
+        jump.focus(); scrollTo(0,0); location.hash='part';
+        const unchanged=[navigation.currentEntry.id===id,scrollY,document.activeElement.id];
+        jump.click();
+        [...unchanged,navigation.currentEntry.key===key,navigation.currentEntry.id!==id,
+         navigation.currentEntry.getState(),history.length,scrollY,document.activeElement.id].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "true,0,jump,true,true,kept,2,800,part");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop:null,hash,pop:null");
+    page.evaluate("navigation.navigate('#other'); 0").unwrap();
+    expect(&mut page, "typeof navigation.currentEntry.getState()", "undefined");
+}
+
+#[test]
+fn repeated_activation_yields_focus_to_a_navigation_started_by_its_listener() {
+    let mut page = load("/article");
+    let script = "
+        document.body.style.height='2400px';
+        document.body.innerHTML='<a id=jump href=#part>Go</a>\
+            <div id=part tabindex=-1 style=\"position:absolute;top:700px\">Part</div>\
+            <div id=other tabindex=-1 style=\"position:absolute;top:1200px\">Other</div>';
+        history.replaceState(null,'','#part');
+        onpopstate=()=>{
+            log.push(location.hash);
+            if(location.hash==='#part') location.hash='other';
+        };
+        onhashchange=e=>log.push(new URL(e.oldURL).hash+'>'+new URL(e.newURL).hash);
+        jump.click();
+        [scrollY,document.activeElement.id,history.length].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "1200,other,2");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "#part,#other,#part>#other");
+}
+
+#[test]
+fn a_back_listener_can_branch_before_the_previous_scroll_is_restored() {
+    let mut page = load("/article");
+    page.evaluate(
+        "document.body.style.height='2400px';
+         document.body.innerHTML='<div id=branch tabindex=-1 style=\"position:absolute;top:900px\">B</div>';
+         history.replaceState({n:1},'', '#start'); scrollTo(0,120);
+         history.pushState({n:2},'', '#next'); scrollTo(0,400);
+         onhashchange=e=>log.push(new URL(e.oldURL).hash+'>'+new URL(e.newURL).hash);
+         onpopstate=e=>{if(e.state?.n===1) location.hash='branch'}; 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    let state = "[location.hash,history.length,scrollY,document.activeElement.id,log.join()].join('|')";
+    assert_eq!(page.evaluate(state).unwrap(), "#branch|2|900|branch|#start>#branch,#next>#start");
+    page.evaluate("onpopstate=null; history.pushState(null,'','#later'); 0").unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("location.hash").unwrap(), "#branch");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("[location.hash,history.state.n].join()").unwrap(), "#start,1");
+}
+
+#[test]
 fn clearing_a_fragment_keeps_the_live_page_and_its_history() {
     let mut page = load("/edit?q=1");
     let setup = "const original=document, draft=document.createElement('input');
