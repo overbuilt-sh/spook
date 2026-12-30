@@ -29,7 +29,7 @@ pub struct Timeline {
 }
 
 pub(super) fn attached(cx: &Cx, media: &Media) -> bool {
-    let Some(window) = cx.world.window_in(media.realm) else { return false };
+    let Some(window) = cx.world.window_in(media.realm.get()) else { return false };
     let tree = cx.world.document.borrow();
     !window.is_closed.get()
         && tree.is_connected(media.node)
@@ -289,7 +289,7 @@ impl Target {
 type Event = (Rc<Target>, Option<(Key, Boundary)>);
 
 fn queue(cx: &Cx, media: &Rc<Media>, batch: Vec<Event>) {
-    let window = cx.world.window_of(media.realm);
+    let window = cx.world.window_of(media.realm.get());
     let media = media.clone();
     let generation = media.cues.generation.get();
     media.cues.batches.set(media.cues.batches.get() + 1);

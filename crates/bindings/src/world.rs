@@ -570,6 +570,7 @@ impl World {
         self.sockets.close(|realm| realm == window.realm);
         self.sources.close(|realm| realm == window.realm);
         self.players.close(|realm| realm == window.realm);
+        self.players.discard_callbacks(|callback| vm.realm_of(callback) == Some(window.realm));
         vm.release_realm(window.realm);
     }
 
@@ -1291,7 +1292,7 @@ impl World {
     }
 
     pub(crate) fn wants_video_frame(&self) -> bool {
-        !self.embedder.is_hidden() && self.players.wants_video_frame()
+        !self.embedder.is_hidden() && self.players.wants_video_frame(self)
     }
 
     /// How long the animations of SVG can wait for a frame, unless they want

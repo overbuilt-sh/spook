@@ -67,7 +67,7 @@ impl PlaySettlement {
 pub struct Media {
     pub(super) node: NodeId,
     pub(super) object: ObjectId,
-    pub(super) realm: u32,
+    pub(super) realm: Cell<u32>,
     pub(super) cues: timeline::Timeline,
     pub network: Cell<u8>,
     pub ready: Cell<Ready>,
@@ -210,15 +210,22 @@ impl Players {
         self.0.borrow_mut().retain(|_, media| is_live(media.object));
     }
 
+    /// A child window can register a function on another document's video.
+    pub(crate) fn discard_callbacks(&self, discarded: impl Fn(Value) -> bool) {
+        for media in self.0.borrow().values() {
+            media.callbacks.borrow_mut().retain(|&(_, callback)| !discarded(callback));
+        }
+    }
+
     /// Ends those in windows that `is_over` finds.
     pub fn close(&self, is_over: impl Fn(u32) -> bool) {
-        self.0.borrow_mut().retain(|_, media| !is_over(media.realm));
+        self.0.borrow_mut().retain(|_, media| !is_over(media.realm.get()));
         self.1.borrow_mut().retain(|_, (_, realm)| !is_over(*realm));
     }
 
     /// Whether the load event of a window waits for one.
     pub fn delay_load(&self, realm: u32) -> bool {
-        self.0.borrow().values().any(|media| media.realm == realm && media.delays_load.get())
+        self.0.borrow().values().any(|media| media.realm.get() == realm && media.delays_load.get())
     }
 
     /// Whether some wait until the user is near.
@@ -241,9 +248,10 @@ impl Players {
         }
     }
 
-    pub fn wants_video_frame(&self) -> bool {
+    pub(crate) fn wants_video_frame(&self, world: &World) -> bool {
         self.0.borrow().values().any(|media| {
             !media.callbacks.borrow().is_empty()
+                && media.has_frame_owner(world)
                 && media.with(|player| {
                     let screen = player.screen();
                     screen.presentation().is_some_and(|(n, ..)| n != media.last_frame.get())
@@ -283,7 +291,7 @@ pub fn request_video_frame(cx: &mut Cx) -> JsResult {
     }
     callbacks.push_back((id, callback));
     drop(callbacks);
-    if first && !cx.world.embedder.is_hidden() {
+    if first && !cx.world.embedder.is_hidden() && media.has_frame_owner(&cx.world) {
         cx.world.embedder.wake_for_frame();
     }
     Ok(f64::from(id).into())
@@ -304,17 +312,21 @@ pub fn run_video_frames(cx: &mut Cx) {
     let now = cx.world.frame_time();
     let mut ready = Vec::new();
     for (_, media) in cx.world.players.all() {
-        if media.callbacks.borrow().is_empty() {
+        if media.callbacks.borrow().is_empty() || !media.has_frame_owner(&cx.world) {
             continue;
         }
-        let window = cx.world.window_of(media.realm);
-        if window.is_stopped() || window.view.is_hidden() || !window.rendering.has_begun() {
+        let Some(window) = cx.world.window_in(media.realm.get()) else { continue };
+        if window.is_closed.get()
+            || window.is_stopped()
+            || window.view.is_hidden()
+            || !window.rendering.has_begun()
+        {
             continue;
         }
         let Some(screen) = media.with(Player::screen) else { continue };
         screen.picture(now);
         let Some((number, time, size, presented)) = screen.timed_presentation() else { continue };
-        if media.last_frame.replace(number) == number {
+        if media.last_frame.get() == number {
             continue;
         }
         let last = media.next_callback.get();
@@ -323,16 +335,25 @@ pub fn run_video_frames(cx: &mut Cx) {
         // Keep the document's time precision and never report a future sample.
         let presentation = window.timeline.time_of(presented.min(now));
         cx.hold(&[Value::Object(media.object)]);
-        ready.push((media, last, stamp, presentation, number, time, size));
+        ready.push((media, window, last, stamp, presentation, number, time, size));
     }
-    for (media, last, stamp, presentation, number, time, [width, height]) in ready {
+    for (media, window, last, stamp, presentation, number, time, [width, height]) in ready {
         loop {
+            // A previous callback can remove this frame or adopt its video.
+            // Never dispatch a snapshot against a different document clock.
+            if window.is_closed.get()
+                || media.realm.get() != window.realm
+                || !media.has_frame_owner(&cx.world)
+            {
+                break;
+            }
             let callback = {
                 let mut callbacks = media.callbacks.borrow_mut();
                 let Some(&(id, callback)) = callbacks.front() else { break };
                 if last.wrapping_sub(id) > i32::MAX as u32 {
                     break;
                 }
+                media.last_frame.set(number);
                 callbacks.pop_front();
                 callback
             };
@@ -358,6 +379,11 @@ pub fn nanos(time: f64) -> i64 {
 }
 
 impl Media {
+    fn has_frame_owner(&self, world: &World) -> bool {
+        // A document created without a browsing context has no render turns.
+        world.info(self.node).realm.get() == Some(self.realm.get())
+    }
+
     fn trace_callbacks(&self, tracer: &mut Tracer) {
         for &(_, callback) in self.callbacks.borrow().iter() {
             tracer.value(callback);
@@ -493,7 +519,7 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
     let media = Rc::new(Media {
         node,
         object,
-        realm: cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm,
+        realm: Cell::new(cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm),
         cues: timeline::Timeline::default(),
         network: Cell::new(EMPTY),
         ready: Cell::new(Ready::Nothing),
@@ -551,6 +577,17 @@ fn attribute(cx: &Cx, node: NodeId, name: &str) -> Option<String> {
 
 fn has_attribute(cx: &Cx, node: NodeId, name: &str) -> bool {
     attribute(cx, node, name).is_some()
+}
+
+/// The player and callback handles belong to the element. Its rendering
+/// timeline and window lifetime follow the destination document.
+pub fn adopted(cx: &Cx, node: NodeId) {
+    let Some(media) = cx.world.players.of(node) else { return };
+    let Some(window) = cx.world.window_for(node) else { return };
+    media.realm.set(window.realm);
+    if !media.callbacks.borrow().is_empty() && !window.view.is_hidden() {
+        window.view.wake_for_frame();
+    }
 }
 
 /// An element with something to play came into a document.
@@ -695,7 +732,7 @@ pub(super) fn later(cx: &Cx, media: &Rc<Media>, run: impl FnOnce(&mut Cx, &Rc<Me
 }
 
 fn later_in(world: &World, media: &Rc<Media>, run: impl FnOnce(&mut Cx, &Rc<Media>) + 'static) {
-    let (window, media) = (world.window_of(media.realm), media.clone());
+    let (window, media) = (world.window_of(media.realm.get()), media.clone());
     world.queue_for(Some(&window), vec![media.object.into()], move |cx, _| run(cx, &media));
 }
 
@@ -788,7 +825,7 @@ fn select(cx: &mut Cx, media: &Rc<Media>) {
     queue_microtask(cx, vec![media.object.into()], move |cx, values| {
         let media = cx.node_of(values[0]).and_then(|node| cx.world.players.of(node));
         if let Some(media) = media.filter(|media| media.run.get() == run) {
-            let realm = media.realm;
+            let realm = media.realm.get();
             cx.in_realm(realm, |cx| select_now(cx, &media));
         }
     });
@@ -827,7 +864,7 @@ pub fn look(cx: &mut Cx) {
         let around = around.map_or([0; 2], |top| top.view.layout_number());
         let seen = Some([cx.view_of(media.node).layout_number(), around]);
         if media.seen.replace(seen) != seen && observers::is_near(cx, media.node, loads::NEAR) {
-            let realm = media.realm;
+            let realm = media.realm.get();
             cx.in_realm(realm, |cx| wake(cx, &media));
         }
     }
@@ -895,7 +932,7 @@ fn next_source(cx: &mut Cx, media: &Rc<Media>) {
 
 fn source_failed(cx: &mut Cx, media: &Rc<Media>, source: NodeId) {
     let Ok(source) = cx.wrap(source) else { return };
-    let (window, media, run) = (cx.world.window_of(media.realm), media.clone(), media.run.get());
+    let (window, media, run) = (cx.world.window_of(media.realm.get()), media.clone(), media.run.get());
     cx.world.queue_for(Some(&window), vec![source], move |cx, values| {
         if media.run.get() == run {
             events::fire(cx, values[0], "error", false, false);
@@ -1366,7 +1403,10 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
         News::Ready(ready) => set_ready(cx, media, ready),
         News::Picture => {
             cx.view_of(media.node).surface_changed();
-            if !cx.world.embedder.is_hidden() && !media.callbacks.borrow().is_empty() {
+            if !cx.world.embedder.is_hidden()
+                && !media.callbacks.borrow().is_empty()
+                && media.has_frame_owner(&cx.world)
+            {
                 cx.world.embedder.wake_for_frame();
             }
         }
@@ -1526,7 +1566,7 @@ fn hide_poster(cx: &Cx, media: &Media) {
 fn may_play(cx: &Cx, media: &Media) -> bool {
     media.is_silent()
         || cx.world.embedder.may_start_sound()
-        || cx.world.window_of(media.realm).user.has_been_active()
+        || cx.world.window_of(media.realm.get()).user.has_been_active()
 }
 
 /// Recheck only ready media in the document whose visibility changed.
@@ -1542,7 +1582,7 @@ pub fn visibility_changed(cx: &mut Cx, document: NodeId) {
         .0
         .borrow()
         .values()
-        .filter(|media| media.realm == window.realm && media.can_start.get() && media.is_paused.get())
+        .filter(|media| media.realm.get() == window.realm && media.can_start.get() && media.is_paused.get())
         .cloned()
         .collect();
     for media in candidates {
