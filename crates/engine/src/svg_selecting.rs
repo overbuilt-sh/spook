@@ -72,6 +72,8 @@ impl View {
 
     fn is_selectable(&self, text: NodeId) -> bool {
         let parent = self.document.borrow().parent(text);
-        parent.and_then(|parent| self.style_of(parent)).is_some_and(|s| s.user_select != UserSelect::None)
+        parent
+            .and_then(|parent| self.style_of(parent))
+            .is_some_and(|s| s.used_user_select != UserSelect::None)
     }
 }

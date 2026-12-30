@@ -129,7 +129,10 @@ pub struct ComputedStyle {
     pub together: TogetherLines,
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
+    /// The computed value stays `auto` even when a parent prevents selection.
     pub user_select: UserSelect,
+    pub used_user_select: UserSelect,
+    pub(super) in_editor: bool,
     pub color_scheme: ColorScheme,
     /// Whether that makes the element dark.
     pub dark: bool,
@@ -387,6 +390,8 @@ impl Default for ComputedStyle {
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
+            used_user_select: UserSelect::Text,
+            in_editor: false,
             color_scheme: ColorScheme::default(),
             dark: false,
             cursor: MouseCursor::Auto,
@@ -668,7 +673,6 @@ impl Longhand {
                 | Self::Visibility
                 | Self::TextIndent
                 | Self::PointerEvents
-                | Self::UserSelect
                 | Self::ColorScheme
                 | Self::Cursor
                 | Self::TextShadow
@@ -725,7 +729,11 @@ impl ComputedStyle {
             together: parent.together,
             table: parent.table,
             pointer_events: parent.pointer_events,
-            user_select: parent.user_select,
+            used_user_select: match parent.used_user_select {
+                UserSelect::None | UserSelect::All => parent.used_user_select,
+                _ => UserSelect::Text,
+            },
+            in_editor: parent.in_editor,
             color_scheme: parent.color_scheme.clone(),
             dark: parent.dark,
             cursor: parent.cursor,
@@ -779,6 +787,8 @@ impl ComputedStyle {
         like.cursor = other.cursor;
         like.pointer_events = other.pointer_events;
         like.user_select = other.user_select;
+        like.used_user_select = other.used_user_select;
+        like.in_editor = other.in_editor;
         like.shadows.clone_from(&other.shadows);
         like.text_shadows.clone_from(&other.text_shadows);
         like.text.emphasis_color = other.text.emphasis_color;
@@ -1108,6 +1118,9 @@ impl ComputedStyle {
             }
         }
         style.settle_clamp();
+        if style.user_select != UserSelect::Auto {
+            style.used_user_select = style.user_select;
+        }
         style.is_item = parent.blockifies;
         if style.is_item || style.position.leaves_flow() || parent.display.is_math() {
             style.float = Float::None;
@@ -2011,10 +2024,6 @@ impl ComputedStyle {
             // This was the first thing to do.
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
-            // It is not inherited, but this has the same effect.
-            (Longhand::UserSelect, Value::UserSelect(UserSelect::Auto)) => {
-                self.user_select = context.parent.user_select;
-            }
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,

@@ -107,7 +107,7 @@ pub struct Texts {
 
 impl Run {
     fn is_selectable(&self) -> bool {
-        self.style.user_select != UserSelect::None
+        self.style.used_user_select != UserSelect::None
     }
 
     /// How long and how high it is, seen along its line.
@@ -671,7 +671,7 @@ impl View {
 
     /// Whether the user can select text in an element.
     pub fn allows_selecting(&self, node: NodeId) -> bool {
-        self.style_of(node).is_none_or(|style| style.user_select != UserSelect::None)
+        self.style_of(node).is_none_or(|style| style.used_user_select != UserSelect::None)
     }
 
     /// The place in the text that is nearest to a point, in the innermost box
@@ -997,7 +997,7 @@ impl View {
             let runs = texts.of_node.get(&node).map_or(&[][..], Vec::as_slice);
             let length = document.text(node).map_or(0, str::len);
             if let Some(parent) = document.parent(node).filter(|_| text_around(document, node).is_some()) {
-                let is_off = |style: &Rc<ComputedStyle>| style.user_select == UserSelect::None;
+                let is_off = |style: &Rc<ComputedStyle>| style.used_user_select == UserSelect::None;
                 if !part.is_empty() && !styles.map().get(&parent).is_none_or(is_off) {
                     let text = document.text(node).unwrap_or("");
                     let (background, _) = color_of(Some(parent));
@@ -1084,7 +1084,7 @@ impl View {
                 if part.is_empty() {
                     return;
                 }
-                if !included(node) || document.is_inert(node) || style.user_select == UserSelect::None {
+                if !included(node) || document.is_inert(node) || style.used_user_select == UserSelect::None {
                     separated = true;
                     return;
                 }
@@ -1129,7 +1129,7 @@ impl View {
                     // hidden ancestor, unslotted, or display:contents.
                     if texts.is_break(node)
                         && included(node)
-                        && styles.map().get(&node).is_some_and(|s| s.user_select != UserSelect::None)
+                        && styles.map().get(&node).is_some_and(|s| s.used_user_select != UserSelect::None)
                         && !document.is_inert(node)
                     {
                         if !out.is_empty() {

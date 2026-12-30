@@ -30,7 +30,7 @@ use crate::values::anchor::{AnchorPart, Depths};
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
-use crate::values::{Color, Declaration, Language, Longhand, Value};
+use crate::values::{Color, Declaration, Language, Longhand, UserSelect, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -771,7 +771,18 @@ impl StyleEngine {
             context.effects.get(&id).filter(|effects| !effects.is_empty() && context.instead.is_none());
         let declared = element.declared_language().map(Language::new);
         let language = declared.filter(|language| *language != parent.text.language);
+        // Usually the parent already knows. At a shadow boundary the source
+        // of inherited styles and the source of editability can differ.
+        let in_editor = if root.is_none()
+            || element.attr("contenteditable").is_some()
+            || document.has_shadow_roots() && document.parent(id) != document.flat_parent(id)
+        {
+            document.is_content_editable(id)
+        } else {
+            parent.in_editor
+        };
         let is_shared = animated.is_empty()
+            && in_editor == parent.in_editor
             && language.is_none()
             && effects.is_none()
             && context.samples.is_none()
@@ -811,6 +822,10 @@ impl StyleEngine {
                 return;
             }
             super::mathml::settle(style, element);
+            style.in_editor = in_editor;
+            if in_editor {
+                style.used_user_select = UserSelect::Contain;
+            }
             if let Some(language) = language {
                 style.text.language = language;
             }
