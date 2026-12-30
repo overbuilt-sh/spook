@@ -4,11 +4,14 @@
 
 mod buffer;
 mod decode;
+mod engine;
+mod live;
 mod nodes;
 mod offline;
 mod param;
 
 pub use buffer::AUDIO_BUFFER;
+pub use live::{AUDIO_CONTEXT, Contexts, activated, look_at_frames};
 pub use nodes::kinds::{
     ANALYSER, BIQUAD_FILTER, BUFFER_SOURCE, CHANNEL_MERGER, CHANNEL_SPLITTER, CONSTANT_SOURCE, CONVOLVER,
     DELAY, DYNAMICS_COMPRESSOR, GAIN, IIR_FILTER, LISTENER, OSCILLATOR, PANNER, PERIODIC_WAVE,
@@ -58,6 +61,7 @@ pub struct Context {
 /// Who asks for the next quantum.
 enum Driver {
     Offline(offline::Rendering),
+    Live(live::Live),
 }
 
 impl State for Context {
@@ -66,24 +70,27 @@ impl State for Context {
         self.scripts.borrow().values().for_each(|value| tracer.value(*value));
         match &self.driver {
             Driver::Offline(rendering) => rendering.trace(tracer),
+            Driver::Live(live) => live.trace(tracer),
         }
     }
 }
 
 impl Context {
-    fn new(cx: &mut Cx, mut graph: Graph, driver: Driver) -> JsResult {
+    fn new(cx: &mut Cx, mut graph: Graph, driver: impl FnOnce(&Arc<Shared>) -> Driver) -> JsResult {
+        let (rate, destination, listener) = (graph.rate(), graph.destination(), graph.listener());
+        let shared = Arc::new(Shared::new(graph));
         let context = Self {
             window: Rc::downgrade(&cx.window()),
             object: Cell::new(Value::Undefined),
-            rate: graph.rate(),
-            destination: Rc::new(graph.destination()),
-            listener: Rc::new(graph.listener()),
-            shared: Arc::new(Shared::new(graph)),
+            rate,
+            destination: Rc::new(destination),
+            listener: Rc::new(listener),
+            driver: driver(&shared),
+            shared,
             state: Cell::new(SUSPENDED),
             is_closed: Cell::new(false),
             sources: RefCell::default(),
             scripts: RefCell::default(),
-            driver,
         };
         let object = cx.construct(context)?;
         if let Some(context) = cx.state_of::<Self>(object) {
@@ -92,9 +99,18 @@ impl Context {
         Ok(object)
     }
 
-    /// The graph, for a moment.
+    /// The graph at the time that it is, for a moment.
     pub fn graph(&self) -> impl Deref<Target = Graph> + DerefMut + '_ {
-        self.shared.lock()
+        let mut graph = self.shared.lock();
+        if let Driver::Live(live) = &self.driver {
+            live.catch_up(&mut graph);
+        }
+        graph
+    }
+
+    /// Whether the time goes on although nothing is rendered.
+    fn is_idle(&self) -> bool {
+        self.live().is_some_and(live::Live::is_idle)
     }
 
     /// Whether its document is gone.
@@ -109,11 +125,23 @@ impl Context {
     fn offline(&self) -> Option<&offline::Rendering> {
         match &self.driver {
             Driver::Offline(rendering) => Some(rendering),
+            Driver::Live(_) => None,
+        }
+    }
+
+    fn live(&self) -> Option<&live::Live> {
+        match &self.driver {
+            Driver::Offline(_) => None,
+            Driver::Live(live) => Some(live),
         }
     }
 
     /// Something may be heard now that was not before.
-    fn wake(&self) {}
+    fn wake(&self) {
+        if let Driver::Live(live) = &self.driver {
+            live.wake();
+        }
+    }
 }
 
 /// Runs something with a context in a task of its window.

@@ -185,7 +185,7 @@ fn construct(cx: &mut Cx) -> JsResult {
         return cx.throw("NotSupportedError", "There would be nothing to render");
     }
     let graph = check(cx, Graph::new(rate, hint.unwrap_or(QUANTUM), channels, true))?;
-    Context::new(cx, graph, Driver::Offline(Rendering::new(channels, length)))
+    Context::new(cx, graph, |_| Driver::Offline(Rendering::new(channels, length)))
 }
 
 /// The context that a method is called on, which has to be offline.

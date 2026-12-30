@@ -343,11 +343,8 @@ impl Param {
         Ok(())
     }
 
-    /// Finds the values for the quantum that starts at `frame`. `input` is the
-    /// sum of what is connected.
-    pub fn compute(&mut self, frame: u64, rate: f64, input: Option<&[f32]>) {
-        let now = frame as f64 / rate;
-        // What is over makes no difference any more.
+    /// Forgets what makes no difference any more. Returns what is left to follow.
+    fn forget(&mut self, now: f64) -> Cursor {
         let mut cursor = self.start();
         self.step(&mut cursor, now);
         if cursor.begun > 1 {
@@ -355,6 +352,20 @@ impl Param {
             self.base = cursor.before;
             cursor.begun = 1;
         }
+        cursor
+    }
+
+    /// Finds the value that scripts see at a time that is not rendered.
+    pub fn catch_up(&mut self, now: f64) {
+        let cursor = self.forget(now);
+        self.current = self.at(cursor, now);
+    }
+
+    /// Finds the values for the quantum that starts at `frame`. `input` is the
+    /// sum of what is connected.
+    pub fn compute(&mut self, frame: u64, rate: f64, input: Option<&[f32]>) {
+        let now = frame as f64 / rate;
+        let mut cursor = self.forget(now);
         let first = self.at(cursor, now);
         self.current = first;
         let Traits { default, least, most, .. } = self.traits;

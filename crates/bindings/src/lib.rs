@@ -539,6 +539,7 @@ const MAIN: &[&Interface] = &[
     &wasm::EXCEPTION,
     &wasm::SUSPENDING,
     &webaudio::BASE_CONTEXT,
+    &webaudio::AUDIO_CONTEXT,
     &webaudio::OFFLINE_CONTEXT,
     &webaudio::AUDIO_NODE,
     &webaudio::SCHEDULED_SOURCE,

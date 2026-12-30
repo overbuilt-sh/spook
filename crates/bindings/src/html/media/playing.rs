@@ -14,6 +14,7 @@ use crate::html::{loads, policy};
 use crate::post::{Rest, lock};
 use crate::streams::{new_promise, queue_microtask, reject, resolve};
 use crate::webidl::Cx;
+use crate::window::Window;
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
@@ -1653,18 +1654,27 @@ fn hide_poster(cx: &Cx, media: &Media) {
 /// Whether its document lets it play while the frame around that is hidden:
 /// <https://wicg.github.io/iframe-media-pausing/>
 fn plays_hidden(world: &World, media: &Media) -> bool {
-    world.info(media.node).policies().permits(Feature::HIDDEN_MEDIA, None)
+    may_play_hidden(world, media.node)
+}
+
+/// The same for whatever belongs to a document.
+pub fn may_play_hidden(world: &World, node: NodeId) -> bool {
+    world.info(node).policies().permits(Feature::HIDDEN_MEDIA, None)
 }
 
 /// Whether a frame that it is in shows nothing, at any depth. Being scrolled
 /// away does not count.
 fn is_frame_hidden(cx: &Cx, media: &Media) -> bool {
-    let Some(window) = cx.world.window_for(media.node) else { return false };
+    cx.world.window_for(media.node).is_some_and(|window| is_in_hidden_frame(&cx.world, &window))
+}
+
+pub fn is_in_hidden_frame(world: &World, window: &Window) -> bool {
+    let view_of = |node| world.window_for(node).map(|window| window.view.clone());
     let frames = std::iter::once(window.navigable.clone()).chain(window.navigable.around());
     frames.filter_map(|frame| Some((frame.container?, frame.window()?))).any(|(container, window)| {
         // Without a box, there is no room inside either.
         window.view.viewport().iter().any(|side| *side <= 0.0)
-            || cx.view_of(container).hidden_ancestor(container).is_some()
+            || view_of(container).is_some_and(|view| view.hidden_ancestor(container).is_some())
     })
 }
 

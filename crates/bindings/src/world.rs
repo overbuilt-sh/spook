@@ -195,6 +195,7 @@ pub struct World {
     pub sockets: crate::html::websocket::Sockets,
     pub sources: crate::html::event_source::Sources,
     pub players: crate::html::media::Players,
+    pub audio: crate::webaudio::Contexts,
     pub jobs: crate::jobs::Jobs,
     pub locks: crate::html::locks::Locks,
     /// Objects that have to stay although no script can reach them.
@@ -356,6 +357,7 @@ impl World {
             sockets: crate::html::websocket::Sockets::default(),
             sources: crate::html::event_source::Sources::default(),
             players: crate::html::media::Players::default(),
+            audio: crate::webaudio::Contexts::default(),
             jobs: crate::jobs::Jobs::default(),
             locks: crate::html::locks::Locks::default(),
             kept: RefCell::default(),
@@ -391,6 +393,7 @@ impl World {
         self.sockets.close(|_| true);
         self.sources.close(|_| true);
         self.players.close(|_| true);
+        self.audio.close(None);
         self.jobs.close(None);
         self.locks.close(None);
         self.ports.take();
@@ -543,6 +546,7 @@ impl World {
         });
         self.streams.close(|of| of.upgrade().is_none_or(|of| Rc::ptr_eq(&of, window)));
         self.jobs.close(Some(window));
+        self.audio.close(Some(window));
         if let Some(client) = window.services.client.get() {
             window.view.service_workers().leave(client);
         }
@@ -762,6 +766,7 @@ impl World {
         self.sockets.trace(tracer);
         self.sources.trace(tracer);
         self.players.trace(tracer);
+        self.audio.trace(tracer);
         self.jobs.trace(tracer);
         self.locks.trace(tracer);
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
@@ -1232,6 +1237,9 @@ impl World {
         }
         if self.players.may_have_to_pause(self) {
             self.task(vm, crate::html::media::pause_hidden);
+        }
+        if self.audio.may_be_hidden(self) {
+            self.task(vm, crate::webaudio::look_at_frames);
         }
         for window in &windows {
             if window.loads.has_lazy() {

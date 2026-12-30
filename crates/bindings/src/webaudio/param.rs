@@ -20,6 +20,18 @@ impl State for Parameter {
     }
 }
 
+/// The value now, which nobody renders while nothing plays.
+fn value(cx: &mut Cx) -> JsResult {
+    let this = cx.state::<Parameter>()?;
+    let mut graph = this.context.graph();
+    let now = graph.time();
+    let param = graph.param_mut(this.node.id(), this.index);
+    if this.context.is_idle() {
+        param.catch_up(now);
+    }
+    Ok(f64::from(param.value()).into())
+}
+
 fn read<T>(cx: &mut Cx, read: impl FnOnce(&Param) -> T) -> JsResult<T> {
     let this = cx.state::<Parameter>()?;
     let graph = this.context.graph();
@@ -32,7 +44,11 @@ fn change(cx: &mut Cx, change: impl FnOnce(&mut Param, f64) -> Result<(), Fault>
     let result = {
         let mut graph = this.context.graph();
         let now = graph.time();
-        change(graph.param_mut(this.node.id(), this.index), now)
+        let param = graph.param_mut(this.node.id(), this.index);
+        if this.context.is_idle() {
+            param.catch_up(now);
+        }
+        change(param, now)
     };
     check(cx, result)?;
     Ok(cx.this)
@@ -44,7 +60,7 @@ fn time(cx: &mut Cx, index: usize) -> JsResult<f64> {
 }
 
 pub const AUDIO_PARAM: Interface = interface("AudioParam").members(&[
-    Attr("value", |cx| Ok(f64::from(read(cx, Param::value)?).into()), |cx| {
+    Attr("value", value, |cx| {
         let value = float(cx, 0)?;
         change(cx, |param, now| param.set_value(value, now))
     }),

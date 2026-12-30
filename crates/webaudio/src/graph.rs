@@ -473,6 +473,10 @@ impl Graph {
         std::mem::take(&mut self.ended)
     }
 
+    pub fn has_ended(&self) -> bool {
+        !self.ended.is_empty()
+    }
+
     fn scripts(&mut self) -> impl Iterator<Item = (NodeId, &mut crate::nodes::script::Script)> {
         self.nodes.iter_mut().enumerate().filter_map(|(id, node)| match &mut node.as_mut()?.processor {
             Processor::Script(script) => Some((id, &mut **script)),
@@ -504,6 +508,11 @@ impl Graph {
     /// Whether the last quantum had anything that goes on in the next one.
     pub fn is_busy(&self) -> bool {
         self.is_busy
+    }
+
+    /// Whether anything plays now, or would go on by itself.
+    pub fn is_due(&self) -> bool {
+        self.nodes.iter().flatten().any(|node| node.activity.has_tail || self.is_playing(node))
     }
 
     /// The frame at which the next source starts, if any will.

@@ -5,6 +5,9 @@
 mod common;
 
 use common::Page;
+use spook_bindings::Rest;
+use spook_bindings::input::{self, Key};
+use std::time::{Duration, Instant};
 
 /// Helpers for the scripts of all tests.
 const PRELUDE: &str = "<script>
@@ -304,4 +307,132 @@ fn files_are_decoded_at_the_rate_of_the_context() {
         "callback EncodingError",
     ];
     assert_eq!(lines, expected);
+}
+
+/// Runs a script until it says something, which other threads have a part in.
+fn run_until(page: &mut Page, source: &str, last: &str) -> String {
+    page.run(&format!("(async () => {{ {source} }})().catch(error => log('failed', error))"));
+    let end = Instant::now() + Duration::from_secs(60);
+    while !page.log().ends_with(last) {
+        assert!(Instant::now() < end, "it only says {:?}", page.log());
+        std::thread::sleep(Duration::from_millis(2));
+        page.settle();
+    }
+    page.log()
+}
+
+#[test]
+fn audio_contexts_run_suspend_and_close() {
+    let mut page = page();
+    let source = "const context = new AudioContext();
+        log(context.state, context.sampleRate, context.renderQuantumSize, context.baseLatency > 0);
+        await new Promise(resolve => context.onstatechange = resolve);
+        log(context.state, context.destination.maxChannelCount);
+        const source = one(context);
+        source.connect(context.destination);
+        source.stop(0.02);
+        await new Promise(resolve => source.onended = resolve);
+        const {contextTime, performanceTime} = context.getOutputTimestamp();
+        log(context.currentTime >= 0.02, contextTime <= context.currentTime, performanceTime > 0);
+        const suspended = context.suspend();
+        log(context.state);
+        await suspended;
+        const time = context.currentTime;
+        await new Promise(resolve => setTimeout(resolve, 20));
+        log(context.state, context.currentTime === time);
+        await context.resume();
+        log(context.state);
+        await context.close();
+        log(context.state, await fails(() => context.resume()), await fails(() => context.close()));
+        log('done');";
+    let expected = "suspended 48000 128 true\nrunning 2\ntrue true true\nrunning\nsuspended true\nrunning\n\
+        closed InvalidStateError InvalidStateError\ndone";
+    assert_eq!(run_until(&mut page, source, "done"), expected);
+}
+
+#[test]
+fn audio_contexts_take_options() {
+    let said = run("const make = options => new AudioContext(options);
+        const quick = make(), slow = make({latencyHint: 'playback', sampleRate: 3000, renderSizeHint: 1000});
+        log(slow.sampleRate, slow.renderQuantumSize, slow.baseLatency > quick.baseLatency);
+        log(await fails(() => make({latencyHint: 'foo'})), await fails(() => make('foo')));
+        log(await fails(() => make({sampleRate: 1})), await fails(() => make({renderSizeHint: 0})));
+        const all = [];
+        log(await fails(() => { for (;;) all.push(make()); }), all.length);
+        await quick.close();
+        log(make().state);");
+    let expected = "3000 1000 true\nTypeError TypeError\nNotSupportedError NotSupportedError\n\
+        NotSupportedError 98\nsuspended";
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn time_goes_on_while_nothing_plays() {
+    let mut page = page();
+    let source = "context = new AudioContext();
+        await context.resume();
+        const {gain} = context.createGain();
+        gain.setValueAtTime(5, context.currentTime + 0.01);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        log(context.currentTime > 0.04, gain.value);";
+    assert_eq!(run_until(&mut page, source, "5"), "true 5");
+    // It costs nothing: the page waits for others, and only that.
+    assert_eq!(page.world.rest(), Rest::Forever);
+}
+
+#[test]
+fn sound_waits_for_the_user() {
+    let mut page = page();
+    page.host.is_quiet.set(true);
+    let said = page.run(
+        "context = new AudioContext();
+        context.onstatechange = () => log('now', context.state);
+        context.resume().then(() => log('resumed', context.state));
+        one(context).connect(context.destination);",
+    );
+    assert_eq!(said, "");
+    assert_eq!(page.eval("[context.state, context.currentTime]"), "suspended,0");
+    page.host.log.borrow_mut().clear();
+    let world = page.world.clone();
+    input::key_pressed(&mut page.vm, &world, &Key { key: "a".into(), ..Key::default() });
+    page.settle();
+    assert_eq!(page.log(), "resumed running\nnow running");
+}
+
+#[test]
+fn only_contexts_that_play_stay() {
+    let mut page = page();
+    page.run(
+        "(() => {
+            const [playing, quiet, suspended] = [1, 2, 3].map(() => new AudioContext());
+            one(playing).connect(playing.destination);
+            one(suspended).connect(suspended.destination);
+            suspended.suspend();
+            contexts = [playing, quiet, suspended].map(context => new WeakRef(context));
+        })();",
+    );
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("contexts.map(context => context.deref() === undefined)"), "false,true,true");
+}
+
+#[test]
+fn audio_contexts_end_with_their_document() {
+    let mut page = Page::new(&format!("{PRELUDE}<iframe></iframe>"), &[]);
+    let said = page.run(
+        "(async () => {
+            const frame = document.querySelector('iframe');
+            const {AudioContext} = frame.contentWindow;
+            const context = new AudioContext();
+            await context.resume();
+            one(context).connect(context.destination);
+            log(context.state);
+            frame.remove();
+            const time = context.currentTime;
+            await new Promise(resolve => setTimeout(resolve, 20));
+            log(context.state, context.currentTime === time);
+            log(await fails(() => context.suspend()), await fails(() => new AudioContext()));
+        })()",
+    );
+    assert_eq!(said, "running\nclosed true\nInvalidStateError InvalidStateError");
 }

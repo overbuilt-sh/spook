@@ -58,6 +58,7 @@ pub fn notify(cx: &Cx, window: &Rc<Window>) {
         window.user.is_used_up.set(false);
         window.close_watchers.user_did_something();
     }
+    crate::webaudio::activated(cx);
 }
 
 /// Something used the activation up, so nothing else can:
