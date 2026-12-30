@@ -868,6 +868,16 @@ fn gap_rules_cycle_across_flex_lines_but_restart_in_packed_tracks() {
 }
 
 #[test]
+fn normal_lane_rule_insets_use_the_whole_overlapping_spanner_gap() {
+    let css = "div{display:grid-lanes;grid-template-columns:80px 80px;gap:40px;width:200px;\
+               column-rule:4px solid;column-rule-inset:25%}p{height:40px;grid-column:1}\
+               .right{grid-column:2}.short{height:20px;margin-bottom:-40px}#span{grid-column:1/3}";
+    let body = "<div><p></p><p class=right style='height:45px'></p><p class=short></p>\
+                <p class=short id=span></p><p></p><p class=right></p></div>";
+    assert_eq!(gap_lines(css, body), [[98., 0., 4., 20.], [98., 140., 4., 20.]]);
+}
+
+#[test]
 fn gap_rules_ignore_collapsed_lanes_and_fragmentation_breaks() {
     let css =
         "div{display:grid-lanes;grid-template-columns:repeat(auto-fit,40px);height:70px;gap:10px;rule:solid}";
@@ -1038,6 +1048,60 @@ fn subgrid_inherits_tracks_and_gap_at_its_resolved_position() {
 }
 
 #[test]
+fn dense_lanes_reuse_the_remaining_hole_without_lowering_the_frontier() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(2,50px);row-gap:5px;\
+               grid-lanes-pack:dense;fit-tolerance:0} i{height:20px} #t0{height:60px}\
+               #t1{grid-column:span 2} #t2{margin-block:5px} #t4{grid-column:2}";
+    let items = grid(css, 5);
+    assert_eq!(items[2][..2], [50.0, 5.0]);
+    assert_eq!(items[3][..2], [50.0, 35.0]);
+    assert_eq!(items[4][..2], [50.0, 90.0]);
+    let sparse = grid(&css.replace("dense", "normal"), 3);
+    assert_eq!(sparse[2][..2], [0.0, 95.0]);
+}
+
+#[test]
+fn dense_lane_fit_includes_both_margins_and_the_trailing_gap() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(2,50px);row-gap:5px;\
+               grid-lanes-pack:dense;fit-tolerance:infinite;height:120px;\
+               grid-lanes-direction:column track-reverse fill-reverse} i{height:20px}\
+               #t0{height:30px} #t1{grid-column:span 2} #t2{margin-block:6px} #t3{margin-block:5px}";
+    let items = grid(css, 4);
+    assert_eq!(items[2][..2], [50.0, 34.0]);
+    assert_eq!(items[3][..2], [0.0, 95.0]);
+}
+
+#[test]
+fn dense_spanner_needs_a_common_interval_across_tracks() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(3,50px);grid-lanes-pack:dense;\
+               fit-tolerance:0} i{height:20px} #t0{height:60px} #t2{grid-column:span 3}\
+               #t3{grid-column:span 2;height:40px} #t4{grid-column:3}";
+    let items = grid(css, 5);
+    assert_eq!(items[3][..2], [50.0, 20.0]);
+    assert_eq!(items[4][..2], [100.0, 0.0]);
+}
+
+#[test]
+fn dense_alignment_splits_the_remaining_opening() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(2,50px);grid-lanes-pack:dense;\
+               fit-tolerance:0} i{height:20px} #t0{height:100px} #t1{grid-column:span 2}\
+               #t2{align-self:end} #t3{align-self:center}";
+    let items = grid(css, 5);
+    assert_eq!(items[2][..2], [50.0, 80.0]);
+    assert_eq!(items[3][..2], [50.0, 30.0]);
+    assert_eq!(items[4][..2], [50.0, 0.0]);
+}
+
+#[test]
+fn dense_row_lanes_shrink_to_the_packed_width() {
+    let html = "<div id=g><i></i><b></b><i id=t></i></div>";
+    let css = "div{display:inline-grid-lanes;grid-template-rows:30px 30px;grid-lanes-pack:dense;\
+               fit-tolerance:0;column-gap:5px} i{width:60px} b{grid-row:span 2;width:20px} #t{width:30px}";
+    assert_eq!(boxes(css, html, "g")[0][2], 85.0);
+    assert_eq!(boxes(css, html, "t")[0][..2], [0.0, 30.0]);
+}
+
+#[test]
 fn reversed_lane_search_keeps_explicit_line_numbers() {
     let css = "display:grid-lanes;grid-template-columns:repeat(3,50px);height:100px;fit-tolerance:0;\
                grid-lanes-direction:column track-reverse fill-reverse;justify-content:flow-start} \
@@ -1082,6 +1146,24 @@ fn inline_lane_styles_serialize_and_blockify() {
         let styles = engine.style(&doc, (doc.root(), None), viewport, &|font, _| font.size / 2.0);
         assert_eq!(styles[&id].value_text("display").as_deref(), Some(expected));
         assert_eq!(styles[&id].value_text("fit-tolerance").as_deref(), Some("8px"));
+    }
+}
+
+#[test]
+fn inline_grid_limits_exported_baselines_to_scrolling_item_edges() {
+    let html = "<p id=t>x<span><i><b></b></i></span></p>";
+    for source in ["first", "last"] {
+        let height = |overflow: &str| {
+            let css = format!(
+                "span{{display:inline-grid;height:40px;baseline-source:{source}}}\
+                 i{{overflow:{overflow}}}b{{display:inline-block;width:10px;height:100px}}"
+            );
+            boxes(&css, html, "t")[0][3]
+        };
+        for overflow in ["auto", "hidden", "scroll"] {
+            assert_eq!(height(overflow), 45.0, "{source} {overflow}");
+        }
+        assert!(height("visible") > 100.0);
     }
 }
 
@@ -2007,6 +2089,34 @@ fn boxes_in_svg() {
 }
 
 const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
+
+#[test]
+fn column_lanes_keep_start_margins_only_after_forced_breaks() {
+    let body = "<div id=m><section><p id=a></p><p id=b></p><p id=c></p></section></div>";
+    for span in [1, 2] {
+        let cases =
+            [("#a{break-after:column}", 10.), ("#b{break-before:column}", 10.), ("#a{height:90px}", 0.)];
+        for (rule, margin) in cases {
+            let css = format!(
+                "{COLUMNS}section{{display:grid-lanes;grid-template-columns:50px 50px}}\
+                 p{{grid-column:1;height:20px}}#b{{margin-block-start:10px;break-inside:avoid;\
+                 grid-column:1/span {span}}}{rule}"
+            );
+            assert_eq!(boxes(&css, body, "b")[0][..2], [100., margin]);
+            assert_eq!(boxes(&css, body, "c")[0][..2], [100., margin + 20.]);
+        }
+    }
+}
+
+#[test]
+fn single_row_lane_stretches_before_column_fragmentation() {
+    let body = "<div id=m><section><div id=t><p></p></div></section></div>";
+    let css = format!(
+        "{COLUMNS}section{{display:grid-lanes;grid-template-rows:200px;height:200px;justify-items:stretch}}\
+         #t{{height:200px}}p{{width:5px;height:50px}}"
+    );
+    assert_eq!(boxes(&css, body, "t"), [[0., 0., 100., 100.], [100., 0., 100., 100.]]);
+}
 
 #[test]
 fn breaks_are_avoided_around_nested_boxes() {
