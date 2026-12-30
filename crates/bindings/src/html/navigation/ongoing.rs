@@ -424,10 +424,18 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
                 Some(exception) => format!("{}: {}", exception.name, exception.message),
                 None => cx.vm.describe_exception(error).lines().next().unwrap_or_default().to_owned(),
             };
+            // Rejection can arrive long after the throw. The current script
+            // and the VM's last exception can both belong to other work.
+            let trace = cx.vm.error_trace(error);
+            let (file, line, column) = trace.map(crate::html::error::place).unwrap_or_default();
+            let message = cx.vm.new_string(&message);
+            cx.hold(&[message]);
             let fields = [
                 ("error", error),
-                ("message", cx.vm.new_string(&message)),
-                ("filename", cx.vm.new_string("")),
+                ("message", message),
+                ("filename", cx.vm.new_string(&file)),
+                ("lineno", line.into()),
+                ("colno", column.into()),
             ];
             let event = events::create(cx, "ErrorEvent", "navigateerror", [false; 3], &fields);
             events::dispatch(cx, target, event);

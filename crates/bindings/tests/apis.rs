@@ -149,6 +149,50 @@ fn navigation_converts_options_before_parsing_and_keeps_both_rejection_reasons_a
 }
 
 #[test]
+fn navigateerror_uses_the_original_error_site_and_preserves_rejection_order() {
+    for precommit in [true, false] {
+        let mut page = Page::new("<!doctype html><body>", &[]);
+        page.run("const reason = new Error('failed');");
+        page.run(&format!(
+            "const log = [], pre = {precommit};
+             let fail, signal;
+             const pending = () => new Promise((_,reject) => fail = reject);
+             navigation.onnavigate = e => {{
+                 signal = e.signal;
+                 signal.onabort = () => {{
+                     log.push('abort');
+                     reason.stack = 'Error: fake\\n    at fake.js:99:99';
+                 }};
+                 e.intercept(pre ? {{precommitHandler:pending}} : {{handler:pending}});
+             }};
+             navigation.onnavigateerror = e => {{
+                 log.push(e.filename,e.lineno,e.colno>0,e.error===reason,
+                     signal.reason===reason,navigation.transition===transition);
+                 queueMicrotask(() => log.push('event microtask'));
+             }};
+             const result = navigation.navigate('#next');
+             const transition = navigation.transition;
+             const rejected = label => e => log.push(e===reason && label);
+             result.committed.then(()=>log.push('committed'),rejected('not committed'));
+             result.finished.catch(rejected('finished'));
+             transition.committed.catch(rejected('transition committed'));
+             transition.finished.catch(rejected('transition finished'));"
+        ));
+        page.vm.collect_garbage();
+        page.run("fail(reason)");
+        let prefix = if precommit { "" } else { "committed," };
+        let method = if precommit { "not committed," } else { "" };
+        let transition = if precommit { "transition committed," } else { "" };
+        let expected = format!(
+            "{prefix}abort,test.js,1,true,true,true,true,{method}finished,event microtask,\
+             {transition}transition finished"
+        );
+        assert_eq!(page.eval("log.join()"), expected);
+        assert_eq!(page.eval("navigation.transition===null"), "true");
+    }
+}
+
+#[test]
 fn navigation_rejection_preserves_the_signal_reason_without_running_conversions() {
     common::STRESS.set(7);
     let mut page = Page::new("<!doctype html><body>", &[]);
@@ -161,12 +205,14 @@ fn navigation_rejection_preserves_the_signal_reason_without_running_conversions(
              dependent = AbortSignal.any([signal]);
              signal.onabort = () => checks.push(dependent.reason === signal.reason);
              e.intercept({handler() {
-                 const reason = {detail:42, toString() { conversions++; return 'unexpected' }};
+                 const reason = {detail:42, stack:'    at fake.js:7:8',
+                     toString() { conversions++; return 'unexpected' }};
                  weak = new WeakRef(reason);
                  throw reason;
              }});
          };
-         navigation.onnavigateerror = e => checks.push(e.error === signal.reason);
+         navigation.onnavigateerror = e => checks.push(e.error === signal.reason &&
+             e.filename === '' && e.lineno === 0 && e.colno === 0);
          navigation.navigate('#failed').finished.catch(e => checks.push(e === signal.reason));
          navigation.transition.finished.catch(e => checks.push(e === signal.reason))",
     );
