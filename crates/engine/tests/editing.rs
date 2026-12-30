@@ -3908,9 +3908,8 @@ fn plaintext_blank_lines_in_the_middle_do_not_need_a_placeholder() {
 
 #[test]
 fn shift_enter_leaves_the_terminal_link_but_keeps_emphasis_through_history() {
-    let mut page = load(
-        "<div id=q contenteditable><a href='x' style='color:red'><em id=t>abc</em></a></div>",
-    );
+    let mut page =
+        load("<div id=q contenteditable><a href='x' style='color:red'><em id=t>abc</em></a></div>");
     run(
         &mut page,
         "q.focus(); const s=getSelection(), text=t.firstChild, original=q.innerHTML, link=q.firstChild;
@@ -3934,10 +3933,7 @@ fn shift_enter_leaves_the_terminal_link_but_keeps_emphasis_through_history() {
 #[test]
 fn shift_enter_reuses_an_outer_placeholder_without_losing_its_identity() {
     let mut page = load("<div id=q contenteditable><strong>abc</strong><br></div>");
-    run(
-        &mut page,
-        "q.focus(); const spare=q.lastChild; getSelection().collapse(q.firstChild.firstChild,3)",
-    );
+    run(&mut page, "q.focus(); const spare=q.lastChild; getSelection().collapse(q.firstChild.firstChild,3)");
     press(&mut page, "Enter", SHIFT);
     assert_eq!(run(&mut page, "q.innerHTML"), "<strong>abc<br><br></strong>");
     run(&mut page, "spare.contentEditable='false'");
