@@ -986,6 +986,72 @@ fn resizing_back_to_the_displayed_image_discards_the_pending_load_event() {
 }
 
 #[test]
+fn matching_edits_after_a_failed_resize_keep_only_the_displayed_picture_until_removal() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<picture><source id=offer media='(min-width:300px)' srcset='/broken'>
+             <source media='(max-width:250px)' srcset=\"{SMALL_IMAGE}\"><img id=photo></picture>"
+        ),
+    );
+    page.wait();
+    let shown = run(&mut page, "photo.currentSrc");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/broken"));
+    page.wait();
+    page.evaluate(
+        "decode('shown'); offer.media = '(min-width:350px)'; offer.type = 'image/svg+xml'; 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "photo.currentSrc"), shown);
+    assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok");
+    page.evaluate("offer.remove(); decode('removed'); 0").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "[photo.currentSrc,photo.naturalWidth,photo.naturalHeight].join()"), ",0,0");
+    assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok,removed:EncodingError");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/broken"]);
+}
+
+#[test]
+fn a_failed_cors_replacement_keeps_the_fallback_until_request_policy_changes() {
+    let server = serve_as("image/svg+xml", "");
+    let foreign = serve_as("image/svg+xml", "Cache-Control: no-store\r\n");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<picture><source id=offer media='(min-width:300px)' srcset='{}'>
+             <img id=photo crossorigin=anonymous src='/'></picture>",
+            foreign.url
+        ),
+    );
+    server.page.send("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>").unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| foreign.has_seen("/"));
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    page.wait();
+    page.evaluate("offer.type = 'image/svg+xml'; decode('shown'); 0").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok");
+    assert_eq!(foreign.seen.lock().unwrap().as_slice(), ["/"]);
+    page.evaluate("photo.removeAttribute('crossorigin'); decode('foreign'); 0").unwrap();
+    wait_for(&mut page, |_| foreign.seen.lock().unwrap().len() == 2);
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:20,shown:ok,load:40,foreign:ok");
+    let read = "const ctx = document.createElement('canvas').getContext('2d');
+        ctx.drawImage(photo,0,0);
+        try { ctx.getImageData(0,0,1,1); 'readable' } catch (e) { e.name }";
+    assert_eq!(run(&mut page, read), "SecurityError");
+    assert_eq!(foreign.seen.lock().unwrap().as_slice(), ["/", "/"]);
+}
+
+#[test]
 fn matching_offer_edits_in_a_resize_listener_keep_the_displayed_decode() {
     let server = serve_as("image/svg+xml", "");
     let mut page = responsive_page(

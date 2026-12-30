@@ -315,7 +315,11 @@ pub fn offers_changed(cx: &mut Cx, picture: NodeId, start: NodeId) {
             // Leave the resize notification for that callback to consume.
             match request {
                 Some(What::Next(pending)) if *pending == selected => continue,
-                None if window.view.picture_loading(&selected) => continue,
+                // A failed environmental request also leaves no Next. Keep
+                // the displayed image while the same offer and policy apply.
+                None if window.view.picture_loading(&selected) || window.view.picture_failed(&selected) => {
+                    continue;
+                }
                 _ => {}
             }
         }
