@@ -1498,7 +1498,7 @@ impl HostClass for FormObject {
             let node = listed(&cx.world.document.borrow(), form).get(index as usize).copied();
             return node.map(|n| Ok((cx.wrap(n)?, SHOWN))).transpose();
         }
-        if name.is_empty() {
+        if name.is_empty() || cx.vm.has_ordinary_own_property(object, key) {
             return Ok(None);
         }
         let named: Vec<NodeId> = {
@@ -1551,8 +1551,41 @@ impl HostClass for FormObject {
 
     fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
         let Some((cx, form)) = context(vm, object) else { return Ok(Vec::new()) };
-        let count = listed(&cx.world.document.borrow(), form).len();
-        Ok((0..count as u32).map(PropertyKey::Index).collect())
+        let document = cx.world.document.borrow();
+        let maps = cx.world.form_past_names.borrow();
+        // Group aliases by target, preserving insertion order within each group.
+        let mut past = spook_js::FastMap::<NodeId, Vec<&str>>::default();
+        if let Some(entries) = maps.get(&form) {
+            for (name, node) in entries {
+                past.entry(*node).or_default().push(name);
+            }
+        }
+        let mut keys = Vec::new();
+        let mut names = indexmap::IndexSet::<&str>::new();
+        for node in document.descendants(document.root_of(form)) {
+            let Some(element) = document.element(node) else { continue };
+            let listed = is_member(&document, form, node);
+            if listed {
+                keys.push(PropertyKey::Index(keys.len() as u32));
+            }
+            if listed || (element.is_html("img") && implicit_owner(&document, node) == Some(form)) {
+                names.extend([element.attr("id"), element.attr("name")].into_iter().flatten());
+            }
+            if let Some(aliases) = past.remove(&node) {
+                names.extend(aliases);
+            }
+        }
+        // Numeric keys use only the indexed getter. Ordinary own properties
+        // are appended separately by the VM and hide matching named properties.
+        for name in names {
+            if !name.is_empty()
+                && let key @ PropertyKey::Atom(_) = cx.vm.key(name)
+                && !cx.vm.has_ordinary_own_property(object, key)
+            {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
     }
 }
 

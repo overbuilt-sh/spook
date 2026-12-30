@@ -121,7 +121,7 @@ pub struct World {
     /// What stands for pages in other tabs.
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<FastMap<NodeId, Rc<DocumentInfo>>>,
-    pub(crate) form_past_names: RefCell<FastMap<NodeId, HashMap<String, NodeId>>>,
+    pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
     wrappers: RefCell<Wrappers>,
     /// Those made since the last collection. Collections of new objects keep
     /// all of them, so that they need not look through whole documents.

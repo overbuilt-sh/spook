@@ -57,6 +57,51 @@ fn form_past_names_follow_single_lookups_and_expire_on_owner_change() {
 }
 
 #[test]
+fn form_names_interleave_images_controls_and_aliases_in_tree_order() {
+    let mut page = page(
+        "<input form=f id=outside name=shared><form id=f>\
+         <img id=logo name=shared><input name=one id=two>\
+         <input type=image id=skip><input name=submit id=''><input name=0></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0], keys = () => Object.getOwnPropertyNames(form).join(',');
+         console.log(keys());
+         const field = form.one;
+         console.log(form.two === field);
+         field.id = 'current'; field.name = 'email';
+         console.log(keys());
+         form.prepend(field);
+         console.log(keys());
+         console.log(Object.keys(form).join(','));",
+    );
+    assert_eq!(
+        log,
+        "0,1,2,3,outside,shared,logo,two,one,submit\ntrue\n\
+         0,1,2,3,outside,shared,logo,current,email,one,two,submit\n\
+         0,1,2,3,outside,shared,current,email,logo,submit\n0,1,2,3"
+    );
+}
+
+#[test]
+fn form_own_keys_do_not_create_aliases_or_duplicate_expandos() {
+    let mut page = page("<form><input name=before><input name=after></form>");
+    let log = page.run(
+        "const form = document.forms[0], keys = () => Reflect.ownKeys(form).join(',');
+         form.note = 42;
+         console.log(keys());
+         form[0].name = 'note';
+         console.log(keys(), form.note);
+         delete form.note;
+         console.log(keys(), form.note === form[0]);
+         form[0].name = 'after';
+         console.log(keys());
+         form[0].remove();
+         console.log(keys());",
+    );
+    assert_eq!(log, "0,1,before,after,note\n0,1,after,note 42\n0,1,note,after true\n0,1,after,note\n0,after");
+}
+
+#[test]
 fn move_before_validates_before_changing_the_tree() {
     let mut page = page("");
     let log = page.run(
