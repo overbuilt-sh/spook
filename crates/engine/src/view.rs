@@ -62,7 +62,7 @@ use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
-    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Pending, Picture,
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Pending, Picture,
     Remembered, Scrolls, Sources, layout, layout_again,
 };
 use spook_media::Sound;
@@ -227,6 +227,8 @@ pub struct View {
     /// Those that text flows around.
     flow_pictures: RefCell<FlowPictures>,
     images: RefCell<Images>,
+    /// Last resolved intrinsic sizes, independent of the pending request's URL.
+    image_sizes: RefCell<HashMap<NodeId, Natural>>,
     /// Which of their pictures elements show.
     choices: RefCell<Choices>,
     web_fonts: RefCell<WebFonts>,
@@ -417,6 +419,7 @@ impl View {
             is_parsing: Cell::new(false),
             flow_pictures: RefCell::default(),
             images: RefCell::new(Images::new(network.clone(), given, signal.clone(), fonts.clone())),
+            image_sizes: RefCell::default(),
             choices: RefCell::default(),
             signal,
             network,
@@ -1260,7 +1263,35 @@ impl View {
         let tree = self.with_scene(document, |scene, find| {
             let styles = self.styles.borrow();
             let foreign = |node, size| scene.foreign(node, size);
-            let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
+            let sizes = |picture: Picture| {
+                let image = find(picture);
+                let size = image.as_ref().map(Image::natural_size);
+                let Picture::Element(node) = picture else { return size };
+                if !document.element(node).is_some_and(|e| e.is_html("img")) {
+                    return size;
+                }
+                // An awaited replacement has no dimensions yet. Collapsing
+                // the current image to zero would select a different scroll
+                // anchor between the source change and the response.
+                let mut known = self.image_sizes.borrow_mut();
+                let source = match image.as_ref() {
+                    Some(Image::Dense(inner, _)) => Some(inner.as_ref()),
+                    other => other,
+                };
+                if matches!(source, Some(Image::Awaited)) {
+                    return known.get(&node).copied().or(size);
+                }
+                if let Some(size) = size {
+                    // Sweep detached elements only when the map would grow.
+                    if known.len() == known.capacity() && !known.contains_key(&node) {
+                        known.retain(|id, _| styles.map().get(id).is_some());
+                    }
+                    known.insert(node, size);
+                } else {
+                    known.remove(&node);
+                }
+                size
+            };
             let draw = |picture: &FlowPicture| {
                 self.flow_pictures.borrow_mut().is_used = true;
                 let known = self.flow_pictures.borrow().get(picture, images);

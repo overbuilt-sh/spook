@@ -2853,7 +2853,7 @@ fn nested_history_retry_preserves_the_photo_on_the_restored_axis() {
     let mut page = pending_photo_restore();
     // The wider replacement makes the saved x reachable. Its extra height
     // also moves the photo down 80px, which anchoring compensates for.
-    page.evaluate("late.src = '/wide.svg'").unwrap();
+    assert_eq!(page.evaluate("late.src = '/wide.svg'; position()").unwrap(), "10,0,350,-40,0");
     page.wait();
     assert_eq!(page.evaluate("position()").unwrap(), "90,120,430,-40,0");
 }
@@ -2943,7 +2943,7 @@ fn late_image_growth_skips_excluded_photos_inside_contents_wrappers() {
         let mut page = wrapped_image_feed(rule);
         // The first five visible pixels belong to an excluded image. Keep
         // the next photo at y=5 as the first image grows by 80px.
-        page.evaluate("late.src = '/large.svg'").unwrap();
+        assert_eq!(page.evaluate("late.src = '/large.svg'; position()").unwrap(), "10,205,5,0", "{rule}");
         page.wait();
         assert_eq!(page.evaluate("position()").unwrap(), "90,285,5,0", "{rule}");
     }
@@ -2953,7 +2953,7 @@ fn late_image_growth_skips_excluded_photos_inside_contents_wrappers() {
 fn ordinary_contents_wrappers_preserve_the_first_visible_image_anchor() {
     let mut page = wrapped_image_feed("position:relative");
     // The first image is eligible. Its top stays put while the next photo moves.
-    page.evaluate("late.src = '/large.svg'").unwrap();
+    assert_eq!(page.evaluate("late.src = '/large.svg'; position()").unwrap(), "10,205,5,0");
     page.wait();
     assert_eq!(page.evaluate("position()").unwrap(), "90,205,85,0");
 }
