@@ -600,7 +600,7 @@ pub fn dispatch_as(cx: &mut Cx, target: Value, object: Value, target_is_document
                     crate::html::activation::cancel(cx, node, undo);
                 }
             } else {
-                crate::html::activation::run(cx, node, object);
+                crate::html::activation::run(cx, node, object, undo);
             }
         }
     } else {

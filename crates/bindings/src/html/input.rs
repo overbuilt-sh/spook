@@ -1225,22 +1225,27 @@ fn move_choice(cx: &mut Cx, node: NodeId, by: isize) -> bool {
         }
         return true;
     }
-    let is_radio = mutation::attr(cx, node, "type").is_some_and(|t| t.eq_ignore_ascii_case("radio"));
-    if name != "input" || !is_radio {
+    if !cx.world.document.borrow().element(node).is_some_and(spook_dom::forms::radio::is_radio) {
         return false;
     }
     let mut group = {
         let document = cx.world.document.borrow();
         let mut group = forms::radio_group(&document, node);
         group.push(node);
-        group.sort_by(|a, b| document.compare(*a, *b));
-        group
+        document.in_order(document.root_of(node), group)
     };
     group.retain(|n| focus::is_focusable(cx, *n));
     if let Some(at) = group.iter().position(|n| *n == node) {
-        let next = (at as isize + by).rem_euclid(group.len() as isize) as usize;
-        focus::set(cx, Some(group[next]), true);
-        activation::press(cx, group[next]);
+        let next = group[(at as isize + by).rem_euclid(group.len() as isize) as usize];
+        focus::set(cx, Some(next), true);
+        // Focus handlers can redirect, disable or regroup the destination.
+        if cx.world.document.borrow().interaction().focused == Some(next)
+            && focus::is_focusable(cx, next)
+            && (node == next || forms::radio_group(&cx.world.document.borrow(), node).contains(&next))
+        {
+            cx.view_of(next).reveal(next);
+            activation::press(cx, next);
+        }
     }
     true
 }

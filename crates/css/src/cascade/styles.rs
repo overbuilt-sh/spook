@@ -1045,6 +1045,11 @@ impl Styles {
         if events.validity_changed {
             for &node in self.marks.validity_groups.borrow().iter() {
                 self.validity_changed(node, &mut events);
+                if self.uses(Feature::State(State::Indeterminate))
+                    && document.element(node).is_some_and(spook_dom::forms::radio::is_radio)
+                {
+                    events.features.push((node, Feature::State(State::Indeterminate)));
+                }
             }
         }
         if events.defaults_changed {

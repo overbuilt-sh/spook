@@ -635,6 +635,12 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
             *button == Some(id)
         }
         State::Indeterminate => {
+            if is_button("radio") {
+                if let Some(known) = document.known {
+                    known.marks.validity_groups.borrow_mut().insert(id);
+                }
+                return spook_dom::forms::radio::indeterminate(document, id);
+            }
             (is_button("checkbox") && element.extra.as_ref().is_some_and(|e| e.indeterminate))
                 || (is_one(&["progress"]) && element.attr("value").is_none())
         }

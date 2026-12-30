@@ -12,6 +12,7 @@ use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::Window;
 use spook_dom::forms::implicit_owner;
 use spook_dom::forms::number::parse as number;
+pub use spook_dom::forms::radio::group as radio_group;
 pub use spook_dom::forms::{is_listed, is_submit_button, owner};
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
@@ -91,34 +92,8 @@ pub fn action(cx: &mut Cx, attribute: &str) -> JsResult {
     cx.new_string(url.as_ref().map_or(value.as_deref().unwrap_or(""), |url| url.as_str()))
 }
 
-/// The other radio buttons that go with one:
-/// <https://html.spec.whatwg.org/multipage/input.html#radio-button-group>
-pub fn radio_group(document: &Document, node: NodeId) -> Vec<NodeId> {
-    let name_of = |n: NodeId| {
-        let element = document.element(n).filter(|e| e.is_html("input") && e.input_type() == "radio")?;
-        element.attr("name").filter(|name| !name.is_empty())
-    };
-    let Some(name) = name_of(node) else { return Vec::new() };
-    let form = owner(document, node);
-    let mut group = document.named_in_any_order(document.root_of(node), name);
-    group.retain(|n| *n != node && name_of(*n) == Some(name) && owner(document, *n) == form);
-    group
-}
-
 pub fn set_checked(cx: &mut Cx, node: NodeId, checked: bool) {
-    let mut document = cx.world.document.borrow_mut();
-    if checked {
-        for other in radio_group(&document, node) {
-            if document.element(other).is_some_and(Element::is_checked)
-                && let Some(element) = document.element_mut(other)
-            {
-                element.extra_mut().checked = Some(false);
-            }
-        }
-    }
-    if let Some(element) = document.element_mut(node) {
-        element.extra_mut().checked = Some(checked);
-    }
+    spook_dom::forms::radio::set_checked(&mut cx.world.document.borrow_mut(), node, checked);
 }
 
 // Labels.
@@ -371,11 +346,13 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                         extra.value = None;
                         extra.date = None;
                         extra.checked = None;
+                        extra.dirty_checked = false;
                         extra.user_edited = false;
                         extra.user_validity = false;
                         extra.selection = (0, 0);
                         extra.composing = None;
                     }
+                    spook_dom::forms::radio::enforce(&mut document, node);
                     cx.world.input.reset_edits(&document, node);
                     drop(document);
                     if file {

@@ -70,6 +70,8 @@ pub struct Document {
     /// The elements that were made since someone wanted to know.
     created: Option<Vec<NodeId>>,
     pub(crate) names: Mutex<Names>,
+    /// Avoid group maintenance on pages that have never had a radio input.
+    pub(crate) has_radios: bool,
     /// The host supplies the HTML constraint rules. Selectors can ask about
     /// them without calling script, dispatching events or borrowing a VM.
     pub validity: fn(&Document, NodeId) -> Option<bool>,
@@ -103,6 +105,7 @@ impl Document {
             journals: Journals::default(),
             created: None,
             names: Mutex::default(),
+            has_radios: false,
             validity: |_, _| None,
             in_range: |_, _| None,
         };
@@ -308,6 +311,7 @@ impl Document {
         }
         let is_animation = matches!(&data, NodeData::Element(element) if element.is_animation());
         let is_base = matches!(&data, NodeData::Element(element) if element.is_html("base"));
+        self.has_radios |= matches!(&data, NodeData::Element(e) if crate::forms::radio::is_radio(e));
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(data);
         if is_animation {
@@ -814,6 +818,7 @@ impl Document {
             }
         }
         self.note_added(parent, child);
+        crate::forms::radio::tree_changed(self, child, true);
         true
     }
 

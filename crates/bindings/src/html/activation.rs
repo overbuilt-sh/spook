@@ -108,6 +108,7 @@ pub fn before(cx: &mut Cx, node: NodeId) -> Option<Undo> {
             let checked = element.is_checked();
             let extra = element.extra_mut();
             extra.checked = Some(!checked);
+            extra.dirty_checked = true;
             let indeterminate = std::mem::replace(&mut extra.indeterminate, false);
             Some(Undo::Checkbox { checked, indeterminate })
         }
@@ -133,14 +134,31 @@ pub fn cancel(cx: &mut Cx, node: NodeId, undo: Undo) {
                 extra.indeterminate = indeterminate;
             }
         }
-        Undo::Radio { previous: Some(previous) } => forms::set_checked(cx, previous, true),
-        Undo::Radio { previous: None } => forms::set_checked(cx, node, false),
+        Undo::Radio { previous } => {
+            let mut document = cx.world.document.borrow_mut();
+            let previous =
+                previous.filter(|id| *id == node || forms::radio_group(&document, node).contains(id));
+            if let Some(previous) = previous {
+                if let Some(element) = document.element_mut(previous) {
+                    element.extra_mut().checked = Some(true);
+                }
+                spook_dom::forms::radio::enforce(&mut document, previous);
+            } else if let Some(element) = document.element_mut(node) {
+                element.extra_mut().checked = Some(false);
+            }
+        }
     }
 }
 
-pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
+pub fn run(cx: &mut Cx, node: NodeId, event: Value, undo: Option<Undo>) {
     let disabled = cx.world.document.borrow().is_disabled(node);
     if disabled {
+        return;
+    }
+    // The click was dispatched, but a checked radio was already selected.
+    if matches!(undo, Some(Undo::Radio { previous: Some(id) }) if id == node)
+        && input_type(cx, node) == "radio"
+    {
         return;
     }
     let is_user = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());

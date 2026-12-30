@@ -265,6 +265,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     super::shadow::slots_moved(cx, node);
     cx.world.document.borrow_mut().detach(node);
     crate::html::forms::detached(&mut cx.world.document.borrow_mut(), node, parent);
+    spook_dom::forms::radio::tree_changed(&mut cx.world.document.borrow_mut(), node, false);
     for id in &removed {
         crate::html::custom_elements::disconnected(cx, *id);
         crate::html::disconnected(cx, *id);
@@ -449,6 +450,15 @@ fn changed(
     old: Option<&str>,
     new: Option<&str>,
 ) {
+    if namespace.is_none() && matches!(local, "type" | "checked" | "form" | "name" | "id") {
+        spook_dom::forms::radio::attribute_changed(
+            &mut cx.world.document.borrow_mut(),
+            element,
+            local,
+            old,
+            new,
+        );
+    }
     crate::html::custom_elements::attribute_changed(cx, element, namespace, local, old, new);
     let is_address = || {
         let document = cx.world.document.borrow();

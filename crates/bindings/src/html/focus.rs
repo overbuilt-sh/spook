@@ -520,7 +520,14 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     };
     let stops = |at| {
         let (before, after) = found.split_at(at);
-        after.iter().chain(before).copied().filter(|n| !order.entered.contains(n) && is_stop(cx, *n))
+        let entered = &order.entered;
+        let mut skipped = FastSet::default();
+        after.iter().chain(before).copied().filter(move |n| {
+            !entered.contains(n)
+                && !skipped.contains(n)
+                && is_stop(cx, *n)
+                && radio_stop(cx, *n, &mut skipped)
+        })
     };
     let Some(panel) = now.focused.filter(|n| !matches!(start, Some(Position::At(at)) if at == *n)) else {
         return stops(at).next();
@@ -549,7 +556,6 @@ fn is_stop(cx: &Cx, node: NodeId) -> bool {
         // Only a slot that generates a box can itself be a tab stop.
         && (!is_shadow_slot(&cx.world.document.borrow(), node)
             || cx.view_of(node).computed_value(node, None, "display").as_deref() != Some("contents"))
-        && !is_skipped(cx, node)
 }
 
 fn is_shadow_slot(document: &Document, node: NodeId) -> bool {
@@ -658,13 +664,24 @@ impl Order<'_, '_> {
     }
 }
 
-/// Of a group of radio buttons, only the checked one is a stop.
-fn is_skipped(cx: &Cx, node: NodeId) -> bool {
-    let is_radio = mutation::attr(cx, node, "type").is_some_and(|t| t.eq_ignore_ascii_case("radio"));
-    let document = cx.world.document.borrow();
-    is_radio
-        && !document.element(node).is_some_and(|e| e.is_checked())
-        && super::forms::radio_group(&document, node)
-            .iter()
-            .any(|n| document.element(*n).is_some_and(|e| e.is_checked()))
+/// In either direction a group has one stop: the checked radio if available,
+/// otherwise the first eligible member. Keep intervening controls in order.
+fn radio_stop(cx: &Cx, node: NodeId, skipped: &mut FastSet<NodeId>) -> bool {
+    let (group, checked) = {
+        let document = cx.world.document.borrow();
+        if !document.element(node).is_some_and(spook_dom::forms::radio::is_radio) {
+            return true;
+        }
+        let mut group = super::forms::radio_group(&document, node);
+        if group.is_empty() {
+            return true;
+        }
+        group.push(node);
+        let checked = group.iter().copied().find(|id| document.element(*id).is_some_and(|e| e.is_checked()));
+        (document.in_order(document.root_of(node), group), checked)
+    };
+    let available = |id: &NodeId| *id == node || is_stop(cx, *id);
+    let stop = checked.filter(available).or_else(|| group.iter().copied().find(available));
+    skipped.extend(group.into_iter().filter(|id| Some(*id) != stop));
+    stop == Some(node)
 }

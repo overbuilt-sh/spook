@@ -51,6 +51,9 @@ checkout = b"""<!doctype html><title>Loading</title>
   <input name=city id=city required><small id=notice>Required</small>
   <input name=delivery id=delivery type=date value=2026-12-29 required>
   <input id=adjustment name=adjustment type=hidden step=0.01 required>
+  <input name=shipping value=unavailable type=radio disabled checked>
+  <input name=shipping value=standard type=radio id=standard>
+  <input name=shipping value=express type=radio id=express>
 </form>
 <script>
 const mailField = document.getElementById('mail');
@@ -102,6 +105,10 @@ amount.oninput = () => {
     if (amount.value === '-12.49') document.title = 'Raised';
     if (amount.value === '-12.51') document.title = 'Lowered';
 };
+document.getElementById('standard').onfocus = () => document.title = 'Shipping';
+document.getElementById('express').onchange = event => {
+    if (event.target.checked && event.target === document.activeElement) document.title = 'Express';
+};
 onload = () => {
     mailField.focus();
     if (!document.cookie.includes('orderSession')) document.title = 'SignedIn';
@@ -144,7 +151,8 @@ class Site(BaseHTTPRequestHandler):
             self.reply(303, headers=[("Location", "/checkout"),
                                      ("Set-Cookie", "orderSession=fixture; HttpOnly; Path=/")])
         elif self.path == "/confirm" and self.signed_in() and body == [
-                ("city", "paris"), ("delivery", "2028-02-29"), ("adjustment", "-12.51")]:
+                ("city", "paris"), ("delivery", "2028-02-29"), ("adjustment", "-12.51"),
+                ("shipping", "express")]:
             self.reply(200, b"<!doctype html><title>Confirmed</title>")
         else:
             self.reply(400, b"<!doctype html><title>Unexpected</title>")
@@ -203,6 +211,10 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
         expect("Raised")
         x("key", "Down", "Down")
         expect("Lowered")
+        x("key", "Tab")
+        expect("Shipping")
+        x("key", "Right")
+        expect("Express")
         x("key", "Return")
         expect("Confirmed")
         x("key", "ctrl+q")

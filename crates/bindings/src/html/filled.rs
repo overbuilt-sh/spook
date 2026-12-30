@@ -108,11 +108,7 @@ fn put(document: &mut Document, node: NodeId, what: &What) {
                 element.extra_mut().value = Some(text.clone());
             }
         }
-        What::Checked(checked) => {
-            if let Some(element) = document.element_mut(node) {
-                element.extra_mut().checked = Some(*checked);
-            }
-        }
+        What::Checked(checked) => spook_dom::forms::radio::set_checked(document, node, *checked),
         What::Selected(values) => {
             for option in document.options(node) {
                 let is_selected = values.contains(&forms::option_value(document, option));

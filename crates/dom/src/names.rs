@@ -88,6 +88,16 @@ impl Document {
         look(&mut names)
     }
 
+    /// An ID can stop referring to a form, including when another element
+    /// with the same ID appears before it in tree order.
+    pub(crate) fn controls_referencing(&self, name: &str) -> Vec<NodeId> {
+        self.with_names(|names| {
+            let Some(fields) = names.by_form_id.get_mut(name) else { return Vec::new() };
+            fields.retain(|id| self.element(*id).and_then(|e| e.attr("form")) == Some(name));
+            fields.iter().copied().collect()
+        })
+    }
+
     /// Possible references from outside the form, in no particular order.
     pub fn external_form_controls(&self, form: NodeId) -> Vec<NodeId> {
         let name = self.element(form).and_then(|e| e.attr("id"));

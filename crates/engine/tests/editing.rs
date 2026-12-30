@@ -58,6 +58,71 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn radio_navigation_has_one_stop_even_if_the_checked_item_is_unavailable() {
+    let mut page = load(
+        "<input id=start><form id=f><input type=radio name=ship id=slow checked disabled>
+         <input type=radio name=ship id=standard value=standard><button id=edit>Edit</button>
+         <input type=radio name=ship id=hiddenChoice hidden>
+         <input type=radio name=ship id=express value=express></form><input id=last>",
+    );
+    run(&mut page, "start.focus()");
+    let focus = "document.activeElement.id";
+    for expected in ["standard", "edit", "last"] {
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, focus), expected);
+    }
+    for expected in ["edit", "standard"] {
+        press(&mut page, "Tab", SHIFT);
+        assert_eq!(run(&mut page, focus), expected);
+    }
+    keys(&mut page, "ArrowRight");
+    assert_eq!(
+        run(&mut page, "[document.activeElement.id,slow.checked,new FormData(f).getAll('ship')].join()"),
+        "express,false,express"
+    );
+    press(&mut page, "Tab", SHIFT);
+    assert_eq!(run(&mut page, focus), "edit");
+    keys(&mut page, "Tab ArrowDown");
+    assert_eq!(run(&mut page, "document.activeElement === standard && standard.checked"), "true");
+    run(&mut page, "standard.checked=false");
+    keys(&mut page, "Tab Tab");
+    assert_eq!(run(&mut page, focus), "last");
+}
+
+#[test]
+fn radio_arrows_reveal_the_choice_and_stop_when_focus_moves_elsewhere() {
+    let mut page = load(
+        "<input id=a type=radio name=g checked><input id=q>
+         <input id=b type=radio name=g style='position:absolute;top:1250px'>",
+    );
+    run(&mut page, "a.focus(); b.onfocus=()=>q.focus()");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "document.activeElement===q && a.checked && !b.checked"), "true");
+    run(&mut page, "b.onfocus=null; a.focus()");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "document.activeElement===b && b.checked && scrollY>900"), "true");
+}
+
+#[test]
+fn radio_styles_follow_checked_choices_as_the_group_changes() {
+    let mut page = load(
+        "<style>input {opacity:1} input:indeterminate {opacity:0.3}</style>
+         <form id=f><input type=radio id=a name=x checked><input type=radio id=b name=x>
+         <input type=radio id=c name=y></form><input type=radio id=d name=x>",
+    );
+    let style = "[a,b,c,d].map(i=>getComputedStyle(i).opacity).join()";
+    assert_eq!(run(&mut page, style), "1,1,0.3,0.3");
+    run(&mut page, "a.name='y'");
+    assert_eq!(run(&mut page, style), "1,0.3,1,0.3");
+    run(&mut page, "a.name='x'; a.setAttribute('form','missing')");
+    assert_eq!(run(&mut page, style), "1,0.3,0.3,1");
+    run(&mut page, "a.removeAttribute('form'); a.checked=false");
+    assert_eq!(run(&mut page, style), "0.3,0.3,0.3,0.3");
+    run(&mut page, "f.reset()");
+    assert_eq!(run(&mut page, style), "1,1,0.3,0.3");
+}
+
+#[test]
 fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
     let mut page = load(
         "<form id=f><input id=n name=amount type=number min=-2 max=0.95 step=0.1 value=0.8>

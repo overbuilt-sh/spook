@@ -159,6 +159,8 @@ pub struct Extra {
     /// Whether a checkbox or radio button is checked, or an option selected,
     /// once that was changed.
     pub checked: Option<bool>,
+    /// Whether a control stopped following its checked attribute.
+    pub dirty_checked: bool,
     pub indeterminate: bool,
     /// The names of the files that were chosen.
     pub files: Box<[String]>,

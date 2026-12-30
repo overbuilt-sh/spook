@@ -605,6 +605,114 @@ fn expressions_find_nodes() {
 }
 
 #[test]
+fn a_checked_radio_joins_only_its_final_owner_and_tree() {
+    let mut page = page(
+        "<form id=f><input type=radio id=a name=plan value=a checked></form>
+         <form id=g><input type=radio id=b name=plan value=b checked></form>
+         <input type=radio id=c name=plan value=c checked>",
+    );
+    let result = page.run(
+        "const moving = b;
+         const snapshot = () => console.log(a.checked,b.checked,c.checked,JSON.stringify(new FormData(f).getAll('plan')));
+         b.setAttribute('form','f'); snapshot();
+         b.setAttribute('form','missing'); snapshot();
+         c.checked=true; b.removeAttribute('form'); b.checked=true;
+         f.moveBefore(b,null); snapshot();
+         const host=document.createElement('div'); document.body.append(host);
+         const root=host.attachShadow({mode:'open'});
+         const x=c.cloneNode(); x.checked=true; root.append(x);
+         root.moveBefore(b,null);
+         console.log(a.checked,moving.checked,c.checked,x.checked);",
+    );
+    assert_eq!(
+        result,
+        "false true true [\"b\"]\nfalse true false []\nfalse true true [\"b\"]\nfalse true true false"
+    );
+}
+
+#[test]
+fn radio_history_restores_the_choice_over_a_new_default() {
+    let mut old = page("<form><input type=radio name=ship id=air></form>");
+    old.eval("air.checked=true");
+    let previous = old.world.document.borrow();
+    let mut saved = spook_bindings::filled(&previous, previous.root());
+    let mut current = page(
+        "<form id=f><input type=radio name=ship id=air value=air>
+         <input type=radio name=ship id=road value=road checked></form>",
+    );
+    {
+        let mut document = current.world.document.borrow_mut();
+        let root = document.root();
+        spook_bindings::fill_in(&mut document, root, &mut saved);
+    }
+    assert!(saved.is_empty());
+    assert_eq!(current.eval("new FormData(f).getAll('ship').join()"), "air");
+    assert_eq!(current.eval("air.defaultChecked=true; air.defaultChecked=false; air.checked"), "true");
+    assert_eq!(current.eval("f.reset(); new FormData(f).getAll('ship').join()"), "road");
+}
+
+#[test]
+fn radio_defaults_reset_and_clicks_only_notify_on_new_selection() {
+    let mut page = page(
+        "<form id=f><input type=radio name=plan id=a checked><input type=radio name=plan id=b checked>
+         <input type=text id=c name=plan checked></form>",
+    );
+    let result = page.run(
+        "const state=()=>console.log(a.checked,b.checked,c.checked);
+         state(); c.type='radio'; state(); c.name='other';
+         a.defaultChecked=false; a.defaultChecked=true; state();
+         b.checked=true; b.defaultChecked=false; state();
+         f.reset(); state();
+         let events=[];
+         for(const type of ['click','input','change']) f.addEventListener(type,e=>events.push(type));
+         a.click(); console.log(events.splice(0).join());
+         b.click(); console.log(events.splice(0).join());
+         a.onclick=e=>e.preventDefault(); a.click(); state();
+         a.onclick=e=>{b.name='other';e.preventDefault()}; a.click(); state();",
+    );
+    assert_eq!(
+        result,
+        "false true true\nfalse false true\ntrue false true\nfalse true true\ntrue false true\n\
+         click\nclick,input,change\nfalse true true\nfalse false true"
+    );
+}
+
+#[test]
+fn checkbox_activation_before_a_radio_type_change_keeps_the_explicit_choice() {
+    check(
+        "<input type=radio name=g id=a checked><input id=b name=g type=checkbox>",
+        &[
+            ("(b.click(),b.type='radio',b.checked && !a.checked)", "true"),
+            ("(b.defaultChecked=true,b.defaultChecked=false,b.checked)", "true"),
+            ("(a.defaultChecked=false,a.defaultChecked=true,a.checked && !b.checked)", "true"),
+        ],
+    );
+}
+
+#[test]
+fn radio_groups_follow_id_targets_and_detached_forms() {
+    let mut page = page(
+        "<form id=target></form><form id=target><input type=radio name=g id=a checked></form>
+         <input type=radio name=g id=b form=target checked><input type=radio name=g id=c checked>",
+    );
+    let result = page.run(
+        "document.forms[0].id='changed';
+         console.log(a.checked,b.checked,c.checked,b.form===a.form);
+         const box=document.createElement('div');
+         const pair='<input name=g type=radio checked><input name=g type=radio checked>';
+         box.innerHTML=pair; console.log(...Array.from(box.children, x=>x.checked));
+         const form=document.createElement('form');
+         form.append(...box.children); console.log(...Array.from(form.children,x=>x.checked));
+         form.innerHTML=pair; console.log(...Array.from(form.children,x=>x.checked));
+         const [inside,moving]=form.children;
+         moving.setAttribute('form','changed'); document.body.append(form);
+         inside.checked=true; moving.checked=true; form.remove();
+         console.log(inside.checked,moving.checked,moving.form===form);",
+    );
+    assert_eq!(result, "false true true true\ntrue true\nfalse true\nfalse true\nfalse true true");
+}
+
+#[test]
 fn numeric_steps_follow_decimal_precision_with_silent_script_updates() {
     let mut page = page("<input id=n type=number>");
     let result = page.run(
