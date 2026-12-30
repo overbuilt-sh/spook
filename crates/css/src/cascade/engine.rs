@@ -182,6 +182,7 @@ pub struct StyleEngine {
     page: Scope,
     /// The style sheets of the document's own tree.
     blocks: Vec<Block>,
+    cue_layers: Rc<super::cue::PageLayers>,
     shadows: Vec<Shadow>,
     forms: Forms,
     /// Which of `shadows` each shadow root has.
@@ -269,12 +270,12 @@ impl Buckets {
 /// place.
 pub(super) type Key = (u8, u32, bool, u32, Specificity, u32, usize);
 
-const UNLAYERED: u32 = u32::MAX / 2;
+pub(super) const UNLAYERED: u32 = u32::MAX / 2;
 
-pub(super) fn track_key(important: bool, specificity: Specificity) -> Key {
+pub(super) fn track_key(important: bool, specificity: Specificity, layer: u32) -> Key {
     // File sheets follow document sheets. Stable sorting preserves their
     // internal declaration order when all other cascade keys tie.
-    key(Origin::Author, important, 0, false, UNLAYERED, specificity, usize::MAX)
+    key(Origin::Author, important, 0, false, layer, specificity, usize::MAX)
 }
 
 fn key(
@@ -354,6 +355,7 @@ impl StyleEngine {
             quirks: Scope::default(),
             page: Scope::default(),
             blocks: Vec::new(),
+            cue_layers: Rc::default(),
             shadows: Vec::new(),
             forms: Forms::default(),
             trees: FastMap::default(),
@@ -794,6 +796,7 @@ impl StyleEngine {
             parent.in_editor
         };
         let is_shared = animated.is_empty()
+            && (self.cue_layers.is_empty() || !element.is_html("video"))
             && !styles.is_current_marker(id)
             && !styles.marker_columns.contains_key(&id)
             && in_editor == parent.in_editor
@@ -1105,7 +1108,8 @@ impl StyleEngine {
                 .ok()
                 .and_then(|s| Parts::of(s, cue_sized, cue_family, cue_line_height));
         }
-        if !classes.is_empty() || !rules.is_empty() {
+        let has_layers = !self.cue_layers.is_empty() && element.is_html("video");
+        if !classes.is_empty() || !rules.is_empty() || has_layers {
             let parent = style.parts.as_ref().and_then(|p| p.cue.as_deref()).unwrap_or(&style);
             for (name, mut matched) in classes {
                 matched.retain(|(_, d)| {
@@ -1141,8 +1145,13 @@ impl StyleEngine {
                 }
             }
             rules.sort_by_key(|rule| rule.0);
-            if !rules.is_empty() {
-                let classes = CueClasses(Some(rules.into()));
+            if !rules.is_empty() || has_layers {
+                let layers = if has_layers {
+                    super::cue::Layers::Page(self.cue_layers.clone())
+                } else {
+                    Default::default()
+                };
+                let classes = CueClasses((!rules.is_empty()).then(|| rules.into()), layers);
                 for target in std::iter::once(&mut style).chain(&mut base) {
                     Rc::make_mut(target.parts.get_or_insert_default()).cue_classes = classes.clone();
                 }
@@ -1400,7 +1409,7 @@ fn cascade<'a>(matched: &mut [(Key, &'a Declaration)]) -> Vec<&'a Declaration> {
 
 /// Orders layers: by when they were first named, with inner ones before what
 /// is directly in the layer around them.
-fn rank(layers: &[LayerName]) -> Vec<u32> {
+pub(super) fn rank(layers: &[LayerName]) -> Vec<u32> {
     let place = |path: &[String], sheet: usize| {
         let mut place: Vec<usize> = (1..=path.len())
             .map(|end| {

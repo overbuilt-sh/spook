@@ -849,7 +849,7 @@ fn embedded_style_media_queries_follow_frame_resize_with_a_fixed_video() {
         page.resize(400.0, height as f32);
         let mut pixels = vec![0; 400 * height * 4];
         page.render(&mut pixels, 400, height as u32, 1.0);
-        pixels.chunks_exact(4).filter(|p| p[1] > 64 && p[0] < 32 && p[2] < 32).count()
+        pixels.as_chunks::<4>().0.iter().filter(|p| p[1] > 64 && p[0] < 32 && p[2] < 32).count()
     };
     let text = green(500);
     assert!(text > 0);
@@ -881,7 +881,7 @@ fn embedded_style_multiple_tracks_matches_document_voice_reference() {
         pixels
     };
     let embedded = render(&mut page);
-    let green = |pixels: &[u8]| pixels.chunks_exact(4).any(|p| p[1] > 64 && p[0] < 32 && p[2] < 32);
+    let green = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().any(|p| p[1] > 64 && p[0] < 32 && p[2] < 32);
     assert!(green(&embedded));
     let replace = "await new Promise(done => { a.onload = done; a.src = 'plain.vtt' });
         await new Promise(done => setTimeout(done, 0)); return a.track.activeCues.length";

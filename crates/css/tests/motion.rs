@@ -398,6 +398,78 @@ fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
 }
 
 #[test]
+fn track_layers_reopen_page_layers_and_reverse_for_important() {
+    let page = Page::new(
+        "@layer first, last;
+         @layer first { video::cue { color: red; background: red !important } }
+         @layer last { ::cue(.hot) { color: red; background: red !important } }",
+        "<video></video>",
+    );
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let document = &video.parts.as_ref().unwrap().cue_classes;
+    let track = spook_css::CueClasses::from_webvtt(&[
+        "@layer last { ::cue { color: green; background: green !important } }
+         @layer first { ::cue(.hot) { color: green; background: green !important } }".into(),
+    ]);
+    let merged = document.with_track(&track);
+    let green = Some(Color::rgb(0, 128, 0));
+    let red = Some(Color::rgb(255, 0, 0));
+    let root = merged.root_style();
+    assert_eq!((root.color, root.background), (green, None));
+    let hot = merged.resolve(&[vec!["hot".into()]]);
+    assert_eq!((hot.color, hot.background), (red, green));
+    let same = spook_css::CueClasses::from_webvtt(&[
+        "@layer last { ::cue(.hot) { color: green; background: green !important } }
+         @layer first { ::cue { color: green } }".into(),
+    ]);
+    let merged = document.with_track(&same);
+    assert_eq!(merged.root_style().color, None); // video::cue is more specific.
+    let hot = merged.resolve(&[vec!["hot".into()]]);
+    assert_eq!((hot.color, hot.background), (green, green));
+    assert_eq!(document.resolve(&[vec!["hot".into()]]).color, red);
+}
+
+#[test]
+fn page_layer_statements_order_tracks_without_exposing_track_names() {
+    let page = Page::new("@layer a, b;", "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let document = &video.parts.as_ref().unwrap().cue_classes;
+    let track = spook_css::CueClasses::from_webvtt(&[
+        "@layer b, a; @layer b { ::cue { color: green } }".into(),
+        "@layer a { ::cue { color: red } }".into(),
+    ]);
+    assert_eq!(track.root_style().color, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(document.with_track(&track).root_style().color, Some(Color::rgb(0, 128, 0)));
+    let local = spook_css::CueClasses::from_webvtt(&[
+        "@layer a.new { ::cue { color: red } }
+         @layer a { ::cue { color: green } }
+         @layer { ::cue { background: blue !important } }
+         @layer { ::cue { background: red !important } }".into(),
+    ]);
+    let root = document.with_track(&local).root_style();
+    assert_eq!(root.color, Some(Color::rgb(0, 128, 0)));
+    assert_eq!(root.background, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(document.root_style(), Default::default());
+}
+
+#[test]
+fn track_layers_compare_with_unlayered_page_rules_and_remain_bounded() {
+    let page = Page::new("::cue { color: red; background: red !important }", "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let document = &video.parts.as_ref().unwrap().cue_classes;
+    let track = spook_css::CueClasses::from_webvtt(&[
+        "@media screen { @layer local { ::cue { color: green; background: green !important } } }".into(),
+    ]);
+    let root = document.with_track(&track.for_viewport(VIEWPORT)).root_style();
+    assert_eq!((root.color, root.background), (None, Some(Color::rgb(0, 128, 0))));
+    let names = (0..32).map(|i| format!("@layer l{i};")).collect::<String>();
+    let sheet = format!("{names}@layer extra {{ ::cue {{ color: red }} }}
+        @layer l0 {{ ::cue {{ background: url(remote); color: green }} }}");
+    let root = spook_css::CueClasses::from_webvtt(&[sheet]).root_style();
+    assert_eq!((root.color, root.background), (Some(Color::rgb(0, 128, 0)), None));
+}
+
+#[test]
 fn track_media_groups_preserve_order_scope_and_limits() {
     let sheet = "::cue { color: red }
         @media only screen and (max-height: 1000px) {
