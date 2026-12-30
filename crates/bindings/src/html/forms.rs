@@ -682,6 +682,38 @@ fn range_limits(element: &Element) -> (f64, f64) {
     (read("min").unwrap_or(0.0), read("max").unwrap_or(100.0))
 }
 
+/// Underflow and overflow, or `None` when neither bound applies. A bounded
+/// empty field can fail `required` without violating either limit.
+fn range_errors(element: &Element, number: Option<f64>) -> Option<(bool, bool)> {
+    let kind = element.input_type();
+    let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
+    let (min, max) = if kind == "range" {
+        let (min, max) = range_limits(element);
+        (Some(min), Some(max))
+    } else {
+        (read("min"), read("max"))
+    };
+    if min.is_none() && max.is_none() {
+        return None;
+    }
+    // Time is periodic. In an overnight interval only the gap between
+    // max and min violates the bounds (both at once).
+    let reversed = kind == "time" && matches!((min, max), (Some(lo), Some(hi)) if lo > hi);
+    let below = number.zip(min).is_some_and(|(n, min)| n < min);
+    let above = number.zip(max).is_some_and(|(n, max)| n > max);
+    Some((below && (!reversed || above), above && (!reversed || below)))
+}
+
+/// <https://html.spec.whatwg.org/multipage/semantics-other.html#selector-in-range>
+pub fn selector_range(document: &Document, node: NodeId) -> Option<bool> {
+    let element = document.element(node)?;
+    if !element.is_html("input") || !has_number(element.input_type()) || !is_candidate(document, node) {
+        return None;
+    }
+    let number = as_number(element, &value(document, node));
+    range_errors(element, number).map(|(below, above)| !below && !above)
+}
+
 /// <https://html.spec.whatwg.org/multipage/input.html#concept-input-step>
 fn step_of(element: &Element) -> Option<f64> {
     let (scale, default) = match element.input_type() {
@@ -1564,23 +1596,13 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
         }
         if let Some(number) = Some(()).filter(|()| has_number(kind)).and_then(|()| as_number(element, &text))
         {
-            let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
-            let (min, max) = if kind == "range" {
-                let (min, max) = range_limits(element);
-                (Some(min), Some(max))
-            } else {
-                (read("min"), read("max"))
-            };
-            // Time is periodic. In an overnight interval only the gap
-            // between max and min violates the bounds (both at once).
-            let reversed = kind == "time" && matches!((min, max), (Some(lo), Some(hi)) if lo > hi);
-            let below = min.is_some_and(|min| number < min);
-            let above = max.is_some_and(|max| number > max);
-            if below && (!reversed || above) {
-                found.push(Flaw::RangeUnderflow);
-            }
-            if above && (!reversed || below) {
-                found.push(Flaw::RangeOverflow);
+            if let Some((below, above)) = range_errors(element, Some(number)) {
+                if below {
+                    found.push(Flaw::RangeUnderflow);
+                }
+                if above {
+                    found.push(Flaw::RangeOverflow);
+                }
             }
             if let Some(step) = step_of(element) {
                 let steps = (number - step_base(element)) / step;

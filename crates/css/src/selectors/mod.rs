@@ -130,6 +130,8 @@ pub enum State {
     Optional,
     Valid,
     Invalid,
+    InRange,
+    OutOfRange,
     Defined,
     PopoverOpen,
     Modal,

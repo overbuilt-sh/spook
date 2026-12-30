@@ -295,6 +295,42 @@ fn a_form_data_value_is_a_snapshot_in_place_even_without_a_name() {
 }
 
 #[test]
+fn range_selectors_are_independent_of_other_constraint_failures() {
+    let mut page = Page::new("<form id=f><input id=q required type=number min=2 step=2></form>", &[]);
+    let log = page.run(
+        "let events=0; q.oninvalid=()=>events++;
+         const state = () => q.matches(':in-range') ? 'in' : q.matches(':out-of-range') ? 'out' : '-';
+         console.log(CSS.supports('selector(:in-range)'), CSS.supports('selector(:out-of-range)'));
+         console.log(state(), q.matches(':invalid'));
+         q.value='3'; console.log(state(), q.validity.stepMismatch);
+         q.value='2'; q.setCustomValidity('Reserved'); console.log(state(), q.matches(':invalid'));
+         q.setCustomValidity(''); q.min='bad'; console.log(state());
+         q.max='1'; console.log(state(), q.validity.rangeOverflow);
+         q.removeAttribute('max'); q.removeAttribute('step');
+         for (const [kind,min,below,above] of [
+           ['date','2025-03-01','2025-02-28','2025-03-02'],
+           ['month','2025-01','2024-12','2025-02'],
+           ['week','2025-W01','2024-W52','2025-W02'],
+           ['datetime-local','2025-03-01T00:00','2025-02-28T23:59','2025-03-01T00:01']
+         ]) {
+           q.type=kind; q.min=min; q.value=below; const first=state();
+           q.value=above; const second=state(); q.min='invalid';
+           console.log(first,second,state());
+         }
+         q.type='time'; q.min='22:00'; q.max='02:00';
+         console.log(['22:00','01:00','02:00','12:00'].map(v=>{q.value=v;return state()}).join());
+         q.type='text'; console.log(state());
+         q.removeAttribute('min'); q.removeAttribute('max'); q.type='range'; q.value='300';
+         console.log(q.value, state(), f.matches(':in-range,:out-of-range'), events);",
+    );
+    assert_eq!(
+        log,
+        "true true\nin true\nin true\nin true\n-\nout true\nout in -\nout in -\nout in -\nout in -\n\
+         in,in,in,out\n-\n100 in false 0"
+    );
+}
+
+#[test]
 fn validity_checks_only_the_controls_in_the_group_and_tree() {
     let mut page = fields(
         "<table><form id=f><tr><td><input id=parsed required></td></tr></table></form>\

@@ -73,6 +73,7 @@ pub struct Document {
     /// The host supplies the HTML constraint rules. Selectors can ask about
     /// them without calling script, dispatching events or borrowing a VM.
     pub validity: fn(&Document, NodeId) -> Option<bool>,
+    pub in_range: fn(&Document, NodeId) -> Option<bool>,
 }
 
 impl Default for Document {
@@ -103,6 +104,7 @@ impl Document {
             created: None,
             names: Mutex::default(),
             validity: |_, _| None,
+            in_range: |_, _| None,
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document

@@ -640,6 +640,9 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
             let valid = cache.entry(id).or_insert_with(|| (document.document.validity)(document, id));
             *valid == Some(state == State::Valid)
         }
+        State::InRange | State::OutOfRange => {
+            element.is_html("input") && (document.in_range)(document, id) == Some(state == State::InRange)
+        }
         State::Defined => {
             !is_html
                 || !(is_custom_element_name(&element.name) || element.attr("is").is_some())

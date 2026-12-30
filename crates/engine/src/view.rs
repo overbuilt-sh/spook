@@ -337,6 +337,7 @@ impl View {
         network: Network,
     ) -> Self {
         document.validity = spook_bindings::selector_validity;
+        document.in_range = spook_bindings::selector_range;
         let root = document.root();
         Self::of(setup, Rc::new(RefCell::new(document)), root, sheets, url, network)
     }

@@ -52,7 +52,9 @@ pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
 pub use html::filled::{Filled, Spot, fill_in, filled};
 pub use html::focus::takes_focus;
-pub use html::forms::{labeled as labeled_control, selector_validity, value as control_value};
+pub use html::forms::{
+    labeled as labeled_control, selector_range, selector_validity, value as control_value,
+};
 pub use html::geolocation::{NoPlace, Place, Seeker};
 pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};

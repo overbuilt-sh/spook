@@ -253,6 +253,7 @@ impl World {
         limits: Limits,
     ) -> (Vm, Rc<Self>) {
         document.borrow_mut().validity = crate::html::forms::selector_validity;
+        document.borrow_mut().in_range = crate::html::forms::selector_range;
         let post = Post::new(Some(embedder.loader()));
         let commons = Commons::new(embedder.service_workers().shared.clone());
         Self::make(document, embedder, limits, "Window", post, commons)

@@ -361,6 +361,38 @@ fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
 }
 
 #[test]
+fn range_styles_refresh_on_edit_type_eligibility_and_reset() {
+    let mut page = load(
+        "<style>
+            :in-range {opacity:0.25} :out-of-range {opacity:0.75}
+            input:out-of-range + span, fieldset:has(:out-of-range) {opacity:0.5}
+         </style><form id=f><fieldset id=box><input id=q type=number min=2 max=5 value=2>
+         <span id=hint>Quantity</span></fieldset></form>",
+    );
+    let setup = "const state=()=>[q,hint,box].map(el=>getComputedStyle(el).opacity).join();
+        q.focus(); q.select(); state()";
+    let within = "0.25,1,1";
+    let beyond = "0.75,0.5,0.5";
+    let neither = "1,1,1";
+    assert_eq!(run(&mut page, setup), within);
+    write(&mut page, "9");
+    assert_eq!(run(&mut page, "state()"), beyond);
+    for (change, result) in [
+        ("q.readOnly=true", neither),
+        ("q.readOnly=false", beyond),
+        ("box.disabled=true", neither),
+        ("box.disabled=false", beyond),
+        ("q.max='12'", within),
+        ("q.type='text'", neither),
+        ("q.type='number'; q.max='5'", beyond),
+        ("f.reset()", within),
+        ("q.disabled=true", neither),
+    ] {
+        assert_eq!(run(&mut page, &format!("{change}; state()")), result, "{change}");
+    }
+}
+
+#[test]
 fn length_validation_distinguishes_user_edits_from_script_replacements() {
     for control in ["<input id=q minlength=3>", "<textarea id=q minlength=3></textarea>"] {
         let mut page = load(control);

@@ -237,7 +237,7 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 16] = [
+const OWN_STATES: [State; 18] = [
     State::Checked,
     State::Indeterminate,
     State::Enabled,
@@ -249,6 +249,8 @@ const OWN_STATES: [State; 16] = [
     State::Optional,
     State::Valid,
     State::Invalid,
+    State::InRange,
+    State::OutOfRange,
     State::Defined,
     State::PopoverOpen,
     State::Modal,
@@ -1170,6 +1172,8 @@ impl Styles {
                 State::ReadOnly,
                 State::Valid,
                 State::Invalid,
+                State::InRange,
+                State::OutOfRange,
             ] {
                 if self.uses(Feature::State(state)) {
                     events.features.push((id, Feature::State(state)));
@@ -1378,6 +1382,13 @@ impl Styles {
             if before.value != after.value {
                 features.push(Feature::State(State::PlaceholderShown));
                 self.validity_changed(id, events);
+                if new.is_html("input") {
+                    for state in [State::InRange, State::OutOfRange] {
+                        if self.uses(Feature::State(state)) {
+                            features.push(Feature::State(state));
+                        }
+                    }
+                }
                 if new.attr("dir").is_some() {
                     self.turn(document, id, events);
                 }
