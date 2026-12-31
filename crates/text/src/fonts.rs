@@ -18,8 +18,8 @@ use icu_properties::props::VerticalOrientation;
 use skrifa::raw::types::Matrix;
 use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
 use spook_css::font::{
-    BasePalette, FeatureGroup, FontFace, FontFeatureValues, FontOptions, FontPalette, Palette, Setting,
-    Smoothing, Synthesis, alternate_features,
+    BasePalette, FaceStyle, FeatureGroup, FontFace, FontFeatureValues, FontOptions, FontPalette, Palette,
+    Setting, Smoothing, Synthesis, alternate_features,
 };
 use spook_css::writing::Orientation;
 use spook_css::{FontFamily, FontStyle, Language};
@@ -368,7 +368,7 @@ impl Cache {
         let data = web.data()?;
         let rule = &web.rule;
         self.face(key, |key, palettes| {
-            let is_slanted = rule.style != FontStyle::Normal;
+            let is_slanted = matches!(rule.style, Some(FaceStyle::Italic | FaceStyle::Oblique(_)));
             load(&data, key, (own_weight(&data), is_slanted), Some(rule.clone()), palettes)
         })
     }
@@ -722,10 +722,21 @@ fn load(
     let look = key.look;
     let is_slant_wanted = look.style != FontStyle::Normal;
     let is_bold = look.weight >= 600 && heaviest < 600 && !key.plain[0];
-    let leans =
-        is_slant_wanted && !is_slanted && axis(b"ital").is_none() && axis(b"slnt").is_none() && !key.plain[1];
-    let slant =
-        if is_slant_wanted { [("ital", 1.0), ("slnt", -14.0)] } else { [("ital", 0.0), ("slnt", 0.0)] };
+    let own_style = rule.as_deref().and_then(|rule| rule.style);
+    // The page can say that a font is upright, whatever it could do.
+    let is_upright = own_style == Some(FaceStyle::Normal);
+    let can_lean = !is_upright && (axis(b"ital").is_some() || axis(b"slnt").is_some());
+    let leans = is_slant_wanted && !is_slanted && !can_lean && !key.plain[1];
+    let angle = match own_style {
+        Some(FaceStyle::Oblique([low, high])) => look.style.angle().clamp(low, high),
+        _ => look.style.angle(),
+    };
+    let slant = if is_slant_wanted && !is_upright {
+        let ital = look.style == FontStyle::Italic || axis(b"slnt").is_none();
+        [("ital", f32::from(u8::from(ital))), ("slnt", -angle)]
+    } else {
+        [("ital", 0.0), ("slnt", 0.0)]
+    };
     let own = rule.as_ref().map_or(&[][..], |rule| &rule.variations);
     let named = own
         .iter()
@@ -776,7 +787,7 @@ fn load(
         data: data.clone(),
         variations,
         is_bold,
-        is_slanted: leans,
+        slant: if leans { Drawn::slant(look.style.angle()) } else { 0.0 },
         substitutes: data.substitutes(),
         colors,
     };

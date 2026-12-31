@@ -228,7 +228,7 @@ impl FontDatabase {
     /// <https://drafts.csswg.org/css-fonts/#font-style-matching>, by stretch,
     /// then style, then weight.
     pub fn named(&self, name: &str, look: Look) -> Option<usize> {
-        let italic = look.style == FontStyle::Italic;
+        let italic = look.style != FontStyle::Normal;
         self.families.get(name)?.iter().copied().min_by_key(|index| {
             let face = &self.faces[*index];
             let stretch = stretch_distance(percent(face.stretch), look.stretch);

@@ -1471,6 +1471,24 @@ fn fonts_that_come_and_go_change_what_uses_them() {
 }
 
 #[test]
+fn letters_lean_as_far_as_the_page_asks() {
+    let mut page = Page::new(200.0, 100.0);
+    let mut edge = |style: &str| {
+        let html = format!(
+            "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}');font-style:normal}}\
+             body{{margin:0 50px;font:40px/1 square;font-style:{style}}}</style>a",
+            square_font()
+        );
+        page.load_html(&html, None);
+        page.wait();
+        (0..200).find(|x| pixel(&mut page, *x, 8)[0] < 128).unwrap()
+    };
+    let [upright, usual, far, back] = ["normal", "oblique", "oblique 40deg", "oblique -20deg"].map(&mut edge);
+    assert!(back < upright && upright < usual && usual < far, "{back} {upright} {usual} {far}");
+    assert_eq!([edge("italic"), edge("oblique 14deg")], [usual; 2]);
+}
+
+#[test]
 fn names_of_features_can_be_changed() {
     let mut page = Page::new(400.0, 200.0);
     page.load_html(

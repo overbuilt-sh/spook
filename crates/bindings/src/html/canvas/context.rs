@@ -363,7 +363,7 @@ fn point_argument(cx: &mut Cx, skip: usize) -> JsResult<Point> {
 fn font_text(style: &ComputedStyle) -> String {
     let mut out = String::new();
     if style.font_style != FontStyle::Normal {
-        out += "italic ";
+        out += &format!("{} ", style.value_text("font-style").unwrap_or_default());
     }
     if style.font_weight != 400 {
         out += &format!("{} ", style.font_weight);

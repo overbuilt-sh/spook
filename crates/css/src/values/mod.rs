@@ -474,6 +474,30 @@ impl Overflow {
 pub enum FontStyle {
     Normal,
     Italic,
+    /// This many thousandths of a degree to the right, or as many as is usual.
+    /// Zero is the same as `normal`.
+    Oblique(Option<i32>),
+}
+
+impl FontStyle {
+    /// How far letters lean if nothing says by how much, in degrees.
+    pub const USUAL_ANGLE: f32 = 14.0;
+
+    pub fn leaning(degrees: f32) -> Self {
+        match (degrees.clamp(-90.0, 90.0) * 1000.0).round() as i32 {
+            0 => Self::Normal,
+            angle => Self::Oblique(Some(angle)),
+        }
+    }
+
+    /// How far letters lean to the right, in degrees.
+    pub fn angle(self) -> f32 {
+        match self {
+            Self::Normal => 0.0,
+            Self::Italic | Self::Oblique(None) => Self::USUAL_ANGLE,
+            Self::Oblique(Some(angle)) => angle as f32 / 1000.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -10,6 +10,7 @@ pub use alternates::{
     Alternate, AlternateKind, FontFeatureValues, NamedValues, alternate_features, font_feature_values,
 };
 
+use super::calc;
 use super::property::{keyword, number};
 use super::{Color, FontStyle};
 use crate::syntax::{Cursor, Token};
@@ -438,6 +439,66 @@ pub enum FontSource {
     Url(String),
 }
 
+/// What `font-style` says in a `@font-face` rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FaceStyle {
+    Normal,
+    Italic,
+    /// From the least to the most that it can lean to the right, in degrees.
+    Oblique([f32; 2]),
+}
+
+/// `font-style`, for text.
+pub fn style(cursor: &mut Cursor) -> Option<FontStyle> {
+    let known = [("normal", FontStyle::Normal), ("italic", FontStyle::Italic)];
+    if let Some(style) = keyword(cursor, &known) {
+        return Some(style);
+    }
+    let mut ahead = *cursor;
+    keyword(&mut ahead, &[("oblique", ())])?;
+    let style = oblique_angle(&mut ahead)?.map_or(FontStyle::Oblique(None), FontStyle::leaning);
+    *cursor = ahead;
+    Some(style)
+}
+
+/// The angle after `oblique` in degrees, if there is one.
+fn oblique_angle(cursor: &mut Cursor) -> Option<Option<f32>> {
+    let mut ahead = *cursor;
+    ahead.skip_whitespace();
+    let angle = match ahead.peek() {
+        Some(Token::Dimension(n, unit)) => {
+            ahead.next();
+            calc::angle(*n, unit).map(f32::to_degrees)
+        }
+        // Math functions get to the nearest that is allowed.
+        _ => calc::parse_angle(&mut ahead).map(|angle| angle.to_degrees().clamp(-90.0, 90.0)),
+    };
+    // Something else can follow in `font`.
+    let Some(angle) = angle else { return Some(None) };
+    if angle.abs() > 90.001 {
+        return None;
+    }
+    *cursor = ahead;
+    Some(Some(angle))
+}
+
+/// `font-style` of a `@font-face` rule. The outer `None` is a mistake.
+fn face_style(cursor: &mut Cursor) -> Option<Option<FaceStyle>> {
+    let known = [("auto", None), ("normal", Some(FaceStyle::Normal)), ("italic", Some(FaceStyle::Italic))];
+    if let Some(style) = keyword(cursor, &known) {
+        return Some(style);
+    }
+    keyword(cursor, &[("oblique", ())])?;
+    let start = oblique_angle(cursor)?;
+    let end = if start.is_some() { oblique_angle(cursor)? } else { None };
+    let start = start.unwrap_or(FontStyle::USUAL_ANGLE);
+    let end = end.unwrap_or(start);
+    Some(Some(match [start.min(end), start.max(end)] {
+        [0.0, 0.0] => FaceStyle::Normal,
+        range => FaceStyle::Oblique(range),
+    }))
+}
+
 /// A `@font-face` rule.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontFace {
@@ -448,7 +509,8 @@ pub struct FontFace {
     /// The lightest and the heaviest that it is for. `None` leaves it to the
     /// font.
     pub weight: Option<[u16; 2]>,
-    pub style: FontStyle,
+    /// `None` leaves it to the font.
+    pub style: Option<FaceStyle>,
     /// The narrowest and the widest that it is for, in percent.
     pub stretch: Option<[u16; 2]>,
     /// The characters it is for, or all of them if this is empty.
@@ -471,6 +533,21 @@ impl FontFace {
         self.ranges.is_empty() || self.ranges.iter().any(|[start, end]| (*start..=*end).contains(&c))
     }
 
+    /// How badly it suits text of a style. Less is better.
+    /// <https://drafts.csswg.org/css-fonts/#font-style-matching>
+    pub fn style_distance(&self, wanted: FontStyle) -> impl Ord + use<> {
+        let from = |[low, high]: [f32; 2], angle: f32| {
+            ((angle.clamp(low, high) - angle).abs() * 1000.0).round() as i32
+        };
+        match (self.style.unwrap_or(FaceStyle::Normal), wanted) {
+            (FaceStyle::Normal, FontStyle::Normal) | (FaceStyle::Italic, FontStyle::Italic) => (0, 0),
+            (FaceStyle::Oblique(range), FontStyle::Oblique(_)) => (0, from(range, wanted.angle())),
+            (FaceStyle::Oblique(range), _) => (1, from(range, wanted.angle())),
+            (FaceStyle::Italic, FontStyle::Oblique(_)) => (1, 0),
+            (FaceStyle::Normal, _) | (FaceStyle::Italic, FontStyle::Normal) => (2, 0),
+        }
+    }
+
     fn set(&mut self, descriptor: &str, mut value: Cursor) -> Option<()> {
         let whole = |cursor: Cursor| cursor.is_empty().then_some(());
         match descriptor {
@@ -488,11 +565,9 @@ impl FontFace {
                 whole(value)?;
             }
             "font-style" => {
-                let (normal, italic) = (FontStyle::Normal, FontStyle::Italic);
-                self.style = keyword(
-                    &mut value,
-                    &[("auto", normal), ("normal", normal), ("italic", italic), ("oblique", italic)],
-                )?;
+                let style = face_style(&mut value)?;
+                whole(value)?;
+                self.style = style;
             }
             "unicode-range" => {
                 let mut ranges = Vec::new();
@@ -635,7 +710,7 @@ pub fn font_face(body: Cursor) -> Option<FontFace> {
         name: String::new(),
         sources: Vec::new(),
         weight: None,
-        style: FontStyle::Normal,
+        style: None,
         stretch: None,
         ranges: Vec::new(),
         size_adjust: 1.0,
@@ -648,7 +723,11 @@ pub fn font_face(body: Cursor) -> Option<FontFace> {
     };
     descriptors(body, |descriptor, value| {
         face.set(descriptor, value)?;
-        let text = crate::cssom::write_tokens(value.tokens());
+        let text = match descriptor {
+            // Also if it was written as an angle of zero.
+            "font-style" if face.style == Some(FaceStyle::Normal) => "normal".to_owned(),
+            _ => crate::cssom::write_tokens(value.tokens()),
+        };
         face.written.retain(|(known, _)| known != descriptor);
         face.written.push((descriptor.to_owned(), text));
         Some(())

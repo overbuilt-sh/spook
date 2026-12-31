@@ -2803,14 +2803,7 @@ fn font_weight(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn font_style(cursor: &mut Cursor) -> Option<Value> {
-    keyword(
-        cursor,
-        &[
-            ("normal", Value::FontStyle(FontStyle::Normal)),
-            ("italic", Value::FontStyle(FontStyle::Italic)),
-            ("oblique", Value::FontStyle(FontStyle::Italic)),
-        ],
-    )
+    font::style(cursor).map(Value::FontStyle)
 }
 
 fn line_height(cursor: &mut Cursor) -> Option<Value> {

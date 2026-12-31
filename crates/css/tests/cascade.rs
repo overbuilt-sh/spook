@@ -978,6 +978,77 @@ fn font_faces_read_their_descriptors() {
 }
 
 #[test]
+fn oblique_letters_keep_their_angle() {
+    for (value, wanted) in [
+        ("oblique", "oblique"),
+        ("oblique 14deg", "oblique 14deg"),
+        ("oblique 0.785398165rad", "oblique 45deg"),
+        ("oblique -2.5deg", "oblique -2.5deg"),
+        ("oblique 0deg", "normal"),
+        ("oblique calc(-100deg)", "oblique -90deg"),
+        // These are not valid.
+        ("oblique 91deg", "italic"),
+        ("oblique 0", "italic"),
+        ("normal 10deg", "italic"),
+    ] {
+        let style = style_of(&format!("p {{ font-style: italic; font-style: {value} }}"), "<p id=t>");
+        assert_eq!(style.value_text("font-style").as_deref(), Some(wanted), "{value}");
+    }
+    for (value, wanted) in [
+        ("oblique 10deg 500", ("oblique 10deg", 500)),
+        ("oblique 50", ("oblique", 50)),
+        ("calc(200 + 300) oblique 45deg", ("oblique 45deg", 500)),
+        ("oblique 100deg", ("normal", 400)),
+    ] {
+        let style = style_of(&format!("p {{ font: {value} 24px a }}"), "<p id=t>");
+        assert_eq!(
+            (style.value_text("font-style").as_deref(), style.font_weight),
+            (Some(wanted.0), wanted.1)
+        );
+    }
+    let [upright, leaning, italic] = ["normal", "oblique 10deg", "italic"]
+        .map(|value| style_of(&format!("p {{ font-style: {value} }}"), "<p id=t>"));
+    let mut style = (*upright).clone();
+    style.mix(Longhand::FontStyle, &upright, &leaning, mix::How::Between(0.3));
+    assert_eq!(style.value_text("font-style").as_deref(), Some("oblique 3deg"));
+    // Nothing is between those.
+    style.mix(Longhand::FontStyle, &upright, &italic, mix::How::Between(0.3));
+    assert_eq!(style.value_text("font-style").as_deref(), Some("normal"));
+}
+
+#[test]
+fn faces_say_how_far_they_lean() {
+    use spook_css::FontStyle::{Italic, Normal, Oblique};
+    use spook_css::font::FaceStyle;
+    let face = |style: &str| {
+        let css = format!("font-family: a; src: url(a); font-style: {style}");
+        spook_css::parse_font_face(&css, &|address| Some(address.to_owned())).unwrap()
+    };
+    for (style, wanted) in [
+        ("auto", None),
+        ("italic 10deg", None),
+        ("oblique 10", None),
+        ("oblique 100deg", None),
+        ("normal", Some(FaceStyle::Normal)),
+        ("oblique 0deg", Some(FaceStyle::Normal)),
+        ("italic", Some(FaceStyle::Italic)),
+        ("oblique", Some(FaceStyle::Oblique([14.0; 2]))),
+    ] {
+        assert_eq!(face(style).style, wanted, "{style}");
+    }
+    let Some(FaceStyle::Oblique([low, high])) = face("oblique 20deg -10deg").style else { panic!() };
+    assert!((low + 10.0).abs() < 0.01 && (high - 20.0).abs() < 0.01);
+    let faces = ["normal", "italic", "oblique 5deg 10deg", "oblique -20deg"].map(face);
+    for (wanted, best) in
+        [(Normal, 0), (Italic, 1), (Oblique(None), 2), (Oblique(Some(-9000)), 3), (Oblique(Some(7000)), 2)]
+    {
+        let nearest = (0..faces.len()).min_by_key(|index| faces[*index].style_distance(wanted));
+        assert_eq!(nearest, Some(best), "{wanted:?}");
+    }
+    assert!(faces[1].style_distance(Oblique(None)) < faces[0].style_distance(Oblique(None)));
+}
+
+#[test]
 fn host_selectors_do_not_invalidate_a_list() {
     let color = |css: &str| style_of(css, "<p id=t>").color.r;
     assert_eq!(color(":root, :host { --c: #070000 } p { color: var(--c) }"), 7);

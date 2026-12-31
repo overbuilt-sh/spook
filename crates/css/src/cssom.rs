@@ -1183,7 +1183,12 @@ impl ComputedStyle {
             "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,
             "font-size" => px(self.font_size),
             "font-weight" => self.font_weight.to_string(),
-            "font-style" => on(self.font_style == FontStyle::Italic, "italic", "normal"),
+            "font-style" => match self.font_style {
+                FontStyle::Normal => word("normal"),
+                FontStyle::Italic => word("italic"),
+                FontStyle::Oblique(None) => word("oblique"),
+                style => format!("oblique {}deg", number(style.angle())),
+            },
             "font-family" => list(self.font_family.iter(), family),
             "line-height" => match self.line_height {
                 LineHeight::Normal => word("normal"),

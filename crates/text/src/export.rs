@@ -16,7 +16,8 @@ pub struct FontFile {
     /// Changes to the letters that the font cannot do itself, see
     /// [`Glyphs::BOLD`](crate::Glyphs::BOLD).
     pub is_bold: bool,
-    pub is_slanted: bool,
+    /// How far letters lean to the right, for each unit up.
+    pub slant: f32,
 }
 
 impl FontFile {
@@ -25,7 +26,7 @@ impl FontFile {
         Some(Self {
             variations: face.variations.clone(),
             is_bold: face.is_bold,
-            is_slanted: face.is_slanted,
+            slant: face.slant,
             data,
             index,
         })
