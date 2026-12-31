@@ -81,6 +81,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 png = "0.18"
 # The versions that `image` uses, for what that does not pass on.
 gif = { version = "0.14", default-features = false, features = ["std"] }
+image-webp = "0.2"
 crc32fast = "1.5"
 aes = "0.9"
 aes-gcm = "0.11"

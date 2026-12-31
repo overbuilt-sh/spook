@@ -1,8 +1,11 @@
-//! Animated PNG files, frame by frame:
+//! Animated PNG, GIF and WebP files, frame by frame:
 //! <https://www.w3.org/TR/png-3/#apng-frame-based-animation>
 
+use crate::frames::{self, Gif, Outline};
 use crate::profile::Profile;
 use crate::{Bitmap, bitmap, gamut, partial};
+use gif::{DisposalMethod, Repeat};
+use image_webp::{LoopCount, WebPDecoder};
 use png::{BlendOp, DecodeOptions, Decoder, DisposeOp, FrameControl, Limits, Reader, Transformations};
 use spook_css::color_space::Space;
 use std::io::Cursor;
@@ -13,12 +16,13 @@ use tiny_skia::Pixmap;
 /// Larger pictures do not move, as each frame has as many pixels.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
+type File = Cursor<Arc<[u8]>>;
+
 /// Decodes the frames of a picture one after the other, so that no more of
 /// them are in memory than are needed.
 pub struct Animation {
     file: Arc<[u8]>,
-    /// Where it is in the file. There is none before each time that it plays.
-    reader: Option<Reader<Cursor<Arc<[u8]>>>>,
+    source: Source,
     frames: u32,
     /// How many of them are still to come this time.
     left: u32,
@@ -27,11 +31,33 @@ pub struct Animation {
     canvas: Pixmap,
     /// What to do before the next frame.
     disposal: Disposal,
+}
+
+/// Where it is in the file. There is nothing before each time that it plays.
+enum Source {
+    Png(Box<Png>),
+    Gif(Option<Box<Gif<File>>>, [u32; 2]),
+    WebP(Option<Box<WebPDecoder<File>>>, Option<Profile>),
+}
+
+struct Png {
+    reader: Option<Reader<File>>,
     samples: Vec<u8>,
     /// What the colors of all frames mean, if that is not sRGB.
     profile: Option<Profile>,
     /// The space that the file names instead of a profile, or sRGB.
     space: Space,
+}
+
+/// What a frame changes.
+struct Layer {
+    /// As x, y, width and height, inside of the picture.
+    area: [usize; 4],
+    /// As RGBA, multiplied by the alpha.
+    pixels: Vec<u8>,
+    disposal: DisposeOp,
+    blend: BlendOp,
+    delay: Duration,
 }
 
 /// An area as x, y, width and height, and what is to be in it.
@@ -42,7 +68,7 @@ enum Disposal {
 }
 
 /// Its profile stays compressed unless that is asked for.
-fn open(file: Arc<[u8]>, has_profile: bool) -> Option<Reader<Cursor<Arc<[u8]>>>> {
+fn open(file: Arc<[u8]>, has_profile: bool) -> Option<Reader<File>> {
     let mut options = DecodeOptions::default();
     options.set_ignore_iccp_chunk(!has_profile);
     let mut decoder = Decoder::new_with_options(Cursor::new(file), options);
@@ -54,10 +80,29 @@ fn open(file: Arc<[u8]>, has_profile: bool) -> Option<Reader<Cursor<Arc<[u8]>>>>
 impl Animation {
     /// What moves in a file, if anything does.
     pub fn read(file: &[u8]) -> Option<Self> {
-        let [width, height] = Bitmap::png_size(file)?;
-        if width as usize * height as usize * 4 > MAX_BYTES {
-            return None;
+        if frames::is_gif(file) {
+            Self::read_gif(&frames::with_colors(file))
+        } else if frames::is_webp(file) {
+            Self::read_webp(file)
+        } else {
+            Self::read_png(file)
         }
+    }
+
+    fn new(file: Arc<[u8]>, source: Source, size: [u32; 2], frames: u32, plays: u32) -> Option<Self> {
+        Some(Self {
+            file,
+            source,
+            frames,
+            left: 0,
+            plays: (plays > 0).then_some(plays),
+            canvas: Pixmap::new(size[0], size[1])?,
+            disposal: Disposal::Keep,
+        })
+    }
+
+    fn read_png(file: &[u8]) -> Option<Self> {
+        let size = Bitmap::png_size(file).filter(can_move)?;
         // Most files have no animation, and need no copy.
         let end = file.windows(4).position(|name| name == b"IDAT")?;
         if !file[..end].windows(4).any(|name| name == b"acTL") {
@@ -75,18 +120,44 @@ impl Animation {
         // One frame alone looks the same each time.
         let plays = if control.num_frames == 1 { 1 } else { control.num_plays };
         let profile = Profile::of_png(reader.info());
-        Some(Self {
-            file,
-            reader: None,
-            frames: control.num_frames,
-            left: 0,
-            plays: (plays > 0).then_some(plays),
-            canvas: Pixmap::new(width, height)?,
-            disposal: Disposal::Keep,
-            samples: Vec::new(),
-            profile,
-            space: space.unwrap_or(Space::Srgb),
-        })
+        let space = space.unwrap_or(Space::Srgb);
+        let source = Source::Png(Png { reader: None, samples: Vec::new(), profile, space }.into());
+        Self::new(file, source, size, control.num_frames, plays)
+    }
+
+    fn read_gif(file: &[u8]) -> Option<Self> {
+        // A last frame that is cut off is left out.
+        let Outline { size, frames } = Outline::of(file)?;
+        if frames < 2 || !can_move(&size) {
+            return None;
+        }
+        let file: Arc<[u8]> = file.into();
+        let gif = Gif::open(Cursor::new(file.clone()), size)?;
+        let plays = match gif.decoder.repeat() {
+            Repeat::Infinite => 0,
+            // That is how often it plays again.
+            Repeat::Finite(count) => u32::from(count) + 1,
+        };
+        Self::new(file, Source::Gif(None, size), size, frames, plays)
+    }
+
+    fn read_webp(file: &[u8]) -> Option<Self> {
+        let frames = frames::count_webp(file);
+        if frames < 2 {
+            return None;
+        }
+        let file: Arc<[u8]> = file.into();
+        let mut decoder = WebPDecoder::new(Cursor::new(file.clone())).ok()?;
+        let size: [u32; 2] = decoder.dimensions().into();
+        if !decoder.is_animated() || !can_move(&size) {
+            return None;
+        }
+        let plays = match decoder.loop_count() {
+            LoopCount::Forever => 0,
+            LoopCount::Times(count) => count.get().into(),
+        };
+        let profile = decoder.icc_profile().ok().flatten().and_then(|profile| Profile::read(&profile));
+        Self::new(file, Source::WebP(None, profile), size, frames, plays)
     }
 
     /// The next frame, and how long it is shown. There is none after the last,
@@ -97,49 +168,28 @@ impl Animation {
             if let Some(plays) = &mut self.plays {
                 *plays = plays.checked_sub(1)?;
             }
-            self.reader = Some(open(self.file.clone(), false)?);
+            self.source.start(&self.file)?;
             self.left = self.frames;
             self.canvas.data_mut().fill(0);
             self.disposal = Disposal::Keep;
         }
-        let reader = self.reader.as_mut()?;
-        // A picture that is not part of the animation comes before it.
-        if !is_first || reader.info().frame_control().is_none() {
-            reader.next_frame_info().ok()?;
-        }
-        let control = *reader.info().frame_control()?;
-        self.samples.resize(reader.output_buffer_size()?, 0);
-        let output = reader.next_frame(&mut self.samples).ok()?;
-        // Those that are interlaced have rows as long as those of the picture.
-        let stride = match reader.info().interlaced {
-            true => reader.output_line_size(self.canvas.width())?,
-            false => output.line_size,
-        };
-        let rows = self.samples.chunks_exact(stride.max(1)).take(control.height as usize);
-        let samples = rows.flat_map(|row| &row[..output.line_size]).copied().collect();
-        let mut pixels = partial::rgba(samples, output.color_type, output.bit_depth)?;
-        if let Some(profile) = &self.profile {
-            profile.convert(&mut pixels);
-        }
-        gamut::recolor(&mut pixels, self.space, Space::Srgb);
-        bitmap::premultiply(&mut pixels);
+        let layer = self.source.next(is_first)?;
         self.left -= 1;
-        self.draw(&control, &pixels, is_first);
-        Some((Bitmap::ready(self.canvas.clone()), delay(&control)))
+        self.draw(&layer, is_first);
+        Some((Bitmap::ready(self.canvas.clone()), layer.delay))
     }
 
-    fn draw(&mut self, control: &FrameControl, pixels: &[u8], is_first: bool) {
+    fn draw(&mut self, layer: &Layer, is_first: bool) {
         match std::mem::replace(&mut self.disposal, Disposal::Keep) {
             Disposal::Keep => {}
             Disposal::Clear(area) => rows(&mut self.canvas, area).for_each(|row| row.fill(0)),
             Disposal::Restore(area, old) => {
-                let old = old.chunks_exact(area[2] * 4);
+                let old = old.chunks_exact((area[2] * 4).max(1));
                 rows(&mut self.canvas, area).zip(old).for_each(|(row, old)| row.copy_from_slice(old));
             }
         }
-        let area =
-            [control.x_offset, control.y_offset, control.width, control.height].map(|side| side as usize);
-        self.disposal = match control.dispose_op {
+        let area = layer.area;
+        self.disposal = match layer.disposal {
             DisposeOp::None => Disposal::Keep,
             // There is nothing before the first one.
             DisposeOp::Previous if !is_first => {
@@ -148,8 +198,8 @@ impl Animation {
             }
             DisposeOp::Background | DisposeOp::Previous => Disposal::Clear(area),
         };
-        for (row, new) in rows(&mut self.canvas, area).zip(pixels.chunks_exact(area[2] * 4)) {
-            if control.blend_op == BlendOp::Source {
+        for (row, new) in rows(&mut self.canvas, area).zip(layer.pixels.chunks_exact((area[2] * 4).max(1))) {
+            if layer.blend == BlendOp::Source {
                 row.copy_from_slice(new);
                 continue;
             }
@@ -164,6 +214,103 @@ impl Animation {
     }
 }
 
+impl Source {
+    /// Goes to the first frame.
+    fn start(&mut self, file: &Arc<[u8]>) -> Option<()> {
+        match self {
+            Self::Png(png) => png.reader = Some(open(file.clone(), false)?),
+            Self::Gif(gif, size) => *gif = Some(Gif::open(Cursor::new(file.clone()), *size)?.into()),
+            Self::WebP(Some(decoder), _) => decoder.reset_animation(),
+            Self::WebP(decoder, _) => {
+                *decoder = Some(WebPDecoder::new(Cursor::new(file.clone())).ok()?.into())
+            }
+        }
+        Some(())
+    }
+
+    fn next(&mut self, is_first: bool) -> Option<Layer> {
+        match self {
+            Self::Png(png) => png.next(is_first),
+            Self::Gif(gif, _) => {
+                let mut frame = gif.as_mut()?.advance()?;
+                bitmap::premultiply(&mut frame.pixels);
+                Some(Layer {
+                    area: frame.area,
+                    pixels: frame.pixels,
+                    disposal: match frame.disposal {
+                        DisposalMethod::Any | DisposalMethod::Keep => DisposeOp::None,
+                        DisposalMethod::Background => DisposeOp::Background,
+                        DisposalMethod::Previous => DisposeOp::Previous,
+                    },
+                    blend: BlendOp::Over,
+                    delay: enough(frame.delay),
+                })
+            }
+            Self::WebP(decoder, profile) => {
+                let decoder = decoder.as_mut()?;
+                let mut pixels = vec![0; decoder.output_buffer_size()?];
+                let delay = decoder.read_frame(&mut pixels).ok()?;
+                if !decoder.has_alpha() {
+                    let colors = pixels.as_chunks::<3>().0.iter();
+                    pixels = colors.flat_map(|&[red, green, blue]| [red, green, blue, 255]).collect();
+                }
+                if let Some(profile) = profile {
+                    profile.convert(&mut pixels);
+                }
+                bitmap::premultiply(&mut pixels);
+                let (width, height) = decoder.dimensions();
+                // This decoder already puts them on top of each other.
+                Some(Layer {
+                    area: [0, 0, width as usize, height as usize],
+                    pixels,
+                    disposal: DisposeOp::None,
+                    blend: BlendOp::Source,
+                    delay: enough(Duration::from_millis(delay.into())),
+                })
+            }
+        }
+    }
+}
+
+impl Png {
+    fn next(&mut self, is_first: bool) -> Option<Layer> {
+        let reader = self.reader.as_mut()?;
+        // A picture that is not part of the animation comes before it.
+        if !is_first || reader.info().frame_control().is_none() {
+            reader.next_frame_info().ok()?;
+        }
+        let control = *reader.info().frame_control()?;
+        self.samples.resize(reader.output_buffer_size()?, 0);
+        let output = reader.next_frame(&mut self.samples).ok()?;
+        // Those that are interlaced have rows as long as those of the picture.
+        let stride = match reader.info().interlaced {
+            true => reader.output_line_size(reader.info().width)?,
+            false => output.line_size,
+        };
+        let rows = self.samples.chunks_exact(stride.max(1)).take(control.height as usize);
+        let samples = rows.flat_map(|row| &row[..output.line_size]).copied().collect();
+        let mut pixels = partial::rgba(samples, output.color_type, output.bit_depth)?;
+        if let Some(profile) = &self.profile {
+            profile.convert(&mut pixels);
+        }
+        gamut::recolor(&mut pixels, self.space, Space::Srgb);
+        bitmap::premultiply(&mut pixels);
+        let area = [control.x_offset, control.y_offset, control.width, control.height];
+        Some(Layer {
+            area: area.map(|side| side as usize),
+            pixels,
+            disposal: control.dispose_op,
+            blend: control.blend_op,
+            delay: delay(&control),
+        })
+    }
+}
+
+/// Whether a picture is small enough to move.
+fn can_move(size: &[u32; 2]) -> bool {
+    size[0] as usize * size[1] as usize * 4 <= MAX_BYTES
+}
+
 /// The rows of an area, which has to be inside of the picture.
 fn rows(canvas: &mut Pixmap, [x, y, width, height]: [usize; 4]) -> impl Iterator<Item = &mut [u8]> {
     let line = canvas.width() as usize * 4;
@@ -171,11 +318,14 @@ fn rows(canvas: &mut Pixmap, [x, y, width, height]: [usize; 4]) -> impl Iterator
     rows.map(move |row| &mut row[x * 4..(x + width) * 4])
 }
 
-/// How long to show a frame. As in other browsers, one that asks for hardly any
-/// time has more.
+/// How long to show a frame of a PNG file.
 fn delay(control: &FrameControl) -> Duration {
     let whole = if control.delay_den == 0 { 100 } else { u32::from(control.delay_den) };
-    let delay = Duration::from_secs(control.delay_num.into()) / whole;
+    enough(Duration::from_secs(control.delay_num.into()) / whole)
+}
+
+/// As in other browsers, a frame that asks for hardly any time has more.
+fn enough(delay: Duration) -> Duration {
     if delay <= Duration::from_millis(10) { Duration::from_millis(100) } else { delay }
 }
 
@@ -318,5 +468,59 @@ mod tests {
         assert_eq!(after(11, 1000).as_millis(), 11);
         assert_eq!(after(50, 0).as_millis(), 500);
         assert_eq!(after(65535, 1).as_secs(), 65535);
+    }
+
+    /// All that an animation shows, and for how long.
+    fn show(file: &[u8], most: usize) -> Vec<(Vec<u8>, u128)> {
+        let mut animation = Animation::read(file).unwrap();
+        let frames = std::iter::from_fn(|| animation.advance()).take(most);
+        frames.map(|(bitmap, delay)| (bitmap.full.data().to_vec(), delay.as_millis())).collect()
+    }
+
+    #[test]
+    fn gifs_move() {
+        use crate::frames::tests::{LIME, NONE, RED, file, frame, pixels};
+        use gif::{DisposalMethod, Frame, Repeat};
+
+        let first = Frame { delay: 7, ..frame(&[RED, RED, RED], 3) };
+        for (dispose, left) in [
+            (DisposalMethod::Any, LIME),
+            (DisposalMethod::Keep, LIME),
+            (DisposalMethod::Background, NONE),
+            (DisposalMethod::Previous, RED),
+        ] {
+            let second = Frame { left: 1, dispose, delay: 2, ..frame(&[LIME, NONE], 2) };
+            // It asks for no time, and part of it is outside.
+            let third = Frame { left: 2, ..frame(&[LIME, LIME], 2) };
+            let last = Frame { left: 1, ..frame(&[NONE], 1) };
+            let frames = show(&file([3, 1], &[first.clone(), second, last, third], None), 9);
+            let gone = if dispose == DisposalMethod::Background { NONE } else { RED };
+            let expected = [
+                ([RED, RED, RED], 70),
+                ([RED, LIME, RED], 20),
+                ([RED, left, gone], 100),
+                ([RED, left, LIME], 100),
+            ];
+            assert_eq!(frames, expected.map(|(colors, delay)| (pixels(&colors), delay)), "{dispose:?}");
+        }
+        let two = [first.clone(), frame(&[LIME, LIME, LIME], 3)];
+        for (repeat, count) in [(None, 2), (Some(Repeat::Finite(1)), 4), (Some(Repeat::Infinite), 9)] {
+            assert_eq!(show(&file([3, 1], &two, repeat), 9).len(), count);
+        }
+        assert!(Animation::read(&file([3, 1], &[first.clone()], Some(Repeat::Infinite))).is_none());
+        // What is cut off is left out, and the rest goes on.
+        let mut cut = file([3, 1], &[first.clone(), first.clone(), first], Some(Repeat::Infinite));
+        cut.truncate(cut.len() - 3);
+        assert_eq!(show(&cut, 9).len(), 9);
+    }
+
+    #[test]
+    fn webp_files_move() {
+        let file = crate::frames::tests::webp(&[(RED, 0), (LIME, 40)], 2);
+        let frames = show(&file, 9);
+        let expected = [(RED.repeat(2), 100), (LIME.repeat(2), 40)];
+        assert_eq!(frames, [expected.clone(), expected].concat());
+        assert_eq!(Bitmap::decode(&file).unwrap().full.data(), RED.repeat(2));
+        assert!(Animation::read(&crate::frames::tests::webp(&[(RED, 0)], 0)).is_none());
     }
 }

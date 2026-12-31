@@ -4298,6 +4298,7 @@ dependencies = [
  "crc32fast",
  "gif 0.14.2",
  "image",
+ "image-webp",
  "png 0.18.1",
  "spook-css",
  "spook-media",

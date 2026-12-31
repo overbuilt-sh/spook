@@ -1,5 +1,6 @@
 //! Reads GIF files frame by frame, also those with less in them than there
-//! should be: <https://www.w3.org/Graphics/GIF/spec-gif89a.txt>
+//! should be: <https://www.w3.org/Graphics/GIF/spec-gif89a.txt>. It also knows
+//! what the parts of WebP files are.
 
 use crate::Bitmap;
 use gif::{ColorOutput, DecodeOptions, Decoder, DisposalMethod};
@@ -82,6 +83,31 @@ impl Outline {
         }
         Some(Self { size: size?, frames })
     }
+}
+
+pub fn is_webp(file: &[u8]) -> bool {
+    file.starts_with(b"RIFF") && file.get(8..12).is_some_and(|name| name == b"WEBP")
+}
+
+/// The parts of a WebP file: their names, where their content starts, and how
+/// long that says it is.
+/// <https://developers.google.com/speed/webp/docs/riff_container>
+fn parts(file: &[u8]) -> impl Iterator<Item = ([u8; 4], usize, usize)> + '_ {
+    let mut at = 12;
+    std::iter::from_fn(move || {
+        let (name, rest) = file.get(at..)?.split_first_chunk::<4>()?;
+        let (start, length) = (at + 8, u32::from_le_bytes(*rest.first_chunk()?) as usize);
+        // They start at even places.
+        at = start + length + length % 2;
+        Some((*name, start, length))
+    })
+}
+
+/// How many frames of an animated WebP file are there to their end.
+pub fn count_webp(file: &[u8]) -> u32 {
+    let is_whole =
+        |(name, start, length): &([u8; 4], usize, usize)| name == b"ANMF" && start + length <= file.len();
+    parts(file).filter(is_whole).count() as u32
 }
 
 /// One frame, as far as it is inside of the picture.
@@ -276,5 +302,25 @@ pub mod tests {
         assert_eq!(rows(1), [0]);
         assert_eq!(rows(5), [0, 4, 2, 1, 3]);
         assert_eq!(rows(11), [0, 8, 4, 2, 6, 10, 1, 3, 5, 7, 9]);
+    }
+
+    /// A WebP file of two pixels in a row, with the colors of its frames and
+    /// their milliseconds, that plays this often.
+    pub fn webp(frames: &[([u8; 4], u32)], plays: u16) -> Vec<u8> {
+        let part = |name: &[u8; 4], content: &[u8]| {
+            let length = (content.len() as u32).to_le_bytes();
+            [&name[..], &length, content, &[0][..content.len() % 2]].concat()
+        };
+        // An animation with alpha, and the sides less one.
+        let mut parts = part(b"VP8X", &[0x12, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        parts.extend(part(b"ANIM", &[&[0; 4][..], &plays.to_le_bytes()].concat()));
+        for (color, delay) in frames {
+            let mut still = Vec::new();
+            let encoder = image_webp::WebPEncoder::new(&mut still);
+            encoder.encode(&color.repeat(2), 2, 1, image_webp::ColorType::Rgba8).unwrap();
+            let start = [&[0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0][..], &delay.to_le_bytes()[..3], &[2]].concat();
+            parts.extend(part(b"ANMF", &[&start[..], &still[12..]].concat()));
+        }
+        part(b"RIFF", &[&b"WEBP"[..], &parts].concat())
     }
 }
