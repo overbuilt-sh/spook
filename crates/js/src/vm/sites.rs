@@ -11,7 +11,8 @@ pub(crate) struct SharedSites {
     entries: Box<[(Atom, Cache)]>,
 }
 
-const ENTRIES: usize = 1024;
+/// Large applications have thousands of pairs of shapes and names in use.
+const ENTRIES: usize = 4096;
 
 impl SharedSites {
     pub fn new() -> Self {
