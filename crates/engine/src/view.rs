@@ -309,10 +309,11 @@ pub struct View {
     shown_images: Cell<u64>,
     /// When something was painted at first, and when text or a picture was.
     painted: Cell<[Option<Instant>; 2]>,
-    /// When the last frame was painted.
-    last_painted: Cell<Option<Instant>>,
-    /// The frame, layout and places that were last searched for content.
-    searched: RefCell<(std::rc::Weak<Frame>, [u64; 2])>,
+    /// When the last frame was painted, and how many there were.
+    last_painted: Cell<(Option<Instant>, u64)>,
+    /// The numbers of the frame, layout and places that were last searched for
+    /// content. Nothing else may refer to a frame, as [`Self::turn`] changes it.
+    pub searched: Cell<[u64; 3]>,
     pub frame: RefCell<Option<Rc<Frame>>>,
 
     /// Those of scripts that are on their way. Dropping them stops them.
@@ -530,7 +531,7 @@ impl View {
             shown_images: Cell::new(0),
             painted: Cell::default(),
             last_painted: Cell::default(),
-            searched: RefCell::default(),
+            searched: Cell::default(),
             frame: RefCell::default(),
             requests: RefCell::default(),
             sender,
@@ -1627,7 +1628,7 @@ impl View {
     /// Remembers when there was something to see for the first time.
     fn note_painting(&self, painting: &Painting) {
         let (known, now) = (self.painted.get(), Some(Instant::now()));
-        self.last_painted.set(now);
+        self.last_painted.set((now, self.last_painted.get().1 + 1));
         if known[1].is_some() {
             return;
         }
@@ -3913,12 +3914,13 @@ impl Embedder for View {
     }
 
     fn shown_content(&self, is_known: &dyn Fn(NodeId, u64) -> bool) -> Option<(Instant, Vec<ShownContent>)> {
-        let now = (Rc::downgrade(&self.frame()), self.layout_number());
-        let before = self.searched.replace(now.clone());
-        if before.0.ptr_eq(&now.0) && before.1 == now.1 {
+        self.frame();
+        let ([layout, places], (at, count)) = (self.layout_number(), self.last_painted.get());
+        let now = [count, layout, places];
+        if self.searched.replace(now) == now {
             return None;
         }
-        Some((self.last_painted.get()?, self.find_content(is_known)))
+        Some((at?, self.find_content(is_known)))
     }
 
     fn has_loads(&self) -> bool {

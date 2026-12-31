@@ -2173,6 +2173,44 @@ impl Page {
 }
 
 #[test]
+fn what_nobody_observes_costs_nothing() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<!doctype html><p id=p>text</p><script></script>", None);
+    let show = |page: &mut Page| {
+        for step in 0..3 {
+            page.evaluate(&format!("p.style.transform = 'translate({step}px)'")).unwrap();
+            page.wait();
+            page.scene(1.0);
+        }
+        page.wait();
+    };
+    show(&mut page);
+    // Nobody looked for its largest content.
+    assert_eq!(page.shown.view.searched.get(), [0; 3]);
+    page.shown.view.wants_frame.set(false);
+    page.key_pressed(&Key { key: "a".into(), ..Default::default() });
+    assert!(!page.shown.view.wants_frame.get(), "an event asked for a frame");
+    assert_eq!(page.evaluate("performance.eventCounts.get('keydown')").unwrap(), "1");
+
+    // Whoever comes late hears of what is there.
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<!doctype html><p id=p>text</p><script></script>", None);
+    show(&mut page);
+    page.evaluate(
+        "all = []; watch = new PerformanceObserver(list => all.push(...list.getEntries()));
+        watch.observe({ type: 'largest-contentful-paint', buffered: true })",
+    )
+    .unwrap();
+    show(&mut page);
+    let known = "[all.length, all[0]?.element === p, all[0]?.startTime < performance.now()].join()";
+    assert_eq!(page.evaluate(known).unwrap(), "1,true,true");
+    let before = page.shown.view.searched.get();
+    page.evaluate("watch.disconnect(); p.textContent = 'another text'").unwrap();
+    show(&mut page);
+    assert_eq!(page.shown.view.searched.get(), before);
+}
+
+#[test]
 fn expired_history_scroll_leaves_late_content_alone() {
     let mut page = Page::new(200.0, 100.0);
     let url = Url::parse("https://example.org/list").unwrap();

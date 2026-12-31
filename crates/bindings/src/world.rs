@@ -1378,7 +1378,7 @@ impl World {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::painted);
             }
             // Nothing is larger before there is anything.
-            if !window.timeline.largest.is_over() && window.view.painted()[1].is_some() {
+            if window.timeline.largest.is_wanted() && window.view.painted()[1].is_some() {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::largest::look);
             }
             if window.timeline.interactions.is_waiting() {

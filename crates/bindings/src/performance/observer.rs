@@ -35,17 +35,36 @@ impl State for List {
     }
 }
 
-/// Whether an observer asks for events that take this long.
-pub fn wants_event(cx: &Cx, duration: f64) -> bool {
+impl Observer {
+    fn wants(&self, kind: Kind) -> bool {
+        self.types.borrow().iter().any(|own| own == kind.name())
+    }
+}
+
+fn has_observer(cx: &Cx, test: impl Fn(&Observer) -> bool) -> bool {
     let window = cx.window();
     let observers = window.timeline.observers.borrow();
-    let wants = |observer: &Value| {
-        cx.state_of::<Observer>(*observer).is_some_and(|state| {
-            duration >= state.threshold.get()
-                && state.types.borrow().iter().any(|kind| kind == Kind::Event.name())
-        })
-    };
-    observers.iter().any(wants)
+    observers.iter().any(|observer| cx.state_of::<Observer>(*observer).is_some_and(|state| test(&state)))
+}
+
+/// Whether an observer asks for any of these.
+pub fn wants(cx: &Cx, kinds: &[Kind]) -> bool {
+    has_observer(cx, |state| kinds.iter().any(|kind| state.wants(*kind)))
+}
+
+/// Whether an observer asks for events that take this long.
+pub fn wants_event(cx: &Cx, duration: f64) -> bool {
+    has_observer(cx, |state| duration >= state.threshold.get() && state.wants(Kind::Event))
+}
+
+/// Has frames look for the largest content only as long as somebody asks.
+fn look_for_largest(cx: &Cx) {
+    let window = cx.window();
+    let is_new = window.timeline.largest.observe(wants(cx, &[Kind::Largest]));
+    if is_new && window.view.painted()[1].is_some() {
+        // There may be no other frame.
+        window.view.wake_for_frame();
+    }
 }
 
 /// Keeps an entry for an observer, if that wants it.
@@ -171,6 +190,7 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
             if !window.timeline.observers.borrow().contains(&observer) {
                 window.timeline.observers.borrow_mut().push(observer);
             }
+            look_for_largest(cx);
             if is_single && is_buffered.is_some_and(|value| cx.vm.to_boolean(value)) {
                 let kind = state.types.borrow().last().cloned();
                 let known = match kind.as_deref() {
@@ -198,6 +218,7 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
             state.news.borrow_mut().clear();
             let (window, observer) = (cx.window(), cx.this);
             window.timeline.observers.borrow_mut().retain(|known| *known != observer);
+            look_for_largest(cx);
             Ok(Value::Undefined)
         }),
         Method("takeRecords", 0, |cx| {

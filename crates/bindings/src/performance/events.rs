@@ -1,7 +1,10 @@
 //! How long the page took to answer what the user did:
 //! <https://w3c.github.io/event-timing/>
+//!
+//! Known gap: without observers no event waits for a frame, so those that come
+//! later only hear how long the listeners took.
 
-use super::entries::Entry;
+use super::entries::{Entry, Kind};
 use super::{add, add_event, node_in_document, observer, to_json};
 use crate::dom::events::Event;
 use crate::webidl::Member::{Get, IterableAt, Method};
@@ -195,11 +198,12 @@ pub fn end(cx: &mut Cx, event: Begun, is_cancelable: bool, target: Option<NodeId
         waiting.push(Handled { event, end, is_cancelable, target });
         waiting.len()
     };
-    if waiting == 1 {
+    let is_observed = observer::wants(cx, &[Kind::Event, Kind::FirstInput]);
+    if !is_observed || waiting >= WAITING {
+        finish(cx);
+    } else if waiting == 1 {
         // There may be nothing new to see, and then no other frame.
         window.view.wake_for_frame();
-    } else if waiting >= WAITING {
-        finish(cx);
     }
 }
 
