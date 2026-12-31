@@ -8176,3 +8176,20 @@ fn selected_text_is_dragged_to_other_places() {
     drag(&mut page, [20.0, 15.0], [122.0, 75.0], none);
     assert_eq!(run(&mut page, "[a.value,given,editor.textContent].join()"), " two,two,three four");
 }
+
+#[test]
+fn placeholders_do_not_make_a_line_scroll() {
+    let mut page = Page::new(400.0, 300.0);
+    let long = "placeholder='something very very very very very very very long'";
+    page.load_html(
+        &format!(
+            "<style>::placeholder{{white-space:nowrap}}</style><input id=i {long}><textarea id=t {long}>"
+        ),
+        None,
+    );
+    let wider = "[i, t].map(e => e.scrollWidth > e.clientWidth).join()";
+    assert_eq!(page.evaluate(wider).unwrap(), "false,true");
+    assert_eq!(page.evaluate("i.scrollWidth === i.clientWidth").unwrap(), "true");
+    page.evaluate("i.value = i.placeholder").unwrap();
+    assert_eq!(page.evaluate(wider).unwrap(), "true,true");
+}

@@ -3482,6 +3482,24 @@ fn field_sizing_follows_the_value_instead_of_columns_and_rows() {
 }
 
 #[test]
+fn placeholders_break_lines_only_where_there_are_some() {
+    let css = "input,textarea{field-sizing:content;font:10px/10px a;border:0;padding:0}
+        .large::placeholder{font-size:20px;line-height:20px}";
+    let size = |html: &str| boxes(css, html, "a")[0];
+    let line = size("<input id=a placeholder=xxyy>");
+    for between in ["\n", "&#13;", "&#13;&#10;"] {
+        assert_eq!(size(&format!("<input id=a placeholder='xx{between}yy'>")), line, "{between}");
+        let lines = size(&format!("<textarea id=a placeholder='xx{between}yy'></textarea>"));
+        assert_eq!(lines, size("<textarea id=a placeholder='xx\nyy'></textarea>"), "{between}");
+        assert!(lines[3] > line[3], "{between}");
+    }
+    // What has none is as high as its own text.
+    let plain = size("<input id=a>")[3];
+    assert_eq!(size("<input id=a class=large>")[3], plain);
+    assert!(size("<input id=a class=large placeholder=x>")[3] > plain);
+}
+
+#[test]
 fn text_controls_stretch_as_items() {
     let css = "body{margin:0} input{border:0;padding:0;font:20px sans-serif}";
     let width = |parent: &str, own: &str| {
