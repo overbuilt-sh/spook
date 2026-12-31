@@ -90,6 +90,42 @@ impl Way {
     }
 }
 
+/// How PNG files name a space other than that of sRGB: <https://www.w3.org/TR/png-3/#cICP-chunk>
+const CODES: [(Space, [u8; 4]); 3] = [
+    (Space::SrgbLinear, [1, 8, 0, 1]),
+    (Space::DisplayP3, [12, 13, 0, 1]),
+    (Space::DisplayP3Linear, [12, 8, 0, 1]),
+];
+
+/// What tells the space of a PNG file, to put after its header. Files without this are sRGB.
+pub(crate) fn png_tag(space: Space) -> Option<Vec<u8>> {
+    let (_, code) = CODES.iter().find(|(known, _)| *known == space)?;
+    let chunk = [&b"cICP"[..], code].concat();
+    let sum = crc32fast::hash(&chunk);
+    Some([&4u32.to_be_bytes()[..], &chunk, &sum.to_be_bytes()].concat())
+}
+
+/// The space that a PNG file names in this way.
+pub(crate) fn png_space(file: &[u8]) -> Space {
+    let mut rest = file.strip_prefix(b"\x89PNG\r\n\x1a\n").unwrap_or_default();
+    while let Some(([a, b, c, d, name @ ..], after)) = rest.split_first_chunk::<8>() {
+        match name {
+            b"cICP" => {
+                let code = after.get(..4).unwrap_or_default();
+                let known = CODES.iter().find(|(_, known)| known.as_slice() == code);
+                return known.map_or(Space::Srgb, |(space, _)| *space);
+            }
+            // It has to come before these.
+            b"PLTE" | b"IDAT" => break,
+            _ => {}
+        }
+        // There is a checksum after the data.
+        let length = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+        rest = length.checked_add(4).and_then(|length| after.get(length..)).unwrap_or_default();
+    }
+    Space::Srgb
+}
+
 /// Converts pixels whose colors are not multiplied with their alpha.
 pub fn recolor(bytes: &mut [u8], from: Space, to: Space) {
     let Some(way) = Way::new(from, to) else { return };

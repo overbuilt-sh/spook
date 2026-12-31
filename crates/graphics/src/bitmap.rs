@@ -1,6 +1,8 @@
-use crate::partial;
+use crate::surface::Picture;
+use crate::{gamut, partial};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
+use spook_css::color_space::Space;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tiny_skia::{
@@ -22,6 +24,8 @@ const MAX_PIECES: usize = 18;
 /// A decoded picture.
 pub struct Bitmap {
     pub(crate) full: Arc<Pixmap>,
+    /// The picture as it was in the file, if that is not sRGB. Canvases can have more colors than are shown.
+    pub(crate) wide: Option<Picture>,
     /// Each half the size of the one before, for drawing the picture small.
     halves: OnceLock<Vec<Pixmap>>,
     scaled: Mutex<Scaled>,
@@ -101,7 +105,7 @@ impl Bitmap {
         reader.limits(limits);
         let mut decoder = reader.into_decoder().ok()?;
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-        Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation)
+        Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation, gamut::png_space(bytes))
     }
 
     /// The same, but of a PNG file that is cut off or damaged this has what
@@ -110,11 +114,11 @@ impl Bitmap {
         Self::decode(bytes).or_else(|| {
             Self::png_size(bytes)?;
             let picture = partial::read(bytes, MAX_BYTES as usize)?;
-            Self::finish(picture.into(), Orientation::NoTransforms)
+            Self::finish(picture.into(), Orientation::NoTransforms, gamut::png_space(bytes))
         })
     }
 
-    fn finish(mut picture: DynamicImage, orientation: Orientation) -> Option<Self> {
+    fn finish(mut picture: DynamicImage, orientation: Orientation, space: Space) -> Option<Self> {
         picture.apply_orientation(orientation);
         let picture = picture.into_rgba8();
         let size = IntSize::from_wh(picture.width(), picture.height())?;
@@ -133,7 +137,12 @@ impl Bitmap {
             // The others undo themselves.
             other => other,
         };
-        let bitmap = Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) };
+        let mut bitmap = Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) };
+        if space != Space::Srgb {
+            let wide = Picture::of(&bitmap).meant_in(space);
+            bitmap.full = wide.in_space(Space::Srgb).pixels;
+            bitmap.wide = Some(wide);
+        }
         if u64::from(size.width()) * u64::from(size.height()) > LARGE {
             // The first frame that shows it would have to wait for this.
             bitmap.level(0.5);
@@ -144,6 +153,7 @@ impl Bitmap {
     pub(crate) fn of(picture: Pixmap) -> Self {
         Self {
             full: picture.into(),
+            wide: None,
             halves: OnceLock::new(),
             scaled: Mutex::default(),
             back: Orientation::NoTransforms,
@@ -204,7 +214,8 @@ impl Bitmap {
         let pieces = self.pieces.lock().unwrap_or_else(PoisonError::into_inner);
         let pieces: usize = pieces.iter().map(|(_, piece)| piece.bytes()).sum();
         let unturned = unturned.map_or(0, |other| other.bytes());
-        self.full.data().len() + halves.sum::<usize>() + scaled + pieces + unturned
+        let wide = self.wide.as_ref().map_or(0, |wide| wide.bytes().len());
+        self.full.data().len() + wide + halves.sum::<usize>() + scaled + pieces + unturned
     }
 
     /// A piece of it, which does not blend with what is around that when it is
@@ -463,6 +474,42 @@ mod tests {
         // That of the size has to be right.
         file[29] ^= 1;
         assert!(Bitmap::decode_partial(&file).is_none());
+    }
+
+    #[test]
+    fn png_files_can_say_their_color_space() {
+        use crate::Surface;
+        use spook_css::Color;
+
+        let mut surface = Surface::new(2, 1);
+        surface.fill_pixels([0, 0, 2, 1], Color { r: 187, g: 0, b: 0, a: 255 });
+        // Files of sRGB have nothing more in them.
+        let plain = surface.to_png().unwrap();
+        assert_eq!(plain, surface.picture().unwrap().pixels.encode_png().unwrap());
+        let bitmap = Bitmap::decode(&plain).unwrap();
+        assert!(bitmap.wide.is_none());
+        assert_eq!(bitmap.pixels().2[..4], [187, 0, 0, 255]);
+        for space in [Space::SrgbLinear, Space::DisplayP3, Space::DisplayP3Linear] {
+            surface.set_space(space);
+            let file = surface.to_png().unwrap();
+            let bitmap = Bitmap::decode(&file).unwrap();
+            // It is shown as sRGB, but canvases get what was in the file.
+            let shown = surface.pixels().unwrap();
+            assert_eq!(bitmap.full.data(), shown.data(), "{space:?}");
+            let picture = Picture::of(&bitmap);
+            assert_eq!((picture.space(), picture.bytes()), (space, &[187, 0, 0, 255, 187, 0, 0, 255][..]));
+        }
+        surface.set_space(Space::DisplayP3);
+        let mut file = surface.to_png().unwrap();
+        let red = Bitmap::decode(&file).unwrap().pixels().2[0];
+        assert!(red.abs_diff(205) <= 1, "{red}");
+        // Files that end early, and a space that nobody knows.
+        assert_eq!(gamut::png_space(&file[..45]), Space::DisplayP3);
+        for end in 0..45 {
+            assert_eq!(gamut::png_space(&file[..end]), Space::Srgb);
+        }
+        file[33 + 8] = 200;
+        assert_eq!(gamut::png_space(&file), Space::Srgb);
     }
 
     #[test]

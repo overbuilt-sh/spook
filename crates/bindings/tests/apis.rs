@@ -1785,6 +1785,26 @@ fn canvases_have_color_spaces() {
 }
 
 #[test]
+fn files_of_canvases_keep_their_color_space() {
+    let mut page = Page::new("<canvas id=c width=2 height=2></canvas>", &[]);
+    let source = "const said = [], get = (g, x) => g.getImageData(x, 0, 1, 1).data;
+        const near = (got, wanted) => said.push(wanted.every((n, i) => Math.abs(n - got[i]) <= 2) || [...got]);
+        const make = colorSpace => new OffscreenCanvas(2, 2).getContext('2d', { colorSpace });
+        const g = document.getElementById('c').getContext('2d', { colorSpace: 'display-p3' });
+        g.fillStyle = 'color(display-p3 0.2 0.8 0.2)'; g.fillRect(0, 0, 2, 2);
+        const check = bitmap => {
+            for (const [space, wanted] of [['srgb', [0, 208, 0, 255]], ['display-p3', [51, 204, 51, 255]]]) {
+                const other = make(space); other.drawImage(bitmap, 0, 0); near(get(other, 1), wanted);
+            }
+        };
+        const own = make('display-p3-linear'); own.drawImage(g.canvas, 0, 0);
+        g.canvas.toBlob(blob => createImageBitmap(blob).then(check)
+            .then(() => own.canvas.convertToBlob()).then(blob => createImageBitmap(blob)).then(check)
+            .then(() => console.log(said.join())));";
+    assert_eq!(page.run(source), "true,true,true,true");
+}
+
+#[test]
 fn matrices_and_points() {
     let mut page = Page::new("<canvas id=c></canvas>", &[]);
     let source = "const m = new DOMMatrix('translate(5px, 1px) scale(2)'), p = new DOMPoint(1, 2);

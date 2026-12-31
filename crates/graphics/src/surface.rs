@@ -74,7 +74,7 @@ pub enum Ink {
 /// A part of a surface, or another picture, that does not change.
 #[derive(Clone)]
 pub struct Picture {
-    pixels: Arc<Pixmap>,
+    pub(crate) pixels: Arc<Pixmap>,
     space: Space,
 }
 
@@ -189,7 +189,7 @@ fn stops(stops: &[(f32, Color)]) -> Vec<GradientStop> {
 
 impl Picture {
     pub fn of(bitmap: &crate::Bitmap) -> Self {
-        Self::srgb(bitmap.full.clone())
+        bitmap.wide.clone().unwrap_or_else(|| Self::srgb(bitmap.full.clone()))
     }
 
     fn srgb(pixels: Arc<Pixmap>) -> Self {
@@ -443,7 +443,7 @@ impl Surface {
 
     /// Chooses the space of a surface that nothing was drawn on yet.
     pub fn set_space(&mut self, space: Space) {
-        self.space = space;
+        (self.space, self.shown) = (space, None);
     }
 
     pub fn space(&self) -> Space {
@@ -603,8 +603,14 @@ impl Surface {
         self.settle();
     }
 
+    /// A PNG file, which says what space it has unless that is sRGB.
     pub fn to_png(&self) -> Option<Vec<u8>> {
-        self.picture()?.in_space(Space::Srgb).pixels.encode_png().ok()
+        const HEADER: usize = 33;
+        let mut file = self.pixels.as_ref()?.encode_png().ok()?;
+        if let Some(tag) = gamut::png_tag(self.space) {
+            file.splice(HEADER..HEADER, tag);
+        }
+        Some(file)
     }
 }
 
