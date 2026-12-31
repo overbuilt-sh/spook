@@ -511,6 +511,7 @@ impl Layout<'_> {
             return;
         }
         let Some((grid, columns)) = known.or_else(|| self.open_rows(item, space)) else { return };
+        let columns = columns.inset(style.grid.subgrid_inset[1]);
         let edges = inset(style, space.width);
         let top = edges.top + style.margin.top.resolve(space.width).unwrap_or(0.0);
         let bottom = edges.bottom + style.margin.bottom.resolve(space.width).unwrap_or(0.0);
@@ -522,6 +523,11 @@ impl Layout<'_> {
             let start = range.start.min(span.len() - 1);
             let end = range.end.min(span.len());
             let width = columns.length(&child.place[1]);
+            // Its items are not all in one column if it shares those as well.
+            let axes = [None, Some((&columns, &grid.columns, grid.placement.before[1]))];
+            let bound = inherit(child, width, axes, Some(&Reaches::new()));
+            let bound = bound.as_ref().map(|node| Item { node, ..child.clone() });
+            let child = bound.as_ref().unwrap_or(child);
             let measured = self.measure(child.node, self.item_space(child, width));
             let margin = &child.node.style.margin;
             let above = if start == 0 { top } else { half } + margin.top.resolve(width).unwrap_or(0.0);
