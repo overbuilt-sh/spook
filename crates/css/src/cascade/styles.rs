@@ -461,6 +461,29 @@ struct Events {
     selects: Selects,
     /// Those with other children, if that may matter to the styles of these.
     counted: FastSet<NodeId>,
+    /// Elements that were found along with all siblings after them.
+    later: FastSet<NodeId>,
+    /// The same for those before.
+    earlier: FastSet<NodeId>,
+}
+
+impl Events {
+    /// Finds an element and its siblings in one direction, but only up to where
+    /// that happened before: many of them may come or go at once.
+    fn find_all(
+        seen: &mut FastSet<NodeId>,
+        first: Option<NodeId>,
+        next: impl Fn(NodeId) -> Option<NodeId>,
+        found: &mut Vec<NodeId>,
+    ) {
+        for id in std::iter::successors(first, |id| next(*id)) {
+            work::extra();
+            if !seen.insert(id) {
+                break;
+            }
+            found.push(id);
+        }
+    }
 }
 
 /// Where a `:has()` was asked again already, by its number.
@@ -1701,16 +1724,15 @@ impl Styles {
     fn sibling_came(&self, document: &Document, parent: NodeId, child: NodeId, events: &mut Events) {
         let marks = self.marks.of(parent);
         let mut found = Vec::new();
-        let after = std::iter::successors(document.next_element(child), |id| document.next_element(*id));
         if marks & mark::PREVIOUS != 0 {
-            found.extend(after);
+            let after = document.next_element(child);
+            Events::find_all(&mut events.later, after, |id| document.next_element(id), &mut found);
         } else if marks & (mark::ADJACENT | mark::FIRST) != 0 {
             found.extend(document.next_element(child));
         }
-        let before =
-            std::iter::successors(document.previous_element(child), |id| document.previous_element(*id));
         if marks & mark::NEXT != 0 {
-            found.extend(before);
+            let before = document.previous_element(child);
+            Events::find_all(&mut events.earlier, before, |id| document.previous_element(id), &mut found);
         } else if marks & mark::LAST != 0 {
             found.extend(document.previous_element(child));
         }
@@ -1726,7 +1748,7 @@ impl Styles {
             next.and_then(|next| if is_element(&next) { Some(next) } else { document.next_element(next) });
         let mut found = Vec::new();
         if marks & mark::PREVIOUS != 0 {
-            found.extend(std::iter::successors(first, |id| document.next_element(*id)));
+            Events::find_all(&mut events.later, first, |id| document.next_element(id), &mut found);
         } else if marks & (mark::ADJACENT | mark::FIRST) != 0 {
             found.extend(first);
         }
@@ -1737,8 +1759,11 @@ impl Styles {
                     if is_element(&last) { Some(last) } else { document.previous_element(last) }
                 }),
             };
-            let before = std::iter::successors(last, |id| document.previous_element(*id));
-            found.extend(before.take(if marks & mark::NEXT != 0 { usize::MAX } else { 1 }));
+            if marks & mark::NEXT != 0 {
+                Events::find_all(&mut events.earlier, last, |id| document.previous_element(id), &mut found);
+            } else {
+                found.extend(last);
+            }
         }
         Self::siblings_changed(document, parent, marks, found, events);
     }

@@ -1078,6 +1078,52 @@ mod tests {
         is_linear(extras, 100);
     }
 
+    /// Scripts fill tables with stripes, and lists that go on forever.
+    #[test]
+    fn rows_that_come_and_go_together_look_at_each_other_once() {
+        let css = "li:nth-child(even){color:#100000} li:nth-last-child(3){color:#200000}";
+        let extras = |count: usize| {
+            let mut document = spook_html::parse(&format!("<ul>{}", "<li>a</li>".repeat(count)));
+            let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
+            let mut styles = Styles::default();
+            let mut update = |document: &spook_dom::Document| {
+                EXTRAS.set(0);
+                styles.update(&StyleInput {
+                    engine: &engine,
+                    document,
+                    root: document.root(),
+                    container: None,
+                    viewport: Viewport::screen(800.0, 600.0),
+                    units: &|font, _| font.size,
+                    fonts: 0,
+                });
+                let is_row = |id: &spook_dom::NodeId| document.element(*id).is_some_and(|e| e.name == "li");
+                let rows: Vec<_> = document.descendants(document.root()).filter(is_row).collect();
+                for (index, row) in rows.iter().enumerate() {
+                    let red = match index {
+                        _ if index + 3 == rows.len() => 32,
+                        _ if index % 2 == 1 => 16,
+                        _ => 0,
+                    };
+                    assert_eq!(styles.map().get(row).unwrap().color.r, red, "{index} of {}", rows.len());
+                }
+                (EXTRAS.get(), rows)
+            };
+            let (_, rows) = update(&document);
+            let list = document.parent(rows[0]).unwrap();
+            for _ in 0..count + 1 {
+                let row = document.create_element("li", Vec::new());
+                document.append(list, row);
+            }
+            let (came, _) = update(&document);
+            for row in &rows[..count - 1] {
+                document.detach(*row);
+            }
+            came + update(&document).0
+        };
+        is_linear(extras, 100);
+    }
+
     #[test]
     fn our_rules_for_lists_do_not_matter_when_the_mouse_moves() {
         let extras = |css| {
