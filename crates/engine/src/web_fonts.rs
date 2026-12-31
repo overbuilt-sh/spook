@@ -166,9 +166,13 @@ impl WebFonts {
 
     pub fn change(&mut self, old: &Rc<FontFace>, new: &Rc<FontFace>) {
         self.give(new);
-        let data = self.face(old).filter(|face| face.is_usable()).and_then(|face| face.data());
-        if let (Some(data), Some(face)) = (data, self.face(new)) {
+        let (Some(from), Some(face)) = (self.face(old), self.face(new)) else { return };
+        if let Some(data) = from.data() {
             face.finish(Some(data));
+        } else if from.is_loading() {
+            // Scripts wait for the font, whatever they change about it meanwhile.
+            face.want();
+            self.start();
         }
     }
 

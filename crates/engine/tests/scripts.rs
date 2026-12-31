@@ -1554,6 +1554,23 @@ fn scripts_load_fonts() {
 }
 
 #[test]
+fn a_font_that_changes_while_it_loads_still_ends() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<script>
+        const own = new FontFace('Own', 'url(data:,x)');
+        document.fonts.add(own);
+        own.load().catch(error => error.name).then(async name => {
+            const fonts = await document.fonts.ready;
+            document.title = [name, own.display, own.status, fonts.status].join();
+        });
+        own.display = 'swap';
+        </script>";
+    page.load_html(html, None);
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| !page.title().is_empty());
+    assert_eq!(page.title(), "NetworkError,swap,error,loaded");
+}
+
+#[test]
 fn every_document_has_its_own_target_before_it_is_loaded() {
     const INSIDE: &str = "<style>:target { width: 7px }</style><script>onload = () => parent.log.push(
         String(document.querySelectorAll(':target').length) + document.querySelector(':target')?.id)</script>
