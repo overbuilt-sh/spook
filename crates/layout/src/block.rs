@@ -6,6 +6,7 @@ use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, move_lines, room_for_repeats};
 use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
+use crate::counts::{self, Work};
 use crate::flex::is_collapsed;
 use crate::flex_lines::balanced;
 use crate::floats::{Flow, Seen, room_beside};
@@ -1670,6 +1671,7 @@ impl Layout<'_> {
             self.relied.set(self.relied.get() || known.height.is_some());
             return known.width;
         }
+        counts::count(Work::Width);
         let relied = self.relied.replace(false);
         let widest = |boxes: &[Rc<BoxNode>]| {
             boxes

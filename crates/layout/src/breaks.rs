@@ -7,6 +7,7 @@
 
 use crate::block::Layout;
 use crate::columns::{Filled, Strips};
+use crate::counts::{self, Work};
 use crate::fragment::FragmentContent;
 use crate::{Fragment, Rect};
 use spook_css::columns::Break;
@@ -2228,6 +2229,7 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
     fragment.children.edit(|children| {
         let mut is_in_line = vec![false; if lines.is_empty() { 0 } else { children.len() }];
         for line in &lines {
+            counts::count(Work::Line);
             let Range { start, end } = line.children;
             is_in_line.iter_mut().take(end).skip(start).for_each(|is_in| *is_in = true);
         }

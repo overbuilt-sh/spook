@@ -1,6 +1,7 @@
 //! Track sizes: <https://drafts.csswg.org/css-grid/#layout-algorithm>
 
 use super::axis::Axis;
+use crate::counts::{self, Work};
 use spook_css::LengthPercentage;
 use spook_css::grid::{Breadth, Track};
 use std::ops::Range;
@@ -136,6 +137,7 @@ pub fn size_tracks(
     items: &[Range<usize>],
     demand: &dyn Fn(usize, Demand) -> f32,
 ) -> Vec<f32> {
+    counts::count(Work::Tracks);
     let entries = axis.tracks.iter().zip(&axis.hidden).zip(&axis.times);
     let sizes = entries.map(|((track, hidden), times)| Sizing::new(track, room, *hidden, *times)).collect();
     let spans = items.iter().map(|item| axis.count(item)).collect();

@@ -7,6 +7,7 @@ use super::tracks::{Room, size_tracks};
 use super::{Explicit, Grid, Item, Lanes, height_in};
 use crate::block::{Intrinsic, Layout, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode};
+use crate::counts::{self, Work};
 use crate::turn::turn;
 use spook_css::grid::{Breadth, GridStyle, Sections, Track};
 use spook_css::{ComputedStyle, Edges, LengthPercentage, Size};
@@ -79,6 +80,7 @@ pub(super) fn has_turned(node: &BoxNode, axis: usize) -> bool {
 
 /// Whether items in there can share baselines with those outside.
 fn has_baselines_in(node: &BoxNode, axis: usize) -> bool {
+    counts::count(Work::Search);
     let own = own_axis(node, axis);
     let flex = &content(node).style.flex;
     let is_aligned = |child: &Rc<BoxNode>| {
@@ -689,7 +691,7 @@ pub(super) fn inherit(
             // Only those in there, as a grid can have many.
             let inside =
                 [0usize, 1].into_iter().flat_map(|side| shared.range((side, span.start)..(side, span.end)));
-            let reaches = inside.map(|((side, track), reach)| {
+            let reaches = inside.inspect(|_| counts::count(Work::Baseline)).map(|((side, track), reach)| {
                 let index = track - span.start;
                 let is_end = (*side == 1) != (axis == 1 && item.rtl);
                 let edge = match is_end {
