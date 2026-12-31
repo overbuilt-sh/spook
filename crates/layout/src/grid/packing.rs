@@ -339,7 +339,7 @@ impl Layout<'_> {
             let width = self.outer_intrinsic(item.node, Intrinsic::Max);
             let space = self.item_space(item, width);
             if item.node.style.grid.rows.subgrid.is_some() {
-                self.subgrid_rows(item, &space, gap, &mut spans, &mut heights, true);
+                self.subgrid_rows((item, None), &space, gap, &mut spans, &mut heights, true);
             }
             spans.push(item.place[0].clone());
             heights.push(self.measure(item.node, space).height);

@@ -248,32 +248,41 @@ pub(super) fn has_baselines(node: &BoxNode) -> bool {
 }
 
 impl Layout<'_> {
+    /// The items of a subgrid that does not know its rows yet, and its columns.
+    pub(super) fn open_rows<'a>(&self, item: &Item<'a>, space: &Space) -> Option<(Grid<'a>, Lanes)> {
+        let BoxContent::Grid(children) = &item.node.content else { return None };
+        let style = &item.node.style;
+        let count = item.place[0].len();
+        let mut inner = (**style).clone();
+        let own = Rc::make_mut(&mut inner.grid);
+        own.inherited_tracks[0] = true;
+        let names = own.rows.subgrid.take().unwrap_or_default().lines(count + 1);
+        own.rows.before = Sections::named(vec![(vec![Track::AUTO], count)], &names);
+        let grid = Grid::new(children, &inner, [1, 1]);
+        let inset = inset(style, space.width);
+        let width = (space.exact_width.unwrap_or(space.width) - inset.left - inset.right).max(0.0);
+        let gap = style.flex.column_gap.resolve(width);
+        let (axis, sizes, _) = self.column_sizes(&grid, style, Room::Exactly(width), gap, None);
+        let justify = (style.flex.justify_content, style.rtl);
+        let columns = Lanes::new(&axis, &sizes, gap, justify, Some(width));
+        Some((grid, columns))
+    }
+
     /// Finds the items in a subgrid that share baselines with others in the
     /// rows of the grid around it. `edges` is what is above and below its
-    /// content in each of its rows, from `first` on, without its own part.
+    /// content in each of its rows, from `first` on, without its own part, and
+    /// `grid` and `columns` are from [`Self::open_rows`].
     pub(super) fn nested_baselines(
         &self,
-        item: &Item,
+        (item, (grid, columns)): (&Item, &(Grid, Lanes)),
         space: &Space,
         gap: f32,
         (first, edges): (usize, &[[f32; 2]]),
         out: &mut Vec<Nested>,
     ) {
-        let BoxContent::Grid(children) = &item.node.content else { return };
         let style = &item.node.style;
-        let mut inner = (**style).clone();
-        let own = Rc::make_mut(&mut inner.grid);
-        own.inherited_tracks[0] = true;
-        let names = own.rows.subgrid.take().unwrap_or_default().lines(edges.len() + 1);
-        own.rows.before = Sections::named(vec![(vec![Track::AUTO], edges.len())], &names);
-        let grid = Grid::new(children, &inner, [1, 1]);
         let inset = inset(style, space.width);
-        let width = (space.exact_width.unwrap_or(space.width) - inset.left - inset.right).max(0.0);
-        let column_gap = style.flex.column_gap.resolve(width);
-        let (axis, sizes, _) = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, None);
-        let justify = (style.flex.justify_content, style.rtl);
-        let columns =
-            Lanes::new(&axis, &sizes, column_gap, justify, Some(width)).inset(style.grid.subgrid_inset[1]);
+        let columns = columns.clone().inset(style.grid.subgrid_inset[1]);
         let own_gap = if style.flex.normal_gap[0] { gap } else { style.flex.row_gap.resolve(0.0) };
         let half = (own_gap - gap) / 2.0;
         let outer = [
@@ -299,8 +308,11 @@ impl Layout<'_> {
             let space = self.item_space(child, width);
             let rows = child.place[0].clone();
             let span = first + rows.start..first + rows.end;
-            if has_baselines(child.node) {
-                self.nested_baselines(child, &space, own_gap, (span.start, &edges[rows.clone()]), out);
+            if has_baselines(child.node)
+                && let Some(own) = self.open_rows(child, &space)
+            {
+                let edges = (span.start, &edges[rows.clone()]);
+                self.nested_baselines((child, &own), &space, own_gap, edges, out);
             }
             let Some(baseline) = child.baselines[0] else { continue };
             let size = self.measure(child.node, space);
@@ -465,35 +477,24 @@ impl Layout<'_> {
     }
 
     /// Size automatic parent rows from the child rows before distributing
-    /// any remaining space across the full span of the subgrid.
+    /// any remaining space across the full span of the subgrid. `known` is from
+    /// [`Self::open_rows`], if that was needed before.
     pub(super) fn subgrid_rows(
         &self,
-        item: &Item,
+        (item, known): (&Item, Option<(Grid, Lanes)>),
         space: &Space,
         gap: f32,
         spans: &mut Vec<Range<usize>>,
         heights: &mut Vec<f32>,
         packed: bool,
     ) {
-        let BoxContent::Grid(children) = &item.node.content else { return };
         let span = &item.place[0];
         let style = &item.node.style;
         if style.containment(false).height || independent(style) {
             return;
         }
-        let mut inner = (**style).clone();
-        let own = Rc::make_mut(&mut inner.grid);
-        own.inherited_tracks[0] = true;
-        let rows = &mut own.rows;
-        let names = rows.subgrid.take().unwrap_or_default().lines(span.len() + 1);
-        rows.before = Sections::named(vec![(vec![Track::AUTO], span.len())], &names);
-        let grid = Grid::new(children, &inner, [1, 1]);
+        let Some((grid, columns)) = known.or_else(|| self.open_rows(item, space)) else { return };
         let edges = inset(style, space.width);
-        let width = (space.exact_width.unwrap_or(space.width) - edges.left - edges.right).max(0.0);
-        let column_gap = style.flex.column_gap.resolve(width);
-        let (axis, sizes, _) = self.column_sizes(&grid, style, super::Room::Exactly(width), column_gap, None);
-        let columns =
-            Lanes::new(&axis, &sizes, column_gap, (style.flex.justify_content, style.rtl), Some(width));
         let top = edges.top + style.margin.top.resolve(space.width).unwrap_or(0.0);
         let bottom = edges.bottom + style.margin.bottom.resolve(space.width).unwrap_or(0.0);
         let half = if style.flex.normal_gap[0] { 0.0 } else { (style.flex.row_gap.resolve(0.0) - gap) / 2.0 };

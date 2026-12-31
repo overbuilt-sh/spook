@@ -98,6 +98,16 @@ mod tests {
     }
 
     #[test]
+    fn shared_baselines_do_not_size_the_columns_of_subgrids_again() {
+        let body = "<div><section><p>a</p><p>a</p></section></div>";
+        let sized = |how: &str| {
+            let css = "div,section{display:grid} section{grid-template-rows:subgrid;align-items:";
+            count(Work::Tracks, &format!("{css}{how}}}"), body)
+        };
+        assert_eq!(sized("baseline"), sized("start"));
+    }
+
+    #[test]
     fn nested_subgrids_are_searched_for_baselines_once() {
         let css = "div,section{display:grid} section{grid-template-columns:subgrid}";
         let growth = growth(Work::Search, css, &|depth| nested("", "<p>a</p>", depth), [5, 20]);

@@ -35,7 +35,7 @@ use tracks::{Demand, Room, size_tracks};
 
 /// Store start and size separately so a subgrid far from the origin
 /// inherits the same track sizes as one at the origin.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Lanes {
     /// Where each entry of an [`Axis`] first starts, and its size.
     tracks: Vec<[f32; 2]>,
@@ -616,6 +616,7 @@ impl Layout<'_> {
         let is_turned: Vec<bool> =
             grid.items.iter().map(|item| !across && subgrid::has_turned(item.node, 0)).collect();
         let mut turned = Vec::new();
+        let mut opened: Vec<_> = grid.items.iter().map(|_| None).collect();
         for (index, (item, space)) in grid.items.iter().zip(&spaces).enumerate() {
             if is_turned[index] {
                 let span = &item.place[0];
@@ -633,7 +634,10 @@ impl Layout<'_> {
             } else if !across && subgrid::has_baselines(item.node) {
                 let span = &item.place[0];
                 let edges = vec![[0.0; 2]; span.len()];
-                self.nested_baselines(item, space, row_gap, (span.start, &edges), &mut nested);
+                if let Some(own) = self.open_rows(item, space) {
+                    self.nested_baselines((item, &own), space, row_gap, (span.start, &edges), &mut nested);
+                    opened[index] = Some(own);
+                }
             }
         }
         let mut most: baselines::Reaches = style.grid.shared_baselines[0].iter().copied().collect();
@@ -653,6 +657,7 @@ impl Layout<'_> {
         let mut extra = Vec::new();
         for (index, (item, space)) in grid.items.iter().zip(&spaces).enumerate() {
             if !is_turned[index] && item.node.style.grid.rows.subgrid.is_some() {
+                let item = (item, opened[index].take());
                 self.subgrid_rows(item, space, row_gap, &mut spans, &mut extra, across);
             }
         }
