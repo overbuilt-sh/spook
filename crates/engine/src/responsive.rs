@@ -110,6 +110,12 @@ pub struct Choices {
 }
 
 impl Choices {
+    /// What was chosen for an element, if anything asked for that before.
+    pub fn known(&self, node: NodeId) -> Option<PictureChoice> {
+        let chosen = self.chosen.get(&node)?;
+        chosen.before.as_ref().or(chosen.now.as_ref()).cloned()
+    }
+
     /// Check the offered candidate without consuming resize news, starting
     /// a lazy load, or promoting a replacement before its bytes are ready.
     pub fn unchanged_replacement(

@@ -1,5 +1,6 @@
 //! What scripts ask about SVG elements.
 
+use crate::laid::Laid;
 use crate::view::View;
 use spook_bindings::{Rect, Side, SvgLetter};
 use spook_css::{ComputedStyle, LineHeight};
@@ -9,6 +10,7 @@ use spook_svg::{
     Area, IDENTITY, Letter, Matrix, Placed, Scene, multiply, outermost, transform_area, view_box,
 };
 use spook_text::{FontUnit, TextShaper};
+use std::rc::Rc;
 
 pub fn rect(area: Area) -> Rect {
     let [x, y, width, height] = area.map(f64::from);
@@ -50,6 +52,18 @@ impl View {
         run: impl FnOnce(&Scene, &Placed) -> T,
     ) -> Option<(T, Matrix)> {
         self.update_styles();
+        self.ask_laid(node, needs_size, None, true, run)
+    }
+
+    /// The same without bringing styles up to date, or boxes if there are some.
+    fn ask_laid<T>(
+        &self,
+        node: NodeId,
+        needs_size: bool,
+        laid: Option<&Rc<Laid>>,
+        may_load: bool,
+        run: impl FnOnce(&Scene, &Placed) -> T,
+    ) -> Option<(T, Matrix)> {
         let outer = outermost(&self.document.borrow(), node);
         let is_svg = |document: &Document| {
             document.element(outer).is_some_and(|e| e.name == "svg" && e.namespace == Namespace::Svg)
@@ -64,7 +78,7 @@ impl View {
         };
         let mut place = None;
         if needs_box {
-            let laid = self.laid();
+            let laid = laid.map_or_else(|| self.laid(), Rc::clone);
             let found = laid.locate(&self.document.borrow(), outer);
             place = found.and_then(|(fragment, mut matrix, link)| {
                 let FragmentContent::Replaced { area, .. } = &fragment.content else { return None };
@@ -82,7 +96,7 @@ impl View {
         });
         let units = |font: &_, unit| self.fonts.unit(font, unit);
         let detached = style.is_none().then(|| page.detached(&document, outer, &units));
-        let answer = self.with_styles(&document, detached.as_ref(), |scene, _| {
+        let answer = self.with_pictures(&document, detached.as_ref(), may_load, |scene, _| {
             scene.placed(node, area).map(|placed| run(scene, &placed))
         });
         Some((answer?, matrix))
@@ -90,11 +104,21 @@ impl View {
 
     /// The box around an element in an `<svg>`, relative to the viewport.
     pub fn svg_box(&self, node: NodeId) -> Option<Rect> {
+        self.update_styles();
+        self.box_of(node, None, true)
+    }
+
+    /// The same in a layout, even if there should be another one by now.
+    pub fn svg_box_in(&self, laid: &Rc<Laid>, node: NodeId, may_load: bool) -> Option<Rect> {
+        self.box_of(node, Some(laid), may_load)
+    }
+
+    fn box_of(&self, node: NodeId, laid: Option<&Rc<Laid>>, may_load: bool) -> Option<Rect> {
         let area = |scene: &Scene, placed: &Placed| {
             let is_inside = placed.outermost != node && scene.is_rendered(node);
             is_inside.then(|| (scene.script_bounds(node, placed.view, false), placed.inner))
         };
-        let (found, page) = self.ask_in(node, true, area)?;
+        let (found, page) = self.ask_laid(node, true, laid, may_load, area)?;
         let (area, matrix) = found?;
         Some(rect(transform_area(multiply(page, matrix), area)))
     }

@@ -215,12 +215,17 @@ fn scale_of(natural: &layout::Natural, drawn: f64) -> f64 {
     }
 }
 
+fn is_near(rect: &Rect, [width, height]: [f64; 2]) -> bool {
+    rect.x < width && rect.y < height && rect.x + rect.width > 0.0 && rect.y + rect.height > 0.0
+}
+
 impl View {
     /// Whether a picture shows that is a drawing. In what is painted, those look
     /// like the shapes of boxes. Pages can stay without content for long, so this
     /// only goes through all boxes when they or the pictures changed.
-    pub(super) fn shows_drawing(&self) -> bool {
-        let laid = self.laid();
+    /// It takes the layout that was painted, and never makes another one, works
+    /// out styles or loads anything.
+    pub(super) fn shows_drawing(&self, laid: &Rc<Laid>) -> bool {
         let state = [laid.number, self.images.borrow().generation, self.shown_images.get()];
         let document = &*self.document.borrow();
         let known = self.unshown.take();
@@ -230,9 +235,9 @@ impl View {
             #[cfg(test)]
             super::tests::WALKED.set(super::tests::WALKED.get() + 1);
             // This leaves out texts.
-            let (_, mut found) = self.walk(document, &laid, &|_, key| key == 0, true);
+            let (_, mut found) = self.walk(document, laid, &|_, key| key == 0, true);
             if !found.is_empty() {
-                self.with_scene(document, |_, find| {
+                self.with_pictures(document, None, false, |_, find| {
                     found.retain(|found| find(found.picture()).is_some_and(|image| is_drawing(&image)));
                 });
             }
@@ -240,11 +245,14 @@ impl View {
         };
         let is_seen = |found: &&Found| !self.is_transparent(document, found.node);
         let seen: Vec<&Found> = drawings.iter().filter(is_seen).collect();
+        let window = self.window.get().unwrap_or_else(|| {
+            let viewport = self.styled_viewport();
+            [viewport.width, viewport.height]
+        });
         let shows = !seen.is_empty()
-            && self
-                .placed(document, &laid, &seen)
-                .iter()
-                .any(|(_, rect, _)| rect.width > 0.0 && rect.height > 0.0);
+            && self.placed(document, laid, &seen, false).iter().any(|(_, rect, _)| {
+                rect.width > 0.0 && rect.height > 0.0 && is_near(rect, window.map(f64::from))
+            });
         self.unshown.replace(Unshown { state: Some(state), drawings });
         shows
     }
@@ -296,21 +304,22 @@ impl View {
         (texts, pictures)
     }
 
-    fn is_near(&self, rect: &Rect) -> bool {
-        let [width, height] = self.viewport();
-        rect.x < width && rect.y < height && rect.x + rect.width > 0.0 && rect.y + rect.height > 0.0
-    }
-
-    /// Those pictures that are there and at least partly where the window is, with
-    /// where that is and how much their area counts.
-    fn placed<'a>(&self, document: &Document, laid: &Laid, all: &[&'a Found]) -> Vec<(&'a Found, Rect, f64)> {
+    /// Those pictures that are there, with where that is and how much their area
+    /// counts. This only looks at what is known already, unless it `may_load`.
+    fn placed<'a>(
+        &self,
+        document: &Document,
+        laid: &Rc<Laid>,
+        all: &[&'a Found],
+        may_load: bool,
+    ) -> Vec<(&'a Found, Rect, f64)> {
         let scroll = self.scroll.get();
         let own = |found: &Found| match found.place {
-            Place::Drawing => self.boxes(found.node).first().copied(),
+            Place::Drawing => self.svg_box_in(laid, found.node, may_load),
             Place::Area { .. } => None,
         };
         let boxes: Vec<Option<Rect>> = all.iter().map(|found| own(found)).collect();
-        let mut placed: Vec<_> = self.with_scene(document, |_, find| {
+        self.with_pictures(document, None, may_load, |_, find| {
             let placed = all.iter().zip(boxes).filter_map(|(found, own)| {
                 let natural = size_of(&find(found.picture())?)?;
                 let Place::Area { area, matrix, link, style, is_background } = &found.place else {
@@ -335,9 +344,7 @@ impl View {
                 Some((*found, rect, scale_of(&natural, drawn.width * drawn.height)))
             });
             placed.collect()
-        });
-        placed.retain(|(_, rect, _)| self.is_near(rect));
-        placed
+        })
     }
 
     /// The texts and pictures that `is_known` is false for and that are at least
@@ -347,7 +354,9 @@ impl View {
         let document = &*self.document.borrow();
         let (texts, pictures) = self.walk(document, &laid, is_known, false);
         let pictures: Vec<&Found> = pictures.iter().collect();
-        let placed = self.placed(document, &laid, &pictures);
+        let window = self.viewport();
+        let mut placed = self.placed(document, &laid, &pictures, true);
+        placed.retain(|(_, rect, _)| is_near(rect, window));
         let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         let address_of = |found: &Found| {
             if let Some(address) = &found.address {
@@ -362,7 +371,7 @@ impl View {
                 false => resolve(images::source(element)?),
             }
         };
-        let texts = texts.into_iter().filter(|(_, rect)| self.is_near(rect));
+        let texts = texts.into_iter().filter(|(_, rect)| is_near(rect, window));
         let mut all: Vec<ShownContent> =
             texts.map(|(node, rect)| ShownContent { node, key: 0, url: None, rect, scale: 1.0 }).collect();
         for (found, rect, scale) in placed {

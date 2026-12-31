@@ -1535,6 +1535,15 @@ impl View {
 
     /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
+        let (frame, is_new) = self.painted_frame();
+        if is_new {
+            self.note_painting(&frame);
+        }
+        frame
+    }
+
+    /// The same, and whether something was painted for it.
+    fn painted_frame(&self) -> (Rc<Frame>, bool) {
         let had_changes = self.styles.borrow().has_near_changes();
         self.look_near();
         if !had_changes && self.styles.borrow().has_near_changes() {
@@ -1566,7 +1575,7 @@ impl View {
             && frame.search == *self.search.borrow()
             && (frame.selected == shown && frame.marked == marked)
         {
-            return frame.clone();
+            return (frame.clone(), false);
         }
         // A new one can have the memory of this.
         let mut last = self.frame.take();
@@ -1579,19 +1588,19 @@ impl View {
             && let Some(frame) = self.redrawn(old)
         {
             *self.frame.borrow_mut() = Some(frame.clone());
-            self.note_painting(&frame.painting);
-            return frame;
+            return (frame, true);
         }
         if !self.turning.borrow().stale.is_empty() {
             laid = self.settled();
         }
         self.turning.borrow_mut().tidy();
+        // This can lay out the document around this one.
+        let viewport = self.current_viewport();
         let turning = self.turning.borrow();
         self.images.borrow_mut().forget_shown();
         let loaded = (self.images.borrow().generation, self.scale.get());
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
-        let viewport = self.current_viewport();
         let (search, finds) = self.finds(&laid.tree, &laid.movers);
         let mut selected = (shown != Shown::default()).then(|| self.selected(&laid, shown));
         if let Some(article) = self.article.borrow().as_ref() {
@@ -1635,16 +1644,16 @@ impl View {
             painting,
         });
         *self.frame.borrow_mut() = Some(frame.clone());
-        self.note_painting(&frame.painting);
         let due = self.images.borrow().next_reel();
         if let Some(due) = due {
             self.wake_at(due);
         }
-        frame
+        (frame, true)
     }
 
-    /// Remembers when there was something to see for the first time.
-    fn note_painting(&self, painting: &Painting) {
+    /// Remembers when there was something to see for the first time. This only
+    /// looks at the frame, as nothing may change what was just painted.
+    fn note_painting(&self, frame: &Frame) {
         #[cfg(test)]
         tests::PAINTED.set(tests::PAINTED.get() + 1);
         let (known, now) = (self.painted.get(), Some(Instant::now()));
@@ -1652,8 +1661,8 @@ impl View {
         if known[1].is_some() {
             return;
         }
-        let mut seen = painting.seen();
-        if seen == Seen::Something && self.shows_drawing() {
+        let mut seen = frame.painting.seen();
+        if seen == Seen::Something && self.shows_drawing(&frame.laid) {
             seen = Seen::Content;
         }
         let first = known[0].or(now.filter(|_| seen >= Seen::Something));
@@ -1874,6 +1883,17 @@ impl View {
         detached: Option<&StyleMap>,
         run: impl FnOnce(&Scene, paint::Pictures) -> T,
     ) -> T {
+        self.with_pictures(document, detached, true, run)
+    }
+
+    /// Only finds pictures that something else asked for, unless it `may_load`.
+    pub fn with_pictures<T>(
+        &self,
+        document: &Document,
+        detached: Option<&StyleMap>,
+        may_load: bool,
+        run: impl FnOnce(&Scene, paint::Pictures) -> T,
+    ) -> T {
         let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, picture, element| {
@@ -1885,7 +1905,10 @@ impl View {
             };
             let choice = match element {
                 Some((node, element)) if responsive::has_choice(document, node, element) => {
-                    Some(self.choice(document, base.as_ref(), node, images)?)
+                    Some(match may_load {
+                        true => self.choice(document, base.as_ref(), node, images)?,
+                        false => self.choices.borrow().known(node)?,
+                    })
                 }
                 _ => None,
             };
@@ -1927,9 +1950,11 @@ impl View {
             };
             // Scripts ask for it once the user is near.
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
-            let status = if is_lazy { images.known(&source) } else { Some(images.get(&source)) };
+            let status = if is_lazy || !may_load { images.known(&source) } else { Some(images.get(&source)) };
             let status = status.unwrap_or(Status::Loading);
-            if let Status::Loaded(Image::Reel(reel), _) = &status {
+            if let Status::Loaded(Image::Reel(reel), _) = &status
+                && may_load
+            {
                 reel.ask(element.map(|(node, _)| node));
             }
             let image = match status {
@@ -5108,6 +5133,47 @@ mod tests {
         page.poll();
         page.scene(1.0);
         assert_eq!(LAID.get(), before);
+    }
+
+    #[test]
+    fn looking_for_drawings_changes_nothing() {
+        const PICTURE: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>\
+            <rect width='9' height='9' fill='red'/></svg>";
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><style>
+            main {{ width: 100px; height: 40px; overflow: auto; scroll-marker-group: before; container-type: size }}
+            main::scroll-marker-group {{ display: flex; height: 20px }}
+            section {{ height: 40px; background: lime; transition: transform 1s }}
+            section::scroll-marker {{ content: ''; width: 20px; height: 20px; background: red }}
+            @container (width > 80px) {{ section {{ background: blue }} }}
+            </style><main id=a><section></section><section></section></main>
+            <div style='opacity: 0'><svg width=20 height=20><image id=b width=9 height=9 href=\"{PICTURE}\"/></svg></div>"
+        );
+        page.load_html(&html, None);
+        for width in [100, 70, 110, 60] {
+            page.evaluate(&format!("a.style.width = '{width}px'; a.scrollTop = {width}; 0")).unwrap();
+            page.scene(1.0);
+            page.wait();
+            page.scene(1.0);
+        }
+        let view = page.view().clone();
+        let laid = view.frame().laid.clone();
+        // Now all of it is due again.
+        page.evaluate(
+            "a.style.width = '90px'; a.firstChild.style.transform = 'rotate(9deg)';
+            b.setAttribute('href', 'other.svg'); b.closest('div').style.opacity = 1; 0",
+        )
+        .unwrap();
+        let before = (LAID.get(), view.restyled.get(), view.images.borrow().generation);
+        {
+            // It does not matter who else looks at these.
+            let _borrowed = (view.document.borrow(), view.turning.borrow(), view.decks.borrow());
+            view.shows_drawing(&laid);
+        }
+        assert_eq!((LAID.get(), view.restyled.get(), view.images.borrow().generation), before);
+        page.wait();
+        page.scene(1.0);
     }
 
     #[test]
