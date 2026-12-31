@@ -217,6 +217,7 @@ const COMPUTED: &[&str] = &[
     "min-width",
     "object-fit",
     "object-position",
+    "object-view-box",
     "offset-anchor",
     "offset-distance",
     "offset-position",

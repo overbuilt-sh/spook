@@ -150,6 +150,7 @@ impl ComputedStyle {
             transform.origin.iter_mut().flatten().for_each(change);
         }
         style.clip_path = style.clip_path.map(|clip| Rc::new(clip.zoomed(by)));
+        style.object_view_box = style.object_view_box.map(|shape| Rc::new(shape.zoomed(by)));
         style.shape = style.shape.map(|shape| {
             Rc::new(FlowShape {
                 shape: shape.shape.as_ref().map(|shape| shape.zoomed(by)),

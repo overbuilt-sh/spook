@@ -272,7 +272,12 @@ pub fn layer(
 
 /// Where an element's own picture goes in the content area:
 /// <https://drafts.csswg.org/css-images/#the-object-fit>
+///
+/// If only a part of it counts, the rest is around that.
 pub fn object_area(style: &ComputedStyle, natural: Natural, content: Rect) -> Rect {
+    let view = natural.view(style);
+    let whole = [natural.width, natural.height].map(Option::unwrap_or_default);
+    let natural = natural.viewed(style);
     let area = [content.width, content.height];
     let own = || tile_size(&BackgroundSize::Sizes([None, None]), natural, area);
     let [width, height] = match style.object_fit {
@@ -289,7 +294,10 @@ pub fn object_area(style: &ComputedStyle, natural: Natural, content: Rect) -> Re
         Some([x, y]) => [x.resolve(area[0] - width), y.resolve(area[1] - height)],
         None => [(area[0] - width) / 2.0, (area[1] - height) / 2.0],
     };
-    Rect { x: content.x + x, y: content.y + y, width, height }
+    let (x, y) = (content.x + x, content.y + y);
+    let Some(view) = view else { return Rect { x, y, width, height } };
+    let (across, down) = (width / view.width, height / view.height);
+    Rect { x: x - view.x * across, y: y - view.y * down, width: whole[0] * across, height: whole[1] * down }
 }
 
 /// <https://drafts.csswg.org/css-images/#default-sizing>

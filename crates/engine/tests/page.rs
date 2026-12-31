@@ -898,6 +898,39 @@ fn backgrounds_can_be_cut_to_the_border() {
 }
 
 #[test]
+fn a_part_of_a_picture_can_take_its_place() {
+    let picture = "data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2240%22 height=%2240%22>\
+                   <rect width=%2240%22 height=%2240%22 fill=%22red%22/>\
+                   <rect x=%2220%22 y=%2220%22 width=%2220%22 height=%2220%22 fill=%22blue%22/></svg>";
+    let load = |css: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!("<body style='margin:0'><img id=a style='display:block;{css}' src='{picture}'>"),
+            None,
+        );
+        page.wait();
+        page
+    };
+    let size = "[a.offsetWidth, a.offsetHeight].join()";
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    let mut page = load("object-view-box:xywh(50% 20px 20px 50%)");
+    assert_eq!(page.evaluate(size).as_deref(), Ok("20,20"));
+    assert_eq!([1, 18].map(|at| pixel(&mut page, at, at)), [blue; 2]);
+    let mut page = load("object-view-box:inset(10px 0 0 10px);width:90px");
+    assert_eq!(page.evaluate(size).as_deref(), Ok("90,90"));
+    assert_eq!([2, 27, 33, 87].map(|at| pixel(&mut page, at, at)), [red, red, blue, blue]);
+    for (wrong, text) in
+        [("circle(1px)", "none"), ("inset(1px) border-box", "none"), ("inset(1px)", "inset(1px)")]
+    {
+        let script = format!(
+            "a.style.objectViewBox = ''; a.style.objectViewBox = '{wrong}';
+                              getComputedStyle(a).objectViewBox"
+        );
+        assert_eq!(page.evaluate(&script).as_deref(), Ok(text), "{wrong}");
+    }
+}
+
+#[test]
 fn local_backgrounds_scroll_with_the_content() {
     let mut page = Page::new(200.0, 100.0);
     let html = "<style>body{margin:0} #a{overflow:hidden;width:60px;height:60px;border:10px solid #0000;\

@@ -442,9 +442,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         {
             return Some(layers::longhand("mask-image", &text).unwrap_or(text));
         }
-        "clip-path" | "shape-outside" => {
+        "clip-path" | "shape-outside" | "object-view-box" => {
             shapes::with_units(&mut tokens);
-            let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
+            let usual = if own == "shape-outside" { "margin-box" } else { "border-box" };
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
@@ -1158,6 +1158,10 @@ impl ComputedStyle {
                 Some(at) => sums::coordinates([at.each_ref()])?,
                 None => word("50% 50%"),
             },
+            "object-view-box" => self
+                .object_view_box
+                .as_ref()
+                .map_or_else(|| word("none"), |shape| shapes::text(shape, ShapeBox::Border)),
             "offset-anchor" | "offset-position" => {
                 let origins = self.origins();
                 let position = if name == "offset-anchor" { &origins.anchor } else { &origins.offset };

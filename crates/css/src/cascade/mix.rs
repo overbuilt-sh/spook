@@ -383,6 +383,11 @@ impl ComputedStyle {
                 Mixed::Discrete
             }
             L::BorderImage(part) => mix_border_image(self, a, b, part, how),
+            L::ObjectViewBox => {
+                put(&mut self.object_view_box, &a.object_view_box, &b.object_view_box, how, |a, b| {
+                    Some(Some(how.clip_path(a.as_ref()?, b.as_ref()?)?.into()))
+                })
+            }
             L::ObjectPosition => {
                 put(&mut self.object_position, &a.object_position, &b.object_position, how, |a, b| {
                     let middle = MIDDLE;

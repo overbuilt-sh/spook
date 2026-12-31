@@ -1253,6 +1253,8 @@ impl<'a> Painter<'a, '_> {
             let inside = inside && radii == Radii::default();
             if matches!(image, Image::Film(..)) {
                 let picture = match fragment.style.object_fit {
+                    // The rest of one that only shows in part is around that.
+                    _ if fragment.style.object_view_box.is_some() => area,
                     spook_css::image::ObjectFit::Contain => sides(object),
                     _ => area,
                 };
