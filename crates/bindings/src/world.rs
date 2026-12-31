@@ -1053,6 +1053,7 @@ impl World {
             document.remove_except(*root, |root| visited.contains(&root));
             self.documents.borrow_mut().remove(root);
         }
+        document.sort_places();
         *doomed = unused;
         self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
         self.stale_selects.borrow_mut().retain(|select| document.contains(*select));

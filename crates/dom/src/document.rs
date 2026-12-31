@@ -85,6 +85,7 @@ impl Candidates {
 #[derive(Debug)]
 pub struct Document {
     slots: Vec<Slot>,
+    /// The places that no node is in, the next one to use last.
     free: Vec<u32>,
     root: NodeId,
     /// The document that new nodes belong to.
@@ -433,6 +434,15 @@ impl Document {
         let slots = self.slots.iter().enumerate().skip(mark).filter(|(_, slot)| slot.node.is_some());
         let id = |index: usize, generation| NodeId { index: index as u32, generation };
         (slots.map(|(index, slot)| id(index, slot.generation)).collect(), self.slots.len())
+    }
+
+    /// Has new nodes take the first places that are free, one after the other.
+    /// Trees leave theirs in any order, and tables that are as long as the last
+    /// place in use would soon all be as long as this one. For after many nodes
+    /// went.
+    pub fn sort_places(&mut self) {
+        // This is fast for what is in order already, or nearly.
+        self.free.sort_by(|a, b| b.cmp(a));
     }
 
     pub fn is_empty(&self) -> bool {
