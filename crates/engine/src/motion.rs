@@ -198,6 +198,32 @@ mod tests {
     }
 
     #[test]
+    fn beyond_several_keyframes_at_an_end_only_the_outermost_counts() {
+        let mut page = Page::new(100.0, 100.0);
+        page.load_html("<!doctype html><p id=t></p><script></script>", None);
+        page.wait();
+        let script = "const frames = [[0, 0.3], [0, 0.4], [0, 0.5], [1, 0.6], [1, 0.7], [1, 0.8]]
+                .map(([offset, opacity]) => ({ offset, opacity }));
+            const all = t.animate(frames, { duration: 1000, fill: 'both', easing: 'cubic-bezier(0.5, -0.5, 0.5, 1.5)' });
+            all.pause();
+            [0, 150, 850, 1000].map(time => {
+                all.currentTime = time;
+                return +(+getComputedStyle(t).opacity).toFixed(3);
+            }).join()";
+        assert_eq!(page.evaluate(script).unwrap(), "0.5,0.3,0.8,0.8");
+        // One at each end goes on in the same direction.
+        let script = "const one = t.animate({ opacity: [0.4, 0.6] },
+                { duration: 1000, easing: 'cubic-bezier(0.5, -0.5, 0.5, 1.5)' });
+            one.pause();
+            [150, 850].map(time => {
+                one.currentTime = time;
+                const now = +getComputedStyle(t).opacity;
+                return now < 0.4 || now > 0.6;
+            }).join()";
+        assert_eq!(page.evaluate(script).unwrap(), "true,true");
+    }
+
+    #[test]
     fn events_have_the_time_of_the_timeline() {
         let script =
             "const [a, b] = [1, 2].map(() => t.animate({ opacity: 1 }, { duration: 1, fill: 'forwards' }));

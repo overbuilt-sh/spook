@@ -148,10 +148,13 @@ fn property(declaration: &Declaration) -> Property {
 /// How far it is between two keyframes for a property.
 fn between(places: &[(f64, usize)], at: f64) -> (usize, usize) {
     let last = places.len() - 1;
-    if at < 0.0 && places[0].0 == 0.0 {
-        // The first two that are not at the same place.
-        let next = places.iter().position(|(offset, _)| *offset > 0.0).unwrap_or(last);
-        return (0, next.max(1).min(last));
+    // Beyond several at the same end, only the outermost counts:
+    // <https://drafts.csswg.org/web-animations/#the-effect-value-of-a-keyframe-animation-effect>
+    if at < 0.0 && last > 0 && places[1].0 == 0.0 {
+        return (0, 0);
+    }
+    if at >= 1.0 && last > 0 && places[last - 1].0 == 1.0 {
+        return (last, last);
     }
     let from = places.iter().rposition(|(offset, _)| *offset <= at && *offset < 1.0).unwrap_or(0);
     (from, (from + 1).min(last))
