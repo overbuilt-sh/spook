@@ -52,6 +52,12 @@ def make_room():
 def alone():
     """One at a time in each target directory, so that nothing is removed under a build that runs."""
     TARGET.mkdir(parents=True, exist_ok=True)
+    # Cargo tells crates of a workspace apart by where they are in it, and changes by the time of files: from another
+    # checkout it would take what was built of this one, without a word.
+    owner = TARGET / ".checkout"
+    if owner.exists() and owner.read_text() != str(ROOT):
+        sys.exit(f"{TARGET} belongs to {owner.read_text()}: two checkouts must not share it.")
+    owner.write_text(str(ROOT))
     lock = open(TARGET / ".spook-lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     return lock

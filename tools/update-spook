@@ -11,7 +11,7 @@
 # copied before it changes. All this is as the updater does it that runs on a schedule, on the same files; that one
 # replaces what this installs by the first release that contains it.
 #
-# The sources and build files are its own, in ~/Library/Caches, and stay there: SPOOK_BUILD_GB (25) at most. On GitHub
+# The sources and build files are its own, in ~/Library/Caches/spook-update, and stay there: SPOOK_BUILD_GB (25) at most. On GitHub
 # are the releases of main that passed CI, and trial builds:
 #   gh workflow run mac-app.yml --ref <branch> -f trial=true [-f commit=<commit>]
 export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.cargo/bin
@@ -20,8 +20,9 @@ HERE=${0:A:h}
 D=${SPOOK_UPDATE_DIR:-$HOME/Library/Caches/spook-preview}
 APP=${SPOOK_APP:-$HOME/Applications/Spook.app}
 P=${SPOOK_PROFILE_DIR:-"$HOME/Library/Application Support/Spook"}
-B=${SPOOK_BUILD_DIR:-$HOME/Library/Caches/spook-build}
-SOURCE=${SPOOK_SOURCE_DIR:-$HOME/Library/Caches/spook-source}
+# Never the target directory of another checkout: cargo would take the crates of that one for its own.
+SOURCE=${SPOOK_BUILD_DIR:-$HOME/Library/Caches/spook-update}/source
+B=${SOURCE:h}/target
 MOST=${SPOOK_BUILD_GB:-25}
 PROFILE=${SPOOK_PROFILE_NAME:-quick}
 TOOLCHAIN=${SPOOK_TOOLCHAIN:-1.101.0}

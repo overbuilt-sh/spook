@@ -130,22 +130,15 @@ unused_must_use = "deny"
 lto = "thin"
 codegen-units = 1
 
-# To try changes: fast enough to use, and a change is built in a fraction of the time. Never for a release or for
-# measuring speed. See docs/building.md.
+# To try changes, and what tools/update-spook installs: no optimization across crates, and only what changed is compiled
+# again. Never for a release. See docs/building.md.
 [profile.quick]
 inherits = "release"
-opt-level = 1
 lto = "off"
-codegen-units = 256
-incremental = true
-debug = "line-tables-only"
-
-# What others wrote is built once.
-[profile.quick.package."*"]
-opt-level = 3
 codegen-units = 16
+incremental = true
 
-# To compare the speed of two commits: close to a release, in a third of the time.
+# To compare the speed of two commits, and to see where time goes.
 [profile.timing]
 inherits = "release"
 lto = "off"
