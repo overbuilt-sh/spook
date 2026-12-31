@@ -387,7 +387,7 @@ fn is_alternate(element: &spook_dom::Element) -> bool {
 
 enum State {
     Loading(Receiver<Option<Loaded>>),
-    Ready { rules: Rc<[Rc<Stylesheet>]>, imports: Arc<[Imported]>, main: Option<Main>, is_whole: bool },
+    Ready { rules: Rc<[Rc<Stylesheet>]>, imports: Arc<[Imported]>, main: Option<Box<Main>>, is_whole: bool },
     Failed,
 }
 
@@ -582,7 +582,7 @@ impl Sheets {
             let known = old.iter().find_map(|sheet| match &sheet.state {
                 State::Ready { main: Some(main), imports, is_whole, .. } if is_still(sheet) => {
                     let texts = wrap(main.texts.as_ref()?.to_vec(), &[media_rule(&source.media)]);
-                    let (imports, main) = (imports.clone(), Some(main.clone()));
+                    let (imports, main) = (imports.clone(), Some((**main).clone()));
                     Some(Loaded { texts, imports, main, is_whole: *is_whole })
                 }
                 _ => None,
@@ -830,7 +830,7 @@ impl Sheets {
             let (text, base, address) = match &source.content {
                 Content::Inline(css) => (css.as_str(), source.base.clone(), None),
                 Content::External(url) => {
-                    let main = main.as_ref();
+                    let main = main.as_deref();
                     let base = main.and_then(|main| main.base.clone());
                     (main.map_or("", |main| &main.css), base, Some(url.clone()))
                 }
@@ -969,7 +969,7 @@ fn shadow_of(document: &Document, node: NodeId) -> Option<NodeId> {
 fn ready(loaded: Option<Loaded>, network: &Network, parsed: &ParsedSheets) -> State {
     let Some(Loaded { texts, imports, main, is_whole }) = loaded else { return State::Failed };
     let rules = texts.iter().map(|text| parsed.parse(text, network)).collect();
-    State::Ready { rules, imports, main, is_whole }
+    State::Ready { rules, imports, main: main.map(Box::new), is_whole }
 }
 
 /// The sheets that one imports. `rules` are those of all its texts.
