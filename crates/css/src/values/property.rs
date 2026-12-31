@@ -42,7 +42,7 @@ use super::{
     FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign,
     UnicodeBidi, UserSelect, WhiteSpace,
 };
-use crate::cascade::{is_valid, waits, with_counts};
+use crate::cascade::{WillChange, is_valid, waits, with_counts};
 use crate::corners;
 use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token, tokenize};
@@ -473,10 +473,7 @@ pub enum Value {
     Scroll(ScrollValue),
     /// What announced changes do already.
     WillChange {
-        stacks: bool,
-        contains: bool,
-        z_index: bool,
-        isolates: bool,
+        does: WillChange,
         /// All that was announced, which only scripts ask for.
         text: Rc<str>,
     },
@@ -2937,7 +2934,7 @@ fn outline_style(cursor: &mut Cursor) -> Option<Value> {
 
 /// <https://drafts.csswg.org/css-will-change/>
 fn will_change(cursor: Cursor) -> Option<Value> {
-    let (mut stacks, mut contains, mut z_index, mut isolates) = (false, false, false, false);
+    let mut does = WillChange::default();
     let mut names = Vec::new();
     for mut part in cursor.split_commas() {
         part.trim();
@@ -2947,29 +2944,45 @@ fn will_change(cursor: Cursor) -> Option<Value> {
         }
         names.push(write_tokens(&[Token::Ident(word.clone())]));
         let word = word.to_ascii_lowercase();
-        isolates |= matches!(
-            &*word,
+        let word = match word.strip_prefix("-webkit-") {
+            Some(
+                own @ ("transform" | "transform-style" | "perspective" | "filter" | "clip-path" | "mask"
+                | "mask-image" | "opacity"),
+            ) => own,
+            _ => &*word,
+        };
+        does.isolates |= matches!(
+            word,
             "filter" | "backdrop-filter" | "opacity" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image"
         );
-        match &*word {
-            "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective"
-            | "transform-style" | "offset-path" | "offset" => {
-                (stacks, contains) = (true, true);
+        match word {
+            "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style"
+            | "offset-path" | "offset" | "contain" => {
+                (does.stacks, does.contains) = (true, true);
             }
-            "z-index" => z_index = true,
-            "contain" => (stacks, contains) = (true, true),
-            "opacity" | "isolation" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image" | "position" => {
-                stacks = true
-            }
-            "none" | "all" | "will-change" => return None,
+            "filter" | "backdrop-filter" => (does.stacks, does.is_filtered) = (true, true),
+            "position" => (does.stacks, does.is_placed) = (true, true),
+            "z-index" => does.z_index = true,
+            "opacity"
+            | "isolation"
+            | "mix-blend-mode"
+            | "clip-path"
+            | "mask"
+            | "mask-image"
+            | "view-transition-name" => does.stacks = true,
+            "none" | "all" | "will-change" | "default" => return None,
+            word if WIDE_KEYWORDS.contains(&word) => return None,
             _ => {}
         }
+    }
+    if names.len() > 1 && names.iter().any(|name| name.eq_ignore_ascii_case("auto")) {
+        return None;
     }
     let text: Rc<str> = match &names[..] {
         [auto] if auto.eq_ignore_ascii_case("auto") => "auto".into(),
         names => names.join(", ").into(),
     };
-    Some(Value::WillChange { stacks, contains, z_index, isolates, text })
+    Some(Value::WillChange { does, text })
 }
 
 /// `border` and its per-side forms: a width, style and color in any order.

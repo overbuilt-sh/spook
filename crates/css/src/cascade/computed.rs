@@ -542,6 +542,10 @@ impl Default for Outline {
 pub struct WillChange {
     pub stacks: bool,
     pub contains: bool,
+    /// Like any `position` other than `static`.
+    pub is_placed: bool,
+    /// Like any filter, which inline boxes can have as well.
+    pub is_filtered: bool,
     /// Like any `z-index` other than `auto`.
     pub z_index: bool,
     /// Whether filters inside do not see what is behind it.
@@ -2152,7 +2156,7 @@ impl ComputedStyle {
 
     /// Whether absolutely positioned descendants are placed relative to this.
     pub fn contains_absolute(&self) -> bool {
-        self.position != Position::Static || self.contains_fixed()
+        self.position != Position::Static || self.will_change.is_placed || self.contains_fixed()
     }
 
     /// The same for `position: fixed`.
@@ -2160,7 +2164,7 @@ impl ComputedStyle {
         let contained = self.containment(false);
         contained.layout
             || contained.paint
-            || self.is_filtered() && !self.is_root
+            || (self.is_filtered() || self.will_change.is_filtered) && !self.is_root
             || ((self.is_transformed() || self.will_change.contains || self.holds_space())
                 && self.display != Display::Inline)
     }
@@ -2836,13 +2840,8 @@ impl ComputedStyle {
                 self.contain_intrinsic[axis] =
                     size.as_ref().map(|size| context.length(size, font_size).resolve(0.0).max(0.0));
             }
-            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index, isolates, text }) => {
-                self.will_change = WillChange {
-                    stacks: *stacks,
-                    contains: *contains,
-                    z_index: *z_index,
-                    isolates: *isolates,
-                };
+            (Longhand::WillChange, Value::WillChange { does, text }) => {
+                self.will_change = *does;
                 self.will_change_text = Some(text.clone()).filter(|text| **text != *"auto");
             }
             // This was the first thing to do.

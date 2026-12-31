@@ -307,7 +307,7 @@ impl Overlay {
             let will = &mut style.will_change;
             match property {
                 Longhand::Opacity => (will.stacks, will.isolates) = (true, true),
-                Longhand::Filter => (will.stacks, will.contains, will.isolates) = (true, true, true),
+                Longhand::Filter => (will.stacks, will.is_filtered, will.isolates) = (true, true, true),
                 Longhand::Transform
                 | Longhand::Translate
                 | Longhand::Rotate

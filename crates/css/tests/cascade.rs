@@ -2167,6 +2167,30 @@ fn only_html_elements_are_hidden_by_an_attribute() {
 }
 
 #[test]
+fn announced_changes_contain_what_the_changes_do() {
+    // Whether it holds absolute and fixed boxes, and is a stacking context.
+    let does = |css: &str, id: &str| {
+        let style = style_of(css, &format!("<{id} id=t></{id}>"));
+        [style.contains_absolute(), style.contains_fixed(), style.is_stacking_context()]
+    };
+    for (value, block, inline) in [
+        ("position", [true, false, true], [true, false, true]),
+        ("filter", [true; 3], [true; 3]),
+        ("backdrop-filter", [true; 3], [true; 3]),
+        ("-webkit-perspective", [true; 3], [false, false, true]),
+        ("view-transition-name", [false, false, true], [false, false, true]),
+        ("color", [false; 3], [false; 3]),
+    ] {
+        let css = format!("div {{ display: block }} #t {{ will-change: {value} }}");
+        assert_eq!(does(&css, "div"), block, "{value}");
+        assert_eq!(does(&css, "span"), inline, "{value}");
+    }
+    for value in ["auto, transform", "transform, inherit", "initial, initial", "default", "none"] {
+        assert_eq!(value_text("will-change", value), None, "{value}");
+    }
+}
+
+#[test]
 fn containment_is_written_out() {
     for (contain, specified, computed) in [
         ("none", "none", "none"),
