@@ -2957,6 +2957,32 @@ fn tables_with_fixed_columns_share_a_flex_container_if_they_follow_its_width() {
 }
 
 #[test]
+fn tables_with_fixed_columns_fill_floats_and_cells_if_they_follow_their_width() {
+    let css = "body,p{margin:0} table{border-spacing:0} td{padding:0}
+        .f{table-layout:fixed;width:100%} .r{position:relative;width:180px}";
+    let width = |html: &str, id: &str| boxes(css, &format!("<!doctype html><div class=r>{html}"), id)[0][2];
+    let fixed = "<table id=t class=f><tr><td>a<td>b</table>";
+    // There is no room beside another float then, but none is wider than its parent.
+    let html = format!(
+        "<p style='float:left;width:50px;height:10px'></p><div id=w style='float:left'>{fixed}</div>"
+    );
+    assert_eq!([width(&html, "w"), width(&html, "t")], [180.0; 2]);
+    assert_eq!(width(&format!("<div style='position:absolute'>{fixed}</div>"), "t"), 180.0);
+    assert_eq!(width(&format!("<div style='display:inline-block'>{fixed}</div>"), "t"), 180.0);
+
+    // A table around it gets as wide as it can. The other cell keeps its word.
+    let around = |table: &str, cell: &str| {
+        let html = format!("<table id=o style='{table}'><tr><td id=c>aaaa<td style='{cell}'>{fixed}</table>");
+        ["o", "c", "t"].map(|id| width(&html, id).round())
+    };
+    assert_eq!(around("", ""), [180.0, 40.0, 140.0]);
+    assert_eq!(around("width:120px", ""), [120.0, 40.0, 80.0]);
+    // Widths that are set are all there is to fill.
+    assert_eq!(around("", "width:60px"), [100.0, 40.0, 60.0]);
+    assert_eq!(width(&format!("<div style='float:left;width:70px'>{fixed}</div>"), "t"), 70.0);
+}
+
+#[test]
 fn table_cell_intrinsic_width_constraints() {
     // The longest word needs 40px and the unwrapped line needs 140px.
     let width = |rule: &str| {
