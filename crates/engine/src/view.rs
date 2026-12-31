@@ -1439,12 +1439,23 @@ impl View {
     /// nothing else gets to see them:
     /// <https://drafts.csswg.org/css-contain-2/#cv-notes>
     fn measured(&self, node: NodeId) -> Option<Rc<Laid>> {
+        let around: Vec<NodeId> = self.document.borrow().flat_ancestors(node).skip(1).collect();
+        self.measured_in(&around)
+    }
+
+    /// The same if the content of the element itself matters.
+    fn measured_inside(&self, node: NodeId) -> Option<Rc<Laid>> {
+        let around: Vec<NodeId> = self.document.borrow().flat_ancestors(node).collect();
+        self.measured_in(&around)
+    }
+
+    /// The same if one of these skips its content.
+    fn measured_in(&self, around: &[NodeId]) -> Option<Rc<Laid>> {
         self.update_styles();
         let viewport = self.styled_viewport();
         let is_skipped = {
             let styles = self.styles.borrow();
-            let skips = |node| styles.map().get(&node).is_some_and(|style| style.skips_content());
-            self.document.borrow().flat_ancestors(node).skip(1).any(skips)
+            around.iter().any(|node| styles.map().get(node).is_some_and(|style| style.skips_content()))
         };
         if !is_skipped || viewport.paper.is_some() {
             return None;
@@ -2261,6 +2272,7 @@ impl View {
         targets.extend(self.offsets.borrow().iter().map(|(node, offset)| (Some(*node), *offset)));
         for (node, offset) in targets.into_iter().filter(|(_, offset)| *offset != [0.0; 2]) {
             let (range, snaps) = match node.map(|node| new.movers.of_node(node)) {
+                Some(Some((_, scroller))) if scroller.is_skipped => continue,
                 Some(Some((_, scroller))) => (scroller.range, &scroller.snaps),
                 Some(None) => continue,
                 None => (new.movers.range, &new.movers.snaps),
@@ -2366,7 +2378,7 @@ impl View {
     }
 
     fn range_of(&self, node: Option<NodeId>) -> Option<[[f32; 2]; 2]> {
-        let laid = self.ranged();
+        let laid = node.and_then(|node| self.measured_inside(node)).unwrap_or_else(|| self.ranged());
         match node {
             Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
             None => Some(laid.movers.range),
@@ -2379,9 +2391,11 @@ impl View {
         }
         // The wheel must not wait for a layout each time while things move.
         let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.ranged() };
+        let measured = node.and_then(|node| self.measured_inside(node));
+        let movers = &measured.as_ref().unwrap_or(&laid).movers;
         let range = match node {
-            Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
-            None => Some(laid.movers.range),
+            Some(node) => movers.of_node(node).map(|(_, scroller)| scroller.range),
+            None => Some(movers.range),
         };
         let Some(range) = range else { return false };
         let to = clamp(to, range);
@@ -2748,7 +2762,7 @@ impl View {
 
     /// Where scrolling should end.
     fn aim(&self, node: Option<NodeId>, aim: Aim) -> [f32; 2] {
-        let laid = self.ranged();
+        let laid = node.and_then(|node| self.measured_inside(node)).unwrap_or_else(|| self.ranged());
         let (range, snaps) = match node.map(|node| laid.movers.of_node(node)) {
             Some(Some((_, scroller))) => (scroller.range, &scroller.snaps),
             Some(None) => return aim.to,
@@ -4207,7 +4221,7 @@ impl Embedder for View {
     }
 
     fn scroll_size(&self, node: NodeId) -> [f64; 2] {
-        let laid = self.settled();
+        let laid = self.measured_inside(node).unwrap_or_else(|| self.settled());
         if let Some((_, scroller)) = laid.movers.of_node(node) {
             let [across, down] = scroller.range.map(|[least, most]| most - least);
             return [scroller.port.width + across, scroller.port.height + down].map(f64::from);
@@ -4270,7 +4284,7 @@ impl Embedder for View {
     }
 
     fn scroll_offset(&self, node: NodeId) -> [f64; 2] {
-        let laid = self.laid();
+        let laid = self.laid_with(node);
         match laid.movers.of_node(node) {
             Some(_) => self.offset(Some(node)).map(f64::from),
             None => [0.0; 2],

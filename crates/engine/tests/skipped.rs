@@ -240,3 +240,26 @@ fn resize_observers_hear_nothing_while_something_is_hidden() {
     page.wait();
     assert_eq!(page.evaluate("log.join()").unwrap(), "50,80");
 }
+
+#[test]
+fn hidden_boxes_keep_and_change_how_far_they_scroll() {
+    let css = "#box { height: 100px; overflow: scroll } #a { width: 300px; height: 400px }";
+    let mut page = hidden(css, "<div id=a></div>");
+    assert_eq!(page.evaluate("[box.scrollWidth, box.scrollHeight].join()").unwrap(), "300,400");
+    assert_eq!(page.evaluate("box.scrollLeft = 25; box.scrollTop = 35; box.scrollTop").unwrap(), "35");
+    let far = page.evaluate("box.scrollTop = 9999; box.scrollTop === 400 - box.clientHeight").unwrap();
+    assert_eq!(far, "true");
+    page.evaluate("box.scrollTop = 40").unwrap();
+    // It is still there after it shows and hides again.
+    for how in ["visible", "hidden", "visible"] {
+        page.evaluate(&format!("box.style.contentVisibility = '{how}'")).unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("[box.scrollLeft, box.scrollTop].join()").unwrap(), "25,40", "{how}");
+    }
+    // Content that got smaller meanwhile does not go as far.
+    page.evaluate("box.style.contentVisibility = 'hidden'; a.style.height = '10px'").unwrap();
+    page.wait();
+    page.evaluate("box.style.contentVisibility = 'visible'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("box.scrollTop").unwrap(), "0");
+}

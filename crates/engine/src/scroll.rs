@@ -209,6 +209,9 @@ pub struct Scroller {
     pub overflow: [Overflow; 2],
     pub overscroll: [Overscroll; 2],
     pub snaps: Option<Snaps>,
+    /// Whether what is in it does not show, so that it goes nowhere for now. It
+    /// still remembers where it was.
+    pub is_skipped: bool,
 }
 
 impl Scroller {
@@ -447,7 +450,8 @@ impl Tree {
             let overscroll = style.scroll.overscroll;
             let padding = style.padding.map(|length| length.resolve(around.content.width));
             let range = [[0.0; 2]; 2];
-            let scroller = Scroller { port, padding, range, overflow, overscroll, snaps: None };
+            let is_skipped = style.skips_content();
+            let scroller = Scroller { port, padding, range, overflow, overscroll, snaps: None, is_skipped };
             self.add(fragment, own, around.linear, Kind::Scroller(scroller));
             index
         });
@@ -764,6 +768,7 @@ impl Tree {
                 Kind::Scroller(_) if mover.node.is_none() => groups
                     .and_then(|offsets| offsets.get(&mover.group?))
                     .map_or_else(|| mover.shift.get(), |at| at.map(|v| -v)),
+                Kind::Scroller(scroller) if scroller.is_skipped => [0.0; 2],
                 Kind::Scroller(scroller) => {
                     let offset = mover.node.and_then(|node| offsets.get_mut(&node));
                     offset.map_or([0.0; 2], |offset| {
