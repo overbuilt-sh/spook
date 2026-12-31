@@ -73,6 +73,12 @@ pub fn premultiply(pixels: &mut [u8]) {
 }
 
 impl Bitmap {
+    /// Whether a file starts as one of a kind that is common on the web.
+    pub fn is_known(bytes: &[u8]) -> bool {
+        let starts: [&[u8]; 2] = [b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"];
+        frames::is_gif(bytes) || frames::is_webp(bytes) || starts.iter().any(|start| bytes.starts_with(start))
+    }
+
     /// Wait for the complete first chunk only for a PNG signature.
     pub fn header_ready(bytes: &[u8]) -> bool {
         bytes.len() >= 13 && (!bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() >= 33)

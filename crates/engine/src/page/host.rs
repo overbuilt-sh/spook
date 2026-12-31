@@ -363,7 +363,7 @@ fn load_icon(url: Url, network: &Network) -> Option<Found> {
     if response.status >= 400 {
         return None;
     }
-    if response.mime_type() != "image/svg+xml" && !is_named_vector {
+    if !crate::images::is_vector(&response, is_named_vector) {
         return Some(Found::Bitmap(Bitmap::decode_partial(&response.body)?));
     }
     let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());

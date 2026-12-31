@@ -72,6 +72,13 @@ fn image_header(response: &Response) -> Option<[u32; 2]> {
     }
 }
 
+/// Whether an answer is an SVG image. Some servers do not say so, which leaves
+/// the name of the file, but others keep that name for the bitmaps that they
+/// make from one.
+pub(crate) fn is_vector(response: &Response, is_named_vector: bool) -> bool {
+    response.mime_type() == "image/svg+xml" || (is_named_vector && !Bitmap::is_known(&response.body))
+}
+
 pub(crate) fn partial_size(response: &Response, origin: &spook_net::Origin) -> Option<[u32; 2]> {
     if response.kind != ResponseKind::Basic
         || response.status != 200
@@ -108,8 +115,7 @@ impl Loaded {
     }
 
     fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
-        let vector = is_named_vector || response.mime_type() == "image/svg+xml";
-        if !vector || image_header(response).is_some() {
+        if !is_vector(response, is_named_vector) {
             let bitmap = Bitmap::decode_partial(&response.body)?;
             // Nothing plays those that are inside of another one.
             let is_still = depth > 0 || bitmap.is_turned();
@@ -686,6 +692,21 @@ impl Images {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitmaps_can_have_the_name_of_an_svg_image() {
+        let is_shown = |kind: &str, body: &[u8], is_named_vector| {
+            let url = Url::parse("https://example.org/logo.svg").unwrap();
+            is_vector(&Response::found(url, kind, body.to_vec()), is_named_vector)
+        };
+        for body in [&b"\xff\xd8\xff\xe0"[..], b"RIFF\x04\0\0\0WEBPVP8 ", b"\x89PNG\r\n\x1a\n", b"GIF89a"] {
+            assert!(!is_shown("image/jpeg", body, true), "{body:?}");
+            assert!(!is_shown("text/plain", body, true), "{body:?}");
+        }
+        assert!(is_shown("text/plain", b"<svg/>", true));
+        assert!(is_shown("image/svg+xml", b"<svg/>", false));
+        assert!(!is_shown("text/plain", b"<svg/>", false));
+    }
 
     #[test]
     fn partial_dimensions_require_a_valid_direct_same_origin_response() {
