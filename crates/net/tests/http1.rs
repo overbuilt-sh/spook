@@ -179,6 +179,18 @@ fn a_new_connection_that_closes_fails_what_is_not_harmless() {
 }
 
 #[test]
+fn misdirected_requests_get_another_connection_once() {
+    const MISDIRECTED: &str = "HTTP/1.1 421 Misdirected Request\r\nContent-Length: 2\r\n\r\nno";
+    let (url, seen) = serve(|_, _, stream| send(stream, MISDIRECTED));
+    let post = Request { method: "POST".into(), body: b"text".to_vec().into(), ..Request::get(url, None) };
+    let answer = Client::default().fetch(&post).unwrap();
+    assert_eq!((answer.status, &answer.body[..]), (421, &b"no"[..]));
+    assert_eq!(seen.connections.load(Ordering::SeqCst), 2);
+    let requests = seen.requests.lock().unwrap();
+    assert_eq!(requests.iter().filter(|head| head.starts_with("POST ")).count(), 2);
+}
+
+#[test]
 fn passwords_in_addresses_are_sent_with_credentials_only() {
     let (mut url, seen) = serve(|_, _, stream| send(stream, HELLO));
     url.set_username("us er").unwrap();
