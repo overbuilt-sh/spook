@@ -240,6 +240,7 @@ fn transform_matrix(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSTRANSFORM_VALUE: Interface = interface("CSSTransformValue")
+    .everywhere()
     .extends("CSSStyleValue")
     .class(|| Rc::new(TransformIndexed))
     .constructor(1, transform_construct)
@@ -338,7 +339,7 @@ fn is_2d_set(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-pub const CSSTRANSFORM_COMPONENT: Interface = interface("CSSTransformComponent").members(&[
+pub const CSSTRANSFORM_COMPONENT: Interface = interface("CSSTransformComponent").everywhere().members(&[
     Attr("is2D", is_2d_get, is_2d_set),
     Method("toMatrix", 0, component_to_matrix),
     Method("toString", 0, component_string),
@@ -361,6 +362,7 @@ fn translate_construct(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSTRANSLATE: Interface = interface("CSSTranslate")
+    .everywhere()
     .extends("CSSTransformComponent")
     .constructor(2, translate_construct)
     .members(&[Attr("x", get_x, set_x), Attr("y", get_y, set_y), Attr("z", get_z, set_z)]);
@@ -404,8 +406,11 @@ fn rotate_construct(cx: &mut Cx) -> JsResult {
     }
 }
 
-pub const CSSROTATE: Interface =
-    interface("CSSRotate").extends("CSSTransformComponent").constructor(1, rotate_construct).members(&[
+pub const CSSROTATE: Interface = interface("CSSRotate")
+    .everywhere()
+    .extends("CSSTransformComponent")
+    .constructor(1, rotate_construct)
+    .members(&[
         Attr("x", get_x, set_x),
         Attr("y", get_y, set_y),
         Attr("z", get_z, set_z),
@@ -422,6 +427,7 @@ fn scale_construct(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSSCALE: Interface = interface("CSSScale")
+    .everywhere()
     .extends("CSSTransformComponent")
     .constructor(2, scale_construct)
     .members(&[Attr("x", get_x, set_x), Attr("y", get_y, set_y), Attr("z", get_z, set_z)]);
@@ -436,6 +442,7 @@ fn skew_construct(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSSKEW: Interface = interface("CSSSkew")
+    .everywhere()
     .extends("CSSTransformComponent")
     .constructor(2, skew_construct)
     .members(&[Attr("ax", get_ax, set_ax), Attr("ay", get_ay, set_ay)]);
@@ -448,6 +455,7 @@ fn skew_x_construct(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSSKEW_X: Interface = interface("CSSSkewX")
+    .everywhere()
     .extends("CSSTransformComponent")
     .constructor(1, skew_x_construct)
     .members(&[Attr("ax", get_ax, set_ax)]);
@@ -460,6 +468,7 @@ fn skew_y_construct(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSSKEW_Y: Interface = interface("CSSSkewY")
+    .everywhere()
     .extends("CSSTransformComponent")
     .constructor(1, skew_y_construct)
     .members(&[Attr("ay", get_ay, set_ay)]);
@@ -472,6 +481,7 @@ fn perspective_construct(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSPERSPECTIVE: Interface = interface("CSSPerspective")
+    .everywhere()
     .extends("CSSTransformComponent")
     .constructor(1, perspective_construct)
     .members(&[Attr("length", get_length, set_length)]);
@@ -490,6 +500,7 @@ fn matrix_construct(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSMATRIX_COMPONENT: Interface = interface("CSSMatrixComponent")
+    .everywhere()
     .extends("CSSTransformComponent")
     .constructor(1, matrix_construct)
     .members(&[Attr("matrix", get_matrix, set_matrix)]);

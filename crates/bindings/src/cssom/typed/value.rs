@@ -440,7 +440,7 @@ fn to_string(cx: &mut Cx) -> JsResult {
     cx.new_string(&text)
 }
 
-pub const CSS_STYLE_VALUE: Interface = interface("CSSStyleValue").members(&[
+pub const CSS_STYLE_VALUE: Interface = interface("CSSStyleValue").everywhere().members(&[
     InWindows(&Static("parse", 2, parse)),
     InWindows(&Static("parseAll", 2, parse_all)),
     Method("toString", 0, to_string),
@@ -472,6 +472,7 @@ fn keyword_set(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSKEYWORD_VALUE: Interface = interface("CSSKeywordValue")
+    .everywhere()
     .extends("CSSStyleValue")
     .constructor(1, keyword_construct)
     .members(&[Attr("value", keyword_get, keyword_set)]);
@@ -516,6 +517,7 @@ fn fallback_get(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSVARIABLE_REFERENCE_VALUE: Interface = interface("CSSVariableReferenceValue")
+    .everywhere()
     .constructor(1, variable_construct)
     .members(&[Attr("variable", variable_get, variable_set), Get("fallback", fallback_get)]);
 
@@ -548,6 +550,7 @@ fn unparsed_length(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSUNPARSED_VALUE: Interface = interface("CSSUnparsedValue")
+    .everywhere()
     .extends("CSSStyleValue")
     .class(|| Rc::new(UnparsedIndexed))
     .constructor(1, unparsed_construct)
@@ -622,4 +625,4 @@ impl HostClass for UnparsedIndexed {
     }
 }
 
-pub const CSSIMAGE_VALUE: Interface = interface("CSSImageValue").extends("CSSStyleValue");
+pub const CSSIMAGE_VALUE: Interface = interface("CSSImageValue").everywhere().extends("CSSStyleValue");

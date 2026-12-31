@@ -37,9 +37,7 @@ pub fn install(vm: &mut Vm, is_window: bool) {
         accessor(vm, object, "highlights", flags, get, None);
     }
     let (global, key) = (vm.global(), vm.key("CSS"));
-    if world_of(vm).is_some_and(|world| !world.is_worker()) {
-        super::typed::install_factories(vm, object);
-    }
+    super::typed::install_factories(vm, object);
     vm.define_value(global, key, object.into(), Flags::HIDDEN);
 }
 
