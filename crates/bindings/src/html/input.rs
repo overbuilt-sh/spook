@@ -1088,7 +1088,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             {
                 send(cx, target, "mouseup", mouse, &button);
             }
-            if is_last && under != Some(target) {
+            if is_last && locked.is_none() && under != Some(target) {
                 let under = cx.world.embedder.target_at(mouse.x, mouse.y);
                 hover(cx, mouse, under);
             }
@@ -1102,7 +1102,9 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         }
         let pressed = press.map(|click| click.target);
         // A click is for what the mouse was over both times, or what captured it.
-        let clicked = pressed.zip(captured.or(under)).and_then(|(a, b)| {
+        // One that has locked the mouse gets it wherever that is.
+        let locker = locked.map(|(target, _)| target);
+        let clicked = pressed.zip(locker.or(captured).or(under)).and_then(|(a, b)| {
             let document = cx.world.document.borrow();
             if captured.is_some() {
                 return Some(b).filter(|b| document.is_connected(*b));
@@ -1169,7 +1171,13 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
 /// Returns whether the page may be scrolled.
 pub fn wheel_turned(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, x: f64, y: f64) -> bool {
     world.task(vm, |cx| {
-        let Some(target) = cx.world.embedder.target_at(mouse.x, mouse.y) else { return true };
+        let (target, mouse) = match locked_target(cx, mouse) {
+            Some(locked) => locked,
+            None => match cx.world.embedder.target_at(mouse.x, mouse.y) {
+                Some(target) => (target, mouse),
+                None => return true,
+            },
+        };
         send(cx, target, "wheel", mouse, &[("deltaX", x.into()), ("deltaY", y.into())])
     })
 }
