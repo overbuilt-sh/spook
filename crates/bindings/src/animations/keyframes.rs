@@ -1,13 +1,15 @@
 //! Keyframes that scripts give:
 //! <https://drafts.csswg.org/web-animations/#processing-a-keyframes-argument>
 
+use super::timeline::{read_edge, text_of, write_edge};
 use super::timing::{choice, easing, easing_text};
 use crate::cssom::declaration::property_for;
 use crate::embedder::Embedder;
 use crate::webidl::Cx;
-use spook_animation::{Animation, Content};
+use spook_animation::{Animation, Content, Handle};
 use spook_css::easing::Easing;
 use spook_css::motion::{COMPOSITES, Composite};
+use spook_css::timeline::{RangePoint, keyframe_point_of};
 use spook_css::{ComputedStyle, Declaration, Keyframe, declarations_for, lone_style, longhands, value_text};
 use spook_js::{Flags, JsResult, ObjectId, Value};
 use std::rc::Rc;
@@ -16,6 +18,8 @@ use std::rc::Rc;
 pub struct Given {
     /// As the script said it, if it did.
     offset: Option<f64>,
+    /// The place in a part of a timeline that it said instead.
+    range: Option<RangePoint>,
     computed: f64,
     easing: Option<Easing>,
     composite: Option<Composite>,
@@ -80,16 +84,29 @@ fn composite(cx: &mut Cx, value: Value) -> JsResult<Option<Composite>> {
     if name == "auto" { Ok(None) } else { choice(cx, &COMPOSITES, &name).map(Some) }
 }
 
-fn offset(cx: &mut Cx, value: Value) -> JsResult<Option<f64>> {
+/// Where a keyframe is, as a share of all or in a part of a timeline.
+fn offset(cx: &mut Cx, value: Value) -> JsResult<(Option<f64>, Option<RangePoint>)> {
     if value.is_nullish() {
-        return Ok(None);
+        return Ok((None, None));
     }
-    if matches!(value, Value::String(_))
-        && let Some(share) = spook_css::share(&cx.text(value)?)
-    {
-        return Ok(Some(share));
+    let is_value = cx.is(value, "CSSStyleValue");
+    if value.as_object().is_some() && !is_value {
+        let point = read_edge(cx, value, 0.0)?.filter(RangePoint::is_for_keyframes);
+        return match point {
+            Some(point) => Ok((None, Some(point))),
+            None => cx.type_error("The offset is not a percentage of a part of a timeline"),
+        };
     }
-    cx.finite(value).map(Some)
+    if is_value || matches!(value, Value::String(_)) {
+        let text = text_of(cx, value)?;
+        if let Some(share) = spook_css::share(&text) {
+            return Ok((Some(share), None));
+        }
+        if let Some(point) = keyframe_point_of(&text) {
+            return Ok((None, Some(point)));
+        }
+    }
+    Ok((Some(cx.finite(value)?), None))
 }
 
 /// The items of a list, or a single one.
@@ -136,7 +153,7 @@ fn one_by_one(cx: &mut Cx, value: Value) -> JsResult<Vec<Given>> {
                 }
                 curve = cx.member_string(Some(item), "easing")?;
                 if let Some(value) = cx.member(Some(item), "offset")? {
-                    frame.offset = offset(cx, value)?;
+                    (frame.offset, frame.range) = offset(cx, value)?;
                 }
                 for (name, property, value) in properties(cx, item)? {
                     let value = cx.text(value)?;
@@ -193,7 +210,7 @@ fn by_property(cx: &mut Cx, object: ObjectId) -> JsResult<Vec<Given>> {
         }
     }
     for (frame, offset) in frames.iter_mut().zip(offsets) {
-        frame.offset = offset;
+        (frame.offset, frame.range) = offset;
     }
     // All have to be valid, also those that no keyframe is left for.
     let mut easings = Vec::new();
@@ -209,6 +226,8 @@ fn by_property(cx: &mut Cx, object: ObjectId) -> JsResult<Vec<Given>> {
 
 /// <https://drafts.csswg.org/web-animations/#compute-missing-keyframe-offsets>
 fn place(frames: &mut [Given]) {
+    // Only a timeline knows where the others are.
+    let mut frames: Vec<&mut Given> = frames.iter_mut().filter(|frame| frame.range.is_none()).collect();
     let count = frames.len();
     let mut offsets: Vec<Option<f64>> = frames.iter().map(|frame| frame.offset).collect();
     if let Some(last) = offsets.last_mut() {
@@ -243,7 +262,8 @@ pub fn frames(given: &[Given]) -> Rc<[Keyframe]> {
         let declarations: Vec<Declaration> =
             values.iter().flat_map(|(name, value)| declarations_for(name, value)).collect();
         Keyframe {
-            offset: given.computed,
+            offset: if given.range.is_some() { f64::INFINITY } else { given.computed },
+            range: given.range.clone(),
             easing: given.easing.clone(),
             composite: given.composite,
             declarations: declarations.into(),
@@ -278,6 +298,7 @@ pub fn of_style(view: &dyn Embedder, animation: &Animation, is_whole: bool) -> V
     let style = |more: &[Declaration]| target.and_then(|target| view.style_with(target, more));
     let given = |offset: f64, easing: &Easing, values| Given {
         offset: Some(offset),
+        range: None,
         computed: offset,
         easing: Some(easing.clone()),
         composite: None,
@@ -301,12 +322,14 @@ pub fn of_style(view: &dyn Embedder, animation: &Animation, is_whole: bool) -> V
     for frame in frames.iter().rev() {
         let easing = frame.easing.as_ref().unwrap_or(usual);
         let is_there = |found: &Given| {
-            found.computed == frame.offset
+            (found.computed, &found.range) == (frame.offset, &frame.range)
                 && found.easing.as_ref() == Some(easing)
                 && found.composite == frame.composite
         };
         let at = all.iter().position(is_there).unwrap_or_else(|| {
-            let new = Given { composite: frame.composite, ..given(frame.offset, easing, Vec::new()) };
+            let (range, composite) = (frame.range.clone(), frame.composite);
+            let new = Given { range, composite, ..given(frame.offset, easing, Vec::new()) };
+            // Those that only a timeline can place come after all others.
             let at = all.iter().position(|found| found.computed >= frame.offset).unwrap_or(all.len());
             all.insert(at, new);
             at
@@ -325,21 +348,31 @@ pub fn of_style(view: &dyn Embedder, animation: &Animation, is_whole: bool) -> V
             let is_set = |found: &Given| {
                 found.computed == frame.offset && found.values.iter().any(|(known, _)| *known == key)
             };
-            if !all.iter().any(is_set)
-                && let Some(value) = own.value_text(name)
-            {
+            let is_known = match frame.range {
+                None => all.iter().any(is_set),
+                Some(_) => is_set(&all[at]),
+            };
+            if !is_known && let Some(value) = own.value_text(name) {
                 all[at].values.push((key, value));
             }
         }
     }
+    if all.iter().all(|frame| frame.values.is_empty()) {
+        return Vec::new();
+    }
+    for frame in &mut all {
+        if let Some(point) = frame.range.as_ref() {
+            (frame.offset, frame.computed) = (None, animation.place_of(point).unwrap_or(f64::INFINITY));
+        }
+    }
+    let ranged = all.iter().position(|frame| frame.range.is_some()).unwrap_or(all.len());
+    all[ranged..].sort_by(|a, b| a.computed.total_cmp(&b.computed));
+    // What nobody can reach has no ends either.
     let mut names: Vec<String> = Vec::new();
-    for (name, _) in all.iter().flat_map(|frame| &frame.values) {
+    for (name, _) in all.iter().filter(|frame| frame.computed.is_finite()).flat_map(|frame| &frame.values) {
         if !names.contains(name) {
             names.push(name.clone());
         }
-    }
-    if names.is_empty() {
-        return Vec::new();
     }
     let Some(base) = base.filter(|_| is_whole) else {
         all.retain(|frame| !frame.values.is_empty());
@@ -347,7 +380,12 @@ pub fn of_style(view: &dyn Embedder, animation: &Animation, is_whole: bool) -> V
     };
     for end in [0.0, 1.0] {
         let is_set = |name: &String| {
-            let mut there = all.iter().filter(|frame| frame.computed == end).flat_map(|frame| &frame.values);
+            let is_there = |frame: &&Given| match (&frame.range, end == 0.0) {
+                (None, _) => frame.computed == end,
+                (Some(_), true) => frame.computed <= end,
+                (Some(_), false) => frame.computed.is_finite() && frame.computed >= end,
+            };
+            let mut there = all.iter().filter(is_there).flat_map(|frame| &frame.values);
             there.any(|(known, _)| known == name)
         };
         let value = |name: &String| Some((name.clone(), base.value_text(&property(name)?)?));
@@ -356,26 +394,35 @@ pub fn of_style(view: &dyn Embedder, animation: &Animation, is_whole: bool) -> V
             continue;
         }
         let is_usual = |frame: &&mut Given| {
-            frame.computed == end && frame.easing.as_ref() == Some(usual) && frame.composite.is_none()
+            frame.computed == end
+                && frame.range.is_none()
+                && frame.easing.as_ref() == Some(usual)
+                && frame.composite.is_none()
         };
         if let Some(frame) = all.iter_mut().find(is_usual) {
             frame.values.extend(missing);
         } else {
-            let at = all.iter().rposition(|frame| frame.computed <= end).map_or(0, |at| at + 1);
+            let is_before = |frame: &Given| frame.range.is_none() && frame.computed <= end;
+            let at = all.iter().rposition(is_before).map_or(0, |at| at + 1);
             all.insert(at, Given { composite: Some(Composite::Replace), ..given(end, usual, missing) });
         }
     }
     all
 }
 
+/// Writes keyframes of an animation:
 /// <https://drafts.csswg.org/web-animations/#dom-keyframeeffect-getkeyframes>
-pub fn write(cx: &mut Cx, given: &[Given]) -> JsResult {
+pub fn write(cx: &mut Cx, given: &[Given], animation: &Handle) -> JsResult {
     let mut objects = Vec::with_capacity(given.len());
     for frame in given {
         let object = cx.vm.new_object();
         cx.hold(&[object.into()]);
-        cx.put(object, "offset", frame.offset.map_or(Value::Null, Value::from));
-        cx.put(object, "computedOffset", frame.computed.into());
+        let (offset, computed) = match &frame.range {
+            None => (frame.offset.map_or(Value::Null, Value::from), Some(frame.computed)),
+            Some(point) => (write_edge(cx, &Some(point.clone()))?, animation.borrow().place_of(point)),
+        };
+        cx.put(object, "offset", offset);
+        cx.put(object, "computedOffset", computed.map_or(Value::Null, Value::from));
         let easing = cx.vm.new_string(&frame.easing.as_ref().map_or("linear".to_owned(), easing_text));
         cx.put(object, "easing", easing);
         let composite = frame.composite.and_then(|own| COMPOSITES.iter().find(|(_, known)| *known == own));

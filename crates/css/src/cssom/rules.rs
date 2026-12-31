@@ -15,6 +15,7 @@ use crate::values::container::is_container_name;
 use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_values};
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
 use crate::values::registered::{PropertyRule, short_property};
+use crate::values::timeline::{keyframe_point, keyframe_point_text};
 use crate::values::{FontFamily, position_try};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -625,7 +626,7 @@ fn write_keyframe_selector(cursor: Cursor) -> Option<String> {
             [Token::Ident(word)] if word.eq_ignore_ascii_case("from") => Some("0%".to_owned()),
             [Token::Ident(word)] if word.eq_ignore_ascii_case("to") => Some("100%".to_owned()),
             [Token::Percentage(n)] if (0.0..=100.0).contains(n) => Some(write_tokens(part.tokens())),
-            _ => None,
+            _ => keyframe_point(part).map(|point| keyframe_point_text(&point)),
         }
     };
     Some(cursor.split_commas().into_iter().map(one).collect::<Option<Vec<_>>>()?.join(", "))
@@ -966,6 +967,10 @@ mod tests {
             (
                 "@keyframes k{from{top:0}50%,to{top:1px}}",
                 "@keyframes k {\n  0% { top: 0px; }\n  50%, 100% { top: 1px; }\n}",
+            ),
+            (
+                "@keyframes k{ENTRY  0%,exit 120%{top:0}cover{top:1px}entry 1px{top:2px}}",
+                "@keyframes k {\n  entry 0%, exit 120% { top: 0px; }\n}",
             ),
             (
                 "@scope (.a>b)to ( .c ){top:0;:scope{}}",
