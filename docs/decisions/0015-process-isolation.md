@@ -3,8 +3,9 @@
 All pages run in one process, and the pages of one tab with everything in them, whatever their origin, share one
 JavaScript runtime. What keeps them apart are checks in our own code and safe Rust. This says how each site gets a
 process of its own that can do next to nothing by itself, and what has to change first. The first three of the
-steps below are done for macOS and Linux: pages are no longer in the browser's process, and have neither files nor
-connections of their own. Sites still share a process with each other.
+steps below are done for macOS and Linux, but **only for those who start Spook with `--separate-pages`**: pages are then
+no longer in the browser's process, and have neither files nor connections of their own. Sites still share a process
+with each other. Without that argument, all is as it was: pages are in the browser's process, on a thread of their own.
 
 ## Why checks are not enough
 
@@ -60,13 +61,13 @@ the most important rule here, as a sandbox without it only protects files.
 - On macOS, the browser starts the process with `sandbox-exec`, which comes with the system. Like the function
   `sandbox_init` that other browsers call, it is marked as deprecated, but that one is C and would need `unsafe`. App
   Sandbox is for whole applications, and too coarse for this.
-- `bundle.sh` signs the application for the hardened runtime. It must not have the entitlements `allow-jit`,
+- The application should be signed for the hardened runtime. It must not have the entitlements `allow-jit`,
   `allow-unsigned-executable-memory` or `disable-executable-page-protection`, as each would allow new code in the
   processes of pages.
 - Namespaces on Linux would also hide that a file exists and how large it is, which Landlock does not. Some
   distributions forbid them, and Rust has no safe way to enter one in a process that is running.
-- If the sandbox cannot be set up, the process has to stop. A page without one is only allowed with
-  `--no-sandbox`, for developers, which the window shows all the time.
+- If the sandbox cannot be set up, the process has to stop, and Spook says so and loads no page. It never goes on
+  without one by itself. Only `--separate-pages --no-sandbox` does, for developers, with a warning in the terminal.
 - Processes apply the sandbox before they get any content, and get nothing of the environment but where the home folder
   is. They can read the folders of fonts, as handing over each font would make text wait. Everything else from outside
   is given to them as open files or shared memory.
@@ -125,6 +126,10 @@ other, so nearly all of the work would be that of step 5, and two tabs of one si
 
 ## How the process of the pages works
 
+All of this is only so with `--separate-pages`. `Pages` in `apps/browser/src/pages.rs` has two sides, and the rest of the
+browser does not know which one is used: `Here` is the thread as it always was, and `Apart` (`apart.rs`) brings the same
+`Order`s to processes. `SPOOK_APART=1 cargo test -p spook-browser` runs the tests of the browser with processes.
+
 The browser starts its own program again, with one end of a socket pair as its input. `apps/browser/src/process.rs` has
 both ends.
 
@@ -137,8 +142,11 @@ both ends.
 - **What only the user may do cannot be said there**: cookies that scripts do not see, data of sites, and signing in.
   Names and passwords go from the window to the network, and pages only hear that they can try again.
 - **The browser makes the memory for frames** and gives it away along with the size of a pane. The painter draws into
-  memory of its own and copies the result, as a slice that others may write to would not be safe. The window reads
-  from the shared memory directly.
+  memory of its own and copies the result, as a slice that others may write to would not be safe. The browser copies it
+  out again, so that the window shows the same kind of frame in both ways. These two copies are only made here.
+- **The names of the user's files stay in the browser.** Pages get what is in them, and for files that are dragged over
+  a page a name that says no more than the kind. It reads them into memory, and does not give folders to pages yet.
+- **What is in the clipboard** is only told if the user just pressed the keys to paste.
 - **Whoever breaks the rules is ended.** That goes for messages that make no sense, numbers of others, sizes that do
   not fit, or files that come too fast. Tabs then say that their page broke. A new process only starts when the user
   loads one of them again, so a page that breaks each time does not do so forever.
@@ -166,6 +174,13 @@ A process never serves two logins, and never both files of the user and the web:
 
 `SPOOK_APART=1 sh tests/wpt/run.sh` runs Web Platform Tests with the network and stored data at the other end of such a
 channel.
+
+## Before it can be the default
+
+- Frames without the two copies, and a comparison of the speed both ways.
+- Folders that the user gives to a page.
+- The application signed for the hardened runtime, see above. `bundle.sh` signs it as before for now.
+- Everything that pages ask the system for has to go through the browser, as with sound.
 
 ## What it costs
 
