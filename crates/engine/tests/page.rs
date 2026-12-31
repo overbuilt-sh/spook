@@ -972,10 +972,12 @@ fn borders_leave_room_for_a_legend() {
 
 #[test]
 fn blocks_that_moved_in_inline_boxes_scroll_as_far_as_others() {
-    let mut page = load(
+    let mut page = Page::new(800.0, 600.0);
+    page.load_html(
         "<style>.a { width: 50px; height: 10px; overflow: hidden } p { margin: 0; height: 50px; position: relative }
         </style><div class=a><span><p style=bottom:30px></p></span></div><div class=a><p style=bottom:30px></p></div>
         <div class=a><span><p style=top:30px></p></span></div>",
+        None,
     );
     let heights = "[...document.querySelectorAll('.a')].map(e => e.scrollHeight).join()";
     assert_eq!(page.evaluate(heights).unwrap(), "20,20,80");
