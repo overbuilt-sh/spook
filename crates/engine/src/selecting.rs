@@ -259,6 +259,16 @@ pub struct Shown {
     pub custom: Option<u64>,
 }
 
+impl Shown {
+    /// The node that all of it is in, if there is only one.
+    fn only_node(&self) -> Option<NodeId> {
+        let ends = self.range.into_iter().chain(self.composing).flat_map(|(start, end)| [start, end]);
+        let mut nodes = ends.chain(self.caret).map(|(node, _)| node);
+        let first = nodes.next().filter(|_| self.custom.is_none())?;
+        nodes.all(|node| node == first).then_some(first)
+    }
+}
+
 impl Selected {
     /// All fragments that something in here is for.
     pub fn shown(&self) -> HashSet<*const Fragment> {
@@ -651,6 +661,19 @@ impl Texts {
         texts
     }
 
+    /// Only those in the boxes of these elements.
+    pub fn among(root: &Fragment, movers: &Tree, elements: &HashSet<NodeId>) -> Self {
+        let mut texts = Self::default();
+        let leads = |fragment: &Fragment| fragment.node.is_none_or(|node| elements.contains(&node));
+        texts.walk(root, movers, Around::default(), &leads);
+        texts
+    }
+
+    /// Whether some of a text or line break shows.
+    pub fn shows(&self, node: NodeId) -> bool {
+        self.of_node.contains_key(&node)
+    }
+
     fn walk(
         &mut self,
         fragment: &Fragment,
@@ -676,6 +699,8 @@ impl Texts {
                 Vec::new()
             });
             known.push(first);
+            #[cfg(test)]
+            tests::FOUND.set(tests::FOUND.get() + 1);
             self.runs.push(Run {
                 address: fragment,
                 element: fragment.node,
@@ -966,16 +991,22 @@ struct Paragraph {
 }
 
 impl Paragraph {
+    /// The box that all of it is in.
+    fn block(document: &Document, view: &View, node: NodeId) -> Option<NodeId> {
+        let styles = view.styles.borrow();
+        let mut chain = document.flat_ancestors(node).skip(1);
+        // An inline editor can share a visual line with labels and other
+        // editors. Its words and line boundaries still end at the host.
+        chain.find(|node| {
+            styles.map().get(node).is_none_or(|style| !is_in_line(style)) || document.is_editing_host(*node)
+        })
+    }
+
     /// That around a text.
     fn around(document: &Document, view: &View, texts: &Texts, node: NodeId) -> Self {
         let styles = view.styles.borrow();
         let style = |node: NodeId| styles.map().get(&node);
-        let mut chain = document.flat_ancestors(node).skip(1);
-        // An inline editor can share a visual line with labels and other
-        // editors. Its words and line boundaries still end at the host.
-        let block = chain.find(|node| {
-            style(*node).is_none_or(|style| !is_in_line(style)) || document.is_editing_host(*node)
-        });
+        let block = Self::block(document, view, node);
         let mut own = Self::default();
         let mut is_found = false;
         let mut work: Vec<NodeId> = Vec::new();
@@ -1109,9 +1140,7 @@ impl View {
         }
         let Some(root) = &laid.tree.root else { return false };
         let ancestors = around(&document, node);
-        let mut texts = Texts::default();
-        let leads = |fragment: &Fragment| fragment.node.is_none_or(|node| ancestors.contains(&node));
-        texts.walk(root, &laid.movers, Around::default(), &leads);
+        let texts = Texts::among(root, &laid.movers, &ancestors);
         texts.runs.iter().filter(|run| run.element == Some(node) && run.is_selectable()).any(|run| {
             run.local(point, self.moved(&laid, run.link)).is_some_and(|[along, across]| {
                 let [length, height] = run.sides();
@@ -1204,8 +1233,16 @@ impl View {
     /// Where a place in the text goes with a key.
     pub fn step_from(&self, from: Point, step: TextStep, forward: bool) -> Option<Point> {
         let laid = self.lay_out(true);
-        let texts = laid.texts();
         let document = &*self.document.borrow();
+        if matches!(step, TextStep::Letter | TextStep::Word) {
+            let block = Paragraph::block(document, self, from.0);
+            let near = laid.texts_near(document, from.0, block);
+            let near = near.map(|texts| Paragraph::around(document, self, &texts, from.0));
+            if let Some(to) = near.and_then(|near| self.step_in(&near, from, step, forward)) {
+                return Some(to);
+            }
+        }
+        let texts = laid.texts();
         // Those next to nodes that are not text start from the text there.
         let from = texts.resolve(document, from).or_else(|| {
             let next = document.children(from.0).nth(from.1 as usize);
@@ -1233,12 +1270,9 @@ impl View {
             TextStep::LineEnd if texts.is_break(from.0) => break_point(document, from.0),
             TextStep::Letter | TextStep::Word => {
                 let paragraph = Paragraph::around(document, self, texts, from.0);
-                let at = paragraph.place(document, from)?;
-                let styles = self.styles.borrow();
-                let parent = document.flat_parent(from.0).and_then(|parent| styles.map().get(&parent));
-                let collapses = parent.is_none_or(|style| style.white_space.collapses_spaces());
-                if let Some(to) = paragraph.step(at, step == TextStep::Word, forward, collapses) {
-                    return paragraph.point(document, to, forward);
+                paragraph.place(document, from)?;
+                if let Some(to) = self.step_in(&paragraph, from, step, forward) {
+                    return Some(to);
                 }
                 let is_own = |node: &NodeId| paragraph.pieces.iter().any(|(own, _)| own == node);
                 let last = texts.order.iter().rposition(is_own)?;
@@ -1324,9 +1358,22 @@ impl View {
         }
     }
 
+    /// The same, if that is in the same paragraph.
+    fn step_in(&self, paragraph: &Paragraph, from: Point, step: TextStep, forward: bool) -> Option<Point> {
+        let document = &*self.document.borrow();
+        let at = paragraph.place(document, from)?;
+        let styles = self.styles.borrow();
+        let parent = document.flat_parent(from.0).and_then(|parent| styles.map().get(&parent));
+        let collapses = parent.is_none_or(|style| style.white_space.collapses_spaces());
+        let to = paragraph.step(at, step == TextStep::Word, forward, collapses)?;
+        paragraph.point(document, to, forward)
+    }
+
     /// Where a place in the text is in the window, and what moves it.
     pub fn text_rect(&self, laid: &Laid, at: Point) -> Option<(Rect, Link)> {
-        let (texts, document) = (laid.texts(), self.document.borrow());
+        let document = self.document.borrow();
+        let near = laid.texts_near(&document, at.0, None);
+        let texts = near.as_ref().unwrap_or_else(|| laid.texts());
         let (index, at) = texts.run_of(&document, texts.resolve(&document, at)?)?;
         let run = &texts.runs[index];
         let along = run.extent(&self.fonts, at..at)[0];
@@ -1579,8 +1626,9 @@ impl View {
     /// What of the text is selected, and how that looks.
     pub fn selected(&self, laid: &Laid, shown: Shown) -> Selected {
         let mut selected = Selected::default();
-        let texts = laid.texts();
         let document = &*self.document.borrow();
+        let near = shown.only_node().and_then(|node| laid.texts_near(document, node, None));
+        let texts = near.as_ref().unwrap_or_else(|| laid.texts());
         if shown.custom.is_some() {
             self.custom_marks(document, texts, &mut selected);
         }
@@ -1911,6 +1959,38 @@ impl Paragraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Key, Page};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many pieces of text were gathered.
+        pub static FOUND: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn typing_does_not_look_at_all_text_of_the_page() {
+        let found = |count: usize| {
+            let mut page = Page::new(400.0, 300.0);
+            let lines = "<p>one <b>two</b> three</p>".repeat(count);
+            page.load_html(&format!("<!doctype html><div contenteditable id=q>{lines}</div>"), None);
+            page.wait();
+            page.evaluate("q.focus(); getSelection().collapse(q.children[1].lastChild, 3); 0").unwrap();
+            page.wait();
+            page.scene(1.0);
+            let before = FOUND.get();
+            for key in ["a", "b", "Backspace", "ArrowLeft", "c"] {
+                page.key_pressed(&Key { key: key.into(), ..Key::default() });
+                page.wait();
+                page.scene(1.0);
+                assert!(page.caret_area().is_some());
+            }
+            assert_eq!(page.evaluate("q.children[1].textContent").unwrap(), "one two thcaree");
+            FOUND.get() - before
+        };
+        let few = found(4);
+        assert!(few > 0);
+        assert_eq!(found(200), few);
+    }
 
     #[test]
     fn highlight_offsets_round_trip_across_multilingual_blocks() {

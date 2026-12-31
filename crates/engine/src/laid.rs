@@ -87,6 +87,24 @@ impl Laid {
         self.texts.get_or_init(|| find().unwrap_or_default())
     }
 
+    /// The texts around one node that shows, unless all of them are known already.
+    /// Finding those of a long page takes long, and with every letter that someone
+    /// types there is a new layout.
+    pub fn texts_near(&self, document: &Document, node: NodeId, within: Option<NodeId>) -> Option<Texts> {
+        // Where a line ends, the caret may be in the next text.
+        if self.texts.get().is_some() || document.text(node)?.ends_with('\n') {
+            return None;
+        }
+        let mut near = around(document, node);
+        let mut work: Vec<NodeId> = within.into_iter().collect();
+        while let Some(next) = work.pop() {
+            near.insert(next);
+            work.extend(document.flat_children(next).filter(|child| document.element(*child).is_some()));
+        }
+        let texts = Texts::among(self.tree.root.as_ref()?, &self.movers, &near);
+        texts.shows(node).then_some(texts)
+    }
+
     /// The pieces of the box of an element.
     pub fn places(&self, document: &Document, node: NodeId) -> Vec<Placed> {
         let Some(root) = &self.tree.root else { return Vec::new() };
