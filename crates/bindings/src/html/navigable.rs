@@ -1711,7 +1711,10 @@ pub fn open(cx: &mut Cx) -> JsResult {
     let embedder = &cx.world.embedder;
     let is_own = !is_new && !embedder.opens_windows() && embedder.own_tab().is_none() && target.is_top();
     let own = cx.window().navigable.clone();
-    if !is_new && !is_own && has_opener && target.tab.is_none() && !Rc::ptr_eq(&target, &own) {
+    // One around this window would lose its own opener to one that goes away
+    // with the page that is there.
+    let is_inside = Rc::ptr_eq(&target, &own) || own.around().any(|around| Rc::ptr_eq(&around, &target));
+    if !is_new && !is_own && has_opener && target.tab.is_none() && !is_inside {
         *target.opener.borrow_mut() = Some(own);
     }
     Ok(if is_around || is_known && !is_own { target.value(cx) } else { Value::Null })
