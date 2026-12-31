@@ -293,6 +293,7 @@ impl Builder<'_> {
             style.text_align = TextAlign::Start;
             style.text.align_last = None;
             style.text.ruby.is_tight = true;
+            style.drop_box_effects();
         });
         let items = items.into_iter().map(tight).collect();
         let content = contents(self.document, items, &style);

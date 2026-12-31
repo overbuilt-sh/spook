@@ -2007,6 +2007,15 @@ impl ComputedStyle {
         self.interactivity_inert == Some(true)
     }
 
+    /// Leaves out what does not apply to the parts of ruby, which are laid out as
+    /// boxes but are none: <https://drafts.csswg.org/css-contain/#containment-types>
+    pub fn drop_box_effects(&mut self) {
+        self.contain = Containment::default();
+        self.container_type = ContainerType::default();
+        self.content_visibility = ContentVisibility::Visible;
+        (self.transform, self.origins) = (None, None);
+    }
+
     /// Only interactivity follows the marker's generated parent here.
     pub fn marker_is_inert(&self, marker: &Self) -> bool {
         let group = self.parts.as_ref().and_then(|p| p.scroll_marker_group.as_deref());

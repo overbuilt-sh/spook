@@ -3877,6 +3877,21 @@ fn notes_are_paired_with_their_bases() {
 }
 
 #[test]
+fn parts_of_ruby_have_no_containment_and_no_transform() {
+    let html = "<p id=t><ruby>ab<rt id=r>cdef<i id=i>g</i></rt></ruby>";
+    let plain = "p{position:relative} #i{position:absolute;left:3px;top:4px}";
+    let show = |css: &str| {
+        let css = format!("{plain} rt{{{css}}}");
+        ["t", "r", "i"].map(|id| boxes(&css, html, id))
+    };
+    assert_eq!(show("")[2][0][..2], [3.0, 4.0]);
+    for css in ["contain:size", "contain:strict", "container-type:size", "transform:scale(1)", "rotate:9deg"]
+    {
+        assert_eq!(show(css), show(""), "{css}");
+    }
+}
+
+#[test]
 fn ruby_align_distributes_the_space_that_is_left() {
     let x = |css: &str, note: &str| {
         let html = format!("<p><ruby>\u{3042}\u{3042}\u{3042}\u{3042}<rt>{note}</rt></ruby>");
