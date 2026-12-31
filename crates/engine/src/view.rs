@@ -5556,6 +5556,7 @@ mod tests {
             "<p>text</p>".repeat(9)
         );
         page.load_html(&html, None);
+        page.wait();
         let mut paintings = |rule: &str| {
             page.evaluate(&format!("document.querySelector('style').append('{rule}'); 0")).unwrap();
             let mut look = |y: f32| {
