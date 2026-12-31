@@ -1258,11 +1258,24 @@ impl View {
         self.children().iter().for_each(|child| child.advance_alone());
     }
 
+    /// Whether pictures are about to move, though nothing has a time yet.
+    pub fn is_making_frames(&self) -> bool {
+        !self.tabs.is_hidden.get()
+            && (self.images.borrow().is_making_frames()
+                || self.children().iter().any(|child| child.is_making_frames()))
+    }
+
     /// Moves what is animated in pictures.
     pub fn advance_pictures(&self) {
         for child in self.children() {
             child.advance_pictures();
         }
+        // What nobody sees does not move.
+        if self.tabs.is_hidden.get() {
+            return;
+        }
+        let reels = self.images.borrow().shown_reels();
+        reels.iter().for_each(|reel| reel.look(|node| self.is_away(node)));
         let due = self.images.borrow_mut().advance();
         if let Some(due) = due {
             self.wake_at(due);
@@ -1604,6 +1617,10 @@ impl View {
         });
         *self.frame.borrow_mut() = Some(frame.clone());
         self.note_painting(&frame.painting);
+        let due = self.images.borrow().next_reel();
+        if let Some(due) = due {
+            self.wake_at(due);
+        }
         frame
     }
 
@@ -1877,7 +1894,11 @@ impl View {
             // Scripts ask for it once the user is near.
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
             let status = if is_lazy { images.known(&source) } else { Some(images.get(&source)) };
-            let image = match status.unwrap_or(Status::Loading) {
+            let status = status.unwrap_or(Status::Loading);
+            if let Status::Loaded(Image::Reel(reel), _) = &status {
+                reel.ask(element.map(|(node, _)| node));
+            }
+            let image = match status {
                 // How it is turned is not for sites to know that may not see it.
                 Status::Loaded(image @ Image::Bitmap(_), true)
                     if matches!(picture, Picture::Unturned(_) | Picture::Shared(_, false))
@@ -4813,7 +4834,10 @@ impl Embedder for View {
             image = image.unturned();
         }
         let (picture, size) = match &image {
-            Image::Bitmap(bitmap) => {
+            // Scripts get the picture that is there for others:
+            // <https://html.spec.whatwg.org/multipage/canvas.html#drawing-images>
+            Image::Bitmap(_) | Image::Reel(_) => {
+                let bitmap = image.still()?;
                 let picture = surface::Picture::of(bitmap);
                 let size = picture.size().map(f64::from);
                 (picture, size)

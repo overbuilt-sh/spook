@@ -3,6 +3,7 @@
 //! Nothing here knows about documents or layout. A GPU backend can later take
 //! the same [`DisplayList`].
 
+mod animation;
 mod bitmap;
 mod brush;
 mod canvas;
@@ -28,6 +29,7 @@ mod track;
 mod trim;
 pub mod vector;
 
+pub use animation::Animation;
 pub use bitmap::Bitmap;
 pub use brush::{Brush, GradientShape, ShapeGradient, ShapePattern, Spread};
 pub use display_list::{

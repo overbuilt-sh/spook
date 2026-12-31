@@ -172,7 +172,7 @@ fn size_of(image: &Image) -> Option<layout::Natural> {
         Image::Dense(inner, _) => inner.as_ref(),
         image => image,
     };
-    matches!(inner, Image::Bitmap(_) | Image::Vector(_)).then(|| image.natural_size())
+    matches!(inner, Image::Bitmap(_) | Image::Reel(_) | Image::Vector(_)).then(|| image.natural_size())
 }
 
 /// How much an area counts that a picture was drawn in.

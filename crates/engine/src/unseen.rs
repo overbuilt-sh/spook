@@ -8,6 +8,7 @@ use crate::laid::{Laid, around};
 use crate::view::View;
 use spook_animation::{Animation, Watch};
 use spook_css::Position;
+use spook_dom::NodeId;
 use spook_layout::Fragment;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -83,15 +84,24 @@ impl View {
     fn is_outside(&self) -> bool {
         let Some((view, node)) = &self.around else { return false };
         let Some(view) = view.upgrade() else { return true };
-        let is_far = || {
-            let laid = view.laid.try_borrow().ok()?.clone()?;
-            let document = view.document.try_borrow().ok()?;
-            let place = laid.place(&document, *node)?;
-            let rect = laid.on_window(&place, view.page_scroll());
-            let bounds = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
-            Some(view.is_beyond(bounds.map(|side| side as f32)))
-        };
-        is_far().unwrap_or(false) || view.is_outside()
+        view.has_far(*node).unwrap_or(false) || view.is_outside()
+    }
+
+    /// Whether the box of an element is far from the window.
+    fn has_far(&self, node: NodeId) -> Option<bool> {
+        let laid = self.laid.try_borrow().ok()?.clone()?;
+        let document = self.document.try_borrow().ok()?;
+        let place = laid.place(&document, node)?;
+        let rect = laid.on_window(&place, self.page_scroll());
+        let bounds = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+        Some(self.is_beyond(bounds.map(|side| side as f32)))
+    }
+
+    /// Whether nobody can see an element, and nothing brings it into view
+    /// without the user.
+    pub fn is_away(&self, node: NodeId) -> bool {
+        let is_still = || self.motion.animations.try_borrow().is_ok_and(|all| all.is_empty());
+        self.is_outside() || is_still() && self.has_far(node).unwrap_or(false)
     }
 
     /// Whether something is further from the window than that is large.

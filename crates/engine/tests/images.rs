@@ -55,6 +55,53 @@ fn the_screen_decides_which_picture_is_shown() {
     wait_for(&mut page, SHOWN, "true blue 20 20");
 }
 
+/// Shows red for 50 ms, and then lime.
+const MOVING: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAC64paAAAAACGFjVEwAAAACAAAAAYSKo+YA\
+    AAAaZmNUTAAAAAAAAAAUAAAAFAAAAAAAAAAAADID6AAAXgDO0gAAABpJREFUeNpj+M/AQDZiGNU8qnlU86jmgdUMADHNjoCEC4uMAAAA\
+    GmZjVEwAAAABAAAAFAAAABQAAAAAAAAAAAAyA+gAAMVzJAYAAAAdZmRBVAAAAAJ42mNg+M9APhrVPKp5VPOo5oHVDACjP46AuU/2QQAA\
+    AABJRU5ErkJggg==";
+
+#[test]
+fn animated_pictures_play_where_somebody_sees_them() {
+    let (red, lime) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    let play = |page: &mut Page, until: [u8; 4]| {
+        let mut last = [0; 4];
+        page.run_until(Duration::from_secs(5), &mut |page| {
+            last = pixel(page, 1);
+            last == until
+        });
+        assert_eq!(last, until);
+    };
+    for shown in [
+        format!("<img src='{MOVING}'>"),
+        format!("<div style='width:50px;height:50px;background:url({MOVING})'></div>"),
+    ] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(&format!("<body style='margin:0'>{shown}"), None);
+        play(&mut page, lime);
+        // That was the last one.
+        page.run_until(Duration::from_millis(200), &mut |_| false);
+        assert!(page.is_at_rest());
+        assert_eq!(pixel(&mut page, 1), lime);
+    }
+    // It waits for the user.
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        &format!("<body style='margin:0'><div style='height:2000px'></div><img src='{MOVING}'><p style='height:90px'>"),
+        None,
+    );
+    page.wait();
+    pixel(&mut page, 1);
+    page.run_until(Duration::from_millis(300), &mut |_| false);
+    page.scroll_to(2000.0);
+    assert_eq!(pixel(&mut page, 1), red);
+    play(&mut page, lime);
+    // Canvases always get the one that is there for others.
+    let draw = "canvas = document.createElement('canvas').getContext('2d');
+        canvas.drawImage(document.querySelector('img'), 0, 0); canvas.getImageData(1, 1, 1, 1).data.join()";
+    assert_eq!(page.evaluate(draw).as_deref(), Ok("255,0,0,255"));
+}
+
 #[test]
 fn calculated_media_limits_reselect_images_at_the_inclusive_breakpoint() {
     let mut page = Page::new(280.0, 200.0);

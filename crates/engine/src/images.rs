@@ -2,11 +2,12 @@
 //! element.
 
 use crate::network::{GivenPictures, Network, Signal, Workers};
+use crate::reel::Reel;
 use crate::responsive;
 use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
 use spook_dom::{Document, Element, NodeId};
-use spook_graphics::{Bitmap, DisplayItem, Tiling};
+use spook_graphics::{Animation, Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
 use spook_media::Screen;
 use spook_net::policies::Cause;
@@ -26,6 +27,8 @@ const MAX_IMAGES: usize = 1024;
 #[derive(Clone)]
 pub enum Image {
     Bitmap(Arc<Bitmap>),
+    /// One with frames.
+    Reel(Rc<Reel>),
     Vector(Rc<Vector>),
     /// What a `<canvas>` shows.
     Surface(SharedSurface),
@@ -45,6 +48,7 @@ pub enum Image {
 /// A picture as it comes from the thread that loads it.
 enum Loaded {
     Bitmap(Bitmap),
+    Reel(Bitmap, Box<Animation>),
     /// An SVG document, its root element, and the pictures in it by address.
     Vector(Box<Document>, NodeId, HashMap<String, Loaded>),
 }
@@ -106,7 +110,13 @@ impl Loaded {
     fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
         let vector = is_named_vector || response.mime_type() == "image/svg+xml";
         if !vector || image_header(response).is_some() {
-            return Some(Self::Bitmap(Bitmap::decode_partial(&response.body)?));
+            let bitmap = Bitmap::decode_partial(&response.body)?;
+            // Nothing plays those that are inside of another one.
+            let is_still = depth > 0 || bitmap.is_turned();
+            return Some(match Animation::read(&response.body).filter(|_| !is_still) {
+                Some(animation) => Self::Reel(bitmap, animation.into()),
+                None => Self::Bitmap(bitmap),
+            });
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
         let document = spook_html::parse_xml(&text);
@@ -135,6 +145,7 @@ impl Loaded {
     fn finish(self, url: Option<&Url>, fragment: &str, fonts: &Rc<Fonts>) -> Image {
         match self {
             Self::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
+            Self::Reel(bitmap, animation) => Image::Reel(Reel::new(bitmap, *animation).into()),
             Self::Vector(document, root, inner) => {
                 let inner = inner.into_iter().map(|(address, picture)| {
                     let fragment = address.split_once('#').map_or("", |(_, fragment)| fragment);
@@ -176,6 +187,7 @@ impl Image {
     pub fn changes(&self) -> bool {
         match self {
             Self::Bitmap(_) | Self::Awaited(_) | Self::Held(..) => false,
+            Self::Reel(reel) => !reel.is_over(),
             Self::Vector(vector) => vector.is_animated(),
             Self::Surface(_) | Self::Film(..) => true,
             Self::Dense(image, _) => image.changes(),
@@ -185,6 +197,7 @@ impl Image {
     pub fn natural_size(&self) -> Natural {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
+            Self::Reel(reel) => Natural::exact(reel.still.width(), reel.still.height()),
             Self::Vector(vector) => vector.natural_size(),
             Self::Awaited([width, height]) => Natural::exact(*width as f32, *height as f32),
             Self::Held(_, [width, height]) => Natural::exact(*width, *height),
@@ -206,6 +219,15 @@ impl Image {
         match self {
             Self::Bitmap(bitmap) => Some(bitmap),
             Self::Dense(image, _) => image.bitmap(),
+            _ => None,
+        }
+    }
+
+    /// The pixels where nothing can move, if it is made of any.
+    pub fn still(&self) -> Option<&Arc<Bitmap>> {
+        match self {
+            Self::Bitmap(bitmap) => Some(bitmap),
+            Self::Reel(reel) => Some(&reel.still),
             _ => None,
         }
     }
@@ -241,11 +263,12 @@ impl Image {
     pub fn draw(&self, area: [f32; 4], items: &mut Vec<DisplayItem>) {
         match self {
             Self::Bitmap(bitmap) => {
-                items.push(DisplayItem::Image {
-                    bitmap: bitmap.clone(),
-                    rect: area,
-                    tiling: Tiling::once(area),
-                });
+                let bitmap = bitmap.clone();
+                items.push(DisplayItem::Image { bitmap, rect: area, tiling: Tiling::once(area) });
+            }
+            Self::Reel(reel) => {
+                let bitmap = reel.draw();
+                items.push(DisplayItem::Image { bitmap, rect: area, tiling: Tiling::once(area) });
             }
             Self::Surface(surface) => {
                 items.push(DisplayItem::Surface { surface: surface.clone(), rect: area });
@@ -373,6 +396,7 @@ pub struct Images {
     pub moves: u64,
     /// Those that have animations.
     animated: Vec<Rc<Vector>>,
+    reels: Vec<Rc<Reel>>,
     /// When they move again.
     due: Option<Instant>,
 }
@@ -401,6 +425,7 @@ impl Images {
             generation: 0,
             moves: 0,
             animated: Vec::new(),
+            reels: Vec::new(),
             due: None,
         }
     }
@@ -504,9 +529,31 @@ impl Images {
         Image::Vector(vector)
     }
 
+    /// Those with frames that are in the last frame of the page.
+    pub fn shown_reels(&self) -> Vec<Rc<Reel>> {
+        self.reels.iter().filter(|reel| reel.is_shown()).cloned().collect()
+    }
+
+    /// Whether one of them soon goes on without being asked.
+    pub fn is_making_frames(&self) -> bool {
+        self.reels.iter().any(|reel| reel.is_decoding())
+    }
+
+    /// When one of them goes on.
+    pub fn next_reel(&self) -> Option<Instant> {
+        self.reels.iter().filter_map(|reel| reel.due()).min()
+    }
+
     /// Moves what is animated in the pictures of the last frame. Returns when
     /// to do it again.
     pub fn advance(&mut self) -> Option<Instant> {
+        for reel in &self.reels {
+            self.moves += u64::from(reel.advance(&self.workers, &self.signal));
+        }
+        self.advance_vectors().into_iter().chain(self.next_reel()).min()
+    }
+
+    fn advance_vectors(&mut self) -> Option<Instant> {
         const FRAME: Duration = Duration::from_millis(16);
         if self.animated.is_empty() {
             return None;
@@ -533,6 +580,7 @@ impl Images {
     /// Before a new frame says which pictures it has.
     pub fn forget_shown(&mut self) {
         self.animated.iter().for_each(|vector| vector.is_shown.set(false));
+        self.reels.iter().for_each(|reel| reel.forget_shown());
         self.due = None;
     }
 
@@ -540,6 +588,7 @@ impl Images {
     pub fn bytes(&self) -> usize {
         let of = |status: &Status| match status {
             Status::Loaded(Image::Bitmap(bitmap), _) => bitmap.bytes(),
+            Status::Loaded(Image::Reel(reel), _) => reel.bytes(),
             _ => 0,
         };
         self.known.values().map(of).sum()
@@ -583,11 +632,13 @@ impl Images {
             self.generation += 1;
             let status = image.map_or(Status::Failed, |(image, is_shared)| {
                 let image = image.finish(Some(&source.url), source.url.fragment().unwrap_or(""), &self.fonts);
-                if let Image::Vector(vector) = &image
-                    && vector.is_animated()
-                {
-                    self.animated.push(vector.clone());
-                    self.due = None;
+                match &image {
+                    Image::Vector(vector) if vector.is_animated() => {
+                        self.animated.push(vector.clone());
+                        self.due = None;
+                    }
+                    Image::Reel(reel) => self.reels.push(reel.clone()),
+                    _ => {}
                 }
                 Status::Loaded(image, is_shared)
             });

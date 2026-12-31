@@ -452,11 +452,11 @@ impl Page {
     /// Whether anyone can see the page. Films in hidden ones go on, but decode no
     /// pictures, and nothing waits for frames.
     pub fn set_hidden(&mut self, is_hidden: bool) {
-        if self.tabs.is_hidden.replace(is_hidden) != is_hidden
-            && let Some(Scripts { world, .. }) = &self.shown.scripts
-        {
-            world.players.watch(!is_hidden);
-            world.visibility_changed();
+        if self.tabs.is_hidden.replace(is_hidden) != is_hidden {
+            if let Some(Scripts { world, .. }) = &self.shown.scripts {
+                world.players.watch(!is_hidden);
+                world.visibility_changed();
+            }
             self.signal.wake();
         }
     }
@@ -2240,7 +2240,8 @@ fn ended_transitions_keep_no_pictures() {
 impl Shown {
     /// What scripts wait for, here and in workers.
     fn rest(&self) -> Rest {
-        let timer = self.view.due().map_or(Rest::Forever, Rest::Until);
+        let due = self.view.is_making_frames().then(Instant::now).or_else(|| self.view.due());
+        let timer = due.map_or(Rest::Forever, Rest::Until);
         let Some(Scripts { world, .. }) = &self.scripts else { return timer };
         // Scripts still have to hear about these.
         let has_news = self.view.wants_frame.get() || self.view.has_news();

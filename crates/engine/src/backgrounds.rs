@@ -73,7 +73,7 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
         picture => pictures(picture),
     };
     if let image::Image::Url(address) = image.shown()
-        && let Image::Bitmap(bitmap) = shared(Picture::Address(address))?
+        && let Some(bitmap) = shared(Picture::Address(address))?.still()
     {
         return Some(sampled(&bitmap.pixels(), picture).into());
     }
@@ -245,6 +245,9 @@ pub fn layer(
     let tiling = Tiling { tile, gap };
     match (picture, layer.image) {
         (Some(Image::Bitmap(bitmap)), _) => items.push(DisplayItem::Image { bitmap, rect, tiling }),
+        (Some(Image::Reel(reel)), _) => {
+            items.push(DisplayItem::Image { bitmap: reel.draw(), rect, tiling });
+        }
         (Some(picture), _) => {
             let mut drawing = Vec::new();
             // One copy is drawn as it is, which keeps it sharp.

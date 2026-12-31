@@ -2,6 +2,7 @@ use crate::partial;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tiny_skia::{
     FilterQuality, IntSize, Paint, Pattern, Pixmap, PremultipliedColorU8, Rect, SpreadMode, Transform,
@@ -21,6 +22,8 @@ const MAX_PIECES: usize = 18;
 
 /// A decoded picture.
 pub struct Bitmap {
+    /// No other one has this, even after it is gone.
+    pub(crate) id: u64,
     pub(crate) full: Arc<Pixmap>,
     /// Each half the size of the one before, for drawing the picture small.
     halves: OnceLock<Vec<Pixmap>>,
@@ -40,6 +43,18 @@ struct Scaled {
     /// The first frame with this size. All of that frame is drawn alike.
     frame: u64,
     copy: Option<Arc<Pixmap>>,
+}
+
+/// Has the alpha of each pixel in its colors.
+pub fn premultiply(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        if alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
 }
 
 impl Bitmap {
@@ -119,30 +134,31 @@ impl Bitmap {
         let picture = picture.into_rgba8();
         let size = IntSize::from_wh(picture.width(), picture.height())?;
         let mut pixels = picture.into_raw();
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            let alpha = u16::from(pixel[3]);
-            if alpha < 255 {
-                for channel in &mut pixel[..3] {
-                    *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-                }
-            }
-        }
+        premultiply(&mut pixels);
         let back = match orientation {
             Orientation::Rotate90 => Orientation::Rotate270,
             Orientation::Rotate270 => Orientation::Rotate90,
             // The others undo themselves.
             other => other,
         };
-        let bitmap = Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) };
-        if u64::from(size.width()) * u64::from(size.height()) > LARGE {
+        Some(Self { back, ..Self::ready(Pixmap::from_vec(pixels, size)?) })
+    }
+
+    /// The same as [`Self::of`], but it can be shown without any more work.
+    pub(crate) fn ready(picture: Pixmap) -> Self {
+        let is_large = u64::from(picture.width()) * u64::from(picture.height()) > LARGE;
+        let bitmap = Self::of(picture);
+        if is_large {
             // The first frame that shows it would have to wait for this.
             bitmap.level(0.5);
         }
-        Some(bitmap)
+        bitmap
     }
 
     pub(crate) fn of(picture: Pixmap) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             full: picture.into(),
             halves: OnceLock::new(),
             scaled: Mutex::default(),
