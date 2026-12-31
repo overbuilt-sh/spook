@@ -346,6 +346,21 @@ fn long_lines_end_in_an_ellipsis() {
 }
 
 #[test]
+fn boxes_cut_by_direction_have_their_edges_where_they_are_seen_to_end() {
+    // The box is seen on both sides of `ab`, with its start on the right.
+    let ends = |css: &str| {
+        let css = format!("p{{direction:rtl;width:200px}} s{{direction:ltr;{css}}}");
+        let texts = texts(&css, "<p>ab<s>cd אב</s>");
+        let left = texts.iter().map(|text| text[0]).fold(f32::INFINITY, f32::min);
+        let right = texts.iter().map(|text| text[0] + text[2]).fold(0.0, f32::max);
+        [left, right]
+    };
+    assert_eq!(ends(""), [130.0, 200.0]);
+    assert_eq!(ends("margin-left:20px"), [130.0, 200.0]);
+    assert_eq!(ends("margin-right:5px"), [125.0, 195.0]);
+}
+
+#[test]
 fn clamped_lines_keep_spaces_that_neither_collapse_nor_hang() {
     let shown = |html: &str| shown_words("p{width:40px;line-clamp:1}", html);
     assert_eq!(shown("<p style=white-space:pre>a  b\nc"), ["a  ", "…"]);

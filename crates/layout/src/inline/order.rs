@@ -171,9 +171,10 @@ struct Boxed {
     /// Whether it starts and ends on this line.
     starts: bool,
     ends: bool,
-    /// The first and the last thing in it, in the order of the text.
+    /// The first thing in it, in the order of the text.
     first: Option<usize>,
-    last: usize,
+    /// The first and the last place where it is seen.
+    seen: [usize; 2],
 }
 
 /// Something that is moved as a whole. Without a piece it is what an empty box
@@ -227,7 +228,6 @@ impl Lines<'_> {
                         add(&mut leaves, &mut boxes, None, 0.0, current, base);
                     }
                     boxes[index].ends = end;
-                    boxes[index].last = leaves.len() - 1;
                     current = boxes[index].parent;
                     add_edge(&mut leaves, &mut boxes, level, current);
                 }
@@ -254,13 +254,17 @@ impl Lines<'_> {
                 children: Vec::new(),
             });
             current = *parent;
-            boxes[index].last = leaves.len() - 1;
         }
         going_on.reverse();
 
         let order = bidi::visual_order(&leaves.iter().map(|leaf| leaf.level).collect::<Vec<_>>());
-        let mut seen = vec![0; leaves.len()];
-        order.iter().enumerate().for_each(|(place, leaf)| seen[*leaf] = place);
+        for (place, leaf) in order.iter().enumerate() {
+            let mut next = leaves[*leaf].parent;
+            while let Some(index) = next {
+                boxes[index].seen = [boxes[index].seen[0].min(place), place];
+                next = boxes[index].parent;
+            }
+        }
         let mut out = Placed { pieces: Vec::new(), gaps: Vec::new(), stack: Vec::new() };
         let mut is_open = vec![false; boxes.len()];
         for (place, leaf) in order.into_iter().enumerate() {
@@ -273,7 +277,7 @@ impl Lines<'_> {
                 next = boxes[index].parent;
             }
             while out.stack.last().is_some_and(|(index, ..)| Some(*index) != next) {
-                out.close(&boxes, &seen, place, &mut is_open);
+                out.close(&boxes, place, &mut is_open);
             }
             for index in path.into_iter().rev() {
                 let Boxed { node, style, .. } = &boxes[index];
@@ -288,7 +292,7 @@ impl Lines<'_> {
             }
         }
         while !out.stack.is_empty() {
-            out.close(&boxes, &seen, seen.len(), &mut is_open);
+            out.close(&boxes, leaves.len(), &mut is_open);
         }
         (out.pieces, out.gaps, going_on)
     }
@@ -296,7 +300,7 @@ impl Lines<'_> {
 
 impl Boxed {
     fn new(node: NodeId, style: Style, parent: Option<usize>, starts: bool) -> Self {
-        Self { node, style, parent, starts, ends: false, first: None, last: 0 }
+        Self { node, style, parent, starts, ends: false, first: None, seen: [usize::MAX, 0] }
     }
 }
 
@@ -342,14 +346,15 @@ struct Placed {
 }
 
 impl Placed {
-    fn close(&mut self, boxes: &[Boxed], seen: &[usize], end: usize, is_open: &mut [bool]) {
+    fn close(&mut self, boxes: &[Boxed], end: usize, is_open: &mut [bool]) {
         let Some((index, at, from)) = self.stack.pop() else { return };
         is_open[index] = false;
-        let Boxed { style, starts, ends, first, last, .. } = &boxes[index];
-        let is_here = |leaf: usize| (from..end).contains(&seen[leaf]);
-        let has_start = *starts && first.is_some_and(is_here);
-        let has_end = *ends && is_here(*last);
-        let [left, right] = if style.rtl { [has_end, has_start] } else { [has_start, has_end] };
+        let Boxed { style, starts, ends, seen, .. } = &boxes[index];
+        // Its edges are where it is seen to start and end, whatever text is there:
+        // <https://drafts.csswg.org/css2/#bidi-box-model>
+        let [on_left, on_right] = if style.rtl { [*ends, *starts] } else { [*starts, *ends] };
+        let left = on_left && (from..end).contains(&seen[0]);
+        let right = on_right && (from..end).contains(&seen[1]);
         if let Piece::Open { start, .. } = &mut self.pieces[at] {
             *start = left;
         }
