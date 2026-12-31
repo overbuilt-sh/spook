@@ -97,6 +97,23 @@ fn assign(vm: &mut Vm, call: &Call) -> JsResult {
             continue;
         }
         let source = vm.to_object(source)?;
+        if let Some(names) = vm.plain_names(source) {
+            let shape = vm.heap[source].shape;
+            for (name, slot) in names {
+                vm.tick()?;
+                let data = &vm.heap[source];
+                let value = if data.shape == shape && !data.slots[slot].is_empty() {
+                    data.slots[slot].get()
+                } else if vm.get_own_property(source, name.into())?.is_some_and(|p| p.flags.enumerable()) {
+                    // A setter of the target changed the source.
+                    vm.get(source, name)?
+                } else {
+                    continue;
+                };
+                vm.set_known(target, name, value)?;
+            }
+            continue;
+        }
         for key in vm.own_keys(source)? {
             vm.tick()?;
             if vm.get_own_property(source, key)?.is_some_and(|p| p.flags.enumerable()) {
@@ -159,6 +176,22 @@ fn define_property(vm: &mut Vm, call: &Call) -> JsResult {
 fn enumerate(vm: &mut Vm, call: &Call, with_keys: bool, with_values: bool) -> JsResult {
     let object = vm.to_object(call.arg(vm, 0))?;
     let mut list = Vec::new();
+    if let Some(names) = vm.plain_names(object) {
+        list.reserve(names.len());
+        for (name, slot) in names {
+            vm.tick()?;
+            let value = vm.heap[object].slots[slot].get();
+            list.push(match (with_keys, with_values) {
+                (true, false) => vm.heap.key_value(name.into()),
+                (false, _) => value,
+                (true, true) => {
+                    let name = vm.heap.key_value(name.into());
+                    vm.new_array(vec![name, value]).into()
+                }
+            });
+        }
+        return Ok(vm.new_array(list).into());
+    }
     for key in vm.own_keys(object)? {
         vm.tick()?;
         if vm.heap.is_symbol(key) || !vm.get_own_property(object, key)?.is_some_and(|p| p.flags.enumerable())

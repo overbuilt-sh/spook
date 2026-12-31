@@ -356,6 +356,65 @@ fn iterators_come_in_groups() {
 }
 
 #[test]
+fn own_properties_are_listed_and_copied() {
+    check(&[
+        (
+            "const o = { b: 1, a: 2, c: 3 }; delete o.a; o.a = 4; [Object.keys(o), Object.values(o), Object.entries(o)].join(';')",
+            "b,c,a;1,3,4;b,1,c,3,a,4",
+        ),
+        ("const o = { a: 1, 2: 'two', 1: 'one' }; Object.entries(o).join(';')", "1,one;2,two;a,1"),
+        ("const o = { a: 1, get b() { return this.a + 1 } }; Object.entries(o).join(';')", "a,1;b,2"),
+        (
+            "const o = { a: 1, get b() { delete this.c; return 2 }, c: 3 }; Object.keys(o) + ';' + Object.values(o)",
+            "a,b,c;1,2",
+        ),
+        (
+            "const o = { a: 1, b: 2 }; Object.defineProperty(o, 'a', { enumerable: false }); Object.keys(o) + ';' + Object.keys({ ...o }) + ';' + Object.keys(Object.assign({}, o))",
+            "b;b;b",
+        ),
+        (
+            "const s = Symbol(), o = { [s]: 1, a: 2 }; Object.keys(o).length + ',' + Object.assign({}, o)[s] + ',' + (({ a, ...rest }) => rest[s])(o)",
+            "1,1,1",
+        ),
+        (
+            "class A { #p = 1; q = 2; static has(o) { return #p in o } } const o = Object.assign({}, new A()); [Object.keys(new A()), Object.keys(o), A.has(o)].join(';')",
+            "q;q;false",
+        ),
+        ("const { a, ...rest } = { a: 1, b: 2, c: 3 }; JSON.stringify(rest)", r#"{"b":2,"c":3}"#),
+        // Setters of the target that change the source.
+        (
+            "const from = { a: 1, b: 2, c: 3 }; const to = { set a(v) { delete from.b; from.c = 4 } }; Object.assign(to, from); [to.b, to.c].join()",
+            ",4",
+        ),
+        (
+            "const from = { a: 1, b: 2 }; const to = { set a(v) { Object.defineProperty(from, 'b', { get: () => 'got' }) } }; Object.assign(to, from).b",
+            "got",
+        ),
+        (
+            "const from = { a: 1, b: 2 }; const to = { set a(v) { from.b = 5; from.d = 6 } }; Object.assign(to, from); [to.b, to.d].join()",
+            "5,",
+        ),
+        (
+            "let seen = []; const to = Object.create({ set x(v) { seen.push(v) } }); for (const x of [1, 2, 3]) Object.assign(to, { x }); seen + ';' + Object.keys(to)",
+            "1,2,3;",
+        ),
+        (
+            "'use strict'; Object.assign(Object.freeze({ a: 1 }), { a: 2 })",
+            "throws TypeError: Cannot assign to read only property 'a' of [object Object]",
+        ),
+        (
+            "const make = () => ({ a: 1 }); Object.assign(make(), { b: 2 }); const p = Object.preventExtensions(make()); try { Object.assign(p, { b: 2 }) } catch (e) { e.name + ('b' in p) }",
+            "TypeErrorfalse",
+        ),
+        ("const o = Object.assign([1, 2], { length: 1, x: 3 }); [o.length, o, o.x].join(';')", "1;1;3"),
+        (
+            "const o = {}; for (let i = 0; i < 100; i++) Object.assign(o, { ['k' + i]: i, last: i }); [Object.keys(o).length, o.k99, o.last].join()",
+            "101,99,99",
+        ),
+    ]);
+}
+
+#[test]
 fn promises_are_combined_by_name() {
     check(&[
         ("Promise.allKeyed({ b: 1, a: Promise.resolve(2) }).then(JSON.stringify)", r#"{"b":1,"a":2}"#),

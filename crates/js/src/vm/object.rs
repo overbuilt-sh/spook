@@ -1207,6 +1207,31 @@ impl Vm {
         Ok(self.heap.new_object(Some(prototype), kind))
     }
 
+    /// The names of an object's own properties with their slots, if all are
+    /// enumerable values under strings, so that reading them runs no script.
+    pub(crate) fn plain_names(&self, object: ObjectId) -> Option<Vec<(crate::heap::Atom, usize)>> {
+        let data = &self.heap[object];
+        if !matches!(data.kind, Kind::Ordinary) || !data.elements.is_empty() {
+            return None;
+        }
+        let entries = &self.heap.shapes[data.shape].entries;
+        let mut names = Vec::with_capacity(entries.len());
+        for (slot, (name, flags)) in entries.iter().enumerate() {
+            // It was deleted.
+            let Some(name) = *name else { continue };
+            match self.heap[name].kind {
+                AtomKind::Private => {}
+                AtomKind::String
+                    if flags.enumerable() && !flags.is_accessor() && !data.slots[slot].is_empty() =>
+                {
+                    names.push((name, slot));
+                }
+                _ => return None,
+            }
+        }
+        Some(names)
+    }
+
     /// `CopyDataProperties`
     pub(crate) fn copy_properties(
         &mut self,
@@ -1219,6 +1244,16 @@ impl Vm {
         }
         let source = self.to_object(source)?;
         if excluded.is_empty() && self.heap.copy_layout(target, source) {
+            return Ok(());
+        }
+        if let Some(names) = self.plain_names(source) {
+            for (name, slot) in names {
+                self.tick()?;
+                if !excluded.contains(&PropertyKey::Atom(name)) {
+                    let value = self.heap[source].slots[slot].get();
+                    self.create_property_or_throw(target, name, value)?;
+                }
+            }
             return Ok(());
         }
         for key in self.own_keys(source)? {

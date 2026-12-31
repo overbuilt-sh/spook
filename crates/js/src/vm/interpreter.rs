@@ -850,6 +850,19 @@ impl Vm {
         self.get_at_site(value, &Site { key, cache: Cell::new(Cache::EMPTY) })
     }
 
+    /// Writes a property like [`Self::set`], with what is known about the shape.
+    pub(crate) fn set_known(&mut self, object: ObjectId, key: Atom, value: Value) -> JsResult<()> {
+        let shape = self.heap[object].shape;
+        if !self.heap.shapes[shape].is_shared {
+            return self.set(object, key, value);
+        }
+        let site = Site { key, cache: Cell::new(Cache::EMPTY) };
+        if self.cached_set(Packed::object(object), &site, value.into()) {
+            return Ok(());
+        }
+        self.set_at_site(object.into(), &site, value, true)
+    }
+
     pub(crate) fn get_at_site(&mut self, value: Value, site: &Site) -> JsResult {
         let key = site.key;
         if let Value::String(string) = value
