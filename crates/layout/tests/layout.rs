@@ -4229,8 +4229,12 @@ fn columns_of_grids_follow_boxes_that_got_wider_with_their_rows() {
     assert_eq!(across(tall, "<img style='align-self:stretch'>"), [200.0, 100.0]);
     assert_eq!(across(tall, "<div style='aspect-ratio:1;height:100%'></div>"), [100.0, 100.0]);
     // The row is as high as the first column was wide, which then grows once.
-    let first = "<div style='aspect-ratio:1'><p style='width:50px'></p></div>";
+    let first = "<div style='aspect-ratio:1;align-self:stretch'><p style='width:50px'></p></div>";
     assert_eq!(across("width:400px", first), [237.5, 162.5]);
+    // Boxes with a ratio only stretch if they are told to, so rows are nothing
+    // to them otherwise: <https://drafts.csswg.org/css-grid/#grid-item-sizing>
+    let first = "<div style='aspect-ratio:1'><p style='width:50px'></p></div>";
+    assert_eq!(across("width:400px", first), [175.0, 225.0]);
 }
 
 #[test]
