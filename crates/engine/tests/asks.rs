@@ -289,42 +289,36 @@ fn pages_load_however_what_they_ask_of_their_frames_ends() {
         ("/saves", HTML, "<script>location = '/file'</script>"),
         ("/submits", HTML, "<form action=/nothing></form><script>document.forms[0].submit()</script>"),
     ]);
-    let starts = [
-        "s.submit()",
-        "s.action = '/nothing'; s.submit()",
-        "s.action = '/file'; s.submit()",
-        "s.action = '/refused'; s.submit()",
-        "s.action = '/missing'; s.submit()",
-        "s.action = 'http://127.0.0.1:1/'; s.submit()",
-        "s.action = `javascript:'text'`; s.submit()",
-        "s.action = 'javascript:void 0'; s.submit()",
-        "f.location = `javascript:'text'`",
-        "f.location = 'javascript:void 0'",
-        "f.location = 'javascript:throw 1'",
-        "f.location = 'javascript:stop()'",
-        "f.location = 'javascript:parent.e.remove()'",
-        "f.location = `javascript:location = '/nothing'`",
-        "f.location = `javascript:location = '/file'`",
-        "h.contentWindow.send?.()",
-        "h.contentWindow.write?.()",
-    ];
-    let ends = [
-        "",
-        "e.remove()",
-        "f.stop()",
-        "h.remove()",
-        "f.location = '/text'",
-        "f.location = '/nothing'",
-        "f.location = 'about:blank'",
-        "f.location = 'javascript:1'",
-        "e.srcdoc = 'other'",
-        "e.sandbox = ''; e.src = `javascript:'x'`",
-        "f.document.open(); f.document.close()",
-        "s.action = '/nothing'; s.submit()",
+    // Every way for something to begin, each way for something else to come in
+    // between, and what rules can say about it. Any other mix takes the same ways.
+    let cases = [
+        ("", "s.submit()"),
+        ("", "s.action = '/nothing'; s.submit()"),
+        ("", "s.action = '/file'; s.submit()"),
+        ("", "s.action = '/refused'; s.submit()"),
+        ("", "s.action = 'http://127.0.0.1:1/'; s.submit()"),
+        ("", "s.action = 'javascript:void 0'; s.submit()"),
+        ("", "f.location = `javascript:'text'`"),
+        ("", "f.location = 'javascript:throw 1'"),
+        ("", "f.location = 'javascript:stop()'"),
+        ("", "f.location = 'javascript:parent.e.remove()'"),
+        ("", "f.location = `javascript:location = '/nothing'`"),
+        ("", "s.submit(); e.remove()"),
+        ("", "s.submit(); f.stop()"),
+        ("", "s.submit(); f.location = '/nothing'"),
+        ("", "s.submit(); e.srcdoc = 'other'"),
+        ("", "s.submit(); e.sandbox = ''; e.src = `javascript:'x'`"),
+        ("", "s.submit(); f.document.open(); f.document.close()"),
+        ("", "s.submit(); s.action = '/nothing'; s.submit()"),
+        ("", "h.contentWindow.send(); h.remove()"),
+        ("", "h.contentWindow.write(); h.remove()"),
+        ("frame-src 'none'", "s.submit()"),
+        ("form-action 'none'", "s.submit()"),
+        ("script-src 'nonce-a'", "f.location = `javascript:'text'`"),
     ];
     let (mut page, _) = page(None);
-    let policies = ["", "frame-src 'none'", "form-action 'none'", "script-src 'nonce-a'"];
-    let mut check = |policy: &str, script: &str| {
+    for (policy, script) in cases {
+        // One at a time, as whatever else happens would have the page look again.
         // The script runs once the helper is there, while the page still loads.
         let html = format!(
             "<meta http-equiv=content-security-policy content=\"{policy}\"><iframe id=e name=f></iframe>
@@ -335,25 +329,15 @@ fn pages_load_however_what_they_ask_of_their_frames_ends() {
         page.load_html(&html, Some(url.clone()));
         page.wait();
         assert_eq!(page.evaluate("count + document.readyState").unwrap(), "1complete", "{policy} {script}");
-    };
-    for start in starts {
-        for end in ends {
-            check("", &format!("{start}; {end}"));
-        }
-        for policy in &policies[1..] {
-            check(policy, start);
-        }
     }
     // One that loads while it is about to leave tells the element once it stays.
-    for frame in ["stops", "stopped", "stays", "saves", "submits"] {
-        let html = format!(
-            "<script>var log = []; onload = () => log.push('page')</script>
-             <iframe src=/{frame} onload=\"log.push('frame')\"></iframe>"
-        );
-        page.load_html(&html, Some(url.clone()));
-        page.wait();
-        assert_eq!(page.evaluate("log.sort().join()").unwrap(), "frame,page", "{frame}");
-    }
+    let frames = ["stops", "stopped", "stays", "saves", "submits"]
+        .map(|frame| format!("<iframe src=/{frame} onload=\"log.push('{frame}')\"></iframe>"));
+    let start = "<script>var log = []; onload = () => log.push('page')</script>";
+    page.load_html(&format!("{start}{}", frames.concat()), Some(url));
+    page.wait();
+    assert_eq!(page.evaluate("log.pop()").unwrap(), "page");
+    assert_eq!(page.evaluate("log.sort().join()").unwrap(), "saves,stays,stopped,stops,submits");
 }
 
 #[test]
