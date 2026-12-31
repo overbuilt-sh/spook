@@ -118,7 +118,17 @@ fn screen(card: &Arc<Card>, window: &Arc<Window>) -> Option<Screen> {
             }
         }
     };
-    Screen::new(card.clone(), window.clone(), before, after)
+    let missed = {
+        let (card, window) = (card.clone(), window.clone());
+        move || {
+            trace::note(format_args!("missed"));
+            // Without the card, it can be shown after all.
+            if card.is_broken() {
+                window.request_redraw();
+            }
+        }
+    };
+    Screen::new(card.clone(), window.clone(), before, after, missed)
 }
 
 impl Output {
@@ -168,7 +178,10 @@ impl Output {
     /// Has the next frame shown as a whole, as others were in front of the window,
     /// and gives memory back while nobody sees it.
     pub fn renew(&mut self, is_hidden: bool) {
-        let Self::Pixels(output) = self else { return };
+        let output = match self {
+            Self::Card(_, screen) => return screen.hide(is_hidden),
+            Self::Pixels(output) => output,
+        };
         output.renewed = None;
         #[cfg(target_os = "macos")]
         if let Some(shared) = output.shared.as_mut().filter(|_| is_hidden) {
