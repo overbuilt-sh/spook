@@ -543,7 +543,8 @@ fn range_slider_native_paint_moves_with_the_value_and_respects_appearance() {
         assert_eq!(pixel(&custom, x, 8), [51, 68, 85]);
     }
     assert_eq!(pixel(&custom, 122, 8), accent);
-    page.click(32.5, 8.0);
+    // It still takes up 16 of the 130 pixels, so its center goes from 8 to 122.
+    page.click(36.5, 8.0);
     assert_eq!(run(&mut page, "q.value"), "25");
     for width in [390.0, 1024.0] {
         page.resize(width, HEIGHT as f32);
