@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long nothing may arrive.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -61,6 +61,8 @@ pub struct Body {
     left: u64,
     /// How long nothing may arrive.
     patience: Duration,
+    /// Since when somebody waits for the next piece, maybe not all the time.
+    waits: Option<Instant>,
     ends_with_connection: bool,
     /// How many bytes there were by now, before they are decompressed.
     pub arrived: Arc<AtomicUsize>,
@@ -74,6 +76,7 @@ impl Body {
             decoders: Vec::new(),
             left: crate::MAX_BODY,
             patience: PATIENCE,
+            waits: None,
             ends_with_connection,
             arrived: Arc::default(),
         }
@@ -96,11 +99,15 @@ impl Body {
         self.decoders = Decoder::all(header, self.left, dictionary);
     }
 
-    /// The next piece, or `None` at the end.
+    /// The next piece, or `None` at the end. Nothing is lost if this is dropped
+    /// before there is one.
     pub async fn next(&mut self) -> Result<Option<Bytes>, Error> {
         loop {
             let Some(incoming) = &mut self.incoming else { return Ok(None) };
-            let next = tokio::time::timeout(self.patience, poll_fn(|cx| poll(incoming, cx))).await;
+            let waited = self.waits.get_or_insert_with(Instant::now).elapsed();
+            let patience = self.patience.saturating_sub(waited);
+            let next = tokio::time::timeout(patience, poll_fn(|cx| poll(incoming, cx))).await;
+            self.waits = None;
             let bytes = match next.map_err(|_| Error::Network("the server stopped answering".into()))? {
                 Next::Data(bytes) => bytes,
                 // Many servers do not say goodbye when they are done.

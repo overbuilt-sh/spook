@@ -15,7 +15,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 
 /// What a browser session loads with. Everything in here is shared by those
@@ -183,8 +183,12 @@ impl Content {
     }
 }
 
+/// How long a [`Reader`] waits before it asks whether to go on.
+const LOOK: Duration = Duration::from_millis(500);
+
 /// Reads a body on another thread than the one that it arrives on. More only
-/// comes once somebody wants it.
+/// comes once somebody wants it. While nothing arrives, reading is interrupted
+/// now and then, so that whoever reads can stop.
 struct Reader {
     content: Content,
     piece: Bytes,
@@ -193,10 +197,12 @@ struct Reader {
 impl io::Read for Reader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         while self.piece.is_empty() {
-            match runtime().block_on(self.content.next()) {
-                Ok(Some(piece)) => self.piece = piece,
-                Ok(None) => return Ok(0),
-                Err(error) => return Err(io::Error::other(error.to_string())),
+            let next = async { tokio::time::timeout(LOOK, self.content.next()).await };
+            match runtime().block_on(next) {
+                Ok(Ok(Some(piece))) => self.piece = piece,
+                Ok(Ok(None)) => return Ok(0),
+                Ok(Err(error)) => return Err(io::Error::other(error.to_string())),
+                Err(_) => return Err(io::ErrorKind::Interrupted.into()),
             }
         }
         let count = self.piece.len().min(buffer.len());

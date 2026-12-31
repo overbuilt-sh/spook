@@ -388,6 +388,39 @@ fn files_can_be_larger_than_other_answers() {
 }
 
 #[test]
+fn whoever_saves_a_file_can_stop_while_the_server_sends_nothing() {
+    let (url, _) = serve(|head, _, stream| {
+        if !head.starts_with("GET /file") {
+            return send(stream, HELLO);
+        }
+        send(stream, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf");
+        // This is there until the other side hangs up.
+        stream.read(&mut [0]).is_err()
+    });
+    let client = Client::default();
+    // As many as there can be connections to a server.
+    let files: Vec<_> = (0..6)
+        .map(|n| {
+            let url = url.join(&format!("file{n}")).unwrap();
+            let request = Request { files: Files::Always, ..Request::get(url, None) };
+            client.fetch(&request).unwrap().rest.unwrap().take().unwrap()
+        })
+        .collect();
+    for mut file in files {
+        let mut half = [0; 4];
+        file.read_exact(&mut half).unwrap();
+        assert_eq!(&half, b"half");
+        let start = Instant::now();
+        assert_eq!(file.read(&mut half).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+    // All of them are dropped by now.
+    let start = Instant::now();
+    assert_eq!(get(&client, &url).body, b"hello");
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
 fn logins_go_to_their_origin_only() {
     let (url, seen) = serve(|_, _, stream| send(stream, HELLO));
     let (other, others) = serve(|_, _, stream| send(stream, HELLO));

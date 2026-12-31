@@ -196,8 +196,8 @@ impl Downloads {
         self.list.iter().filter(|item| ids.contains(&item.id)).collect()
     }
 
-    /// Also removes what is there of it, as its thread may wait for the server
-    /// until the browser ends.
+    /// Also removes what is there of it, as its thread may still wait for the
+    /// server when the browser ends.
     pub fn stop(&self, id: DownloadId) {
         if let Some(item) = self.get(id).filter(|item| item.is_running()) {
             let mut part = lock(&item.shared.part);
@@ -291,15 +291,17 @@ fn save(
     let mut buffer = vec![0; 128 * 1024];
     let mut received = 0;
     loop {
-        let count = match body.read(&mut buffer) {
+        let read = body.read(&mut buffer);
+        // Its connection is free for others as soon as this lets go of it.
+        if progress.is_stopped.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
+        let count = match read {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
-        if progress.is_stopped.load(Ordering::Relaxed) {
-            return Err(stopped());
-        }
         file.write_all(&buffer[..count])?;
         received += count as u64;
         progress.received.store(received, Ordering::Relaxed);
@@ -466,6 +468,34 @@ mod tests {
             assert!(names(&directory).is_empty(), "{is_forgotten}");
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn what_is_stopped_lets_go_of_a_server_that_sends_nothing() {
+        /// Like answers from the network of which nothing arrives.
+        struct Quiet(std::sync::mpsc::Sender<()>);
+        impl Read for Quiet {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(1));
+                Err(ErrorKind::Interrupted.into())
+            }
+        }
+        impl Drop for Quiet {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let directory = directory("quiet");
+        let mut downloads = Downloads::default();
+        let (goes, gone) = std::sync::mpsc::channel();
+        let body = download("quiet", None, Quiet(goes));
+        downloads.start(body, directory.clone(), Whose::Space(0), Arc::new(|| {}));
+        assert!(gone.recv_timeout(Duration::from_millis(50)).is_err());
+        assert!(downloads.list[0].is_running());
+        downloads.stop(downloads.list[0].id);
+        gone.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(downloads.list[0].status(), Status::Stopped);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
