@@ -2610,3 +2610,22 @@ fn names_of_fonts_have_quotes_only_if_they_need_them() {
         assert_eq!(style.value_text("font-family").as_deref(), Some(expected), "{value}");
     }
 }
+
+#[test]
+fn pages_can_use_the_fonts_of_the_system() {
+    let names = ["font-size", "font-family", "font-style", "font-weight", "line-height"];
+    for (value, expected) in [
+        ("caption", "13px system-ui normal 400 normal"),
+        ("Status-Bar", "11px system-ui normal 400 normal"),
+        // These are not valid.
+        ("bold menu", "20px x italic 700 30px"),
+        ("20px", "20px x italic 700 30px"),
+    ] {
+        let style = style_of(&format!("p {{ font: italic bold 20px/30px x; font: {value} }}"), "<p id=t>");
+        let texts = names.map(|name| style.value_text(name).unwrap());
+        assert_eq!(texts.join(" "), expected, "{value}");
+    }
+    // A font can have such a name, too.
+    let style = style_of("p { font: 20px menu }", "<p id=t>");
+    assert_eq!(style.value_text("font-family").as_deref(), Some("menu"));
+}

@@ -45,7 +45,7 @@ use super::{
 use crate::cascade::{is_valid, waits, with_counts};
 use crate::corners;
 use crate::cssom::write_tokens;
-use crate::syntax::{Cursor, Token};
+use crate::syntax::{Cursor, Token, tokenize};
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -2980,9 +2980,25 @@ fn font_variant(mut cursor: Cursor) -> Parsed {
     )
 }
 
+/// The fonts of parts of the system, with their sizes on a Mac.
+const SYSTEM_FONTS: [(&str, f32); 6] = [
+    ("caption", 13.0),
+    ("icon", 13.0),
+    ("menu", 13.0),
+    ("message-box", 13.0),
+    ("small-caption", 11.0),
+    ("status-bar", 11.0),
+];
+
 fn font(mut cursor: Cursor) -> Parsed {
     let (mut style, mut weight, mut caps) = (Value::Initial, Value::Initial, Value::Initial);
     let mut stretch = Value::Initial;
+    cursor.trim();
+    if let [Token::Ident(word)] = cursor.tokens()
+        && let Some((_, size)) = SYSTEM_FONTS.iter().find(|(name, _)| word.eq_ignore_ascii_case(name))
+    {
+        return font(Cursor::new(&tokenize(&format!("{size}px system-ui"))));
+    }
     let size = loop {
         cursor.skip_whitespace();
         if keyword(&mut cursor, &[("normal", Value::Initial)]).is_some() {
