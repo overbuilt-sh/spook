@@ -5214,6 +5214,8 @@ impl Embedder for View {
                 "picker-icon" => parts.and_then(|p| p.picker_icon.clone()),
                 "checkmark" => parts.and_then(|p| p.checkmark.clone()),
                 "placeholder" | "-webkit-input-placeholder" => parts.and_then(|p| p.placeholder.clone()),
+                "-webkit-slider-runnable-track" => parts.and_then(|p| p.slider_track.clone()),
+                "-webkit-slider-thumb" => parts.and_then(|p| p.slider_thumb.clone()),
                 "file-selector-button" | "-webkit-file-upload-button" => {
                     parts.and_then(|p| p.file_button.clone())
                 }

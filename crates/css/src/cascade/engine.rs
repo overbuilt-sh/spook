@@ -1418,6 +1418,7 @@ impl StyleEngine {
 
         let cue_defaults = std::cell::OnceCell::new();
         let marker_defaults = std::cell::OnceCell::new();
+        let slider_defaults = std::cell::OnceCell::new();
         let mut rules: Vec<super::cue::Rule> = Vec::new();
         type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
         let mut classes: Vec<CueRules<'_>> = Vec::new();
@@ -1552,6 +1553,12 @@ impl StyleEngine {
                 }
                 if matched.is_empty() {
                     return None;
+                }
+                if matches!(part, PseudoElement::SliderTrack | PseudoElement::SliderThumb) {
+                    let ua = key(Origin::UserAgent, false, 0, false, 0, Specificity::default(), 0);
+                    let defaults = slider_defaults.get_or_init(|| SLIDER_DEFAULTS);
+                    let count = if *part == PseudoElement::SliderThumb { 3 } else { 2 };
+                    matched.extend(defaults.iter().take(count).map(|d| (ua, d)));
                 }
                 // Those of list items are among the rules, as most markers are.
                 if *part == PseudoElement::Marker && !element.is_html("li") {
@@ -2024,7 +2031,7 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 17] = [
+pub const PARTS: [PseudoElement; 19] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
@@ -2042,6 +2049,8 @@ pub const PARTS: [PseudoElement; 17] = [
     PseudoElement::CurrentColumnMarker,
     PseudoElement::Cue,
     PseudoElement::FileButton,
+    PseudoElement::SliderTrack,
+    PseudoElement::SliderThumb,
 ];
 
 /// Where that is in [`PARTS`].
@@ -2202,6 +2211,29 @@ fn inherit_past_line(line: &mut ComputedStyle, matched: &[(Key, &Declaration)], 
     }
 }
 
+/// What the parts of a slider look like if the page has rules for them. The last
+/// one is only for the thumb.
+const SLIDER_DEFAULTS: [Declaration; 3] = [
+    Declaration {
+        property: Longhand::Display,
+        value: Value::Display(Display::Block),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::BoxSizing,
+        value: Value::BorderBox(true),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::Appearance,
+        value: Value::Appearance("auto"),
+        important: false,
+        logical: false,
+    },
+];
+
 const CUE_DEFAULTS: [Declaration; 6] = [
     Declaration {
         property: Longhand::WhiteSpaceCollapse,
@@ -2270,6 +2302,8 @@ impl Parts {
             current_column_marker,
             cue,
             file_button,
+            slider_track,
+            slider_thumb,
         ] = styles;
         let parts = Self {
             before,
@@ -2285,6 +2319,8 @@ impl Parts {
             picker_icon,
             checkmark,
             file_button,
+            slider_track,
+            slider_thumb,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -2314,6 +2350,8 @@ impl Parts {
             PseudoElement::PickerIcon => self.picker_icon.as_ref(),
             PseudoElement::Checkmark => self.checkmark.as_ref(),
             PseudoElement::FileButton => self.file_button.as_ref(),
+            PseudoElement::SliderTrack => self.slider_track.as_ref(),
+            PseudoElement::SliderThumb => self.slider_thumb.as_ref(),
             PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
             PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
             PseudoElement::ColumnMarker => self.column_marker.as_ref(),

@@ -688,7 +688,11 @@ impl Layout<'_> {
             None => proportion
                 .filter(|_| !space.ignore_height)
                 .map(|proportion| proportion.down(width))
-                .or_else(|| node.control.map(|[_, height]| height * style.scale)),
+                .or_else(|| {
+                    // A slider that the page describes is as high as what is in it.
+                    let is_filled = matches!(&node.content, BoxContent::Blocks(boxes) if !boxes.is_empty());
+                    node.control.filter(|_| !is_filled).map(|[_, height]| height * style.scale)
+                }),
         };
         // The height of the content may be a limit, which pictures know already.
         let is_picture = node.replaced.is_some();
@@ -920,7 +924,8 @@ impl Layout<'_> {
         }
         let width = contents.width.filter(|_| is_formula).unwrap_or(width - contents.removed);
         let before_alignment = contents.first_baseline;
-        if node.is_centered && contents.height < height {
+        // The thumb of a slider can be higher than the slider.
+        if node.is_centered && (contents.height < height || node.control.is_some()) {
             // https://html.spec.whatwg.org/multipage/rendering.html#button-layout
             let offset = (height - contents.height) / 2.0;
             move_down(contents, offset);

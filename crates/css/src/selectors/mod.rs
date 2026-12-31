@@ -221,6 +221,9 @@ pub enum PseudoElement {
     Checkmark,
     /// The button of an `<input type=file>`.
     FileButton,
+    /// What the thumb of an `<input type=range>` moves on, and the thumb.
+    SliderTrack,
+    SliderThumb,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     /// The same for the text that an address names:

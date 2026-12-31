@@ -304,6 +304,8 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                                 | PseudoElement::Scrollbar
                                 | PseudoElement::SpinButton
                                 | PseudoElement::FileButton
+                                | PseudoElement::SliderTrack
+                                | PseudoElement::SliderThumb
                                 | PseudoElement::Other
                         );
                         // This does not show there yet.
@@ -311,7 +313,9 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                             PseudoElement::TargetText
                             | PseudoElement::Scrollbar
                             | PseudoElement::SpinButton
-                            | PseudoElement::FileButton => PseudoElement::Other,
+                            | PseudoElement::FileButton
+                            | PseudoElement::SliderTrack
+                            | PseudoElement::SliderThumb => PseudoElement::Other,
                             element => element,
                         };
                         if !nests || compound.nested.replace(nested).is_some() {
@@ -595,6 +599,8 @@ fn parse_pseudo_element(
             "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
             "file-selector-button" | "-webkit-file-upload-button" if double => PseudoElement::FileButton,
+            "-webkit-slider-runnable-track" if double => PseudoElement::SliderTrack,
+            "-webkit-slider-thumb" if double => PseudoElement::SliderThumb,
             "backdrop" | "search-text" | "spelling-error" | "grammar-error" if double => PseudoElement::Other,
             "-webkit-scrollbar" if double => PseudoElement::Scrollbar,
             "-webkit-inner-spin-button" if double => PseudoElement::SpinButton,

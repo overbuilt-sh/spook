@@ -518,6 +518,9 @@ pub struct Parts {
     pub checkmark: Option<Rc<ComputedStyle>>,
     /// Only of an `<input type=file>`.
     pub file_button: Option<Rc<ComputedStyle>>,
+    /// Only of an `<input type=range>`.
+    pub slider_track: Option<Rc<ComputedStyle>>,
+    pub slider_thumb: Option<Rc<ComputedStyle>>,
     pub scroll_marker: Option<Rc<ComputedStyle>>,
     pub scroll_marker_group: Option<Rc<ComputedStyle>>,
     pub column_marker: Option<Rc<ComputedStyle>>,
@@ -991,6 +994,24 @@ impl ComputedStyle {
             Color { a: self.color.a, ..canvas(self.dark)[1] }
         } else {
             self.color
+        }
+    }
+
+    /// The track and the thumb of a slider, as far as they look like the page says.
+    /// A thumb has to have `appearance: none` for that, as in other browsers.
+    pub fn slider_parts(&self) -> [Option<&Rc<Self>>; 2] {
+        let Some(parts) = self.parts.as_deref() else { return [None; 2] };
+        [parts.slider_track.as_ref(), parts.slider_thumb.as_ref().filter(|thumb| !thumb.appearance)]
+    }
+
+    /// The colors of the track and the thumb of a slider that looks like usual.
+    pub fn slider_colors(&self, disabled: bool) -> [Color; 2] {
+        let accent = |usual| self.accent().unwrap_or(usual);
+        match (self.dark, disabled) {
+            (false, false) => [Color::rgb(195, 199, 205), accent(Color::rgb(0, 117, 255))],
+            (true, false) => [Color::rgb(100, 105, 113), accent(Color::rgb(100, 174, 255))],
+            (false, true) => [Color::rgb(222, 224, 228), Color::rgb(157, 162, 169)],
+            (true, true) => [Color::rgb(72, 76, 82), Color::rgb(133, 139, 146)],
         }
     }
 
