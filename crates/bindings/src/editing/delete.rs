@@ -8,7 +8,6 @@ use crate::dom::text;
 use icu_properties::{CodePointSetData, props::Emoji};
 use spook_css::Longhand;
 use spook_dom::NodeId;
-use std::collections::HashSet;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// How the selection is deleted.
@@ -776,20 +775,13 @@ impl Editor<'_, '_> {
         if let (Some(first), Some(last)) = (self.merging_block(start.0), self.merging_block(end.0))
             && first != last
         {
-            let contained = self.contained(start, end);
-            // Mentions and the like go with what is around them, but do not move.
-            let gone: HashSet<NodeId> =
-                contained.iter().copied().filter(|node| self.is_in_island(*node)).collect();
-            // Scripts can move them with their line, as in other browsers. Keys leave
-            // what they would not be able to delete.
-            let moves = |n| !self.is_typed && self.is_in_island(n);
+            // Mentions and the like go or move with the line that they are in.
             let locked = |n| {
                 tree.element(n).is_some()
                     && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != Some(host))
-                    && !gone.contains(&n)
-                    && !moves(n)
+                    && !self.is_in_island(n)
             };
-            if contained.into_iter().any(locked) {
+            if self.contained(start, end).into_iter().any(locked) {
                 return false;
             }
             if self.is_ancestor(last, first) {
@@ -844,6 +836,14 @@ impl Editor<'_, '_> {
             }
             (node, offset) = (child, if forward { 0 } else { self.length(child) });
         }
+    }
+
+    /// Where a locked element that a node is in starts or ends, if it is in a
+    /// line of a host. Steps to another line can end up inside of it.
+    pub fn edge_of_island(&self, node: NodeId, host: NodeId, starts: bool) -> Option<Point> {
+        let around = self.inclusive_ancestors(node).into_iter().take_while(|outer| *outer != host);
+        let island = around.filter(|outer| self.is_object(*outer) && self.is_island(*outer)).last()?;
+        self.around(island).map(|[before, after]| if starts { before } else { after })
     }
 
     pub fn delete_backward(&mut self) {
@@ -969,6 +969,8 @@ impl Editor<'_, '_> {
             if self.is_editable(child) && self.is_invisible(child) {
                 self.remove(child);
                 start.1 -= 1;
+            } else if self.is_object(child) && self.is_island(child) {
+                break;
             } else {
                 start = (child, self.length(child));
             }
@@ -1088,6 +1090,8 @@ impl Editor<'_, '_> {
         while let Some(child) = self.child(end.0, end.1) {
             if self.is_editable(child) && self.is_invisible(child) {
                 self.remove(child);
+            } else if self.is_object(child) && self.is_island(child) {
+                break;
             } else {
                 end = (child, 0);
             }
