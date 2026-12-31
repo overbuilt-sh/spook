@@ -3,7 +3,7 @@
 use super::asks::Asks;
 use super::{NavigationKind, Page};
 use crate::network::Signal;
-use spook_bindings::{Errand, NewTab, Post, Tab};
+use spook_bindings::{Errand, NewTab, Post, Spot, Tab};
 use spook_net::policies::isolation::{Opener, separates};
 use spook_net::policies::{Policies, Sandbox};
 use spook_net::{Origin, Url};
@@ -17,7 +17,7 @@ pub struct Tabs {
     /// Another one once the page does not want to be known to those that knew
     /// the one before.
     own: RefCell<Arc<Tab>>,
-    opener: RefCell<Option<Arc<Tab>>>,
+    opener: RefCell<Option<Spot>>,
     /// The page that is shown, or at first the one that opened this.
     last: RefCell<Option<(Opener, Origin)>>,
     is_used: Cell<bool>,
@@ -41,13 +41,13 @@ impl Tabs {
         self.is_on.get().then(|| self.own.borrow().clone())
     }
 
-    pub fn known(&self) -> (Option<Arc<Tab>>, Vec<Arc<Tab>>) {
+    pub fn known(&self) -> (Option<Spot>, Vec<Arc<Tab>>) {
         (self.opener.borrow().clone(), self.opened.borrow().clone())
     }
 
     /// Whether no other page can reach this one, or tell what it does.
     pub fn is_alone(&self) -> bool {
-        self.opener.borrow().as_ref().is_none_or(|tab| tab.is_closed())
+        self.opener.borrow().as_ref().is_none_or(|spot| spot.tab.is_closed())
             && self.knowing.borrow().iter().all(|tab| tab.is_closed())
     }
 
@@ -56,7 +56,7 @@ impl Tabs {
             let mut opened = self.opened.borrow_mut();
             opened.retain(|tab| !tab.is_closed());
             opened.push(new.tab.clone());
-            if new.has_opener {
+            if new.opener.is_some() {
                 let mut knowing = self.knowing.borrow_mut();
                 knowing.retain(|tab| !tab.is_closed());
                 knowing.push(new.tab.clone());
@@ -136,7 +136,7 @@ impl Page {
     /// Makes the page for a tab that this one wants. It goes where it should on
     /// its own, unless the tab was not wanted by the user.
     pub fn open(&mut self, new: &NewTab) -> Self {
-        let opener = self.tabs.own().filter(|_| new.has_opener && new.is_wanted);
+        let opener = new.opener.clone().filter(|_| new.is_wanted);
         let tabs = Rc::new(Tabs {
             own: RefCell::new(new.tab.clone()),
             last: RefCell::new(self.tabs.last.borrow().clone().filter(|_| opener.is_some())),
@@ -151,7 +151,7 @@ impl Page {
             is_on: Cell::default(),
             asks: self.tabs.asks.inherit(),
         });
-        let storage = self.storage.open(new.has_opener);
+        let storage = self.storage.open(new.opener.is_some());
         let mut page = Self::for_tab(
             self.viewport,
             self.fonts.clone(),
