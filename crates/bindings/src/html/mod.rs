@@ -201,7 +201,7 @@ fn connected(cx: &mut Cx, node: NodeId) {
     sheet_instruction(cx, node);
     autofocus::connected(cx, node);
     match shared_name(cx, node).as_str() {
-        "" | "input" if is_image(cx, node) => loads::image_changed(cx, node),
+        "" | "input" if is_image(cx, node) => loads::image_connected(cx, node),
         "" if cx.world.document.borrow().element(node).is_some_and(loads::uses_document) => {
             loads::image_changed(cx, node)
         }
