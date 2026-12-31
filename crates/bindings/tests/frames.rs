@@ -71,6 +71,34 @@ fn objects_can_hold_documents() {
 }
 
 #[test]
+fn embeds_can_hold_documents() {
+    let mut page = Page::new(
+        "<script>const log = e => console.log(e.type, e.target.id);
+            document.addEventListener('load', log, true); document.addEventListener('error', log, true)</script>
+         <embed id=a name=one src=child.html>
+         <embed id=b src=child><embed id=c src=missing>
+         <object data=child.html id=d><embed id=hidden src=child.html></object>
+         <object type=text/html data=missing id=e><embed id=instead src=child.html></object>
+         <video><embed id=film src=child.html></video>
+         <embed id=f src='javascript:console.log(1)'><embed id=g>",
+        &[("child.html", "<title>Child</title>"), ("child", "<title>Other</title>")],
+    );
+    let mut log: Vec<_> = page.log().lines().map(str::to_owned).collect();
+    log.sort();
+    assert_eq!(log, ["error e", "load a", "load b", "load c", "load d", "load instead"]);
+    assert_eq!(
+        page.eval("[a, b, hidden, instead, film, f, g].map(e => e.getSVGDocument()?.title ?? 'none').join()"),
+        "Child,Other,none,Child,none,none,none"
+    );
+    assert_eq!(page.eval("one === frames[0] && one.frameElement === a && frames.length"), "5");
+    // It is still the same window after it went elsewhere.
+    assert_eq!(page.run("w = one; a.name = 'two'; a.src = 'child'"), "load a");
+    assert_eq!(page.eval("[w === two, w.document.title, w.name].join()"), "true,Other,two");
+    page.run("a.removeAttribute('src')");
+    assert_eq!(page.eval("[w.closed, frames.length].join()"), "true,4");
+}
+
+#[test]
 fn nobody_can_replace_what_a_window_and_its_location_are() {
     let mut page = Page::new("<iframe id=a></iframe>", &[]);
     let log = page.run(
@@ -1307,6 +1335,38 @@ fn windows_have_what_is_in_them_by_name() {
 }
 
 #[test]
+fn windows_have_elements_by_name_exactly_while_those_are_there() {
+    let mut page = Page::new("<div id=place></div><p id=old></p>", &[]);
+    let script = "const p = document.querySelector('p'), log = [];
+        // The same place in the code asks every time.
+        const look = () => { try { return found === p } catch (error) { return error.name } };
+        const step = change => { change(); log.push(look()) };
+        step(() => {});
+        step(() => p.id = 'found');
+        step(() => place.moveBefore(p, null));
+        step(() => p.remove());
+        step(() => place.append(p));
+        step(() => p.id = 'other');
+        step(() => p.setAttribute('id', 'found'));
+        // Many of them, of which most are gone again, change nothing.
+        step(() => {
+            for (let i = 0; i < 3000; i++) {
+                const other = document.createElement('b');
+                other.id = i % 2 ? 'found' : 'b' + i;
+                place.append(other);
+                other.remove();
+            }
+        });
+        step(() => document.body.innerHTML = '');
+        step(() => document.body.append(p));
+        console.log(log.join())";
+    assert_eq!(
+        page.run(script),
+        "ReferenceError,true,true,ReferenceError,true,ReferenceError,true,true,ReferenceError,true"
+    );
+}
+
+#[test]
 fn windows_stop_going_elsewhere() {
     let markup = "<script>const add = () => { const f = document.createElement('iframe'); f.src = 'child.html';
             document.body.append(f); return f.contentWindow }; onload = () => {
@@ -1391,7 +1451,7 @@ fn frames_made_with_a_script_address_load_once_it_ran() {
     let addresses =
         ["'text'", "''", "void parent.log.push('ran')", "1", "new String('x')", "{", "'a%2525' // # ? %0a"];
     let mut markup = String::from(
-        "<script>var log = [], texts; const read = () => [...frames].map(w => w.document.body.textContent).join('|');
+        "<script>var log = [], texts; const read = () => Array.from(frames, w => w.document.body.textContent).join('|');
          onload = () => { log.push('page'); texts = read() }</script>",
     );
     for (name, address) in addresses.iter().enumerate() {
@@ -1414,16 +1474,15 @@ fn frames_made_with_a_script_address_load_once_it_ran() {
 
 #[test]
 fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
-    for (policy, expected) in [
-        ("unsafe-url", "https://example.org/dir/page.html"),
-        ("origin", "https://example.org/"),
-        ("no-referrer", ""),
-    ] {
+    // The test server tells every document the whole address, as policies are for
+    // the network to apply. Asking again would give each of them something else.
+    for policy in ["unsafe-url", "origin", "no-referrer"] {
         let markup = format!("<meta name=referrer content={policy}><iframe src=child.html></iframe>");
         let mut page = Page::new(&markup, &[("child.html", "old")]);
+        assert_eq!(page.eval("frames[0].document.referrer"), "https://example.org/dir/page.html");
         page.run("history.replaceState(null, '', 'moved.html'); frames[0].location = `javascript:'new'`");
         let state = "[frames[0].document.body.textContent, frames[0].document.referrer].join()";
-        assert_eq!(page.eval(state), format!("new,{expected}"), "{policy}");
+        assert_eq!(page.eval(state), "new,https://example.org/dir/page.html", "{policy}");
     }
 }
 

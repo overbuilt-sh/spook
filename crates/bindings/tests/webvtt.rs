@@ -125,6 +125,14 @@ fn cue_annotations_distinguish_tag_delimiters_from_decoded_whitespace() {
 }
 
 #[test]
+fn a_cue_without_text_has_an_empty_one() {
+    let script = "const nodes = new VTTCue(0, 0, '').getCueAsHTML().childNodes;
+        console.log(nodes.length, nodes[0] instanceof Text, nodes[0].data === '', nodes[0].ownerDocument === document,
+            new VTTCue(0, 0, 'a').getCueAsHTML().childNodes.length)";
+    assert_eq!(Page::new("", &[]).run(script), "1 true true true 1");
+}
+
+#[test]
 fn a_cue_keeps_its_document_on_another_windows_track() {
     let script = "const frame = document.querySelector('iframe'), from = frame.contentWindow;
         const track = document.createElement('video').addTextTrack('captions');

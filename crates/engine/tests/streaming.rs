@@ -2380,3 +2380,36 @@ fn idle_time_ends() {
     page.load_html(&format!("<script>{script}</script>"), None);
     wait_for(&mut page, |page| page.title() == "true");
 }
+
+#[test]
+fn images_keep_what_they_chose_when_addresses_become_relative_to_something_else() {
+    let changes = [
+        ("", "history.pushState(1, '', '/b/page')"),
+        ("<base href='/a/'>", "document.querySelector('base').href = '/b/'"),
+        ("<base href='/a/'>", "document.querySelector('base').remove(); history.pushState(1, '', '/b/')"),
+        ("", "document.head.innerHTML = '<base href=/b/>'"),
+    ];
+    for (head, change) in changes {
+        let server = serve("");
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><head>{head}</head><img id=near src=one><img id=set srcset='two 1x'>
+             <div style='height:5000px'></div><img id=far src=three loading=lazy>
+             <script>let failed = []; for (const i of document.images) i.onerror = () => failed.push(i.id)</script>"
+        );
+        page.load_html(&html, Some(server.url.join("a/page").unwrap()));
+        wait_for(&mut page, |page| run(page, "failed.length") == "2");
+        run(&mut page, change);
+        page.wait();
+        page.scroll_to(4500.0);
+        wait_for(&mut page, |page| run(page, "failed.join()").ends_with("far"));
+        let addresses = "[...document.images].map(i => new URL(i.currentSrc).pathname).join()";
+        assert_eq!(run(&mut page, addresses), "/a/one,/a/two,/a/three", "{change}");
+        assert!(!server.seen.lock().unwrap().iter().any(|path| path.starts_with("/b/")), "{change}");
+        // Asking again uses the new addresses, as does `src`.
+        assert_eq!(run(&mut page, "new URL(near.src).pathname"), "/b/one", "{change}");
+        run(&mut page, "near.src = 'one'");
+        wait_for(&mut page, |_| server.has_seen("/b/one"));
+        assert_eq!(run(&mut page, addresses), "/b/one,/a/two,/a/three", "{change}");
+    }
+}

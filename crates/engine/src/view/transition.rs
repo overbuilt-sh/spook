@@ -78,7 +78,7 @@ struct PictureTree<'a> {
     has_foreign: bool,
 }
 
-fn moved([x, y]: [f32; 2]) -> DisplayItem {
+pub(super) fn moved([x, y]: [f32; 2]) -> DisplayItem {
     DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, x, y])
 }
 

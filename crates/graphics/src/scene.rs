@@ -71,6 +71,12 @@ impl Snapshot {
         DisplayItem::Image { bitmap: self.bitmap.clone(), rect, tiling: crate::Tiling::once(rect) }
     }
 
+    /// The same pixels somewhere else.
+    pub fn moved(&self, [x, y]: [f32; 2]) -> Self {
+        let [left, top, width, height] = self.rect;
+        Self { bitmap: self.bitmap.clone(), rect: [left + x, top + y, width, height] }
+    }
+
     /// How many pixels it keeps.
     pub fn pixels(&self) -> usize {
         self.bitmap.width() as usize * self.bitmap.height() as usize

@@ -162,7 +162,10 @@ pub fn reload(cx: &mut Cx) -> JsResult {
     cx.in_realm(window.realm, |cx| location::reload_with(cx, state));
     if is_waiting(&window, &tracker) {
         window.navigation.upcoming.take();
-        return refuse(cx, "AbortError", "The navigation did not start");
+        // Nothing failed if there is nothing to load again yet.
+        if !location::is_reload_put_off(cx, &window) {
+            return refuse(cx, "AbortError", "The navigation did not start");
+        }
     }
     tracker.result(cx)
 }

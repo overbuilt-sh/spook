@@ -176,7 +176,9 @@ impl Page {
             responsive::plain(element).filter(|_| !responsive::has_choice(&document, node, element))
         };
         let choice = plain.or_else(|| view.picture_choice(node))?;
-        loader::resolve_in(view.encoding.get(), view.base().as_ref(), &choice.address)
+        let base =
+            view.document.borrow().element(node).and_then(loader::picture_base).or_else(|| view.base());
+        loader::resolve_in(view.encoding.get(), base.as_ref(), &choice.address)
     }
 
     /// Why there is an error instead of the page.

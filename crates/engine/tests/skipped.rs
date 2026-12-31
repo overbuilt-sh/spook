@@ -241,6 +241,7 @@ fn moved_boxes_stay_as_near_as_they_were() {
     assert_eq!(page.evaluate(&moved).unwrap(), "1000,100");
     // One that left has to be looked at again.
     page.wait();
-    let left = "s15.scrollIntoView(); s15.remove(); place.append(s15); s15.offsetHeight";
+    // The window has it by name only while it is in the page.
+    let left = "var box = s15; box.scrollIntoView(); box.remove(); place.append(box); s15.offsetHeight";
     assert_eq!(page.evaluate(left).unwrap(), "100");
 }

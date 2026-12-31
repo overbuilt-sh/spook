@@ -712,12 +712,17 @@ fn insert_node(cx: &mut Cx, range: &LiveRange, node: NodeId) -> JsResult<()> {
 /// <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>
 fn rects(cx: &mut Cx) -> JsResult<Vec<Rect>> {
     let range = this(cx)?;
+    Ok(areas(cx, &range))
+}
+
+/// The boxes around what is in a range.
+pub fn areas(cx: &Cx, range: &LiveRange) -> Vec<Rect> {
     let (start, end) = (range.start.get(), range.end.get());
     let nodes: Vec<(NodeId, Option<NodeId>)> = {
         let document = cx.world.document.borrow();
         let edge = |(node, _): Point| is_text(&document, node).then_some((node, None));
         let mut nodes: Vec<_> = edge(start).into_iter().collect();
-        nodes.extend(contained(&document, &range).map(|node| (node, document.parent(node))));
+        nodes.extend(contained(&document, range).map(|node| (node, document.parent(node))));
         nodes.extend(edge(end).filter(|_| start.0 != end.0));
         nodes
     };
@@ -740,7 +745,7 @@ fn rects(cx: &mut Cx) -> JsResult<Vec<Rect>> {
             found.extend(boxes);
         }
     }
-    Ok(found)
+    found
 }
 
 // Ranges follow changes of the tree.

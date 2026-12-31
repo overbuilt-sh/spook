@@ -6,6 +6,7 @@
 
 pub(super) mod date;
 mod dragging;
+mod dropping;
 mod slider;
 mod steps;
 pub(crate) mod undo;
@@ -572,6 +573,7 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         // Listeners can move or hide what was pressed, which is dragged still.
         let is_plain = mouse.button == 0 && others == 0 && count == 1 && !mouse.modifiers.shift;
         let source = if is_plain { dragging::source_of(cx, target) } else { None };
+        let text = if is_plain && source.is_none() { dragging::selected_at(cx, target, mouse) } else { None };
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("which", which)];
         user_acts(cx, target);
@@ -592,8 +594,14 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             && !is_blocked(cx, target)
             && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())]);
         if goes_on && mouse.button == 0 && marker.is_none() {
-            press(cx, target, mouse, count, offset);
-            if offset.is_none() && input.slider.get().is_none() {
+            // Listeners may have selected something else.
+            let is_held =
+                |cx: &mut Cx| pressed == target && text.is_some_and(|text| dragging::is_selected(cx, text));
+            let keeps = is_held(cx);
+            press(cx, target, mouse, (count, keeps), offset);
+            if let Some(text) = text.filter(|_| keeps && is_held(cx)) {
+                dragging::arm_text(cx, text, target, mouse);
+            } else if offset.is_none() && input.slider.get().is_none() {
                 start_selecting(cx, target, mouse, count);
             }
             if let Some(source) = source {
@@ -623,8 +631,15 @@ fn is_outside(cx: &Cx, node: NodeId, mouse: Mouse) -> bool {
         .any(|r| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
 }
 
-/// Moves the focus, and the caret in a text control.
-fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u32>) {
+/// Moves the focus, and the caret in a text control unless what is selected there
+/// can be dragged. That comes with how often the mouse was pressed.
+fn press(
+    cx: &mut Cx,
+    target: NodeId,
+    mouse: Mouse,
+    (count, keeps_selection): (u32, bool),
+    offset: Option<u32>,
+) {
     let around: Vec<NodeId> = {
         let document = cx.world.document.borrow();
         document.flat_ancestors(target).collect()
@@ -672,6 +687,9 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     if date::pick(cx, node, offset.unwrap_or(0)) {
         let drag = FieldDrag { node, anchor: FieldAnchor::Date, changed: false };
         cx.world.input.field_drag.set(Some(drag));
+        return;
+    }
+    if keeps_selection {
         return;
     }
     let text = forms::editing_value(&cx.world.document.borrow(), node);
@@ -1055,8 +1073,10 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         };
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
         if mouse.button == 0 {
+            if let Some(drag) = input.dragging.take() {
+                dragging::press_after_all(cx, &drag);
+            }
             input.selecting.set(None);
-            input.dragging.take();
         }
         let press = {
             let mut pressed = input.pressed.borrow_mut();
@@ -1926,7 +1946,10 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
 pub enum Typed<'a> {
     Text(&'a str),
     Pasted(&'a str),
+    Dropped(&'a str),
     Cut,
+    /// Dragged to somewhere else.
+    Moved,
     Backward,
     Forward,
 }
@@ -1951,8 +1974,10 @@ pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
     match typed {
         Typed::Text(text) => change(cx, node, selection, text, "insertText"),
         Typed::Pasted(text) => change(cx, node, selection, text, "insertFromPaste"),
-        Typed::Cut if selection.0 == selection.1 => {}
+        Typed::Dropped(text) => change(cx, node, selection, text, "insertFromDrop"),
+        Typed::Cut | Typed::Moved if selection.0 == selection.1 => {}
         Typed::Cut => change(cx, node, selection, "", "deleteByCut"),
+        Typed::Moved => change(cx, node, selection, "", "deleteByDrag"),
         Typed::Backward | Typed::Forward => {
             let is_forward = matches!(typed, Typed::Forward);
             let key = Key { key: if is_forward { "Delete" } else { "Backspace" }.into(), ..Key::default() };
@@ -2242,13 +2267,14 @@ fn change_with_key(
         });
         (element.input_type(), special)
     };
-    let inserting = matches!(kind, "insertText" | "insertFromPaste" | "insertLineBreak");
+    let inserting = matches!(kind, "insertText" | "insertFromPaste" | "insertFromDrop" | "insertLineBreak");
     // Number and email editors already snapshot their raw values above.
-    let snapshot = ((inserting || kind == "deleteByCut") && before_edit.is_none()).then(|| {
+    let is_taken = matches!(kind, "deleteByCut" | "deleteByDrag");
+    let snapshot = ((inserting || is_taken) && before_edit.is_none()).then(|| {
         let document = cx.world.document.borrow();
         (document.owner(node), forms::editing_value(&document, node))
     });
-    let clipboard = matches!(kind, "deleteByCut" | "insertFromPaste");
+    let clipboard = is_taken || matches!(kind, "insertFromPaste" | "insertFromDrop");
     let history = (clipboard || allowed.is_some()).then(|| undo::revisions(cx, node));
     let focus = cx.world.input.focus_revision.get();
     // compose dispatches beforeinput before installing the IME selection.
@@ -2277,7 +2303,7 @@ fn change_with_key(
     if composing && clipboard {
         // A canceled clipboard edit leaves the preedit live. Otherwise commit
         // it as its own undo step before replacing the actual selection.
-        if kind == "deleteByCut" && selected_text(&cx.world).is_none() {
+        if is_taken && selected_text(&cx.world).is_none() {
             return;
         }
         if !end_composing(cx, node) {
@@ -2292,7 +2318,7 @@ fn change_with_key(
     let (start, end) = if inserting && allowed.is_none() { selection } else { (start, end) };
     // A cut handler may have moved the selection out of this field. Even
     // when it stays, only delete what is still selected after beforeinput.
-    let (start, end) = if kind == "deleteByCut" {
+    let (start, end) = if is_taken {
         let owner = cx.world.info_document(node);
         if range::field_selection(&cx.world, owner) != Some(node) {
             return;

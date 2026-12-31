@@ -198,3 +198,27 @@ fn pages_say_what_has_the_focus_at_first() {
     let mut page = load(&frame.replace("sandbox=allow-scripts", ""));
     assert_eq!(run(&mut page, "document.activeElement.tagName"), "IFRAME");
 }
+
+#[test]
+fn areas_have_the_focus_while_their_image_shows() {
+    let mut page = load(
+        "<map name=m><area id=a href=#x shape=rect coords=0,0,9,9 autofocus><area id=b></map>
+         <map name=other><area id=c href=#y></map><img id=i usemap=#m width=20 height=20><input id=d>",
+    );
+    let active = "document.activeElement.id";
+    assert_eq!(run(&mut page, active), "a");
+    assert_eq!(run(&mut page, "d.focus(); b.focus(); c.focus(); document.activeElement.id"), "d");
+    assert_eq!(run(&mut page, "a.focus(); document.activeElement.id"), "a");
+    run(&mut page, "i.style.display = 'none'; ''");
+    page.wait();
+    assert_eq!(run(&mut page, active), "");
+}
+
+#[test]
+fn fields_in_frames_that_are_gone_do_not_get_the_focus() {
+    let mut page = load(
+        "<iframe srcdoc='<input autofocus><script>frameElement.remove()</script>'></iframe><input id=a autofocus>",
+    );
+    page.wait();
+    assert_eq!(run(&mut page, "[frames.length, document.activeElement.id].join()"), "0,a");
+}

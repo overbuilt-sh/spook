@@ -1,7 +1,7 @@
 //! What gets the focus when a page is new:
 //! <https://html.spec.whatwg.org/multipage/interaction.html#the-autofocus-attribute>
 
-use super::{focus, location, navigable::Navigable};
+use super::{focus, location, navigable::Navigable, navigation};
 use crate::dom::mutation;
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -33,6 +33,12 @@ fn around(window: &Rc<Window>) -> impl Iterator<Item = Rc<Window>> + use<> {
     let outer = |navigable: &Rc<Navigable>| navigable.parent.clone();
     let navigables = std::iter::successors(Some(window.navigable.clone()), outer);
     navigables.filter_map(|navigable| navigable.window())
+}
+
+/// Whether the user can get to a document: it is the one that its window shows,
+/// and so are all around it.
+fn is_reachable(window: &Rc<Window>) -> bool {
+    navigation::is_active(window) && around(window).all(|outer| navigation::is_active(&outer))
 }
 
 /// An element is in a document now.
@@ -73,7 +79,10 @@ pub fn flush(cx: &mut Cx) {
     }
     loop {
         let Some(node) = top.autofocus.candidates.borrow().first().copied() else { return };
-        let window = cx.world.window_for(node).filter(|own| super::is_shown(cx, node) && is_own(own));
+        let window = cx
+            .world
+            .window_for(node)
+            .filter(|own| super::is_shown(cx, node) && is_own(own) && is_reachable(own));
         if window.as_ref().is_some_and(|window| window.view.holds_scripts()) {
             return;
         }

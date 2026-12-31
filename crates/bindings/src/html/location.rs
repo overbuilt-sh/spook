@@ -223,6 +223,9 @@ pub fn reload(cx: &mut Cx) {
 /// The same, and changes what `navigation` stores with the entry.
 pub fn reload_with(cx: &mut Cx, own: Option<State>) {
     let (window, url) = (cx.window(), url(cx));
+    if is_reload_put_off(cx, &window) {
+        return;
+    }
     // The host only sees the page itself, not windows that it opened.
     if Rc::ptr_eq(&window.navigable, &cx.world.main()) {
         let now = own.clone().or_else(|| window.navigable.entries.current()?.own);
@@ -236,6 +239,13 @@ pub fn reload_with(cx: &mut Cx, own: Option<State>) {
         Request { mode: Mode::Navigate, cache: CacheMode::NoCache, revisit: Revisit::Reload, ..request };
     let trip = Trip { kind: Some(Kind::Reload), own, ..Trip::default() };
     navigable::send(cx, &window.navigable, request, trip);
+}
+
+/// Whether loading again changes nothing, as a frame with `loading=lazy` has not
+/// loaded what it is for. It still does that once the user is near.
+pub fn is_reload_put_off(cx: &Cx, window: &Window) -> bool {
+    let frame = window.navigable.container.filter(|_| window.navigable.is_initial.get());
+    frame.is_some_and(|frame| super::loads::is_frame_waiting(cx, frame))
 }
 
 /// Goes to an address relative to the document of the script that asks.
@@ -283,6 +293,7 @@ pub fn moved(cx: &mut Cx, url: Url) -> (Url, Url) {
     let window = cx.window();
     let document = window.document.get();
     let old = cx.world.info(document).url.replace(url.clone());
+    super::loads::base_changed(cx, document);
     set_target(cx, document, &url);
     (old, url)
 }

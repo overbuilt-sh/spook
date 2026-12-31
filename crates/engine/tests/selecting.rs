@@ -68,6 +68,8 @@ fn the_mouse_selects_across_elements_and_lines() {
     // Up again, and over more than one block.
     drag(&mut page, (49.0, 45.0), (49.0, 15.0));
     assert_eq!(selected(&page), "two three\n\nfour");
+    // What is selected would be dragged.
+    page.click(300.0, 250.0);
     drag(&mut page, (49.0, 15.0), (25.0, 105.0));
     assert_eq!(selected(&page), "two three\n\nfour five\n\nsix\nse");
     // Scripts see the same.
@@ -79,6 +81,37 @@ fn the_mouse_selects_across_elements_and_lines() {
     assert_eq!(page.selected_text(), None);
     assert_eq!(page.evaluate("getSelection().type").as_deref(), Ok("Caret"));
     assert!(drawn(&mut page) == before);
+}
+
+#[test]
+fn selecting_can_start_next_to_a_link_and_in_what_was_selected() {
+    let mut page = load("<p>one <a href=#x>link</a> two</p>");
+    drag(&mut page, (46.0, 15.0), (88.0, 15.0));
+    assert_eq!(selected(&page), "lin");
+    drag(&mut page, (98.0, 15.0), (56.0, 15.0));
+    assert_eq!(selected(&page), "ink");
+    // Only letters that show as selected are dragged, and a click clears them.
+    let none = Modifiers::default();
+    drag(&mut page, (1.0, 15.0), (37.0, 15.0));
+    assert_eq!(selected(&page), "one");
+    page.mouse_pressed(14.0, 15.0, 0, none);
+    page.mouse_moved(16.0, 15.0, none);
+    assert_eq!(selected(&page), "one");
+    page.mouse_released(16.0, 15.0, 0, none);
+    assert_eq!(page.selected_text(), None);
+    let place = "(s => [s.type, s.anchorNode.data, s.anchorOffset].join())(getSelection())";
+    assert_eq!(page.evaluate(place).as_deref(), Ok("Caret,one ,1"));
+    // Two clicks still select a word, and pages that do not want drags keep all
+    // of selecting.
+    page.click(300.0, 250.0);
+    (0..2).for_each(|_| _ = page.click(14.0, 15.0));
+    assert_eq!(selected(&page), "one");
+    page.click(300.0, 250.0);
+    let setup = "ondragstart = e => e.preventDefault(); t = document.querySelector('p').firstChild;
+                 getSelection().setBaseAndExtent(t, 0, t, 3)";
+    page.evaluate(setup).unwrap();
+    drag(&mut page, (14.0, 15.0), (37.0, 15.0));
+    assert_eq!(selected(&page), "ne");
 }
 
 #[test]
@@ -172,12 +205,19 @@ fn pages_have_a_say() {
     assert_eq!(selected(&page), "one  three");
     drag(&mut page, (1.0, 45.0), (40.0, 45.0));
     assert_eq!(page.selected_text(), None);
-    // Links are still followed.
+    // Links are still followed if the mouse moves a bit.
+    page.evaluate("log = []; ondragstart = e => log.push(e.target.localName)").unwrap();
+    drag(&mut page, (3.0, 105.0), (13.0, 105.0));
+    page.poll();
+    assert_eq!(page.selected_text(), None);
+    assert_eq!(page.evaluate("log.includes(2) + location.hash").as_deref(), Ok("true#x"));
+    assert_eq!(page.evaluate("log.includes('a')").as_deref(), Ok("false"));
+    // From further away they are dragged, which is no click and selects nothing.
     page.evaluate("log = []").unwrap();
     drag(&mut page, (3.0, 105.0), (40.0, 105.0));
     page.poll();
     assert_eq!(page.selected_text(), None);
-    assert_eq!(page.evaluate("log.includes(2) + location.hash").as_deref(), Ok("true#x"));
+    assert_eq!(page.evaluate("[log.includes('a'), log.includes(2)].join()").as_deref(), Ok("true,false"));
     // Two clicks select in them as well.
     page.click(20.0, 105.0);
     page.click(20.0, 105.0);
@@ -804,4 +844,52 @@ fn a_caret_goes_through_all_text() {
     assert!(press(&mut page, "Tab").ends_with(",b"));
     page.set_has_caret(false);
     assert!(page.key_pressed(&Key { key: "ArrowRight".into(), ..Key::default() }));
+}
+
+#[test]
+fn what_is_dragged_shows_at_the_mouse() {
+    let mut page = load(
+        "<div id=a draggable=true style='width:40px;height:30px;background:#f00'></div>\
+         <div id=b style='width:20px;height:20px;background:#00f'></div><p style='margin-top:10px'>███ text</p>",
+    );
+    let none = Modifiers::default();
+    let before = drawn(&mut page);
+    let (red, blue) = ([255, 102, 102, 255], [102, 102, 255, 255]);
+    let hold = |page: &mut Page, from: (f32, f32)| {
+        page.mouse_pressed(from.0, from.1, 0, none);
+        page.mouse_moved(from.0 + 10.0, from.1, none);
+        drawn(page);
+        assert!(!page.needs_drawing());
+        page.mouse_moved(205.0, 155.0, none);
+        assert!(page.needs_drawing());
+    };
+    let is_near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+    hold(&mut page, (5.0, 5.0));
+    assert!(is_near(pixel(&mut page, 202, 152), red));
+    assert!(is_near(pixel(&mut page, 238, 178), red));
+    for (x, y) in [(198, 152), (202, 148), (242, 178), (238, 182)] {
+        assert_eq!(pixel(&mut page, x, y), WHITE, "{x} {y}");
+    }
+    page.mouse_released(205.0, 155.0, 0, none);
+    assert!(drawn(&mut page) == before);
+    // The page can have something else there, or nothing.
+    page.evaluate("a.ondragstart = e => e.dataTransfer.setDragImage(b, 2, 2)").unwrap();
+    hold(&mut page, (5.0, 5.0));
+    assert!(is_near(pixel(&mut page, 205, 155), blue));
+    assert_eq!(pixel(&mut page, 201, 155), WHITE);
+    page.key_pressed(&Key { key: "Escape".into(), ..Key::default() });
+    assert!(drawn(&mut page) == before);
+    page.mouse_released(205.0, 155.0, 0, none);
+    page.evaluate("a.ondragstart = e => e.dataTransfer.setDragImage(new Image, 0, 0)").unwrap();
+    page.mouse_pressed(5.0, 5.0, 0, none);
+    page.mouse_moved(205.0, 155.0, none);
+    assert!(drawn(&mut page) == before);
+    page.mouse_released(205.0, 155.0, 0, none);
+    // Of a text only what is selected.
+    page.evaluate("t = document.querySelector('p').firstChild; getSelection().setBaseAndExtent(t, 0, t, 2)")
+        .unwrap();
+    hold(&mut page, (5.0, 75.0));
+    assert_ne!(pixel(&mut page, 220, 155), WHITE);
+    assert_eq!(pixel(&mut page, 230, 155), WHITE);
+    page.mouse_released(205.0, 155.0, 0, none);
 }

@@ -69,6 +69,12 @@ pub fn hints(
             }
         }
     }
+    let is_said = |name: &str| element.attr(name).is_some_and(|value| !value.trim().is_empty());
+    if tag == "embed" && !is_said("src") && element.attr("type").is_none() {
+        // https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-embed-element
+        // It represents nothing, whatever size the page gives it.
+        css += "display:none!important;";
+    }
     let embedded = matches!(tag, "img" | "iframe" | "embed" | "object" | "video");
     let is_button =
         tag == "input" && element.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("image"));

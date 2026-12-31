@@ -428,6 +428,20 @@ fn slots_that_scripts_fill_hear_of_all_that_comes_and_goes() {
 }
 
 #[test]
+fn documents_without_a_window_have_an_active_element() {
+    let mut page = page("<input>");
+    let log = page.run(
+        "document.querySelector('input').focus();
+         const other = document.implementation.createHTMLDocument(''), empty = new Document;
+         const results = [other.activeElement === other.body, empty.activeElement];
+         other.body.remove();
+         results.push(other.activeElement === other.documentElement);
+         console.log(results.join())",
+    );
+    assert_eq!(log, "true,,true");
+}
+
+#[test]
 fn move_before_retargets_focus_through_nested_shadow_roots() {
     let mut page = page("<div></div><section></section><input>");
     let log = page.run(

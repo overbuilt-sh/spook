@@ -2,6 +2,7 @@
 //! engine through this.
 
 mod content;
+mod dragged;
 mod following;
 mod markers;
 mod nearness;
@@ -261,6 +262,8 @@ pub struct View {
     /// The last drawing of several documents, and what it was made of.
     drawing: RefCell<Option<Drawing>>,
     transition: Cell<Option<Box<transition::Transition>>>,
+    /// What the mouse drags, if this is the view of the whole window.
+    dragged: RefCell<Option<dragged::Dragged>>,
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
@@ -499,6 +502,7 @@ impl View {
             drawings: Cell::new(0),
             drawing: RefCell::default(),
             transition: Cell::default(),
+            dragged: RefCell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
             unit_fonts: RefCell::default(),
@@ -1832,9 +1836,11 @@ impl View {
                 Picture::Document(address) => (address, true, true),
                 Picture::Element(_) => return None,
             };
+            let own = element.and_then(|(_, element)| loader::picture_base(element));
+            let base = own.as_ref().or(base.as_ref());
             let choice = match element {
                 Some((node, element)) if responsive::has_choice(document, node, element) => {
-                    Some(self.choice(document, base.as_ref(), node, images)?)
+                    Some(self.choice(document, base, node, images)?)
                 }
                 _ => None,
             };
@@ -1844,8 +1850,8 @@ impl View {
                 return None;
             }
             let url = match element {
-                Some(_) => loader::resolve_in(self.encoding.get(), base.as_ref(), plain)?,
-                None => loader::resolve(base.as_ref(), plain)?,
+                Some(_) => loader::resolve_in(self.encoding.get(), base, plain)?,
+                None => loader::resolve(base, plain)?,
             };
             let mut source = match (element, &choice) {
                 (Some((_, element)), Some(choice)) => PictureSource::chosen(element, url, choice),
@@ -1947,6 +1953,8 @@ impl View {
         node: NodeId,
         images: &mut Images,
     ) -> Option<PictureChoice> {
+        let own = document.element(node).and_then(loader::picture_base);
+        let base = own.as_ref().or(base);
         let source = |choice: &PictureChoice| {
             let url = loader::resolve_in(self.encoding.get(), base, link::split(&choice.address).0)?;
             Some(PictureSource::chosen(document.element(node)?, url, choice))
@@ -4132,6 +4140,36 @@ impl Embedder for View {
 
     fn control_text_at(&self, node: NodeId, x: f64, y: f64) -> Option<u32> {
         self.text_offset(node, x as f32, y as f32)
+    }
+
+    fn has_text_at(&self, node: NodeId, x: f64, y: f64) -> bool {
+        self.is_over_text(node, [x as f32, y as f32])
+    }
+
+    fn selected_areas(&self, control: NodeId) -> Vec<Rect> {
+        let laid = self.laid();
+        let editing = {
+            let document = self.document.borrow();
+            let root = laid.tree.root.as_ref();
+            root.and_then(|root| controls::editing(&document, root, &self.fonts))
+        };
+        let Some(editing) = editing.filter(|editing| editing.node == control) else { return Vec::new() };
+        let Some(own) = self.boxes(control).first().copied() else { return Vec::new() };
+        let area = |[x, y, width, height]: &[f32; 4]| Rect {
+            x: own.x + f64::from(x - editing.shift[0]),
+            y: own.y + f64::from(y - editing.shift[1]),
+            width: f64::from(*width),
+            height: f64::from(*height),
+        };
+        editing.selection.iter().map(area).collect()
+    }
+
+    fn show_dragged(&self, areas: &[Rect], from: [f64; 2]) {
+        self.keep_dragged(areas, from);
+    }
+
+    fn move_dragged(&self, to: Option<[f64; 2]>) {
+        self.drag_to(to);
     }
 
     fn number_step_at(&self, node: NodeId, x: f64, y: f64) -> Option<bool> {

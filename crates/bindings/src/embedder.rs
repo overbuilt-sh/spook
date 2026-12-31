@@ -983,6 +983,23 @@ pub trait Embedder {
         None
     }
 
+    /// Whether a point is on text of an element that the user can select.
+    fn has_text_at(&self, _node: NodeId, _x: f64, _y: f64) -> bool {
+        false
+    }
+
+    /// The boxes around what is selected in the text of the control with the focus.
+    fn selected_areas(&self, _control: NodeId) -> Vec<Rect> {
+        Vec::new()
+    }
+
+    /// Keeps a picture of some areas of this document while something is dragged.
+    /// The mouse holds that at `from`.
+    fn show_dragged(&self, _areas: &[Rect], _from: [f64; 2]) {}
+
+    /// Shows this picture where the mouse is, or not anymore.
+    fn move_dragged(&self, _to: Option<[f64; 2]>) {}
+
     /// True for the upper half of a native number stepper, false for the lower.
     fn number_step_at(&self, _node: NodeId, _x: f64, _y: f64) -> Option<bool> {
         None

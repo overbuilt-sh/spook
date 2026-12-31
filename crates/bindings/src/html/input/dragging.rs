@@ -1,15 +1,21 @@
 //! Something in a page is dragged to somewhere else in it:
 //! <https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model>
 //!
-//! Known gaps: nothing shows what is dragged, pages only hear of it when the
-//! mouse moves, selected text cannot be dragged, files that a page adds get
-//! lost, and text fields take nothing by themselves.
+//! Known gaps: pages only hear of a drag when the mouse moves, files that a page
+//! adds get lost, and an element for the picture shows only if it is in the page.
 
-use super::{DRAG, Mouse, button_bit, hover, modifier_fields, place_of, send};
+use super::dropping::{self, Place};
+use super::{
+    DRAG, FieldAnchor, FieldDrag, Modifiers, Mouse, button_bit, date, editable_part, hover, is_text,
+    modifier_fields, place_of, selected_field_text, send, start_selecting, text_at,
+};
 use crate::dom::events;
+use crate::dom::range::{self, Point};
+use crate::editing::typing;
+use crate::embedder::Rect;
 use crate::html::capture;
 use crate::html::data_transfer::{self, Access};
-use crate::html::loads;
+use crate::html::{forms, loads};
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::{Interaction, Namespace, NodeId};
@@ -18,10 +24,22 @@ use spook_js::Value;
 /// Links are dragged from further away, as many people move a bit in a click.
 const LINK_DRAG: f64 = 12.0;
 
+/// Selected text that the mouse is pressed on.
+#[derive(Clone, Copy)]
+pub enum Text {
+    /// The node with the letter there, the document, and what is selected in it.
+    Page(NodeId, NodeId, (Point, Point)),
+    /// A text control, where that is in its text, and what is selected in it.
+    Field(NodeId, u32, (u32, u32)),
+}
+
 /// What is dragged, or will be once the mouse is far enough.
 pub struct Drag {
     source: NodeId,
-    from: (f64, f64),
+    /// The element that was pressed.
+    pressed: NodeId,
+    text: Option<Text>,
+    from: Mouse,
     /// How far that is.
     far: f64,
     is_started: bool,
@@ -33,6 +51,8 @@ pub struct Drag {
     over: Option<NodeId>,
     /// What letting go here does, or "none".
     effect: String,
+    /// The keys that this was for.
+    modifiers: Modifiers,
 }
 
 /// What an event left behind.
@@ -41,6 +61,8 @@ struct Told {
     items: Vec<(String, String)>,
     allowed: String,
     effect: String,
+    /// What a page wants to show for it.
+    image: Option<(NodeId, [f64; 2])>,
 }
 
 /// What a press on an element would drag, and from how far. Controls that use
@@ -81,16 +103,137 @@ pub fn source_of(cx: &Cx, target: NodeId) -> Option<(NodeId, f64)> {
 
 /// The mouse was pressed on something that can be dragged.
 pub fn arm(cx: &Cx, (source, far): (NodeId, f64), mouse: Mouse) {
+    arm_with(cx, source, (source, None), mouse, far);
+}
+
+/// The mouse was pressed on selected text of an element.
+pub fn arm_text(cx: &Cx, text: Text, pressed: NodeId, mouse: Mouse) {
+    let (Text::Page(source, ..) | Text::Field(source, ..)) = text;
+    arm_with(cx, source, (pressed, Some(text)), mouse, DRAG);
+}
+
+fn arm_with(cx: &Cx, source: NodeId, (pressed, text): (NodeId, Option<Text>), from: Mouse, far: f64) {
     cx.world.input.dragging.replace(Some(Drag {
         source,
-        from: (mouse.x, mouse.y),
+        pressed,
+        text,
+        from,
         far,
         is_started: false,
         items: Vec::new(),
         allowed: "uninitialized".to_owned(),
         over: None,
         effect: "none".to_owned(),
+        modifiers: from.modifiers,
     }));
+}
+
+/// The selected text under the mouse. In a control it has to show already that it
+/// is selected, and passwords stay where they are.
+pub fn selected_at(cx: &mut Cx, target: NodeId, mouse: Mouse) -> Option<Text> {
+    let window = cx.world.window_for(target)?;
+    let [x, y] = place_of(cx, &window);
+    let (x, y) = (mouse.x - x, mouse.y - y);
+    let is_in = |area: &Rect| {
+        (area.x..area.x + area.width).contains(&x) && (area.y..area.y + area.height).contains(&y)
+    };
+    if is_text(cx, target) {
+        let focused = cx.world.document.borrow().interaction().focused;
+        if focused != Some(target)
+            || date::current(cx, target).is_some()
+            || !window.view.selected_areas(target).iter().any(is_in)
+        {
+            return None;
+        }
+        selected_field_text(&cx.world.document.borrow(), target)?;
+        let at = window.view.control_text_at(target, x, y)?;
+        return Some(Text::Field(target, at, forms::selection(cx, target)));
+    }
+    let document = window.document.get();
+    let (anchor, focus) = range::ends_of(cx, document).filter(|(anchor, focus)| anchor != focus)?;
+    if !window.view.can_select(target) || !window.view.has_text_at(target, x, y) {
+        return None;
+    }
+    let under = text_at(cx, document, mouse)?.under;
+    let tree = cx.world.document.borrow();
+    let is_control = |node: NodeId| {
+        tree.element(node)
+            .is_some_and(|e| ["button", "select", "input", "textarea"].iter().any(|name| e.is_html(name)))
+    };
+    if tree.flat_ancestors(target).any(is_control) {
+        return None;
+    }
+    let is_before = |a, b| range::compare_composed(&tree, a, b).is_lt();
+    let (start, end) = if is_before(focus, anchor) { (focus, anchor) } else { (anchor, focus) };
+    // The letter under the mouse starts there.
+    (!is_before(under, start) && is_before(under, end)).then_some(Text::Page(
+        under.0,
+        document,
+        (anchor, focus),
+    ))
+}
+
+/// Whether nothing else is selected since then.
+pub fn is_selected(cx: &mut Cx, text: Text) -> bool {
+    match text {
+        Text::Page(node, document, ends) => {
+            let is_there = cx.world.document.borrow().is_connected(node);
+            is_there && range::ends_of(cx, document) == Some(ends)
+        }
+        Text::Field(node, _, ends) => {
+            let focused = cx.world.document.borrow().interaction().focused;
+            focused == Some(node) && is_text(cx, node) && forms::selection(cx, node) == ends
+        }
+    }
+}
+
+/// Does what pressing the mouse does elsewhere, as selected text is not dragged
+/// after all.
+pub fn press_after_all(cx: &mut Cx, drag: &Drag) {
+    let Some(text) = drag.text else { return };
+    if !is_selected(cx, text) {
+        return;
+    }
+    match text {
+        Text::Page(..) => start_selecting(cx, drag.pressed, drag.from, 1),
+        Text::Field(node, at, _) => {
+            let changed = forms::move_selection(cx, node, at, at);
+            let anchor = FieldAnchor::Caret(at);
+            cx.world.input.field_drag.set(Some(FieldDrag { node, anchor, changed }));
+        }
+    }
+}
+
+/// Whether text goes away where it is dragged from, unless the page wants
+/// something else. The user can hold a key to keep it there.
+fn moves(cx: &mut Cx, drag: &Drag, mouse: Mouse) -> bool {
+    let copies = if cfg!(target_os = "macos") { mouse.modifiers.alt } else { mouse.modifiers.control };
+    !copies
+        && match drag.text {
+            Some(Text::Page(_, document, _)) => typing::can_remove(cx, document),
+            Some(Text::Field(node, ..)) => editable_part(cx, node).is_some(),
+            None => false,
+        }
+}
+
+/// Whether text would be dropped into itself, or moved to where it is.
+fn is_inside(cx: &Cx, text: Option<Text>, place: Place, moves: bool) -> bool {
+    let (from_start, from_end) = match (text, place) {
+        (Some(Text::Field(node, _, (start, end))), Place::Field(other, at)) if node == other => {
+            (at.cmp(&start), at.cmp(&end))
+        }
+        (Some(Text::Page(_, document, (anchor, focus))), Place::Editor(_, at)) => {
+            let tree = cx.world.document.borrow();
+            if tree.owner(at.0) != document {
+                return false;
+            }
+            let order = |a, b| range::compare_composed(&tree, a, b);
+            let (start, end) = if order(focus, anchor).is_lt() { (focus, anchor) } else { (anchor, focus) };
+            (order(at, start), order(at, end))
+        }
+        _ => return false,
+    };
+    if moves { from_start.is_ge() && from_end.is_le() } else { from_start.is_gt() && from_end.is_lt() }
 }
 
 /// Whether pages hear of a drag instead of the mouse.
@@ -109,8 +252,21 @@ fn allows(allowed: &str, effect: &str) -> bool {
 }
 
 /// What happens if the page does not say more.
-fn usual_effect(allowed: &str) -> &'static str {
-    ["copy", "link", "move"].into_iter().find(|effect| allows(allowed, effect)).unwrap_or("none")
+fn usual_effect(allowed: &str, moves: bool) -> &'static str {
+    let moves = moves && allowed == "uninitialized";
+    let effects = if moves { ["move", "copy", "link"] } else { ["copy", "link", "move"] };
+    effects.into_iter().find(|effect| allows(allowed, effect)).unwrap_or("none")
+}
+
+/// What happens to text over a field or an editor if the page leaves that to the
+/// browser.
+fn own_effect(cx: &Cx, drag: &Drag, under: NodeId, mouse: Mouse, moves: bool) -> &'static str {
+    let place = dropping::text_of(&drag.items).and_then(|_| dropping::place_at(cx, under, mouse));
+    if place.is_none_or(|place| is_inside(cx, drag.text, place, moves)) {
+        return "none";
+    }
+    let effects = if moves { ["move", "copy"] } else { ["copy", "move"] };
+    effects.into_iter().find(|effect| allows(&drag.allowed, effect)).unwrap_or("none")
 }
 
 /// Sends an event with what is dragged.
@@ -158,31 +314,49 @@ fn tell(
         let goes_on = events::dispatch(cx, object, event);
         let items = data_transfer::items(cx, transfer);
         let (allowed, effect) = data_transfer::effects(cx, transfer);
+        let image = data_transfer::image(cx, transfer);
         data_transfer::close(cx, transfer);
-        Some(Told { goes_on, items, allowed, effect })
+        Some(Told { goes_on, items, allowed, effect, image })
     })
 }
 
 /// The mouse moved. Once it is far enough, the page may still say no.
 pub fn start(cx: &mut Cx, mouse: Mouse) {
     let is_far = |drag: &mut Drag| {
-        !drag.is_started && (mouse.x - drag.from.0).abs().max((mouse.y - drag.from.1).abs()) >= drag.far
+        let (x, y) = (mouse.x - drag.from.x, mouse.y - drag.from.y);
+        !drag.is_started && x.abs().max(y.abs()) >= drag.far
     };
     let world = cx.world.clone();
     let Some(mut drag) = world.input.dragging.borrow_mut().take_if(is_far) else { return };
     let source = drag.source;
-    if let Some(address) = address(cx, source) {
+    if let Some(text) = drag.text {
+        if !is_selected(cx, text) {
+            return;
+        }
+        drag.items = match text {
+            Text::Page(_, document, _) => typing::selected_items(cx, document),
+            Text::Field(node, ..) => {
+                let text = selected_field_text(&world.document.borrow(), node);
+                text.map(|text| ("text/plain".to_owned(), text)).into_iter().collect()
+            }
+        };
+        if drag.items.is_empty() {
+            return press_after_all(cx, &drag);
+        }
+    } else if let Some(address) = address(cx, source) {
         drag.items.push(("text/uri-list".to_owned(), address));
     }
     let Some(told) = tell(cx, &drag, source, "dragstart", mouse, "none", None) else { return };
     if !told.goes_on {
-        return;
+        // The user can still select something else from there.
+        return press_after_all(cx, &drag);
     }
     (drag.items, drag.allowed, drag.is_started) = (told.items, told.allowed, true);
+    show(cx, &drag, told.image);
     // From here on, nobody hears of the mouse itself, not even that it is
     // released: <https://w3c.github.io/pointerevents/#the-pointercancel-event>
-    if world.document.borrow().is_connected(source) {
-        send(cx, source, "pointercancel", mouse, &[]);
+    if world.document.borrow().is_connected(drag.pressed) {
+        send(cx, drag.pressed, "pointercancel", mouse, &[]);
     }
     capture::end(cx, mouse);
     let input = &world.input;
@@ -192,6 +366,30 @@ pub fn start(cx: &mut Cx, mouse: Mouse) {
     world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
     input.dragging.replace(Some(drag));
     follow(cx, mouse, true);
+}
+
+/// Shows what is dragged at the mouse from now on, or what the page has for that.
+fn show(cx: &mut Cx, drag: &Drag, image: Option<(NodeId, [f64; 2])>) {
+    let node = image.map_or(drag.source, |(node, _)| node);
+    let is_there = cx.world.document.borrow().is_connected(node);
+    let Some(window) = cx.world.window_for(node).filter(|_| is_there) else { return };
+    let [x, y] = place_of(cx, &window);
+    let view = window.view.clone();
+    let mut from = [drag.from.x - x, drag.from.y - y];
+    let areas = match (image, drag.text) {
+        (Some((node, [left, top])), _) => {
+            let boxes = view.boxes(node);
+            let first = |side: fn(&Rect) -> f64| boxes.iter().map(side).fold(f64::INFINITY, f64::min);
+            from = [first(|area| area.x) + left, first(|area| area.y) + top];
+            boxes
+        }
+        (None, Some(Text::Page(_, document, _))) => {
+            typing::selected_range(cx, document).map_or_else(Vec::new, |range| range::areas(cx, &range))
+        }
+        (None, Some(Text::Field(node, ..))) => view.selected_areas(node),
+        (None, None) => view.boxes(node),
+    };
+    view.show_dragged(&areas, from);
 }
 
 /// The address of a link or a picture.
@@ -205,8 +403,11 @@ fn address(cx: &Cx, node: NodeId) -> Option<String> {
             _ => return None,
         }
     };
-    let address = link.or_else(|| loads::address(cx, node))?;
-    cx.world.resolve(node, &address).map(String::from)
+    let url = match link {
+        Some(link) => cx.world.resolve(node, &link),
+        None => loads::resolve(cx, node, &loads::address(cx, node)?),
+    };
+    url.map(String::from)
 }
 
 /// Tells pages where the drag is now, if anything changed.
@@ -215,10 +416,13 @@ pub fn follow(cx: &mut Cx, mouse: Mouse, is_new: bool) {
     let has_moved = world.input.pointer.get().position() != Some((mouse.x, mouse.y));
     world.input.pointer.get().update(&world, mouse);
     let Some(mut drag) = world.input.dragging.take() else { return };
+    world.embedder.move_dragged(Some([mouse.x, mouse.y]));
     let under = world.embedder.target_at(mouse.x, mouse.y);
-    if is_new || has_moved || under != drag.over {
+    if is_new || has_moved || under != drag.over || mouse.modifiers != drag.modifiers {
+        drag.modifiers = mouse.modifiers;
         tell(cx, &drag, drag.source, "drag", mouse, "none", None);
-        let usual = usual_effect(&drag.allowed);
+        let moves = moves(cx, &drag, mouse);
+        let usual = usual_effect(&drag.allowed, moves);
         let old = drag.over;
         if old != under {
             drag.over = under;
@@ -229,10 +433,15 @@ pub fn follow(cx: &mut Cx, mouse: Mouse, is_new: bool) {
                 tell(cx, &drag, old, "dragleave", mouse, "none", under);
             }
         }
-        // Pages have to cancel this to take something.
-        let told = under.and_then(|node| tell(cx, &drag, node, "dragover", mouse, usual, None));
-        let effect = told.filter(|told| !told.goes_on && allows(&drag.allowed, &told.effect));
-        drag.effect = effect.map_or_else(|| "none".to_owned(), |told| told.effect);
+        // Pages have to cancel this to take something. Text goes into fields
+        // without that.
+        let told =
+            under.and_then(|node| Some((node, tell(cx, &drag, node, "dragover", mouse, usual, None)?)));
+        drag.effect = match told {
+            Some((node, told)) if told.goes_on => own_effect(cx, &drag, node, mouse, moves).to_owned(),
+            Some((_, told)) if allows(&drag.allowed, &told.effect) => told.effect,
+            _ => "none".to_owned(),
+        };
     }
     world.input.dragging.replace(Some(drag));
 }
@@ -244,13 +453,26 @@ pub fn end(cx: &mut Cx, mouse: Mouse, drops: bool) {
     }
     let world = cx.world.clone();
     let Some(drag) = world.input.dragging.take() else { return };
+    world.embedder.move_dragged(None);
     world.input.buttons.set(world.input.buttons.get() & !button_bit(0));
     let effect = if drops { drag.effect.as_str() } else { "none" };
     if let Some(over) = drag.over {
         let kind = if effect == "none" { "dragleave" } else { "drop" };
-        tell(cx, &drag, over, kind, mouse, effect, None);
+        let told = tell(cx, &drag, over, kind, mouse, effect, None);
+        let is_left_to_us = kind == "drop" && told.is_some_and(|told| told.goes_on);
+        // Listeners may have locked or removed what is there.
+        if let Some(place) = is_left_to_us.then(|| dropping::place_at(cx, over, mouse)).flatten() {
+            let moved = drag.text.filter(|_| effect == "move");
+            if !is_inside(cx, drag.text, place, moved.is_some()) {
+                let place = moved.map_or(place, |text| dropping::take_out(cx, text, place));
+                dropping::insert(cx, place, &drag.items);
+            }
+        }
     }
-    tell(cx, &drag, drag.source, "dragend", mouse, effect, None);
+    // The text may be gone from there.
+    let is_there = world.document.borrow().is_connected(drag.source);
+    let source = if is_there { drag.source } else { drag.pressed };
+    tell(cx, &drag, source, "dragend", mouse, effect, None);
     let under = world.embedder.target_at(mouse.x, mouse.y);
     hover(cx, mouse, under);
 }

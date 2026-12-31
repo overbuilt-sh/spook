@@ -63,6 +63,20 @@ fn live_track_order_keeps_script_tracks_last_and_reports_only_membership_transit
 }
 
 #[test]
+fn tracks_are_found_by_the_id_of_their_element() {
+    let mut page = Page::new("<video><track id=a><track id=b><track></video>", &[]);
+    let script = "const list = document.querySelector('video').textTracks, [a, b, c] = list;
+        a.id = 'other';
+        console.log(a.id, b.id, c.id === '', list.getTrackById('b') === b, list.getTrackById('c'));
+        document.querySelector('track').id = 'c';
+        console.log(a.id, list.getTrackById('c') === a, list.getTrackById('') === c);
+        document.querySelectorAll('track')[2].remove();
+        console.log(list.getTrackById(''), document.querySelector('video').addTextTrack('metadata').id === '',
+            list.getTrackById('') === list[2])";
+    assert_eq!(page.run(script), "a b true true null\nc true true\nnull true true");
+}
+
+#[test]
 fn membership_tasks_follow_adoption_and_skip_a_discarded_list() {
     let mut page = Page::new("<iframe srcdoc='<video></video><audio></audio>'></iframe>", &[]);
     let script = "const frame = document.querySelector('iframe'), doc = frame.contentDocument;
@@ -137,6 +151,24 @@ fn track_load_listeners_only_receive_subsequent_membership_events() {
         };
         media.append(node)";
     assert_eq!(page.run(script), "first true\nloaded\nnext true");
+}
+
+#[test]
+fn defaults_are_chosen_after_events_that_were_on_their_way() {
+    let mut page = Page::new("<video></video>", &[("one.vtt", ONE)]);
+    let script = "const video = document.querySelector('video'), track = document.createElement('track');
+        const say = name => console.log(name, track.track.mode, track.readyState);
+        track.default = true;
+        track.onerror = () => { say('error'); track.src = 'one.vtt' };
+        track.onload = () => say('load');
+        video.addTextTrack('metadata');
+        video.textTracks.onaddtrack = () => say('added');
+        video.append(track);
+        queueMicrotask(() => say('microtask'))";
+    assert_eq!(
+        page.run(script),
+        "microtask disabled 0\nadded disabled 0\nadded disabled 0\nerror showing 3\nload showing 2"
+    );
 }
 
 #[test]
@@ -334,7 +366,7 @@ fn changing_source_after_response_discards_queued_cues() {
     let (id, request) = page.host.requests.borrow_mut().pop().unwrap();
     let old = Response::found(request.url, "text/vtt", ONE.as_bytes().to_vec());
     page.world.respond(&mut page.vm, id, Ok(old));
-    assert_eq!(page.run("node.src = 'two.vtt'"), "load C");
+    assert_eq!(page.run("node.src = 'two.vtt'"), "error\nload C");
 }
 
 #[test]
@@ -360,7 +392,8 @@ fn cancellation_survives_late_answers_and_reinsertion() {
     turn(&mut page, "media.append(node)");
     page.vm.collect_garbage();
     page.settle();
-    assert_eq!(page.log(), "0 null\n0 0\nload C");
+    // Another address ends the first request with an error, unlike the others.
+    assert_eq!(page.log(), "0 null\n0 0\nerror\nload C");
 }
 
 #[test]
@@ -398,7 +431,8 @@ fn only_html_attributes_choose_the_source_and_credentials() {
     assert!(page.host.seen.borrow().is_empty());
     let check = "console.log(a.track.mode, b.track.mode, b.track.kind, b.readyState);
         b.onload = () => console.log(b.track.cues.length); b.src = 'one.vtt'";
-    assert_eq!(page.run(check), "disabled showing subtitles 0\n2");
+    // Without an address, there is nothing to load.
+    assert_eq!(page.run(check), "disabled showing subtitles 3\n2");
     let seen = page.host.seen.borrow();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].mode, Mode::SameOrigin);

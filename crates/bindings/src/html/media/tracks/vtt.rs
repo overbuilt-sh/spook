@@ -241,7 +241,17 @@ fn as_html(cx: &mut Cx) -> JsResult {
     let cue = cx.state::<Cue>()?;
     let Some(owner) = cx.node_of(cue.document) else { return cx.type_error("Missing document") };
     let text = cue.text.borrow().to_string();
-    let fragment = spook_html::parse_cue_text(&mut cx.world.document.borrow_mut(), owner, &text);
+    let fragment = {
+        let mut document = cx.world.document.borrow_mut();
+        let fragment = spook_html::parse_cue_text(&mut document, owner, &text);
+        if text.is_empty() {
+            let outer = document.set_current(owner);
+            let empty = document.create_text("");
+            document.set_current(outer);
+            document.append(fragment, empty);
+        }
+        fragment
+    };
     cx.wrap(fragment)
 }
 
