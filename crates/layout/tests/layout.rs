@@ -2125,6 +2125,13 @@ fn only_the_first_legend_in_the_flow_is_over_the_border() {
     assert_eq!(top("<legend style='display:none'>a</legend><legend id=l>b</legend>"), 0.0);
     assert_eq!(top("<i style='display:contents'><legend id=l>a</legend></i>"), 0.0);
     assert_eq!(top("<div><legend id=l>a</legend></div>"), 10.0);
+    // Items do not float, but still are not over the border if they should.
+    for display in ["flex", "grid"] {
+        let css = format!("{FIELDSET} fieldset{{display:{display}}}");
+        let body = "<fieldset><legend id=k style='float:left'>a</legend><legend id=l>b</legend></fieldset>";
+        assert_eq!(boxes(&css, body, "l")[0][1], 0.0, "{display}");
+        assert_eq!(boxes(&css, body, "k")[0][1], 20.0, "{display}");
+    }
     for display in ["inline", "table", "flex", "table-cell", "list-item"] {
         let body = format!("<legend id=l style='display:{display}'>abc</legend>");
         let found = boxes(FIELDSET, &format!("<fieldset>{body}</fieldset>"), "l");

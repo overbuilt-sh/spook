@@ -957,6 +957,7 @@ impl Builder<'_> {
         // Those in an element that is part of a line are not in the fieldset itself.
         if matches!(self.legend, Legend::Wanted)
             && !leaves_flow
+            && !style.was_floating
             && open.is_empty()
             && element.is_some_and(|element| element.is_html("legend"))
         {
