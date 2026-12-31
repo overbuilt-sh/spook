@@ -640,7 +640,20 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
                 history::update(cx, blank.clone(), &Kind::Replace, None, None, history::Change::Address);
             });
         }
-        return loaded(cx, navigable, navigable.is_leaving());
+        if !is_object {
+            return loaded(cx, navigable, navigable.is_leaving());
+        }
+        // Unlike for frames, this only comes after the script.
+        let id = cx.world.next_id();
+        navigable.navigation.set(Some(id));
+        let navigable = navigable.clone();
+        cx.world.queue_for(None, Vec::new(), move |cx, _| {
+            if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
+                navigable.navigation.set(None);
+                loaded(cx, &navigable, navigable.is_leaving());
+            }
+        });
+        return;
     }
     let load = FrameLoad { is_new, url, policy: referrer_policy(cx, node) };
     if !is_object && loads::put_off(cx, node, Lazy::Frame(load.clone())) {

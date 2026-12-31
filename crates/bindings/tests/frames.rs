@@ -1631,6 +1631,19 @@ fn empty_documents_know_as_much_of_who_asked_for_them_as_another_site_would() {
 }
 
 #[test]
+fn objects_can_show_empty_documents() {
+    let mut page = Page::new("<body>", &[]);
+    let log = page.run(
+        "const o = document.createElement('object');
+         o.onload = () => console.log('load', o.contentDocument.URL, o.contentWindow.location.ancestorOrigins.length);
+         o.data = 'about:blank'; document.body.append(o);
+         console.log(frames.length, o.contentWindow === frames[0])",
+    );
+    assert_eq!(log, "1 true\nload about:blank 1");
+    assert_eq!(page.eval("o.data = 'about:blank.png'; frames.length"), "0");
+}
+
+#[test]
 fn documents_that_go_away_are_hidden() {
     let mut page = Page::new("<iframe id=f src=a.html></iframe>", &[("a.html", "")]);
     let log = page.run(
