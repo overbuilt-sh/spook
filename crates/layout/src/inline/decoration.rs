@@ -82,6 +82,7 @@ pub fn highlight_lines(
         thickness: decoration.thickness.clone(),
         offset: offset.unwrap_or(&style.text.underline_offset).clone(),
         position: style.text.underline_position,
+        side: style.text.underline_side,
         skips_ink: style.text.skips_ink,
         inset: Inset::default(),
         font,
@@ -149,8 +150,12 @@ pub fn lines(
                 style => list.push(line(y + away * room, style)),
             }
         };
+        let (position, is_turned) = match block.0.writing.stacks_letters() {
+            true => decoration.beside(),
+            false => (decoration.position, false),
+        };
         if decoration.lines.under {
-            let y = match (&decoration.offset, decoration.position) {
+            let y = match (&decoration.offset, position) {
                 (offset, UnderlinePosition::Under) => {
                     own.descent + offset.as_ref().map_or(0.0, |offset| offset.resolve(font.size))
                 }
@@ -158,10 +163,16 @@ pub fn lines(
                 (None, UnderlinePosition::FromFont) => own.underline[0],
                 (None, UnderlinePosition::Auto) => font.size * 0.1,
             };
-            add(&mut lines.below, base + y, 1.0);
+            match is_turned {
+                true => add(&mut lines.below, base - own.ascent - (y - own.descent) - thickness, -1.0),
+                false => add(&mut lines.below, base + y, 1.0),
+            }
         }
         if decoration.lines.over {
-            add(&mut lines.overlines, base - own.ascent - thickness, -1.0);
+            match is_turned {
+                true => add(&mut lines.overlines, base + own.descent, 1.0),
+                false => add(&mut lines.overlines, base - own.ascent - thickness, -1.0),
+            }
         }
         if decoration.lines.through {
             // This one is about the letters that it goes through.

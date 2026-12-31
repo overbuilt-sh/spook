@@ -3018,6 +3018,7 @@ impl ComputedStyle {
             thickness: own.thickness.clone(),
             offset: self.text.underline_offset.clone(),
             position: self.text.underline_position,
+            side: self.text.underline_side,
             skips_ink: self.text.skips_ink,
             inset: own.inset.clone(),
             font: self.font(),
