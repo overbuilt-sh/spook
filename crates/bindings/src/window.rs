@@ -4,7 +4,7 @@ use crate::animations::{Objects, transition as view_transition};
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::{events, range};
-use crate::embedder::{Dialog, Embedder, Entry, Kind, Past, Policies, Request, State};
+use crate::embedder::{Dialog, Embedder, Entry, Kind, Made, Past, Policies, Request, State};
 use crate::fetch;
 use crate::fetch::blob::Owner;
 use crate::fetch::streaming;
@@ -281,6 +281,8 @@ impl Window {
 pub struct DocumentInfo {
     /// The realm of the window that shows it.
     pub realm: Cell<Option<u32>>,
+    /// The realm that its nodes are made in, even after that window is gone.
+    pub home: Cell<Option<u32>>,
     /// When it had loaded, in milliseconds.
     pub loaded: Cell<f64>,
     pub url: RefCell<Url>,
@@ -309,6 +311,7 @@ impl Default for DocumentInfo {
         Self {
             loaded: Cell::new(0.0),
             realm: Cell::new(None),
+            home: Cell::new(None),
             url: RefCell::new(Url::parse("about:blank").expect("this is a valid address")),
             creator: RefCell::default(),
             base: RefCell::default(),
@@ -327,6 +330,11 @@ impl Default for DocumentInfo {
 }
 
 impl DocumentInfo {
+    fn belong_to(&self, world: &World, realm: u32) {
+        self.realm.set(Some(realm));
+        world.set_home(self, realm);
+    }
+
     pub fn policies(&self) -> Arc<Policies> {
         self.policies.borrow().clone()
     }
@@ -451,7 +459,7 @@ pub fn open_for_worker(
     *info.url.borrow_mut() = url;
     *info.creator.borrow_mut() = Some(client.clone());
     *info.policies.borrow_mut() = policies;
-    info.realm.set(Some(cx.vm.current_realm()));
+    info.belong_to(&world, cx.vm.current_realm());
     info.ready.set(ReadyState::Complete);
     let view = world.embedder.clone();
     let sandbox = Sandbox::OPEN;
@@ -487,31 +495,46 @@ pub struct Slot<'a> {
 }
 
 /// Makes the window that shows a document. The first one is that of the page.
-pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
+pub fn create(cx: &mut Cx, slot: Slot, mut origin: Origin) -> Rc<Window> {
     let Slot { navigable, document, creator, sandbox, old } = slot;
     let world = cx.world.clone();
     let info = world.info(document);
     let sandbox = sandbox.and(origin.policies.sandbox());
     let is_own = sandbox.allows(Sandbox::SAME_ORIGIN);
-    let who = match creator {
-        Some(creator) if is_own => creator.origin.clone(),
+    let known = origin.coming.made.take();
+    let made = creator.map(|creator| {
+        known.clone().unwrap_or_else(|| {
+            let from = creator.document.get();
+            let (client, base) = (world.info(from).client(), world.base_url(from));
+            let policies = origin.policies.inherit();
+            Rc::new(Made { origin: creator.origin.clone(), client, base, policies })
+        })
+    });
+    let who = match &made {
+        Some(made) if is_own => made.origin.clone(),
         _ if is_own => origin.url.origin(),
         _ => url::Origin::new_opaque(),
     };
-    if let Some(creator) = creator {
-        let from = world.info(creator.document.get());
-        *info.creator.borrow_mut() = Some(from.client());
-        *info.base.borrow_mut() = Some(world.base_url(creator.document.get()));
+    if let Some(made) = &made {
+        *info.creator.borrow_mut() = Some(made.client.clone());
+        *info.base.borrow_mut() = Some(made.base.clone());
     }
+    origin.coming.made = match origin.url.scheme() {
+        "about" => made.clone(),
+        // Only the policies of these are those of another document.
+        "data" => known.or_else(|| {
+            let (client, base, policies) =
+                (origin.url.clone(), origin.url.clone(), origin.policies.inherit());
+            Some(Rc::new(Made { origin: who.clone(), client, base, policies }))
+        }),
+        _ => None,
+    };
     if !is_own {
         *info.creator.borrow_mut() = Url::parse("data:,").ok();
     }
     info.policies.borrow_mut().clone_from(&origin.policies);
     info.policies().set_address(&origin.url);
-    let address = match creator {
-        Some(creator) => world.info(creator.document.get()).client(),
-        None => origin.url.clone(),
-    };
+    let address = made.as_ref().map_or(&origin.url, |made| &made.client).clone();
     let name = origin.url.to_string();
     *info.url.borrow_mut() = origin.url;
     let is_first = world.windows.borrow().is_empty();
@@ -572,14 +595,14 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     // comes next: <https://html.spec.whatwg.org/multipage/document-lifecycle.html#initialise-the-document-object>
     let kept = old.as_ref().filter(|(old, is_initial)| *is_initial && parts.fits(old)).map(|(old, _)| old);
     let window = if let Some(old) = kept {
-        info.realm.set(Some(old.realm));
+        info.belong_to(&world, old.realm);
         cx.vm.in_realm(old.realm, |vm| replace(vm, &world, parts, old))
     } else {
         if let Some((old, _)) = &old {
             world.close_realm(cx.vm, old);
         }
         let realm = if is_first { cx.vm.current_realm() } else { cx.vm.create_realm() };
-        info.realm.set(Some(realm));
+        info.belong_to(&world, realm);
         let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
         cx.in_realm(realm, hide_memory);
         window
@@ -995,7 +1018,7 @@ impl Numbered {
     fn frames(&self, vm: &mut Vm) -> Vec<Rc<Navigable>> {
         // Scripts of other windows ask too.
         let world = world_of(vm);
-        let found = world.and_then(|world| Some(world.children(&world.window_in(self.0)?.navigable)));
+        let found = world.and_then(|world| Some(world.listed_children(&world.window_in(self.0)?.navigable)));
         found.unwrap_or_default()
     }
 }
@@ -1212,7 +1235,9 @@ pub const WINDOW: Interface = interface("Window")
             let around = container.and_then(|node| cx.world.window_for(node));
             cx.wrap_opt(container.filter(|_| around.is_some_and(|a| a.origin == window.origin)))
         }),
-        replaceable!("length", |cx| Ok((cx.world.children(&cx.window().navigable).len() as f64).into())),
+        replaceable!("length", |cx| Ok(
+            (cx.world.listed_children(&cx.window().navigable).len() as f64).into()
+        )),
         Unforgeable(&Get("document", |cx| {
             let document = document(cx);
             cx.wrap(document)

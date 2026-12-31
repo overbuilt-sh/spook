@@ -415,6 +415,11 @@ pub trait State: Any {
         None
     }
 
+    /// Set for errors; see `HostData`.
+    fn error(&self) -> Option<(&str, &str)> {
+        None
+    }
+
     /// Where events go after this, if it is not a node:
     /// <https://dom.spec.whatwg.org/#get-the-parent>
     fn event_parent(&self) -> Option<Value> {
@@ -469,6 +474,10 @@ impl HostData for Platform {
     fn module_source_name(&self) -> Option<&'static str> {
         self.state.module_source_name()
     }
+
+    fn error(&self) -> Option<(&str, &str)> {
+        self.state.error()
+    }
 }
 
 /// What an implementation works with: the runtime, the world around the
@@ -480,6 +489,8 @@ pub struct Cx<'a> {
     pub call: Option<Call>,
     /// The interface of a constructor.
     interface: u16,
+    /// Whether this is in a realm that was chosen, whatever `this` is.
+    is_elsewhere: bool,
 }
 
 /// The world that the runtime's functions belong to.
@@ -541,7 +552,7 @@ pub fn enter(
     }
     let depth = world.depth.get();
     world.depth.set(depth + 1);
-    let mut cx = Cx { vm, world, this, call: Some(*call), interface: id };
+    let mut cx = Cx { vm, world, this, call: Some(*call), interface: id, is_elsewhere: false };
     custom_elements::enter(&cx);
     let result = op(&mut cx);
     custom_elements::leave(&mut cx);
@@ -865,7 +876,7 @@ pub fn prepare(vm: &Vm) {
 fn method_context<'a>(vm: &'a mut Vm, call: &Call, interface: u16) -> JsResult<Cx<'a>> {
     let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
     let this = receiver(vm, &world, call, interface)?;
-    Ok(Cx { vm, world, this, call: Some(*call), interface })
+    Ok(Cx { vm, world, this, call: Some(*call), interface, is_elsewhere: false })
 }
 
 /// A promise for the result of something that may have failed right away.
@@ -980,8 +991,14 @@ fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Entries, par
                     return vm.throw_type("Illegal invocation");
                 };
                 let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
-                let mut cx =
-                    Cx { vm, world, this: iterator.object, call: None, interface: iterator.interface };
+                let mut cx = Cx {
+                    vm,
+                    world,
+                    this: iterator.object,
+                    call: None,
+                    interface: iterator.interface,
+                    is_elsewhere: false,
+                };
                 let mut index = iterator.index.get();
                 let pair = iterator.pairs.next(&mut cx, &mut index, iterator.part)?;
                 iterator.index.set(index);
@@ -1010,7 +1027,14 @@ fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Entries, par
 impl<'a> Cx<'a> {
     /// A context that no script called into.
     pub fn new(vm: &'a mut Vm, world: &Rc<World>) -> Self {
-        Self { vm, world: world.clone(), this: Value::Undefined, call: None, interface: 0 }
+        Self {
+            vm,
+            world: world.clone(),
+            this: Value::Undefined,
+            call: None,
+            interface: 0,
+            is_elsewhere: false,
+        }
     }
 
     // Arguments.
@@ -1197,8 +1221,7 @@ impl<'a> Cx<'a> {
 
     /// <https://webidl.spec.whatwg.org/#dfn-create-frozen-array>
     pub fn freeze(&mut self, array: ObjectId) -> JsResult<()> {
-        let freeze = self.vm.builtin("Object.freeze")?;
-        self.vm.call(freeze, Value::Undefined, &[array.into()]).map(|_| ())
+        self.vm.freeze(array)
     }
 
     // Results.
@@ -1213,7 +1236,15 @@ impl<'a> Cx<'a> {
 
     /// The object for a node, always the same one.
     pub fn wrap(&mut self, node: NodeId) -> JsResult {
-        Ok(self.world.clone().wrap(self.vm, node))
+        if let Some(object) = self.world.wrapper(node) {
+            return Ok(self.vm.keep(object.into()));
+        }
+        let world = self.world.clone();
+        // Nodes know where they are from, whoever asks.
+        match world.home_of(node) {
+            Some(_) => Ok(world.wrap_new(self.vm, node)),
+            None => Ok(self.in_own_realm(|cx| world.wrap_new(cx.vm, node))),
+        }
     }
 
     pub fn wrap_opt(&mut self, node: Option<NodeId>) -> JsResult {
@@ -1223,7 +1254,7 @@ impl<'a> Cx<'a> {
     /// A new object that implements an interface.
     pub fn create(&mut self, interface: &str, state: impl State) -> JsResult {
         let id = self.world.interface_id(interface);
-        Ok(self.world.clone().create(self.vm, id, None, Rc::new(state), None).into())
+        Ok(self.in_own_realm(|cx| cx.world.clone().create(cx.vm, id, None, Rc::new(state), None).into()))
     }
 
     /// The object that `new` makes, with the prototype that a subclass has.
@@ -1268,13 +1299,26 @@ impl<'a> Cx<'a> {
 
     pub fn new_exception(&mut self, name: &str, message: &str) -> Value {
         let object = DomException::new(name, message).make(self).unwrap_or_default();
-        if let Value::Object(id) = object {
-            let stack = self.vm.trace_stack();
-            let stack = self.vm.new_string(&format!("{name}: {message}\n{stack}"));
-            let key = self.vm.key("stack");
-            self.vm.define_value(id, key, stack, Flags::HIDDEN);
-        }
+        self.add_stack(object, name, message);
         object
+    }
+
+    /// Tells an error where it was made, as others know that.
+    fn add_stack(&mut self, error: Value, name: &str, message: &str) {
+        let Value::Object(id) = error else { return };
+        let title = if message.is_empty() { name.to_owned() } else { format!("{name}: {message}") };
+        let stack = self.vm.trace_stack();
+        let stack = self.vm.new_string(&format!("{title}\n{stack}"));
+        let key = self.vm.key("stack");
+        self.vm.define_value(id, key, stack, Flags::HIDDEN);
+    }
+
+    /// What the constructor of an error returns.
+    pub fn construct_error(&mut self, error: DomException) -> JsResult {
+        let (name, message) = (error.name.clone(), error.message.clone());
+        let object = self.construct(error)?;
+        self.add_stack(object, &name, &message);
+        Ok(object)
     }
 
     /// Throws a `DOMException`.
@@ -1285,6 +1329,24 @@ impl<'a> Cx<'a> {
     /// Runs `f` in the realm of an object, so that what it makes belongs there.
     pub fn in_realm<T>(&mut self, realm: u32, f: impl FnOnce(&mut Cx) -> T) -> T {
         let (world, this, call, interface) = (self.world.clone(), self.this, self.call, self.interface);
-        self.vm.in_realm(realm, |vm| f(&mut Cx { vm, world, this, call, interface }))
+        self.vm.in_realm(realm, |vm| f(&mut Cx { vm, world, this, call, interface, is_elsewhere: true }))
+    }
+
+    /// Runs `f` in the realm of the object that a member was called on. What a
+    /// member makes belongs there, even if the function is from elsewhere:
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-relevant-realm>
+    pub fn in_own_realm<T>(&mut self, f: impl FnOnce(&mut Cx) -> T) -> T {
+        if self.is_elsewhere || self.world.has_one_realm() {
+            return f(self);
+        }
+        let current = self.vm.current_realm();
+        let own = self.vm.host_object::<Platform>(self.this).map(|platform| platform.realm);
+        match own.filter(|own| *own != current) {
+            Some(own) => {
+                self.world.home_lookups.set(self.world.home_lookups.get() + 1);
+                self.in_realm(own, f)
+            }
+            None => f(self),
+        }
     }
 }

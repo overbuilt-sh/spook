@@ -149,6 +149,20 @@ pub struct Entry {
     /// When it came, compared to those of other windows in the page.
     pub step: u64,
     pub referrer_policy: ReferrerPolicy,
+    pub made: Option<Rc<Made>>,
+}
+
+/// What a document without a server got from the one that made it. It gets the
+/// same again whenever it is shown, whoever asks for that:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#document-state-2>
+#[derive(Debug)]
+pub struct Made {
+    pub origin: url::Origin,
+    /// Where its requests come from.
+    pub client: Url,
+    /// What addresses in it are relative to.
+    pub base: Url,
+    pub policies: Policies,
 }
 
 impl Entry {
@@ -165,6 +179,7 @@ impl Entry {
             own: None,
             step: 0,
             referrer_policy: ReferrerPolicy::Unset,
+            made: None,
         }
     }
 }
@@ -990,6 +1005,12 @@ pub trait Embedder {
         self.boxes(node)
     }
 
+    /// The same as layout made them, without any transforms. They are somewhere
+    /// in the page.
+    fn plain_boxes(&self, node: NodeId) -> Vec<Rect> {
+        self.measured_boxes(node)
+    }
+
     /// Whether an element does not show because of where its box, or one around
     /// it, is, as `position-visibility` asks.
     fn hides(&self, _node: NodeId) -> bool {
@@ -1414,6 +1435,10 @@ pub trait Embedder {
     fn picture_for(&self, source: &PictureSource, _: Cause) -> Picture {
         self.picture(source)
     }
+
+    /// Hands on the answer to a request that turned out to be for a picture, so
+    /// that nothing asks for it again.
+    fn give_picture(&self, _source: &PictureSource, _response: Response) {}
 
     // Canvases.
 

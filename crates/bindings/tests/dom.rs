@@ -882,6 +882,20 @@ fn selectors_find_the_same_in_every_way() {
 }
 
 #[test]
+fn only_events_can_say_whether_they_are_trusted() {
+    let mut page = page("");
+    let log = page.run(
+        "const own = new CustomEvent('own');
+         const { get, set, enumerable, configurable } = Object.getOwnPropertyDescriptor(own, 'isTrusted');
+         console.log(get.call(own), get.name, set, enumerable, configurable);
+         for (const other of [undefined, {}, Object.create(own), Event.prototype, document]) {
+             try { console.log(get.call(other)) } catch (e) { console.log(e instanceof TypeError) }
+         }",
+    );
+    assert_eq!(log, "false get isTrusted undefined true false\ntrue\ntrue\ntrue\ntrue\ntrue");
+}
+
+#[test]
 fn events_go_down_and_up() {
     let mut page = page("<div id=a><button id=b>x</button></div>");
     let log = page.run(
@@ -1711,6 +1725,77 @@ fn elements_can_have_a_registry_of_their_own() {
          own,own true true\nnull null none\ntrue own\nown page own TypeError\ntrue true\n\
          <i customelementregistry=\"\"><b></b></i><u customelementregistry=\"\"></u>\ntrue null"
     );
+}
+
+#[test]
+fn objects_belong_to_what_they_were_made_from() {
+    let mut page = page("<iframe id=f></iframe>");
+    let log = page.run(
+        "const w = f.contentWindow, d = w.document, own = Document.prototype;
+         const of = (object, name) => object instanceof w[name] && !(object instanceof window[name]);
+         console.log(of(own.createRange.call(d), 'Range'), of(own.createEvent.call(d, 'Event'), 'Event'),
+           of(own.querySelectorAll.call(d, 'p'), 'NodeList'), of(own.createTextNode.call(d, ''), 'Text'));
+         const plain = DOMImplementation.prototype.createHTMLDocument.call(d.implementation, '');
+         console.log(of(plain, 'Document'), of(plain.documentElement, 'HTMLHtmlElement'));
+         console.log(w.structuredClone.call(window, new w.Array) instanceof Array,
+           w.structuredClone([]) instanceof w.Array);
+         for (const from of [d, plain]) {
+           const box = from.createElement('div');
+           box.innerHTML = '<p a=b>text</p>';
+           document.body.append(box);
+           console.log(of(box.firstChild, 'HTMLParagraphElement'), of(box.firstChild.firstChild, 'Text'),
+             of(box.firstChild.attributes[0], 'Attr'));
+           box.innerHTML = '<i></i>';
+           d.body.append(box);
+           console.log(box.firstChild instanceof HTMLElement);
+         }",
+    );
+    assert_eq!(log, "true true true true\ntrue true\ntrue true\ntrue true true\ntrue\ntrue true true\ntrue");
+}
+
+#[test]
+fn objects_of_one_document_find_their_realm_at_once() {
+    let source = "const root = document.createElement('div'), template = document.createElement('template');
+         template.innerHTML = '<p class=a>1</p><p>2</p>';
+         let seen = 0;
+         for (let i = 0; i < 100; i++) {
+           const row = document.createElement('div'), copy = document.importNode(template.content, true);
+           row.innerHTML = '<b id=x><i>1</i></b>text';
+           row.append(copy, row.firstChild.cloneNode(true), document.createTextNode('a'));
+           root.append(row);
+           row.classList.add('row');
+           row.style.width = '1px';
+           for (const node of [...row.childNodes, ...row.querySelectorAll('*'), ...row.attributes])
+             seen += node instanceof Node;
+           row.addEventListener('click', event => seen += event instanceof Event);
+           row.click();
+           seen += row.getBoundingClientRect() instanceof DOMRect;
+         }
+         seen";
+    let count = |page: &mut Page, source: &str| {
+        let before = page.world.home_lookups.get();
+        let seen = page.eval(source);
+        (seen, page.world.home_lookups.get() - before)
+    };
+    // The same in the only window and in one of several.
+    let mut alone = page("");
+    let (seen, lookups) = count(&mut alone, &format!("(0, eval)({source:?})"));
+    assert!(lookups < 10, "{lookups}");
+    let mut around = page("<iframe id=f></iframe><iframe></iframe>");
+    let (inside, lookups) = count(&mut around, &format!("f.contentWindow.eval({source:?})"));
+    assert_eq!(inside, seen);
+    assert!(lookups < 10, "{lookups}");
+}
+
+#[test]
+fn frozen_lists_need_nothing_that_scripts_can_replace() {
+    let mut page = page("<p id=a></p>");
+    let log = page.run(
+        "Object.freeze = () => { throw 1 };
+         a.ariaLabelledByElements = [a];
+         console.log(Object.isFrozen(a.ariaLabelledByElements), Object.isFrozen(navigator.languages))",
+    );
+    assert_eq!(log, "true true");
 }
 
 #[test]

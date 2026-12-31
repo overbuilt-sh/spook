@@ -431,14 +431,20 @@ impl Rasterizer {
                     if let Some(place) = Placement::new(canvas, *rect, tiling) {
                         let [width, height] = place.size;
                         let scale = (width / bitmap.width()).max(height / bitmap.height());
+                        // Those that keep their pixels need no smaller copies.
+                        if tiling.is_sharp {
+                            place.fill(canvas, bitmap.level(1.0));
+                            continue;
+                        }
                         match place.whole_size().and_then(|size| bitmap.scaled(size, self.frame)) {
                             Some(picture) => place.fill(canvas, &picture),
                             None => place.fill(canvas, bitmap.level(scale)),
                         }
                     }
                 }
-                DisplayItem::Surface { surface, rect } => {
-                    if let Some(place) = Placement::new(canvas, *rect, &Tiling::once(*rect))
+                DisplayItem::Surface { surface, rect, is_sharp } => {
+                    let tiling = Tiling { is_sharp: *is_sharp, ..Tiling::once(*rect) };
+                    if let Some(place) = Placement::new(canvas, *rect, &tiling)
                         && let Some(pixels) = self.moment.pixels(surface)
                     {
                         place.fill(canvas, &pixels);
@@ -1105,6 +1111,7 @@ struct Placement {
     gap: [f32; 2],
     /// Of one copy, in device pixels.
     size: [f32; 2],
+    is_sharp: bool,
 }
 
 impl Placement {
@@ -1128,7 +1135,7 @@ impl Placement {
         }
         let size = [(tile[2] - tile[0]) * scale, (tile[3] - tile[1]) * scale];
         let visible = size.iter().all(|side| *side > 0.0 && side.is_finite());
-        visible.then_some(Self { area, tile, transform, gap, size })
+        visible.then_some(Self { area, tile, transform, gap, size, is_sharp: tiling.is_sharp })
     }
 
     /// The size in pixels of a single copy that mostly shows.
@@ -1175,7 +1182,8 @@ impl Placement {
         if exact && once {
             return canvas.draw_part(picture, [left as i32, top as i32], area);
         }
-        let quality = if exact { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+        let is_sharp = exact || self.is_sharp;
+        let quality = if is_sharp { FilterQuality::Nearest } else { FilterQuality::Bilinear };
         // Repeating would blend each edge with the opposite one.
         let spread = if once { SpreadMode::Pad } else { SpreadMode::Repeat };
         if !once {
@@ -1213,7 +1221,7 @@ fn draw_film(canvas: &mut Canvas, picture: &Picture, rect: [f32; 4]) {
 }
 
 fn draw_gradient(canvas: &mut Canvas, gradient: &Gradient, rect: [f32; 4], tiling: &Tiling) {
-    let Tiling { tile, gap } = *tiling;
+    let Tiling { tile, gap, .. } = *tiling;
     let Some(outline) = canvas.outline(rect, Radii::default()) else { return };
     let b = outline.bounds();
     let Some(region) = canvas.region([b.left(), b.top(), b.right(), b.bottom()]) else { return };

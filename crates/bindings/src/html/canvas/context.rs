@@ -286,7 +286,8 @@ impl Context {
         list.items.extend(groups);
         let count = list.items.len();
         let rect = [shape[0], shape[1], shape[2] - shape[0], shape[3] - shape[1]];
-        list.items.push(DisplayItem::Surface { surface: Arc::new(Mutex::new(surface)), rect });
+        let surface = Arc::new(Mutex::new(surface));
+        list.items.push(DisplayItem::Surface { surface, rect, is_sharp: false });
         list.items.extend((0..count).map(|_| DisplayItem::Pop));
         list.finish();
         let picture = self.picture(cx, &list, [out[2] - out[0], out[3] - out[1]].map(|side| side as u32))?;

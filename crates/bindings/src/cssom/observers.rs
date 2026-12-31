@@ -14,7 +14,7 @@ use spook_css::{Display, Edges, Overflow, Position};
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -29,6 +29,8 @@ pub struct Watchers {
     observers: Known,
     /// Who looks at a node, while the collector runs.
     watched: RefCell<HashMap<NodeId, Vec<ObjectId>>>,
+    /// How often a box was measured to see whether its size changed.
+    pub measured: Cell<u32>,
 }
 
 fn state<T: State>(platform: &Platform) -> Option<Rc<T>> {
@@ -128,21 +130,25 @@ pub fn intersections(cx: &mut Cx) {
     }
 }
 
-/// The layout and scroll positions in which a box was looked at, and those of the
-/// observer's window. While these stay the same there is nothing new to find.
-type Seen = [[u64; 2]; 3];
+/// The layout in which a box was measured, that of the observer's window, and what
+/// else its size may depend on. While these stay the same there is nothing new to
+/// find. Scrolling and transforms do not change the sizes of boxes, so that long
+/// lists do not measure all of their rows for each frame that they scroll.
+type Seen = [u64; 4];
 
 fn seen_now(cx: &Cx, node: NodeId) -> Seen {
     let (own, view) = (cx.view(), cx.view_of(node));
-    [own.layout_number(), view.layout_number(), [own.device_pixel_ratio().to_bits(), 0]]
+    let [layout, moves] = view.layout_number();
+    let moves = if is_svg_shape(cx, node) { moves } else { 0 };
+    [own.layout_number()[0], layout, own.device_pixel_ratio().to_bits(), moves]
 }
 
 // Sizes.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
-    Content,
     Border,
+    Content,
     DevicePixels,
 }
 
@@ -150,6 +156,7 @@ enum Part {
 struct ResizeTarget {
     node: NodeId,
     part: Part,
+    /// What was told last, which no box is as large as at first.
     last: [f64; 2],
     /// When it still had that size.
     seen: Option<Seen>,
@@ -201,8 +208,8 @@ pub const RESIZE_OBSERVER: Interface = interface("ResizeObserver")
             let state = cx.state::<Resize>()?;
             let mut targets = state.targets.borrow_mut();
             targets.retain(|t| t.node != node);
-            // Whatever the first size is, it is news unless it is nothing.
-            targets.push(ResizeTarget { node, part, last: [0.0; 2], seen: None });
+            // Whatever the first size is, it is news, also if it is nothing.
+            targets.push(ResizeTarget { node, part, last: [-1.0; 2], seen: None });
             cx.world.embedder.wake_for_frame();
             Ok(Value::Undefined)
         }),
@@ -238,28 +245,31 @@ fn element_argument(cx: &mut Cx) -> JsResult<NodeId> {
     }
 }
 
+/// Whether an element is in a picture, where transforms count for the size of
+/// what is around them.
+fn is_svg_shape(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    document.element(node).is_some_and(|e| e.namespace == spook_dom::Namespace::Svg && e.name != "svg")
+}
+
 /// The border box's size, and the content box from the padding edge.
 fn measure(cx: &Cx, node: NodeId) -> ([f64; 2], Rect) {
-    let boxes = if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() };
+    let view = cx.view_of(node);
+    let boxes = if crate::html::is_shown(cx, node) { view.plain_boxes(node) } else { Vec::new() };
     if boxes.is_empty() {
         return Default::default();
     }
+    if is_svg_shape(cx, node) {
+        let bounds = view.svg_bounds(node, false);
+        return ([bounds.width, bounds.height], Rect { x: 0.0, y: 0.0, ..bounds });
+    }
     let outer = unzoomed(cx, node, union(&boxes));
     let border = [outer.width, outer.height];
-    let is_svg = cx
-        .world
-        .document
-        .borrow()
-        .element(node)
-        .is_some_and(|e| e.namespace == spook_dom::Namespace::Svg && e.name != "svg");
-    if is_svg {
-        return (border, Rect { x: 0.0, y: 0.0, ..outer });
-    }
     if style(cx, node, "display") == "inline" && crate::html::html_name(cx, node) != "img" {
         return Default::default();
     }
-    let zoom = cx.view_of(node).zoom(node);
-    let [top, right, bottom, left] = cx.view_of(node).borders(node).map(|side| side / zoom);
+    let zoom = view.zoom(node);
+    let [top, right, bottom, left] = view.borders(node).map(|side| side / zoom);
     let padding = ["padding-top", "padding-right", "padding-bottom", "padding-left"]
         .map(|name| style(cx, node, name).trim_end_matches("px").parse::<f64>().unwrap_or(0.0));
     let content = Rect {
@@ -283,13 +293,17 @@ pub fn content_size(cx: &Cx, node: NodeId) -> [f64; 2] {
     })
 }
 
+/// The sizes of the parts of an element along its lines, and across them.
+fn sizes(cx: &Cx, node: NodeId, border: [f64; 2], content: Rect) -> [[f64; 2]; 3] {
+    let all = [border, [content.width, content.height], in_pixels(cx, node, content)];
+    let mode = style(cx, node, "writing-mode");
+    let is_turned = mode.starts_with("vertical") || mode.starts_with("sideways");
+    all.map(|[width, height]| if is_turned { [height, width] } else { [width, height] })
+}
+
 fn size_for(cx: &Cx, node: NodeId, part: Part) -> [f64; 2] {
     let (border, content) = measure(cx, node);
-    match part {
-        Part::Border => border,
-        Part::Content => [content.width, content.height],
-        Part::DevicePixels => in_pixels(cx, node, content),
-    }
+    sizes(cx, node, border, content)[part as usize]
 }
 
 fn in_pixels(cx: &Cx, node: NodeId, content: Rect) -> [f64; 2] {
@@ -316,12 +330,14 @@ pub fn resize(cx: &mut Cx) {
                 if target.seen == now || cx.view_of(target.node).is_skipped(target.node) {
                     continue;
                 }
+                let count = &cx.world.watchers.measured;
+                count.set(count.get().wrapping_add(1));
                 let size = size_for(cx, target.node, target.part);
                 if size == target.last {
                     target.seen = now;
                     continue;
                 }
-                let depth = 1 + cx.world.document.borrow().ancestors(target.node).count();
+                let depth = cx.world.document.borrow().flat_ancestors(target.node).count();
                 if depth > above {
                     shallowest = shallowest.min(depth);
                     changed.push(ResizeTarget { last: size, ..*target });
@@ -360,14 +376,16 @@ pub fn resize(cx: &mut Cx) {
 
 fn resize_entry(cx: &mut Cx, node: NodeId) -> JsResult {
     let (border, content) = measure(cx, node);
-    let mut sizes = [Value::Undefined; 3];
-    let all = [border, [content.width, content.height], in_pixels(cx, node, content)];
-    for (value, size) in sizes.iter_mut().zip(all) {
+    let mut values = [Value::Undefined; 3];
+    for (value, size) in values.iter_mut().zip(sizes(cx, node, border, content)) {
         let size = cx.create("ResizeObserverSize", Size(size))?;
-        *value = cx.vm.new_array(vec![size]).into();
+        let list = cx.vm.new_array(vec![size]);
+        *value = list.into();
+        cx.hold(&[*value]);
+        cx.freeze(list)?;
     }
     let (target, rect) = (cx.wrap(node)?, new_rect(cx, content)?);
-    cx.create("ResizeObserverEntry", ResizeEntry { target, rect, sizes })
+    cx.create("ResizeObserverEntry", ResizeEntry { target, rect, sizes: values })
 }
 
 // Intersections.

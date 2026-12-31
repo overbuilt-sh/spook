@@ -68,12 +68,14 @@ pub struct Tiling {
     pub tile: [f32; 4],
     /// The space between two.
     pub gap: [f32; 2],
+    /// Whether pixels of a picture keep their edges when it is scaled.
+    pub is_sharp: bool,
 }
 
 impl Tiling {
     /// A single copy.
     pub fn once(tile: [f32; 4]) -> Self {
-        Self { tile, gap: [0.0; 2] }
+        Self { tile, gap: [0.0; 2], is_sharp: false }
     }
 }
 
@@ -137,6 +139,8 @@ pub enum DisplayItem {
     Surface {
         surface: Arc<Mutex<Surface>>,
         rect: [f32; 4],
+        /// The same as in a [`Tiling`].
+        is_sharp: bool,
     },
     /// The picture of a film that is due at the time of drawing.
     Film {

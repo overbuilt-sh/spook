@@ -284,7 +284,7 @@ impl LengthPercentage {
 
     /// What is computed for something that cannot be negative. With percentages
     /// only layout can tell.
-    pub(crate) fn as_size(self) -> Self {
+    pub(crate) fn into_size(self) -> Self {
         match self {
             Self::Px(px) => Self::Px(px.max(0.0)),
             Self::Percent(percent) => Self::Percent(percent.max(0.0)),

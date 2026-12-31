@@ -246,7 +246,7 @@ pub fn layer(
     }
     let rect = [x, y, width, height];
     let tile = [origin.x + at[0], origin.y + at[1], size[0], size[1]];
-    let tiling = Tiling { tile, gap };
+    let tiling = Tiling { tile, gap, is_sharp: picture.is_some() && style.has_sharp_pictures() };
     match (picture, layer.image) {
         (Some(Image::Bitmap(bitmap)), _) => items.push(DisplayItem::Image { bitmap, rect, tiling }),
         (Some(Image::Reel(reel)), _) => {
@@ -261,10 +261,10 @@ pub fn layer(
                 && y + height <= tile[1] + size[1]
             {
                 items.push(DisplayItem::PushClip { rect, radii: Radii::default() });
-                picture.draw_zoomed(tile, style.scale, items);
+                picture.draw_zoomed(tile, style, items);
                 items.push(DisplayItem::Pop);
             } else {
-                picture.draw_zoomed([0.0, 0.0, size[0], size[1]], style.scale, &mut drawing);
+                picture.draw_zoomed([0.0, 0.0, size[0], size[1]], style, &mut drawing);
                 items.push(DisplayItem::Drawing { items: drawing.into(), rect, tiling });
             }
         }

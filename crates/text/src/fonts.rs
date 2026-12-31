@@ -98,6 +98,9 @@ pub struct Fonts {
     pub(crate) cache: RefCell<Cache>,
 }
 
+/// Words that were shaped.
+type Words = HashMap<Box<str>, Arc<ShapedText>>;
+
 #[derive(Default)]
 pub(crate) struct Cache {
     /// By slot, with whose that is now.
@@ -131,7 +134,7 @@ pub(crate) struct Cache {
     known: HashMap<(Look, Options, Language, Kind, Vec<Known>), usize>,
     /// Shaped words by selection, size, spacing and direction, unless the list is
     /// free.
-    words: Vec<(Option<WordKey>, HashMap<Box<str>, Arc<ShapedText>>)>,
+    words: Vec<(Option<WordKey>, Words)>,
     word_lists: HashMap<WordKey, usize>,
     /// Those that no kind of word has.
     free_lists: Vec<usize>,

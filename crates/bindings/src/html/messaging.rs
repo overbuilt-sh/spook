@@ -569,7 +569,14 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
 pub fn structured_clone(cx: &mut Cx) -> JsResult {
     let moved = transfer_list(cx, 1)?;
     let Message { stored, moved } = pack(cx, cx.arg(0), &moved)?;
-    let moved = moved.into_iter().map(|moved| moved.open(cx)).collect::<JsResult<Vec<_>>>()?;
-    cx.hold(&moved);
-    structured_clone::load_with(cx, &stored, &moved)
+    let load = |cx: &mut Cx| {
+        let moved = moved.into_iter().map(|moved| moved.open(cx)).collect::<JsResult<Vec<_>>>()?;
+        cx.hold(&moved);
+        structured_clone::load_with(cx, &stored, &moved)
+    };
+    // The copy belongs to the window that this was called on.
+    match cx.this.as_object().and_then(|this| cx.world.window_by(cx.vm, this)) {
+        Some(window) => cx.in_realm(window.realm, load),
+        None => load(cx),
+    }
 }

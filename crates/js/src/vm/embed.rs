@@ -293,6 +293,11 @@ impl Vm {
         Ok(value)
     }
 
+    /// What `Object.freeze` does at first, whatever scripts made of that.
+    pub fn freeze(&mut self, object: ObjectId) -> JsResult<()> {
+        self.set_integrity(object, true).map(|_| ())
+    }
+
     /// The bytes that a typed array, `DataView` or `ArrayBuffer` shows, or
     /// `None` for other values.
     pub fn buffer_source_bytes(&self, value: Value) -> Option<Vec<u8>> {
@@ -458,15 +463,15 @@ impl Vm {
         prototype: Option<ObjectId>,
     ) -> ObjectId {
         let prototype = prototype.unwrap_or(self.intrinsics().object_prototype);
-        self.heap.new_object(Some(prototype), Kind::Host(Box::new(Host { class, id, data })))
+        self.heap.new_object(Some(prototype), Kind::Host(Box::new(Host::new(class, id, data))))
     }
 
     /// Has the host decide about the indexes of the global object, which gets its
     /// prototype after this.
     pub fn set_global_class(&mut self, class: Rc<dyn HostClass>) {
-        debug_assert!(class.only_indexes(), "scripts read its names all the time");
+        assert!(class.only_indexes(), "scripts read its names all the time");
         let global = self.global();
-        self.heap[global].kind = Kind::Host(Box::new(Host { class: Some(class), id: 0, data: None }));
+        self.heap[global].kind = Kind::Host(Box::new(Host::new(Some(class), 0, None)));
         // What was remembered about it does not hold anymore.
         self.heap.own_shape(global);
     }

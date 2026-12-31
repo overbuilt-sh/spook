@@ -1088,6 +1088,13 @@ impl ComputedStyle {
         self.svg.word(crate::svg::SvgProperty::ImageOrientation) != "none"
     }
 
+    /// Whether the pixels of pictures keep their edges when those are scaled:
+    /// <https://drafts.csswg.org/css-images-3/#the-image-rendering>
+    pub fn has_sharp_pictures(&self) -> bool {
+        let word = self.svg.word(crate::svg::SvgProperty::ImageRendering);
+        matches!(word, "pixelated" | "crisp-edges" | "optimizespeed")
+    }
+
     /// Whether boxes come out the same with both, though they may look
     /// different.
     pub fn takes_same_room(&self, other: &Self) -> bool {
@@ -2584,7 +2591,7 @@ impl ComputedStyle {
             (Longhand::TextBoxEdge, Value::TextBoxEdge(edges)) => self.text.box_edges = *edges,
             (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
-            (Longhand::Padding(side), _) => *self.padding.side(side) = length().as_size(),
+            (Longhand::Padding(side), _) => *self.padding.side(side) = length().into_size(),
             (Longhand::BorderWidth(side), _) => {
                 *self.border_width.side(side) = length().resolve(0.0).max(0.0);
             }
@@ -2593,7 +2600,7 @@ impl ComputedStyle {
             }
             (Longhand::BorderRadius(corner), Value::Radius(horizontal, vertical)) => {
                 self.border_radius[usize::from(corner)] =
-                    [horizontal, vertical].map(|radius| context.length(radius, font_size).as_size());
+                    [horizontal, vertical].map(|radius| context.length(radius, font_size).into_size());
             }
             (Longhand::CornerShape(corner), Value::Number(k)) => self.corner_shape[usize::from(corner)] = *k,
             (Longhand::OverflowClipMargin, Value::ClipMargin(ClipMargin { area, by })) => {

@@ -292,6 +292,20 @@ impl World {
         children
     }
 
+    /// Those of them that scripts find in the window, which are not in shadow
+    /// trees:
+    /// <https://html.spec.whatwg.org/multipage/document-sequences.html#document-tree-child-navigables>
+    pub fn listed_children(&self, parent: &Rc<Navigable>) -> Vec<Rc<Navigable>> {
+        let mut children = self.children(parent);
+        if let Ok(document) = self.document.try_borrow()
+            && document.has_shadow_trees()
+        {
+            let is_listed = |node: NodeId| document.root_of(node) == document.owner(node);
+            children.retain(|child| child.container.is_none_or(is_listed));
+        }
+        children
+    }
+
     pub fn navigable_in(&self, container: NodeId) -> Option<Rc<Navigable>> {
         self.navigables.borrow().iter().find(|n| n.container == Some(container)).cloned()
     }
@@ -332,7 +346,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     }
     let is_object = is_object(cx, node);
     let holds_document = !is_object || is_document(cx, node);
-    if is_object && !(is_used(cx, node) && (holds_document || is_embed(cx, node))) {
+    if is_object && !is_used(cx, node) {
         return;
     }
     if is_object && !has_box(cx, node) {
@@ -343,6 +357,10 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         return;
     }
     if !holds_document {
+        let has = |name| mutation::attr(cx, node, name).is_some_and(|text| !text.trim().is_empty());
+        if has("type") && !has(if is_embed(cx, node) { "src" } else { "data" }) {
+            super::policy::check_object(cx, node);
+        }
         return loads::image_connected(cx, node);
     }
     // It keeps that name when the attribute changes later.
@@ -379,8 +397,19 @@ fn is_used(cx: &Cx, node: NodeId) -> bool {
     let tree = cx.world.document.borrow();
     let hides =
         |element: &Element| element.holds_document() || element.is_html("audio") || element.is_html("video");
-    let mut around = std::iter::successors(tree.parent(node), |around| tree.parent(*around));
-    !around.any(|around| tree.element(around).is_some_and(hides))
+    let around: Vec<NodeId> =
+        std::iter::successors(tree.parent(node), |around| tree.parent(*around)).collect();
+    if around.iter().any(|around| tree.element(*around).is_some_and(hides)) {
+        return false;
+    }
+    let is_object = |node: &NodeId| tree.element(*node).is_some_and(|element| element.is_html("object"));
+    let objects: Vec<NodeId> = around.into_iter().filter(is_object).collect();
+    drop(tree);
+    // Until a picture turns out to be none, that one is what shows.
+    let shows_picture = |node: NodeId| {
+        loads::image_source(cx, node).is_some_and(|source| !cx.view_of(node).picture_failed(&source))
+    };
+    !objects.into_iter().any(shows_picture)
 }
 
 /// Whether an `<object>` or `<embed>` is in nothing that is not displayed. Until then, it
@@ -419,16 +448,38 @@ fn set_holds_document(cx: &Cx, node: NodeId, holds: bool) {
     }
 }
 
+/// Remembers whether the server said that an `<object>` shows a picture.
+fn set_shows_picture(cx: &Cx, node: NodeId, shows: bool) {
+    let mut tree = cx.world.document.borrow_mut();
+    let known = tree.element(node).and_then(|e| e.extra.as_ref()).is_some_and(|extra| extra.shows_picture);
+    if known != shows
+        && let Some(element) = tree.element_mut(node)
+    {
+        element.extra_mut().shows_picture = shows;
+    }
+}
+
+/// There is no picture where an element said that there is one. Other objects
+/// may have waited inside of an `<object>`, which shows those now.
+pub fn picture_failed(cx: &mut Cx, node: NodeId) {
+    if super::html_name(cx, node) == "object" {
+        for inner in objects_inside(cx, node) {
+            connected(cx, inner);
+        }
+    }
+}
+
 /// What an `<object>` or `<embed>` shows changed. That is a new window every
 /// time for the first. The other goes elsewhere if it had one.
 pub fn object_changed(cx: &mut Cx, node: NodeId) {
-    if is_embed(cx, node) {
-        if let Some(navigable) = cx.world.navigable_in(node).filter(|_| is_document(cx, node)) {
-            return load_attributes(cx, &navigable, node, false);
-        }
-        // It may have waited for a picture.
-        loads::leaving_document(cx, node);
+    set_shows_picture(cx, node, false);
+    if is_embed(cx, node)
+        && let Some(navigable) = cx.world.navigable_in(node).filter(|_| is_document(cx, node))
+    {
+        return load_attributes(cx, &navigable, node, false);
     }
+    // It may have waited for a picture.
+    loads::leaving_document(cx, node);
     disconnected(cx, node);
     connected(cx, node);
 }
@@ -694,13 +745,18 @@ fn show_markup(cx: &Cx, navigable: &Rc<Navigable>, text: String, parent: &Rc<Win
     let address = Url::parse("about:srcdoc").expect("this is a valid address");
     let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
     let (navigable, parent) = (navigable.clone(), parent.clone());
+    let made = navigable.entries.made(&coming.kind);
+    let coming = Coming { made, ..coming };
     let id = cx.world.next_id();
     navigable.navigation.set(Some(id));
     // Whoever asked for this may be gone until then.
     cx.world.queue_for(None, Vec::new(), move |cx, _| {
         if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
             navigable.navigation.set(None);
-            let policies = cx.world.info(parent.document.get()).policies().inherit();
+            let policies = match &coming.made {
+                Some(made) => made.policies.inherit(),
+                None => cx.world.info(parent.document.get()).policies().inherit(),
+            };
             show(cx, &navigable, Source::from(address, markup, policies).with(coming), Some(&parent));
         }
     });
@@ -1037,7 +1093,9 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
             saved = navigable.entries.snapshot(cx, old, &origin.coming.kind);
         }
         let is_own = match creator.filter(|_| origin.url.scheme() == "about") {
-            Some(creator) => creator.origin == old.origin,
+            Some(creator) => {
+                origin.coming.made.as_ref().map_or(&creator.origin, |made| &made.origin) == &old.origin
+            }
             None => origin.url.origin() == old.origin,
         };
         let is_direct = origin.load.as_ref().is_none_or(|load| load.is_direct);
@@ -1150,32 +1208,45 @@ fn fill_blank(tree: &mut Document, document: NodeId) {
     tree.set_current(outer);
 }
 
+/// Shows what the address of a document inside of another names, unless that was
+/// scrolled already. `load` comes after it, so listeners see where that is:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#try-to-scroll-to-the-fragment>
+pub fn bring_to_fragment(cx: &mut Cx, navigable: &Rc<Navigable>, is_leaving: bool) {
+    // The host scrolls the page itself.
+    if Rc::ptr_eq(navigable, &cx.world.main()) {
+        return;
+    }
+    let Some(window) = navigable.window() else { return };
+    let text = navigable.text.borrow().clone();
+    if !window.view.awaits_fragment() {
+        return;
+    }
+    let info = cx.world.info(window.document.get());
+    let (url, stays) = (info.url.borrow().clone(), info.policies().starts_at_top());
+    let text = text.filter(|_| !is_leaving);
+    if text.is_some_and(|text| go_to_text(cx, &window, &text) != Sight::Missing) || stays {
+        return;
+    }
+    let Some(fragment) = url.fragment() else { return };
+    let is_manual = window.navigation.was_traversal()
+        && navigable.entries.current().is_some_and(|entry| entry.manual_scroll.get());
+    if !is_manual {
+        location::reveal_target(cx, &window, fragment);
+        window.view.scroll_to_fragment(fragment);
+    }
+}
+
 /// Tells the container that its document is loaded:
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#iframe-load-event-steps>
 ///
 /// One that was about to go elsewhere before that does not count.
 pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
-    // The host scrolls the page itself.
     if Rc::ptr_eq(navigable, &cx.world.main()) {
         return;
     }
-    if let Some(window) = navigable.window() {
-        let info = cx.world.info(window.document.get());
-        let (url, stays) = (info.url.borrow().clone(), info.policies().starts_at_top());
-        let text = navigable.text.take().filter(|_| !was_leaving && window.view.awaits_fragment());
-        let has_text = text.is_some_and(|text| go_to_text(cx, &window, &text) != Sight::Missing);
-        if !has_text
-            && !stays
-            && let Some(fragment) = url.fragment()
-        {
-            let manual = window.navigation.was_traversal()
-                && navigable.entries.current().is_some_and(|entry| entry.manual_scroll.get());
-            if !manual {
-                location::reveal_target(cx, &window, fragment);
-                window.view.scroll_to_fragment(fragment);
-            }
-        }
-    }
+    // Listeners may have made what the address names.
+    bring_to_fragment(cx, navigable, was_leaving);
+    navigable.text.take();
     navigable.is_untold.set(was_leaving);
     if !was_leaving {
         tell(cx, navigable);
@@ -1424,7 +1495,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     navigable.text.take();
     text.is_by_user |= source.navigable.carries_text.take();
     navigable.carries_text.set(false);
-    let coming = Coming { kind, own: trip.own, past: None };
+    let made = navigable.entries.made(&kind);
+    let coming = Coming { kind, own: trip.own, past: None, made: made.clone() };
     let is_markup = request.url.as_str() == "about:srcdoc";
     // Only the page around a frame can ask for the text that it has for it.
     let is_foreign = is_markup
@@ -1453,13 +1525,13 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         let run = move |cx: &mut Cx, _: &[Value]| {
             if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
                 navigable.navigation.set(None);
-                let policies = own.inherit();
+                let policies = made.as_ref().map_or(&*own, |made| &made.policies).inherit();
                 if is_foreign || !is_wanted(cx, &navigable, &policies, &url) {
                     return fail(cx, &navigable);
                 }
                 if navigable.is_top() {
                     policies.set_openers(opener_policies(cx, &source).unwrap_or_default());
-                    let origin = source.origin.clone();
+                    let origin = made.as_ref().map_or(&source.origin, |made| &made.origin).clone();
                     let new = Arrival { policies: &policies, url: &url, origin, referrer: "", is_own };
                     if is_separated(cx, &navigable, new, &[]) == Some(true) {
                         navigable = separate(cx, &navigable);
@@ -1546,13 +1618,22 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                 Ok(response) => response,
                 Err(_) => return fail(cx, &navigable),
             };
-            if !response.is_ok() && waiting_object(cx, &navigable).is_some() {
-                return fail(cx, &navigable);
+            if let Some(node) = waiting_object(cx, &navigable) {
+                let kind = response.mime_type();
+                if !response.is_ok() || !is_shown(&response) {
+                    return fail(cx, &navigable);
+                }
+                // Pictures have a size of their own, and no window.
+                if kind.starts_with("image/") {
+                    close(cx, &navigable);
+                    set_shows_picture(cx, node, true);
+                    return loads::picture_came(cx, node, response);
+                }
             }
             // What has no server of its own is held to what its creator is.
             let policies = match response.url.scheme() {
                 "blob" => blob_policies.as_deref().map(Policies::inherit).unwrap_or_default(),
-                "data" => own.inherit(),
+                "data" => made.as_ref().map_or(&*own, |made| &made.policies).inherit(),
                 _ => response.policies(),
             };
             let referrer = response.referrer.as_ref().map(Url::to_string).unwrap_or_default();
@@ -2012,7 +2093,9 @@ pub fn open(cx: &mut Cx) -> JsResult {
     if name.is_empty() {
         "_blank".clone_into(&mut name);
     }
-    let features = window_features(&cx.string_not_null(2)?.to_ascii_lowercase());
+    // Without a value there are none, not one with the name `undefined`.
+    let features = if cx.has(2) { cx.string_not_null(2)? } else { String::new() };
+    let features = window_features(&features.to_ascii_lowercase());
     if cx.world.leaving.get() > 0 {
         return Ok(Value::Null);
     }
@@ -2090,6 +2173,6 @@ pub fn content_document(cx: &mut Cx) -> JsResult {
 
 /// A window inside of this one by its place or name.
 pub fn child(cx: &Cx, parent: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>> {
-    let children = cx.world.children(parent);
+    let children = cx.world.listed_children(parent);
     children.into_iter().find(|n| !name.is_empty() && *n.name.borrow() == name)
 }

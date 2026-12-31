@@ -116,6 +116,10 @@ const REST: Duration = Duration::from_millis(100);
 /// Identifies what there is to see.
 pub type Stamp = (u64, u64, [u64; 2], [u64; 2], Interaction, Viewport, u64);
 
+/// Identifies where everything is, as far as that does not follow from what the
+/// user is doing.
+pub type Places = (u64, u64, [u64; 2], [u64; 2], Viewport, u64);
+
 /// See [`View::scrolled_area`].
 type ScrolledArea = ([f32; 4], [f32; 4], [[f32; 2]; 2], [f32; 2], Rc<ComputedStyle>);
 
@@ -990,6 +994,14 @@ impl View {
     /// Identifies what there is to see. A frame only changes along with it.
     pub fn stamp(&self) -> Stamp {
         self.stamp_at(self.current_viewport())
+    }
+
+    /// What a stamp of this says about where everything is, and what the user is
+    /// doing. What is drawn on surfaces moves nothing.
+    pub fn places(&self, stamp: Stamp) -> (Places, Interaction) {
+        let (version, sheets, loaded, [_, scrolls], interaction, viewport, inside) = stamp;
+        let moved = [self.motion.version(), scrolls];
+        ((version, sheets, loaded, moved, viewport, inside), interaction)
     }
 
     fn stamp_at(&self, viewport: Viewport) -> Stamp {
@@ -4524,6 +4536,19 @@ impl Embedder for View {
         boxes.iter().map(|place| laid.on_window(place, self.scroll.get())).collect()
     }
 
+    fn plain_boxes(&self, node: NodeId) -> Vec<Rect> {
+        self.look_at_held();
+        let places = self.laid_for(node).places(&self.document.borrow(), node);
+        if places.is_empty() {
+            return Embedder::boxes(self, node);
+        }
+        let plain = |place: &Placed| {
+            let ([x, y], [width, height]) = (place.corner.map(f64::from), place.size.map(f64::from));
+            Rect { x, y, width, height }
+        };
+        places.iter().map(plain).collect()
+    }
+
     fn has_caret(&self) -> bool {
         self.has_caret.get()
     }
@@ -5316,6 +5341,10 @@ impl Embedder for View {
     fn picture_for(&self, source: &PictureSource, cause: Cause) -> PictureState {
         self.images.borrow_mut().get_again(source, cause);
         self.picture(source)
+    }
+
+    fn give_picture(&self, source: &PictureSource, response: Response) {
+        self.images.borrow_mut().give(source, response);
     }
 
     fn fonts(&self) -> Rc<Fonts> {

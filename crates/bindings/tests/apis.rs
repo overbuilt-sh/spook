@@ -2,7 +2,7 @@
 
 mod common;
 use common::{Page, output};
-use spook_bindings::input::{self, Key, Mouse};
+use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::{Mode, Navigation};
 
 fn check(cases: &[(&str, &str)]) {
@@ -1365,6 +1365,34 @@ fn the_mouse_is_over_what_was_around_a_removed_element() {
 }
 
 #[test]
+fn an_element_that_is_put_back_under_the_mouse_is_entered_again() {
+    let mut page = Page::new(
+        "<!doctype html><div id=a><div id=b><p id=c></p></div></div><script>const log = [], kept = b;
+         for (const kind of ['over', 'out', 'enter', 'leave'])
+             for (const e of [a, b, c]) e.addEventListener('pointer' + kind, event =>
+                 event.target === e && log.push(kind + ':' + e.id + (event.relatedTarget?.id ?? '')))</script>",
+        &[],
+    );
+    let world = page.world.clone();
+    let c = {
+        let document = page.world.document.borrow();
+        document.element_by_id(document.root(), "c")
+    };
+    let go = |page: &mut Page, x: f64| {
+        page.host.under_mouse.set(c);
+        input::mouse_moved(&mut page.vm, &world, Mouse { x, ..Mouse::default() });
+        page.eval("log.splice(0).join()")
+    };
+    assert_eq!(go(&mut page, 1.0), "over:c,enter:a,enter:b,enter:c");
+    page.run("b.append(c)");
+    assert_eq!(go(&mut page, 2.0), "over:c,enter:c");
+    // The same for what is around it.
+    page.run("kept.remove(); a.append(kept)");
+    assert_eq!(go(&mut page, 3.0), "over:c,enter:b,enter:c");
+    assert_eq!(go(&mut page, 4.0), "");
+}
+
+#[test]
 fn an_element_that_locks_the_pointer_gets_clicks_and_the_wheel() {
     let mut page = Page::new(
         "<!doctype html><div id=a></div><div id=b></div><script>const log = [];
@@ -1694,6 +1722,23 @@ fn observers_hear_of_changes() {
 }
 
 #[test]
+fn scrolling_measures_no_sizes() {
+    let mut page = Page::new("<body><p id=p>", &[]);
+    page.run("new ResizeObserver(e => console.log('resize', e[0].contentRect.width)).observe(p)");
+    let before = page.world.watchers.measured.get();
+    for _ in 0..5 {
+        page.host.scrolls.set(page.host.scrolls.get() + 1);
+        assert_eq!(page.run("requestAnimationFrame(() => console.log('frame'))"), "frame");
+    }
+    assert_eq!(page.world.watchers.measured.get(), before);
+    page.host.log.borrow_mut().clear();
+    page.host.width.set(600.0);
+    page.settle();
+    assert_eq!(page.log(), "resize 298");
+    assert!(page.world.watchers.measured.get() > before);
+}
+
+#[test]
 fn transient_observers_expire_even_when_the_removal_was_filtered_out() {
     let mut page = Page::new("<body><div id=box><p id=child></p></div>", &[]);
     let log = page.run(
@@ -1786,6 +1831,87 @@ fn the_user_clicks_and_types() {
         pointerdown c true\nmousedown c true\nchange i true\nfocus c true\nmouseup c true\nclick c true\ninput c true\nchange c true";
     assert_eq!(page.log(), expected);
     assert_eq!(page.eval("i.value + c.checked + document.activeElement.id"), "atruec");
+}
+
+#[test]
+fn keys_can_type_more_than_one_letter() {
+    let mut page = Page::new("<body><input id=i>", &[]);
+    page.run(
+        "for (const type of ['keydown', 'keypress', 'beforeinput', 'input', 'keyup'])
+            i.addEventListener(type, e => console.log(type, e.data ?? e.key));
+        i.focus()",
+    );
+    let world = page.world.clone();
+    let key = Key { key: "لا".to_owned(), code: "KeyB".to_owned(), ..Key::default() };
+    assert!(!input::key_pressed(&mut page.vm, &world, &key));
+    input::key_released(&mut page.vm, &world, &key);
+    assert_eq!(page.log(), "keydown لا\nkeypress لا\nbeforeinput لا\ninput لا\nkeyup لا");
+    // Keys with names do not type them.
+    for name in ["Dead", "F5", "Shift", "Unidentified"] {
+        input::key_pressed(&mut page.vm, &world, &Key { key: name.to_owned(), ..Key::default() });
+    }
+    assert_eq!(page.eval("i.value"), "لا");
+}
+
+#[test]
+fn fields_say_how_much_is_deleted() {
+    let mut page = Page::new("<body><input id=i>", &[]);
+    page.run("i.addEventListener('beforeinput', e => console.log(e.inputType)); i.focus()");
+    let world = page.world.clone();
+    let mut told = |[start, end]: [u32; 2], modifiers: Modifiers| {
+        page.host.log.borrow_mut().clear();
+        page.run(&format!("i.value = 'one two three'; i.setSelectionRange({start}, {end})"));
+        let key = Key { key: "Backspace".to_owned(), modifiers, ..Key::default() };
+        input::key_pressed(&mut page.vm, &world, &key);
+        let kind = page.log();
+        format!("{kind} {}", page.eval("i.value"))
+    };
+    let line = Modifiers { meta: true, ..Modifiers::default() };
+    let word = Modifiers { alt: true, ..Modifiers::default() };
+    assert_eq!(told([7, 7], line), "deleteSoftLineBackward  three");
+    assert_eq!(told([7, 7], word), "deleteWordBackward one  three");
+    assert_eq!(told([7, 7], Modifiers::default()), "deleteContentBackward one tw three");
+    // What is selected goes, and no more than that.
+    assert_eq!(told([4, 7], line), "deleteContentBackward one  three");
+}
+
+#[test]
+fn keys_have_their_old_numbers_on_all_keyboards() {
+    let mut page = Page::new("<body>", &[]);
+    page.run("onkeydown = e => console.log(e.keyCode, e.which, e.location)");
+    let world = page.world.clone();
+    let mut told = |key: &str, code: &str| {
+        let key = Key { key: key.to_owned(), code: code.to_owned(), ..Key::default() };
+        input::key_pressed(&mut page.vm, &world, &key);
+        let told = page.log();
+        page.host.log.borrow_mut().clear();
+        told
+    };
+    for (key, code, expected) in [
+        ("a", "KeyA", "65 65 0"),
+        // The letter counts where that is Latin, and not the place.
+        ("a", "KeyQ", "65 65 0"),
+        ("1", "Digit1", "49 49 0"),
+        ("!", "Digit1", "49 49 0"),
+        ("?", "Slash", "191 191 0"),
+        // Russian, Arabic and French keyboards.
+        ("и", "KeyB", "66 66 0"),
+        ("ش", "KeyA", "65 65 0"),
+        ("لا", "KeyB", "66 66 0"),
+        ("é", "Digit2", "50 50 0"),
+        ("%", "Quote", "222 222 0"),
+        ("5", "Numpad5", "101 101 3"),
+        ("+", "NumpadAdd", "107 107 3"),
+        ("Enter", "NumpadEnter", "13 13 3"),
+        ("Home", "Numpad7", "36 36 3"),
+        ("Shift", "ShiftLeft", "16 16 1"),
+        ("Shift", "ShiftRight", "16 16 2"),
+        ("ArrowLeft", "ArrowLeft", "37 37 0"),
+        ("Dead", "Quote", "229 229 0"),
+        ("F5", "F5", "116 116 0"),
+    ] {
+        assert_eq!(told(key, code), expected, "{key} {code}");
+    }
 }
 
 #[test]

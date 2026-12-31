@@ -134,11 +134,11 @@ impl Host for Surroundings<'_> {
             .map_or([false; 2], |Natural { width, height, .. }| [width.is_none(), height.is_none()])
     }
 
-    fn draw_picture(&self, node: NodeId, area: Area, out: &mut Vec<DisplayItem>) {
+    fn draw_picture(&self, node: NodeId, area: Area, is_sharp: bool, out: &mut Vec<DisplayItem>) {
         match (self.pictures)(Picture::Element(node)) {
             // The element has its own say in how they fit.
             Some(Image::Vector(vector)) => vector.draw_as(area, Some("none"), out),
-            Some(image) => image.draw(area, out),
+            Some(image) => image.draw(area, is_sharp, out),
             None => {}
         }
     }

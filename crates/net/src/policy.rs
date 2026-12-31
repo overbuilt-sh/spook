@@ -54,6 +54,18 @@ impl Request {
     pub fn is_allowed(&self) -> bool {
         self.policies.as_ref().is_none_or(|policies| policies.would_allow_load(&load(self, &self.url, false)))
     }
+
+    /// Tells the policies of this if they do not allow it, as something else
+    /// already asks for the same on behalf of whoever wants it.
+    pub fn tell_shared(&self, policies: &Policies) {
+        if !policies.has_csp() {
+            return;
+        }
+        policies.report_load(&load(self, &self.url, false));
+        let mut request = self.clone();
+        policies.upgrade(&mut request.url, self.destination, self.is_from_set);
+        policies.allows_load(&load(&request, &self.url, false));
+    }
 }
 
 /// Ports of old services that a page could confuse with its requests:

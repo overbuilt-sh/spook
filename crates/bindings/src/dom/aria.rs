@@ -122,6 +122,7 @@ pub const ARIA: &[Member] = &[
     Reflect("ariaPosInSet", "aria-posinset", NullableStr),
     Reflect("ariaPressed", "aria-pressed", NullableStr),
     Reflect("ariaReadOnly", "aria-readonly", NullableStr),
+    Reflect("ariaRelevant", "aria-relevant", NullableStr),
     Reflect("ariaRequired", "aria-required", NullableStr),
     Reflect("ariaRoleDescription", "aria-roledescription", NullableStr),
     Reflect("ariaRowCount", "aria-rowcount", NullableStr),

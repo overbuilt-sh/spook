@@ -178,6 +178,16 @@ pub fn check_attributes(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// Asks about an `<object>` or `<embed>` that says what kind of thing it
+/// shows, but not where that is. There is nothing to show either way.
+pub fn check_object(cx: &Cx, node: NodeId) {
+    let info = cx.world.info(node);
+    let policies = info.policies();
+    if policies.has_csp() {
+        policies.allows_object(&info.client(), &cause(cx, Some(node)));
+    }
+}
+
 /// Whether the text of a handler may run, without telling anyone.
 pub fn allows_handler(cx: &Cx, node: NodeId, text: &str) -> bool {
     cx.world.info(node).policies().would_allow_inline(Inline::ScriptAttribute, "", text)

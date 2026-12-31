@@ -274,6 +274,69 @@ fn pages_hear_what_their_policy_keeps_from_worklets() {
 }
 
 #[test]
+fn pages_hear_of_every_element_that_their_policy_gives_no_picture() {
+    const HEAD: &str = "text/html\r\nContent-Security-Policy: object-src 'none'; img-src 'none'";
+    let markup = "<script>blocked = [];
+        document.addEventListener('securitypolicyviolation', e => blocked.push(e.effectiveDirective))</script>
+        <object data=/a.png type=image/png></object><object data=/a.png></object><object data=/a></object>
+        <img src=/a.png><img src=/a.png>";
+    let mut page = load(serve(Vec::leak(vec![("/", HEAD, markup)])));
+    let expected = "img-src,img-src,object-src,object-src,object-src";
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate("blocked.sort().join()").as_deref() == Ok(expected)
+    });
+    page.wait();
+    assert_eq!(page.evaluate("blocked.sort().join()").as_deref(), Ok(expected));
+}
+
+#[test]
+fn pages_hear_what_comes_under_a_mouse_that_rests() {
+    let markup = "<style>div { position: absolute; inset: 0 } #b { display: none } #b:hover { color: rgb(1, 2, 3) }</style>
+        <body><div id=a>a</div><div id=b>b</div><script>
+        const log = [];
+        for (const type of ['pointerover', 'pointerout', 'pointermove', 'mouseover', 'mouseout', 'mousemove'])
+            document.addEventListener(type, e => log.push(type + ' ' + e.target.id))</script>";
+    let mut page = load(serve(Vec::leak(vec![("/", HTML, markup)])));
+    let limit = Duration::from_secs(10);
+    page.mouse_moved(10.0, 10.0, Default::default());
+    page.evaluate("log.length = 0; b.style.display = 'block'; 0").unwrap();
+    let over = "pointerout a,pointerover b,mouseout a,mouseover b";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(over));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(over));
+    assert_eq!(page.evaluate("getComputedStyle(b).color").as_deref(), Ok("rgb(1, 2, 3)"));
+    page.evaluate("log.length = 0; b.style.display = 'none'; 0").unwrap();
+    let back = "pointerout b,pointerover a,mouseout b,mouseover a";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(back));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(back));
+    // Nothing is under a mouse that is elsewhere.
+    page.mouse_left();
+    page.evaluate("log.length = 0; b.style.display = 'block'; 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(""));
+}
+
+#[test]
+fn pages_without_a_doctype_can_leave_out_units() {
+    const BODY: &str = "<link rel=stylesheet href=a.css><style>
+        #a { width: 100; color: ffcc00; line-height: 2 } @media (max-width: 1) { #a { color: red } }</style>
+        <p id=a>a</p><p id=b style='height: 20; background-color: 123'>b</p>";
+    let page = Vec::leak(vec![
+        ("/", HTML, BODY),
+        ("/strict", HTML, &*String::leak(format!("<!doctype html>{BODY}"))),
+        ("/a.css", "text/css", "#a { padding-left: 3; outline: 1 solid }"),
+    ]);
+    let url = serve(page);
+    let state = "const s = getComputedStyle(a); b.style.width = '7'; b.style.color = 'abc';
+        [s.width, s.color, s.paddingLeft, s.outlineStyle, document.styleSheets[1].cssRules[0].style.width,
+         b.style.cssText, CSS.supports('width', '1')].join('|')";
+    let lax = "100px|rgb(255, 204, 0)|3px|none|100px|\
+        height: 20px; background-color: rgb(0, 1, 35); width: 7px; color: rgb(170, 187, 204);|false";
+    assert_eq!(load(url.clone()).evaluate(state).as_deref(), Ok(lax));
+    let strict = load(url.join("/strict").unwrap()).evaluate(state).unwrap();
+    assert!(strict.ends_with("|rgb(0, 0, 0)|0px|none|||false"), "{strict}");
+}
+
+#[test]
 fn pages_hear_of_what_others_store() {
     let url = serve(&[("/", HTML, "page")]);
     let mut first = load(url.clone());
@@ -1632,14 +1695,31 @@ fn load_waits_for_style_pictures_in_each_request_mode() {
 
 #[test]
 fn documents_in_embeds_and_objects_say_what_asked_for_them() {
-    let source = "<script>const said = () => performance.getEntriesByType('resource')
+    const SOURCE: &str = "<script>const said = () => performance.getEntriesByType('resource')
             .map(e => new URL(e.name).pathname + ' ' + e.initiatorType).sort().join()</script>
         <embed src=/a type=text/html><object data=/b type=text/html></object><iframe src=/c></iframe>";
     let mut page =
-        load(serve(&[("/", HTML, source), ("/a", HTML, "a"), ("/b", HTML, "b"), ("/c", HTML, "c")]));
+        load(serve(&[("/", HTML, SOURCE), ("/a", HTML, "a"), ("/b", HTML, "b"), ("/c", HTML, "c")]));
     let expected = "/a embed,/b object,/c iframe";
     page.run_until(Duration::from_secs(10), &mut |page| page.evaluate("said()").as_deref() == Ok(expected));
     assert_eq!(page.evaluate("said()").as_deref(), Ok(expected));
+}
+
+#[test]
+fn objects_ask_once_for_pictures_that_only_the_server_knows() {
+    let source = "<style>body { margin: 0 } object { display: block }</style>
+        <script>const log = [], hear = e => log.push(e.type + ' ' + e.target.id)</script>
+        <object id=a data=/reports onload=hear(event) onerror=hear(event)></object>
+        <object id=b data=/missing.bmp onload=hear(event) onerror=hear(event)></object>";
+    let routes = [("/", HTML, source), ("/reports", "image/bmp", PICTURE)];
+    let (url, heard) = serve_and_hear(Box::leak(Box::new(routes)));
+    let mut page = load(url);
+    let state = "[...log.sort(), a.offsetWidth, a.offsetHeight, a.contentWindow].join()";
+    let expected = "error b,load a,1,1,";
+    page.run_until(Duration::from_secs(10), &mut |page| page.evaluate(state).as_deref() == Ok(expected));
+    assert_eq!(page.evaluate(state).as_deref(), Ok(expected));
+    assert_eq!(page.evaluate("performance.getEntriesByType('resource').length").as_deref(), Ok("2"));
+    assert_eq!(heard.try_iter().count(), 1);
 }
 
 #[test]
@@ -3769,4 +3849,63 @@ fn flex_shorthands_have_computed_values() {
     )]));
     let read = "let s = getComputedStyle(a); `${s.flex}|${s.flexFlow}|${getComputedStyle(b).flexBasis}`";
     assert_eq!(page.evaluate(read).unwrap(), "2 0 0px|column wrap|content");
+}
+
+#[test]
+fn elements_and_their_internals_say_which_changes_are_relevant() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=d aria-relevant=text></div>", None);
+    page.wait();
+    let script = "customElements.define('x-y', class extends HTMLElement { own = this.attachInternals() });
+        const own = document.createElement('x-y').own;
+        const seen = [d.ariaRelevant, own.ariaRelevant];
+        d.ariaRelevant = 'removals';
+        own.ariaRelevant = 'all';
+        seen.push(d.getAttribute('aria-relevant'), own.ariaRelevant);
+        d.ariaRelevant = null;
+        seen.push(d.hasAttribute('aria-relevant'));
+        JSON.stringify(seen)";
+    assert_eq!(page.evaluate(script).unwrap(), r#"["text",null,"removals","all",false]"#);
+}
+
+#[test]
+fn windows_opened_with_undefined_features_are_no_popups() {
+    let mut page = Page::new(200.0, 100.0);
+    page.set_opens_windows(true);
+    page.load_html("<p>page", None);
+    page.wait();
+    let script = "[[], [undefined], [null], [''], ['popup'], ['undefined']]
+        .map(rest => open('about:blank', '_blank', ...rest).locationbar.visible).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "true,true,true,true,false,false");
+}
+
+#[test]
+fn windows_do_not_list_frames_in_shadow_trees() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<div id=h></div><iframe name=light></iframe>
+         <script>h.attachShadow({ mode: 'closed' }).innerHTML = '<iframe name=dark></iframe>';
+             const inner = h.appendChild(document.createElement('iframe'));
+             inner.name = 'slotted'</script>",
+        None,
+    );
+    page.wait();
+    let script = "[length, frames[0].name, frames[1].name, frames[2], 'light' in window, 'dark' in window,
+        Object.keys(window).filter(key => key >= 0)].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "2,slotted,light,,true,false,0,1");
+}
+
+#[test]
+fn outer_text_joins_the_texts_beside_it() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=d></div>", None);
+    page.wait();
+    let script = "const set = (before, text, after) => {
+            d.replaceChildren(...before, document.createElement('b'), ...after);
+            d.querySelector('b').outerText = text;
+            return [...d.childNodes].map(node => node.data ?? node.localName).join('|');
+        };
+        JSON.stringify([set(['a', 'b'], 'x', ['c', 'd']), set(['a'], '', ['b']), set(['a'], 'x\\ny', ['b']),
+            set(['a'], '\\n', ['b']), set([], '', []) + d.childNodes.length])";
+    assert_eq!(page.evaluate(script).unwrap(), r#"["a|bxc|d","ab","ax|br|yb","a|br|b","1"]"#);
 }

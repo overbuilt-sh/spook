@@ -5,6 +5,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use spook_css::color_space::Space;
 use spook_dom::Alive;
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -76,6 +77,25 @@ pub fn premultiply(pixels: &mut [u8]) {
     }
 }
 
+/// A GIF can leave out its colors, as many of the empty pictures do that pages
+/// use as placeholders. The standard lets the decoder choose them then, and
+/// browsers show such pictures, but the decoder here refuses them. They are
+/// black here, and pixels that are to be transparent still are.
+fn with_colors(bytes: &[u8]) -> Cow<'_, [u8]> {
+    const HEADER: usize = 13;
+    const HAS_COLORS: u8 = 0x80;
+    const ALL_COLORS: u8 = 7;
+    let flags = bytes.get(..HEADER).filter(|header| header.starts_with(b"GIF8")).map(|header| header[10]);
+    if flags.is_none_or(|flags| flags & HAS_COLORS != 0) {
+        return bytes.into();
+    }
+    let mut all = bytes[..HEADER].to_vec();
+    all[10] |= HAS_COLORS | ALL_COLORS;
+    all.resize(HEADER + 256 * 3, 0);
+    all.extend_from_slice(&bytes[HEADER..]);
+    all.into()
+}
+
 impl Bitmap {
     /// Wait for the complete first chunk only for a PNG signature.
     pub fn header_ready(bytes: &[u8]) -> bool {
@@ -127,6 +147,7 @@ impl Bitmap {
     /// animation, only the first frame is kept. Photos are turned the way that
     /// the camera says, and have the colors that their profile says.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes = &*with_colors(bytes);
         let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = Limits::default();
         limits.max_image_width = Some(MAX_SIDE);
@@ -453,6 +474,20 @@ mod tests {
         assert_eq!(Bitmap::gif_size(&header), Some([8192, 8192]));
         header[0] = b'X';
         assert_eq!(Bitmap::gif_size(&header), None);
+    }
+
+    #[test]
+    fn gifs_can_leave_out_their_colors() {
+        // The one pixel has the second color, which is the transparent one.
+        let mut gif =
+            *b"GIF89a\x01\0\x01\0\0\0\0!\xf9\x04\x01\x0a\0\x01\0,\0\0\0\0\x01\0\x01\0\0\x02\x02\x4c\x01\0;";
+        assert_eq!(Bitmap::decode(&gif).unwrap().pixels(), (1, 1, vec![0, 0, 0, 0]));
+        // Now no color is transparent.
+        gif[16] = 0;
+        assert_eq!(Bitmap::decode(&gif).unwrap().pixels(), (1, 1, vec![0, 0, 0, 255]));
+        // A frame may still have its own colors.
+        let own = b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02\x4c\x01\0;";
+        assert_eq!(Bitmap::decode(own).unwrap().pixels(), (1, 1, vec![255, 255, 255, 255]));
     }
 
     /// How it was done one pixel after the other.

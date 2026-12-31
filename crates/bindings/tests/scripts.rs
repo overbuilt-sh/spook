@@ -144,6 +144,77 @@ fn modules_resolve_and_preload() {
     assert_eq!(output(markup, &[("b.js", "")]), "b.js,x.js?a,TypeError\nloaded\nfailed");
 }
 
+/// As in `preload/modulepreload-already-in-module-map.html`.
+#[test]
+fn modules_that_are_being_imported_preload_with_the_import() {
+    let markup = "<script>
+            const preload = async href => {
+                const imported = import(href).then(() => 'there', () => 'missing');
+                const link = document.createElement('link');
+                link.rel = 'modulepreload';
+                link.href = href;
+                const told = new Promise(done => link.onload = link.onerror = e => done(e.type));
+                document.head.append(link);
+                console.log(await imported, await told);
+            };
+            preload('./b.js').then(() => preload('./missing.js'));
+        </script>";
+    assert_eq!(output(markup, &[("b.js", "")]), "there load\nmissing error");
+}
+
+/// As in `import-maps/not-overridden` and `import-maps/data-driven`.
+#[test]
+fn exceptions_of_the_page_are_errors_and_say_so() {
+    let mut page = Page::new(
+        "<script>onerror = message => { console.log(message); return true }</script>
+         <script>throw new DOMException('Wrong', 'TypeError')</script>",
+        &[],
+    );
+    assert_eq!(page.log(), "Uncaught TypeError: Wrong");
+    let log = page.run(
+        "const made = new DOMException('a', 'AbortError');
+         let thrown; try { document.createElement('') } catch (e) { thrown = e }
+         for (const e of [made, thrown, new QuotaExceededError('a')])
+             console.log(Error.isError(e), e.stack.startsWith(`${e.name}: ${e.message}\\n`),
+                 Object.keys(e).length);
+         console.log(Error.isError(document), Error.isError(DOMException.prototype), Error.isError(1))",
+    );
+    assert_eq!(log, "true true 0\ntrue true 0\ntrue true 0\nfalse false false");
+}
+
+#[test]
+fn later_import_maps_keep_what_was_resolved() {
+    let page = |imports: &str, scopes: &str| {
+        format!(
+            "<script type=module>import './a.js'; import.meta.resolve('./sub/b.js')</script>
+            <script type=importmap>{{\"imports\": {{\"one\": \"./one.js\", \"p/\": \"./p/\"}}}}</script>
+            <script type=importmap>{{\"imports\": {{{imports}}}, \"scopes\": {{{scopes}}}}}</script>
+            <script type=module>
+                const names = ['./a.js', './sub/../a.js', './sub/c.js', 'one', 'p/x', 'p/q/x', 'data:text/x'];
+                console.log(names.map(name => {{
+                    try {{ return import.meta.resolve(name).replace(/.*\\//, '') }} catch {{ return '-' }}
+                }}).join());
+            </script>"
+        )
+    };
+    let resolve = |imports, scopes| output(&page(imports, scopes), &[("a.js", "")]);
+    let usual = "a.js,a.js,c.js,one.js,x,x,x";
+    assert_eq!(resolve("", ""), usual);
+    // By its name, by its folder, in a scope, and what the map before says.
+    assert_eq!(resolve("\"./a.js\": \"./other.js\", \"./sub/../a.js\": \"./more.js\"", ""), usual);
+    assert_eq!(resolve("\"./\": \"./other/none.js/\", \"one\": \"./two.js\"", ""), usual);
+    assert_eq!(resolve("", "\"./\": {\"./a.js\": \"./other.js\"}"), usual);
+    // What nobody asked for yet can change, and longer names go first.
+    assert_eq!(resolve("\"./sub/c.js\": \"./new.js\"", ""), "a.js,a.js,new.js,one.js,x,x,x");
+    assert_eq!(resolve("\"p/q/\": null", ""), "a.js,a.js,c.js,one.js,x,-,x");
+    assert_eq!(resolve("\"p/q/\": \"./file\"", ""), "a.js,a.js,c.js,one.js,x,-,x");
+    // Only the addresses of servers and files have folders.
+    assert_eq!(resolve("\"data:text/\": \"./sub/new/\"", ""), usual);
+    // The last of two names for the same address counts.
+    let twice = "\"./sub/c.js\": \"./1.js\", \"./sub/../sub/c.js\": \"./2.js\"";
+    assert_eq!(resolve(twice, ""), "a.js,a.js,2.js,one.js,x,x,x");
+}
+
 #[test]
 fn modules_run_when_it_is_their_turn() {
     let markup = "<script>addEventListener('error', e => { console.log('threw', e.error === self.last); self.last = e.error; e.preventDefault() })</script>
@@ -613,6 +684,19 @@ fn an_observer_can_replace_the_document_before_a_script_runs() {
     page.settle();
     assert_eq!(page.log(), "");
     assert_eq!(page.eval("document.body.textContent"), "new");
+}
+
+#[test]
+fn observers_hear_of_the_last_elements_before_the_page_is_ready() {
+    let markup = "<body><script>
+        customElements.define('x-a', class extends HTMLElement {
+            constructor() { super(); console.log('made') }
+        });
+        new MutationObserver(records => console.log(records.map(r => r.addedNodes[0].localName).join('+')))
+            .observe(document.body, { childList: true, subtree: true });
+        document.addEventListener('DOMContentLoaded', () => console.log('ready'));
+        </script><b><x-a></x-a></b><i></i>";
+    assert_eq!(output(markup, &[]), "b\nmade\nx-a+i\nready");
 }
 
 #[test]

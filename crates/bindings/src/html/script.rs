@@ -4,6 +4,7 @@
 use super::custom_elements;
 use super::feed::Feed;
 use super::filled::{Filled, fill_in};
+use super::import_map::ImportMap;
 use super::policy;
 use super::rendering;
 use super::reporting;
@@ -170,17 +171,6 @@ impl Options {
     }
 }
 
-type Specifiers = Vec<(String, Option<Url>)>;
-
-/// <https://html.spec.whatwg.org/multipage/webappapis.html#import-maps>
-#[derive(Default)]
-struct ImportMap {
-    imports: Specifiers,
-    scopes: Vec<(String, Specifiers)>,
-    /// Hashes by address.
-    integrity: Vec<(String, String)>,
-}
-
 impl Scripts {
     /// Whether the parser waits for a script.
     pub fn holds_parser(&self, node: NodeId) -> bool {
@@ -212,43 +202,7 @@ impl Scripts {
     /// The same for code that is not from an address of its own, such as event
     /// handlers. The referrer is the base of the document then.
     pub fn find(&self, specifier: &str, referrer: &str) -> Result<String, String> {
-        let base = Url::parse(referrer).ok();
-        let is_relative = ["/", "./", "../"].iter().any(|start| specifier.starts_with(start));
-        let url = if is_relative {
-            base.and_then(|base| base.join(specifier).ok())
-        } else {
-            Url::parse(specifier).ok()
-        };
-        let name = url.as_ref().map_or(specifier, Url::as_str);
-        let map = self.import_map.borrow();
-        let scopes = map.scopes.iter().filter(|(scope, _)| {
-            scope == referrer || (scope.ends_with('/') && referrer.starts_with(scope.as_str()))
-        });
-        for list in scopes.map(|(_, list)| list).chain([&map.imports]) {
-            for (key, target) in list {
-                let blocked = || format!("The import map blocks '{specifier}'");
-                if key == name {
-                    return target.as_ref().map(Url::to_string).ok_or_else(blocked);
-                }
-                if key.ends_with('/') && name.starts_with(key.as_str()) {
-                    let target = target.as_ref().ok_or_else(blocked)?;
-                    let joined = target.join(&name[key.len()..]).map_err(|_| blocked())?;
-                    return if joined.as_str().starts_with(target.as_str()) {
-                        Ok(joined.into())
-                    } else {
-                        Err(blocked())
-                    };
-                }
-            }
-        }
-        url.map(String::from).ok_or_else(|| format!("Cannot resolve the module specifier '{specifier}'"))
-    }
-
-    /// <https://html.spec.whatwg.org/multipage/webappapis.html#resolving-a-module-integrity-metadata>
-    fn integrity_of(&self, address: &str) -> String {
-        let map = self.import_map.borrow();
-        let known = map.integrity.iter().find(|(known, _)| known == address);
-        known.map(|(_, metadata)| metadata.clone()).unwrap_or_default()
+        self.import_map.borrow_mut().resolve(specifier, referrer)
     }
 
     /// What the runtime gets when it asks for a module.
@@ -730,6 +684,8 @@ pub fn module_state(cx: &Cx, url: &Url) -> Option<bool> {
     let scripts = &window.scripts;
     match scripts.preloaded.borrow().get(url.as_str()) {
         Some(source) => source.as_ref().map(|_| true),
+        // Something imported it before and still waits for it.
+        None if cx.vm.is_module_loading(url.as_str()) => None,
         // Something imported it since, or it is not there.
         None => Some(!scripts.failed.borrow().contains(url.as_str())),
     }
@@ -762,7 +718,7 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     if is_preload {
         request.initiator = "other";
     }
-    let from_map = || cx.window().scripts.integrity_of(&address);
+    let from_map = || cx.window().scripts.import_map.borrow().integrity_of(&address);
     request.integrity = options.integrity.unwrap_or_else(from_map);
     request.is_from_parser = options.is_from_parser;
     request.blocks_rendering = options.blocks_rendering;
@@ -953,58 +909,10 @@ fn add_import_map(cx: &mut Cx, text: &str, base: &Url) {
         cx.vm.call(parse, Value::Undefined, &[text])
     });
     let Some(Value::Object(map)) = cx.check(parsed) else { return };
-    let result = read_import_map(cx, map, base);
-    if let Err(error) = result {
-        cx.check(Err(error));
+    match ImportMap::read(cx, map, base) {
+        Ok(new) => cx.window().scripts.import_map.borrow_mut().merge(new),
+        Err(error) => _ = cx.check(Err(error)),
     }
-}
-
-fn read_import_map(cx: &mut Cx, map: spook_js::ObjectId, base: &Url) -> spook_js::JsResult<()> {
-    let resolve = |text: &str| {
-        let is_relative = ["/", "./", "../"].iter().any(|start| text.starts_with(start));
-        if is_relative { base.join(text).ok() } else { Url::parse(text).ok() }
-    };
-    let entries = |cx: &mut Cx, object| -> spook_js::JsResult<Vec<(String, Value)>> {
-        let keys = cx.vm.own_keys(object)?;
-        keys.into_iter().map(|key| Ok((cx.vm.key_name(key).to_string(), cx.vm.get(object, key)?))).collect()
-    };
-    let read = |cx: &mut Cx, object| -> spook_js::JsResult<Vec<(String, Option<Url>)>> {
-        let mut list = Vec::new();
-        for (key, value) in entries(cx, object)? {
-            let target = if let Value::String(_) = value { resolve(&cx.text(value)?) } else { None };
-            list.push((resolve(&key).map_or(key, String::from), target));
-        }
-        // The longest name counts.
-        list.sort_by(|(a, _), (b, _)| b.cmp(a));
-        Ok(list)
-    };
-    let imports = match cx.member(Some(map), "imports")? {
-        Some(Value::Object(object)) => read(cx, object)?,
-        _ => Vec::new(),
-    };
-    let mut scopes = Vec::new();
-    if let Some(Value::Object(object)) = cx.member(Some(map), "scopes")? {
-        for (scope, value) in entries(cx, object)? {
-            if let (Some(scope), Value::Object(object)) = (base.join(&scope).ok(), value) {
-                scopes.push((scope.to_string(), read(cx, object)?));
-            }
-        }
-    }
-    let mut integrity = Vec::new();
-    if let Some(Value::Object(object)) = cx.member(Some(map), "integrity")? {
-        for (address, value) in entries(cx, object)? {
-            if let (Some(address), Value::String(_)) = (resolve(&address), value) {
-                integrity.push((address.to_string(), cx.text(value)?));
-            }
-        }
-    }
-    let window = cx.window();
-    let mut known = window.scripts.import_map.borrow_mut();
-    known.integrity.extend(integrity);
-    known.imports.extend(imports);
-    known.scopes.extend(scopes);
-    known.scopes.sort_by(|(a, _), (b, _)| b.cmp(a));
-    Ok(())
 }
 
 /// Goes on with parsing, and runs the scripts that are ready.
@@ -1384,6 +1292,13 @@ fn finish(cx: &mut Cx) {
             }
             scripts.deferred.borrow_mut().pop_front();
         }
+        // The event has a task of its own, so observers hear of the last
+        // elements before.
+        let stream = scripts.rewrites.get();
+        cx.checkpoint_if_done();
+        if scripts.rewrites.get() != stream || info.ready.get() == ReadyState::Complete {
+            return;
+        }
         scripts.content_loaded.set(true);
         window.timeline.reached(performance::Step::ContentLoadedStart, window.now());
         events::fire_at(cx, document, "DOMContentLoaded", true, false);
@@ -1420,6 +1335,12 @@ fn finish(cx: &mut Cx) {
     let url = Some(info.url.borrow().clone()).filter(|url| url.fragment().is_some());
     if let Some(url) = url.filter(|_| !info.policies().starts_at_top()) {
         super::location::set_target(cx, document, &url);
+    }
+    super::navigable::bring_to_fragment(cx, &window.navigable, window.navigable.is_leaving());
+    // What was hidden until then can have listeners.
+    if window.is_closed.get() || window.document.get() != document || info.ready.get() == ReadyState::Complete
+    {
+        return;
     }
     window.timeline.reached(performance::Step::Complete, window.now());
     set_ready(cx, document, ReadyState::Complete);

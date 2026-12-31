@@ -73,6 +73,11 @@ fn boxes(cx: &Cx, node: NodeId) -> Vec<Rect> {
     if crate::html::is_shown(cx, node) { cx.view_of(node).measured_boxes(node) } else { Vec::new() }
 }
 
+/// The same before any transforms, which the sizes of elements leave out.
+fn plain_boxes(cx: &Cx, node: NodeId) -> Vec<Rect> {
+    if crate::html::is_shown(cx, node) { cx.view_of(node).plain_boxes(node) } else { Vec::new() }
+}
+
 /// The same in an element's own pixels.
 pub fn unzoomed(cx: &Cx, node: NodeId, rect: Rect) -> Rect {
     let zoom = cx.view_of(node).zoom(node);
@@ -97,7 +102,7 @@ pub fn style(cx: &Cx, node: NodeId, property: &str) -> String {
 /// Those of tables are as large as the whole table in all browsers, as its
 /// borders belong to a box inside of the one that is around the caption.
 fn client_rect(cx: &Cx, node: NodeId) -> Rect {
-    let Some(first) = boxes(cx, node).first().copied() else { return Rect::default() };
+    let Some(first) = plain_boxes(cx, node).first().copied() else { return Rect::default() };
     let display = style(cx, node, "display");
     if display == "inline" && !is_replaced(cx, node) {
         return Rect::default();
@@ -466,7 +471,7 @@ fn offset(cx: &mut Cx, axis: usize) -> JsResult {
 
 fn offset_size(cx: &mut Cx, read: fn(Rect) -> f64) -> JsResult {
     let node = cx.this_node()?;
-    Ok(read(unzoomed(cx, node, union(&boxes(cx, node)))).round().into())
+    Ok(read(unzoomed(cx, node, union(&plain_boxes(cx, node)))).round().into())
 }
 
 pub const HTML_GEOMETRY: &[Member] = &[

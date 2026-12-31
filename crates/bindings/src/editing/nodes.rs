@@ -116,6 +116,15 @@ fn name_fits(child: &str, parent: &str) -> bool {
     }
 }
 
+/// Whether an `<object>` names nothing to show, so that the text in it does and
+/// is like that of any other element.
+pub(super) fn shows_fallback(tree: &Document, node: NodeId) -> bool {
+    let is_bare =
+        |e: &Element| e.is_html("object") && e.attr("data").is_none_or(|data| data.trim().is_empty());
+    let has_text = |n| tree.text(n).is_some_and(|text| !text.chars().all(is_space));
+    tree.element(node).is_some_and(is_bare) && tree.descendants(node).any(has_text)
+}
+
 impl Editor<'_, '_> {
     pub fn tree(&self) -> Ref<'_, Document> {
         self.cx.world.document.borrow()
@@ -266,7 +275,7 @@ impl Editor<'_, '_> {
         let is_known = {
             let tree = self.tree();
             let Some(element) = tree.element(node) else { return false };
-            OBJECTS.contains(&element.name.as_str())
+            OBJECTS.contains(&element.name.as_str()) && !shows_fallback(&tree, node)
                 // What the user cannot change in what they can.
                 || element.attr("contenteditable").is_some_and(|value| value.eq_ignore_ascii_case("false"))
                     && tree.parent(node).is_some_and(|parent| host_of(&tree, parent).is_some())

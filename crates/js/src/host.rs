@@ -65,6 +65,11 @@ pub trait HostData: Any {
     fn module_source_name(&self) -> Option<&'static str> {
         None
     }
+
+    /// Set if the object counts as an error: its name and message.
+    fn error(&self) -> Option<(&str, &str)> {
+        None
+    }
 }
 
 /// What a module of the host's gets for one of its imports.

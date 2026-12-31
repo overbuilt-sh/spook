@@ -149,7 +149,9 @@ fn initial_caret(cx: &Cx, host: NodeId) -> Option<Point> {
             }
             // A button can have an editable label. A textarea's child text
             // is its default value and is never part of the surrounding line.
-            let object = super::nodes::OBJECTS.contains(&element.name.as_str()) && !element.is_html("button");
+            let object = super::nodes::OBJECTS.contains(&element.name.as_str())
+                && !element.is_html("button")
+                && !super::nodes::shows_fallback(&tree, node);
             if object || super::VOID.iter().any(|name| element.is_html(name)) {
                 if style.is_none_or(|s| s.visible) {
                     return Some((parent, tree.index_of(node)));
@@ -989,7 +991,10 @@ pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32
                 return;
             }
             let old = range::to_text(&cx.world.document.borrow(), &LiveRange::new(before.0, before.1));
-            input::composition_event(cx, host, "compositionstart", &old);
+            // As in text fields, nothing else happens if the page cancels it.
+            if !input::composition_event(cx, host, "compositionstart", &old) {
+                return;
+            }
             let Some(now) = selected(cx, document).filter(|now| can_compose(cx, host, *now)) else {
                 return interrupt_composing(cx, host);
             };

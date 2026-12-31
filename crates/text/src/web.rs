@@ -150,7 +150,7 @@ mod tests {
             families: [FontFamily::Named(name.to_owned())].into(),
             ..ComputedStyle::default().font()
         };
-        let usual = fonts.shape(&named("none"), "word");
+        let shaped = fonts.shape(&named("none"), "word");
         let count = || {
             let cache = fonts.cache.borrow();
             (cache.selections.len(), cache.word_lists())
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(gone.iter().filter(|face| face.strong_count() > 0).count(), 0);
         assert_eq!(counts[0], counts[49]);
         // What needs none of them stays.
-        assert!(Arc::ptr_eq(&usual, &fonts.shape(&named("none"), "word")));
+        assert!(Arc::ptr_eq(&shaped, &fonts.shape(&named("none"), "word")));
     }
 
     #[test]

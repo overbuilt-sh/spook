@@ -181,7 +181,14 @@ impl Vm {
             None
         };
         let names = self.names;
-        let (name, message) = (text(self, names.name), text(self, names.message));
+        let known = match &self.heap[id].kind {
+            Kind::Host(host) => host.data.as_ref().and_then(|data| {
+                let (name, message) = data.error()?;
+                Some((Some(name.to_owned()), Some(message.to_owned())))
+            }),
+            _ => None,
+        };
+        let (name, message) = known.unwrap_or_else(|| (text(self, names.name), text(self, names.message)));
         let stack = match &self.heap[id].kind {
             Kind::Error(trace) if self.heap.own_value(id, names.stack).is_none() => Some(trace.to_string()),
             // It starts with the name and message.

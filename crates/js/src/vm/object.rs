@@ -2,7 +2,7 @@
 
 use super::property::{Property, Slot};
 use super::*;
-use crate::heap::{AtomKind, Elements, PropertyKey};
+use crate::heap::{AtomKind, Elements, PropertyKey, Rules};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreferredType {
@@ -91,7 +91,12 @@ impl Vm {
     /// The object that a host object stands for, if any.
     fn stand_in(&mut self, object: ObjectId) -> Option<ObjectId> {
         match &self.heap[object].kind {
-            Kind::Host(host) if let Some(class) = &host.class => Rc::clone(class).stands_for(self, object),
+            Kind::Host(host)
+                if host.rules == Rules::Own
+                    && let Some(class) = &host.class =>
+            {
+                Rc::clone(class).stands_for(self, object)
+            }
             _ => None,
         }
     }
@@ -114,7 +119,7 @@ impl Vm {
                     return Ok(value.map(|v| Property::data(v, flags)));
                 }
             }
-            Kind::Host(host) if let Some(class) = &host.class => {
+            Kind::Host(host) if let Some(class) = host.class_for(key) => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
                     return self.get_own_property(target, key);
@@ -136,7 +141,7 @@ impl Vm {
         key: PropertyKey,
     ) -> JsResult<Option<Property>> {
         if let Kind::Host(host) = &self.heap[object].kind
-            && let Some(class) = &host.class
+            && let Some(class) = host.class_for(key)
         {
             let class = Rc::clone(class);
             if class.stands_for(self, object).is_none()
@@ -298,7 +303,7 @@ impl Vm {
                     && descriptor.writable.is_none_or(|w| w != is_symbol)
                     && same_value);
             }
-            (Kind::Host(host), _) if let Some(class) = &host.class => {
+            (Kind::Host(host), _) if let Some(class) = host.class_for(key) => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
                     return self.define_own_property(target, key, descriptor);
@@ -694,7 +699,7 @@ impl Vm {
                         }
                     }
                 }
-                Kind::Host(host) if let Some(class) = &host.class => {
+                Kind::Host(host) if let Some(class) = host.class_for(key) => {
                     let class = Rc::clone(class);
                     if let Some(target) = class.stands_for(self, object) {
                         return self.set_with(target, key, value, receiver);
@@ -754,7 +759,7 @@ impl Vm {
                 }
             }
             Kind::Namespace(_) => return Ok(!self.namespace_has(object, key)?),
-            Kind::Host(host) if let Some(class) = &host.class => {
+            Kind::Host(host) if let Some(class) = host.class_for(key) => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
                     return self.delete(target, key);

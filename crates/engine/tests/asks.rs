@@ -1092,3 +1092,33 @@ fn frames_of_others_only_ask_if_the_page_lets_them() {
     says(&mut page, "1denied");
     assert!(page.seekers().is_empty());
 }
+
+#[test]
+fn only_the_frame_with_the_focus_and_those_around_it_have_it() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<input id=i><iframe id=a srcdoc='<input id=i><iframe id=c srcdoc=c></iframe>'></iframe>
+         <iframe id=b srcdoc=b></iframe>",
+        None,
+    );
+    page.wait();
+    page.set_focused(true);
+    page.evaluate(
+        "const inner = a.contentDocument;
+         const all = [document, inner, inner.getElementById('c').contentDocument, b.contentDocument];
+         const tell = () => all.map(one => Number(one.hasFocus())).join('')",
+    )
+    .unwrap();
+    for (script, having) in [
+        ("", "1000"),
+        ("i.focus();", "1000"),
+        ("inner.getElementById('i').focus();", "1100"),
+        ("inner.getElementById('c').focus();", "1110"),
+        ("b.contentWindow.focus();", "1001"),
+        ("i.focus();", "1000"),
+    ] {
+        assert_eq!(page.evaluate(&format!("{script} tell()")).unwrap(), having, "{script}");
+    }
+    page.set_focused(false);
+    assert_eq!(page.evaluate("tell()").unwrap(), "0000");
+}

@@ -994,7 +994,13 @@ impl StyleEngine {
         if is_shared && let Some((_, style)) = shared.styles.borrow().get(&source) {
             return (style.clone(), None);
         }
-        let inline = element.style_attribute().map(parse_declarations).unwrap_or_default();
+        let inline = match element.style_attribute() {
+            Some(css) if document.kind(id).mode == Mode::Quirks => {
+                parse_declarations(&crate::without_quirks(css))
+            }
+            Some(css) => parse_declarations(css),
+            None => Vec::new(),
+        };
         // Rules for lists that pages can style. Whether a list is one is only
         // known from its style, and the others go by what is around them.
         let is_base = |rule: &&Match| self.base_rules.contains(&rule.0);

@@ -52,6 +52,7 @@ mod prefetch;
 mod profile;
 mod reel;
 mod responsive;
+mod resting;
 mod scroll;
 mod selecting;
 mod services;
