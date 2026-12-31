@@ -129,6 +129,26 @@ impl Vm {
         Ok(self.ordinary_own_property(object, key))
     }
 
+    /// The same, for scripts that ask for the descriptor.
+    pub(crate) fn describe_property(
+        &mut self,
+        object: ObjectId,
+        key: PropertyKey,
+    ) -> JsResult<Option<Property>> {
+        if let Kind::Host(host) = &self.heap[object].kind
+            && let Some(class) = &host.class
+        {
+            let class = Rc::clone(class);
+            if class.stands_for(self, object).is_none()
+                && let Some([get, set]) = class.accessors(self, object, key)
+            {
+                let flags = Flags::CONFIGURABLE.with(Flags::ACCESSOR, true);
+                return Ok(Some(Property { slot: Slot::Accessor { get, set }, flags }));
+            }
+        }
+        self.get_own_property(object, key)
+    }
+
     /// Check for an expando without invoking the host's property hooks.
     pub fn has_ordinary_own_property(&mut self, object: ObjectId, key: PropertyKey) -> bool {
         self.ordinary_own_property(object, key).is_some()

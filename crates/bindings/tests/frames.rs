@@ -894,6 +894,26 @@ fn other_origins_are_closed_to_each_other() {
 }
 
 #[test]
+fn what_other_origins_let_scripts_read_comes_from_functions() {
+    let child = "<script>
+        const of = (object, key) => Object.getOwnPropertyDescriptor(object, key), log = [];
+        for (const key of ['window', 'self', 'location', 'closed', 'frames', 'length', 'top', 'opener', 'parent']) {
+            const one = of(parent, key), other = Reflect.getOwnPropertyDescriptor(parent, key);
+            if (one.get.name !== 'get ' + key || one.get.length || one.get !== other.get || one.enumerable ||
+                !one.configurable || !!one.set !== (key === 'location') || one.get.call(parent) !== parent[key])
+                log.push(key);
+        }
+        const { set } = of(parent, 'location'), href = of(parent.location, 'href');
+        log.push(set.name, set.length, href.get, href.set.name, href.set === of(parent.location, 'href').set,
+            typeof of(parent, 'close').value, of(parent, 'then').value, 'end');
+        parent.postMessage(log.join(), '*')</script>";
+    let mut page = Page::new(LOG, &[("child.html", child)]);
+    let source = "addEventListener('message', e => console.log(e.data));
+        const f = frame({ sandbox: 'allow-scripts', src: 'child.html' }, () => {})";
+    assert_eq!(page.run(source), "set location,1,,set href,true,function,,end");
+}
+
+#[test]
 fn handlers_of_the_body_need_no_script() {
     assert_eq!(output("<body onload='console.log(event.type)'><p>text", &[]), "load");
 }
