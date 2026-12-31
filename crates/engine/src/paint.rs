@@ -46,6 +46,7 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::kept_parts::{Parts, Pass, Places, Setting};
+use crate::laid::around;
 use crate::responsive;
 
 /// Finds a picture, if it has loaded.
@@ -288,12 +289,7 @@ pub fn paint(
     let editing = controls::editing(document, root, fonts);
     // Only pages that somebody looks at get painted again.
     let keeps = turning.is_some() && finds.is_none() && paper.is_none();
-    let setting = Setting {
-        viewport,
-        scale: loaded.1,
-        canvas: source.and_then(|source| source.node),
-        editing: editing.as_ref().map(|editing| editing.node),
-    };
+    let setting = Setting { viewport, scale: loaded.1, canvas: source.and_then(|source| source.node) };
     let parts = Parts::new(keeps.then_some(setting), [loaded.0, document.animation_version()]);
     let old = old.filter(|old| keeps && old.parts.setting == parts.setting);
     let (odd, waiting) = (Cell::new(0), Cell::new(0));
@@ -313,6 +309,14 @@ pub fn paint(
         list.items.reserve(old.list.items.len());
         hits.reserve(&old.hits);
     }
+    let mut marked = selected
+        .map(|selected| holders(root, &selected.shown(), selected.around.as_ref()))
+        .unwrap_or_default();
+    if let Some(editing) = &editing {
+        // Its text moves with the caret, and was maybe not the one that the user is
+        // in before.
+        hold(root, &around(document, editing.node), editing.node, &mut marked);
+    }
     let mut painter = Painter {
         document,
         scene,
@@ -329,9 +333,7 @@ pub fn paint(
         hits,
         parts,
         old: old.map(|old| (old, old.parts.places())),
-        marked: selected
-            .map(|selected| holders(root, &selected.shown(), selected.around.as_ref()))
-            .unwrap_or_default(),
+        marked,
         odd: &odd,
         waiting: &waiting,
         linked: 0,
@@ -411,6 +413,19 @@ fn holders(
         walk(root, others, around, &mut found);
     }
     found
+}
+
+/// Adds the addresses of the fragments with the boxes of a node, and of those in
+/// them. `around` has the node and all that it is in.
+fn hold(fragment: &Fragment, around: &HashSet<NodeId>, node: NodeId, found: &mut HashSet<usize>) -> bool {
+    let mut has_any = fragment.node == Some(node);
+    for child in fragment.children.iter().filter(|child| leads_to(child, around)) {
+        has_any |= hold(child, around, node, found);
+    }
+    if has_any {
+        found.extend(fragment.children.address());
+    }
+    has_any
 }
 
 /// Larger than any window.

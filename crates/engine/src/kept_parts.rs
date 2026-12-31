@@ -58,8 +58,6 @@ pub struct Setting {
     pub scale: f32,
     /// Whose background covers the page.
     pub canvas: Option<NodeId>,
-    /// The text field that the user is in.
-    pub editing: Option<NodeId>,
 }
 
 #[derive(Default)]
@@ -323,6 +321,40 @@ pub mod tests {
         assert_eq!(page.frame().painting.list.items.len(), count);
         let most = if crate::view::is_checking() { 1000 } else { 130 };
         assert!((1..most).contains(&LOOKED.get()), "{}", LOOKED.get());
+    }
+
+    /// Going into a field or out of it changes nothing else.
+    #[test]
+    fn the_rest_stays_when_the_focus_moves() {
+        let mut page = Page::new(200.0, 400.0);
+        let row = "<p>some <b>text</b> and <i>more</i></p>";
+        let html = format!(
+            "<!doctype html><style>:focus {{ outline: none }} p {{ margin: 0 }}</style><div>{0}</div>\
+            <p><input id=one value=one><p><input id=two value='a value that is longer than its field'>\
+            <textarea id=area>text</textarea><div>{0}</div>",
+            row.repeat(12)
+        );
+        page.load_html(&html, None);
+        page.wait();
+        draw(&mut page);
+        for step in [
+            "one.focus()",
+            "two.focus(); two.setSelectionRange(30, 30)",
+            "two.setSelectionRange(0, 30)",
+            "area.focus()",
+            "area.blur()",
+            "two.focus()",
+            "document.activeElement.blur()",
+        ] {
+            page.evaluate(step).unwrap();
+            let pixels = draw(&mut page);
+            let kept = page.frame();
+            let (same, all) = (kept.painting.kept_items(), kept.painting.list.items.len());
+            assert!(same * 3 > all * 2, "{same} of {all} after {step}");
+            page.drop_boxes();
+            assert!(pixels == draw(&mut page), "after {step}");
+            assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+        }
     }
 
     /// Lists often have an icon or a control in each row.
