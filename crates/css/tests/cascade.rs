@@ -613,6 +613,44 @@ fn text_autospace_grammar_and_cssom() {
 }
 
 #[test]
+fn ruby_grammar_and_cssom() {
+    for (name, input, output) in [
+        ("display", "ruby", "ruby"),
+        ("display", "Ruby Block", "block ruby"),
+        ("display", "inline ruby", "ruby"),
+        ("display", "ruby-text-container", "ruby-text-container"),
+        ("ruby-position", "under alternate", "alternate under"),
+        ("ruby-position", "alternate over", "alternate"),
+        ("ruby-position", "inter-character", "inter-character"),
+        ("ruby-align", "space-between", "space-between"),
+        ("ruby-merge", "auto", "auto"),
+        ("ruby-overhang", "none", "spaces"),
+    ] {
+        assert_eq!(value_text(name, input).as_deref(), Some(output), "{name}: {input}");
+    }
+    for (name, bad) in [
+        ("display", "block ruby-text"),
+        ("ruby-position", "over under"),
+        ("ruby-position", "alternate inter-character"),
+        ("ruby-align", "auto"),
+        ("ruby-merge", "auto separate"),
+        ("ruby-overhang", "auto none"),
+    ] {
+        assert_eq!(value_text(name, bad), None, "{name}: {bad}");
+    }
+    let display = |css: &str, html: &str| style_of(css, html).value_text("display").unwrap();
+    assert_eq!(display("", "<ruby id=t>"), "ruby");
+    assert_eq!(display("", "<ruby>a<rt id=t>b"), "ruby-text");
+    assert_eq!(display("#t{float:left}", "<ruby id=t>"), "block ruby");
+    assert_eq!(display("#t{float:left}", "<ruby>a<rt id=t>b"), "block");
+    // Blocks in there become parts of the line.
+    assert_eq!(display("span{display:block}", "<ruby>a<rt><b><span id=t>b"), "inline-block");
+    let style = style_of("div{ruby-align:center}", "<div><p id=t></div>");
+    assert_eq!(style.value_text("ruby-align").as_deref(), Some("center"));
+    assert_eq!(style.value_text("ruby-position").as_deref(), Some("alternate"));
+}
+
+#[test]
 fn text_emphasis_grammar_and_cssom() {
     let value = |name, input| value_text(name, input).unwrap();
     assert_eq!(value("text-emphasis-position", "right under"), "under");
@@ -2105,4 +2143,254 @@ fn what_does_not_apply_to_first_lines_is_inherited_past_them() {
         let part = part.as_ref().unwrap();
         assert_eq!((part.color, part.first_lines().unwrap().of(1).unwrap().color), (Color::BLACK, RED));
     }
+}
+
+/// The value of `--a` in an element with some functions around.
+fn called(css: &str, own: &str) -> Option<String> {
+    let html = "<div id=o><p id=t data-x='var(--x)' data-f='--f()'>";
+    style_of(&format!("{css} #o {{ --x: outer }} #t {{ {own} }}"), html).value_text("--a")
+}
+
+#[test]
+fn functions_of_pages_have_values() {
+    for (css, own, value) in [
+        ("@function --f() { result: 1px; RESULT: 2px }", "--a: --f()", "2px"),
+        (
+            "@function --f() { result: 1px; result: 2px !important; color: red; div { result: 3px } }",
+            "--a: --f()",
+            "1px",
+        ),
+        (
+            "@function --f(--x, --y: 3px) { result: var(--x) var(--y) }",
+            "--a: --f({1px, 2px})",
+            "1px, 2px 3px",
+        ),
+        (
+            "@function --f(--x <length>) returns <length> { result: calc(var(--x) * 2) }",
+            "--a: --f(calc(1px + 2px))",
+            "6px",
+        ),
+        ("@function --f(--x <length>: 1px) { result: var(--x) }", "--a: --f(red)", "1px"),
+        ("@function --f(--x) { result: var(--x, none) }", "--x: 1px; --a: --f(var(--y))", "none"),
+        (
+            "@function --f(--x, --y: var(--x)) { --x: 2px; result: var(--x) var(--y) }",
+            "--a: --f(1px)",
+            "2px 1px",
+        ),
+        // Functions see what is where they are called.
+        (
+            "@function --f() { result: var(--x) } @function --g() { --x: 2px; result: --f() }",
+            "--x: 1px; --a: --f() --g()",
+            "1px 2px",
+        ),
+        ("@function --f() { --x: 1px; result: inherit(--x) }", "--x: 2px; --a: --f()", "2px"),
+        ("@function --f(--x) { --x: 1px; --x: initial; result: var(--x) }", "--a: --f(2px)", "2px"),
+        ("@function --f(--x) { --x: inherit; result: var(--x) }", "--x: 1px; --a: --f(2px)", "1px"),
+        ("@function --f() { --x: unset; result: var(--x, none) }", "--x: 1px; --a: --f()", "none"),
+        ("@function --f() { result: inherit }", "--x: --f(); --a: var(--x)", "outer"),
+        ("@function --f() { --x: 1px; result: attr(data-x type(*)) }", "--x: 2px; --a: --f()", "1px"),
+        ("@function --f() { --y: 1px; --x: var(--y, var(--x)); result: var(--x) }", "--a: --f()", "1px"),
+        // Conditions.
+        (
+            "@function --f() { @media (width > 1px) { result: 1px } @media (width < 1px) { result: 2px } }",
+            "--a: --f()",
+            "1px",
+        ),
+        ("@function --f() { result: 1px; @supports (color: 1px) { result: 2px } }", "--a: --f()", "1px"),
+        (
+            "@function --f() { result: 1px; @container style(--x: outer) { result: 2px } }",
+            "--x: inner; --a: --f()",
+            "2px",
+        ),
+        (
+            "@layer b, a; @layer a { @function --f() { result: 1px } } @layer b { @function --f() { result: 2px } }",
+            "--a: --f()",
+            "1px",
+        ),
+        // Types count for what `if()` asks, and locals hide those of the page.
+        (
+            "@function --f(--x <color>) { --x: #00f; result: if(style(--x: blue): 1px; else: 2px) }",
+            "--a: --f(#f00)",
+            "1px",
+        ),
+        (
+            "@property --x { syntax: '<integer>'; inherits: true; initial-value: 0 } @function --f() { --x: 1; result: if(style(--x: 1): 1px; else: 2px) }",
+            "--a: --f()",
+            "1px",
+        ),
+        (
+            "@function --f(--x) { result: if(style(--x): 1px; else: 2px) }",
+            "--x: var(--x); --a: --f(1)",
+            "1px",
+        ),
+        // An argument is not a part of the call.
+        (
+            "@function --f(--x) returns <integer> { result: calc(var(--x) + 1) }",
+            "--y: --f(1); --a: --f(var(--y))",
+            "3",
+        ),
+    ] {
+        assert_eq!(called(css, own).as_deref(), Some(value), "{css} {own}");
+    }
+}
+
+#[test]
+fn calls_may_have_no_value() {
+    for (css, call) in [
+        ("", "--f()"),
+        ("@function --F() { result: 1px }", "--f()"),
+        ("@function --f() {}", "--f()"),
+        ("@function --f(--x) { result: 1px }", "--f()"),
+        ("@function --f() { result: 1px }", "--f(1px)"),
+        ("@function --f() returns <length> { result: 1s }", "--f()"),
+        ("@function --f() returns <length> { result: inherit }", "--f()"),
+        ("@function --f() { result: --f() }", "--f()"),
+        ("@function --f() { --unused: --f(); result: 1px }", "--f()"),
+        ("@function --f() { result: --g() } @function --g() { result: var(--b) }", "var(--b)"),
+        ("@function --f(--x, --y: --f(1px)) { result: 1px }", "--f(1px)"),
+        ("@function --f() { result: attr(data-f type(*)) }", "--f()"),
+        ("p { @function --f() { result: 1px } }", "--f()"),
+    ] {
+        let own = format!("--b: {call}; --a: var(--b, none)");
+        assert_eq!(called(css, &own).as_deref(), Some("none"), "{css}");
+    }
+    // Only what is in the cycle goes away.
+    let css = "@function --f() { --x: var(--x); --y: --g(); result: var(--y, 1px) }
+        @function --g() { result: var(--y) }";
+    assert_eq!(called(css, "--a: --f()").as_deref(), Some("1px"));
+    // This would never end.
+    let twice = |n: usize| {
+        format!("@function --f{n}() returns <integer> {{ result: calc(--f{0}() + --f{0}()) }}", n + 1)
+    };
+    let css: String = (0..60).map(twice).collect();
+    let css = format!("{css} @function --f60() {{ result: 1 }}");
+    assert_eq!(called(&css, "--b: --f0(); --a: var(--b, none)").as_deref(), Some("none"));
+}
+
+#[test]
+fn definitions_and_calls_of_functions_have_a_grammar() {
+    for (prelude, is_right) in [
+        ("--f()", true),
+        ("--f( --x )", true),
+        ("--f(--x auto, --y type(<length> | auto): auto)", true),
+        ("--f(--x <length>+: 1px 2px) returns <custom-ident>#", true),
+        ("--f(--x <color>: rgb(1, 2, 3), --y: {1px, 2px})", true),
+        ("--f(--x type(*)) RETURNS type(*)", true),
+        ("--f ()", false),
+        ("f()", false),
+        ("--f(--x, --x)", false),
+        ("--f(--x,)", false),
+        ("--f(--x:)", false),
+        ("--f(--x: 1px !important)", false),
+        ("--f(--x <length>: 1s)", false),
+        ("--f(--x <length> | auto)", false),
+        ("--f(--x <transform-list>+)", false),
+        ("--f() returns", false),
+        ("--f() returns *", false),
+        ("--f(): <length>", false),
+    ] {
+        let css = format!("@function --f() {{ result: old }} @function {prelude} {{ result: new }}");
+        let value = called(&css, "--b: --f(1px); --a: var(--b, --f())");
+        let old = called(&css, "--a: --f()");
+        assert_eq!(value.as_deref() == Some("new") || old.as_deref() == Some("new"), is_right, "{prelude}");
+    }
+    for (call, is_right) in [
+        ("--f()", true),
+        ("--f(1px ,{a, b}, --g(--h()))", true),
+        ("--f(--x)", true),
+        ("--f({--x: 1})", true),
+        ("--f({{}})", true),
+        ("--f(--x : 1)", false),
+        ("--f(1px,)", false),
+        ("--f(1px, , 2px)", false),
+        ("--f({})", false),
+        ("--f(a {})", false),
+        ("--f({a} b)", false),
+        ("--f(])", false),
+        ("--f({a !important})", false),
+        ("--f(;)", false),
+    ] {
+        assert_eq!(value_text("top", call).is_some(), is_right, "{call}");
+    }
+    assert!(supports("at-rule(@function)"));
+}
+
+/// Units are those of the property that has the call, also in shorthands.
+#[test]
+fn functions_know_the_property_that_has_them() {
+    let css = "@function --f(--x <length>: 2em) returns <length> { result: var(--x) }
+        @function --plain() { result: 1px 2px }
+        #o { font-size: 10px } #t { font-size: --f(); width: --f(3em); height: --f(1em); margin: --plain() }
+        #t { line-height: --f(2em); text-indent: --f(1lh); --y: --f(1em) }";
+    let style = style_of(css, "<div id=o><p id=t>");
+    for (property, value) in [
+        ("font-size", "20px"),
+        ("width", "60px"),
+        ("height", "20px"),
+        ("line-height", "40px"),
+        ("text-indent", "40px"),
+        ("margin-left", "2px"),
+        ("--y", "20px"),
+    ] {
+        assert_eq!(style.value_text(property).as_deref(), Some(value), "{property}");
+    }
+}
+
+#[test]
+fn functions_belong_to_trees() {
+    let document = spook_html::parse(
+        "<x-a><template shadowrootmode=open><i part=i></i><b></b></template></x-a>\
+         <x-b><template shadowrootmode=open><i></i></template></x-b>",
+    );
+    let root = document.root();
+    let find = |root: NodeId, name: &str| {
+        let mut all = document.descendants(root);
+        all.find(|n| document.element(*n).is_some_and(|e| e.name == name)).unwrap()
+    };
+    let [first, second] = ["x-a", "x-b"].map(|name| document.shadow_root(find(root, name)).unwrap());
+    let sheet = |css: &str| (Rc::new(parse_stylesheet(css)), None);
+    let page = sheet(
+        "@function --f() { result: 1px } @function --g() { result: --f() } x-a::part(i) { height: --f() }",
+    );
+    let user = sheet("i { width: --f(); left: --g() }");
+    let own = sheet("@function --f() { result: 2px }");
+    let engine = StyleEngine::with_shadows([page], [(first, vec![own, user.clone()]), (second, vec![user])]);
+    let styles = engine.style(&document, (root, None), VIEWPORT, &|font, _| font.size);
+    let of = |root: NodeId| {
+        let style = &styles[&find(root, "i")];
+        ["width", "left", "height"].map(|name| style.value_text(name).unwrap())
+    };
+    assert_eq!(of(first), ["2px", "1px", "1px"]);
+    assert_eq!(of(second), ["1px", "1px", "auto"]);
+}
+
+#[test]
+fn the_strongest_rule_says_if_navigations_have_transitions() {
+    let auto = "@view-transition { navigation: auto; types: a b }";
+    for (css, types) in [
+        ("", None),
+        (auto, Some(&["a", "b"][..])),
+        ("@view-transition { navigation: auto }", Some(&[][..])),
+        ("@view-transition { types: a }", None),
+        // Nothing comes from the rules before it.
+        (&format!("{auto} @view-transition {{ types: c }}"), None),
+        (&format!("{auto} @view-transition {{ navigation: auto; types: c }}"), Some(&["c"][..])),
+        (
+            &format!("{auto} @media print {{ @view-transition {{ navigation: none }} }}"),
+            Some(&["a", "b"][..]),
+        ),
+        (
+            &format!("@layer a, b; @layer b {{ {auto} }} @layer a {{ @view-transition {{}} }}"),
+            Some(&["a", "b"][..]),
+        ),
+        (&format!("{auto} @layer a {{ @view-transition {{ navigation: none }} }}"), Some(&["a", "b"][..])),
+        (&format!("p {{ {auto} }}"), None),
+        (&format!("@supports (top: 0) {{ {auto} }}"), Some(&["a", "b"][..])),
+    ] {
+        let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+        let found = engine.navigation_types(VIEWPORT);
+        let found: Option<Vec<&str>> = found.as_ref().map(|all| all.iter().map(String::as_str).collect());
+        assert_eq!(found.as_deref(), types, "{css}");
+    }
+    assert!(supports("at-rule(@view-transition)"));
 }

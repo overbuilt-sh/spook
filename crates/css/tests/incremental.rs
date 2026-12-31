@@ -244,3 +244,37 @@ fn a_smaller_engine_can_take_over() {
         styles.check(&input).unwrap();
     }
 }
+
+/// Rules that define functions match no elements, but those change with them.
+#[test]
+fn styles_follow_functions() {
+    let document = spook_html::parse("<p>x");
+    let sheet = |css: &str| (Rc::new(parse_stylesheet(css)), None);
+    let user = sheet("p { left: --f(); top: 1px }");
+    let [one, two] = ["1px", "2px"].map(|value| sheet(&format!("@function --f() {{ result: {value} }}")));
+    let mut engine = Rc::new(StyleEngine::with_shadows([user.clone(), one.clone()], []));
+    let mut styles = Styles::default();
+    let is_p = |id: &NodeId| document.element(*id).is_some_and(|element| element.name == "p");
+    let p = document.descendants(document.root()).find(is_p).unwrap();
+    for (sheets, left) in [
+        (vec![user.clone(), one.clone()], "1px"),
+        (vec![user.clone(), one.clone(), two.clone()], "2px"),
+        (vec![user.clone(), two, one], "1px"),
+        (vec![user], "auto"),
+    ] {
+        styles.release();
+        Rc::get_mut(&mut engine).unwrap().update(sheets, Vec::new());
+        let input = StyleInput {
+            engine: &engine,
+            document: &document,
+            root: document.root(),
+            container: None,
+            viewport: VIEWPORT,
+            units: &|font, _| font.size / 2.0,
+            fonts: 0,
+        };
+        styles.update(&input);
+        styles.check(&input).unwrap();
+        assert_eq!(styles.map()[&p].value_text("left").as_deref(), Some(left));
+    }
+}

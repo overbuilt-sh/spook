@@ -1252,7 +1252,8 @@ fn shadow_parts(
     ];
     if let Some(b) = edges.as_ref().map(Path::bounds).filter(|_| !inset && canvas.is_upright()) {
         // Between its corners, a box is as wide as it can be.
-        let [first, second, third, fourth] = device_radii(canvas, edge.1).lengths.map(|[_, y]| y);
+        let radii = device_radii(canvas, edge.1);
+        let [first, second, third, fourth] = [0, 1, 2, 3].map(|at| radii.depth(at));
         let hidden = [
             b.left().ceil(),
             (b.top() + first.max(second)).ceil(),
@@ -1387,7 +1388,7 @@ mod tests {
         for clip in [false, true] {
             let scene = |k| {
                 let rect = [5.0, 5.0, 90.0, 60.0];
-                let radii = Radii { shapes: [k; 4], ..Radii::round(20.0) };
+                let radii = Radii::new([[20.0; 2]; 4], [k; 4]);
                 let mut list = DisplayList::default();
                 if clip {
                     list.items.push(DisplayItem::PushClip { rect, radii });

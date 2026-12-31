@@ -257,13 +257,14 @@ fn clear(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-pub const STYLE_PROPERTY_MAP_READ_ONLY: Interface = interface("StylePropertyMapReadOnly").members(&[
-    Get("size", size),
-    Method("get", 1, get),
-    Method("getAll", 1, get_all),
-    Method("has", 1, has),
-    IterableAt(pair_at),
-]);
+pub const STYLE_PROPERTY_MAP_READ_ONLY: Interface =
+    interface("StylePropertyMapReadOnly").everywhere().members(&[
+        Get("size", size),
+        Method("get", 1, get),
+        Method("getAll", 1, get_all),
+        Method("has", 1, has),
+        IterableAt(pair_at),
+    ]);
 
 pub const STYLE_PROPERTY_MAP: Interface =
     interface("StylePropertyMap").extends("StylePropertyMapReadOnly").members(&[

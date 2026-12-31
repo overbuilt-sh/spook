@@ -607,6 +607,7 @@ impl Layout<'_> {
                 let around = (containing_width, containing_height);
                 self.formula(node, formula, (!is_formula).then_some(width), around)
             }
+            BoxContent::Ruby(column) => self.ruby(style, column, width),
             BoxContent::Blocks(blocks) => {
                 let open = [inset.top, inset.bottom].map(|inset| !isolated && inset == 0.0);
                 let bottom = (open[1] && fixed_height.is_none()).then_some(&mut bottom);
@@ -714,7 +715,7 @@ impl Layout<'_> {
             solid: style.overflow_x.is_user_scrollable()
                 || style.overflow_y.is_user_scrollable()
                 || style.clamp.is_some()
-                || matches!(node.content, BoxContent::Turned(..) | BoxContent::Math(_))
+                || matches!(node.content, BoxContent::Turned(..) | BoxContent::Math(_) | BoxContent::Ruby(_))
                 || style.containment(false).height,
             edges: [inset.top, inset.bottom],
             repeats: match &node.content {
@@ -1581,6 +1582,7 @@ impl Layout<'_> {
                 false => self.turned_length(inner, intrinsic),
             },
             (BoxContent::Parts(_) | BoxContent::Foreign(_), _) => 0.0,
+            (BoxContent::Ruby(column), _) => alone(&|| self.ruby_width(column)),
             (BoxContent::Math(formula), _) => alone(&|| self.formula_width(node, formula, intrinsic)),
             (BoxContent::Grid(items), _) => alone(&|| self.grid_width(items, &node.style, intrinsic)),
             (BoxContent::Flex(items), _) => {

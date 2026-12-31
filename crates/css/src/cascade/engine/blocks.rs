@@ -59,6 +59,8 @@ pub struct News {
     pub has_properties: bool,
     /// Whether boxes may have other options for where to go.
     pub has_tries: bool,
+    /// Whether calls may find other functions.
+    pub has_functions: bool,
     /// The shadow roots with other style sheets than before.
     pub trees: Vec<NodeId>,
 }
@@ -205,11 +207,14 @@ impl StyleEngine {
         }
         let sheets = || self.blocks.iter().map(|block| &*block.sheet).zip(&ranks);
         self.counter_styles = layered(sheets(), |sheet| &sheet.counter_styles, |rule| rule.layer);
+        self.view_transitions = layered(sheets(), |sheet| &sheet.view_transitions, |rule| rule.layer);
         self.font_faces = layered(sheets(), |sheet| &sheet.font_faces, |rule| rule.layer);
         self.font_palettes = layered(sheets(), |sheet| &sheet.font_palettes, |rule| rule.layer);
         self.font_feature_values = layered(sheets(), |sheet| &sheet.font_feature_values, |rule| rule.layer);
         let tries = layered(sheets(), |sheet| &sheet.position_tries, |rule| rule.layer);
         let mut tries: Vec<_> = tries.into_iter().map(|rule| (None, rule)).collect();
+        let functions = layered(sheets(), |sheet| &sheet.functions, |rule| rule.layer);
+        let mut functions: Vec<_> = functions.into_iter().map(|rule| (None, rule)).collect();
         // Shadow trees have no pages.
         let rank = |page: &PageRule, ranks: &[u32]| page.layer.map_or(UNLAYERED, |layer| ranks[layer]);
         let pages = sheets()
@@ -218,10 +223,9 @@ impl StyleEngine {
         let keyframes = layered(sheets(), |sheet| &sheet.keyframes, |rule| rule.layer);
         let mut keyframes: Vec<_> = keyframes.into_iter().map(|rule| (None, rule)).collect();
         let has_some = |index: usize| {
-            self.shadows[index]
-                .blocks
-                .iter()
-                .any(|block| !block.sheet.keyframes.is_empty() || !block.sheet.position_tries.is_empty())
+            self.shadows[index].blocks.iter().any(|Block { sheet, .. }| {
+                !sheet.keyframes.is_empty() || !sheet.position_tries.is_empty() || !sheet.functions.is_empty()
+            })
         };
         // These are the same for all trees. Those of the document are stronger.
         let has_properties =
@@ -247,8 +251,10 @@ impl StyleEngine {
             let sheets = blocks.iter().map(|block| &*block.sheet).zip(&ranks);
             let own = layered(sheets.clone(), |sheet| &sheet.keyframes, |rule| rule.layer);
             keyframes.extend(own.into_iter().map(|rule| (Some(root), rule)));
-            let own = layered(sheets, |sheet| &sheet.position_tries, |rule| rule.layer);
+            let own = layered(sheets.clone(), |sheet| &sheet.position_tries, |rule| rule.layer);
             tries.extend(own.into_iter().map(|rule| (Some(root), rule)));
+            let own = layered(sheets, |sheet| &sheet.functions, |rule| rule.layer);
+            functions.extend(own.into_iter().map(|rule| (Some(root), rule)));
         }
         news.has_properties = self.properties.len() != properties.len()
             || self.properties.iter().zip(&properties).any(|(a, b)| !a.is_same(b));
@@ -260,6 +266,14 @@ impl StyleEngine {
         news.has_tries = old.len() != self.position_tries.len()
             || old.iter().zip(&self.position_tries).any(|((from, a), (to, b))| {
                 from != to || a.name != b.name || !Rc::ptr_eq(&a.declarations, &b.declarations)
+            });
+        let old = std::mem::replace(&mut self.functions, functions);
+        news.has_functions = old.len() != self.functions.len()
+            || old.iter().zip(&self.functions).any(|((from, a), (to, b))| {
+                from != to
+                    || !Rc::ptr_eq(&a.function, &b.function)
+                    || a.media.len() != b.media.len()
+                    || !a.media.iter().zip(&b.media).all(|(a, b)| Rc::ptr_eq(a, b))
             });
         let old = std::mem::replace(&mut self.keyframes, keyframes);
         news.has_keyframes = old.len() != self.keyframes.len()

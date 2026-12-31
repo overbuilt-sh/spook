@@ -24,10 +24,11 @@ pub use cascade::{
 };
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
-    DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, container_text, current_name,
-    declaration_texts, declarations_for, easing_text, feature_families_text, find_sided, font_style,
-    font_style_with, import_text, inner_rule_text, is_canvas_filter, is_property, join_sides,
-    keyframe_selector_text, lone_style, media_matches, media_text, namespace_rules, namespace_text,
+    DeclarationText, FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text,
+    container_text, current_name, declaration_texts, declarations_for, easing_text, feature_families_text,
+    find_sided, font_style, font_style_with, function_declaration_texts, function_text, function_value_text,
+    import_text, inner_rule_text, is_canvas_filter, is_property, join_sides, keyframe_selector_text,
+    lone_style, media_matches, media_text, namespace_rules, namespace_text, navigation_types_of,
     page_selector_text, part_names, remove_declaration, rule_text, rule_text_with, rule_texts, scope_text,
     selector_text, share, side_names, unquoted, value_text, write_declarations, write_rule,
 };
@@ -52,6 +53,6 @@ pub use values::{
     ScrollMarkerGroup, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign, WhiteSpace,
     WritingMode, align, anchor, background, border_image, clamp, color_space, columns, container, content,
     decoration, easing, emphasis, filter, font, grid, image, inline, link, longhands, math, mix, motion,
-    names, page, path, position_try, registered, route, scheme, scroll, shape, svg, text, timeline,
+    names, page, path, position_try, registered, route, ruby, scheme, scroll, shape, svg, text, timeline,
     transform, writing,
 };

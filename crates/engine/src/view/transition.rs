@@ -1,4 +1,4 @@
-//! View transitions within a document. Old states are kept as pixels, and new
+//! View transitions within a document and between two. Old states are kept as pixels, and new
 //! ones are drawn live in the tree above the page:
 //! <https://drafts.csswg.org/css-view-transitions-1/>
 //!
@@ -19,6 +19,10 @@ const MOST_PIXELS: usize = 16 << 20;
 /// More elements than this do not take part.
 const MOST_NAMES: usize = 1024;
 
+/// How long the old state of another document waits for the new one:
+/// <https://drafts.csswg.org/css-view-transitions-2/#setup-cross-document-view-transition>
+const LONGEST_WAIT: Duration = Duration::from_secs(4);
+
 type Parts = Vec<(PseudoElement, Rc<ComputedStyle>)>;
 
 pub(super) struct Transition {
@@ -34,6 +38,12 @@ pub(super) struct Transition {
     named: Vec<Captured>,
     /// The tree above the page as rules have it, without what animations do.
     parts: Parts,
+}
+
+/// The old state on its way from one document to the next.
+pub(super) struct Captives {
+    since: Instant,
+    transition: Box<Transition>,
 }
 
 /// What takes part under one name.
@@ -303,6 +313,40 @@ impl View {
             parts: Vec::new(),
         };
         self.transition.set(Some(Box::new(transition)));
+        self.surface_changed();
+        true
+    }
+
+    /// Captures the old state for the document that comes next.
+    pub fn capture_for_next(&self) -> bool {
+        if !self.capture_transition() {
+            return false;
+        }
+        let Some(mut transition) = self.transition.take() else { return false };
+        for captured in &mut transition.named {
+            // Another document may have an element with the same number.
+            let number = captured.name.strip_prefix("-ua-element-").map(str::to_owned);
+            if let Some(number) = number {
+                captured.name = format!("-ua-old-element-{number}").into();
+            }
+        }
+        self.captured.set(Some(Captives { since: Instant::now(), transition }.into()));
+        self.surface_changed();
+        true
+    }
+
+    /// Goes on from what the document before this one captured.
+    pub fn use_captured(&self) -> bool {
+        let Some(captives) = self.captured.take() else { return false };
+        let Captives { since, mut transition } = *captives;
+        let root = {
+            let document = self.document.borrow();
+            document.children(self.root).find(|id| document.element(*id).is_some())
+        };
+        let Some(root) = root.filter(|_| since.elapsed() < LONGEST_WAIT) else { return false };
+        self.end_transition();
+        transition.root = root;
+        self.transition.set(Some(transition));
         self.surface_changed();
         true
     }

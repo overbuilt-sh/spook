@@ -2755,3 +2755,30 @@ fn rows_of_tables_are_counted_over_all_sections() {
         try { t[part] = document.createElement(name); return 'fine' } catch (e) { return e.name } })";
     assert_eq!(page.eval(throws), "TypeError,HierarchyRequestError,TypeError,TypeError");
 }
+
+#[test]
+fn scripts_see_the_functions_of_a_style_sheet() {
+    let mut page = page("");
+    let log = page.run(
+        r"const sheet=new CSSStyleSheet();
+          sheet.replaceSync('@function --f(--a <length>: 1px, --b) returns type(<length> | auto) {--x: 1;result: 2;@supports (top: 0) {result: 3}}');
+          const f=sheet.cssRules[0],own=f.cssRules[0],style=own.style;
+          console.log(f instanceof CSSFunctionRule,f instanceof CSSGroupingRule,f.name,f.returnType);
+          console.log(JSON.stringify(f.getParameters()));
+          console.log(own instanceof CSSFunctionDeclarations,style instanceof CSSFunctionDescriptors,[...style].join());
+          console.log(f.cssRules[1] instanceof CSSSupportsRule,f.cssRules[1].cssRules[0].style.result);
+          style.result='4';style.setProperty('color','red');style.setProperty('--y','5','important');
+          console.log(style.result,style.length,style.cssText);
+          style.cssText='--z: 1; color: red; result: 6';
+          console.log(own.cssText);
+          f.insertRule('result: 7',2);
+          console.log(f.cssRules.length,f.cssRules[2].style.result);
+          try{f.insertRule('p {}',0)}catch(e){console.log(e.name)}",
+    );
+    assert_eq!(
+        log,
+        "true true --f <length> | auto\n\
+         [{\"name\":\"--a\",\"type\":\"<length>\",\"defaultValue\":\"1px\"},{\"name\":\"--b\",\"type\":\"*\"}]\n\
+         true true --x,result\ntrue 3\n4 2 --x: 1; result: 4;\n--z: 1; result: 6;\n3 7\nSyntaxError"
+    );
+}

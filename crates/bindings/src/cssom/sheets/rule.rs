@@ -6,9 +6,9 @@ use super::sheet::{SheetObject, delete, insert};
 use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{
-    DeclarationText, RuleKind, container_text, counter_descriptor, counter_style_name, import_text,
-    keyframe_selector_text, media_text, namespace_text, page_selector_text, position_try, scope_text,
-    selector_text,
+    DeclarationText, FunctionText, RuleKind, container_text, counter_descriptor, counter_style_name,
+    function_text, import_text, keyframe_selector_text, media_text, namespace_text, navigation_types_of,
+    page_selector_text, position_try, scope_text, selector_text,
 };
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
@@ -47,6 +47,9 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::FeatureValues => "CSSRule",
         RuleKind::Property => "CSSPropertyRule",
         RuleKind::PositionTry => "CSSPositionTryRule",
+        RuleKind::Function => "CSSFunctionRule",
+        RuleKind::ViewTransition => "CSSViewTransitionRule",
+        RuleKind::FunctionDeclarations => "CSSFunctionDeclarations",
         RuleKind::Keyframes => "CSSKeyframesRule",
         RuleKind::Keyframe => "CSSKeyframeRule",
         RuleKind::NestedDeclarations => "CSSNestedDeclarations",
@@ -80,6 +83,19 @@ impl RuleObject {
 
     pub fn is_position_try(&self) -> bool {
         self.rule.kind == RuleKind::PositionTry
+    }
+
+    /// Whether it has the descriptors of a function instead of properties.
+    pub fn is_function(&self) -> bool {
+        self.rule.kind == RuleKind::FunctionDeclarations
+    }
+
+    /// The declarations in a text that the rule can have.
+    pub fn read(&self, text: &str) -> Vec<DeclarationText> {
+        match self.is_function() {
+            true => spook_css::function_declaration_texts(text),
+            false => spook_css::declaration_texts(text),
+        }
     }
 
     /// Replaces the declarations, except for what the rule cannot have.
@@ -140,7 +156,8 @@ fn sheet_of(cx: &mut Cx, state: &RuleObject) -> JsResult<Rc<SheetObject>> {
 const STYLE: crate::webidl::Member = Attr("style", crate::cssom::declaration::rule_style, |cx| {
     let text = cx.string(0)?;
     let state = cx.state::<RuleObject>()?;
-    state.set(cx, spook_css::declaration_texts(&text));
+    let declarations = state.read(&text);
+    state.set(cx, declarations);
     Ok(Value::Undefined)
 });
 
@@ -414,6 +431,61 @@ pub const PROPERTY_RULE: Interface = interface("CSSPropertyRule").extends("CSSRu
 /// <https://drafts.csswg.org/css-anchor-position/#interfaces>
 pub const POSITION_TRY_RULE: Interface =
     interface("CSSPositionTryRule").extends("CSSRule").members(&[Get("name", prelude), STYLE]);
+
+/// <https://drafts.csswg.org/css-view-transitions-2/#cssom>
+pub const VIEW_TRANSITION_RULE: Interface = interface("CSSViewTransitionRule").extends("CSSRule").members(&[
+    Get("navigation", |cx| descriptor(cx, "navigation")),
+    Get("types", |cx| {
+        cx.cached("types", |cx| {
+            let text = descriptor_text(cx, "types")?.unwrap_or_default();
+            let names = navigation_types_of(&text);
+            let names = names.iter().map(|name| cx.vm.new_string(name)).collect();
+            let list = cx.vm.new_array(names);
+            cx.freeze(list)?;
+            Ok(list.into())
+        })
+    }),
+]);
+
+/// <https://drafts.csswg.org/css-mixins-1/#the-cssfunctionrule-interface>
+pub const FUNCTION_RULE: Interface = interface("CSSFunctionRule").extends("CSSGroupingRule").members(&[
+    Get("name", |cx| {
+        let function = function(cx)?;
+        cx.new_string(&function.name)
+    }),
+    Method("getParameters", 0, |cx| {
+        let mut list = Vec::new();
+        for (name, form, default) in function(cx)?.parameters {
+            let object = cx.vm.new_object();
+            let parts = [("name", Some(name)), ("type", Some(form)), ("defaultValue", default)];
+            for (key, part) in parts {
+                let Some(part) = part else { continue };
+                let text = cx.vm.new_string(&part);
+                let key = cx.vm.key(key);
+                cx.vm.set(object, key, text)?;
+            }
+            list.push(object.into());
+        }
+        Ok(cx.vm.new_array(list).into())
+    }),
+    Get("returnType", |cx| {
+        let function = function(cx)?;
+        cx.new_string(&function.returns)
+    }),
+]);
+
+fn function(cx: &mut Cx) -> JsResult<FunctionText> {
+    let state = cx.state::<RuleObject>()?;
+    let found = function_text(&state.rule.prelude.borrow());
+    match found {
+        Some(function) => Ok(function),
+        None => cx.type_error("The rule has no function"),
+    }
+}
+
+/// <https://drafts.csswg.org/css-mixins-1/#cssfunctiondeclarations>
+pub const FUNCTION_DECLARATIONS: Interface =
+    interface("CSSFunctionDeclarations").extends("CSSRule").members(&[STYLE]);
 
 pub const KEYFRAME_RULE: Interface = interface("CSSKeyframeRule").extends("CSSRule").members(&[
     Attr("keyText", prelude, |cx| {

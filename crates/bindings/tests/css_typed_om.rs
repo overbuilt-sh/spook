@@ -51,12 +51,16 @@ fn inherited_parsers_use_the_nearest_constructor() {
 }
 
 #[test]
-fn typed_om_is_not_exposed_to_dedicated_workers() {
+fn workers_make_typed_values_but_parse_none() {
     let page = "<script>new Worker('worker.js').onmessage = e => console.log(e.data)</script>";
-    let worker = "postMessage([typeof CSSStyleValue, typeof CSSUnitValue, typeof StylePropertyMapReadOnly,
-                  typeof CSS === 'undefined' ? 'undefined' : typeof CSS.px].join())";
+    let worker = "const sum = CSS.px(96).add(new CSSUnitValue(1, 'in'));
+                  postMessage([sum.to('in').value, sum instanceof CSSStyleValue, new CSSKeywordValue('a').value,
+                               new CSSTransformValue([new CSSScale(2, 3)]).toMatrix().d,
+                               new CSSUnparsedValue(['a']), typeof CSSColorValue, typeof StylePropertyMapReadOnly,
+                               typeof StylePropertyMap, typeof CSSStyleValue.parse,
+                               typeof CSSNumericValue.parse].join())";
     let answer = common::output(page, &[("worker.js", worker)]);
-    assert_eq!(answer, "undefined,undefined,undefined,undefined");
+    assert_eq!(answer, "2,true,a,3,a,function,function,undefined,undefined,undefined");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! <https://drafts.csswg.org/css-text/#white-space-processing>
 
 use super::{Event, OBJECT_REPLACEMENT, end_edge, start_edge, transform};
-use crate::boxes::InlineItem;
+use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use icu_properties::CodePointMapData;
 use icu_properties::props::{EastAsianWidth, Script};
 use spook_css::text::{
@@ -783,6 +783,16 @@ fn tidy(found: &mut Vec<(usize, bool)>) {
     });
 }
 
+/// The letters that lines break like around a box, at its start and end, if it
+/// is not like other boxes.
+fn letters_of(node: &BoxNode) -> Option<[char; 2]> {
+    match &node.content {
+        _ if node.is_combined => Some(['a'; 2]),
+        BoxContent::Ruby(column) => column.ends,
+        _ => None,
+    }
+}
+
 fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Vec<(usize, bool)> {
     let ranges: Vec<(Range<usize>, Rules)> = events
         .iter()
@@ -797,13 +807,13 @@ fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Ve
     };
     // Lines can end on both sides of boxes, even next to a no-break space.
     let atomics = events.iter().filter_map(|event| match event {
-        Event::Atomic { end, node } => Some((*end, node.is_combined)),
+        Event::Atomic { end, node } => Some((*end, letters_of(node))),
         _ => None,
     });
     let has_atomics = atomics.clone().next().is_some();
     // Text in the place of one letter breaks like one.
-    let letters: Vec<usize> =
-        atomics.clone().filter(|(_, is_letter)| *is_letter).map(|(end, _)| end).collect();
+    let letters: Vec<(usize, [char; 2])> =
+        atomics.clone().filter_map(|(end, letters)| Some((end, letters?))).collect();
     // A row of spaces of any kind stays together, unless asked not to.
     let wide_space = |c| c == '\t' || (c != ' ' && hangs(c));
     let has_wide = text.contains(wide_space);
@@ -873,7 +883,7 @@ fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Ve
     let mut stand_in = String::with_capacity(text.len());
     let mut places: Vec<(usize, usize)> = Vec::new();
     let mut found = Vec::new();
-    for (end, _) in atomics.filter(|(_, is_letter)| !is_letter) {
+    for (end, _) in atomics.filter(|(_, letters)| letters.is_none()) {
         let start = end - OBJECT_REPLACEMENT.len_utf8();
         // Except for what is there to prevent that.
         let glues = |c| {
@@ -903,8 +913,15 @@ fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Ve
     let copy = |from: usize, to: usize, stand_in: &mut String, places: &mut Vec<(usize, usize)>| {
         for (at, c) in text[from..to].char_indices() {
             let end = from + at + c.len_utf8();
-            let is_letter = c == OBJECT_REPLACEMENT && letters.contains(&end);
-            stand_in.push(if is_letter { 'a' } else { c });
+            let own = letters.iter().find(|(own, _)| c == OBJECT_REPLACEMENT && *own == end);
+            match own {
+                Some((_, [first, last])) if first != last => {
+                    // Nothing ends between the two.
+                    stand_in.extend([*first, '\u{2060}', *last]);
+                }
+                Some((_, [letter, _])) => stand_in.push(*letter),
+                None => stand_in.push(c),
+            }
             places.push((stand_in.len(), end));
         }
     };

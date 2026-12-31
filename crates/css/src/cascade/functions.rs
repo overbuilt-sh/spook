@@ -1,14 +1,17 @@
 //! Functions in values that stand for something else:
 //! <https://drafts.csswg.org/css-values-5/#arbitrary-substitution>
 
+use super::calls::{Calls, Path, call};
 use super::custom_map::Tokens;
 use crate::Viewport;
 use crate::hash::FastHasher;
 use crate::selectors::Namespaces;
 use crate::syntax::container::{Feature, Numeric, OwnStyle, style_query};
+use crate::syntax::function::Function;
 use crate::syntax::{Condition, Cursor, MediaQueryList, Token, is_supported, tokenize};
 use crate::values::registered::Syntax;
 use crate::values::{Value, property, wide_keyword};
+use spook_dom::NodeId;
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -34,13 +37,15 @@ pub struct Facts<'a> {
     pub chance: Option<&'a dyn Fn(bool) -> u64>,
     /// Set once a value depends on what the element around has.
     pub asks_parent: Option<&'a Cell<bool>>,
+    /// The functions that pages define.
+    pub calls: Option<&'a dyn Calls>,
 }
 
 /// Knows the properties of an element.
 pub trait Properties {
     fn get(&mut self, name: &str) -> Option<Tokens>;
-    /// What the element around has.
-    fn inherited(&self, name: &str) -> Option<Tokens>;
+    /// What the element around has, or the place where a function is called.
+    fn inherited(&mut self, name: &str) -> Option<Tokens>;
     /// Whether the value that `inherited` gave is from an attribute.
     fn inherits_attribute(&self, name: &str) -> bool;
     /// Which of its siblings the element is and how many there are, even where
@@ -48,13 +53,28 @@ pub trait Properties {
     fn place(&self) -> Option<[usize; 2]>;
     fn facts(&self) -> Facts<'_>;
     /// The initial value of a property, if it is registered with one.
-    fn initial(&self, name: &str) -> Option<Tokens>;
+    fn initial(&mut self, name: &str) -> Option<Tokens>;
     /// What a value comes to for a property. `None` if it does not fit.
     fn compared(&mut self, name: &str, value: &[Token]) -> Option<Tokens>;
+    /// The computed value of something with this form. `None` if it does not
+    /// have it.
+    fn typed(&mut self, syntax: &Syntax, value: &[Token]) -> Option<Tokens>;
     /// A style range has numeric operands even in an untyped property.
     fn numeric(&mut self, value: &[Token]) -> Option<Numeric>;
     /// Whether the value that `get` gave is from an attribute.
     fn is_from_attribute(&self, name: &str) -> bool;
+    /// A function that a page defines, and the tree that it is from.
+    fn function(&self, name: &str) -> Option<(Rc<Function>, NodeId)>;
+    /// What is being worked out.
+    fn path(&mut self) -> &mut Path;
+    /// Whether a function that is being called sets a property.
+    fn binds(&self, _name: &str) -> bool {
+        false
+    }
+    /// Whether these are the properties during a call.
+    fn is_call(&self) -> bool {
+        false
+    }
 }
 
 /// Which functions there are, without the ones that only `content` has.
@@ -63,6 +83,12 @@ fn is_function(name: &str) -> bool {
         .iter()
         .any(|own| name.eq_ignore_ascii_case(own))
         || is_count(name)
+        || is_custom(name)
+}
+
+/// Whether only a page can define this function.
+fn is_custom(name: &str) -> bool {
+    name.starts_with("--")
 }
 
 fn is_count(name: &str) -> bool {
@@ -114,6 +140,8 @@ pub fn is_own(tokens: &[Token]) -> bool {
     has(&|word| is(word, "attr") || is_count(word))
         || calls("inherit")
         || calls("random-item")
+        // Functions can be others in another tree, and ask for containers.
+        || tokens.iter().any(|token| matches!(token, Token::Function(word) if is_custom(word)))
         || has(&|word| is(word, "if")) && has(&|word| is(word, "inherit") || is(word, "unset"))
 }
 
@@ -141,15 +169,23 @@ pub fn is_valid(tokens: &[Token], depth: usize) -> bool {
     while let Some(token) = cursor.next() {
         let Token::Function(function) = token else { continue };
         let is = |name: &str| function.eq_ignore_ascii_case(name);
-        if !["var", "if", "attr", "ident", "inherit", "random-item"].into_iter().any(is) {
+        if !is_custom(function)
+            && !["var", "if", "attr", "ident", "inherit", "random-item"].into_iter().any(is)
+        {
             continue;
         }
         let mut body = cursor.block(&Token::CloseParen);
         if depth > MAX_DEPTH {
             return false;
         }
-        if is("ident") || is("random-item") {
-            let is_right = if is("ident") { is_one_value(body) } else { has_items(body) };
+        if is_custom(function) || is("ident") || is("random-item") {
+            let is_right = if is_custom(function) {
+                has_arguments(body)
+            } else if is("ident") {
+                is_one_value(body)
+            } else {
+                has_items(body)
+            };
             if !is_right || !is_valid(body.tokens(), depth + 1) {
                 return false;
             }
@@ -199,6 +235,28 @@ fn is_balanced(value: Cursor) -> bool {
         }
         true
     })
+}
+
+/// Whether something can be the value of a declaration with nothing after it.
+pub fn is_value(value: Cursor) -> bool {
+    !has_broken(value) && is_balanced(value) && is_valid(value.tokens(), 0)
+}
+
+/// Whether a function of a page can be called with these:
+/// <https://drafts.csswg.org/css-mixins-1/#typedef-dashed-function>
+fn has_arguments(mut body: Cursor) -> bool {
+    body.trim();
+    let is_right = |part: Cursor| {
+        // This is kept for arguments with names.
+        let mut start = part;
+        start.skip_whitespace();
+        let is_named = matches!(start.next(), Some(Token::Ident(name)) if name.starts_with("--")) && {
+            start.skip_whitespace();
+            start.peek() == Some(&Token::Colon)
+        };
+        !is_named && unwrapped(part).is_some_and(|inside| !inside.is_empty() && !has_broken(inside))
+    };
+    body.is_empty() || is_balanced(body) && body.split_commas().into_iter().all(is_right)
 }
 
 /// Whether there is something without commas, semicolons or braces.
@@ -342,6 +400,8 @@ impl Substitution<'_> {
                 return false;
             }
             let Some(name) = (match token {
+                // Those of pages keep their capitals.
+                Token::Function(name) if is_custom(name) => Some(name.clone()),
                 Token::Function(name) if is_function(name) => Some(name.to_ascii_lowercase()),
                 _ => None,
             }) else {
@@ -369,10 +429,38 @@ impl Substitution<'_> {
                 "random-item" => self.random_item(body, depth + 1),
                 "inherit" => self.property(body, Source::Parent, depth),
                 "env" => self.property(body, Source::Environment, depth),
+                name if is_custom(name) => self.call(name, body, depth + 1),
                 _ => self.property(body, Source::Own, depth),
             };
         }
         valid && self.tokens.len() <= MAX_TOKENS
+    }
+
+    /// A function that a page defines:
+    /// <https://drafts.csswg.org/css-mixins-1/#replace-a-dashed-function>
+    fn call(&mut self, name: &str, mut body: Cursor, depth: usize) -> bool {
+        let Some(found) = self.properties.function(name) else { return false };
+        body.trim();
+        let parts = if body.is_empty() { Vec::new() } else { body.split_commas() };
+        let parameters = &found.0.parameters;
+        let is_missing = |at: usize| parts.get(at).is_none() && parameters[at].default.is_none();
+        if parts.len() > parameters.len() || (0..parameters.len()).any(is_missing) {
+            return false;
+        }
+        let had_attributes = std::mem::take(&mut self.has_attributes);
+        let argument = |at: usize| {
+            self.has_attributes = false;
+            let tokens = self.apart(unwrapped(*parts.get(at)?)?, depth)?;
+            Some((tokens, self.has_attributes))
+        };
+        let arguments = (0..parameters.len()).map(argument).collect();
+        self.has_attributes = had_attributes;
+        let Some((tokens, has)) = call(&mut *self.properties, self.property, found, arguments) else {
+            return false;
+        };
+        self.has_attributes |= has;
+        self.tokens.extend(tokens);
+        true
     }
 
     /// `var()`, `env()` and `inherit()`
@@ -398,8 +486,9 @@ impl Substitution<'_> {
             [Token::Ident(name)] if source == Source::Environment => safe_area(name)
                 .or_else(|| self.properties.get(&format!("env({name}")).filter(|_| name.starts_with("--"))),
             [Token::Ident(name)] if source == Source::Parent && name.starts_with("--") => {
+                let value = self.properties.inherited(name);
                 is_from_attribute = self.properties.inherits_attribute(name);
-                self.properties.inherited(name)
+                value
             }
             [Token::Ident(name)] if name.starts_with("--") => {
                 let value = self.properties.get(name);
@@ -408,10 +497,12 @@ impl Substitution<'_> {
             }
             _ => None,
         };
-        // The fallback counts for cycles even when it is not needed.
+        // The fallback counts for cycles even when it is not needed, except in
+        // functions.
         let fallback = body.next().is_some();
         let (start, had_attributes) = (self.tokens.len(), self.has_attributes);
-        let usable = !fallback || self.expand(body, depth + 1);
+        let is_needless = value.is_some() && self.properties.is_call();
+        let usable = !fallback || is_needless || self.expand(body, depth + 1);
         let Some(value) = value else { return fallback && usable };
         // Which address a page asks for could tell what is in the attribute.
         if is_told && names_addresses(&value) {
@@ -719,8 +810,10 @@ impl OwnStyle for Own<'_> {
 
     fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool {
         let own = self.get(property);
-        let initial = self.properties.borrow().initial(property);
-        let Some(value) = value else { return own.is_some() && own != initial };
+        let initial = self.properties.borrow_mut().initial(property);
+        let Some(value) = value else {
+            return own.is_some() && (own != initial || self.properties.borrow().binds(property));
+        };
         let mut value = Cursor::new(value);
         value.trim();
         if let [Token::Ident(word)] = value.tokens() {
@@ -729,7 +822,7 @@ impl OwnStyle for Own<'_> {
                 return own == initial;
             }
             if is("inherit") || is("unset") {
-                return own == self.properties.borrow().inherited(property);
+                return own == self.properties.borrow_mut().inherited(property);
             }
             if wide_keyword(value).is_some() {
                 return false;

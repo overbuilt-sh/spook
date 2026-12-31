@@ -207,19 +207,35 @@ pub fn run_frames(cx: &mut Cx) {
     if cx.world.wants_video_frame() {
         super::media::run_video_frames(cx);
     }
+    run_some_frames(cx, |window| {
+        window.is_none_or(|window| window.rendering.has_frames() || window.is_closed.get())
+    });
+}
+
+/// Runs what one window has for its next frame, which is its last.
+pub fn run_last_frame(cx: &mut Cx, last: &Window) {
+    run_some_frames(cx, |window| window.is_some_and(|window| window.realm == last.realm));
+}
+
+fn run_some_frames(cx: &mut Cx, is_due: impl Fn(Option<&Window>) -> bool) {
     let (mut frames, waiting): (Vec<_>, Vec<_>) =
         cx.world.frames.take().into_iter().partition(|(_, callback)| {
             let window = cx.vm.realm_of(*callback).map(|realm| cx.world.window_of(realm));
-            window.is_none_or(|window| window.rendering.has_frames() || window.is_closed.get())
+            is_due(window.as_deref())
         });
     *cx.world.frames.borrow_mut() = waiting;
     frames.reverse();
     cx.hold(&frames.iter().map(|(_, v)| *v).collect::<Vec<_>>());
-    *cx.world.running_frames.borrow_mut() = frames;
+    // Others may be in the middle of theirs.
+    let others = cx.world.running_frames.replace(frames);
+    cx.hold(&others.iter().map(|(_, v)| *v).collect::<Vec<_>>());
     let now = cx.world.frame_time();
     loop {
         let next = cx.world.running_frames.borrow_mut().pop();
-        let Some((_, callback)) = next else { return };
+        let Some((_, callback)) = next else {
+            *cx.world.running_frames.borrow_mut() = others;
+            return;
+        };
         // Each window has its own time.
         let window = cx.vm.realm_of(callback).map_or_else(|| cx.window(), |realm| cx.world.window_of(realm));
         if !window.is_stopped() {

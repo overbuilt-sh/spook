@@ -9,14 +9,16 @@ use crate::cascade::CounterStyles;
 use crate::selectors::{
     Namespaces, SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
 };
+use crate::syntax::function::{Function, Parameter, descriptor};
 use crate::syntax::{
-    ContainerQueries, Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts,
+    ContainerQueries, Cursor, NavigationRule, Token, scope_parts, scope_selectors, tokenize,
+    tokenize_with_starts,
 };
 use crate::values::container::is_container_name;
 use crate::values::counter_style;
 use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_values};
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
-use crate::values::registered::{PropertyRule, short_property};
+use crate::values::registered::{PropertyRule, Syntax, short_property};
 use crate::values::timeline::{keyframe_point, keyframe_point_text};
 use crate::values::{FontFamily, position_try};
 use spook_dom::Namespace;
@@ -55,6 +57,12 @@ pub enum RuleKind {
     Margin,
     /// Declarations of a style rule that come after a rule in it.
     NestedDeclarations,
+    /// `@function`
+    Function,
+    /// What the body of a function sets.
+    FunctionDeclarations,
+    /// `@view-transition`
+    ViewTransition,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +86,15 @@ pub struct ImportText {
     pub media: String,
 }
 
+/// What the prelude of an `@function` says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionText {
+    pub name: String,
+    /// Each with its type and its default.
+    pub parameters: Vec<(String, String, Option<String>)>,
+    pub returns: String,
+}
+
 /// What a rule is in.
 #[derive(Clone, Default)]
 struct Around {
@@ -87,6 +104,8 @@ struct Around {
     is_scoped: bool,
     /// Whether it is in an `@page`.
     is_paged: bool,
+    /// Whether it is in an `@function`.
+    is_function: bool,
     depth: usize,
     /// Those of the style sheet.
     namespaces: Rc<Namespaces>,
@@ -129,6 +148,9 @@ pub const SCOPED: &str = "@scope";
 
 /// The same for a rule that is in an `@page`.
 pub const PAGED: &str = "@page";
+
+/// The same for a rule that is in an `@function`.
+pub const IN_FUNCTION: &str = "@function";
 
 /// The text of a string without its quotes.
 pub fn unquoted(text: &str) -> String {
@@ -230,6 +252,12 @@ pub fn inner_rule_text(css: &str, parent: Option<&str>, namespaces: &str) -> Opt
     }
     whole_rule(css, &around).or_else(|| {
         let tokens = tokenize(css);
+        if around.is_function {
+            let mut rules = read_function(Cursor::new(&tokens), &around);
+            return rules
+                .pop()
+                .filter(|rule| rules.is_empty() && rule.kind == RuleKind::FunctionDeclarations);
+        }
         let (declarations, rules) = read_block(Cursor::new(&tokens), &around);
         (rules.is_empty() && !declarations.is_empty()).then(|| nested(declarations))
     })
@@ -241,6 +269,9 @@ fn inside(parent: &str, around: Around) -> Option<Around> {
     }
     if parent == PAGED {
         return Some(Around { is_paged: true, ..around });
+    }
+    if parent == IN_FUNCTION {
+        return Some(Around { is_function: true, ..around });
     }
     let tokens = tokenize(parent);
     let parent = parse_selectors(Cursor::new(&tokens), &around.namespaces)?;
@@ -282,16 +313,18 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
     let depth = around.depth + 1;
     if let Some(Token::AtKeyword(name)) = cursor.peek() {
         cursor.next();
+        let is_known = !around.is_function || matches!(name.as_str(), "media" | "supports" | "container");
         if name == "property"
             && let Some(statement) = short_property(cursor)
         {
-            let is_allowed = !is_nested && !around.is_paged && depth <= MAX_DEPTH;
+            let is_allowed = is_known && !is_nested && !around.is_paged && depth <= MAX_DEPTH;
             return PropertyRule::short(statement).filter(|_| is_allowed).map(property_rule);
         }
         let mut prelude = cursor.take_until(|t| matches!(t, Token::Semicolon | Token::OpenCurly));
         prelude.trim();
         if cursor.next() != Some(&Token::OpenCurly) {
             let (kind, prelude) = match name.as_str() {
+                _ if !is_known => return None,
                 "layer" if !prelude.is_empty() => (RuleKind::LayerStatement, write_tokens(prelude.tokens())),
                 "import" if !is_nested && around.depth == 0 => {
                     (RuleKind::Import, write_import(&import_parts(prelude)?))
@@ -305,7 +338,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             return Some(rule(kind, prelude));
         }
         let block = cursor.block(&Token::CloseCurly);
-        if depth > MAX_DEPTH {
+        if depth > MAX_DEPTH || !is_known {
             return None;
         }
         if around.is_paged {
@@ -332,6 +365,8 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             | "page"
             | "property"
             | "position-try"
+            | "function"
+            | "view-transition"
             | "keyframes"
             | "-webkit-keyframes"
                 if is_nested =>
@@ -351,6 +386,11 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             "property" => {
                 return Some(property_rule(PropertyRule::parse(prelude, block)?));
             }
+            "function" => (RuleKind::Function, write_function(&Function::declared(prelude)?)),
+            "view-transition" => {
+                let declarations = navigation_declarations(NavigationRule::parse(prelude, block)?);
+                return Some(RuleText { declarations, ..rule(RuleKind::ViewTransition, String::new()) });
+            }
             "position-try" => {
                 position_try::rule_name(prelude)?;
                 (RuleKind::PositionTry, text)
@@ -364,6 +404,11 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         let mut found = rule(kind, prelude);
         match kind {
             RuleKind::Keyframes => found.rules = read_keyframes(block),
+            RuleKind::Function => {
+                let namespaces = around.namespaces.clone();
+                let inner = Around { is_function: true, depth, namespaces, ..Around::default() };
+                found.rules = read_function(block, &inner);
+            }
             RuleKind::Media
             | RuleKind::Supports
             | RuleKind::Container
@@ -398,7 +443,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         return None;
     }
     let block = cursor.block(&Token::CloseCurly);
-    if depth > MAX_DEPTH || around.is_paged {
+    if depth > MAX_DEPTH || around.is_paged || around.is_function {
         return None;
     }
     let selectors = around.selectors(prelude)?;
@@ -408,7 +453,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
     let mut found = rule(RuleKind::Style, text);
     (found.declarations, found.rules) = read_block(
         block,
-        &Around { parent: Some(selectors.into()), has, is_scoped: false, is_paged: false, depth, namespaces },
+        &Around { parent: Some(selectors.into()), has, depth, namespaces, ..Around::default() },
     );
     Some(found)
 }
@@ -425,6 +470,32 @@ fn property_rule(PropertyRule { registration, syntax }: PropertyRule) -> RuleTex
             .collect(),
         ..rule(RuleKind::Property, registration.name.to_string())
     }
+}
+
+fn navigation_declarations(NavigationRule { is_auto, types }: NavigationRule) -> Vec<DeclarationText> {
+    let navigation = is_auto.map(|is_auto| if is_auto { "auto" } else { "none" }.to_owned());
+    let types = types.map(|types| match types.as_slice() {
+        [] => "none".to_owned(),
+        types => {
+            let word = |word: &String| write_tokens(&[Token::Ident(word.clone())]);
+            types.iter().map(word).collect::<Vec<_>>().join(" ")
+        }
+    });
+    let both = [("navigation", navigation), ("types", types)].into_iter();
+    both.filter_map(|(name, value)| {
+        Some(DeclarationText { name: name.to_owned(), value: value?, important: false })
+    })
+    .collect()
+}
+
+/// The types that the text of a descriptor has.
+pub fn navigation_types_of(text: &str) -> Vec<String> {
+    let tokens = tokenize(text);
+    let names = tokens.iter().filter_map(|token| match token {
+        Token::Ident(name) if !name.eq_ignore_ascii_case("none") => Some(name.to_string()),
+        _ => None,
+    });
+    names.collect()
 }
 
 fn feature_values_rule(values: FontFeatureValues) -> RuleText {
@@ -576,8 +647,94 @@ fn nested(declarations: Vec<DeclarationText>) -> RuleText {
     RuleText { declarations, ..rule(RuleKind::NestedDeclarations, String::new()) }
 }
 
+/// What the prelude of an `@function` says, from what [`RuleText::prelude`] has.
+pub fn function_text(prelude: &str) -> Option<FunctionText> {
+    let function = Function::declared(Cursor::new(&tokenize(prelude)))?;
+    let form = |syntax: &Option<Syntax>| syntax.as_ref().unwrap_or(&Syntax::Any).text();
+    let parameter = |Parameter { name, syntax, default }: &Parameter| {
+        (name.to_string(), form(syntax), default.as_deref().map(write_tokens))
+    };
+    Some(FunctionText {
+        name: function.name.to_string(),
+        parameters: function.parameters.iter().map(parameter).collect(),
+        returns: form(&function.returns),
+    })
+}
+
+/// <https://drafts.csswg.org/css-mixins-1/#serialize-a-cssfunctionrule>
+fn write_function(function: &Function) -> String {
+    // More than one kind of value has to be in `type()`.
+    let form = |syntax: &Syntax| match syntax {
+        Syntax::One(all) if all.len() == 1 => syntax.text(),
+        _ => format!("type({})", syntax.text()),
+    };
+    let parameter = |Parameter { name, syntax, default }: &Parameter| {
+        let mut out = String::new();
+        write_ident(name, &mut out);
+        if let Some(syntax) = syntax {
+            _ = write!(out, " {}", form(syntax));
+        }
+        if let Some(default) = default {
+            _ = write!(out, ": {}", write_tokens(default));
+        }
+        out
+    };
+    let mut out = String::new();
+    write_ident(&function.name, &mut out);
+    let parameters: Vec<String> = function.parameters.iter().map(parameter).collect();
+    _ = write!(out, "({})", parameters.join(", "));
+    if let Some(syntax) = &function.returns {
+        _ = write!(out, " returns {}", form(syntax));
+    }
+    out
+}
+
+/// The declarations and the conditions in the body of a function.
+fn read_function(mut cursor: Cursor, around: &Around) -> Vec<RuleText> {
+    let (mut rules, mut found) = (Vec::new(), Vec::new());
+    loop {
+        cursor.skip_whitespace();
+        let is_rule = matches!(cursor.peek(), None | Some(Token::AtKeyword(_)));
+        if is_rule && !found.is_empty() {
+            let declarations = std::mem::take(&mut found);
+            rules.push(RuleText { declarations, ..rule(RuleKind::FunctionDeclarations, String::new()) });
+        }
+        match cursor.peek() {
+            None => return rules,
+            Some(_) if is_rule => rules.extend(read_rule(&mut cursor, around)),
+            Some(_) => {
+                if let Some((name, value)) = descriptor(&mut cursor) {
+                    found.retain(|d: &DeclarationText| d.name != name);
+                    let (name, value) = (name.to_owned(), write_tokens(value.tokens()));
+                    found.push(DeclarationText { name, value, important: false });
+                }
+            }
+        }
+    }
+}
+
+/// The declarations of a function in a text without anything else.
+pub fn function_declaration_texts(css: &str) -> Vec<DeclarationText> {
+    let around = Around { is_function: true, depth: MAX_DEPTH, ..Around::default() };
+    let rules = read_function(Cursor::new(&tokenize(css)), &around);
+    rules.into_iter().next().map(|rule| rule.declarations).unwrap_or_default()
+}
+
+/// The value of something that a function sets as scripts see it, or `None` if
+/// it is not valid.
+pub fn function_value_text(name: &str, value: &str) -> Option<String> {
+    let mut tokens = vec![Token::Ident(name.to_owned()), Token::Colon];
+    tokens.extend(tokenize(value));
+    let mut cursor = Cursor::new(&tokens);
+    let (_, value) = descriptor(&mut cursor)?;
+    cursor.is_empty().then(|| write_tokens(value.tokens()))
+}
+
 /// Reads the declarations at the start of a block, and the rules after them.
 fn read_block(mut cursor: Cursor, around: &Around) -> (Vec<DeclarationText>, Vec<RuleText>) {
+    if around.is_function {
+        return (Vec::new(), read_function(cursor, around));
+    }
     let (mut first, mut rules) = (Vec::new(), Vec::new());
     // Those since the last rule.
     let mut declarations = cursor;
@@ -1011,7 +1168,7 @@ pub fn write_rule(
     rules: &[String],
 ) -> String {
     let declarations = match kind {
-        RuleKind::FeatureValues => {
+        RuleKind::FeatureValues | RuleKind::FunctionDeclarations => {
             let escaped = declarations.iter().map(|declaration| DeclarationText {
                 name: write_tokens(&[Token::Ident(declaration.name.clone())]),
                 ..declaration.clone()
@@ -1024,7 +1181,7 @@ pub fn write_rule(
         RuleKind::Import => return format!("@import {prelude};"),
         RuleKind::Namespace => return format!("@namespace {prelude};"),
         RuleKind::LayerStatement => return format!("@layer {prelude};"),
-        RuleKind::NestedDeclarations => return declarations,
+        RuleKind::NestedDeclarations | RuleKind::FunctionDeclarations => return declarations,
         RuleKind::Style | RuleKind::Keyframe => "",
         RuleKind::Media => "@media",
         RuleKind::Supports => "@supports",
@@ -1038,6 +1195,8 @@ pub fn write_rule(
         RuleKind::FontFeatureValues => "@font-feature-values",
         RuleKind::Property => "@property",
         RuleKind::PositionTry => "@position-try",
+        RuleKind::Function => "@function",
+        RuleKind::ViewTransition => "@view-transition",
         RuleKind::Keyframes => "@keyframes",
         RuleKind::Page => "@page",
         RuleKind::Margin | RuleKind::FeatureValues => "@",
@@ -1053,7 +1212,7 @@ pub fn write_rule(
             _ => out.push_str(prelude),
         }
     }
-    if matches!(kind, RuleKind::Page | RuleKind::FontFeatureValues) {
+    if matches!(kind, RuleKind::Page | RuleKind::FontFeatureValues | RuleKind::Function) {
         let own = (!declarations.is_empty()).then_some(&declarations);
         let parts: Vec<&str> = own.into_iter().chain(rules).map(String::as_str).collect();
         _ = write!(out, " {{ {}{}}}", parts.join(" "), if parts.is_empty() { "" } else { " " });
@@ -1115,6 +1274,61 @@ mod tests {
             assert_eq!(write(&rule_text(css).unwrap()), text);
         }
         assert!(rule_text("@font-feature-values serif{}").is_none());
+    }
+
+    #[test]
+    fn view_transition_rules_are_written_in_one_way() {
+        for (inside, text) in [
+            ("", "@view-transition { }"),
+            ("navigation: AUTO", "@view-transition { navigation: auto; }"),
+            ("types: a\\ b  C;navigation:none", "@view-transition { navigation: none; types: a\\ b C; }"),
+            ("types: nOnE; types: 1; types: a none", "@view-transition { types: none; }"),
+            ("types: -ua-a; navigation: auto !important; color: red", "@view-transition { }"),
+        ] {
+            let rule = rule_text(&format!("@view-transition {{ {inside} }}")).unwrap();
+            assert_eq!(write(&rule), text);
+        }
+        assert_eq!(rule_text("@view-transition a {}"), None);
+        assert_eq!(navigation_types_of("a\\ b C"), ["a b", "C"]);
+        assert!(navigation_types_of("none").is_empty());
+    }
+
+    #[test]
+    fn functions_are_written_in_one_way() {
+        for (css, text) in [
+            ("@function --f( ){}", "@function --f() { }"),
+            (
+                "@function --f(--a type(<length>):1px,--b type( * ))returns type(a|<color>#){}",
+                "@function --f(--a <length>: 1px, --b) returns type(a | <color>#) { }",
+            ),
+            (
+                "@function --\\9 a(--\\9 b c\\ d){--\\9 c:1px}",
+                "@function --\\9 a(--\\9 b c\\ d) { --\\9 c: 1px; }",
+            ),
+            (
+                "@function --f(){--A:1;result:2;color:red;p{}result:3;--A:4!important}",
+                "@function --f() { --A: 1; result: 3; }",
+            ),
+            (
+                "@function --f(){@layer a{} @media (width){@supports (a:b){result:1}--a:2}result:3}",
+                "@function --f() { @media (width) {\n  @supports (a:b) {\n    result: 1;\n  }\n  --a: 2;\n} result: 3; }",
+            ),
+        ] {
+            assert_eq!(write(&rule_text(css).unwrap()), text);
+        }
+        let parts = function_text("--f(--a type(a | <color>+): red, --b) returns <length>").unwrap();
+        let parameters = [("--a", "a | <color>+", Some("red")), ("--b", "*", None)]
+            .map(|(name, form, default)| (name.to_owned(), form.to_owned(), default.map(str::to_owned)));
+        assert_eq!((parts.parameters.as_slice(), parts.returns.as_str()), (&parameters[..], "<length>"));
+        let inner = |css: &str| inner_rule_text(css, Some(IN_FUNCTION), "").map(|rule| write(&rule));
+        assert_eq!(inner("result: 1px; --a: b").as_deref(), Some("result: 1px; --a: b;"));
+        assert_eq!(inner("@media (width) { p {} }").as_deref(), Some("@media (width) {\n}"));
+        for css in ["p {}", "@layer a {}", "@layer a;", "@function --f() {}", "color: red", "}"] {
+            assert_eq!(inner(css), None, "{css}");
+        }
+        assert_eq!(function_value_text("result", " 1px  2px ").as_deref(), Some("1px  2px"));
+        assert_eq!(function_value_text("color", "red"), None);
+        assert_eq!(function_value_text("result", "1px; --a: b"), None);
     }
 
     #[test]

@@ -32,6 +32,7 @@ use crate::values::math::{self, MathStyle};
 use crate::values::mix::positive;
 use crate::values::motion::MotionStyle;
 use crate::values::route::Route;
+use crate::values::ruby::Role;
 use crate::values::scheme::{ColorScheme, Sides, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
@@ -39,6 +40,7 @@ use crate::values::svg::{SvgColor, SvgProperty, SvgStyle, SvgValue};
 use crate::values::text::{TabSize, TextIndent};
 use crate::values::timeline;
 use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
+use crate::values::typed::{Measure, Needs};
 use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, FlexStyle, FlexWrap, Float,
@@ -192,6 +194,10 @@ pub struct ComputedStyle {
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
     pub display: Display,
+    /// What this is in the layout of ruby.
+    pub role: Role,
+    /// Whether children become parts of a line, as they do in ruby.
+    pub inlinifies: bool,
     /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
     /// Whether this is itself a child of a flex or grid container.
@@ -617,6 +623,8 @@ impl Default for ComputedStyle {
             svg: SvgStyle::default(),
             zoom: 1.0,
             display: Display::Inline,
+            role: Role::None,
+            inlinifies: false,
             blockifies: false,
             is_item: false,
             was_inline: false,
@@ -914,6 +922,7 @@ impl Longhand {
                 | Self::UnderlineOffset
                 | Self::UnderlinePosition
                 | Self::SkipInk
+                | Self::Ruby(_)
                 | Self::EmphasisStyle
                 | Self::EmphasisColor
                 | Self::EmphasisPosition
@@ -1311,6 +1320,30 @@ impl ComputedStyle {
         };
         let own = custom::compute(&ground, facts, overlay);
         (style.custom, style.copies_parent) = (own.custom, own.copies_parent);
+        // The style that units are relative to in the height of lines, and in
+        // most other properties. It is only for functions that have them.
+        let stages: [OnceCell<Box<Self>>; 2] = Default::default();
+        let compute: custom::Compute = &|property, sides, syntax, value| {
+            let is_line = property == Longhand::LineHeight;
+            let make = || {
+                let is_wanted = |d: &&&Declaration| match d.property {
+                    Longhand::Custom => true,
+                    Longhand::LineHeight => !is_line,
+                    property => custom::is_in_stage(property),
+                };
+                let some: Vec<_> = ground.declarations.iter().filter(is_wanted).copied().collect();
+                Box::new((ground.style)(&some))
+            };
+            let needs = Needs::of(value);
+            let is_relative =
+                needs.font || needs.line || ground.is_root && (needs.root_font || needs.root_line);
+            let style = match is_relative && !custom::is_in_stage(property) {
+                true => stages[usize::from(is_line)].get_or_init(make),
+                false => ground.parent,
+            };
+            syntax.compute(value, &Measure { length: &|length| (ground.length)(style, length), sides })
+        };
+        let compute = Some(compute);
         // Colors depend on this. What the page says stays, whichever value wins.
         let page = given.iter().find_map(|d| match &d.value {
             Value::ColorScheme(scheme) if root.is_none() && scheme.is_of_page() => Some(scheme.clone()),
@@ -1322,7 +1355,7 @@ impl ComputedStyle {
             match &substitutions
                 .resolve(
                     winner,
-                    &custom::Known { custom: &style.custom, parent: Some(outer), facts },
+                    &custom::Known { custom: &style.custom, parent: Some(outer), facts, compute },
                     Sides::default(),
                 )
                 .value
@@ -1339,7 +1372,7 @@ impl ComputedStyle {
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Zoom) {
             let resolved = substitutions.resolve(
                 winner,
-                &custom::Known { custom: &style.custom, parent: Some(outer), facts },
+                &custom::Known { custom: &style.custom, parent: Some(outer), facts, compute },
                 Sides::default(),
             );
             let signed;
@@ -1408,7 +1441,7 @@ impl ComputedStyle {
         let substituted: Vec<_>;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
             let custom = style.custom.clone();
-            let known = custom::Known { custom: &custom, parent: Some(outer), facts };
+            let known = custom::Known { custom: &custom, parent: Some(outer), facts, compute };
             let is_invalid =
                 |d: &Declaration| matches!(d.value, Value::Unparsed(_)) && own.invalid.contains(&d.property);
             let settle = |style: &mut Self, property: Longhand, sides: Sides| {
@@ -1593,7 +1626,16 @@ impl ComputedStyle {
             let display = style.display.blockify();
             style.was_inline = display != style.display;
             style.display = display;
+            // The parts of ruby are plain blocks then.
+            if style.role != Role::Ruby {
+                style.role = Role::None;
+            }
+        } else if parent.inlinifies {
+            style.display = style.display.inlinify();
         }
+        // https://drafts.csswg.org/css-ruby/#anon-gen-inlinize
+        style.inlinifies = style.role != Role::None
+            || parent.inlinifies && matches!(style.display, Display::Inline | Display::Contents);
         if style.display == Display::Inline && style.writing != parent.writing {
             style.display = Display::InlineBlock;
         }
@@ -1869,7 +1911,7 @@ impl ComputedStyle {
         for (radius, _) in lengths.iter_mut().zip(corners).filter(|(_, is_there)| !is_there) {
             *radius = [0.0; 2];
         }
-        Radii { lengths, shapes: self.corner_shape }.fitted([width, height])
+        Radii::new(lengths, self.corner_shape).fitted([width, height])
     }
 
     pub(super) fn shape_mut(&mut self) -> &mut FlowShape {
@@ -1978,9 +2020,16 @@ impl ComputedStyle {
         self.remembers != [false; 2]
     }
 
+    /// Whether `content-visibility` can skip what is inside, which only holds
+    /// for boxes that can be sized without that.
+    fn can_skip(&self) -> bool {
+        let contain = self.containment(false);
+        contain.paint && contain.height
+    }
+
     /// Whether what is inside does not show at all.
     pub fn skips_content(&self) -> bool {
-        self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
+        self.content_visibility == ContentVisibility::Hidden && self.can_skip()
     }
 
     /// Whether this is a `<details>` that only shows its summary.
@@ -2002,7 +2051,7 @@ impl ComputedStyle {
     /// Whether what is inside does not count for now, as it is far away. It has
     /// boxes, but the one around them has the size of an empty one.
     pub fn is_far(&self) -> bool {
-        self.is_far && self.containment(false).paint
+        self.is_far && self.can_skip()
     }
 
     /// Whether this is painted as a unit, with its own order of layers:
@@ -2380,6 +2429,7 @@ impl ComputedStyle {
                 self.text.underline_side = *side;
             }
             (Longhand::SkipInk, Value::Flag(skips)) => self.text.skips_ink = *skips,
+            (Longhand::Ruby(_), Value::Ruby(setting)) => self.text.ruby.set(*setting),
             (Longhand::EmphasisStyle, Value::EmphasisStyle(mark)) => {
                 self.text.emphasis_style = mark.computed(context.font.vertical.is_some());
             }
@@ -2391,10 +2441,15 @@ impl ComputedStyle {
             }
             (Longhand::Display, Value::Display(display)) => {
                 (self.display, self.legacy_box) = (*display, false);
+                self.role = Role::None;
+            }
+            (Longhand::Display, Value::Role(role, is_block)) => {
+                self.display = if *is_block { Display::Block } else { Display::Inline };
+                (self.role, self.legacy_box) = (*role, false);
             }
             (Longhand::Display, Value::LegacyBox { inline }) => {
                 self.display = if *inline { Display::InlineFlex } else { Display::Flex };
-                self.legacy_box = true;
+                (self.role, self.legacy_box) = (Role::None, true);
             }
             (Longhand::Filter | Longhand::BackdropFilter, Value::Filters(list)) => {
                 let pixels = |length: &Length| context.length(length, font_size).resolve(0.0);
@@ -2861,7 +2916,7 @@ impl ComputedStyle {
             | Display::InlineGridLanes
             | Display::InlineGridLanesPair
             | Display::InlineTable => true,
-            _ => self.float != Float::None || self.position.leaves_flow(),
+            _ => self.float != Float::None || self.position.leaves_flow() || self.role.is_text(),
         };
         if is_apart {
             self.decorations = None;
@@ -3106,7 +3161,10 @@ impl ComputedStyle {
     /// Takes the value of a property from another style.
     pub fn copy(&mut self, property: Longhand, from: &Self) {
         match property {
-            Longhand::Display => (self.display, self.legacy_box) = (from.display, from.legacy_box),
+            Longhand::Display => {
+                (self.display, self.role) = (from.display, from.role);
+                self.legacy_box = from.legacy_box;
+            }
             Longhand::Filter => self.filters = from.filters.clone(),
             Longhand::BackdropFilter => self.backdrop_filters = from.backdrop_filters.clone(),
             Longhand::MixBlendMode => self.blend_mode = from.blend_mode,
@@ -3197,6 +3255,7 @@ impl ComputedStyle {
                 self.text.underline_side = from.text.underline_side;
             }
             Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
+            Longhand::Ruby(part) => self.text.ruby.set(from.text.ruby.get(part)),
             Longhand::EmphasisStyle => self.text.emphasis_style = from.text.emphasis_style.clone(),
             Longhand::EmphasisColor => self.text.emphasis_color = from.text.emphasis_color,
             Longhand::EmphasisPosition => self.text.emphasis_position = from.text.emphasis_position,

@@ -3395,6 +3395,63 @@ fn text_emphasis_uses_available_leading_and_only_expands_marked_lines() {
 }
 
 #[test]
+fn notes_go_over_and_under_their_bases() {
+    let html = "<p id=t><ruby>ab<rt id=r>cdef</rt></ruby>";
+    assert_eq!(boxes("", html, "t")[0][3], 30.0);
+    assert_eq!(boxes("", html, "r"), [[0.0, 0.0, 20.0, 10.0]]);
+    assert_eq!(texts("", html)[0], [0.0, 10.0, 20.0, 20.0]);
+    let under = "ruby{ruby-position:under}";
+    assert_eq!(boxes(under, html, "t")[0][3], 30.0);
+    assert_eq!(boxes(under, html, "r"), [[0.0, 20.0, 20.0, 10.0]]);
+    assert_eq!(boxes("rt{margin-bottom:5px}", html, "t")[0][3], 35.0);
+    assert_eq!(boxes("rt{margin-bottom:5px}", html, "r"), [[0.0, 0.0, 20.0, 10.0]]);
+    // There is room for one between lines that are far apart.
+    assert_eq!(boxes("p{line-height:2}", html, "t")[0][3], 40.0);
+    assert_eq!(boxes("p{line-height:2}", html, "r"), [[0.0, 0.0, 20.0, 10.0]]);
+    // The second level is on the other side.
+    let html = "<p id=t><ruby>ab<rt>cdef</rt><rtc><rt id=r>gh</rt></rtc></ruby>";
+    assert_eq!(boxes("", html, "t")[0][3], 40.0);
+    assert_eq!(boxes("", html, "r"), [[0.0, 30.0, 20.0, 10.0]]);
+    assert_eq!(boxes("p{ruby-position:over}", html, "r"), [[0.0, 0.0, 20.0, 10.0]]);
+}
+
+#[test]
+fn notes_are_paired_with_their_bases() {
+    let html = "<p><ruby><rb id=a>ab</rb><rb id=b>cd</rb><rt id=c>x</rt><rt id=d>yyyyyy</rt></ruby>";
+    assert_eq!(boxes("", html, "a"), [[0.0, 10.0, 20.0, 20.0]]);
+    assert_eq!(boxes("", html, "b"), [[20.0, 10.0, 30.0, 20.0]]);
+    assert_eq!(boxes("", html, "c"), [[0.0, 0.0, 20.0, 10.0]]);
+    assert_eq!(boxes("", html, "d"), [[20.0, 0.0, 30.0, 10.0]]);
+    // One for both is as wide as them.
+    let html = "<p><ruby><rb>ab</rb><rb>cd</rb><rtc id=c>x</rtc></ruby>";
+    assert_eq!(boxes("", html, "c"), [[0.0, 0.0, 40.0, 10.0]]);
+    // More notes than bases get empty ones.
+    let html = "<p><ruby>ab<rt>x</rt><rt id=d>yy</rt></ruby>";
+    assert_eq!(boxes("", html, "d"), [[20.0, 0.0, 10.0, 10.0]]);
+}
+
+#[test]
+fn ruby_align_distributes_the_space_that_is_left() {
+    let x = |css: &str, note: &str| {
+        let html = format!("<p><ruby>\u{3042}\u{3042}\u{3042}\u{3042}<rt>{note}</rt></ruby>");
+        texts(css, &html)[1][0]
+    };
+    assert_eq!(x("", "x"), 17.5);
+    assert_eq!(x("p{ruby-align:start}", "x"), 0.0);
+    assert_eq!(x("", "\u{3044}\u{3044}"), 7.5);
+    assert_eq!(x("p{ruby-align:space-between}", "\u{3044}\u{3044}"), 0.0);
+    assert_eq!(x("p{ruby-align:center}", "\u{3044}\u{3044}"), 15.0);
+}
+
+#[test]
+fn lines_break_around_ruby_like_around_its_text() {
+    let html = "<p>ab <ruby>cd<rt>x</rt></ruby>ef";
+    assert_eq!(texts("p{width:50px}", html).last(), Some(&[20.0, 30.0, 20.0, 20.0]));
+    let html = "<p>\u{3042}\u{3042}\u{3042} <ruby>\u{3042}<rt>x</rt></ruby>\u{3042}";
+    assert_eq!(texts("p{width:50px}", html).last(), Some(&[0.0, 30.0, 10.0, 20.0]));
+}
+
+#[test]
 fn text_emphasis_vertical_sides_are_physical() {
     let x = |mode, side| {
         let css = format!(

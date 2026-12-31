@@ -737,7 +737,7 @@ pub fn areas(cx: &Cx, range: &LiveRange) -> Vec<Rect> {
         } else if parent.is_some_and(|parent| covered.contains(&parent)) {
             covered.insert(node);
         } else {
-            let boxes = cx.view_of(node).boxes(node);
+            let boxes = cx.view_of(node).measured_boxes(node);
             // Those with `display: contents` have none.
             if !boxes.is_empty() {
                 covered.insert(node);

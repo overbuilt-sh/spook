@@ -33,6 +33,8 @@ pub struct Boxes {
     /// Whether letters of several elements could share a glyph so far. Then
     /// colors can decide how wide text is.
     pub(crate) shares_glyphs: bool,
+    /// Whether this has boxes for what `content-visibility: hidden` skips.
+    pub(crate) has_skipped: bool,
 }
 
 /// The box of an element, and what else it depends on.
@@ -151,6 +153,11 @@ impl Pending {
 }
 
 impl Boxes {
+    /// Those that also have what `content-visibility: hidden` skips.
+    pub fn with_skipped() -> Self {
+        Self { has_skipped: true, ..Self::default() }
+    }
+
     /// Whether text can get another width as only its color changes.
     pub fn shares_glyphs(&self) -> bool {
         self.shares_glyphs

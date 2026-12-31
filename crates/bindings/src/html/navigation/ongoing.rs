@@ -2,6 +2,7 @@
 
 use super::event::Controller;
 use super::{Going, current, is_active, name_of, object, wrap};
+use crate::animations::transition as view_transition;
 use crate::dom::abort as signals;
 use crate::dom::events::{self, Event};
 use crate::dom::exception::DomException;
@@ -663,14 +664,30 @@ pub const ACTIVATION: Interface = interface("NavigationActivation").members(&[
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#fire-the-pageswap-event>
 pub fn swap(cx: &mut Cx, window: &Rc<Window>, to: Option<(Url, Kind)>) {
     window.is_leaving.set(true);
-    if !crate::window::listens(cx, window, "pageswap") {
-        return;
+    // What came here from another document was for this one alone.
+    window.view.take_captured();
+    let transition = match &to {
+        Some((_, kind)) if *kind != Kind::Reload => {
+            cx.in_realm(window.realm, |cx| view_transition::depart(cx, window))
+        }
+        _ => None,
+    };
+    cx.hold(&[transition.unwrap_or(Value::Null)]);
+    if crate::window::listens(cx, window, "pageswap") {
+        tell_of_swap(cx, window, to, transition);
     }
+    if let Some(transition) = transition {
+        cx.in_realm(window.realm, |cx| view_transition::capture(cx, window, transition));
+    }
+}
+
+fn tell_of_swap(cx: &mut Cx, window: &Rc<Window>, to: Option<(Url, Kind)>, transition: Option<Value>) {
     cx.in_realm(window.realm, |cx| {
         let activation = to.map(|(url, kind)| upcoming(cx, window, url, &kind));
         let activation = activation.and_then(Result::ok).unwrap_or(Value::Null);
         cx.hold(&[activation]);
-        let fields = [("activation", activation)];
+        let transition = transition.unwrap_or(Value::Null);
+        let fields = [("activation", activation), ("viewTransition", transition)];
         let event = events::create(cx, "PageSwapEvent", "pageswap", [false; 3], &fields);
         events::dispatch_as(cx, window.this.into(), event, true);
     });

@@ -233,11 +233,12 @@ constructor!(oklab_construct, ColorTag::OkLab, [Role::Percent, Role::Number, Rol
 constructor!(oklch_construct, ColorTag::OkLch, [Role::Percent, Role::Percent, Role::Angle, Role::Percent]);
 
 pub const CSSCOLOR_VALUE: Interface = interface("CSSColorValue")
+    .everywhere()
     .extends("CSSStyleValue")
     .members(&[InWindows(&Static("parse", 1, color_parse))]);
 
 pub const CSSRGB: Interface =
-    interface("CSSRGB").extends("CSSColorValue").constructor(3, rgb_construct).members(&[
+    interface("CSSRGB").everywhere().extends("CSSColorValue").constructor(3, rgb_construct).members(&[
         Attr("r", get_rgb_r, set_rgb_r),
         Attr("g", get_rgb_g, set_rgb_g),
         Attr("b", get_rgb_b, set_rgb_b),
@@ -245,7 +246,7 @@ pub const CSSRGB: Interface =
     ]);
 
 pub const CSSHSL: Interface =
-    interface("CSSHSL").extends("CSSColorValue").constructor(3, hsl_construct).members(&[
+    interface("CSSHSL").everywhere().extends("CSSColorValue").constructor(3, hsl_construct).members(&[
         Attr("h", get_hsl_h, set_hsl_h),
         Attr("s", get_hsl_s, set_hsl_s),
         Attr("l", get_hsl_l, set_hsl_l),
@@ -253,7 +254,7 @@ pub const CSSHSL: Interface =
     ]);
 
 pub const CSSHWB: Interface =
-    interface("CSSHWB").extends("CSSColorValue").constructor(3, hwb_construct).members(&[
+    interface("CSSHWB").everywhere().extends("CSSColorValue").constructor(3, hwb_construct).members(&[
         Attr("h", get_hwb_h, set_hwb_h),
         Attr("w", get_hwb_w, set_hwb_w),
         Attr("b", get_hwb_b, set_hwb_b),
@@ -261,7 +262,7 @@ pub const CSSHWB: Interface =
     ]);
 
 pub const CSSLAB: Interface =
-    interface("CSSLab").extends("CSSColorValue").constructor(3, lab_construct).members(&[
+    interface("CSSLab").everywhere().extends("CSSColorValue").constructor(3, lab_construct).members(&[
         Attr("l", get_lab_l, set_lab_l),
         Attr("a", get_lab_a, set_lab_a),
         Attr("b", get_lab_b, set_lab_b),
@@ -269,7 +270,7 @@ pub const CSSLAB: Interface =
     ]);
 
 pub const CSSLCH: Interface =
-    interface("CSSLCH").extends("CSSColorValue").constructor(3, lch_construct).members(&[
+    interface("CSSLCH").everywhere().extends("CSSColorValue").constructor(3, lch_construct).members(&[
         Attr("l", get_lch_l, set_lch_l),
         Attr("c", get_lch_c, set_lch_c),
         Attr("h", get_lch_h, set_lch_h),
@@ -277,7 +278,7 @@ pub const CSSLCH: Interface =
     ]);
 
 pub const CSSOKLAB: Interface =
-    interface("CSSOKLab").extends("CSSColorValue").constructor(3, oklab_construct).members(&[
+    interface("CSSOKLab").everywhere().extends("CSSColorValue").constructor(3, oklab_construct).members(&[
         Attr("l", get_oklab_l, set_oklab_l),
         Attr("a", get_oklab_a, set_oklab_a),
         Attr("b", get_oklab_b, set_oklab_b),
@@ -285,7 +286,7 @@ pub const CSSOKLAB: Interface =
     ]);
 
 pub const CSSOKLCH: Interface =
-    interface("CSSOKLCH").extends("CSSColorValue").constructor(3, oklch_construct).members(&[
+    interface("CSSOKLCH").everywhere().extends("CSSColorValue").constructor(3, oklch_construct).members(&[
         Attr("l", get_oklch_l, set_oklch_l),
         Attr("c", get_oklch_c, set_oklch_c),
         Attr("h", get_oklch_h, set_oklch_h),
@@ -348,7 +349,7 @@ fn named_alpha_set(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSCOLOR: Interface =
-    interface("CSSColor").extends("CSSColorValue").constructor(2, named_construct).members(&[
+    interface("CSSColor").everywhere().extends("CSSColorValue").constructor(2, named_construct).members(&[
         Attr("colorSpace", named_space_get, named_space_set),
         Attr("channels", named_channels_get, named_channels_set),
         Attr("alpha", named_alpha_get, named_alpha_set),

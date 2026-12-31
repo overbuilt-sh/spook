@@ -7,12 +7,14 @@ use crate::math;
 use crate::math::Formula;
 use crate::replaced::{Natural, embedded_size};
 use crate::reuse::{Boxes, Made};
+use crate::ruby;
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
 use crate::{Input, Origin, Picture, Pictures};
 use spook_css::content::{Content, ContentItem};
 use spook_css::image::Image;
 use spook_css::math::italic;
+use spook_css::ruby::Role;
 use spook_css::text::{TextIndent, TextTransform};
 use spook_css::writing::Combine;
 use spook_css::{
@@ -94,6 +96,8 @@ pub enum BoxContent {
     /// What is in a part of a table, until it moves to the table itself.
     Parts(Vec<Rc<BoxNode>>),
     Math(Box<Formula>),
+    /// A part of a text with its notes.
+    Ruby(Box<ruby::Column>),
     /// The `<foreignObject>` elements in an `<svg>`.
     Foreign(Vec<Rc<BoxNode>>),
 }
@@ -171,6 +175,8 @@ pub enum Item {
     Block(Rc<BoxNode>),
     /// A part of a table.
     Part(Rc<BoxNode>),
+    /// A part of ruby, until the element with all of them puts them together.
+    Ruby(Box<ruby::Part>),
 }
 
 /// Makes the box of the root element and all in it. Also returns whether any
@@ -246,6 +252,7 @@ pub fn build(
         collapses: false,
         rtl: false,
         legend: Legend::No,
+        in_ruby: false,
     };
     if style.display == Display::None {
         return None;
@@ -282,6 +289,7 @@ pub fn build_margin(
         collapses: false,
         rtl: false,
         legend: Legend::No,
+        in_ruby: false,
     };
     let mut node = builder.container(Source::Generated(root), style);
     // It is no part of the element.
@@ -396,6 +404,8 @@ struct Builder<'a> {
     /// The direction of the block around.
     rtl: bool,
     legend: Legend,
+    /// Whether parts of ruby are where they belong.
+    in_ruby: bool,
 }
 
 /// Whether the box that is being made shows a legend over its border.
@@ -561,7 +571,7 @@ impl Builder<'_> {
         } else if style.gauge != Gauge::None {
             // What is inside is for browsers that do not know the element.
             flex = false;
-        } else if !style.skips_content() {
+        } else if !style.skips_content() || self.boxes.has_skipped {
             let around = (self.collapses, self.rtl);
             self.rtl = style.rtl;
             if style.display.is_table() {
@@ -850,6 +860,12 @@ impl Builder<'_> {
         }
         let first = items.len();
         let around = self.counters.descend(style.containment(false).style);
+        let in_ruby = self.in_ruby;
+        self.in_ruby = match style.role {
+            Role::Ruby => true,
+            Role::Bases | Role::Texts => in_ruby,
+            _ => in_ruby && style.display == Display::Contents,
+        };
         match source {
             Source::Element(id) | Source::Details(id) => {
                 let is_content = matches!(source, Source::Details(_));
@@ -920,9 +936,14 @@ impl Builder<'_> {
             Source::Generated(id) => self.generated(id, style, items),
         }
         self.counters.ascend(around);
+        self.in_ruby = in_ruby;
         if style.display == Display::Inline {
             let inside = items.split_off(first);
             items.extend(table::wrap_parts(document, inside, style, true));
+        }
+        if style.role == Role::Ruby {
+            let inside = items.split_off(first);
+            items.extend(ruby::columns(document, style, inside));
         }
     }
 
@@ -1120,6 +1141,9 @@ impl Builder<'_> {
             let node = self.boxed(source, &as_inline_block(style));
             return add(items, InlineItem::Atomic(node));
         }
+        if self.in_ruby && !matches!(style.role, Role::None | Role::Ruby) && !leaves_flow {
+            return self.part_of_ruby(source, style, items);
+        }
         if display == Display::Inline && !style.is_item && !leaves_flow {
             add(items, InlineItem::Open { node: id, style: style.clone(), start: true });
             open.push((id, style.clone()));
@@ -1141,6 +1165,16 @@ impl Builder<'_> {
             self.letter = letter;
         }
         place(node, style, (open, self.rtl), items);
+    }
+
+    /// Collects what is in a base or a note. Nothing in there splits lines, so
+    /// that the elements around it do not matter.
+    #[inline(never)]
+    fn part_of_ruby(&mut self, source: Source, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+        let mut inner = Vec::new();
+        self.inside(source, style, &mut Vec::new(), &mut inner);
+        let part = ruby::Part { role: style.role, node: source.node(), style: style.clone(), items: inner };
+        items.push(Item::Ruby(part.into()));
     }
 
     /// Makes the box of the legend that a fieldset shows over its border. Nothing
@@ -1322,7 +1356,7 @@ impl Builder<'_> {
         }
         let content = content.into_iter().filter_map(|item| match item {
             Item::Inline(item) => Some(item),
-            Item::Block(_) | Item::Part(_) => None,
+            Item::Block(_) | Item::Part(_) | Item::Ruby(_) => None,
         });
         Some(Marker { style, content: content.collect() })
     }
@@ -1489,12 +1523,12 @@ pub fn contents(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
     let items = table::wrap_parts(document, items, parent, false);
     let visible = |item: &Item| match item {
         Item::Inline(item) => !item.is_aside() && matters(item),
-        Item::Block(_) | Item::Part(_) => false,
+        Item::Block(_) | Item::Part(_) | Item::Ruby(_) => false,
     };
     if items.iter().all(|i| matches!(i, Item::Inline(_))) && items.iter().any(visible) {
         let inlines = items.into_iter().filter_map(|i| match i {
             Item::Inline(item) => Some(item),
-            Item::Block(_) | Item::Part(_) => None,
+            Item::Block(_) | Item::Part(_) | Item::Ruby(_) => None,
         });
         return BoxContent::Inlines(inlines.collect());
     }
@@ -1561,6 +1595,8 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
                 blocks.push(block);
                 is_later = true;
             }
+            // Those are gone by now.
+            Item::Ruby(_) => {}
         }
     }
     flush(&mut run, &mut blocks, &mut is_later);

@@ -782,7 +782,7 @@ fn picture(cx: &mut Cx) -> JsResult<Option<crate::embedder::Picture>> {
 /// An image's size as shown, as its attributes say, or its own.
 fn image_size(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
-    if !cx.view_of(node).boxes(node).is_empty() {
+    if !cx.view_of(node).measured_boxes(node).is_empty() {
         return Ok(crate::cssom::observers::content_size(cx, node)[axis].round().into());
     }
     let set =

@@ -772,19 +772,20 @@ fn parse_numeric(cx: &mut Cx) -> JsResult {
     from_math_expr(cx, &expr)
 }
 
-pub const CSSNUMERIC_VALUE: Interface = interface("CSSNumericValue").extends("CSSStyleValue").members(&[
-    InWindows(&Static("parse", 1, parse_numeric)),
-    Method("add", 0, add),
-    Method("sub", 0, sub),
-    Method("mul", 0, mul),
-    Method("div", 0, div),
-    Method("min", 0, min),
-    Method("max", 0, max),
-    Method("equals", 0, equals),
-    Method("to", 1, to),
-    Method("toSum", 0, to_sum),
-    Method("type", 0, type_of),
-]);
+pub const CSSNUMERIC_VALUE: Interface =
+    interface("CSSNumericValue").everywhere().extends("CSSStyleValue").members(&[
+        InWindows(&Static("parse", 1, parse_numeric)),
+        Method("add", 0, add),
+        Method("sub", 0, sub),
+        Method("mul", 0, mul),
+        Method("div", 0, div),
+        Method("min", 0, min),
+        Method("max", 0, max),
+        Method("equals", 0, equals),
+        Method("to", 1, to),
+        Method("toSum", 0, to_sum),
+        Method("type", 0, type_of),
+    ]);
 
 fn unit_construct(cx: &mut Cx) -> JsResult {
     let value = cx.double(0)?;
@@ -812,6 +813,7 @@ fn unit_name(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSUNIT_VALUE: Interface = interface("CSSUnitValue")
+    .everywhere()
     .extends("CSSNumericValue")
     .constructor(2, unit_construct)
     .members(&[Attr("value", unit_get, unit_set), Get("unit", unit_name)]);
@@ -831,7 +833,7 @@ fn operator(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSMATH_VALUE: Interface =
-    interface("CSSMathValue").extends("CSSNumericValue").members(&[Get("operator", operator)]);
+    interface("CSSMathValue").everywhere().extends("CSSNumericValue").members(&[Get("operator", operator)]);
 
 fn variadic_values(cx: &mut Cx, expect: fn(&MathKind) -> Option<Vec<Value>>) -> JsResult {
     cx.cached("values", |cx| {
@@ -964,41 +966,49 @@ fn clamp_construct(cx: &mut Cx) -> JsResult {
 }
 
 pub const CSSMATH_SUM: Interface = interface("CSSMathSum")
+    .everywhere()
     .extends("CSSMathValue")
     .constructor(0, sum_construct)
     .members(&[Get("values", sum_values)]);
 
 pub const CSSMATH_PRODUCT: Interface = interface("CSSMathProduct")
+    .everywhere()
     .extends("CSSMathValue")
     .constructor(0, product_construct)
     .members(&[Get("values", product_values)]);
 
 pub const CSSMATH_NEGATE: Interface = interface("CSSMathNegate")
+    .everywhere()
     .extends("CSSMathValue")
     .constructor(1, negate_construct)
     .members(&[Get("value", negate_value_get)]);
 
 pub const CSSMATH_INVERT: Interface = interface("CSSMathInvert")
+    .everywhere()
     .extends("CSSMathValue")
     .constructor(1, invert_construct)
     .members(&[Get("value", invert_value_get)]);
 
 pub const CSSMATH_MIN: Interface = interface("CSSMathMin")
+    .everywhere()
     .extends("CSSMathValue")
     .constructor(0, min_construct)
     .members(&[Get("values", min_values)]);
 
 pub const CSSMATH_MAX: Interface = interface("CSSMathMax")
+    .everywhere()
     .extends("CSSMathValue")
     .constructor(0, max_construct)
     .members(&[Get("values", max_values)]);
 
 pub const CSSMATH_CLAMP: Interface =
-    interface("CSSMathClamp").extends("CSSMathValue").constructor(3, clamp_construct).members(&[
-        Get("lower", |cx| clamp_part(cx, 0)),
-        Get("value", |cx| clamp_part(cx, 1)),
-        Get("upper", |cx| clamp_part(cx, 2)),
-    ]);
+    interface("CSSMathClamp").everywhere().extends("CSSMathValue").constructor(3, clamp_construct).members(
+        &[
+            Get("lower", |cx| clamp_part(cx, 0)),
+            Get("value", |cx| clamp_part(cx, 1)),
+            Get("upper", |cx| clamp_part(cx, 2)),
+        ],
+    );
 
 fn array_length(cx: &mut Cx) -> JsResult {
     let length = cx.state::<NumericArray>()?.items.len();
@@ -1034,6 +1044,7 @@ impl HostClass for ArrayIndexed {
 }
 
 pub const CSSNUMERIC_ARRAY: Interface = interface("CSSNumericArray")
+    .everywhere()
     .class(|| Rc::new(ArrayIndexed))
     .members(&[Get("length", array_length), ArrayLike, IterableList]);
 

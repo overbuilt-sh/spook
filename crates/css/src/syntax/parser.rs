@@ -1,6 +1,7 @@
 //! <https://drafts.csswg.org/css-syntax/#parsing>
 
 use super::condition::Condition;
+use super::function::Function;
 use super::{ContainerQueries, Cursor, MediaQueryList, Token, tokenize};
 use crate::cascade::{Keyframe, Viewport};
 use crate::cssom::declared_namespaces;
@@ -54,6 +55,8 @@ pub struct Stylesheet {
     pub(crate) keyframes: Vec<KeyframesRule>,
     pub(crate) position_tries: Vec<PositionTryRule>,
     pub(crate) properties: Vec<PropertyRule>,
+    pub(crate) functions: Vec<FunctionRule>,
+    pub(crate) view_transitions: Vec<ViewTransitionRule>,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +74,24 @@ impl PropertyRule {
             && self.media.len() == other.media.len()
             && self.media.iter().zip(&other.media).all(|(a, b)| Rc::ptr_eq(a, b))
     }
+}
+
+/// <https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule>
+#[derive(Clone, Debug)]
+pub(crate) struct ViewTransitionRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub rule: Rc<NavigationRule>,
+}
+
+/// <https://drafts.csswg.org/css-mixins-1/#function-rule>
+#[derive(Clone, Debug)]
+pub(crate) struct FunctionRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub function: Rc<Function>,
 }
 
 /// <https://drafts.csswg.org/css-anchor-position/#fallback-rule>
@@ -349,11 +370,13 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     | "font-palette-values"
                     | "font-feature-values"
                     | "font-face"
+                    | "function"
                     | "page"
                     | "position-try"
                     | "keyframes"
                     | "-webkit-keyframes"
                     | "property"
+                    | "view-transition"
                         if is_nested =>
                     {
                         continue;
@@ -362,6 +385,20 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         if let Some(name) = keyframes_name(prelude) {
                             let (media, frames) = (inner.media, keyframes(block).into());
                             sheet.keyframes.push(KeyframesRule { layer, media, name, frames });
+                        }
+                        continue;
+                    }
+                    "function" => {
+                        if let Some(function) = Function::parse(prelude, block, &around.namespaces) {
+                            let (media, function) = (inner.media, function.into());
+                            sheet.functions.push(FunctionRule { layer, media, function });
+                        }
+                        continue;
+                    }
+                    "view-transition" => {
+                        if let Some(rule) = NavigationRule::parse(prelude, block) {
+                            let (media, rule) = (inner.media, rule.into());
+                            sheet.view_transitions.push(ViewTransitionRule { layer, media, rule });
                         }
                         continue;
                     }
@@ -645,12 +682,13 @@ pub fn supports(condition: &str) -> bool {
 }
 
 /// The rules that do something here.
-const AT_RULES: [&str; 17] = [
+const AT_RULES: [&str; 19] = [
     "container",
     "counter-style",
     "font-face",
     "font-feature-values",
     "font-palette-values",
+    "function",
     "import",
     "keyframes",
     "-webkit-keyframes",
@@ -663,6 +701,7 @@ const AT_RULES: [&str; 17] = [
     "scope",
     "starting-style",
     "supports",
+    "view-transition",
 ];
 
 /// <https://drafts.csswg.org/css-conditional/#at-supports>

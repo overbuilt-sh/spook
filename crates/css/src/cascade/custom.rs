@@ -1,25 +1,26 @@
 //! Custom properties: <https://drafts.csswg.org/css-variables/>
 
 use super::ComputedStyle;
+use super::calls::{Path, address};
 pub use super::custom_map::{CustomProperties, Tokens};
 use super::custom_map::{Values, note};
 use super::effects::{Move, Overlay, Side};
-use super::functions::{
-    Facts, MAX_DEPTH, Properties, has_counts, has_references, is_own, substitute, with_counts,
-};
+use super::functions::{Facts, Properties, has_counts, has_references, is_own, substitute, with_counts};
 use super::presentation::with_units;
 use crate::hash::FastMap;
 use crate::syntax::container::Numeric;
+use crate::syntax::function::Function;
 use crate::syntax::{Cursor, Token};
 use crate::values::mix::How;
 use crate::values::motion::Composite;
-use crate::values::registered::Registration;
+use crate::values::registered::{Registration, Syntax};
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::typed::{Measure, Needs, absolute_length, is_independent};
 use crate::values::{
     Declaration, Length, LengthPercentage, Longhand, Unparsed, Value, parse_property, scheme,
     viewport_length, wide_keyword,
 };
+use spook_dom::NodeId;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::hash::BuildHasher;
@@ -71,7 +72,9 @@ pub fn compute(ground: &Ground, facts: Facts, overlay: Option<&Overlay>) -> Own 
         facts,
         place,
         done: FastMap::default(),
-        path: Vec::new(),
+        path: Path::default(),
+        from: std::ptr::null(),
+        in_font: false,
         stages: [None, None, None],
         copies_parent: false,
         invalid: Vec::new(),
@@ -97,9 +100,12 @@ struct Resolver<'a> {
     facts: Facts<'a>,
     place: Option<&'a dyn Fn() -> [usize; 2]>,
     done: FastMap<Rc<str>, Done>,
-    /// The properties being worked out, each because of the one before. Those
-    /// that are part of a cycle have the first one here that they lead to.
-    path: Vec<(Rc<str>, Option<usize>)>,
+    /// The properties being worked out.
+    path: Path,
+    /// The value that is, which tells the tree that it is from.
+    from: *const Value,
+    /// Whether that is for the font itself, whose units are those of the parent.
+    in_font: bool,
     /// The style with only what the font takes, and the same with the height
     /// of lines or with the colors of the text and of controls.
     stages: [Option<Rc<ComputedStyle>>; 3],
@@ -110,8 +116,6 @@ struct Resolver<'a> {
 #[derive(Clone)]
 struct Done {
     tokens: Option<Tokens>,
-    /// What it led to while that was being worked out.
-    cycle: Option<Rc<str>>,
     /// Whether any of it is from an attribute.
     has_attributes: bool,
 }
@@ -144,40 +148,13 @@ pub fn is_in_stage(property: Longhand) -> bool {
 }
 
 impl<'a> Resolver<'a> {
-    /// Notes that the property being worked out leads to one that is, too.
-    fn close_cycle(&mut self, name: &str) {
-        let Some(start) = self.path.iter().position(|(other, _)| **other == *name) else { return };
-        for (_, first) in &mut self.path[start..] {
-            *first = Some(first.map_or(start, |first| first.min(start)));
-        }
-    }
-
-    /// Whatever leads to a property of a cycle that is not closed yet is part
-    /// of that cycle.
-    fn join_cycle(&mut self, done: &Done) {
-        let mut next = done.cycle.clone();
-        while let Some(name) = next {
-            next = match self.done.get(&name) {
-                Some(done) => done.cycle.clone().filter(|outer| *outer != name),
-                None => return self.close_cycle(&name),
-            };
-        }
-    }
-
-    /// Ends what was being worked out. Returns the start of the cycle that it is
-    /// in, if it is in one.
-    fn leave(&mut self) -> Option<Rc<str>> {
-        let (_, first) = self.path.pop()?;
-        first.map(|first| self.path.get(first).map_or_else(|| "".into(), |(name, _)| name.clone()))
-    }
-
-    fn typed(&self, name: &str) -> Option<&'a Registration> {
+    fn registered(&self, name: &str) -> Option<&'a Registration> {
         self.ground.parent.custom.registered(name).filter(|registered| registered.is_typed())
     }
 
     fn property(&mut self, name: &str) -> Option<Tokens> {
         if let Some(done) = self.done.get(name).cloned() {
-            self.join_cycle(&done);
+            self.path.join(name);
             return done.tokens;
         }
         let moves = self.moves;
@@ -186,26 +163,27 @@ impl<'a> Resolver<'a> {
         let Some(name) = known.map(|(name, _)| name).or(moved.map(|moved| &moved.name)) else {
             return self.around.get(name).cloned();
         };
-        if self.path.iter().any(|(other, _)| other == name) {
-            self.close_cycle(name);
+        if self.path.is_open(name) {
+            self.path.close(name);
             return None;
         }
-        let typed = self.typed(name);
+        let typed = self.registered(name);
         let value = known.map(|(_, value)| *value);
         if let Some(Value::Tokens(tokens)) = value
             && typed.is_none()
             && moved.is_none()
             && !has_references(tokens)
         {
-            let done = Done { tokens: Some(tokens.clone()), cycle: None, has_attributes: false };
+            let done = Done { tokens: Some(tokens.clone()), has_attributes: false };
             self.done.insert(name.clone(), done);
             return Some(tokens.clone());
         }
         let unset = || typed.and_then(|_| self.around.get(name).cloned());
-        let is_deep = self.path.len() >= MAX_DEPTH;
-        let mut done = Done { tokens: None, cycle: None, has_attributes: false };
-        if !is_deep {
-            self.path.push((name.clone(), None));
+        let mut is_wrong = self.path.is_deep();
+        let mut done = Done { tokens: None, has_attributes: false };
+        if !is_wrong {
+            self.path.enter(name.clone());
+            let outer = (self.from, std::mem::take(&mut self.in_font));
             done.tokens = match value {
                 Some(value) => self.value(name, typed, value, &mut done.has_attributes),
                 None => {
@@ -216,14 +194,10 @@ impl<'a> Resolver<'a> {
             for moved in moves.iter().filter(|moved| moved.name == *name) {
                 done.tokens = self.moved(moved, typed, done.tokens, &mut done.has_attributes);
             }
-            let start = self.path.len() - 1;
-            let is_first = self.path[start].1 == Some(start);
-            done.cycle = self.leave();
-            if is_first {
-                done.cycle = Some(name.clone());
-            }
+            (self.from, self.in_font) = outer;
+            is_wrong = self.path.leave();
         }
-        if is_deep || done.cycle.is_some() {
+        if is_wrong {
             (done.tokens, done.has_attributes) = (unset(), false);
         }
         let tokens = done.tokens.clone();
@@ -243,6 +217,7 @@ impl<'a> Resolver<'a> {
         let unset = || typed.and_then(|_| self.around.get(name).cloned());
         let mut tokens = tokens.clone();
         if has_references(&tokens) {
+            self.from = value;
             let Some((replaced, has)) = substitute(name, &tokens, self) else { return unset() };
             *has_attributes |= has;
             if let Some(word) = wide_keyword(Cursor::new(&replaced)) {
@@ -274,9 +249,9 @@ impl<'a> Resolver<'a> {
     /// The computed value of a registered property, or `None` if it does not
     /// have the right form.
     fn computed(&mut self, typed: &Registration, tokens: &Tokens) -> Option<Tokens> {
-        let computed = self.measured(tokens, |value, measure| typed.syntax.compute(value, measure))?;
+        let computed = self.typed(&typed.syntax, tokens)?;
         // Children often have the same, and can share it.
-        Some(if computed == **tokens { tokens.clone() } else { computed.into() })
+        Some(if computed == *tokens { tokens.clone() } else { computed })
     }
 
     /// Resolve tree-dependent numbers here, leaving inherited token streams
@@ -291,6 +266,8 @@ impl<'a> Resolver<'a> {
         let (needs, ground) = (Needs::of(value), self.ground);
         let style = if needs.accent {
             Some(self.stage(ACCENT)?)
+        } else if self.in_font {
+            None
         } else if needs.line || needs.root_line && ground.is_root {
             Some(self.stage(LINE)?)
         } else if needs.font || needs.root_font && ground.is_root {
@@ -306,19 +283,19 @@ impl<'a> Resolver<'a> {
     /// The style that units are relative to. `None` if it depends on what asks.
     fn stage(&mut self, at: usize) -> Option<Rc<ComputedStyle>> {
         let name = STAGES[at];
-        if let Some(done) = self.done.get(name).cloned() {
-            self.join_cycle(&done);
+        if self.done.contains_key(name) {
+            self.path.join(name);
             return self.stages[at].clone();
         }
-        if self.path.iter().any(|(other, _)| **other == *name) {
-            self.close_cycle(name);
+        if self.path.is_open(name) {
+            self.path.close(name);
             return None;
         }
-        if self.path.len() >= MAX_DEPTH {
+        if self.path.is_deep() {
             return None;
         }
-        let start = self.path.len();
-        self.path.push((name.into(), None));
+        self.path.enter(name.into());
+        let outer = (self.from, self.in_font);
         // What counts siblings is only kept for later in custom properties.
         let facts = self.facts;
         let ground = self.ground;
@@ -334,18 +311,17 @@ impl<'a> Resolver<'a> {
                 continue;
             };
             self.facts.place = self.place;
-            let before = self.path[start].1.take();
+            (self.from, self.in_font) = (address(&declaration.value), is_in_stage(declaration.property));
+            let before = self.path.take_mark();
             let result = substitute(&unparsed.property, &unparsed.tokens, self);
             self.facts = facts;
-            let is_cyclic = self.path[start].1.is_some();
+            let mark = self.path.take_mark();
+            let is_cyclic = mark.is_some();
             if is_cyclic {
                 self.invalid.push(declaration.property);
             }
-            let first = &mut self.path[start].1;
-            *first = match (*first, before) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            self.path.mark(mark);
+            self.path.mark(before);
             let mut longhands = Vec::new();
             if let Some((tokens, _)) = result.filter(|_| !is_cyclic) {
                 parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
@@ -354,11 +330,11 @@ impl<'a> Resolver<'a> {
             let value = value.map_or(Value::Unset, |found| found.value);
             own.push(Declaration { value, ..**declaration });
         }
-        let is_first = self.path[start].1 == Some(start);
-        let cycle = self.leave().filter(|_| !is_first).or(is_first.then(|| name.into()));
+        (self.from, self.in_font) = outer;
+        self.path.leave();
         let style = Rc::new((ground.style)(&own.iter().collect::<Vec<_>>()));
         self.stages[at] = Some(style.clone());
-        self.done.insert(name.into(), Done { tokens: None, cycle, has_attributes: false });
+        self.done.insert(name.into(), Done { tokens: None, has_attributes: false });
         Some(style)
     }
 
@@ -424,7 +400,7 @@ impl Properties for Resolver<'_> {
         done.unwrap_or_else(|| self.around.is_from_attribute(name))
     }
 
-    fn inherited(&self, name: &str) -> Option<Tokens> {
+    fn inherited(&mut self, name: &str) -> Option<Tokens> {
         if let Some(asks_parent) = self.facts.asks_parent {
             asks_parent.set(true);
         }
@@ -443,15 +419,19 @@ impl Properties for Resolver<'_> {
         self.facts
     }
 
-    fn initial(&self, name: &str) -> Option<Tokens> {
+    fn initial(&mut self, name: &str) -> Option<Tokens> {
         self.ground.parent.custom.registry()?.initial(name).cloned()
     }
 
     fn compared(&mut self, name: &str, value: &[Token]) -> Option<Tokens> {
-        match self.typed(name) {
+        match self.registered(name) {
             Some(typed) => self.computed(typed, &value.into()),
             None => Some(value.into()),
         }
+    }
+
+    fn typed(&mut self, syntax: &Syntax, value: &[Token]) -> Option<Tokens> {
+        self.measured(value, |value, measure| syntax.compute(value, measure)).map(Into::into)
     }
 
     fn numeric(&mut self, value: &[Token]) -> Option<Numeric> {
@@ -459,69 +439,127 @@ impl Properties for Resolver<'_> {
             Numeric::read(value, |length| (measure.length)(length).resolve(0.0))
         })
     }
+
+    fn function(&self, name: &str) -> Option<(Rc<Function>, NodeId)> {
+        let calls = self.facts.calls?;
+        calls.find(name, calls.tree(self.from))
+    }
+
+    fn path(&mut self) -> &mut Path {
+        &mut self.path
+    }
 }
+
+/// The computed value of something in a property, or `None` if it does not have
+/// this form.
+pub type Compute<'a> = &'a dyn Fn(Longhand, scheme::Sides, &Syntax, &[Token]) -> Option<Vec<Token>>;
 
 /// An element whose custom properties are known.
 pub struct Known<'a> {
     pub custom: &'a CustomProperties,
     pub parent: Option<&'a CustomProperties>,
     pub facts: Facts<'a>,
+    pub compute: Option<Compute<'a>>,
 }
 
-impl Properties for Known<'_> {
+/// The same while one of its other properties is worked out.
+pub struct Working<'a> {
+    known: Known<'a>,
+    /// What has the value.
+    property: Longhand,
+    sides: scheme::Sides,
+    /// The value, which tells the tree that it is from.
+    from: *const Value,
+    path: Path,
+}
+
+impl<'a> Known<'a> {
+    /// For something that is not a property.
+    pub fn working(self) -> Working<'a> {
+        let (property, sides, path) = (Longhand::All, scheme::Sides::default(), Path::default());
+        Working { known: self, property, sides, from: std::ptr::null(), path }
+    }
+}
+
+impl Working<'_> {
+    /// The same value with numbers for what counts siblings.
+    fn counted<'v>(&self, value: &'v [Token]) -> Cow<'v, [Token]> {
+        match self.known.facts.place.filter(|_| has_counts(value)) {
+            Some(place) => Cow::Owned(with_counts(value, place())),
+            None => Cow::Borrowed(value),
+        }
+    }
+}
+
+impl Properties for Working<'_> {
     fn get(&mut self, name: &str) -> Option<Tokens> {
-        self.custom.get(name).cloned()
+        self.known.custom.get(name).cloned()
     }
 
     fn is_from_attribute(&self, name: &str) -> bool {
-        self.custom.is_from_attribute(name)
+        self.known.custom.is_from_attribute(name)
     }
 
-    fn inherited(&self, name: &str) -> Option<Tokens> {
-        if let Some(asks_parent) = self.facts.asks_parent {
+    fn inherited(&mut self, name: &str) -> Option<Tokens> {
+        if let Some(asks_parent) = self.known.facts.asks_parent {
             asks_parent.set(true);
         }
-        self.parent?.get(name).cloned()
+        self.known.parent?.get(name).cloned()
     }
 
     fn inherits_attribute(&self, name: &str) -> bool {
-        self.parent.is_some_and(|parent| parent.is_from_attribute(name))
+        self.known.parent.is_some_and(|parent| parent.is_from_attribute(name))
     }
 
     fn place(&self) -> Option<[usize; 2]> {
-        self.facts.place.map(|place| place())
+        self.known.facts.place.map(|place| place())
     }
 
     fn facts(&self) -> Facts<'_> {
-        self.facts
+        self.known.facts
     }
 
-    fn initial(&self, name: &str) -> Option<Tokens> {
-        self.custom.registry()?.initial(name).cloned()
+    fn initial(&mut self, name: &str) -> Option<Tokens> {
+        self.known.custom.registry()?.initial(name).cloned()
     }
 
     fn compared(&mut self, name: &str, value: &[Token]) -> Option<Tokens> {
-        match self.custom.registered(name).filter(|registered| registered.is_typed()) {
+        match self.known.custom.registered(name).filter(|registered| registered.is_typed()) {
             // Known gap: units of the font are not known here.
             Some(typed) => {
                 let measure = Measure { length: &absolute_length, sides: Default::default() };
-                let counted =
-                    self.facts.place.filter(|_| has_counts(value)).map(|place| with_counts(value, place()));
-                typed.syntax.compute(counted.as_deref().unwrap_or(value), &measure).map(Into::into)
+                typed.syntax.compute(&self.counted(value), &measure).map(Into::into)
             }
             None => Some(value.into()),
         }
     }
 
+    fn typed(&mut self, syntax: &Syntax, value: &[Token]) -> Option<Tokens> {
+        let value = self.counted(value);
+        let found = match self.known.compute {
+            Some(compute) => compute(self.property, self.sides, syntax, &value),
+            None => syntax.compute(&value, &Measure { length: &absolute_length, sides: self.sides }),
+        };
+        found.map(Into::into)
+    }
+
     fn numeric(&mut self, value: &[Token]) -> Option<Numeric> {
-        let counted = self.facts.place.filter(|_| has_counts(value)).map(|place| with_counts(value, place()));
-        let value = counted.as_deref().unwrap_or(value);
+        let value = self.counted(value);
         // The font is not known yet at this stage of the cascade.
-        if !is_independent(value) {
+        if !is_independent(&value) {
             return None;
         }
-        let size = self.facts.viewport.map_or([0.0; 2], |v| [v.width, v.height]);
-        Numeric::read(value, |length| viewport_length(length, size).resolve(0.0))
+        let size = self.known.facts.viewport.map_or([0.0; 2], |v| [v.width, v.height]);
+        Numeric::read(&value, |length| viewport_length(length, size).resolve(0.0))
+    }
+
+    fn function(&self, name: &str) -> Option<(Rc<Function>, NodeId)> {
+        let calls = self.known.facts.calls?;
+        calls.find(name, calls.tree(self.from))
+    }
+
+    fn path(&mut self) -> &mut Path {
+        &mut self.path
     }
 }
 
@@ -580,7 +618,14 @@ impl Substitutions {
         };
         let mut longhands = Vec::new();
         let facts = Facts { place: Some(&place), ..known.facts };
-        let result = substitute(&unparsed.property, &unparsed.tokens, &mut Known { facts, ..*known });
+        let mut working = Working {
+            known: Known { facts, ..*known },
+            property: declaration.property,
+            sides,
+            from: address(&declaration.value),
+            path: Path::default(),
+        };
+        let result = substitute(&unparsed.property, &unparsed.tokens, &mut working);
         if let Some((tokens, _)) = result {
             let system = matches!(
                 unparsed.property.as_str(),

@@ -33,6 +33,7 @@ pub mod position_try;
 pub(crate) mod property;
 pub mod registered;
 pub mod route;
+pub mod ruby;
 pub mod scheme;
 pub mod scroll;
 pub mod shape;
@@ -377,6 +378,20 @@ impl Display {
             Self::InlineTable => Self::Table,
             Self::InlineMath => Self::Math,
             other if other.is_table_part() => Self::Block,
+            other => other,
+        }
+    }
+
+    /// What an element becomes where only parts of lines can be:
+    /// <https://drafts.csswg.org/css-display/#inlinify>
+    pub fn inlinify(self) -> Self {
+        match self {
+            Self::Block | Self::FlowRoot | Self::ListItem => Self::InlineBlock,
+            Self::Flex => Self::InlineFlex,
+            Self::Grid => Self::InlineGrid,
+            Self::GridLanes => Self::InlineGridLanes,
+            Self::Table => Self::InlineTable,
+            Self::Math => Self::InlineMath,
             other => other,
         }
     }

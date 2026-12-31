@@ -210,6 +210,8 @@ pub struct Scroller {
     pub overflow: [Overflow; 2],
     pub overscroll: [Overscroll; 2],
     pub snaps: Option<Snaps>,
+    /// Whether `content-visibility` skips what is in it.
+    is_empty: bool,
 }
 
 impl Scroller {
@@ -485,7 +487,8 @@ impl Tree {
             let overscroll = style.scroll.overscroll;
             let padding = style.padding.map(|length| length.resolve(around.content.width));
             let range = [[0.0; 2]; 2];
-            let scroller = Scroller { port, padding, range, overflow, overscroll, snaps: None };
+            let is_empty = style.skips_content() && fragment.children.is_empty();
+            let scroller = Scroller { port, padding, range, overflow, overscroll, snaps: None, is_empty };
             self.add(fragment, own, around.linear, Kind::Scroller(scroller));
             index
         });
@@ -820,6 +823,8 @@ impl Tree {
                 Kind::Scroller(_) if mover.node.is_none() => groups
                     .and_then(|offsets| offsets.get(&mover.group?))
                     .map_or_else(|| mover.shift.get(), |at| at.map(|v| -v)),
+                // It gets back to where it was once its content shows.
+                Kind::Scroller(Scroller { is_empty: true, .. }) => [0.0; 2],
                 Kind::Scroller(scroller) => {
                     let offset = mover.node.and_then(|node| offsets.get_mut(&node));
                     offset.map_or([0.0; 2], |offset| {

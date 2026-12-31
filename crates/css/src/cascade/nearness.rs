@@ -35,6 +35,10 @@ impl Nearness {
             }
             None
         };
+        // <https://github.com/w3c/csswg-drafts/issues/8407>
+        if is_auto && style.remembers != [true; 2] {
+            Rc::make_mut(style).remembers = [true; 2];
+        }
         let remembers = style.remembers_size();
         if remembers {
             self.remembering.insert(id);

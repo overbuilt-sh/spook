@@ -13,6 +13,14 @@ pub fn rounded(builder: &mut PathBuilder, [left, top, right, bottom]: Bounds, ra
         return;
     }
     let radii = radii.fitted([width, height]);
+    if !radii.is_plain([width, height]) {
+        let points: Vec<_> =
+            radii.outline([width, height]).into_iter().map(|[x, y]| [left + x, top + y]).collect();
+        if !points.is_empty() {
+            polygon(builder, &points);
+        }
+        return;
+    }
     let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
     builder.move_to(left + radii.lengths[0][0], top);
     for at in [1, 2, 3, 0] {

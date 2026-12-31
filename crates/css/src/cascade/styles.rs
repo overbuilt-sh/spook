@@ -505,7 +505,7 @@ impl Styles {
         let has_properties = has_news && engine.news.has_properties;
         let is_other = self.fonts != fonts
             || has_properties
-            || has_news && (engine.news.is_reordered || engine.news.has_tries);
+            || has_news && (engine.news.is_reordered || engine.news.has_tries || engine.news.has_functions);
         if is_new || is_moved || is_other {
             (self.shared, self.substitutions) = Default::default();
         }

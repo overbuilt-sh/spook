@@ -22,9 +22,11 @@ pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub(crate) use rules::declared_namespaces;
 pub use rules::{
-    ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, feature_families_text, import_text,
-    inner_rule_text, keyframe_selector_text, namespace_rules, namespace_text, page_selector_text, rule_text,
-    rule_text_with, rule_texts, scope_text, selector_text, unquoted, write_declarations, write_rule,
+    FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text,
+    feature_families_text, function_declaration_texts, function_text, function_value_text, import_text,
+    inner_rule_text, keyframe_selector_text, namespace_rules, namespace_text, navigation_types_of,
+    page_selector_text, rule_text, rule_text_with, rule_texts, scope_text, selector_text, unquoted,
+    write_declarations, write_rule,
 };
 pub(crate) use transforms::functions as transform_functions;
 
@@ -46,6 +48,7 @@ use crate::values::inline::write as inline;
 use crate::values::link;
 use crate::values::position_try;
 use crate::values::route;
+use crate::values::ruby::{self, Role};
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
@@ -360,6 +363,16 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
             Value::TextAutospace(space) => Some(space.text()),
             _ => None,
         },
+        "display" => match declarations.first()?.value {
+            Value::Role(role, is_block) => Some(role_name(role, is_block)?.to_owned()),
+            _ => None,
+        },
+        "ruby-position" | "ruby-align" | "ruby-merge" | "ruby-overhang" => {
+            match declarations.first()?.value {
+                Value::Ruby(setting) => Some(setting.name().to_owned()),
+                _ => None,
+            }
+        }
         "text-emphasis-style" => match &declarations.first()?.value {
             Value::EmphasisStyle(mark) => Some(emphasis_style(mark)),
             _ => None,
@@ -993,6 +1006,11 @@ fn url_text(address: &str) -> String {
     format!("url({}{own})", quoted(address))
 }
 
+/// The `display` of a part of ruby.
+fn role_name(role: Role, is_block: bool) -> Option<&'static str> {
+    if role == Role::Ruby && is_block { Some("block ruby") } else { role.name() }
+}
+
 fn display(display: Display) -> &'static str {
     match display {
         Display::None => "none",
@@ -1300,7 +1318,13 @@ impl ComputedStyle {
         let on = |is_on: bool, yes: &str, no: &str| (if is_on { yes } else { no }).to_owned();
         let (text, flex, grid, table) = (&self.text, &self.flex, &self.grid, &self.table);
         Some(match name {
-            "display" => word(display(self.display)),
+            "display" => {
+                let role = role_name(self.role, self.display == Display::Block);
+                word(
+                    role.filter(|_| !matches!(self.display, Display::None | Display::Contents))
+                        .unwrap_or_else(|| display(self.display)),
+                )
+            }
             "clip-path" => self
                 .clip_path
                 .as_ref()
@@ -1466,6 +1490,10 @@ impl ComputedStyle {
                 let color = color_text(text.emphasis_color.unwrap_or(self.color));
                 format!("{mark} {color}")
             }
+            "ruby-position" => word(text.ruby.get(ruby::Part::Position).name()),
+            "ruby-align" => word(text.ruby.get(ruby::Part::Align).name()),
+            "ruby-merge" => word(text.ruby.get(ruby::Part::Merge).name()),
+            "ruby-overhang" => word(text.ruby.get(ruby::Part::Overhang).name()),
             "text-emphasis-style" => emphasis_style(&text.emphasis_style),
             "text-emphasis-color" => color_text(text.emphasis_color.unwrap_or(self.color)),
             "text-emphasis-position" => word(text.emphasis_position.name()),

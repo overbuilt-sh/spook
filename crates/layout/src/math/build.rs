@@ -86,7 +86,7 @@ fn split(
             Item::Block(node) | Item::Part(node) => children.push(node),
             Item::Inline(InlineItem::Atomic(node) | InlineItem::Float(node)) => children.push(node),
             Item::Inline(InlineItem::OutOfFlow(node)) => asides.push(node),
-            Item::Inline(_) => {}
+            Item::Inline(_) | Item::Ruby(_) => {}
         }
     }
     (children, asides)
