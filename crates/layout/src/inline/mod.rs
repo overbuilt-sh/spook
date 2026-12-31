@@ -1263,7 +1263,19 @@ impl Lines<'_> {
         }
         self.finish(std::mem::take(line), last);
         if solid {
-            flow.line(self.contents.height);
+            // Where this ends if nothing comes after it.
+            let is_flipped = self.block.writing.is_flipped();
+            let trimmed = flow.clamp.as_ref().filter(|clamp| clamp.trims_end()).and_then(|_| {
+                Some(self.contents.last_baseline? + self.layout.text_edge(self.block, is_flipped))
+            });
+            let is_counting = flow.clamp.as_ref().is_some_and(|clamp| clamp.left().is_none());
+            flow.line(trimmed.filter(|_| is_counting).unwrap_or(self.contents.height));
+            if let Some(bottom) = trimmed.filter(|_| flow.is_done()) {
+                self.contents.height = bottom;
+                if let Some(line) = self.contents.lines.last_mut() {
+                    line.bottom = bottom;
+                }
+            }
         }
         flow.is_done()
     }

@@ -559,6 +559,24 @@ fn text_box_trim_takes_away_what_is_around_lines() {
 }
 
 #[test]
+fn text_box_trim_goes_by_the_last_line_that_line_clamp_shows() {
+    let height = |css: &str, html: &str| boxes(&format!("#t{{line-height:3}}{css}"), html, "t")[0][3];
+    let lines = "<div id=t>a<br>b<br>c<br>d<br>e</div>";
+    let blocks = "<div id=t>a<div>b<p>c<br>d</p></div>e</div>";
+    for html in [lines, blocks] {
+        assert_eq!(height("#t{line-clamp:3;text-box:trim-end}", html), 160.0);
+        // The last line only fits without what is below its text.
+        assert_eq!(height("#t{line-clamp:auto;max-height:165px}", html), 120.0);
+        assert_eq!(height("#t{line-clamp:auto;max-height:165px;text-box:trim-end}", html), 160.0);
+        assert_eq!(height("#t{line-clamp:auto;max-height:155px;text-box:trim-end}", html), 100.0);
+    }
+    // A block in it can ask for that too, and one with padding keeps it from others.
+    assert_eq!(height("#t{line-clamp:3} p{text-box:trim-end}", blocks), 160.0);
+    assert_eq!(height("#t{line-clamp:3;text-box:trim-end} p{padding-bottom:1px}", blocks), 181.0);
+    assert_eq!(height("#t{line-clamp:2} p{text-box:trim-end}", blocks), 120.0);
+}
+
+#[test]
 fn text_indent_and_justify() {
     let html = "<p>aaaa bbbb cccc dddd eeee ffff";
     assert_eq!(texts("p{text-indent:30px}", html)[0][0], 30.0);

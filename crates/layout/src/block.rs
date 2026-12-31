@@ -463,11 +463,14 @@ impl Layout<'_> {
             Some(clamp) if isolated => {
                 let limit = fixed_height.unwrap_or(max_height.max(min_height));
                 flow.clamp = self.clamp(node, clamp, (width, fixed_height), limit);
+                if let Some(clamp) = &mut flow.clamp {
+                    clamp.trims = style.text_box_trim[1];
+                }
                 false
             }
             _ => {
                 let limits = fixed_height.map_or([min_height, max_height], |height| [height; 2]);
-                flow.enter_clamped(limits, inset.bottom, margin.bottom)
+                flow.enter_clamped(limits, inset.bottom, margin.bottom, style.text_box_trim[1])
             }
         };
         let mut bottom = MarginStrut::new(margin.bottom);
@@ -775,7 +778,9 @@ impl Layout<'_> {
             return Clamp::new(clamp.lines, None, clamp.ellipsis.clone());
         }
         let mut flow = Flow::default();
-        flow.clamp = Some(Clamp::count(limit));
+        let mut counting = Clamp::count(limit);
+        counting.trims = node.style.text_box_trim[1];
+        flow.clamp = Some(counting);
         self.retries.set(depth + 1);
         match &node.content {
             BoxContent::Inlines(items) => _ = self.inline(items, basis.0, basis.1, &node.style, &mut flow),

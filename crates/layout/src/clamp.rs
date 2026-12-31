@@ -19,6 +19,8 @@ pub struct Clamp {
     pub more: bool,
     /// Whether the end was reached. Nothing after it shows.
     pub done: bool,
+    /// Whether the clamped box cuts off what is below the text of its last line.
+    pub trims: bool,
     /// The boxes around the content that is being laid out.
     around: Vec<Around>,
 }
@@ -38,6 +40,8 @@ pub struct Around {
     /// Its padding and border below the content.
     pub inset: f32,
     pub margin: f32,
+    /// Whether it cuts off what is below the text of its last line itself.
+    pub trims: bool,
 }
 
 impl Clamp {
@@ -50,12 +54,12 @@ impl Clamp {
         let done = parts == Some([0; 2]);
         let [parts, empty] = parts.unwrap_or([u32::MAX, 0]);
         let goal = Goal::Show { lines: lines.unwrap_or(u32::MAX), parts, empty };
-        Some(Self { goal, ellipsis, more: false, done, around: Vec::new() })
+        Some(Self { goal, ellipsis, more: false, done, trims: false, around: Vec::new() })
     }
 
     pub fn count(limit: f32) -> Self {
         let goal = Goal::Count { limit, fitting: 0, empty: 0, over: false };
-        Self { goal, ellipsis: None, more: false, done: false, around: Vec::new() }
+        Self { goal, ellipsis: None, more: false, done: false, trims: false, around: Vec::new() }
     }
 
     /// How many lines and boxes fit, and how many empty blocks after those,
@@ -120,6 +124,15 @@ impl Clamp {
                 *empty += u32::from(!*over);
             }
         }
+    }
+
+    /// Whether `text-box-trim` is for the next line, if that is the last one.
+    pub fn trims_end(&self) -> bool {
+        self.around
+            .iter()
+            .rev()
+            .find(|around| around.trims || around.inset != 0.0)
+            .map_or(self.trims, |a| a.trims)
     }
 
     /// Something to tell whether a block had any lines.
