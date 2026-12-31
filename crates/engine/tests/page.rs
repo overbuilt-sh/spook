@@ -4828,6 +4828,23 @@ fn feed_anchoring_skips_excluded_ancestors_without_boxes() {
 }
 
 #[test]
+fn boxes_without_a_height_are_nothing_to_stay_with() {
+    for (rule, expected) in [("overflow-anchor: none", "50"), ("color: red", "100")] {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>body {{ margin: 0 }} #a {{ margin-bottom: 100px }} #b {{ {rule} }}
+                 #c {{ margin-bottom: 2000px }}</style>
+                 <span>out of view</span><div id=a></div><span id=b>text <i>more</i></span><div id=c></div>"
+            ),
+            None,
+        );
+        let script = "scrollTo(0, 50); scrollY; a.style.marginBottom = '150px'; scrollY";
+        assert_eq!(page.evaluate(script).unwrap(), expected, "{rule}");
+    }
+}
+
+#[test]
 fn revealing_a_sticky_box_on_one_axis_preserves_the_other() {
     let mut page = Page::new(320.0, 240.0);
     page.load_html(

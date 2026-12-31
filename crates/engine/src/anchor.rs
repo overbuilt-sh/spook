@@ -164,6 +164,8 @@ fn find(
             && (!child.children.summary().is_simple
                 || is_seen([rect.x + inside[0], rect.y + inside[1], rect.x + inside[2], rect.y + inside[3]]));
         let is_shown = is_seen([left, top, right, bottom]);
+        // Nobody can look at a box without any size, but at what is in it.
+        let is_something = is_shown && right > left && bottom > top;
         // What a box cuts off is not seen, however far it reaches. That is most
         // of the content of one that is sized as if it was empty.
         let cuts = child.is_box() && style.containment(false).paint;
@@ -201,7 +203,7 @@ fn find(
         if let Some(found) = (!is_closed).then(|| descend(path)).flatten() {
             return Some(found);
         }
-        if is_shown {
+        if is_something {
             return Some(None);
         }
         path.pop();
