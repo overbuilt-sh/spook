@@ -2044,6 +2044,20 @@ fn popovers_and_dialogs() {
 }
 
 #[test]
+fn details_that_the_page_has_open_say_so_and_only_one_with_a_name_stays_open() {
+    let markup = "<script>const log = [];
+            const say = e => log.push([e.target.id, e.oldState, e.newState, e.target.open].join(' '))</script>
+        <details id=a ontoggle=say(event) open></details><details id=b ontoggle=say(event)></details>
+        <details id=c ontoggle=say(event) name=x open></details>
+        <details id=d ontoggle=say(event) name=x open></details><script>log.push(c.open, d.open)</script>
+        <details id=e ontoggle=say(event) name=x open></details>";
+    let mut page = Page::new(markup, &[]);
+    let expected =
+        "true,false,a closed open true,c closed open true,d closed closed false,e closed closed false";
+    assert_eq!(page.eval("log.join()"), expected);
+}
+
+#[test]
 fn details_that_a_parser_opened_in_another_document_say_so() {
     let source = "const parsed = new DOMParser().parseFromString('<details open></details><details></details>', 'text/html');
         for (const details of parsed.querySelectorAll('details'))

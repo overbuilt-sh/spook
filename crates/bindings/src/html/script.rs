@@ -1262,6 +1262,7 @@ fn find_new(cx: &mut Cx, document: NodeId) {
     super::navigable::find_containers(cx, &new);
     super::media::find_new(cx, &new);
     super::overlays::dialog::find_new(cx, &new);
+    super::elements::find_details(cx, &new);
     super::media::tracks::find_new(cx, &new);
     super::handlers::find_body(cx, document);
     super::custom_elements::run_reactions(cx);
