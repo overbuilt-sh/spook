@@ -86,6 +86,13 @@ impl Rendering {
         self.end.get().filter(|_| !self.has_begun())
     }
 
+    /// The same, from when somebody first asks.
+    fn latest(&self) -> Instant {
+        let end = self.end.get().unwrap_or_else(|| Instant::now() + LIMIT);
+        self.end.set(Some(end));
+        end
+    }
+
     fn expects(&self) -> bool {
         self.blockers.borrow().iter().any(|(_, blocker)| *blocker == Blocker::Expected)
     }
@@ -150,6 +157,9 @@ fn block(cx: &Cx, window: &Window, node: NodeId, blocker: Blocker, is_new: bool)
         let mut blockers = rendering.blockers.borrow_mut();
         blockers.retain(|(known, _)| *known != node);
         blockers.push((node, blocker));
+        if blocker == Blocker::Sheet {
+            window.view.hold_back(Some(rendering.latest()));
+        }
     }
 }
 
@@ -261,10 +271,7 @@ pub fn is_blocked(world: &World, window: &Window) -> bool {
     if rendering.has_begun() {
         return false;
     }
-    let now = Instant::now();
-    let end = rendering.end.get().unwrap_or(now + LIMIT);
-    rendering.end.set(Some(end));
-    if now >= end {
+    if Instant::now() >= rendering.latest() {
         return false;
     }
     if !rendering.blockers.borrow().is_empty() {
@@ -279,7 +286,12 @@ pub fn is_blocked(world: &World, window: &Window) -> bool {
 pub fn begin(world: &World, windows: Vec<Rc<Window>>) -> Vec<Rc<Window>> {
     let is_due = |window: &Rc<Window>| !window.rendering.is_held.get() && !is_blocked(world, window);
     let windows: Vec<_> = windows.into_iter().filter(is_due).collect();
-    windows.iter().for_each(|window| window.rendering.begin());
+    for window in &windows {
+        if !window.rendering.has_begun() {
+            window.view.hold_back(None);
+        }
+        window.rendering.begin();
+    }
     windows
 }
 

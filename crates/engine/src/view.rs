@@ -359,6 +359,8 @@ pub struct View {
     shown_images: Cell<u64>,
     /// When something was painted at first, and when text or a picture was.
     painted: Cell<[Option<Instant>; 2]>,
+    /// See [`Self::is_held`].
+    held: Cell<Option<Instant>>,
     unshown: RefCell<content::Unshown>,
     /// When the last frame was painted, and how many there were.
     last_painted: Cell<(Option<Instant>, u64)>,
@@ -603,6 +605,7 @@ impl View {
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
             painted: Cell::default(),
+            held: Cell::default(),
             unshown: RefCell::default(),
             last_painted: Cell::default(),
             searched: Cell::default(),
@@ -799,7 +802,7 @@ impl View {
         if self.around.is_none() {
             sources.push((self.shown().0, [0.0; 2]));
         }
-        for child in self.children() {
+        for child in self.children().into_iter().filter(|child| !child.is_held()) {
             sources.push((child.shown().0, child.scroll.get()));
             child.sources(sources);
         }
@@ -818,7 +821,7 @@ impl View {
             let item = match (item, scroll) {
                 (&DisplayItem::Embedded(node, area), _) => {
                     let node = NodeId::from_bits(node);
-                    if let Some(child) = self.child(node) {
+                    if let Some(child) = self.child(node).filter(|child| !child.is_held()) {
                         self.draw_child(node, &child, area, items, open);
                     }
                     continue;
@@ -2919,7 +2922,15 @@ impl View {
     /// are only loaded then.
     pub fn prepare(&self) {
         self.frame();
-        self.shown_children().iter().for_each(|(child, _)| child.prepare());
+        let shown = self.shown_children();
+        shown.iter().filter(|(child, _)| !child.is_held()).for_each(|(child, _)| child.prepare());
+    }
+
+    /// Whether the document around this one shows nothing of it yet, as the
+    /// styles in its head are still on their way. All of it would have to be laid
+    /// out again, and transitions would start from how it looks without these.
+    fn is_held(&self) -> bool {
+        self.held.get().is_some_and(|until| Instant::now() < until) && self.has_pending_sheets()
     }
 
     /// The documents that show in this one, and where.
@@ -4446,6 +4457,13 @@ impl Embedder for View {
         }
     }
 
+    fn hold_back(&self, until: Option<Instant>) {
+        if self.around.is_some() && self.held.replace(until).is_some() && until.is_none() {
+            // It shows now, even if nothing else changed.
+            self.drawings.set(self.drawings.get() + 1);
+        }
+    }
+
     fn painted(&self) -> [Option<Instant>; 2] {
         self.painted.get()
     }
@@ -5920,7 +5938,7 @@ mod tests {
             ask("", "i.tabIndex = 0; main.hidden = true; i.focus(); document.activeElement === i"),
             "false"
         );
-        assert_eq!(ask("", "i.remove(); getComputedStyle(i).color"), "");
+        assert_eq!(ask("", "const gone = i; gone.remove(); getComputedStyle(gone).color"), "");
     }
 
     #[test]

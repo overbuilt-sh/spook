@@ -514,7 +514,8 @@ pub mod tests {
             row.repeat(20),
             other.repeat(20)
         );
-        page.load_html(&html, None);
+        // Without an address, the page gets one once a script runs in it.
+        page.load_html(&html, spook_net::Url::parse("https://example.com/").ok());
         page.wait();
         draw(&mut page);
         // How many of forty rows are painted again at most, and at least.
