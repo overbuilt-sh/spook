@@ -1830,8 +1830,8 @@ impl Styles {
             if new.name == "option"
                 && let Some(select) = document.select_of(id)
             {
-                self.validity_changed(select, events);
-                self.controls_changed(document, select, events);
+                // Many options of the same one often change together.
+                events.controls.insert(select);
             }
         }
         events.features.extend(features.into_iter().map(|feature| (id, feature)));
