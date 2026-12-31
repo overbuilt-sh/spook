@@ -1914,8 +1914,12 @@ impl ComputedStyle {
                 Continue::Legacy => "-webkit-legacy",
             }),
             "line-clamp" | "-webkit-line-clamp" => self.declared_clamp().text(name != "line-clamp"),
-            "overflow-x" | "overflow-inline" => word(overflow(self.overflow_x)),
-            "overflow-y" | "overflow-block" => word(overflow(self.overflow_y)),
+            "overflow-x" => word(overflow(self.overflow_x)),
+            "overflow-y" => word(overflow(self.overflow_y)),
+            "overflow-inline" | "overflow-block" => {
+                let is_down = (name == "overflow-block") != self.writing.is_vertical();
+                word(overflow(if is_down { self.overflow_y } else { self.overflow_x }))
+            }
             "width" => size(&self.width, "auto"),
             "height" => size(&self.height, "auto"),
             "min-width" => limit(&self.min_width, if self.is_item { "auto" } else { "0px" }),
