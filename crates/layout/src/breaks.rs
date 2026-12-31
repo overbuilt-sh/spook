@@ -945,11 +945,13 @@ impl<'a> Planner<'a> {
         }
         let Some(breaking) = &fragment.breaking else {
             // Rows of a table come one after the other, and cells do not.
-            let is_row = fragment.style.display == Display::Row;
-            let children = || fragment.children.iter().filter(|child| !is_aside(child));
-            let first = children().map(|child| child.rect.y).fold(f32::INFINITY, f32::min);
-            let starts = children().filter(|child| is_row || child.rect.y <= first + SLACK);
-            return starts.map(|child| child.rect.y + self.lead(child)).fold(0.0, f32::max);
+            let children = &fragment.children;
+            let order: Vec<usize> = (0..children.len()).filter(|at| !is_aside(&children[*at])).collect();
+            let Some(first) = order.first().filter(|_| fragment.style.display != Display::Row) else {
+                let leads = order.iter().map(|at| children[*at].rect.y + self.lead(&children[*at]));
+                return leads.fold(0.0, f32::max);
+            };
+            return children[*first].rect.y + self.need(children, &order, 0.0).height;
         };
         if let Some(strips) = &breaking.columns {
             return breaking.edges[0] + strips.first().map_or(0.0, |first| self.lead(first));

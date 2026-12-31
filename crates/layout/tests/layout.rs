@@ -4180,6 +4180,19 @@ fn boxes_without_height_leave_what_is_above_them_in_its_column() {
 }
 
 #[test]
+fn rows_that_stay_together_take_their_group_to_the_next_column() {
+    let css = format!("{COLUMNS} table{{border-spacing:0}} td{{padding:0;width:50px;height:50px}}");
+    let body = |rule: &str| {
+        format!(
+            "<div id=m><table><tbody><tr><td></td></tr></tbody><tbody><tr><td id=t></td></tr>\
+             <tr><td style={rule}></td></tr></tbody></table></div>"
+        )
+    };
+    assert_eq!(boxes(&css, &body("break-before:avoid"), "t"), [[100.0, 0.0, 50.0, 50.0]]);
+    assert_eq!(boxes(&css, &body("break-before:auto"), "t"), [[0.0, 50.0, 50.0, 50.0]]);
+}
+
+#[test]
 fn flex_lines_without_height_go_to_columns_of_their_own() {
     let css = format!(
         "{COLUMNS} #m{{columns:4;width:400px}} #f{{display:flex;flex-wrap:wrap}}\
