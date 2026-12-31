@@ -51,7 +51,7 @@ const PROGRAMS: &[(&str, &str, &str, &str)] = &[
 fn main() {
     let filters: Vec<String> = std::env::args().skip(1).collect();
     let first = Page::new(1280.0, 800.0);
-    for (name, html, before, program) in PROGRAMS.iter().copied() {
+    for &(name, html, before, program) in PROGRAMS {
         if !filters.is_empty() && !filters.iter().any(|filter| name.contains(filter.as_str())) {
             continue;
         }
