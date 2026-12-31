@@ -469,6 +469,19 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
 }
 
 #[test]
+fn lists_keep_their_rows_without_the_styles_of_the_page() {
+    let look = |css: &str| {
+        let style = style_of(&format!("#t {{ {css} }}"), "<select id=t size=3></select>");
+        ["height", "padding-right", "overflow-y"].map(|name| style.value_text(name).unwrap())
+    };
+    let own = look("");
+    assert_eq!(own[1..], ["6px", "auto"]);
+    assert_eq!(look("height: 5px; padding: 0; overflow: hidden"), ["5px", "0px", "hidden"]);
+    assert_eq!(look("height: 5px; padding: 0; overflow: hidden; all: revert"), own);
+    assert_eq!(look("height: auto")[0], "auto");
+}
+
+#[test]
 fn fieldsets_and_legends_have_a_default_style() {
     let value = |html: &str, name: &str| style_of("", html).value_text(name).unwrap();
     let fieldset = "<fieldset id=t style='font-size: 20px'></fieldset>";

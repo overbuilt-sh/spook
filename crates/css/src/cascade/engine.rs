@@ -939,7 +939,12 @@ impl StyleEngine {
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
         // The few that are important are not up to the page.
         let strongest = key(Origin::UserAgent, true, 0, false, UNLAYERED, Specificity::default(), 0);
-        let place = |hint: &Declaration| if hint.important { strongest } else { weakest };
+        // The rows of lists are how these look without any style sheet of the
+        // page, so they are there again where one goes back to that.
+        let is_select = element.is_html("select");
+        let of_rows = key(Origin::UserAgent, false, 0, true, UNLAYERED, Specificity::default(), 0);
+        let normal = if is_select { of_rows } else { weakest };
+        let place = |hint: &Declaration| if hint.important { strongest } else { normal };
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (place(d), d)).collect();
         // Of a `<select>` only the picker is there.
         let is_picker_open = element.is_picker_open();
@@ -986,7 +991,6 @@ impl StyleEngine {
         // Rules for lists that pages can style. Whether a list is one is only
         // known from its style, and the others go by what is around them.
         let is_base = |rule: &&Match| self.base_rules.contains(&rule.0);
-        let is_select = element.is_html("select");
         let is_list = is_select && element.is_list_box();
         let is_in_base = match element.name.as_str() {
             "button" => parent.is_base_select(),
@@ -1251,7 +1255,7 @@ impl StyleEngine {
                     Longhand::Height | Longhand::Padding(_) | Longhand::OverflowX | Longhand::OverflowY
                 )
             };
-            matched.retain(|(key, d)| *key != weakest || !is_size(d.property));
+            matched.retain(|(key, d)| *key != of_rows || !is_size(d.property));
             for rule in matches.own.iter().filter(is_base) {
                 let is_for_lists = !self.rules[rule.0 as usize].selector.subject.attributes.is_empty();
                 if is_list || !is_for_lists {
