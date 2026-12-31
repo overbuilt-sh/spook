@@ -1273,31 +1273,52 @@ pub fn wheel_turned(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, x: f64, y: f64
     })
 }
 
+/// Whether a key types something, and is not one with a name such as "Enter".
+/// That can be more than one letter: Arabic keyboards have a key for "لا", and a
+/// dead key gives its accent together with a letter that cannot carry it.
+pub(super) fn types_text(key: &str) -> bool {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(_), None) => true,
+        (Some(first), Some(_)) => !first.is_ascii_alphabetic(),
+        (None, _) => false,
+    }
+}
+
 /// The number that `keyCode` had: <https://w3c.github.io/uievents/#legacy-key-models>
 fn key_code(key: &Key) -> u32 {
     let mut chars = key.key.chars();
-    if let (Some(c), None) = (chars.next(), chars.next()) {
-        return match c {
-            ';' | ':' => 186,
-            '=' | '+' => 187,
-            ',' | '<' => 188,
-            '-' | '_' => 189,
-            '.' | '>' => 190,
-            '/' | '?' => 191,
-            '`' | '~' => 192,
-            '[' | '{' => 219,
-            '\\' | '|' => 220,
-            ']' | '}' => 221,
-            '\'' | '"' => 222,
-            _ => match key.code.strip_prefix("Digit").and_then(|d| d.chars().next()) {
-                Some(digit) => digit.into(),
-                None => c.to_ascii_uppercase().into(),
-            },
+    let first = chars.next();
+    if types_text(&key.key)
+        && let Some(c) = first
+    {
+        if let Some(code) = pad_code(&key.code) {
+            return code;
+        }
+        let own: Option<u32> = match c {
+            _ if chars.next().is_some() => None,
+            ' ' | '0'..='9' | 'A'..='Z' | 'a'..='z' => Some(c.to_ascii_uppercase().into()),
+            ';' | ':' => Some(186),
+            '=' | '+' => Some(187),
+            ',' | '<' => Some(188),
+            '-' | '_' => Some(189),
+            '.' | '>' => Some(190),
+            '/' | '?' => Some(191),
+            '`' | '~' => Some(192),
+            '[' | '{' => Some(219),
+            '\\' | '|' => Some(220),
+            ']' | '}' => Some(221),
+            '\'' | '"' => Some(222),
+            _ => None,
         };
+        // Others count as what is there on an American keyboard. The numbers of
+        // their characters are those of other keys: "%" would be the left arrow.
+        return own.or_else(|| place_code(&key.code)).unwrap_or(0);
     }
     match key.key.as_str() {
         "Backspace" => 8,
         "Tab" => 9,
+        "Clear" => 12,
         "Enter" => 13,
         "Shift" => 16,
         "Control" => 17,
@@ -1316,7 +1337,59 @@ fn key_code(key: &Key) -> u32 {
         "Insert" => 45,
         "Delete" => 46,
         "Meta" => 91,
+        "ContextMenu" => 93,
+        "NumLock" => 144,
+        "ScrollLock" => 145,
+        "Dead" | "Process" => 229,
         other => other.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).map_or(0, |n| 111 + n),
+    }
+}
+
+/// The number of a key of the number pad that types something.
+fn pad_code(code: &str) -> Option<u32> {
+    let name = code.strip_prefix("Numpad")?;
+    Some(match name {
+        "Multiply" => 106,
+        "Add" => 107,
+        "Subtract" => 109,
+        "Decimal" => 110,
+        "Divide" => 111,
+        _ => 96 + name.parse::<u32>().ok().filter(|digit| *digit < 10)?,
+    })
+}
+
+/// The number of the key that is there on an American keyboard.
+fn place_code(code: &str) -> Option<u32> {
+    let name = code.strip_prefix("Key").or_else(|| code.strip_prefix("Digit"));
+    if let Some(c) = name.and_then(|name| name.chars().next()) {
+        return Some(c.into());
+    }
+    Some(match code {
+        "Space" => 32,
+        "Semicolon" => 186,
+        "Equal" => 187,
+        "Comma" => 188,
+        "Minus" => 189,
+        "Period" => 190,
+        "Slash" => 191,
+        "Backquote" => 192,
+        "BracketLeft" => 219,
+        "Backslash" => 220,
+        "BracketRight" => 221,
+        "Quote" => 222,
+        "IntlBackslash" => 226,
+        _ => return None,
+    })
+}
+
+/// Which one it is of keys that are there more than once:
+/// <https://w3c.github.io/uievents/#dom-keyboardevent-location>
+fn key_location(code: &str) -> u32 {
+    match code {
+        "ShiftLeft" | "ControlLeft" | "AltLeft" | "MetaLeft" => 1,
+        "ShiftRight" | "ControlRight" | "AltRight" | "MetaRight" => 2,
+        _ if code.starts_with("Numpad") => 3,
+        _ => 0,
     }
 }
 
@@ -1351,6 +1424,7 @@ fn send_key_to(cx: &mut Cx, target: NodeId, kind: &str, key: &Key) -> bool {
         ("view", cx.window().this.into()),
         ("key", cx.vm.new_string(&key.key)),
         ("code", cx.vm.new_string(&key.code)),
+        ("location", key_location(&key.code).into()),
         ("repeat", key.repeat.into()),
         ("keyCode", code.into()),
         ("which", code.into()),
@@ -1405,7 +1479,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
             .filter(|&node| slider::takes_key(cx, node, key))
             .map(|node| (node, cx.world.input.focus_revision.get()));
         let is_shortcut = key.modifiers.control || key.modifiers.meta;
-        let inserts = !is_shortcut && (key.key.chars().count() == 1 || key.key == "Enter");
+        let inserts = !is_shortcut && (types_text(&key.key) || key.key == "Enter");
         let document = window.document.get();
         let was_editable = inserts
             && before.is_some_and(|node| cx.world.document.borrow().is_editing_host(node))
@@ -1432,7 +1506,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
             return false;
         }
         // Letters look for an option below, once the page heard of them.
-        if (key.key == " " || key.key.chars().count() > 1)
+        if (key.key == " " || !types_text(&key.key))
             && before == cx.world.document.borrow().interaction().focused
             && choices::picker_key(cx, key)
         {
@@ -1691,8 +1765,8 @@ fn edit_host(cx: &mut Cx, host: NodeId, key: &Key) -> bool {
             };
             return typing::format(cx, host, command);
         }
-        character if character.chars().count() == 1 && !control && !meta => {
-            typing::insert(cx, host, character);
+        text if types_text(text) && !control && !meta => {
+            typing::insert(cx, host, text);
         }
         _ => return false,
     }
@@ -2009,6 +2083,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
             let forward = key.key == "Delete";
             let (from, to) = deletion_range(&text, (start, end), key);
             let kind = match (forward, by_word && start == end) {
+                // This wins over words, as it does for how much goes.
+                (false, _) if modifiers.meta && start == end => "deleteSoftLineBackward",
                 (true, true) => "deleteWordForward",
                 (true, false) => "deleteContentForward",
                 (false, true) => "deleteWordBackward",
@@ -2023,8 +2099,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
             change(cx, node, (start, end), "\n", "insertLineBreak");
             true
         }
-        character if character.chars().count() == 1 && !is_command => {
-            change(cx, node, (start, end), character, "insertText");
+        typed if types_text(typed) && !is_command => {
+            change(cx, node, (start, end), typed, "insertText");
             true
         }
         _ => false,

@@ -1221,8 +1221,7 @@ impl<'a> Cx<'a> {
 
     /// <https://webidl.spec.whatwg.org/#dfn-create-frozen-array>
     pub fn freeze(&mut self, array: ObjectId) -> JsResult<()> {
-        let freeze = self.vm.builtin("Object.freeze")?;
-        self.vm.call(freeze, Value::Undefined, &[array.into()]).map(|_| ())
+        self.vm.freeze(array)
     }
 
     // Results.
@@ -1240,7 +1239,12 @@ impl<'a> Cx<'a> {
         if let Some(object) = self.world.wrapper(node) {
             return Ok(self.vm.keep(object.into()));
         }
-        Ok(self.in_own_realm(|cx| cx.world.clone().wrap(cx.vm, node)))
+        let world = self.world.clone();
+        // Nodes know where they are from, whoever asks.
+        match world.home_of(node) {
+            Some(_) => Ok(world.wrap_new(self.vm, node)),
+            None => Ok(self.in_own_realm(|cx| world.wrap_new(cx.vm, node))),
+        }
     }
 
     pub fn wrap_opt(&mut self, node: Option<NodeId>) -> JsResult {
@@ -1332,10 +1336,16 @@ impl<'a> Cx<'a> {
     /// member makes belongs there, even if the function is from elsewhere:
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-relevant-realm>
     pub fn in_own_realm<T>(&mut self, f: impl FnOnce(&mut Cx) -> T) -> T {
+        if self.is_elsewhere || self.world.has_one_realm() {
+            return f(self);
+        }
         let current = self.vm.current_realm();
         let own = self.vm.host_object::<Platform>(self.this).map(|platform| platform.realm);
-        match own.filter(|own| *own != current && !self.is_elsewhere) {
-            Some(own) => self.in_realm(own, f),
+        match own.filter(|own| *own != current) {
+            Some(own) => {
+                self.world.home_lookups.set(self.world.home_lookups.get() + 1);
+                self.in_realm(own, f)
+            }
             None => f(self),
         }
     }

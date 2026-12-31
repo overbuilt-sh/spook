@@ -143,11 +143,9 @@ fn make(cookie: &ScriptCookie, cx: &mut Cx, has_value: bool) -> Value {
 
 /// <https://webidl.spec.whatwg.org/#js-frozen-array>
 fn frozen(cx: &mut Cx, values: Vec<Value>) -> Value {
-    let list = cx.vm.new_array(values).into();
-    if let Ok(freeze) = cx.vm.builtin("Object.freeze") {
-        _ = cx.vm.call(freeze, Value::Undefined, &[list]);
-    }
-    list
+    let list = cx.vm.new_array(values);
+    _ = cx.freeze(list);
+    list.into()
 }
 
 pub const CHANGE_EVENT: Interface = Interface {

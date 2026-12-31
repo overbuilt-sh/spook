@@ -330,9 +330,9 @@ impl Default for DocumentInfo {
 }
 
 impl DocumentInfo {
-    fn belong_to(&self, realm: u32) {
+    fn belong_to(&self, world: &World, realm: u32) {
         self.realm.set(Some(realm));
-        self.home.set(Some(realm));
+        world.set_home(self, realm);
     }
 
     pub fn policies(&self) -> Arc<Policies> {
@@ -459,7 +459,7 @@ pub fn open_for_worker(
     *info.url.borrow_mut() = url;
     *info.creator.borrow_mut() = Some(client.clone());
     *info.policies.borrow_mut() = policies;
-    info.belong_to(cx.vm.current_realm());
+    info.belong_to(&world, cx.vm.current_realm());
     info.ready.set(ReadyState::Complete);
     let view = world.embedder.clone();
     let sandbox = Sandbox::OPEN;
@@ -595,14 +595,14 @@ pub fn create(cx: &mut Cx, slot: Slot, mut origin: Origin) -> Rc<Window> {
     // comes next: <https://html.spec.whatwg.org/multipage/document-lifecycle.html#initialise-the-document-object>
     let kept = old.as_ref().filter(|(old, is_initial)| *is_initial && parts.fits(old)).map(|(old, _)| old);
     let window = if let Some(old) = kept {
-        info.belong_to(old.realm);
+        info.belong_to(&world, old.realm);
         cx.vm.in_realm(old.realm, |vm| replace(vm, &world, parts, old))
     } else {
         if let Some((old, _)) = &old {
             world.close_realm(cx.vm, old);
         }
         let realm = if is_first { cx.vm.current_realm() } else { cx.vm.create_realm() };
-        info.belong_to(realm);
+        info.belong_to(&world, realm);
         let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
         cx.in_realm(realm, hide_memory);
         window

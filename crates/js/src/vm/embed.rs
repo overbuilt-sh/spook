@@ -293,6 +293,11 @@ impl Vm {
         Ok(value)
     }
 
+    /// What `Object.freeze` does at first, whatever scripts made of that.
+    pub fn freeze(&mut self, object: ObjectId) -> JsResult<()> {
+        self.set_integrity(object, true).map(|_| ())
+    }
+
     /// The bytes that a typed array, `DataView` or `ArrayBuffer` shows, or
     /// `None` for other values.
     pub fn buffer_source_bytes(&self, value: Value) -> Option<Vec<u8>> {

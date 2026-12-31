@@ -12,8 +12,8 @@ fn languages(cx: &mut Cx) -> JsResult {
         let region = cx.view().region();
         let list = region.languages().iter().map(|l| cx.vm.new_string(l)).collect();
         let list = cx.vm.new_array(list);
-        let freeze = cx.vm.builtin("Object.freeze")?;
-        cx.vm.call(freeze, Value::Undefined, &[list.into()])
+        cx.freeze(list)?;
+        Ok(list.into())
     })
 }
 

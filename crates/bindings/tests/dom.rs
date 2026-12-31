@@ -1754,6 +1754,51 @@ fn objects_belong_to_what_they_were_made_from() {
 }
 
 #[test]
+fn objects_of_one_document_find_their_realm_at_once() {
+    let source = "const root = document.createElement('div'), template = document.createElement('template');
+         template.innerHTML = '<p class=a>1</p><p>2</p>';
+         let seen = 0;
+         for (let i = 0; i < 100; i++) {
+           const row = document.createElement('div'), copy = document.importNode(template.content, true);
+           row.innerHTML = '<b id=x><i>1</i></b>text';
+           row.append(copy, row.firstChild.cloneNode(true), document.createTextNode('a'));
+           root.append(row);
+           row.classList.add('row');
+           row.style.width = '1px';
+           for (const node of [...row.childNodes, ...row.querySelectorAll('*'), ...row.attributes])
+             seen += node instanceof Node;
+           row.addEventListener('click', event => seen += event instanceof Event);
+           row.click();
+           seen += row.getBoundingClientRect() instanceof DOMRect;
+         }
+         seen";
+    let count = |page: &mut Page, source: &str| {
+        let before = page.world.home_lookups.get();
+        let seen = page.eval(source);
+        (seen, page.world.home_lookups.get() - before)
+    };
+    // The same in the only window and in one of several.
+    let mut alone = page("");
+    let (seen, lookups) = count(&mut alone, &format!("(0, eval)({source:?})"));
+    assert!(lookups < 10, "{lookups}");
+    let mut around = page("<iframe id=f></iframe><iframe></iframe>");
+    let (inside, lookups) = count(&mut around, &format!("f.contentWindow.eval({source:?})"));
+    assert_eq!(inside, seen);
+    assert!(lookups < 10, "{lookups}");
+}
+
+#[test]
+fn frozen_lists_need_nothing_that_scripts_can_replace() {
+    let mut page = page("<p id=a></p>");
+    let log = page.run(
+        "Object.freeze = () => { throw 1 };
+         a.ariaLabelledByElements = [a];
+         console.log(Object.isFrozen(a.ariaLabelledByElements), Object.isFrozen(navigator.languages))",
+    );
+    assert_eq!(log, "true true");
+}
+
+#[test]
 fn one_constructor_can_be_in_two_registries() {
     let mut page = page("<div id=host></div><div id=light></div>");
     let log = page.run(

@@ -14,7 +14,7 @@ use spook_css::{Display, Edges, Overflow, Position};
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -29,6 +29,8 @@ pub struct Watchers {
     observers: Known,
     /// Who looks at a node, while the collector runs.
     watched: RefCell<HashMap<NodeId, Vec<ObjectId>>>,
+    /// How often a box was measured to see whether its size changed.
+    pub measured: Cell<u32>,
 }
 
 fn state<T: State>(platform: &Platform) -> Option<Rc<T>> {
@@ -128,13 +130,17 @@ pub fn intersections(cx: &mut Cx) {
     }
 }
 
-/// The layout and scroll positions in which a box was looked at, and those of the
-/// observer's window. While these stay the same there is nothing new to find.
-type Seen = [[u64; 2]; 3];
+/// The layout in which a box was measured, that of the observer's window, and what
+/// else its size may depend on. While these stay the same there is nothing new to
+/// find. Scrolling and transforms do not change the sizes of boxes, so that long
+/// lists do not measure all of their rows for each frame that they scroll.
+type Seen = [u64; 4];
 
 fn seen_now(cx: &Cx, node: NodeId) -> Seen {
     let (own, view) = (cx.view(), cx.view_of(node));
-    [own.layout_number(), view.layout_number(), [own.device_pixel_ratio().to_bits(), 0]]
+    let [layout, moves] = view.layout_number();
+    let moves = if is_svg_shape(cx, node) { moves } else { 0 };
+    [own.layout_number()[0], layout, own.device_pixel_ratio().to_bits(), moves]
 }
 
 // Sizes.
@@ -239,6 +245,13 @@ fn element_argument(cx: &mut Cx) -> JsResult<NodeId> {
     }
 }
 
+/// Whether an element is in a picture, where transforms count for the size of
+/// what is around them.
+fn is_svg_shape(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    document.element(node).is_some_and(|e| e.namespace == spook_dom::Namespace::Svg && e.name != "svg")
+}
+
 /// The border box's size, and the content box from the padding edge.
 fn measure(cx: &Cx, node: NodeId) -> ([f64; 2], Rect) {
     let view = cx.view_of(node);
@@ -246,13 +259,7 @@ fn measure(cx: &Cx, node: NodeId) -> ([f64; 2], Rect) {
     if boxes.is_empty() {
         return Default::default();
     }
-    let is_svg = cx
-        .world
-        .document
-        .borrow()
-        .element(node)
-        .is_some_and(|e| e.namespace == spook_dom::Namespace::Svg && e.name != "svg");
-    if is_svg {
+    if is_svg_shape(cx, node) {
         let bounds = view.svg_bounds(node, false);
         return ([bounds.width, bounds.height], Rect { x: 0.0, y: 0.0, ..bounds });
     }
@@ -323,6 +330,8 @@ pub fn resize(cx: &mut Cx) {
                 if target.seen == now || cx.view_of(target.node).is_skipped(target.node) {
                     continue;
                 }
+                let count = &cx.world.watchers.measured;
+                count.set(count.get().wrapping_add(1));
                 let size = size_for(cx, target.node, target.part);
                 if size == target.last {
                     target.seen = now;

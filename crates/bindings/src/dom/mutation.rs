@@ -276,8 +276,11 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
     let mut trees = vec![(node, old, new)];
     while let Some((root, old, new)) = trees.pop() {
         let all = cx.world.document.borrow().shadow_including_descendants(root);
-        let home = cx.world.info(old).home.get();
-        let is_other_realm = home.is_some() && home != cx.world.info(new).home.get();
+        let is_other_realm = !cx.world.has_one_realm()
+            && cx.world.info(old).home.get().is_some_and(|home| {
+                // Nobody has seen what is in a document without a home.
+                home != cx.world.info(new).home.get().unwrap_or(cx.vm.current_realm())
+            });
         for id in all {
             if cx.world.document.borrow().element(id).is_some_and(|e| e.is_html("img")) {
                 loads::leaving_document(cx, id);

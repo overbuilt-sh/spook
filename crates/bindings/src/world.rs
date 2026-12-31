@@ -140,6 +140,11 @@ pub struct World {
     pub(crate) hidden_objects: RefCell<Vec<NodeId>>,
     /// The realms of nodes that are in a document of another one since.
     homes: RefCell<FastMap<NodeId, u32>>,
+    /// The document whose home was asked for last, and that. Scripts mostly make
+    /// objects for the nodes of one document.
+    last_home: Cell<Option<(NodeId, u32)>>,
+    /// How often objects needed more than that to know their realm.
+    pub home_lookups: Cell<u32>,
     pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
     /// Weak references: a live list holds its form, never the reverse.
     pub(crate) form_lists: RefCell<HashMap<(NodeId, bool, String), ObjectId>>,
@@ -375,6 +380,8 @@ impl World {
             stale_selects: RefCell::default(),
             hidden_objects: RefCell::default(),
             homes: RefCell::default(),
+            last_home: Cell::default(),
+            home_lookups: Cell::default(),
             form_past_names: RefCell::default(),
             form_lists: RefCell::default(),
             wrappers: RefCell::default(),
@@ -699,9 +706,33 @@ impl World {
 
     /// The realm that a node was made in, if that is known:
     /// <https://github.com/whatwg/dom/issues/977>
-    fn home_of(&self, node: NodeId) -> Option<u32> {
-        let known = self.homes.borrow().get(&node).copied();
-        known.or_else(|| self.info(node).home.get())
+    pub(crate) fn home_of(&self, node: NodeId) -> Option<u32> {
+        let homes = self.homes.borrow();
+        if !homes.is_empty()
+            && let Some(home) = homes.get(&node)
+        {
+            return Some(*home);
+        }
+        let document = self.info_document(node);
+        if let Some((_, home)) = self.last_home.get().filter(|(last, _)| *last == document) {
+            return Some(home);
+        }
+        self.home_lookups.set(self.home_lookups.get() + 1);
+        let home = self.info(document).home.get()?;
+        self.last_home.set(Some((document, home)));
+        Some(home)
+    }
+
+    /// Has the nodes of a document made in a realm from now on.
+    pub fn set_home(&self, info: &DocumentInfo, realm: u32) {
+        info.home.set(Some(realm));
+        self.last_home.set(None);
+    }
+
+    /// Whether there never was a window but the page's own, so that everything
+    /// is from there.
+    pub fn has_one_realm(&self) -> bool {
+        self.windows.borrow().len() <= 1
     }
 
     /// Notes where a node is from before a document of another realm takes it.
@@ -764,7 +795,8 @@ impl World {
         state: Rc<dyn State>,
         prototype: Option<ObjectId>,
     ) -> ObjectId {
-        let window = node.and_then(|node| self.window_in(self.home_of(node)?));
+        let home = node.and_then(|node| self.home_of(node));
+        let window = home.and_then(|home| self.window_in(home));
         let realm = window.as_ref().map_or_else(|| vm.current_realm(), |w| w.realm);
         let prototype =
             prototype.unwrap_or_else(|| window.unwrap_or_else(|| self.window(vm)).prototype(interface));
@@ -778,11 +810,10 @@ impl World {
             state,
         };
         if let Some(node) = node
-            && self.document.borrow().owner(node) == node
+            && home.is_none()
         {
-            let info = self.info(node);
-            // What is in a document that no window shows belongs to who made that.
-            info.home.set(info.home.get().or(Some(realm)));
+            // What is in a document that no window shows belongs to who asked first.
+            self.set_home(&self.info(node), realm);
         }
         let class = self.classes[interface as usize].clone();
         let object = vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype));
@@ -795,9 +826,14 @@ impl World {
     /// The object for a node. It lives at least as long as the node can be
     /// reached, so scripts always see the same one.
     pub fn wrap(self: &Rc<Self>, vm: &mut Vm, node: NodeId) -> Value {
-        if let Some(object) = self.wrapper(node) {
-            return vm.keep(object.into());
+        match self.wrapper(node) {
+            Some(object) => vm.keep(object.into()),
+            None => self.wrap_new(vm, node),
         }
+    }
+
+    /// The same for a node that has no object.
+    pub(crate) fn wrap_new(self: &Rc<Self>, vm: &mut Vm, node: NodeId) -> Value {
         let name = {
             let document = self.document.borrow();
             match document.data(node) {
@@ -991,6 +1027,7 @@ impl World {
         document.retain_registries(|number| self.reactions.has_registry(number));
         self.hidden_objects.borrow_mut().retain(|object| document.contains(*object));
         self.homes.borrow_mut().retain(|node, _| document.contains(*node));
+        self.last_home.set(None);
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);
