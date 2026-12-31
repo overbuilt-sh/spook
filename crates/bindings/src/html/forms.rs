@@ -58,7 +58,20 @@ pub fn detached(document: &mut Document, node: NodeId, parent: NodeId) {
 }
 
 pub fn listed_with_images(document: &Document, form: NodeId) -> Vec<NodeId> {
-    document.descendants(document.root_of(form)).filter(|n| owner(document, *n) == Some(form)).collect()
+    owned(document, form, |n| owner(document, *n) == Some(form))
+}
+
+/// The controls of a form that fit, in the order of the tree. Few pages have any
+/// that are not in it.
+fn owned(document: &Document, form: NodeId, fits: impl Fn(&NodeId) -> bool) -> Vec<NodeId> {
+    let inside: Vec<NodeId> = document.descendants(form).filter(&fits).collect();
+    let mut all = document.external_form_controls(form);
+    all.retain(fits);
+    if all.is_empty() {
+        return inside;
+    }
+    all.extend(inside);
+    document.in_order(document.root_of(form), all)
 }
 
 fn is_member(document: &Document, form: NodeId, node: NodeId) -> bool {
@@ -72,7 +85,7 @@ fn is_form_image(document: &Document, form: NodeId, node: NodeId) -> bool {
 
 /// What `form.elements` has.
 pub fn listed(document: &Document, form: NodeId) -> Vec<NodeId> {
-    document.descendants(document.root_of(form)).filter(|n| is_member(document, form, *n)).collect()
+    owned(document, form, |n| is_member(document, form, *n))
 }
 
 pub fn form(cx: &mut Cx) -> JsResult {
