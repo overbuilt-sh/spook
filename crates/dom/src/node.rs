@@ -190,6 +190,9 @@ pub struct Extra {
     pub indeterminate: bool,
     /// The names of the files that were chosen.
     pub files: Box<[String]>,
+    /// What the addresses of an `<img>` were relative to when it chose its
+    /// picture, once that differs from what they are relative to now.
+    pub picture_base: Option<Arc<str>>,
     /// A date may show parts even when its submitted value is empty.
     pub date: Option<Box<crate::forms::date::DateEdit>>,
     /// The valid types on the root of an active view transition.
@@ -354,6 +357,11 @@ impl Element {
             Some(prefix) => format!("{prefix}:{}", self.name),
             None => self.name.clone(),
         }
+    }
+
+    /// See [`Extra::picture_base`].
+    pub fn picture_base(&self) -> Option<&Arc<str>> {
+        self.extra.as_ref()?.picture_base.as_ref()
     }
 
     pub fn extra_mut(&mut self) -> &mut Extra {

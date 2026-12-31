@@ -69,6 +69,9 @@ pub struct Loads {
     /// A selection survives moving an image, but not replacing its source,
     /// even when a later request returns to the same URL.
     started: RefCell<HashMap<NodeId, Rc<()>>>,
+    /// What addresses in the document were relative to when images were last
+    /// chosen, or when that changed after it.
+    base: RefCell<Option<Url>>,
     /// The layouts and scroll positions that `lazy` was looked at in.
     seen: Cell<[[u64; 2]; 2]>,
 }
@@ -237,12 +240,74 @@ pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
     if cx.world.document.borrow().element(node).is_some_and(is_document) {
         return None;
     }
-    let url = cx.world.resolve(node, &address)?;
+    let url = resolve(cx, node, &address)?;
     Some(PictureSource::of(cx.world.document.borrow().element(node)?, url))
 }
 
+/// The address of a picture as it was meant when the image chose it.
+pub fn resolve(cx: &Cx, node: NodeId, address: &str) -> Option<Url> {
+    let base = cx.world.document.borrow().element(node).and_then(|e| e.picture_base().cloned());
+    match base.and_then(|base| Url::parse(&base).ok()) {
+        Some(base) => cx.world.resolve_against(node, &base, address),
+        None => cx.world.resolve(node, address),
+    }
+}
+
+/// An image chooses its picture again, with addresses as they are meant now.
+fn use_current_base(cx: &Cx, node: NodeId) {
+    let mut document = cx.world.document.borrow_mut();
+    if document.element(node).is_some_and(|e| e.picture_base().is_some())
+        && let Some(element) = document.element_mut(node)
+    {
+        element.extra_mut().picture_base = None;
+    }
+}
+
+/// Addresses in a document may be relative to something else now. Images keep
+/// the pictures that they chose, also those that wait for the user:
+/// <https://html.spec.whatwg.org/multipage/images.html#update-the-image-data>
+pub fn base_changed(cx: &Cx, document: NodeId) {
+    let Some(window) = cx.world.window_for(document) else { return };
+    let loads = &window.loads;
+    // Nothing chose a picture yet.
+    let Some(old) = loads.base.take() else { return };
+    let new = cx.world.base_url(document);
+    loads.base.replace(Some(new.clone()));
+    if super::location::is_same_document(&old, &new) {
+        return;
+    }
+    let chosen: Vec<NodeId> = loads.started.borrow().keys().copied().collect();
+    let is_affected = |node: &NodeId| {
+        let is_free = {
+            let tree = cx.world.document.borrow();
+            tree.element(*node).is_some_and(|e| e.is_html("img") && e.picture_base().is_none())
+        };
+        // Those that did not choose yet will do so with the new addresses.
+        let waiting = loads.waiting.borrow();
+        let is_undecided =
+            |(known, what): &(NodeId, What)| known == node && matches!(what, What::Planned(..));
+        if !is_free || waiting.iter().any(is_undecided) {
+            return false;
+        }
+        // Most pictures have whole addresses, which mean the same everywhere.
+        has_choice(cx, *node)
+            || mutation::attr(cx, *node, "src").is_some_and(|src| {
+                let resolve = |base| cx.world.resolve_against(*node, base, &src);
+                resolve(&old) != resolve(&new)
+            })
+    };
+    let affected: Vec<NodeId> = chosen.into_iter().filter(is_affected).collect();
+    let base: std::sync::Arc<str> = old.as_str().into();
+    let mut tree = cx.world.document.borrow_mut();
+    for node in affected {
+        if let Some(element) = tree.element_mut(node) {
+            element.extra_mut().picture_base = Some(base.clone());
+        }
+    }
+}
+
 fn source_of(cx: &Cx, node: NodeId, choice: &PictureChoice) -> Option<PictureSource> {
-    let url = cx.world.resolve(node, &choice.address)?;
+    let url = resolve(cx, node, &choice.address)?;
     Some(PictureSource::chosen(cx.world.document.borrow().element(node)?, url, choice))
 }
 
@@ -314,6 +379,7 @@ pub fn offers_changed(cx: &mut Cx, picture: NodeId, start: NodeId) {
     };
     for image in images {
         let Some(window) = cx.world.window_for(image) else { continue };
+        use_current_base(cx, image);
         // Forgetting the choice also drops the displayed fallback. Keep it
         // when the edited offers still select the same pending replacement.
         let waiting = window.loads.waiting.borrow();
@@ -451,6 +517,7 @@ fn planned_decode(cx: &Cx, loads: &Loads, node: NodeId, source: &PictureSource) 
 /// and descriptors can change its density without changing the resource.
 pub fn src_changed(cx: &mut Cx, node: NodeId) {
     let Some(window) = cx.world.window_for(node) else { return };
+    use_current_base(cx, node);
     window.view.choices_changed(node);
     let loads = &window.loads;
     let pending = loads.waiting.borrow().iter().find_map(|(id, what)| match what {
@@ -495,6 +562,11 @@ fn request_image(cx: &mut Cx, node: NodeId) {
 
 fn plan_image(cx: &mut Cx, node: NodeId, resumed: bool) {
     let window = loads_of(cx, node);
+    use_current_base(cx, node);
+    if window.loads.base.borrow().is_none() {
+        let base = cx.world.base_url(window.document.get());
+        window.loads.base.replace(Some(base));
+    }
     window.loads.auto.borrow_mut().remove(&node);
     window.loads.forget(node);
     let current = Rc::new(());
@@ -559,6 +631,7 @@ pub fn leaving_document(cx: &Cx, node: NodeId) {
     let Some(window) = cx.world.window_for(node) else { return };
     window.loads.forget(node);
     window.loads.started.borrow_mut().remove(&node);
+    use_current_base(cx, node);
     window.loads.auto.borrow_mut().remove(&node);
     window.view.discard_picture_size(node);
     window.view.choices_changed(node);

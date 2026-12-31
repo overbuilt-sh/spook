@@ -403,8 +403,11 @@ fn address(cx: &Cx, node: NodeId) -> Option<String> {
             _ => return None,
         }
     };
-    let address = link.or_else(|| loads::address(cx, node))?;
-    cx.world.resolve(node, &address).map(String::from)
+    let url = match link {
+        Some(link) => cx.world.resolve(node, &link),
+        None => loads::resolve(cx, node, &loads::address(cx, node)?),
+    };
+    url.map(String::from)
 }
 
 /// Tells pages where the drag is now, if anything changed.

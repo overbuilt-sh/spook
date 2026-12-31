@@ -293,6 +293,7 @@ pub fn moved(cx: &mut Cx, url: Url) -> (Url, Url) {
     let window = cx.window();
     let document = window.document.get();
     let old = cx.world.info(document).url.replace(url.clone());
+    super::loads::base_changed(cx, document);
     set_target(cx, document, &url);
     (old, url)
 }

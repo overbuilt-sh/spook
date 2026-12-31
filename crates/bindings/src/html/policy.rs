@@ -276,6 +276,7 @@ fn base_changed(cx: &Cx, node: NodeId) {
     if let Some(base) = base.filter(|url| !matches!(url.scheme(), "data" | "javascript")) {
         info.policies().allows_base(&base);
     }
+    super::loads::base_changed(cx, node);
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str>) {

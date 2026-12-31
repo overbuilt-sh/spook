@@ -269,9 +269,10 @@ impl View {
                 return loader::resolve(base.as_ref(), link::split(address).0);
             }
             let element = document.element(found.node)?;
-            let resolve = |address: &str| {
-                loader::resolve_in(self.encoding.get(), base.as_ref(), link::split(address).0)
-            };
+            let own = loader::picture_base(element);
+            let base = own.as_ref().or(base.as_ref());
+            let resolve =
+                |address: &str| loader::resolve_in(self.encoding.get(), base, link::split(address).0);
             match responsive::has_choice(document, found.node, element) {
                 true => resolve(&self.picture_choice(found.node)?.address),
                 false => resolve(images::source(element)?),

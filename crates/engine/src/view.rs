@@ -1836,9 +1836,11 @@ impl View {
                 Picture::Document(address) => (address, true, true),
                 Picture::Element(_) => return None,
             };
+            let own = element.and_then(|(_, element)| loader::picture_base(element));
+            let base = own.as_ref().or(base.as_ref());
             let choice = match element {
                 Some((node, element)) if responsive::has_choice(document, node, element) => {
-                    Some(self.choice(document, base.as_ref(), node, images)?)
+                    Some(self.choice(document, base, node, images)?)
                 }
                 _ => None,
             };
@@ -1848,8 +1850,8 @@ impl View {
                 return None;
             }
             let url = match element {
-                Some(_) => loader::resolve_in(self.encoding.get(), base.as_ref(), plain)?,
-                None => loader::resolve(base.as_ref(), plain)?,
+                Some(_) => loader::resolve_in(self.encoding.get(), base, plain)?,
+                None => loader::resolve(base, plain)?,
             };
             let mut source = match (element, &choice) {
                 (Some((_, element)), Some(choice)) => PictureSource::chosen(element, url, choice),
@@ -1951,6 +1953,8 @@ impl View {
         node: NodeId,
         images: &mut Images,
     ) -> Option<PictureChoice> {
+        let own = document.element(node).and_then(loader::picture_base);
+        let base = own.as_ref().or(base);
         let source = |choice: &PictureChoice| {
             let url = loader::resolve_in(self.encoding.get(), base, link::split(&choice.address).0)?;
             Some(PictureSource::chosen(document.element(node)?, url, choice))

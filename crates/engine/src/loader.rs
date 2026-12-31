@@ -8,7 +8,7 @@ use crate::prefetch::Arriving;
 use crate::sheets::{self, LoadedSheet};
 use crate::source::{self, page_of};
 use spook_bindings::{Decoding, Feed, Markup, encoding_so_far, escape, read_markup};
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, Element, NodeId};
 use spook_encoding::Encoding;
 use spook_net::{Error, Event, Files, Navigated, Place, Request, Response, Url};
 use std::sync::Arc;
@@ -469,6 +469,12 @@ fn finish(
 /// What addresses in a document are relative to.
 pub fn base(document: &Document, root: NodeId, url: Option<&Url>, encoding: Encoding) -> Option<Url> {
     document.base(root).and_then(|href| resolve_in(encoding, url, href)).or_else(|| url.cloned())
+}
+
+/// What the addresses of an image are relative to, if that is not the same as for
+/// the rest of the document.
+pub fn picture_base(element: &Element) -> Option<Url> {
+    Url::parse(element.picture_base()?).ok()
 }
 
 /// An address in an attribute, whose query is in the document's encoding.

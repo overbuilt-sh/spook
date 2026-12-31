@@ -262,6 +262,7 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
     sheet_instruction(cx, node);
     match shared_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
+        "base" => loads::base_changed(cx, node),
         "iframe" | "frame" | "object" | "embed" => navigable::disconnected(cx, node),
         "dialog" => overlays::dialog::removed(cx, node),
         "audio" | "video" => media::disconnected(cx, node),
