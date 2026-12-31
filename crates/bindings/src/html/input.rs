@@ -2054,6 +2054,15 @@ fn edit_event(cx: &mut Cx, target: Value, name: &str, kind: &str, new: &str) -> 
     events::dispatch(cx, target, event)
 }
 
+/// Tells old listeners what is typed, after `beforeinput`. Returns whether
+/// nothing canceled it: <https://w3c.github.io/uievents/#legacy-textevent-events>
+pub(crate) fn text_event(cx: &mut Cx, target: Value, text: &str) -> bool {
+    let data = cx.vm.new_string(text);
+    let fields = [("data", data), ("view", cx.window().this.into())];
+    let event = events::create(cx, "TextEvent", "textInput", [true; 3], &fields);
+    events::dispatch(cx, target, event)
+}
+
 /// Replaces a part of a control's value for the user.
 fn change(cx: &mut Cx, node: NodeId, range: (u32, u32), new: &str, kind: &'static str) {
     change_with_key(cx, node, range, new, kind, None, None);
@@ -2115,6 +2124,10 @@ fn change_with_key(
     let focus = cx.world.input.focus_revision.get();
     // compose dispatches beforeinput before installing the IME selection.
     if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {
+        return;
+    }
+    let is_typed = matches!(kind, "insertText" | "insertLineBreak") && allowed.is_none();
+    if is_typed && editable_part(cx, node).is_some() && !text_event(cx, target, new) {
         return;
     }
     let replacing = kind == "insertReplacementText" || allowed.is_some();

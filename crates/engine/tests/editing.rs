@@ -1693,6 +1693,48 @@ fn composition_clipboard_and_menu_edits_end_the_previous_click_sequence() {
 }
 
 #[test]
+fn old_listeners_hear_of_what_is_typed() {
+    for control in ["<textarea id=q></textarea>", "<div id=q contenteditable></div>"] {
+        let mut page = load(control);
+        run(
+            &mut page,
+            "seen = []; blocks = false;
+             for (const type of ['beforeinput', 'textInput', 'input']) q.addEventListener(type, e => {
+                 const isText = e instanceof TextEvent && e.view === window && e.bubbles && e.cancelable;
+                 seen.push(type + (isText ? JSON.stringify(e.data) : ''));
+                 if (blocks && type === 'textInput') e.preventDefault();
+             });
+             text = () => q.value ?? q.textContent; q.focus()",
+        );
+        press(&mut page, "a", Modifiers::default());
+        assert_eq!(run(&mut page, "seen.splice(0).join()"), "beforeinput,textInput\"a\",input", "{control}");
+        press(&mut page, "Enter", Modifiers::default());
+        assert_eq!(
+            run(&mut page, "seen.splice(0).join()"),
+            "beforeinput,textInput\"\\n\",input",
+            "{control}"
+        );
+        let before = run(&mut page, "blocks = true; text()");
+        press(&mut page, "b", Modifiers::default());
+        assert_eq!(run(&mut page, "seen.splice(0).join()"), "beforeinput,textInput\"b\"", "{control}");
+        assert_eq!(run(&mut page, "text()"), before, "{control}");
+        // Deleting and pasting are no typing.
+        press(&mut page, "Backspace", Modifiers::default());
+        page.paste(&Clip::from("c".to_owned()));
+        assert_eq!(
+            run(&mut page, "seen.splice(0).join()"),
+            "beforeinput,input,beforeinput,input",
+            "{control}"
+        );
+    }
+    // Enter in an input only submits.
+    let mut page = load("<input id=q>");
+    run(&mut page, "seen = 0; q.addEventListener('textInput', () => seen++); q.focus()");
+    press(&mut page, "Enter", Modifiers::default());
+    assert_eq!(run(&mut page, "seen"), "0");
+}
+
+#[test]
 fn click_counts_belong_to_the_pressed_target_and_button() {
     let mut page = load("<div id=a>First</div><div id=b>Second</div>");
     run(

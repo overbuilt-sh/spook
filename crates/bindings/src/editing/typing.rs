@@ -58,6 +58,16 @@ pub fn send(cx: &mut Cx, host: NodeId, name: &str, input: &Input) -> bool {
     })
 }
 
+/// Sends `textInput`. Returns whether nothing canceled it.
+fn send_text(cx: &mut Cx, host: NodeId, text: &str) -> bool {
+    let Some(window) = cx.world.window_for(host) else { return true };
+    cx.in_realm(window.realm, |cx| {
+        let Ok(target) = cx.wrap(host) else { return true };
+        cx.hold(&[target]);
+        input::text_event(cx, target, text)
+    })
+}
+
 /// Puts the caret at the start of an element that is edited from now on, unless
 /// something is selected in there.
 pub fn enter(cx: &mut Cx, host: NodeId) {
@@ -383,6 +393,17 @@ fn edit(
     let check_history = formatting || clipboard || (kind.starts_with("delete") && !input.is_composing);
     let revision = if check_history { history(cx) } else { None };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
+        return false;
+    }
+    let typed = match kind {
+        "insertText" => input.data,
+        "insertParagraph" | "insertLineBreak" => Some("\n"),
+        _ => None,
+    };
+    if let Some(text) = typed
+        && host_in_use(cx) == Some(host)
+        && !send_text(cx, host, text)
+    {
         return false;
     }
     // Scripts may have changed anything.

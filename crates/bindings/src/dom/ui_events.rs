@@ -309,24 +309,30 @@ pub const INPUT_EVENT: Interface = event(
 )
 .extends("UIEvent");
 
-pub const COMPOSITION_EVENT: Interface =
-    event("CompositionEvent", &[Field("data", Str("")), Method("initCompositionEvent", 1, init_text_event)])
-        .extends("UIEvent");
+pub const COMPOSITION_EVENT: Interface = event(
+    "CompositionEvent",
+    &[Field("data", Str("")), Method("initCompositionEvent", 1, |cx| init_text_event(cx, ""))],
+)
+.extends("UIEvent");
 
 pub const TEXT_EVENT: Interface = Interface {
     constructor: crate::webidl::Constructor::None,
-    ..event("TextEvent", &[Field("data", Str("")), Method("initTextEvent", 1, init_text_event)])
-        .extends("UIEvent")
+    ..event(
+        "TextEvent",
+        &[Field("data", Str("")), Method("initTextEvent", 1, |cx| init_text_event(cx, "undefined"))],
+    )
+    .extends("UIEvent")
 };
 
-fn init_text_event(cx: &mut Cx) -> JsResult {
+/// `default` is the text without an argument for it.
+fn init_text_event(cx: &mut Cx, default: &str) -> JsResult {
     let event = cx.state::<Event>()?;
     let kind = cx.string(0)?;
     if !event.dispatching.get() {
         event.initialize(&kind, cx.bool(1), cx.bool(2));
         let view = cx.arg(3);
         event.set_field("view", if view.is_undefined() { Value::Null } else { view });
-        let data = cx.string_or(4, "")?;
+        let data = cx.string_or(4, default)?;
         event.set_field("data", cx.vm.new_string(&data));
     }
     Ok(Value::Undefined)

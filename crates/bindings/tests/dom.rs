@@ -324,6 +324,22 @@ fn move_before_preserves_focus_and_dispatches_move_reactions() {
 }
 
 #[test]
+fn text_events_are_made_the_old_way() {
+    let mut page = page("");
+    let log = page.run(
+        "const text = document.createEvent('TextEvent');
+         text.initTextEvent('foo');
+         console.log(text.type, text.bubbles, text.cancelable, text.view, text.data);
+         text.initTextEvent('bar', true, true, window, 'x');
+         console.log(text.type, text.bubbles, text.cancelable, text.view === window, text.data);
+         const composition = document.createEvent('CompositionEvent');
+         composition.initCompositionEvent('foo');
+         console.log(composition.data === '');",
+    );
+    assert_eq!(log, "foo false false null undefined\nbar true true true x\ntrue");
+}
+
+#[test]
 fn selectors_know_namespaces_and_the_host_of_a_shadow_tree() {
     let mut page = page("<svg id=pic xlink:href=a title=b></svg><div id=box><p></p></div>");
     let log = page.run(
