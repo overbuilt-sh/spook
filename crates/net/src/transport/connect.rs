@@ -37,6 +37,9 @@ const SILENCE: Duration = Duration::from_secs(10);
 /// How long a connection may be silent before the other side is asked whether it
 /// is still there.
 const PROBE: Duration = Duration::from_secs(45);
+/// The same once it did not answer. Systems ask up to ten times before they give
+/// up, and streams of messages only start again after that.
+const PROBE_AGAIN: Duration = Duration::from_secs(5);
 
 /// How much may be on its way at once: for one answer, and for all of a
 /// connection. Less would slow down connections that are fast but long.
@@ -177,7 +180,7 @@ pub async fn dial(
     names.prefer(key, address);
     let _ = stream.set_nodelay(true);
     // Otherwise nobody may ever notice that a server is gone that only sends.
-    let probes = TcpKeepalive::new().with_time(PROBE).with_interval(PROBE);
+    let probes = TcpKeepalive::new().with_time(PROBE).with_interval(PROBE_AGAIN);
     let _ = SockRef::from(&stream).set_tcp_keepalive(&probes);
     if !key.is_secure {
         return Ok((Wire::Plain(stream), address));
