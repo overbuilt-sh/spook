@@ -5101,8 +5101,7 @@ impl Embedder for View {
             Image::Bitmap(_) | Image::Reel(_) => {
                 let bitmap = image.still()?;
                 let picture = surface::Picture::of(bitmap);
-                let size = picture.size().map(f64::from);
-                (picture, size)
+                (picture, bitmap.natural_size().map(f64::from))
             }
             Image::Vector(vector) => vector.pixels(scale)?,
             Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited(_) | Image::Held(..) => {
