@@ -2581,7 +2581,7 @@ impl ComputedStyle {
             (Longhand::TextBoxEdge, Value::TextBoxEdge(edges)) => self.text.box_edges = *edges,
             (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
-            (Longhand::Padding(side), _) => *self.padding.side(side) = length().as_size(),
+            (Longhand::Padding(side), _) => *self.padding.side(side) = length().into_size(),
             (Longhand::BorderWidth(side), _) => {
                 *self.border_width.side(side) = length().resolve(0.0).max(0.0);
             }
@@ -2590,7 +2590,7 @@ impl ComputedStyle {
             }
             (Longhand::BorderRadius(corner), Value::Radius(horizontal, vertical)) => {
                 self.border_radius[usize::from(corner)] =
-                    [horizontal, vertical].map(|radius| context.length(radius, font_size).as_size());
+                    [horizontal, vertical].map(|radius| context.length(radius, font_size).into_size());
             }
             (Longhand::CornerShape(corner), Value::Number(k)) => self.corner_shape[usize::from(corner)] = *k,
             (Longhand::OverflowClipMargin, Value::ClipMargin(ClipMargin { area, by })) => {
