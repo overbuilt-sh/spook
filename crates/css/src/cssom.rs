@@ -1733,7 +1733,7 @@ impl ComputedStyle {
                 crate::ReadingFlow::NAMES.iter().find(|(_, flow)| *flow == flex.reading_flow)?.0.to_owned()
             }
             "content" => generated::content(self.generated.content.as_deref()),
-            "quotes" => generated::quotes(self.quotes.as_deref()),
+            "quotes" => generated::quotes(&self.quotes),
             "counter-reset" => generated::resets(self.generated.reset.as_deref()),
             "view-transition-name" | "view-transition-class" => {
                 let names = if name == "view-transition-name" {

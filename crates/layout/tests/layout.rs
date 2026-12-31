@@ -1845,6 +1845,32 @@ fn generated_content_can_be_said_in_other_words() {
 }
 
 #[test]
+fn quotes_follow_the_language_around_them() {
+    let marks = |css: &str, html: &str| {
+        let doc = spook_html::parse(html);
+        let said = with(&doc, css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
+        let of = |id: &str, part: Part| {
+            let node = doc.element_by_id(doc.root(), id).unwrap();
+            said.get(&(node, part)).cloned().unwrap_or_default()
+        };
+        ["a", "b"].map(|id| of(id, Part::Before) + &of(id, Part::After))
+    };
+    let nested = "<q id=a>x <q id=b>y</q></q>";
+    assert_eq!(marks("", nested), ["“”", "‘’"]);
+    assert_eq!(marks("", &format!("<p lang=ja>{nested}")), ["「」", "『』"]);
+    assert_eq!(marks("", &format!("<p lang=zh-TW>{nested}")), ["「」", "『』"]);
+    assert_eq!(marks("", &format!("<p lang=FR-ch>{nested}")), ["«»", "‹›"]);
+    // What the quote itself is in does not matter, but it does for those in it.
+    let mixed = "<p lang=de><q id=a lang=en>x <q id=b lang=fr>y</q></q>";
+    assert_eq!(marks("", mixed), ["„“", "‘’"]);
+    assert_eq!(marks("q q{quotes:match-parent}", mixed), ["„“", "‚‘"]);
+    let own = "p{quotes:'<' '>' '[' ']'}";
+    assert_eq!(marks(own, mixed), ["<>", "[]"]);
+    assert_eq!(marks(&format!("{own} q{{quotes:auto}}"), mixed), ["„“", "‘’"]);
+    assert_eq!(marks("p{quotes:none}", mixed), ["", ""]);
+}
+
+#[test]
 fn counters_nest() {
     // The inner counter also covers the siblings after its element.
     let css = "div{counter-reset:c} p{counter-increment:c} p::before{content:counters(c,'.')}";

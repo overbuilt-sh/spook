@@ -123,8 +123,7 @@ pub struct ComputedStyle {
     pub list_style: ListStyle,
     pub list_inside: bool,
     pub list_image: Option<Rc<str>>,
-    /// `None` is `auto`.
-    pub quotes: Option<Quotes>,
+    pub quotes: Quotes,
     pub visible: bool,
     pub text_indent: TextIndent,
     pub together: TogetherLines,
@@ -519,7 +518,7 @@ impl Default for ComputedStyle {
             list_style: ListStyle::Named(disc),
             list_inside: false,
             list_image: None,
-            quotes: None,
+            quotes: Quotes::Auto,
             visible: true,
             text_indent: TextIndent::default(),
             table: TableStyle::default(),

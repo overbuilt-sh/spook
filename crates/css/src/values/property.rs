@@ -371,7 +371,7 @@ pub enum Value {
     /// `None` for `normal` and `none`.
     Content(Option<Rc<Content>>),
     /// `None` for `auto`.
-    Quotes(Option<Quotes>),
+    Quotes(Quotes),
     Counters(CounterChanges),
     CounterResets(CounterResets),
     ViewNames(Rc<[Rc<str>]>),

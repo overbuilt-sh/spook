@@ -28,6 +28,7 @@ mod math;
 pub mod outlines;
 pub mod pages;
 mod position;
+mod quotes;
 mod replaced;
 mod reuse;
 pub mod route;

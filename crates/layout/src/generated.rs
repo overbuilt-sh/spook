@@ -412,15 +412,15 @@ impl<'a> Counters<'a> {
                 values.map(|value| names.write(style, value)).collect::<Vec<_>>().join(between)
             }
             ContentItem::Quote { open, visible } => {
-                let mark = self.quote(*open, style.quotes.as_ref());
+                let mark = self.quote(*open, node, &style.quotes);
                 if *visible { mark.to_string() } else { String::new() }
             }
             ContentItem::Image(_) => String::new(),
         }
     }
 
-    /// Opens or closes a quote, and returns the mark for it.
-    pub fn quote(&mut self, open: bool, quotes: Option<&Quotes>) -> Rc<str> {
+    /// Opens or closes a quote of an element, and returns the mark for it.
+    fn quote(&mut self, open: bool, mut node: NodeId, quotes: &Quotes) -> Rc<str> {
         self.note_quotes();
         let level = if open {
             self.quotes += 1;
@@ -431,14 +431,23 @@ impl<'a> Counters<'a> {
             level
         };
         let side = usize::from(!open);
-        match quotes {
-            Some(quotes) => {
-                let pair = quotes.get(level.min(quotes.len().saturating_sub(1)));
-                pair.map_or_else(|| "".into(), |pair| pair[side].clone())
-            }
-            None if level == 0 => ["“", "”"][side].into(),
-            None => ["‘", "’"][side].into(),
+        let around = |node: NodeId| {
+            let parent = self.document.flat_parent(node)?;
+            Some((parent, self.styles.get(&parent)?))
+        };
+        let mut quotes = quotes;
+        while *quotes == Quotes::MatchParent
+            && let Some((parent, style)) = around(node)
+        {
+            (node, quotes) = (parent, &style.quotes);
         }
+        if let Quotes::Pairs(pairs) = quotes {
+            let pair = pairs.get(level.min(pairs.len().saturating_sub(1)));
+            return pair.map_or_else(|| "".into(), |pair| pair[side].clone());
+        }
+        // The language of the element is that of what it quotes.
+        let language = around(node).map_or_else(Default::default, |(_, style)| style.text.language);
+        crate::quotes::marks(language)[level.min(1)][side].into()
     }
 }
 
