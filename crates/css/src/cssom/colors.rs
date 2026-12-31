@@ -15,7 +15,7 @@ const MAX_DEPTH: usize = 16;
 /// a word.
 pub(super) fn specified(mut value: Cursor) -> Option<String> {
     value.trim();
-    if !matches!(value.peek()?, Token::Hash(_) | Token::Function(_)) {
+    if !matches!(value.peek()?, Token::Hash(..) | Token::Function(_)) {
         return None;
     }
     whole(value, 0)
@@ -30,7 +30,7 @@ fn whole(mut cursor: Cursor, depth: usize) -> Option<String> {
 fn color(cursor: &mut Cursor, depth: usize) -> Option<String> {
     let start = *cursor;
     match cursor.next()? {
-        Token::Hash(_) => Color::parse(&mut { start }).map(color_text),
+        Token::Hash(..) => Color::parse(&mut { start }).map(color_text),
         Token::Ident(word) => Some(word.to_ascii_lowercase()),
         Token::Function(name) if depth < MAX_DEPTH => {
             let mut body = cursor.block(&Token::CloseParen);

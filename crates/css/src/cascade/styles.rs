@@ -887,6 +887,7 @@ impl Styles {
             style: decoration.style.unwrap_or_default(),
             color: decoration.color.flatten(),
             thickness: decoration.thickness.unwrap_or_default(),
+            inset: Default::default(),
         });
         let ([background, ink], [background_follows, follows]) = (found, follows);
         let says = background.is_some() || ink.is_some() || decoration.is_some() || shadows.is_some();

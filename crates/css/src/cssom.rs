@@ -825,7 +825,7 @@ pub fn color_text(Color { r, g, b, a }: Color) -> String {
 impl crate::color_space::AnyColor {
     /// The color as a function of its own space:
     /// <https://drafts.csswg.org/css-color/#serializing-color-function-values>
-    pub fn text(self) -> String {
+    pub fn function_text(self) -> String {
         use crate::color_space::Space;
         let color =
             if matches!(self.space, Space::Hsl | Space::Hwb) { self.convert(Space::Srgb) } else { self };
@@ -887,7 +887,7 @@ pub(crate) fn length_percentage_text(value: &LengthPercentage) -> String {
 
 /// A length as it was written, with math in as few terms as possible.
 pub(crate) fn write_calculated(tokens: &[Token]) -> String {
-    write_tokens(&sums::simplify(tokens))
+    write_tokens(&calculation::simplify(tokens))
 }
 
 fn length(length: &LengthPercentage) -> String {

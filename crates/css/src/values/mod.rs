@@ -6,7 +6,7 @@ pub mod background;
 pub mod border_image;
 pub(crate) mod calc;
 pub mod clamp;
-mod color;
+pub(crate) mod color;
 pub mod color_space;
 pub mod columns;
 pub mod contain;

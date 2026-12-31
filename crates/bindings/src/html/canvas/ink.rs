@@ -71,7 +71,7 @@ impl Style {
 
     pub fn value(&self, cx: &mut Cx) -> JsResult {
         match self {
-            Self::Color(color) => cx.new_string(&color.text()),
+            Self::Color(color) => cx.new_string(&color.function_text()),
             Self::Gradient(object, _) | Self::Pattern(object, _) => Ok(*object),
         }
     }
