@@ -68,6 +68,68 @@ pub fn trimmed(path: &Path, width: u32, height: u32) -> Option<Cow<'_, Path>> {
     out.finish().map(Cow::Owned)
 }
 
+/// Splits long curves. The rasterizer is up to an eighth of a pixel off for any
+/// of them, which shows where they are nearly flat.
+pub fn fine(path: Cow<'_, Path>) -> Cow<'_, Path> {
+    /// Curves that bend less than this many pixels stay as they are.
+    const SMALL: f64 = 4.0;
+    /// How far off lines may be.
+    const TOLERANCE: f64 = 0.02;
+    let bend = |a: Place, b: Place, c: Place| (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1]);
+    let place = |p: Point| [f64::from(p.x), f64::from(p.y)];
+    let bends = |from: Point, segment: PathSegment| {
+        let from = place(from);
+        match segment {
+            PathSegment::QuadTo(a, p) => 2.0 * bend(from, place(a), place(p)),
+            PathSegment::CubicTo(a, b, p) => {
+                let (a, b, p) = (place(a), place(b), place(p));
+                6.0 * bend(from, a, b).max(bend(a, b, p))
+            }
+            _ => 0.0,
+        }
+    };
+    let mut out = PathBuilder::new();
+    let mut points = Vec::new();
+    let (mut start, mut from) = (Point::zero(), Point::zero());
+    let mut is_split = false;
+    for segment in path.segments() {
+        // This is the most that the second derivative can be.
+        let most = bends(from, segment);
+        let steps = (most / (8.0 * TOLERANCE)).sqrt().ceil().min(MAX_STEPS);
+        let (is_long, last) = (most > 8.0 * SMALL, place(from));
+        match segment {
+            PathSegment::MoveTo(p) => {
+                out.move_to(p.x, p.y);
+                start = p;
+            }
+            PathSegment::LineTo(p) => out.line_to(p.x, p.y),
+            PathSegment::QuadTo(a, p) if is_long => {
+                let (a, p) = (place(a), place(p));
+                divide(&mut points, [last, middle(last, a), middle(p, a), p], steps);
+            }
+            PathSegment::CubicTo(a, b, p) if is_long => {
+                divide(&mut points, [last, place(a), place(b), place(p)], steps);
+            }
+            PathSegment::QuadTo(a, p) => out.quad_to(a.x, a.y, p.x, p.y),
+            PathSegment::CubicTo(a, b, p) => out.cubic_to(a.x, a.y, b.x, b.y, p.x, p.y),
+            PathSegment::Close => out.close(),
+        }
+        is_split |= is_long;
+        points.drain(..).for_each(|[x, y]| out.line_to(x as f32, y as f32));
+        from = match segment {
+            PathSegment::MoveTo(p)
+            | PathSegment::LineTo(p)
+            | PathSegment::QuadTo(_, p)
+            | PathSegment::CubicTo(_, _, p) => p,
+            PathSegment::Close => start,
+        };
+    }
+    if !is_split {
+        return path;
+    }
+    out.finish().map_or(path, Cow::Owned)
+}
+
 /// Two thirds of the way.
 fn middle(from: Place, to: Place) -> Place {
     [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * 2.0 / 3.0)
@@ -132,10 +194,15 @@ fn length(path: &Path) -> f32 {
     points.windows(2).map(|pair| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y)).sum()
 }
 
-fn flatten(polygon: &mut Vec<Place>, [a, b, c, d]: [Place; 4]) {
+fn flatten(polygon: &mut Vec<Place>, curve: [Place; 4]) {
+    let [a, b, c, d] = curve;
     let size =
         [b, c, d].iter().flat_map(|p| [p[0] - a[0], p[1] - a[1]]).fold(0.0, |most: f64, n| most.max(n.abs()));
-    let steps = size.sqrt().clamp(8.0, MAX_STEPS).ceil();
+    divide(polygon, curve, size.sqrt().clamp(8.0, MAX_STEPS).ceil());
+}
+
+/// Adds the ends of a number of lines that are along a curve.
+fn divide(polygon: &mut Vec<Place>, [a, b, c, d]: [Place; 4], steps: f64) {
     for step in 1..=steps as u32 {
         let t = f64::from(step) / steps;
         let s = 1.0 - t;

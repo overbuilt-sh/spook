@@ -130,7 +130,13 @@ impl Outline {
         t: Matrix,
     ) {
         let distance = if back { start - end } else { end - start };
-        let distance = if distance >= TAU { TAU } else { distance.rem_euclid(TAU) };
+        // Whole turns against the direction end where they start as well, but
+        // only an arc between equal angles is a point.
+        let distance = match distance.rem_euclid(TAU) {
+            _ if distance >= TAU => TAU,
+            0.0 if distance < 0.0 => TAU,
+            rest => rest,
+        };
         self.sweep(center, radii, turn, start, if back { -distance } else { distance }, t);
     }
 
@@ -372,6 +378,28 @@ mod tests {
         path.arc_to([10.0, 0.0], [10.0, 10.0], 4.0, IDENTITY);
         assert_eq!(end(&path), [10.0, 4.0]);
         assert_eq!(path.commands[1], Line([6.0, 0.0]));
+    }
+
+    #[test]
+    fn whole_turns_are_circles_in_both_directions() {
+        let commands = |angles: Point, back: bool| {
+            let mut path = Outline::default();
+            path.ellipse([0.0, 0.0], [5.0; 2], 0.0, angles, back, IDENTITY);
+            path.commands.len()
+        };
+        // The start, and one curve for each quarter.
+        for (angles, back) in
+            [([0.0, TAU], false), ([0.0, TAU], true), ([TAU, 0.0], false), ([TAU, 0.0], true)]
+        {
+            assert_eq!(commands(angles, back), 5, "{angles:?} {back}");
+        }
+        assert_eq!(commands([0.0, 2.0 * TAU], true), 5);
+        assert_eq!((commands([0.0; 2], true), commands([1.0; 2], false)), (2, 2));
+        // It goes the other way, to be cut out of a larger one.
+        let mut path = Outline::default();
+        path.ellipse([0.0, 0.0], [5.0; 2], 0.0, [0.0, TAU], true, IDENTITY);
+        let Cubic(_, _, to) = path.commands[1] else { panic!() };
+        assert_eq!(to.map(f32::round), [0.0, -5.0]);
     }
 
     #[test]
