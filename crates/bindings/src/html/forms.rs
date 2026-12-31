@@ -40,7 +40,8 @@ pub fn detached(document: &mut Document, node: NodeId, parent: NodeId) {
             reset.push(id);
         }
     }
-    if has_form {
+    // Only a form without anything in it was not looked up before.
+    if has_form && (document.first_child(node).is_some() || document.may_split_parser_form(node)) {
         let root = document.root_of(parent);
         for id in std::iter::once(root).chain(document.descendants(root)) {
             if let Some(form) = document.element(id).and_then(|e| e.extra.as_ref()?.form)
