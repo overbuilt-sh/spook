@@ -758,13 +758,13 @@ fn each(world: &World, change: impl Fn(Point) -> Point) {
 
 /// `count` nodes are about to come before one.
 pub fn inserting(world: &World, parent: NodeId, before: NodeId, count: u32) {
-    // Counting siblings takes time.
     if world.ranges.borrow().is_empty() {
         return;
     }
-    let index = world.document.borrow().index_of(before);
+    let document = world.document.borrow();
+    let index = Lazily::new(|| document.index_of(before));
     each(world, |(node, offset)| {
-        (node, if node == parent && offset > index { offset + count } else { offset })
+        (node, if node == parent && offset > 0 && offset > *index { offset + count } else { offset })
     });
 }
 
@@ -773,16 +773,28 @@ pub fn removing(world: &World, node: NodeId, parent: NodeId) {
         return;
     }
     let document = world.document.borrow();
-    let index = document.index_of(node);
-    each(world, |(container, offset)| {
-        if document.is_inclusive_descendant(container, node) {
-            (parent, index)
-        } else if container == parent && offset > index {
-            (container, offset - 1)
-        } else {
-            (container, offset)
-        }
-    });
+    let index = Lazily::new(|| document.index_of(node));
+    each(world, |point| without(&document, point, node, parent, &index));
+}
+
+/// Counting siblings takes time, and few points need that.
+type Lazily<F> = std::cell::LazyCell<u32, F>;
+
+/// Where a point is once a node left its parent.
+fn without<F: FnOnce() -> u32>(
+    document: &Document,
+    (container, offset): Point,
+    node: NodeId,
+    parent: NodeId,
+    index: &Lazily<F>,
+) -> Point {
+    if container == parent {
+        (container, if offset > 0 && offset > **index { offset - 1 } else { offset })
+    } else if document.is_inclusive_descendant(container, node) {
+        (parent, **index)
+    } else {
+        (container, offset)
+    }
 }
 
 pub fn replaced(world: &World, node: NodeId, offset: u32, count: u32, length: u32) {
@@ -1524,3 +1536,39 @@ pub const SELECTION: Interface = interface("Selection").members(&[
         cx.new_string(text.as_deref().unwrap_or(""))
     }),
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn siblings_are_only_counted_for_points_among_them() {
+        let document = spook_html::parse("<p>one<p>two<p>three<div>caret</div>");
+        let body = document
+            .descendants(document.root())
+            .find(|n| document.element(*n).is_some_and(|e| e.is_html("body")));
+        let body = body.unwrap();
+        let children: Vec<NodeId> = document.children(body).collect();
+        let text = |at: usize| document.first_child(children[at]).unwrap();
+        let counted = Cell::new(0);
+        let after = |point: Point, gone: usize| {
+            let index = Lazily::new(|| {
+                counted.set(counted.get() + 1);
+                document.index_of(children[gone])
+            });
+            let points = [point; 3].map(|point| without(&document, point, children[gone], body, &index));
+            assert_eq!(points, [points[0]; 3]);
+            points[0]
+        };
+        // Those in other places stay there.
+        assert_eq!(after((text(3), 2), 1), (text(3), 2));
+        assert_eq!(after((children[3], 1), 2), (children[3], 1));
+        assert_eq!(after((body, 0), 2), (body, 0));
+        assert_eq!(counted.get(), 0);
+        // The others need it, but once is enough.
+        assert_eq!(after((text(1), 2), 1), (body, 1));
+        assert_eq!(after((body, 3), 1), (body, 2));
+        assert_eq!(after((body, 1), 1), (body, 1));
+        assert_eq!(counted.get(), 3);
+    }
+}
