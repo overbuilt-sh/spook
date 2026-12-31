@@ -2327,8 +2327,16 @@ impl Page {
         user_activation::use_up(world)
     }
 
+    /// What the page hears of a mouse that rests has the keys that are held now.
+    fn hold_modifiers(&mut self, key: &Key) {
+        if let Some(resting) = &mut self.shown.mouse {
+            resting.mouse.modifiers = key.modifiers;
+        }
+    }
+
     /// Returns whether the host may still use the key, as nothing here did.
     pub fn key_pressed(&mut self, key: &Key) -> bool {
+        self.hold_modifiers(key);
         if key.key == "Escape" && self.let_go_of_corner() {
             return false;
         }
@@ -2369,6 +2377,7 @@ impl Page {
     }
 
     pub fn key_released(&mut self, key: &Key) {
+        self.hold_modifiers(key);
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             measure(Stage::Script, || input::key_released(vm, world, key));
             self.after_scripts();

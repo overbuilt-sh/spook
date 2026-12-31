@@ -316,6 +316,32 @@ fn pages_hear_what_comes_under_a_mouse_that_rests() {
 }
 
 #[test]
+fn a_mouse_that_rests_tells_of_the_keys_that_are_held_now() {
+    let markup = "<style>div { position: absolute; inset: 0 } #b { display: none }</style>
+        <body><div id=a>a</div><div id=b>b</div><script>
+        const log = [];
+        for (const type of ['pointerover', 'mouseover'])
+            document.addEventListener(type, e => log.push([type, e.target.id, e.shiftKey, e.altKey].join(' ')))</script>";
+    let mut page = load(serve(Vec::leak(vec![("/", HTML, markup)])));
+    let limit = Duration::from_secs(10);
+    page.mouse_moved(10.0, 10.0, Default::default());
+    let shift = spook_engine::Modifiers { shift: true, ..Default::default() };
+    let mut key =
+        spook_engine::Key { key: "Shift".into(), code: "ShiftLeft".into(), modifiers: shift, repeat: false };
+    page.key_pressed(&key);
+    page.evaluate("log.length = 0; b.style.display = 'block'; 0").unwrap();
+    let over = "pointerover b true false,mouseover b true false";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(over));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(over));
+    key.modifiers = Default::default();
+    page.key_released(&key);
+    page.evaluate("log.length = 0; b.style.display = 'none'; 0").unwrap();
+    let back = "pointerover a false false,mouseover a false false";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(back));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(back));
+}
+
+#[test]
 fn pages_without_a_doctype_can_leave_out_units() {
     const BODY: &str = "<link rel=stylesheet href=a.css><style>
         #a { width: 100; color: ffcc00; line-height: 2 } @media (max-width: 1) { #a { color: red } }</style>
