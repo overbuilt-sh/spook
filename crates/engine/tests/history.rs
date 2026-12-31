@@ -395,6 +395,36 @@ const OUTCOME: &str = "const outcome = pair => Promise.allSettled([pair.committe
     .then(all => log.push(...all.map(one => one.reason?.name ?? one.status)));";
 
 #[test]
+fn frames_hear_that_their_page_does_not_go_back() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate(OUTCOME).unwrap();
+    page.evaluate("const nav = frame.contentWindow.navigation; nav.navigate('#b'); 0").unwrap();
+    page.wait();
+    page.evaluate("navigation.navigate('#c'); 0").unwrap();
+    page.wait();
+    page.evaluate(
+        "const first = nav.entries()[0].key;
+         navigation.onnavigate = e => e.preventDefault();
+         nav.onnavigate = nav.onnavigateerror = e => log.push(e.type);
+         outcome(nav.traverseTo(first)); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "AbortError,AbortError");
+    let state = "[nav.currentEntry.index, navigation.currentEntry.index, location.hash].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "1,1,#c");
+    // Nothing of that is in the way of the next time.
+    page.evaluate("log.length = 0; navigation.onnavigate = null; outcome(nav.traverseTo(first)); 0").unwrap();
+    expect(&mut page, "log.join()", "navigate,fulfilled,fulfilled");
+    assert_eq!(page.evaluate(state).unwrap(), "0,0,");
+}
+
+#[test]
 fn a_sandboxed_frame_hears_that_it_may_not_move_its_page() {
     let mut page = load("/top");
     page.evaluate(

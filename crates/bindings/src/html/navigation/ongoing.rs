@@ -597,6 +597,19 @@ pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
     }
 }
 
+/// Whether a traversal of a window waits for what intercepted it.
+pub fn holds_traversal(window: &Window) -> bool {
+    window.navigation.ongoing.borrow().as_ref().is_some_and(|ongoing| {
+        ongoing.entry.is_some() && matches!(ongoing.stage.get(), Stage::Untouched | Stage::Intercepted)
+    })
+}
+
+/// A window does not go to the entry with a key, as something else objected
+/// before its own listeners heard of that.
+pub fn refused(cx: &mut Cx, window: &Rc<Window>, key: &str) {
+    fail_waiting(cx, window, |of, _| of == key, ["AbortError", "The traversal was canceled"]);
+}
+
 /// A method wanted to go to an entry, which did not work.
 pub fn not_there(cx: &mut Cx, window: &Rc<Window>, queued: &Rc<Tracker>, blocked: session::Blocked) {
     let reason = match blocked {

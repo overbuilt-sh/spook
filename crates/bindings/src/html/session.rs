@@ -460,6 +460,23 @@ pub fn traverse_to(cx: &mut Cx, window: &Rc<Window>, key: &str) -> Result<(), Bl
     Ok(())
 }
 
+/// Something kept a page and its frames from going to a step. Scripts that asked
+/// for that hear of it, unless whatever intercepted it still thinks about it.
+pub fn refused(cx: &mut Cx, top: &Rc<Navigable>, step: u64) {
+    if top.window().is_some_and(|window| navigation::holds_traversal(&window)) {
+        return;
+    }
+    for navigable in all_in(cx, top) {
+        let key = {
+            let all = navigable.entries.all.borrow();
+            all.iter().rfind(|entry| entry.step <= step).map(|entry| entry.key.clone())
+        };
+        if let (Some(key), Some(window)) = (key, navigable.window()) {
+            navigation::refused(cx, &window, &key);
+        }
+    }
+}
+
 /// Shows in every window what it showed at a step:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#apply-the-history-step>
 ///
@@ -479,10 +496,14 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         inside.filter_map(target).collect()
     };
     // The one around decides for all, and only it can object.
-    for (navigable, entry) in &changes {
-        if !navigation::may_traverse(cx, navigable, entry) && navigable.is_top() {
-            return false;
-        }
+    if let Some((_, entry)) = changes.iter().find(|(navigable, _)| navigable.is_top())
+        && !navigation::may_traverse(cx, top, entry)
+    {
+        refused(cx, top, step);
+        return false;
+    }
+    for (navigable, entry) in changes.iter().filter(|(navigable, _)| !navigable.is_top()) {
+        navigation::may_traverse(cx, navigable, entry);
     }
     let mut agreed = Vec::with_capacity(changes.len());
     for (navigable, entry) in changes {
@@ -490,7 +511,10 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         if stays || crate::window::may_leave(cx, &navigable) {
             agreed.push((navigable, entry));
         } else if navigable.is_top() {
+            refused(cx, top, step);
             return false;
+        } else if let Some(window) = navigable.window() {
+            navigation::refused(cx, &window, &entry.key);
         }
     }
     if is_page(cx, top) {

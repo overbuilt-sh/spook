@@ -786,6 +786,12 @@ pub fn may_traverse(vm: &mut Vm, world: &Rc<World>, entry: &Entry) -> bool {
     world.task(vm, |cx| session::may_traverse(cx, entry))
 }
 
+/// The page does not go to a step after all.
+pub fn traversal_refused(vm: &mut Vm, world: &Rc<World>, step: u64) {
+    let main = world.main();
+    world.task(vm, |cx| session::refused(cx, &main, step));
+}
+
 /// The document is left for one at an address, or for what it may not know. It
 /// may come back as it was.
 pub fn left(vm: &mut Vm, world: &Rc<World>, to: Option<(Url, Kind)>) {
