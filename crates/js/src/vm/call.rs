@@ -255,9 +255,12 @@ impl Vm {
                 if new_target.is_undefined() {
                     self.stack[first - 1] = bound.this.into();
                 }
-                let arguments = pack(&bound.arguments);
-                count += arguments.len();
-                self.stack.splice(first..first, arguments);
+                let bound_count = bound.arguments.len();
+                if bound_count > 0 {
+                    self.stack.extend(bound.arguments.iter().map(|v| Packed::new(*v)));
+                    self.stack[first..].rotate_right(bound_count);
+                    count += bound_count;
+                }
                 // `new` on the bound function itself means `new` on the target.
                 self.begin_call(count, if new_target == callee { target } else { new_target })
             }

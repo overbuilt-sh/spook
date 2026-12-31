@@ -19,6 +19,26 @@ fn computed_reads_follow_property_changes() {
 }
 
 #[test]
+fn bound_functions_put_their_arguments_first() {
+    check(&[
+        (
+            "function f(...a) { return [this.x, ...a].join() } const b = f.bind({ x: 0 }, 1, 2); [b(), b(3), b(3, 4, 5)].join(';')",
+            "0,1,2;0,1,2,3;0,1,2,3,4,5",
+        ),
+        (
+            "function f() { return [this.x, arguments.length, arguments[0]].join() } f.bind({ x: 1 })(7, 8)",
+            "1,2,7",
+        ),
+        ("function f(...a) { return [this, ...a].join() } f.bind(1, 2).bind(3, 4)(5)", "1,2,4,5"),
+        (
+            "function F(a, b) { this.s = a + b; this.t = new.target === F } const b = F.bind(null, 'x'); const o = new b('y'); [o.s, o.t, o instanceof b].join()",
+            "xy,true,true",
+        ),
+        ("[3, 1, 2].map(Math.max.bind(null, 2)).join()", "3,2,2"),
+    ]);
+}
+
+#[test]
 fn cached_global_reads() {
     check(&[
         ("var g=1; function read(){return g} let a=read(); g=-0; [a,1/read()]", "1,-Infinity"),
