@@ -2829,7 +2829,9 @@ impl ComputedStyle {
             | Longhand::FontSynthesis(_) => {
                 let from = from.font_options.as_deref().cloned().unwrap_or_default();
                 font::change(&mut self.font_options, |own| match property {
-                    Longhand::FontFeatures(FeatureGroup::Alternates) => own.alternates = from.alternates,
+                    Longhand::FontFeatures(font::FeatureGroup::Alternates) => {
+                        own.alternates = from.alternates
+                    }
                     Longhand::FontFeatures(group) => {
                         own.features[group as usize].clone_from(&from.features[group as usize]);
                     }
