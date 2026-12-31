@@ -18,6 +18,8 @@ pub(super) struct Nearness {
     /// The elements with an `auto` in `contain-intrinsic-size`.
     remembering: FastSet<NodeId>,
     sizes: FastMap<NodeId, [f32; 2]>,
+    /// Whether nobody looks, so that everything counts as near.
+    pub shows_all: bool,
 }
 
 impl Nearness {
@@ -40,7 +42,7 @@ impl Nearness {
             self.remembering.remove(&id);
         }
         // All of the pages that are printed is near.
-        let is_far = is_auto && is_near != Some(true) && !is_print;
+        let is_far = is_auto && is_near != Some(true) && !is_print && !self.shows_all;
         let is_skipped = is_far || style.content_visibility == ContentVisibility::Hidden;
         let size = self.sizes.get(&id).filter(|_| remembers && is_skipped);
         if is_far || size.is_some() {

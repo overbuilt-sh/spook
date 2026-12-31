@@ -70,6 +70,20 @@ fn load(url: Url) -> Page {
 }
 
 #[test]
+fn queries_from_roots_that_are_no_elements_have_no_scope() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=h></div>", None);
+    page.wait();
+    let script = "const root = h.attachShadow({mode: 'open'}), part = document.createDocumentFragment();
+        for (const top of [root, part]) top.append(document.createElement('div'));
+        const count = (top, text) => top.querySelectorAll(text).length;
+        [root, part].map(top => [':scope', ':scope > div', '& > div', ':host > div', 'div'].map(
+            text => count(top, text)).join(' ')).join() + '|' +
+        [count(root.firstChild, ':scope'), document.querySelector(':scope') === document.documentElement]";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("0 0 0 1 1,0 0 0 0 1|0,true"));
+}
+
+#[test]
 fn masks_come_from_origins_that_let_everybody_read() {
     let other = serve(&[(
         "/open.svg",

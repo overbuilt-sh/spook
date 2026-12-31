@@ -122,6 +122,21 @@ fn a_cached_fallback_does_not_override_the_rendered_auto_width() {
 }
 
 #[test]
+fn nothing_in_a_picture_is_far_away() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><body style='margin:0'><img src=\"data:image/svg+xml,<svg \
+         xmlns='http://www.w3.org/2000/svg' width='90' height='90'><foreignObject width='90' height='90'>\
+         <div xmlns='http://www.w3.org/1999/xhtml' style='content-visibility:auto'>\
+         <div style='height:50px;background:lime'></div></div></foreignObject></svg>\">",
+        None,
+    );
+    wait_for(&mut page, "'' + document.querySelector('img').complete", "true");
+    page.wait();
+    assert_eq!(pixel(&mut page, 1), [0, 255, 0, 255]);
+}
+
+#[test]
 fn images_in_svg_do_not_load_again_when_they_come_to_the_page() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html("<svg id=svg></svg>", None);

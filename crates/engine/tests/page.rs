@@ -1598,6 +1598,20 @@ fn text_is_shaped_across_the_edges_of_elements() {
 }
 
 #[test]
+fn nobody_scrolls_to_what_a_block_leaves_of_the_inline_element_around_it() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>div {height:10px;overflow:auto}
+         p {position:relative;top:-90px;height:100px;margin:0}</style>
+         <div id=a><span><p></p></span></div><div id=b><span><p></p></span>x</div>",
+        None,
+    );
+    page.wait();
+    let script = "a.scrollTop = 50; [a.scrollHeight, a.scrollTop, b.scrollHeight > 100].join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("10,0,true"));
+}
+
+#[test]
 fn lines_on_text_start_and_end_elsewhere() {
     let mut page = Page::new(200.0, 100.0);
     let font = square_font();

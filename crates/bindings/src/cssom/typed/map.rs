@@ -180,7 +180,13 @@ fn input_from(cx: &mut Cx, property: &str, arg: Value, in_list: bool) -> JsResul
     Ok(normalized)
 }
 
-const SEPARATOR: &str = ", ";
+/// What goes between the values of a property that takes several.
+fn separator_of(property: &str) -> Option<&'static str> {
+    match property {
+        "filter" | "backdrop-filter" => Some(" "),
+        _ => is_list_valued(property).then_some(", "),
+    }
+}
 
 fn set(cx: &mut Cx) -> JsResult {
     write(cx, false)
@@ -195,9 +201,11 @@ fn write(cx: &mut Cx, append: bool) -> JsResult {
     let decl = declaration(cx)?;
     let count = cx.arg_count().saturating_sub(1);
     let in_list = append || count > 1;
-    if in_list && !is_list_valued(&property) {
+    let separator = separator_of(&property);
+    if in_list && separator.is_none() {
         return cx.type_error("The property is not list-valued");
     }
+    let separator = separator.unwrap_or_default();
     if count == 0 {
         return if append { Ok(Value::Undefined) } else { cx.type_error("Expected a value") };
     }
@@ -208,7 +216,7 @@ fn write(cx: &mut Cx, append: bool) -> JsResult {
     for index in 1..cx.arg_count() {
         let value = input_from(cx, &property, cx.arg(index), in_list)?;
         if index > 1 {
-            text.push_str(SEPARATOR);
+            text.push_str(separator);
         }
         if text.len() + value.len() > super::MAX_TEXT_BYTES {
             return cx.vm.throw_range("The CSS value is too large");
@@ -221,10 +229,10 @@ fn write(cx: &mut Cx, append: bool) -> JsResult {
         if is_wide_keyword(&old) || has_variable(cx, &old)? {
             return cx.type_error("Cannot append to a variable or CSS-wide keyword");
         }
-        if old.len() + SEPARATOR.len() + text.len() > super::MAX_TEXT_BYTES {
+        if old.len() + separator.len() + text.len() > super::MAX_TEXT_BYTES {
             return cx.vm.throw_range("The CSS value is too large");
         }
-        text = format!("{old}{SEPARATOR}{text}");
+        text = format!("{old}{separator}{text}");
     }
     if in_list && specified_value(&property, &text).is_none() {
         return cx.type_error("The values are not valid for this property");

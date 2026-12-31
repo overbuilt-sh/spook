@@ -214,6 +214,34 @@ fn offset_sets_all_of_a_path() {
 }
 
 #[test]
+fn text_matches_the_side_of_its_parent_if_there_is_one() {
+    let css = "html, div { text-align: match-parent } html { direction: rtl }";
+    let side = |html: &str| style_of(css, html).value_text("text-align").unwrap();
+    assert_eq!(side("<html id=t>"), "start");
+    assert_eq!(side("<div id=t></div>"), "right");
+    assert_eq!(side("<body dir=ltr style='text-align: end'><div id=t></div>"), "right");
+}
+
+#[test]
+fn only_shapes_with_an_inside_say_how_to_fill_it() {
+    for path in ["path(nonzero, 'M 0 0 H 9')", "path( evenodd, 'M 0 0 H 9')"] {
+        assert_eq!(value_text("offset-path", path), None, "{path}");
+        assert!(value_text("clip-path", path).is_some(), "{path}");
+    }
+    assert!(value_text("offset-path", "path( 'M 0 0 H 9')").is_some());
+}
+
+#[test]
+fn scroll_markers_have_their_side_in_front_of_their_mode() {
+    for text in ["none", "before", "after links", "before tabs"] {
+        assert_eq!(value_text("scroll-marker-group", text).as_deref(), Some(text));
+    }
+    for wrong in ["links after", "tabs before", "after before", "after links tabs", "after, tabs"] {
+        assert_eq!(value_text("scroll-marker-group", wrong), None, "{wrong}");
+    }
+}
+
+#[test]
 fn explicit_and_animated_initial_positions_compare_equal() {
     let style = |css: &str| style_of(&format!("#t {{ {css} }}"), "<div id=t></div>");
     let initial = style("");
