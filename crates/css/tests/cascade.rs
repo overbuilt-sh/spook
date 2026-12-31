@@ -1502,7 +1502,8 @@ fn addresses_are_relative_to_their_style_sheet() {
     let styles =
         StyleEngine::new([sheet.clone().into()])
             .style(&doc, (doc.root(), None), VIEWPORT, &|font, _| font.size);
-    assert_eq!(styles[&find(&doc, "t")].list_image.as_deref(), Some("x/a.png"));
+    let image = styles[&find(&doc, "t")].list_image.as_deref();
+    assert_eq!(image, Some(&spook_css::image::Image::Url("x/a.png".into())));
 }
 
 #[test]

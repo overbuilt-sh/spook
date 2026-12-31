@@ -22,6 +22,18 @@ impl Natural {
         Self { width: Some(width), height: Some(height), ratio }
     }
 
+    /// The same with what it does not say taken from a square with this side:
+    /// <https://drafts.csswg.org/css-images-3/#default-sizing>
+    pub fn or_square(self, side: f32) -> Self {
+        match self {
+            Self { width: None, height: None, ratio: Some(ratio) } if ratio > 0.0 => {
+                Self::exact(side * ratio.min(1.0), side / ratio.max(1.0))
+            }
+            Self { width, height, ratio: None } => Self::exact(width.unwrap_or(side), height.unwrap_or(side)),
+            natural => natural,
+        }
+    }
+
     /// The same picture this many times as large.
     pub fn zoomed(self, by: f32) -> Self {
         let zoom = |side: Option<f32>| side.map(|side| side * by);

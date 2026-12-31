@@ -165,8 +165,11 @@ impl Layout<'_> {
         let min = intrinsic(Intrinsic::Min).max(least);
         let max = size(&style.width, Intrinsic::Max).unwrap_or_else(|| intrinsic(Intrinsic::Max));
         let most = size(&style.max_width, Intrinsic::Max).unwrap_or(f32::INFINITY);
-        // What does not fit can only be scrolled to if the cell gets smaller.
-        let min = if style.overflow_x.scrolls() { min.min(most).max(least) } else { min };
+        // What does not fit can only be scrolled to if the cell gets smaller. In
+        // all browsers, one with a width beyond its limit is also cut to that.
+        let is_beyond = specified(style).0.is_some() && max > most;
+        let is_cut = style.overflow_x.scrolls() || is_beyond;
+        let min = if is_cut { min.min(most).max(least) } else { min };
         let max = max.min(most).max(min);
         [min + horizontal, max + horizontal]
     }

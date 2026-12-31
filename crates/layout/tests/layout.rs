@@ -2823,6 +2823,58 @@ fn counters_nest() {
 }
 
 #[test]
+fn counters_stay_where_they_are_if_a_step_goes_too_far() {
+    let last = |start: &str, step: &str| {
+        let css = format!(
+            "div{{counter-reset:c {start}}} p{{counter-increment:c {step}}} p::before{{content:counter(c)}}"
+        );
+        let doc = spook_html::parse("<div><p></p><p></p><p id=x></p></div>");
+        let said = with(&doc, &css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
+        said[&(doc.element_by_id(doc.root(), "x").unwrap(), Part::Before)].clone()
+    };
+    assert_eq!(last("2000000000", "50000000"), "2100000000");
+    assert_eq!(last("-2000000000", "-50000000"), "-2100000000");
+}
+
+#[test]
+fn elements_without_a_box_share_counters_with_those_around_them() {
+    let said = |css: &str, html: &str| {
+        let shared = "p{counter-increment:c} p::before{content:counters(c,'.')} b{display:contents}";
+        let css = format!("{shared} {css}");
+        let doc = spook_html::parse(html);
+        let said = with(&doc, &css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
+        let of = |id: &str| said[&(doc.element_by_id(doc.root(), id).unwrap(), Part::Before)].clone();
+        // What layout shows is as long as what is said.
+        let shown: usize = lengths(&css, html).iter().sum();
+        assert_eq!(shown, said.values().map(String::len).sum::<usize>(), "{html}");
+        ["x", "y", "z"].map(of)
+    };
+    // Nobody made the counter before the first one.
+    let html = "<div><b><p id=x></p></b><b><b><p id=y></p></b></b><b><p id=z></p></b></div>";
+    assert_eq!(said("", html), ["1", "2", "3"]);
+    // One that starts again does so for all that follows.
+    let html =
+        "<div><p id=x></p><b><i style='counter-reset:c 6'></i></b><p id=y></p><b><p id=z></p></b></div>";
+    assert_eq!(said("div{counter-reset:c 3}", html), ["4", "4.7", "4.8"]);
+    // They change nothing by themselves.
+    let html = "<div><p id=x></p><b class=n></b><p id=y></p><b class=n><p id=z></p></b></div>";
+    let css = ".n{counter-reset:c 50;counter-increment:c 5;counter-set:c 70}";
+    assert_eq!(said(css, html), ["1", "2", "3"]);
+    // A reversed counter knows of those next to an element around it.
+    let html = "<div><b><i style='counter-reset:reversed(c)'></i><p id=x></p></b><p id=y></p><b><p id=z></p></b></div>";
+    assert_eq!(said("p{counter-increment:c -1}", html), ["3", "2", "1"]);
+    // Lists number their items anyway.
+    let marker = |html: &str| {
+        let doc = spook_html::parse(html);
+        let said = with(&doc, "ol{display:contents}", &|input| {
+            spoken(&doc, doc.root(), input.styles, input.counter_styles)
+        });
+        said[&(doc.element_by_id(doc.root(), "x").unwrap(), Part::Marker)].clone()
+    };
+    assert_eq!(marker("<ol><li><li></ol><ol><li><li id=x></ol>"), "2. ");
+}
+
+#[test]
 fn first_letters() {
     assert_eq!(lengths("p::first-letter{color:red}", "<p> “A” b"), [3, 1, 1]);
     assert_eq!(lengths("div::first-letter{color:red}", "<div><p><b>abc</b></p>def"), [1, 2, 3]);
@@ -2901,6 +2953,23 @@ fn first_lines_have_a_box_if_that_shows() {
 }
 
 #[test]
+fn markers_without_a_size_are_as_large_as_the_text() {
+    let size = |width, height, ratio| {
+        let natural = Natural { width, height, ratio }.or_square(20.0);
+        [natural.width, natural.height]
+    };
+    assert_eq!(size(None, None, None), [Some(20.0); 2]);
+    assert_eq!(size(Some(5.0), None, None), [Some(5.0), Some(20.0)]);
+    assert_eq!(size(None, None, Some(2.0)), [Some(20.0), Some(10.0)]);
+    assert_eq!(size(None, None, Some(0.5)), [Some(10.0), Some(20.0)]);
+    // The other side follows from the ratio later.
+    assert_eq!(size(Some(5.0), None, Some(2.0)), [Some(5.0), None]);
+    // A gradient has none either. The text comes after it and a space.
+    let css = "ul{list-style:inside linear-gradient(red,red)}";
+    assert_eq!(texts(css, "<ul><li>a").last().unwrap()[0], 30.0);
+}
+
+#[test]
 fn empty_list_items_have_a_line() {
     assert_eq!(boxes("", "<ul><li id=t>", "t"), [[0.0, 0.0, 200.0, 20.0]]);
     assert_eq!(
@@ -2929,6 +2998,20 @@ fn table_columns() {
 }
 
 #[test]
+fn cells_wider_than_their_limit_are_cut_to_it() {
+    let width = |css: &str| table(&format!("table{{width:100px}} #a{{{css}}}"), ONE_ROW)[0][2];
+    assert_eq!(width("width:50px;max-width:1px"), 1.0);
+    assert_eq!(width("width:50px;max-width:60px"), 50.0);
+    // Without a width, or with one within the limit, the content fits.
+    assert!(width("max-width:1px") >= 20.0);
+    assert!(width("width:1px;max-width:5px") >= 20.0);
+    assert_eq!(width("width:50px;max-width:1px;min-width:7px"), 7.0);
+}
+
+/// One row with a word in each cell.
+const ONE_ROW: &str = "<tr><td id=a>aa<td id=b>b";
+
+#[test]
 fn percentages_of_columns_do_not_widen_items_and_cells_around_tables() {
     let css = "table{border-spacing:0} td{padding:0} #f{display:flex;width:90px}";
     let inner = "<table><tr><td style='width:100%'>aa<td>b</table>";
@@ -2954,6 +3037,32 @@ fn tables_with_fixed_columns_share_a_flex_container_if_they_follow_its_width() {
         let width = boxes(css, html, id)[0][2];
         assert!((width - 45.0).abs() < 0.2, "{id}: {width}");
     }
+}
+
+#[test]
+fn tables_with_fixed_columns_fill_floats_and_cells_if_they_follow_their_width() {
+    let css = "body,p{margin:0} table{border-spacing:0} td{padding:0}
+        .f{table-layout:fixed;width:100%} .r{position:relative;width:180px}";
+    let width = |html: &str, id: &str| boxes(css, &format!("<!doctype html><div class=r>{html}"), id)[0][2];
+    let fixed = "<table id=t class=f><tr><td>a<td>b</table>";
+    // There is no room beside another float then, but none is wider than its parent.
+    let html = format!(
+        "<p style='float:left;width:50px;height:10px'></p><div id=w style='float:left'>{fixed}</div>"
+    );
+    assert_eq!([width(&html, "w"), width(&html, "t")], [180.0; 2]);
+    assert_eq!(width(&format!("<div style='position:absolute'>{fixed}</div>"), "t"), 180.0);
+    assert_eq!(width(&format!("<div style='display:inline-block'>{fixed}</div>"), "t"), 180.0);
+
+    // A table around it gets as wide as it can. The other cell keeps its word.
+    let around = |table: &str, cell: &str| {
+        let html = format!("<table id=o style='{table}'><tr><td id=c>aaaa<td style='{cell}'>{fixed}</table>");
+        ["o", "c", "t"].map(|id| width(&html, id).round())
+    };
+    assert_eq!(around("", ""), [180.0, 40.0, 140.0]);
+    assert_eq!(around("width:120px", ""), [120.0, 40.0, 80.0]);
+    // Widths that are set are all there is to fill.
+    assert_eq!(around("", "width:60px"), [100.0, 40.0, 60.0]);
+    assert_eq!(width(&format!("<div style='float:left;width:70px'>{fixed}</div>"), "t"), 70.0);
 }
 
 #[test]
@@ -4652,6 +4761,9 @@ fn breaks_are_avoided_around_nested_boxes() {
     let html = "<div id=m><p style=height:40px></p><div><p style=height:20px></p><p id=t style=height:20px></p>\
                 </div><b class=a></b></div>";
     assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 100.0, 20.0]]);
+    // An empty box only goes along in part if the column ends in it.
+    let html = "<div id=m><p style=height:40px></p><p id=t style=height:70px></p><b class=a></b></div>";
+    assert_eq!(boxes(&css, html, "t"), [[0.0, 40.0, 100.0, 60.0], [100.0, 0.0, 100.0, 10.0]]);
     // What goes past the end of a box is not above what follows.
     let html = "<div id=m><p style=height:50px></p><div style=height:10px><p style=height:20px></p>\
                 <p id=t style=height:20px></p></div><b class=a style=height:60px></b></div>";
@@ -4876,6 +4988,37 @@ fn controls_with_percentages_shrink() {
         assert_eq!(around(20), 20.0, "{kind}");
         assert_eq!(around(90), 90.0, "{kind}");
     }
+}
+
+#[test]
+fn fields_as_wide_as_what_is_around_them_stay_usable_in_forms() {
+    let css = "body,input,p,dialog{margin:0} dialog{border:0;padding:0;max-width:none}
+        input{border:0;padding:0;font:20px a;width:100%} table{border-spacing:0} td{padding:0}";
+    let width = |room: u32, form: &str| {
+        let html = format!("<!doctype html><div style='position:relative;width:{room}px'>{form}</div>");
+        boxes(css, &html, "a")[0][2].round()
+    };
+    // Twenty letters fit in a field. Whatever shrinks to fit leaves it as wide as
+    // that if there is room, and next to a label of 40 pixels it gets the rest.
+    let label = "<p>aaaa</p>";
+    for (form, roomy, narrow) in [
+        ("<table><tr><td>aaaa<td><input id=a></table>".to_owned(), 200.0, 50.0),
+        ("<div style='display:inline-block'><input id=a></div>".to_owned(), 200.0, 90.0),
+        ("<div style='float:left'><input id=a></div>".to_owned(), 200.0, 90.0),
+        ("<dialog open><input id=a></dialog>".to_owned(), 200.0, 90.0),
+        (format!("<div style='display:flex'>{label}<input id=a></div>"), 560.0, 50.0),
+        (format!("<div style='display:flex'>{label}<div><input id=a></div></div>"), 200.0, 50.0),
+        (
+            format!("<div style='display:grid;grid-template-columns:auto 1fr'><input id=a>{label}</div>"),
+            200.0,
+            50.0,
+        ),
+    ] {
+        assert_eq!([width(600, &form), width(90, &form)], [roomy, narrow], "{form}");
+    }
+    // Only what asks for no width at all leaves it none.
+    let none = "<table style='width:0'><tr><td><input id=a></table>";
+    assert_eq!(width(600, none), 0.0);
 }
 
 #[test]

@@ -491,9 +491,16 @@ fn drawings_with_only_a_ratio_do_not_vanish_as_items_or_in_cells() {
     both("div{display:flex;width:200px;align-items:start} #t{flex:none}", "200,50");
     // <https://wpt.live/css/css-flexbox/svg-root-as-flex-item-004.html>
     both("div{display:flex;width:200px;flex-direction:column;align-items:flex-start}", "200,50");
-    // No test says what these are in browsers.
-    both("div{display:flex;width:200px;align-items:start} b{flex:none}", "200,50");
-    both("div{display:flex;width:200px;align-items:start} #t{flex-grow:1} b{flex:none}", "200,50");
+    // No test says what these are in browsers. An `<svg>` hides its overflow, so
+    // it can get narrower than its content, like other boxes that do.
+    let squeezed = |css: &str| {
+        let css = format!("div{{display:flex;width:200px;align-items:start}} b{{flex:none}} {css}");
+        sizes_of_bare_drawings(&css, "<div>@<b></b></div>")
+    };
+    assert_eq!(squeezed(""), ["140,35", "200,50"]);
+    assert_eq!(squeezed("#t{flex-grow:1}"), ["140,35", "200,50"]);
+    assert_eq!(squeezed("#t{overflow:visible}"), ["200,50"; 2]);
+    assert_eq!(squeezed("#t{overflow:hidden}"), ["140,35"; 2]);
     both("div{display:inline-flex;align-items:start} b{width:0}", "300,75");
     both("div{display:grid;grid-template-columns:auto 1fr}", "300,75");
     both("div{display:grid;width:200px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}", "100,25");
@@ -1367,6 +1374,46 @@ fn local_backgrounds_scroll_with_the_content() {
     assert_eq!([5, 36, 44, 75].map(|y| pixel(&mut page, 40, y)), [red, red, blue, blue]);
     let script = "getComputedStyle(a).backgroundAttachment";
     assert_eq!(page.evaluate(script).as_deref(), Ok("local, local"));
+}
+
+#[test]
+fn lists_can_have_gradients_as_markers() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0} ul{margin:0;padding:0;font-size:20px;list-style:inside linear-gradient(red,red)}\
+                </style><ul id=a><li>a</ul>";
+    page.load_html(html, None);
+    // They are as wide as the text is high.
+    assert_eq!([2, 10, 18].map(|x| pixel(&mut page, x, 10)), [[255, 0, 0, 255]; 3]);
+    assert_eq!(pixel(&mut page, 21, 10), [255; 4]);
+    let script = "a.style.listStyleImage = 'radial-gradient(1em at 0px 0px, red, blue)';
+        [a.style.listStyleImage, getComputedStyle(a).listStyleImage].join()";
+    let wanted = "radial-gradient(1em at 0px 0px, red, blue),\
+                  radial-gradient(20px at 0px 0px, rgb(255, 0, 0), rgb(0, 0, 255))";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(wanted));
+    let script = "a.style.listStyle = 'none'; getComputedStyle(a).listStyleImage";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("none"));
+}
+
+#[test]
+fn fixed_backgrounds_scroll_with_boxes_that_have_a_transform() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0} i{display:block;width:40px;height:40px;\
+                background:linear-gradient(red 50%,blue 50%) fixed}</style><div id=a><i></i></div>";
+    page.load_html(html, None);
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    let mut colors = |script: &str| {
+        page.evaluate(&format!("{script}; ''")).unwrap();
+        [5, 35].map(|y| pixel(&mut page, 20, y))
+    };
+    // The picture is as high as the window.
+    assert_eq!(colors(""), [red; 2]);
+    // One that changes nothing counts, also on something further out.
+    assert_eq!(colors("a.firstChild.style.transform = 'translate(0)'"), [red, blue]);
+    assert_eq!(colors("a.firstChild.style.transform = 'none'"), [red; 2]);
+    assert_eq!(colors("a.style.transform = 'rotate(180deg)'"), [blue, red]);
+    assert_eq!(colors("a.style.transform = ''"), [red; 2]);
+    // Inline boxes have none.
+    assert_eq!(colors("a.style.display = 'inline'; a.style.transform = 'scale(2)'"), [red; 2]);
 }
 
 #[test]

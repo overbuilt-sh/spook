@@ -144,7 +144,7 @@ pub struct ComputedStyle {
     pub math: MathStyle,
     pub list_style: ListStyle,
     pub list_inside: bool,
-    pub list_image: Option<Rc<str>>,
+    pub list_image: Option<Rc<Image<LengthPercentage>>>,
     pub quotes: Quotes,
     pub visible: bool,
     pub text_indent: TextIndent,
@@ -1722,7 +1722,7 @@ impl ComputedStyle {
         self.background.images.iter().any(is_url)
             || self.mask.as_ref().is_some_and(|mask| mask.images.iter().any(is_url))
             || self.shape.as_ref().and_then(|shape| shape.picture.as_ref()).is_some_and(is_url)
-            || self.list_image.is_some()
+            || self.list_image.as_deref().is_some_and(is_url)
             || self
                 .generated
                 .content
@@ -1764,7 +1764,10 @@ impl ComputedStyle {
         };
         let background = of_layers(&style.background);
         let mask = style.mask.as_ref().and_then(of_layers);
-        let list_image = style.list_image.as_ref().and_then(pass);
+        let list_image = style.list_image.as_ref().and_then(|image| {
+            let mut image = (**image).clone();
+            of_image(&mut image).then(|| Rc::new(image))
+        });
         let shape = style.shape.as_ref().and_then(|shape| {
             let mut picture = shape.picture.as_ref().filter(|picture| is_other(picture))?.clone();
             of_image(&mut picture).then(|| Rc::new(FlowShape { picture: Some(picture), ..(**shape).clone() }))
@@ -2400,7 +2403,10 @@ impl ComputedStyle {
                 let pixels = |l: &Length| context.length(l, font_size).resolve(0.0).max(0.0);
                 self.table.spacing = spacing.each_ref().map(pixels);
             }
-            (Longhand::ListImage, Value::Url(image)) => self.list_image = image.clone(),
+            (Longhand::ListImage, Value::FlowPicture(image)) => {
+                let image = image.map(self.color, &|l| context.length(l, font_size));
+                self.list_image = (image != Image::None).then(|| image.into());
+            }
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
             (Longhand::Content, Value::Content(content)) => {
                 let mut content = content.clone();

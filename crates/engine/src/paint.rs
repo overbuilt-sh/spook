@@ -333,6 +333,7 @@ pub fn paint(
         used: None,
         kept: 0,
         space: None,
+        is_turned: false,
         blends: false,
         backdrops: false,
         page_color,
@@ -521,6 +522,8 @@ struct Painter<'a, 's> {
     /// The link that `pushed` is for.
     used: Option<u32>,
     space: Option<u32>,
+    /// Whether what is painted has a transform, or is in something with one.
+    is_turned: bool,
     /// Whether anything in the current group blends with it, or shows what is
     /// behind it with a filter.
     blends: bool,
@@ -866,6 +869,8 @@ impl<'a> Painter<'a, '_> {
                 self.list.items.push(DisplayItem::PushClip { rect, radii: Default::default() });
             }
         }
+        let is_turned = self.is_turned;
+        self.is_turned |= transform.is_some() && style.is_transformed();
         // Where references to other elements are from.
         let origin = placed.fragment.node.unwrap_or(self.scene.document.root());
         if let Some(clip) = &style.clip_path {
@@ -1000,7 +1005,7 @@ impl<'a> Painter<'a, '_> {
             }
             self.list.items.push(DisplayItem::Pop);
         }
-        self.space = space;
+        (self.space, self.is_turned) = (space, is_turned);
         self.list.items.extend((0..groups).map(|_| DisplayItem::Pop));
         if let Some(named) = named.and_then(|index| self.named.get_mut(index)) {
             (named.items, named.left_out) = (start..self.list.items.len(), left_out);
@@ -1238,6 +1243,10 @@ impl<'a> Painter<'a, '_> {
         let background = &source.fragment.style.background;
         for index in (0..background.images.len()).rev() {
             let Some(mut layer) = background.layer(index) else { continue };
+            if layer.attachment == Attachment::Fixed {
+                // This depends on transforms further out.
+                self.note_odd();
+            }
             let local = self.attached(source, layer.attachment).filter(|_| whole.is_none());
             if whole.is_none() {
                 self.use_link(local.map_or(source.around.flow, |(link, _)| link));
@@ -1252,7 +1261,10 @@ impl<'a> Painter<'a, '_> {
             items.extend(blend.map(DisplayItem::PushBlend));
             let mut clip = whole.unwrap_or_else(|| areas.rect(layer.clip));
             let radii = if is_plain { Radii::default() } else { areas.radii(layer.clip) };
-            let is_fixed = layer.attachment == Attachment::Fixed;
+            // With a transform, those that are fixed scroll:
+            // https://drafts.csswg.org/css-transforms-1/#transform-rendering
+            let asks_for_fixed = layer.attachment == Attachment::Fixed;
+            let is_fixed = asks_for_fixed && (whole.is_some() || !self.is_turned);
             let clipped = is_fixed || radii != Radii::default();
             let mut origin = areas.rect(layer.origin);
             if let Some((_, range)) = local {

@@ -905,7 +905,13 @@ impl Builder<'_> {
             }
         }
         let first = items.len();
-        let around = self.counters.descend(style.containment(false).style);
+        let is_passed = style.display == Display::Contents;
+        let around = if is_passed {
+            self.counters.pass();
+            None
+        } else {
+            self.counters.descend(style.containment(false).style)
+        };
         let in_ruby = self.in_ruby;
         self.in_ruby = match style.role {
             Role::Ruby => true,
@@ -992,7 +998,11 @@ impl Builder<'_> {
             }
             Source::Generated(id) => self.generated(id, style, items),
         }
-        self.counters.ascend(around);
+        if is_passed {
+            self.counters.leave();
+        } else {
+            self.counters.ascend(around);
+        }
         self.in_ruby = in_ruby;
         if style.display == Display::Inline {
             let inside = items.split_off(first);
@@ -1101,7 +1111,7 @@ impl Builder<'_> {
         open: &mut OpenBoxes,
         items: &mut Vec<Item>,
     ) {
-        if self.counters.depth() > MAX_DEPTH {
+        if self.counters.is_too_deep() {
             return;
         }
         let own = scroller.parts.as_ref().and_then(|p| p.scroll_marker_group.clone());
@@ -1221,7 +1231,7 @@ impl Builder<'_> {
         let id = source.node();
         let element = self.document.element(id).filter(|_| matches!(source, Source::Element(_)));
         let generates = !matches!(source, Source::Generated(_)) || style.generated.content.is_some();
-        if style.display == Display::None || !generates || self.counters.depth() > MAX_DEPTH {
+        if style.display == Display::None || !generates || self.counters.is_too_deep() {
             return;
         }
         if element.is_some_and(|element| !element.is_picker_open())
@@ -1424,6 +1434,34 @@ impl Builder<'_> {
         Some(node)
     }
 
+    /// The box for `list-style-image`, which is as large as the text if the
+    /// picture has no size:
+    /// <https://drafts.csswg.org/css-lists/#image-markers>
+    fn marker_picture(
+        &self,
+        id: NodeId,
+        image: &Image<LengthPercentage>,
+        marker: &ComputedStyle,
+    ) -> Option<BoxNode> {
+        let side = marker.font_size;
+        match image.shown() {
+            Image::Url(address) => {
+                let mut node = self.picture(id, address, marker)?;
+                node.replaced = node.replaced.map(|natural| natural.or_square(side));
+                Some(node)
+            }
+            gradient @ Image::Gradient(_) => {
+                let mut style = ComputedStyle::inheriting(marker);
+                style.display = Display::InlineBlock;
+                style.width = Size::Fixed(LengthPercentage::Px(side));
+                style.height = style.width.clone();
+                Rc::make_mut(&mut style.background).images = vec![gradient.clone()];
+                Some(BoxNode::new(Some(id), style.into(), BoxContent::Blocks(Vec::new())))
+            }
+            _ => None,
+        }
+    }
+
     /// Makes the marker of a list item, or adds it to the item's content if it
     /// goes inside: <https://drafts.csswg.org/css-lists/#markers>
     #[inline(never)]
@@ -1446,7 +1484,7 @@ impl Builder<'_> {
             }
         });
         let style = Rc::new(style);
-        let picture = item.list_image.as_ref().and_then(|address| self.picture(id, address, &style));
+        let picture = item.list_image.as_ref().and_then(|image| self.marker_picture(id, image, &style));
         let mut content = Vec::new();
         // Neither kind of marker has the first letter of the item.
         let letter = self.letter.take();
