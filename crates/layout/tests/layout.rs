@@ -1631,6 +1631,15 @@ fn block_select_uses_its_contained_width() {
     let html = "<select multiple id=t></select>";
     let css = "select{display:grid;contain:size;contain-intrinsic-size:55px 66px;padding:0;border:0}";
     assert_eq!(boxes(css, html, "t")[0][2..], [55.0, 66.0]);
+    // Without a height in place of that of its content, it keeps its rows.
+    for rows in ["multiple", "multiple size=2", "size=10"] {
+        let height = |css: &str| {
+            let html = format!("<select {rows} id=t></select>");
+            boxes(&format!("select{{padding:0;border:0;{css}}}"), &html, "t")[0][3]
+        };
+        assert_eq!(height("contain:size;contain-intrinsic-size:55px none"), height(""), "{rows}");
+        assert_eq!(height("contain:size;contain-intrinsic-size:none 66px"), 66.0, "{rows}");
+    }
 }
 
 #[test]
