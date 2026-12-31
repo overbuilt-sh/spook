@@ -1187,7 +1187,7 @@ fn links_go_to_article_text_in_a_tab_that_no_other_site_knows() {
     let other = serve(|path| html(path, HIDDEN));
     let url = serve(move |path| {
         let link = format!(
-            "<style>body{{margin:0}}a{{display:block;height:50px}}</style>\
+            "<style>body{{margin:0}}a{{display:block;height:30px}}</style>\
              <a href='{other}to#:~:text=destination' target=_blank>Alone</a>\
              <a href='{other}to#:~:text=destination' target=_blank rel=opener>Known</a>\
              <a href='/to#:~:text=destination' target=_blank rel=opener>Own</a>"
@@ -1195,13 +1195,14 @@ fn links_go_to_article_text_in_a_tab_that_no_other_site_knows() {
         html(path, if path == "/" { &link } else { HIDDEN })
     });
     let (shown, hidden) = ("true,false,false,true,true", "false,until-found,until-found,false,false");
-    for (y, expected) in [(20.0, shown), (70.0, hidden), (120.0, shown)] {
+    for (y, expected) in [(15.0, shown), (45.0, hidden), (75.0, shown)] {
         let mut page = Page::new(200.0, 100.0);
         page.set_opens_tabs(true);
         page.navigate(url.clone());
         page.wait();
         page.click(20.0, y);
         let new = page.new_tabs();
+        assert_eq!(new.len(), 1, "{y}");
         let mut tab = page.open(&new[0]);
         expect(&mut tab, "document.readyState + location.hash", "complete");
         tab.wait();
