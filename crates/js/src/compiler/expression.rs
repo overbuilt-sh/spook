@@ -812,7 +812,7 @@ impl Compiler<'_> {
         }
         let keys = fields.iter().map(|(name, _)| self.atom(*name)).collect();
         // Those in the values come after it.
-        self.unit.literals.push(Literal { keys, made: Cell::default() });
+        self.unit.literals.push(Literal { keys, made: std::cell::Cell::default() });
         for (name, value) in &fields {
             self.named_expr(*value, NameHint::Static(*name))?;
         }
