@@ -449,6 +449,24 @@ fn the_graph_can_change_while_a_script_works() {
 }
 
 #[test]
+fn time_stands_still_after_the_end() {
+    let mut graph = graph(1);
+    let (sender, calls) = std::sync::mpsc::channel();
+    let node = worklet(&mut graph, Slow(sender));
+    graph.connect(node.id(), 0, DESTINATION, 0).unwrap();
+    let shared = Shared::new(graph);
+    let mut offline = Offline::new(1, 256).unwrap();
+    assert_eq!(offline.render(&shared, None, Duration::ZERO), Pause::Script);
+    shared.end();
+    // The script is stopped, which the thread sees while it still has time.
+    let (passage, reply) = calls.try_recv().unwrap();
+    reply.send(passage);
+    assert_eq!(offline.render(&shared, None, Duration::from_secs(10)), Pause::Break);
+    assert_eq!(shared.lock().frame(), 0);
+    assert!(calls.try_recv().is_err());
+}
+
+#[test]
 fn worklets_stay_while_they_want_to() {
     let mut graph = graph(1);
     let goes_on = Arc::new(AtomicUsize::new(1));
