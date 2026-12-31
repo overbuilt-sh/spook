@@ -29,6 +29,8 @@ enum Feature {
     LessMotion(bool),
     MoreContrast(bool),
     ForcedColors(bool),
+    /// Whether what does not fit goes to other pages.
+    Paged(bool),
 }
 
 /// A media type.
@@ -91,6 +93,7 @@ impl Feature {
         match self {
             Self::Fixed(value) => *value,
             Self::Dark(wanted) => dark == *wanted,
+            Self::Paged(wanted) => paper.is_some() == *wanted,
             Self::LessMotion(wanted) => needs.less_motion == *wanted,
             Self::MoreContrast(wanted) => needs.more_contrast == *wanted,
             Self::ForcedColors(wanted) => needs.forced_colors == *wanted,
@@ -132,6 +135,12 @@ fn parse_query(mut cursor: Cursor) -> Option<MediaQuery> {
     let condition = if ahead.is_empty() {
         None
     } else if eat_word(&mut ahead, "and") {
+        // `or` would not say whether it also takes in the type.
+        let mut rest = ahead;
+        rest.take_until(|t| matches!(t, Token::Ident(word) if word.eq_ignore_ascii_case("or")));
+        if !rest.is_empty() {
+            return None;
+        }
         Some(Condition::parse(ahead, &parse_feature)?)
     } else {
         return None;
@@ -143,6 +152,17 @@ fn parse_query(mut cursor: Cursor) -> Option<MediaQuery> {
         _ => Kind::Other,
     };
     Some(MediaQuery { negated, kind, condition })
+}
+
+/// The part of a query that scripts see, or `None` if it is not valid:
+/// <https://drafts.csswg.org/cssom/#serialize-a-media-query>
+pub(crate) fn seen(mut query: Cursor) -> Option<Cursor> {
+    query.trim();
+    parse_query(query)?;
+    let mut ahead = query;
+    // This says nothing in front of a condition.
+    let is_all = eat_word(&mut ahead, "all") && eat_word(&mut ahead, "and");
+    Some(if is_all { ahead } else { query })
 }
 
 const LESS: &[Ordering] = &[Ordering::Less];
@@ -219,40 +239,62 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
         Token::Number(n) => n.to_string(),
         _ => return None,
     };
+    value.skip_whitespace();
+    if !value.is_empty() {
+        return None;
+    }
     let word = word.as_str();
+    let whole = || word.parse::<u32>().ok();
+    // A value that a feature does not have makes the test unknown, not false.
+    let one_of = |words: &[(&str, bool)]| {
+        words.iter().find(|(own, _)| *own == word).map(|(_, is_so)| Feature::Fixed(*is_so))
+    };
     // Pages are always shown on a screen, with a mouse
     // and with scripts.
-    let actual = match name {
-        "orientation" => return Some(Feature::Landscape(word == "landscape")),
-        "prefers-color-scheme" if matches!(word, "light" | "dark") => {
-            return Some(Feature::Dark(word == "dark"));
+    match name {
+        "orientation" => match word {
+            "landscape" => Some(Feature::Landscape(true)),
+            "portrait" => Some(Feature::Landscape(false)),
+            _ => None,
+        },
+        "prefers-color-scheme" => matches!(word, "light" | "dark").then_some(Feature::Dark(word == "dark")),
+        "prefers-reduced-motion" => {
+            matches!(word, "reduce" | "no-preference").then_some(Feature::LessMotion(word == "reduce"))
         }
-        "prefers-color-scheme" => false,
-        "prefers-reduced-motion" if matches!(word, "reduce" | "no-preference") => {
-            return Some(Feature::LessMotion(word == "reduce"));
+        "prefers-contrast" => match word {
+            "more" => Some(Feature::MoreContrast(true)),
+            "no-preference" => Some(Feature::MoreContrast(false)),
+            // Systems have nothing for these.
+            "less" | "custom" => Some(Feature::Fixed(false)),
+            _ => None,
+        },
+        "forced-colors" => {
+            matches!(word, "active" | "none").then_some(Feature::ForcedColors(word == "active"))
         }
-        "prefers-reduced-motion" => false,
-        // Systems have nothing for the others, which are "less" and "custom".
-        "prefers-contrast" if matches!(word, "more" | "no-preference") => {
-            return Some(Feature::MoreContrast(word == "more"));
-        }
-        "prefers-contrast" => false,
-        "prefers-reduced-transparency" => word == "no-preference",
-        "hover" | "any-hover" => word == "hover",
-        "pointer" | "any-pointer" => word == "fine",
-        "scripting" => word == "enabled",
-        "forced-colors" if matches!(word, "active" | "none") => {
-            return Some(Feature::ForcedColors(word == "active"));
-        }
-        "forced-colors" => false,
-        "inverted-colors" => word == "none",
-        "grid" | "monochrome" => word == "0",
-        "color-gamut" => word == "srgb",
-        "update" => word == "fast",
-        "min-color" | "color" => word.parse::<u32>().ok()? <= 8,
-        _ => return None,
-    };
-    Some(Feature::Fixed(actual))
+        "prefers-reduced-transparency" => one_of(&[("no-preference", true), ("reduce", false)]),
+        "hover" | "any-hover" => one_of(&[("hover", true), ("none", false)]),
+        "pointer" | "any-pointer" => one_of(&[("fine", true), ("coarse", false), ("none", false)]),
+        "scripting" => one_of(&[("enabled", true), ("initial-only", false), ("none", false)]),
+        "inverted-colors" => one_of(&[("none", true), ("inverted", false)]),
+        "update" => one_of(&[("fast", true), ("slow", false), ("none", false)]),
+        "color-gamut" => one_of(&[("srgb", true), ("p3", false), ("rec2020", false)]),
+        "overflow-block" => match word {
+            "scroll" => Some(Feature::Paged(false)),
+            "paged" => Some(Feature::Paged(true)),
+            "none" => Some(Feature::Fixed(false)),
+            _ => None,
+        },
+        // There is nowhere to scroll to on paper.
+        "overflow-inline" => match word {
+            "scroll" => Some(Feature::Paged(false)),
+            "none" => Some(Feature::Paged(true)),
+            _ => None,
+        },
+        "grid" => one_of(&[("0", true), ("1", false)]),
+        "monochrome" => Some(Feature::Fixed(whole()? == 0)),
+        "min-color" | "color" => Some(Feature::Fixed(whole()? <= 8)),
+        _ => None,
+    }
 }
 
 fn quantity(name: &str) -> Option<Quantity> {
@@ -309,6 +351,14 @@ fn range(mut cursor: Cursor) -> Option<Feature> {
         let allowed = comparison(&mut cursor)?;
         cursor.skip_whitespace();
         limits.push((allowed, read_value(name, &mut cursor)?));
+    }
+    // With two of them, one has to be below and the other one above.
+    if let [(first, _), (second, _)] = &limits[..] {
+        let is = |allowed: &[Ordering], way| allowed.contains(&way);
+        let (less, more) = (Ordering::Less, Ordering::Greater);
+        if !(is(first, less) && is(second, more) || is(first, more) && is(second, less)) {
+            return None;
+        }
     }
     cursor.skip_whitespace();
     (cursor.is_empty() && !limits.is_empty()).then_some(Feature::Range(name, limits))

@@ -81,10 +81,8 @@ impl Transition {
     fn update(&self, cx: &mut Cx, object: Value, result: Result<Value, Value>) {
         self.cancel_timeout(cx);
         if let Err(reason) = result {
-            // Whoever does not handle this only has to hear of it once.
-            if is_pending(cx, self.ready) {
-                set_handled(cx, self.ready);
-            }
+            // The standard would not tell anyone of `ready`, but WPT's
+            // unhandled-rejection waits for all three.
             self.end(cx, object);
             reject(cx, self.updated, reason);
             reject(cx, self.ready, reason);

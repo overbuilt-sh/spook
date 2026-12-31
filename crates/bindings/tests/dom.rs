@@ -2318,6 +2318,34 @@ fn forms_have_controls_from_anywhere_in_order() {
 }
 
 #[test]
+fn collections_follow_all_that_changes_them() {
+    check(
+        "<form id=f><input id=a value=1><input id=b type=hidden></form><input id=c><label id=l>x</label>
+         <select id=s multiple><option id=o value=1><option></select><p id=p></p>",
+        &[
+            ("(globalThis.e = f.elements, globalThis.d = s.selectedOptions, e.length)", "2"),
+            (
+                "[...e].map((n, i) => (e[i].value = i, e[i].setAttribute('style', ''), e.length)).join('')",
+                "22",
+            ),
+            ("(c.setAttribute('form', 'f'), e.length)", "3"),
+            ("(b.type = 'image', e.length)", "2"),
+            ("(f.id = 'g', e.length)", "1"),
+            ("(p.append(g), g.append(c), c.removeAttribute('form'), e.length)", "2"),
+            ("(globalThis.t = a.labels, t.length)", "0"),
+            ("(l.htmlFor = 'a', t.length)", "1"),
+            ("(a.id = 'z', t.length)", "0"),
+            ("(o.selected = true, d.length)", "1"),
+            ("(o.selected = false, d.length)", "0"),
+            ("(o.setAttribute('value', 2), o.setAttribute('selected', ''), d.length)", "0"),
+            ("(globalThis.k = document.getElementsByClassName('k'), k.length)", "0"),
+            ("(p.className = 'k', k.length)", "1"),
+            ("(p.textContent = 'x', p.childNodes.length + e.length + document.forms.length)", "3"),
+        ],
+    );
+}
+
+#[test]
 fn pictures_find_what_is_in_them_by_id() {
     check(
         "<p id=a></p><svg id=s><g id=''><rect id=a></rect></g><rect name=b></rect><g id=b></g><g id=a></g></svg>",

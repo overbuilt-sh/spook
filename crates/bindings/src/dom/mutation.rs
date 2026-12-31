@@ -489,6 +489,10 @@ pub fn set_attr(cx: &mut Cx, element: NodeId, name: &str, value: &str) {
     set_attribute(cx, element, Attribute::new(name, value));
 }
 
+fn is_for_finding(namespace: Option<&str>, local: &str) -> bool {
+    namespace.is_some() || Document::is_for_finding(local)
+}
+
 /// Changes the attribute with the same namespace and local name, or adds one.
 pub fn set_attribute(cx: &mut Cx, element: NodeId, attribute: Attribute) {
     let (namespace, local) = (attribute.namespace.as_deref(), attribute.local_name());
@@ -501,7 +505,11 @@ pub fn set_attribute(cx: &mut Cx, element: NodeId, attribute: Attribute) {
             // Only the observers care, so nothing has to be looked at again.
             Some(attribute.value.clone())
         } else {
-            let Some(target) = document.element_mut(element) else { return };
+            let target = match is_for_finding(namespace, local) {
+                true => document.element_mut(element),
+                false => document.content_mut(element),
+            };
+            let Some(target) = target else { return };
             match known {
                 Some(known) => {
                     Some(std::mem::replace(&mut target.attributes[known].value, attribute.value.clone()))
@@ -526,8 +534,15 @@ pub fn remove_attribute(cx: &mut Cx, element: NodeId, namespace: Option<&str>, l
     observer::queue_attribute_record(cx, element, local, namespace, Some(&old));
     let is_it = |a: &Attribute| a.namespace.as_deref() == namespace && a.local_name() == local;
     super::attr::release(cx, element, namespace, local);
-    if let Some(target) = cx.world.document.borrow_mut().element_mut(element) {
-        target.attributes.retain(|a| !is_it(a));
+    {
+        let mut document = cx.world.document.borrow_mut();
+        let target = match is_for_finding(namespace, local) {
+            true => document.element_mut(element),
+            false => document.content_mut(element),
+        };
+        if let Some(target) = target {
+            target.attributes.retain(|a| !is_it(a));
+        }
     }
     changed(cx, element, namespace, local, Some(&old), None);
 }
@@ -682,6 +697,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, registry: Option<Registr
         extra.user_validity = false;
         extra.animated = None;
         extra.parser_inserted = false;
+        extra.explicitly_enabled = false;
         extra.holds_document = false;
     }
     if let NodeData::Attribute { owner, attribute } = &mut data

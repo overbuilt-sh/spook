@@ -1,5 +1,6 @@
 //! Transforms as text: <https://drafts.csswg.org/css-transforms-2/#serialization-of-the-computed-value>
 
+use super::parts::words;
 use super::{length, number, px};
 use crate::values::LengthPercentage;
 use crate::values::transform::{Matrix, Transform, is_flat};
@@ -38,18 +39,110 @@ pub fn single(transform: &Transform<LengthPercentage>) -> String {
         }
         Transform::Rotate(axis, angle) => {
             // Degrees that were written as such stay round.
-            let angle = format!("{}deg", number((angle.to_degrees() * 1e4).round() / 1e4));
-            match axis {
-                [0.0, 0.0, z] if *z > 0.0 => angle,
-                [x, 0.0, 0.0] if *x > 0.0 => format!("x {angle}"),
-                [0.0, y, 0.0] if *y > 0.0 => format!("y {angle}"),
-                [x, y, z] => format!("{} {} {} {angle}", number(*x), number(*y), number(*z)),
+            let turn =
+                |way: f32| format!("{}deg", number((angle.to_degrees() * way.signum() * 1e4).round() / 1e4));
+            match *axis {
+                [0.0, 0.0, z] if z != 0.0 => turn(z),
+                [x, 0.0, 0.0] if x != 0.0 => format!("x {}", turn(x)),
+                [0.0, y, 0.0] if y != 0.0 => format!("y {}", turn(y)),
+                [x, y, z] => format!("{} {} {} {}", number(x), number(y), number(z), turn(1.0)),
             }
         }
         Transform::Perspective(distance) => distance.as_ref().map_or_else(|| px(0.0), length),
         // Two different axes only have a matrix between them.
         _ => String::new(),
     }
+}
+
+/// The same as it was written, or `transform-origin`, with nothing in it that
+/// goes without saying.
+pub fn specified(name: &str, text: &str) -> String {
+    let mut parts: Vec<String> = words(text).into_iter().map(str::to_owned).collect();
+    match name {
+        "rotate" => return turned(&parts).unwrap_or_else(|| text.to_owned()),
+        "scale" => {
+            for part in &mut parts {
+                let percent = part.strip_suffix('%').and_then(|number| number.parse::<f32>().ok());
+                if let Some(percent) = percent {
+                    *part = number(percent / 100.0);
+                }
+            }
+            if parts.len() == 3 && parts[2] == "1" {
+                parts.pop();
+            }
+            if parts.len() == 2 && parts[0] == parts[1] {
+                parts.pop();
+            }
+        }
+        _ => {
+            for part in parts.iter_mut().filter(|part| *part == "0") {
+                *part = "0px".to_owned();
+            }
+        }
+    }
+    if name == "translate" {
+        for count in [3, 2] {
+            if parts.len() == count && parts[count - 1] == "0px" {
+                parts.pop();
+            }
+        }
+    }
+    if name == "transform-origin" {
+        let is_down = |part: &String| matches!(part.as_str(), "top" | "bottom");
+        let is_across = |part: &String| matches!(part.as_str(), "left" | "right");
+        if parts.len() == 1 {
+            parts.push("center".to_owned());
+        }
+        if is_down(&parts[0]) || is_across(&parts[1]) {
+            parts.swap(0, 1);
+        }
+    }
+    parts.join(" ")
+}
+
+/// A value of `rotate` with the axis first, by its name if it has one. `None`
+/// if it cannot be told which part is the angle.
+fn turned(parts: &[String]) -> Option<String> {
+    let (axis, angle) = match parts {
+        [axis @ .., angle]
+            if angle.ends_with(|c: char| c.is_ascii_alphabetic() || c == ')')
+                && axis.iter().all(|part| is_axis(part)) =>
+        {
+            (axis, angle)
+        }
+        [angle, axis @ ..] if axis.iter().all(|part| is_axis(part)) => (axis, angle),
+        _ => return None,
+    };
+    let named = |name: &str, is_back: bool| {
+        let angle = match angle.strip_prefix('-') {
+            _ if !is_back => angle.clone(),
+            // This has no other way to be written.
+            _ if angle.ends_with(')') => return None,
+            Some(forth) => forth.to_owned(),
+            None => format!("-{}", angle.trim_start_matches('+')),
+        };
+        Some(format!("{name}{angle}"))
+    };
+    let short = match axis {
+        [] => named("", false),
+        [name] if name == "z" => named("", false),
+        [name] => named(&format!("{name} "), false),
+        axis => {
+            let numbers: Vec<f32> = axis.iter().filter_map(|part| part.parse().ok()).collect();
+            match numbers[..] {
+                [x, 0.0, 0.0] if x != 0.0 => named("x ", x < 0.0),
+                [0.0, y, 0.0] if y != 0.0 => named("y ", y < 0.0),
+                [0.0, 0.0, z] if z != 0.0 => named("", z < 0.0),
+                _ => None,
+            }
+        }
+    };
+    Some(short.unwrap_or_else(|| format!("{} {angle}", axis.join(" "))))
+}
+
+/// Whether this names an axis or is one of the numbers of one.
+fn is_axis(part: &str) -> bool {
+    matches!(part, "x" | "y" | "z") || part.parse::<f32>().is_ok()
 }
 
 /// Transforms as the functions with these names, as far as those do. `None` if
@@ -99,4 +192,48 @@ fn function(transform: &Transform<LengthPercentage>, name: &str) -> Option<Strin
     };
     let name = if usual.is_empty() { name } else { usual };
     Some(format!("{name}({})", arguments.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::value_text;
+
+    #[test]
+    fn parts_that_say_nothing_are_left_out() {
+        for (name, value, text) in [
+            ("rotate", "none", "none"),
+            ("rotate", "400grad 100 200 300", "100 200 300 400grad"),
+            ("rotate", "0 0 0 400grad", "0 0 0 400grad"),
+            ("rotate", "400grad X", "x 400grad"),
+            ("rotate", "0.5 0 0 400grad", "x 400grad"),
+            ("rotate", "0 -1 0 400grad", "y -400grad"),
+            ("rotate", "0 0 -1 -40deg", "40deg"),
+            ("rotate", "40deg z", "40deg"),
+            ("rotate", "inherit", "inherit"),
+            ("scale", "1%", "0.01"),
+            ("scale", "100% 100% 1", "1"),
+            ("scale", "100 100 2", "100 100 2"),
+            ("scale", "-100 200 1", "-100 200"),
+            ("scale", "calc(200%) 3", "calc(200%) 3"),
+            ("translate", "0", "0px"),
+            ("translate", "100px 0px 0", "100px"),
+            ("translate", "100px 0%", "100px 0%"),
+            ("translate", "1px 0 3px", "1px 0px 3px"),
+            ("transform-origin", "left", "left center"),
+            ("transform-origin", "top", "center top"),
+            ("transform-origin", "center left 6px", "left center 6px"),
+            ("transform-origin", "bottom right", "right bottom"),
+            ("transform-origin", "0 0", "0px 0px"),
+            ("transform-origin", "unset", "unset"),
+            ("scroll-padding", "0 0 0 0", "0px"),
+            ("scroll-margin", "-1px 2px 3px 0", "-1px 2px 3px 0px"),
+            ("scroll-snap-align", "start start", "start"),
+            ("scroll-snap-align", "start end", "start end"),
+            ("scroll-snap-type", "x proximity", "x"),
+            ("scroll-snap-type", "both mandatory", "both mandatory"),
+        ] {
+            assert_eq!(value_text(name, value).as_deref(), Some(text), "{name}: {value}");
+        }
+        assert_eq!(value_text("translate", "1px 2px calc(3px + 3%)"), None);
+    }
 }

@@ -196,8 +196,11 @@ impl Image {
 
     pub fn natural_size(&self) -> Natural {
         match self {
-            Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
-            Self::Reel(reel) => Natural::exact(reel.still.width(), reel.still.height()),
+            Self::Bitmap(bitmap) => Natural::exact(bitmap.natural_size()[0], bitmap.natural_size()[1]),
+            Self::Reel(reel) => {
+                let [width, height] = reel.still.natural_size();
+                Natural::exact(width, height)
+            }
             Self::Vector(vector) => vector.natural_size(),
             Self::Awaited([width, height]) => Natural::exact(*width as f32, *height as f32),
             Self::Held(_, [width, height]) => Natural::exact(*width, *height),

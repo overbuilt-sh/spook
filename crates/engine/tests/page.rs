@@ -1623,6 +1623,15 @@ fn text_is_shaped_across_the_edges_of_elements() {
     assert_eq!(places("a<bdi class=s>a</bdi>"), "40-80");
     assert_eq!(places("a<span class=s style='font-size:20px'>a</span>"), "40-60");
     assert_eq!(places("a<span class=s> a</span>").split('-').next(), Some("40"));
+    // In text that goes to the left, the next box is to the left as well, so
+    // only what is at its right is between.
+    let mut turned = |side: &str| {
+        places(&format!(
+            "<span class=s style='unicode-bidi:bidi-override;direction:rtl'>a\
+             <span style='direction:ltr;padding-{side}:1px'>a</span></span>"
+        ))
+    };
+    assert_eq!([turned("right"), turned("left")], ["0-81", "0-61"]);
     // Both have a part of the glyph, but it cannot have two colors.
     assert_eq!(places("0<span class=s>0</span>"), "20-40");
     assert_eq!(places("0<span class=s style='color:red'>0</span>"), "40-80");
@@ -1711,6 +1720,12 @@ fn lines_on_text_start_and_end_elsewhere() {
     let block = "<p class=d>aaaa<br>aaaa</p>";
     assert_eq!(lines("10px -10px", block), [Some((30, 100, 70)), Some((20, 110, 90))]);
     assert_eq!(lines("10px -10px", "<p dir=rtl><u class=d>aaaa</u></p>")[0], Some((10, 90, 80)));
+    // Each block of text in the box has a start and an end.
+    let blocks = "<section class=d><p>aaaa</p><p>aaaa</p></section>";
+    assert_eq!(lines("10px", blocks), [Some((30, 90, 60)); 2]);
+    // What is left of a space is not at the end.
+    let spaced = "<p class=d><span style='padding-right:20px'>aa</span> </p>";
+    assert_eq!(lines("0 5px", spaced)[0], Some((20, 55, 35)));
     // Those of an element further out go on.
     let nested = "<p class=d style='text-decoration-inset:0'><u class=d>aaaa</u></p>";
     assert_eq!(lines("30px", nested)[0], Some((20, 100, 80)));
@@ -4205,6 +4220,41 @@ fn sticky_reveal_checks_scroll_margin_against_the_padded_port() {
         let position = "[panel.scrollTop,wrap.scrollTop,bar.getBoundingClientRect().top].join()";
         assert_eq!(page.evaluate(position).unwrap(), "26,104,100", "{behavior}");
     }
+}
+
+#[test]
+fn text_that_is_seen_stays_where_it_is() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0; height: 4000px; width: 200px; font-size: 100px; line-height: 100px }
+         i { display: inline-block }</style><p style='margin:0'>abc <b>def</b> ghi</p><span id=s><i>a</i><br><br><i>b</i></span>",
+        None,
+    );
+    let script =
+        "p = document.querySelector('p'); scrollTo(0, 150); p.firstChild.data = 'abcd efg '; scrollY";
+    assert_eq!(page.evaluate(script).unwrap(), "250");
+    // What was in the box is gone, but the box is not.
+    let script = "p.before(document.createElement('hr')); p.textContent = 'x'; scrollY > 250";
+    assert_eq!(page.evaluate(script).unwrap(), "true");
+    let script = "p.previousSibling.remove(); p.remove(); scrollTo(0, 150); s.firstChild.style.lineHeight = '150px'; scrollY";
+    assert_eq!(page.evaluate(script).unwrap(), "200");
+}
+
+#[test]
+fn boxes_that_leave_the_flow_do_not_scroll_the_page() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } main { height: 4000px; overflow: hidden }
+         #a { height: 50px; width: 9px } #c { height: 400px }</style>
+         <main><div id=a></div><div id=b></div><div id=c></div></main>",
+        None,
+    );
+    let script = "const run = (from, to) => {
+            a.style.position = from; b.style.height = 0; scrollTo(0, 200); scrollY;
+            a.style.position = to; b.style.height = '25px'; return scrollY;
+        };
+        [run('static', 'fixed'), run('fixed', 'static'), run('static', 'relative'), run('fixed', 'absolute')].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "200,200,225,225");
 }
 
 #[test]

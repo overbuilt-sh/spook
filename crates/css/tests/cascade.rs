@@ -321,6 +321,31 @@ fn math_is_written_back_in_few_terms() {
 }
 
 #[test]
+fn transforms_and_scroll_padding_are_computed() {
+    let style = style_of(
+        "p { font-size: 40px; rotate: 0 -2 0 400grad; scale: calc(200%) calc(300% * sign(1em - 1px)); scroll-padding-top: calc(10px - 0.5em) }",
+        "<p id=t>",
+    );
+    assert_eq!(style.value_text("rotate").as_deref(), Some("y -360deg"));
+    assert_eq!(style.value_text("scale").as_deref(), Some("2 3"));
+    assert_eq!(style.value_text("scroll-padding-top").as_deref(), Some("0px"));
+}
+
+#[test]
+fn radii_of_a_side_go_to_its_corners() {
+    let css = "p { border-bottom-radius: 1px 2px / 3px }
+               i { direction: rtl; border-block-start-radius: 1px 2px / 3px }";
+    let style = style_of(css, "<p id=t>");
+    assert_eq!(style.value_text("border-radius").as_deref(), Some("0px 0px 3px 1px / 0px 0px 3px 2px"));
+    assert_eq!(style.value_text("border-bottom-radius").as_deref(), Some("1px 2px / 3px"));
+    assert_eq!(style.value_text("border-right-radius").as_deref(), Some("0px / 3px"));
+    let style = style_of(css, "<i id=t>");
+    assert_eq!(style.value_text("border-top-right-radius").as_deref(), Some("1px 2px"));
+    assert_eq!(style.value_text("border-top-left-radius").as_deref(), Some("3px"));
+    assert_eq!(style.value_text("border-block-start-radius").as_deref(), Some("1px 2px / 3px"));
+}
+
+#[test]
 fn computed_colors_keep_their_space() {
     for (value, right) in [
         ("lab(50% 50% -20% / 50%)", "lab(50 62.5 -25 / 0.5)"),
@@ -347,6 +372,11 @@ fn computed_colors_keep_their_space() {
     let style = style_of(&format!("#t {{ color: {color} }}"), "<p id=t>");
     assert_eq!(style.value_text("color").as_deref(), Some("color(srgb 1.6 0.8 1.4)"));
     assert_eq!(Color::from_css("lab(none 50 50)"), Color::from_css("lab(0 50 50)"));
+    // Without another alpha there is no point in this.
+    assert!(Color::from_css("alpha(from red / 1)").is_some());
+    for wrong in ["alpha(from red)", "alpha(from red /)", "alpha(from alpha(from red) / 0.5)"] {
+        assert_eq!(Color::from_css(wrong), None, "{wrong}");
+    }
 }
 
 #[test]
@@ -445,7 +475,10 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
             // Scripts do not hear of what is only part of the native look.
             assert_eq!((is_round(css, html), radius(css, html).as_str()), (true, "0px"), "{html} {css}");
         }
-        for css in ["appearance: none", "appearance: menulist-button", "border-top-left-radius: 0"] {
+        // Only a list that opens looks different with `menulist-button`.
+        let is_plain = html.contains("select");
+        assert_eq!(is_round("appearance: menulist-button", html), !is_plain, "{html}");
+        for css in ["appearance: none", "border-top-left-radius: 0"] {
             let corners = styled(css, html).border_radius.clone();
             assert!(corners.iter().flatten().all(|length| length.resolve(0.0) == 0.0), "{html} {css}");
         }
@@ -462,6 +495,20 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
     let list = styled("appearance: none; appearance: menulist-button", "<select id=t></select>");
     assert_eq!(list.value_text("appearance").as_deref(), Some("menulist-button"));
     assert!(list.appearance);
+    assert!(is_round("appearance: menulist-button", "<select id=t multiple></select>"));
+}
+
+#[test]
+fn lists_keep_their_rows_without_the_styles_of_the_page() {
+    let look = |css: &str| {
+        let style = style_of(&format!("#t {{ {css} }}"), "<select id=t size=3></select>");
+        ["height", "padding-right", "overflow-y"].map(|name| style.value_text(name).unwrap())
+    };
+    let own = look("");
+    assert_eq!(own[1..], ["6px", "auto"]);
+    assert_eq!(look("height: 5px; padding: 0; overflow: hidden"), ["5px", "0px", "hidden"]);
+    assert_eq!(look("height: 5px; padding: 0; overflow: hidden; all: revert"), own);
+    assert_eq!(look("height: auto")[0], "auto");
 }
 
 #[test]
@@ -1000,6 +1047,20 @@ fn media_queries() {
     assert_eq!(color("not ((min-width:1px) and (max-height:10px))"), GREEN);
     assert_eq!(color("(orientation:landscape) and (min-aspect-ratio:4/3)"), GREEN);
     assert_eq!(color("(prefers-color-scheme:dark)"), RED);
+    // What a feature cannot be is unknown, which `not` does not make true.
+    for query in
+        ["scripting: 0", "update: 10px", "hover: maybe", "orientation: up", "inverted-colors: none 1"]
+    {
+        assert_eq!(color(&format!("({query})")), RED, "{query}");
+        assert_eq!(color(&format!("not ({query})")), RED, "{query}");
+    }
+    for query in ["scripting: none", "update: slow", "prefers-contrast: less", "overflow-block: paged"] {
+        assert_eq!(color(&format!("not ({query})")), GREEN, "{query}");
+    }
+    assert_eq!(color("(overflow-block: scroll) and (overflow-inline: scroll)"), GREEN);
+    assert_eq!(color("(0px < width = 800px)"), RED);
+    assert_eq!(color("(1000px > width > 0px)"), GREEN);
+    assert_eq!(color("not (0px < width > 0px)"), RED);
 }
 
 #[test]
@@ -1752,6 +1813,8 @@ fn svg_attributes_are_weaker_than_any_rule() {
     assert_eq!(style.svg.length(SvgProperty::StrokeWidth, 0.0), Some(4.0));
     let style = style_of("* { r: 7px }", page);
     assert_eq!(style.svg.length(SvgProperty::R, 0.0), Some(7.0));
+    let adjusted = "<svg><text id=t font-size-adjust=0.5></text></svg>";
+    assert_eq!(style_of("", adjusted).value_text("font-size-adjust").as_deref(), Some("0.5"));
 }
 
 #[test]

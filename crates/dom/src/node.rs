@@ -238,6 +238,9 @@ pub struct Extra {
     /// Whether the parser of its document made this `<script>`, `<link>` or
     /// `<style>`, and so decides when a script runs.
     pub parser_inserted: bool,
+    /// Whether this `<link>` was disabled once and no longer is, so its style
+    /// sheet applies even if it is an alternate one.
+    pub explicitly_enabled: bool,
     /// Whether its tag had two attributes of the same name.
     pub had_duplicates: bool,
     /// Whether scripts were told that this `<details>` is open.

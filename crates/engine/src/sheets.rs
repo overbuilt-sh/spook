@@ -51,9 +51,14 @@ struct Source {
     referrer_policy: ReferrerPolicy,
     /// Whether the document is in quirks mode.
     is_lax: bool,
-    /// Whether it is another look for the page, which only applies once a
-    /// script chooses it.
+    /// The look of the page that it is part of, if only of one.
+    title: String,
+    /// Whether that is not the one that the page has at first.
     is_alternate: bool,
+    /// Whether it applies whatever look the page has.
+    is_enabled: bool,
+    /// Whether it only applies once a script chooses it.
+    is_off: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -125,7 +130,7 @@ impl Source {
             (Content::External(_), Content::External(_)) => self.href == now.href,
             _ => false,
         };
-        let rest = |s: &Self| (s.cors, s.referrer_policy, s.is_lax, s.is_alternate);
+        let rest = |s: &Self| (s.cors, s.referrer_policy, s.is_lax, s.is_alternate, s.is_enabled);
         let is_same = self.nonce == now.nonce && self.integrity == now.integrity;
         content && is_same && rest(self) == rest(now)
     }
@@ -155,7 +160,7 @@ impl Source {
                     integrity: self.integrity.clone(),
                     referrer_policy: self.referrer_policy,
                     blocks_rendering: loading.blocks_for.is_some(),
-                    can_wait: self.is_alternate,
+                    can_wait: self.is_off,
                     ..loading.network.request(url.clone())
                 };
                 let loading = &Loading { is_lax: self.is_lax, ..loading.clone() };
@@ -210,7 +215,11 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>, encoding: Encodin
                 cors: element.attr("crossorigin").map(spook_bindings::credentials),
                 referrer_policy: ReferrerPolicy::from_name(&attr("referrerpolicy")).unwrap_or_default(),
                 is_lax,
+                // Shadow trees have no looks to choose from.
+                title: if shadow_of(document, node).is_none() { attr("title") } else { String::new() },
                 is_alternate: element.name == "link" && !is_external(element),
+                is_enabled: element.extra.as_ref().is_some_and(|extra| extra.explicitly_enabled),
+                is_off: false,
             };
             found.push((node, source));
         }
@@ -241,20 +250,38 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>, encoding: 
         cors: None,
         referrer_policy: ReferrerPolicy::Unset,
         is_lax: false,
+        title: element.attr("title").unwrap_or("").to_owned(),
         is_alternate: false,
+        is_enabled: false,
+        is_off: false,
     })
+}
+
+/// Finds out which sheets do not apply. `preferred` is the look of the page,
+/// which the first sheet with a title decides:
+/// <https://drafts.csswg.org/cssom/#add-a-css-style-sheet>
+fn choose(sources: &mut [(NodeId, Source)], preferred: &mut String) {
+    if preferred.is_empty() {
+        let mut titles = sources.iter().filter(|(_, s)| !s.is_alternate).map(|(_, source)| &source.title);
+        *preferred = titles.find(|title| !title.is_empty()).cloned().unwrap_or_default();
+    }
+    for (_, source) in sources {
+        let is_other = if source.title.is_empty() { source.is_alternate } else { source.title != *preferred };
+        source.is_off = is_other && !source.is_enabled;
+    }
 }
 
 /// The style sheets that are part of a document itself.
 pub fn inline(document: &Document) -> Vec<Rc<Stylesheet>> {
-    let texts =
-        find(document, document.root(), None, Encoding::Utf8).into_iter().filter_map(|(_, source)| {
-            let Content::Inline(css) = source.content else { return None };
-            Some(wrap(
-                vec![StyleText { css, base: None, referrer: None, is_readable: true }],
-                &[media_rule(&source.media)],
-            ))
-        });
+    let mut sources = find(document, document.root(), None, Encoding::Utf8);
+    choose(&mut sources, &mut String::new());
+    let texts = sources.into_iter().filter(|(_, source)| !source.is_off).filter_map(|(_, source)| {
+        let Content::Inline(css) = source.content else { return None };
+        Some(wrap(
+            vec![StyleText { css, base: None, referrer: None, is_readable: true }],
+            &[media_rule(&source.media)],
+        ))
+    });
     texts.flatten().map(|text| parse_stylesheet(&text.css).into()).collect()
 }
 
@@ -267,8 +294,9 @@ pub fn gather(
 ) -> Vec<LoadedSheet> {
     let loading = loading(network.clone(), encoding);
     let mut sources = find(document, document.root(), base, encoding);
+    choose(&mut sources, &mut String::new());
     // Without scripts, nobody chooses them.
-    sources.retain(|(_, source)| !source.is_alternate);
+    sources.retain(|(_, source)| !source.is_off);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
             .into_iter()
@@ -348,7 +376,7 @@ impl Sheet {
         let State::Ready { rules, .. } = &sheet.state else { return None };
         match &sheet.script {
             Some(script) if script.is_changed() => Some(script.parsed()),
-            _ if sheet.source.is_alternate => None,
+            _ if sheet.source.is_off => None,
             _ => Some(rules.clone()),
         }
     }
@@ -369,6 +397,8 @@ pub struct Sheets {
     adopted: Vec<(NodeId, Vec<Rc<ScriptSheet>>)>,
     /// The custom properties that scripts registered.
     registrations: Vec<Rc<Registration>>,
+    /// The title of the sheets that apply, besides those without one.
+    preferred: String,
     loading: Loading,
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
@@ -387,6 +417,8 @@ impl Sheets {
         signal: Arc<Signal>,
         parsed: Rc<ParsedSheets>,
     ) -> Self {
+        let mut titles = loaded.iter().map(|sheet| &sheet.source.title);
+        let preferred = titles.find(|title| !title.is_empty()).cloned().unwrap_or_default();
         let sheets = loaded
             .into_iter()
             .map(|LoadedSheet { node, around, shadow, source, loaded }| Sheet {
@@ -398,6 +430,7 @@ impl Sheets {
             sheets,
             adopted: Vec::new(),
             registrations: Vec::new(),
+            preferred,
             loading: loading(network, encoding),
             signal,
             parsed,
@@ -424,7 +457,9 @@ impl Sheets {
     ) {
         let mut old = std::mem::take(&mut self.sheets);
         let mut changed = false;
-        for (node, source) in find(document, root, base, self.loading.encoding) {
+        let mut sources = find(document, root, base, self.loading.encoding);
+        choose(&mut sources, &mut self.preferred);
+        for (node, source) in sources {
             let shadow = shadow_of(document, node);
             let is_still = |sheet: &Sheet| {
                 let is_it = (sheet.node, sheet.shadow) == (node, shadow) && !sheet.is_stale;
@@ -501,7 +536,7 @@ impl Sheets {
                 let (source, signal) = (source.clone(), self.signal.clone());
                 let blocks_for = spook_bindings::blocks_rendering(document, node)
                     .then(&viewport)
-                    .filter(|viewport| !source.is_alternate && media_matches(&source.media, *viewport));
+                    .filter(|viewport| !source.is_off && media_matches(&source.media, *viewport));
                 let loading = Loading { blocks_for, ..self.loading.clone() };
                 let task = move || {
                     if sender.send(source.load(&loading)).is_ok() {
@@ -564,7 +599,7 @@ impl Sheets {
     }
 
     fn has_loading(&self, viewport: impl FnOnce() -> Viewport, counts: impl Fn(&Sheet) -> bool) -> bool {
-        let is_loading = |s: &&Sheet| s.is_loading() && !s.source.is_alternate && counts(s);
+        let is_loading = |s: &&Sheet| s.is_loading() && !s.source.is_off && counts(s);
         let mut loading = self.sheets.iter().filter(is_loading).peekable();
         if loading.peek().is_none() {
             return false;
@@ -603,7 +638,7 @@ impl Sheets {
             let imported = rules.split_last().map_or(&[][..], |(_, imported)| imported).into();
             let media = source.media.clone();
             let script = ScriptSheet::loaded(text.into(), media, base, address, is_readable, imported);
-            if source.is_alternate {
+            if source.is_off {
                 script.disable();
             }
             script

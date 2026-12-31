@@ -39,7 +39,7 @@ pub fn indeterminate(document: &Document, node: NodeId) -> bool {
 /// A direct assignment or activation dirties only that control. A peer
 /// unchecked by the group can still follow its own checked attribute.
 pub fn set_checked(document: &mut Document, node: NodeId, checked: bool) {
-    let Some(element) = document.element_mut(node) else { return };
+    let Some(element) = document.content_mut(node) else { return };
     let extra = element.extra_mut();
     extra.checked = Some(checked);
     extra.dirty_checked = true;
@@ -54,7 +54,7 @@ pub fn enforce(document: &mut Document, node: NodeId) {
     }
     for other in group(document, node) {
         if document.element(other).is_some_and(Element::is_checked)
-            && let Some(element) = document.element_mut(other)
+            && let Some(element) = document.content_mut(other)
         {
             element.extra_mut().checked = Some(false);
         }
@@ -88,7 +88,7 @@ pub fn attribute_changed(
         if old.is_some() == new.is_some() || element.extra.as_ref().is_some_and(|e| e.dirty_checked) {
             return;
         }
-        if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
+        if let Some(extra) = document.content_mut(node).and_then(|e| e.extra.as_deref_mut()) {
             extra.checked = None;
         }
     } else if attribute == "type" && is_radio(element) {

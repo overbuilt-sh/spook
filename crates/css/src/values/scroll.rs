@@ -381,7 +381,11 @@ impl ScrollStyle {
                 *self.margin.side(side) = length(given)
             }
             (_, Value::Length(given)) if let Some(side) = part.padding() => {
-                *self.padding.side(side) = Some(length(given));
+                // Only a calculation can be less than nothing.
+                *self.padding.side(side) = Some(match length(given) {
+                    LengthPercentage::Px(n) => LengthPercentage::Px(n.max(0.0)),
+                    other => other,
+                });
             }
             (_, Value::Auto) if let Some(side) = part.padding() => *self.padding.side(side) = None,
             (_, Value::Scroll(ScrollValue::Overscroll(value))) => {

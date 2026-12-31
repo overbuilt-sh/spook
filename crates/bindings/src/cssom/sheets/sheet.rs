@@ -297,7 +297,13 @@ pub const STYLE_SHEET: Interface = interface("StyleSheet").members(&[
     Get("parentStyleSheet", |_| Ok(Value::Null)),
     Get("title", |cx| {
         let state = cx.state::<SheetObject>()?;
-        let title = cx.node_of(state.owner).and_then(|node| crate::dom::mutation::attr(cx, node, "title"));
+        // Those in shadow trees have none.
+        let is_in_page = |node: &NodeId| {
+            let document = cx.world.document.borrow();
+            document.host(document.root_of(*node)).is_none()
+        };
+        let node = cx.node_of(state.owner).filter(is_in_page);
+        let title = node.and_then(|node| crate::dom::mutation::attr(cx, node, "title"));
         cx.nullable(title.as_deref().filter(|title| !title.is_empty()))
     }),
     Attr("media", lists::media, lists::set_media),

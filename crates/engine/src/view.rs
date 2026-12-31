@@ -63,7 +63,7 @@ use spook_css::svg::SvgProperty;
 use spook_css::{
     Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
-    join_sides, media_matches, side_names,
+    join_values, media_matches, side_names,
 };
 use spook_dom::{Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -1414,7 +1414,7 @@ impl View {
             laid.follow(old);
         }
         if !laid.is_print {
-            self.stay(&laid);
+            self.stay(&laid, &pending.strayed);
             if self.is_at_rest() {
                 // The old offset identifies the snapped box, even when the new
                 // page is too short to scroll that far.
@@ -2381,8 +2381,9 @@ impl View {
         self.signal.wake();
     }
 
-    /// Scrolls along with what is seen if a new layout moves that.
-    fn stay(&self, new: &Laid) {
+    /// Scrolls along with what is seen if a new layout moves that. Elements in
+    /// `strayed` left the flow or came into it.
+    fn stay(&self, new: &Laid, strayed: &[NodeId]) {
         let old = self.laid.borrow();
         let Some(old) = old.as_ref().filter(|old| !old.is_print) else { return };
         let document = self.document.borrow();
@@ -2400,6 +2401,12 @@ impl View {
             // Re-snapping owns these offsets. Avoid looking up an anchor in
             // either layout when its adjustment would be discarded.
             if snaps.is_some() {
+                continue;
+            }
+            // Pages do that to what they place themselves once it is scrolled.
+            let is_inside =
+                |id: &NodeId| node.is_none_or(|node| document.flat_ancestors(*id).any(|id| id == node));
+            if strayed.iter().any(is_inside) {
                 continue;
             }
             let Some(by) = anchor::moved([old, new], &document, node, offset, [width, height], &style_of)
@@ -4704,7 +4711,7 @@ impl Embedder for View {
         if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
             let values: Option<_> =
                 sides.iter().map(|side| self.computed_value(node, pseudo, side)).collect();
-            return values.map(join_sides);
+            return values.map(|values| join_values(property, values));
         }
         let property = &*style.placed_name(property);
         if let Some(pseudo) = pseudo {
@@ -4796,7 +4803,7 @@ impl Embedder for View {
         let style = self.style_of(node)?.without_zoom();
         if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
             let values: Option<_> = sides.iter().map(|side| self.computed_style_text(node, side)).collect();
-            return values.map(join_sides);
+            return values.map(|values| join_values(property, values));
         }
         let property = &*style.placed_name(property);
         if property == "transform"
@@ -5101,8 +5108,7 @@ impl Embedder for View {
             Image::Bitmap(_) | Image::Reel(_) => {
                 let bitmap = image.still()?;
                 let picture = surface::Picture::of(bitmap);
-                let size = picture.size().map(f64::from);
-                (picture, size)
+                (picture, bitmap.natural_size().map(f64::from))
             }
             Image::Vector(vector) => vector.pixels(scale)?,
             Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited(_) | Image::Held(..) => {

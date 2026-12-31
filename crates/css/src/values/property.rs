@@ -691,6 +691,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         }
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
+        _ if matches!(targets[0], Longhand::BorderRadius(_)) && targets.len() == 2 => {
+            side_radii(cursor, &targets)
+        }
         "corner-shape" => sides(cursor, Longhand::CornerShape, corner_shape),
         _ if matches!(targets[0], Longhand::CornerShape(_)) && targets.len() == 2 => {
             start_and_end(cursor, &targets, corner_shape)
@@ -1115,6 +1118,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "border-top-right-radius" => vec![Longhand::BorderRadius(1)],
         "border-bottom-right-radius" => vec![Longhand::BorderRadius(2)],
         "border-bottom-left-radius" => vec![Longhand::BorderRadius(3)],
+        _ if let Some(indices) = corners::side_radii(name) => {
+            indices.iter().copied().map(Longhand::BorderRadius).collect()
+        }
         _ if name.starts_with("corner-") => {
             if let Some(indices) = corners::shape_indices(name) {
                 indices.iter().copied().map(Longhand::CornerShape).collect()
@@ -2098,6 +2104,22 @@ pub(super) fn corner_radii(mut cursor: Cursor) -> Option<[[Length; 2]; 4]> {
 fn border_radius(cursor: Cursor) -> Parsed {
     let radii = corner_radii(cursor)?.into_iter().enumerate();
     Some(radii.map(|(i, [h, v])| (Longhand::BorderRadius(i as u8), Value::Radius(h, v))).collect())
+}
+
+/// `1px 2px / 3px`: one corner, then the other one. Each has a horizontal and
+/// a vertical radius.
+fn side_radii(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
+    let corner = |mut cursor: Cursor| {
+        cursor.trim();
+        let across = radius(&mut cursor)?;
+        cursor.skip_whitespace();
+        let down = if cursor.is_empty() { across.clone() } else { radius(&mut cursor)? };
+        cursor.skip_whitespace();
+        cursor.is_empty().then_some(Value::Radius(across, down))
+    };
+    let first = corner(cursor.take_until(|t| *t == Token::Delim('/')))?;
+    let second = if cursor.next().is_some() { corner(cursor)? } else { first.clone() };
+    Some(vec![(targets[0], first), (targets[1], second)])
 }
 
 /// The superellipse parameter, including its two limiting shapes.

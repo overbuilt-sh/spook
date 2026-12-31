@@ -154,6 +154,11 @@ fn containers_compare_computed_values() {
         ("--a: 1em", false),
         ("--a", true),
         ("--a: initial", false),
+        // Random choices are only for elements.
+        ("--a: random-item(--b, 20px, 20px)", false),
+        ("--a = random-item(--b, 20px, 20px)", false),
+        ("random-item(--b, 20px, 20px) = random-item(--b, 20px, 20px)", false),
+        ("--none: random-item(--b, 20px, 20px)", false),
     ] {
         let css = format!(
             "{own} #p {{ font-size: 10px; --a: 2em }} @container style({query}) {{ #t {{ width: 1px }} }}"

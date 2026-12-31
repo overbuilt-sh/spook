@@ -23,6 +23,16 @@ struct Piece {
     to: f32,
 }
 
+/// Text whose lines share a start and an end. A box that is not on a line hands
+/// its decoration to each block of text in it, which all have their own. Blocks
+/// that go on in the next column are told by their element.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Group {
+    owner: NodeId,
+    index: usize,
+    block: Option<Result<NodeId, *const Fragment>>,
+}
+
 /// What a box has on one line of text.
 struct Line {
     /// The block around it, and where the line is in there.
@@ -48,7 +58,7 @@ struct Owner {
 
 #[derive(Default)]
 struct Walk<'a> {
-    found: HashMap<(NodeId, usize), Decorated<'a>>,
+    found: HashMap<Group, Decorated<'a>>,
     owners: Vec<Option<(Owner, &'a ComputedStyle)>>,
 }
 
@@ -56,15 +66,15 @@ pub fn spans(root: &Fragment) -> Spans {
     let mut walk = Walk::default();
     walk.enter(root, [0.0; 2], root);
     let mut spans = Spans::new();
-    for ((_, index), decorated) in &walk.found {
-        decorated.place(*index, &mut spans);
+    for (group, decorated) in &walk.found {
+        decorated.place(group.index, &mut spans);
     }
     spans
 }
 
 impl<'a> Walk<'a> {
     /// `block` is the innermost box around it that is not on a line.
-    fn enter(&mut self, fragment: &'a Fragment, [x, y]: [f32; 2], block: *const Fragment) {
+    fn enter(&mut self, fragment: &'a Fragment, [x, y]: [f32; 2], block: &'a Fragment) {
         let rect = fragment.rect.translate(x, y);
         let style = &*fragment.style;
         // Where it is along its line.
@@ -74,8 +84,9 @@ impl<'a> Walk<'a> {
             _ => (rect.y, rect.height),
         };
         let count = style.decorations.as_ref().map_or(0, |list| list.len());
-        if let FragmentContent::Text { lines, .. } = &fragment.content {
-            let Some(lines) = lines else { return };
+        if let FragmentContent::Text { lines, text, .. } = &fragment.content {
+            // Nothing is left of spaces at the end of a line.
+            let Some(lines) = lines.as_ref().filter(|_| !text.is_empty()) else { return };
             let all = lines.below.iter().chain(&lines.overlines).chain(&lines.above);
             let mut known = None;
             for index in all.filter_map(|line| line.inset) {
@@ -83,9 +94,11 @@ impl<'a> Walk<'a> {
                     continue;
                 }
                 let Some((owner, own)) = self.owners.get(index).copied().flatten() else { continue };
-                let found = self.found.entry((owner.node, index));
+                let around = block.node.ok_or(std::ptr::from_ref(block));
+                let group = Group { owner: owner.node, index, block: owner.part.is_none().then_some(around) };
+                let found = self.found.entry(group);
                 let found = found.or_insert_with(|| Decorated { style: own, lines: Vec::new() });
-                let key = (block, lines.line.to_bits());
+                let key = (std::ptr::from_ref(block), lines.line.to_bits());
                 let at = found.lines.iter().rposition(|line| line.key == key).unwrap_or_else(|| {
                     found.lines.push(Line { key, pieces: Vec::new(), boxes: Vec::new() });
                     found.lines.len() - 1

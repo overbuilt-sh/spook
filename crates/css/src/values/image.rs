@@ -5,7 +5,7 @@ use super::color::{interpolation, parse_any};
 use super::color_space::{AnyColor, HueMethod, Space};
 use super::content::url;
 use super::link;
-use super::property::{keyword, length, non_negative_length, number};
+use super::property::{keyword, length, non_negative_length};
 use super::{Color, Length};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -556,13 +556,4 @@ pub fn offset(cursor: &mut Cursor, near: &str, far: &str) -> Option<Length> {
         return Some(if percent > 0.0 { from_end(length) } else { length });
     }
     Some(Length::Percent(percent))
-}
-
-/// A number, or a percentage as a fraction.
-pub fn fraction(cursor: &mut Cursor) -> Option<f32> {
-    if let Some(Token::Percentage(percent)) = cursor.peek() {
-        cursor.next();
-        return Some(percent / 100.0);
-    }
-    number(cursor)
 }

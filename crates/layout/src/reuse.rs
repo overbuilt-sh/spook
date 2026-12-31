@@ -64,6 +64,8 @@ pub struct Pending {
     pub moves: bool,
     /// Whether pictures loaded, which may give them another size.
     pub pictures: bool,
+    /// Elements that left the flow or came into it.
+    pub strayed: Vec<NodeId>,
 }
 
 impl Pending {
@@ -79,6 +81,10 @@ impl Pending {
                 continue;
             }
             self.insert(document, *id);
+            if old.zip(new).is_some_and(|(old, new)| old.position.leaves_flow() != new.position.leaves_flow())
+            {
+                self.strayed.push(*id);
+            }
             self.moves = self.moves || !old.zip(new).is_some_and(|(old, new)| old.takes_same_room(new));
         }
         for id in changes.children.iter().chain(&changes.elements) {

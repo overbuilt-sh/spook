@@ -9,6 +9,7 @@ mod brush;
 mod canvas;
 mod contents;
 mod damage;
+mod density;
 mod display_list;
 pub mod effects;
 mod filter;

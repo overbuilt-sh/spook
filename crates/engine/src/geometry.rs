@@ -303,24 +303,48 @@ pub fn path<'a>(
     ancestors: &HashSet<NodeId>,
     node: NodeId,
 ) -> Option<Vec<Located<'a>>> {
+    let is_it = |fragment: &Fragment| fragment.node == Some(node) && is_own_box(fragment);
+    path_to(root, movers, ancestors, &is_it)
+}
+
+/// The first piece of a text, which `ancestors` have to be around.
+pub fn locate_text<'a>(
+    root: &'a Fragment,
+    movers: &Tree,
+    ancestors: &HashSet<NodeId>,
+    node: NodeId,
+) -> Option<Located<'a>> {
+    let is_it = |fragment: &Fragment| match &fragment.content {
+        FragmentContent::Text { origin: Some(origin), .. } => origin.node == node,
+        _ => false,
+    };
+    path_to(root, movers, ancestors, &is_it)?.pop()
+}
+
+fn path_to<'a>(
+    root: &'a Fragment,
+    movers: &Tree,
+    ancestors: &HashSet<NodeId>,
+    is_it: &dyn Fn(&Fragment) -> bool,
+) -> Option<Vec<Located<'a>>> {
     fn search<'a>(
         fragment: &'a Fragment,
         movers: &Tree,
         ancestors: &HashSet<NodeId>,
-        node: NodeId,
+        is_it: &dyn Fn(&Fragment) -> bool,
         mut around: Around,
         path: &mut Vec<Located<'a>>,
     ) -> bool {
         let link = around.enter(movers, fragment);
         path.push((fragment, around.matrix, link));
-        if fragment.node == Some(node) && is_own_box(fragment) {
+        if is_it(fragment) {
             return true;
         }
         let outer = around.links;
         let inside = outer.inside(movers, fragment, link);
         for child in fragment.children.iter().filter(|child| leads(child, ancestors)) {
             around.links = inside.of_child(outer, fragment, link, child);
-            if search(child, movers, ancestors, node, around, path) {
+            if search(child, movers, ancestors, is_it, around, path) {
                 return true;
             }
         }
@@ -328,7 +352,7 @@ pub fn path<'a>(
         false
     }
     let mut path = Vec::new();
-    search(root, movers, ancestors, node, Around::default(), &mut path).then_some(path)
+    search(root, movers, ancestors, is_it, Around::default(), &mut path).then_some(path)
 }
 
 /// One transform after another.

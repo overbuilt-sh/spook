@@ -227,25 +227,19 @@ fn function(name: &str, mut body: Cursor, current: Option<Color>, depth: usize) 
 
 /// `alpha(from red / 0.5)`: <https://drafts.csswg.org/css-color-5/#relative-alpha>
 fn with_alpha(origin: AnyColor, mut body: Cursor) -> Option<AnyColor> {
-    let mut alpha = origin.alpha;
-    if !body.is_empty() {
-        if !body.eat(&Token::Delim('/')) {
-            return None;
-        }
-        body.skip_whitespace();
-        let own = |token: &Token| match token {
-            Token::Ident(word) if word.eq_ignore_ascii_case("alpha") => Token::Number(origin.alpha as f32),
-            token => token.clone(),
-        };
-        let tokens: Vec<Token> = body.tokens().iter().map(own).collect();
-        let mut body = Cursor::new(&tokens);
-        alpha = alpha_value(component(&mut body)?)?;
-        body.skip_whitespace();
-        if !body.is_empty() {
-            return None;
-        }
+    if !body.eat(&Token::Delim('/')) {
+        return None;
     }
-    Some(AnyColor { alpha, legacy: false, ..origin })
+    body.skip_whitespace();
+    let own = |token: &Token| match token {
+        Token::Ident(word) if word.eq_ignore_ascii_case("alpha") => Token::Number(origin.alpha as f32),
+        token => token.clone(),
+    };
+    let tokens: Vec<Token> = body.tokens().iter().map(own).collect();
+    let mut body = Cursor::new(&tokens);
+    let alpha = alpha_value(component(&mut body)?)?;
+    body.skip_whitespace();
+    body.is_empty().then_some(AnyColor { alpha, legacy: false, ..origin })
 }
 
 fn alpha_value(value: Component) -> Option<f64> {

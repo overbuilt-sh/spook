@@ -399,6 +399,12 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
 /// An attribute of an element that is not plain changed.
 fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
     let element = shared_name(cx, node);
+    if (element.as_str(), name, new) == ("link", "disabled", None)
+        && old.is_some()
+        && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
+    {
+        element.extra_mut().explicitly_enabled = true;
+    }
     match (element.as_str(), name) {
         ("script", "src" | "href") => {
             let connected = cx.world.document.borrow().is_connected(node);

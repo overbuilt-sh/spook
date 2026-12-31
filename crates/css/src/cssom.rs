@@ -19,7 +19,7 @@ mod transforms;
 
 pub(crate) use calculation::simplify as simplify_sums;
 pub use motion::easing as easing_text;
-pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
+pub use parts::{find_sided, join_sides, join_values, part_names, remove_declaration, side_names};
 pub(crate) use rules::declared_namespaces;
 pub use rules::{
     FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text,
@@ -32,7 +32,7 @@ pub(crate) use transforms::functions as transform_functions;
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::corners;
-use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
+use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, seen_query, tokenize};
 use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
 use crate::values::clamp::{Continue, LineClamp};
@@ -71,10 +71,25 @@ pub fn media_matches(query: &str, viewport: Viewport) -> bool {
 
 /// A media query as scripts see it.
 pub fn media_text(query: &str) -> String {
-    let tokens = tokenize(&query.to_ascii_lowercase());
+    let tokens = tokenize(query);
     let mut cursor = Cursor::new(&tokens);
     cursor.trim();
-    write_tokens(cursor.tokens()).replace(" :", ":").replace(": ", ":").replace(':', ": ")
+    if cursor.is_empty() {
+        return String::new();
+    }
+    let one = |query: Cursor| {
+        let Some(query) = seen_query(query) else { return "not all".to_owned() };
+        let lower = |token: &Token| match token {
+            Token::Ident(word) if !word.starts_with("--") => Token::Ident(word.to_ascii_lowercase()),
+            other => other.clone(),
+        };
+        let mut tokens: Vec<Token> = query.tokens().iter().map(lower).collect();
+        close(&mut tokens);
+        let text = write_tokens(&tokens).replace(" :", ":").replace(": ", ":").replace(':', ": ");
+        // Ratios have spaces around the slash.
+        if text.contains("aspect-ratio") { text.replace(" / ", "/").replace('/', " / ") } else { text }
+    };
+    cursor.split_commas().into_iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
 /// One declaration as text.
@@ -475,7 +490,10 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if axis || is_position_property(own) {
         return layers::positions(&tokens, axis);
     }
-    let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
+    let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name)
+        || name.starts_with("scroll-margin")
+        || name.starts_with("scroll-padding")
+        || corners::side_radii(name).is_some();
     if takes_length(name)
         && (tokens.len() == 1 || is_list)
         && !tokens.iter().any(|t| matches!(t, Token::Function(_)))
@@ -544,6 +562,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
+        _ if corners::side_radii(own).is_some() => {
+            return Some(parts::side_corners(&text).map_or(text, parts::join_side_corners));
+        }
         "max-lines" => {
             if let Some(&Value::MaxLines(lines, fits)) = declarations.first().map(|d| &d.value) {
                 return Some(LineClamp { lines, fits, ..LineClamp::default() }.lines_text());
@@ -559,7 +580,13 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 return Some(clamp.text(name != own));
             }
         }
-        "overflow" if !has_references => {
+        "translate" | "rotate" | "scale" | "transform-origin" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            return Some(transforms::specified(own, &text));
+        }
+        "scroll-snap-type" => {
+            return Some(text.strip_suffix(" proximity").map_or_else(|| text.clone(), str::to_owned));
+        }
+        "overflow" | "scroll-snap-align" if !has_references => {
             if let [first, second] = parts::words(&text)[..]
                 && first == second
             {
@@ -2034,6 +2061,10 @@ impl ComputedStyle {
             };
             return Some(format!("superellipse({value})"));
         }
+        if corners::side_radii(name).is_some() {
+            let one = |name: &String| self.sided(&self.placed_name(name));
+            return Some(parts::join_values(name, side_names(name)?.iter().map(one).collect::<Option<_>>()?));
+        }
         let sides = |prefix: &str, suffix: &str, value: &dyn Fn(u8) -> String| {
             if name.strip_prefix(prefix).map(|r| r.trim_start_matches('-')) == Some(suffix) {
                 return Some(four([0, 1, 2, 3].map(value)));
@@ -2158,7 +2189,22 @@ mod tests {
 
     #[test]
     fn media_queries_are_normal() {
-        assert_eq!(media_text("(MIN-WIDTH:10px)  and (color)"), "(min-width: 10px) and (color)");
+        for (query, text) in [
+            ("(MIN-WIDTH:10px)  and (color)", "(min-width: 10px) and (color)"),
+            ("ALL and (color), only all and (hover)", "(color), only all and (hover)"),
+            (" ( color ", "(color)"),
+            ("(--Own: a) , foo,", "(--Own: a), foo, not all"),
+            ("(aspect-ratio:1/3)", "(aspect-ratio: 1 / 3)"),
+            ("", ""),
+            ("::", "not all"),
+            ("only (color)", "not all"),
+            ("not and, screen", "not all, screen"),
+            ("all and (color) or (hover)", "not all"),
+            ("all and ((color) or (hover))", "((color) or (hover))"),
+            ("(color) and not (hover)", "not all"),
+        ] {
+            assert_eq!(media_text(query), text, "{query}");
+        }
     }
 
     #[test]

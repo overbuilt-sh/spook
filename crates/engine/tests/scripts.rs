@@ -849,6 +849,41 @@ fn style_sheets_tell_of_missing_imports_and_alternates() {
 }
 
 #[test]
+fn only_the_first_title_applies() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><link rel='alternate stylesheet' title=b href=b.css disabled>
+             <style>p { color: rgb(1, 1, 1) }</style><style title=a>p { color: rgb(2, 2, 2) }</style>
+             <style title=c>p { color: rgb(3, 3, 3) }</style><p>a</p><div></div>",
+        ),
+        ("/b.css", "text/css", "p { color: rgb(4, 4, 4) !important }"),
+    ]));
+    let script = "log = []; b = document.querySelector('link');
+        [, a, c] = document.querySelectorAll('style');
+        color = () => getComputedStyle(document.querySelector('p')).color.slice(4, -1);
+        [color(), a.sheet.disabled, c.sheet.disabled, (c.sheet.disabled = false, color())].join('; ')";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("2, 2, 2; false; true; 3, 3, 3"));
+    // One that comes earlier in the page, but later, does not decide it.
+    let script = "a.before(Object.assign(document.createElement('style'),
+            { title: 'd', textContent: 'p { color: rgb(5, 5, 5) !important }' }));
+        const root = document.querySelector('div').attachShadow({ mode: 'open' });
+        root.innerHTML = '<style title=e>i { color: rgb(6, 6, 6) }</style><i></i>';
+        [color(), getComputedStyle(root.querySelector('i')).color, root.styleSheets[0].title].map(String).join('; ')";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("3, 3, 3; rgb(6, 6, 6); null"));
+    // Links that were disabled apply once they are not, but copies do not.
+    let script = "b.onload = () => log.push('b ' + color()); b.remove(); b.disabled = false;
+        const copy = b.cloneNode(); copy.onload = () => { log.push('copy ' + color()); document.head.append(b) };
+        document.head.append(copy); 0";
+    page.evaluate(script).unwrap();
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.length == 2").is_ok_and(|done| done == "true")
+    });
+    assert_eq!(page.evaluate("log.join('; ')").as_deref(), Ok("copy 3, 3, 3; b 4, 4, 4"));
+}
+
+#[test]
 fn links_keep_their_style_sheet_until_the_next_one_is_there() {
     let mut page = load(serve(&[
         ("/", HTML, "<!doctype html><link rel=stylesheet href=a.css><style></style><p>a</p>"),

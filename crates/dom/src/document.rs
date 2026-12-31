@@ -91,6 +91,7 @@ pub struct Document {
     /// The document that new nodes belong to.
     current: NodeId,
     pub(crate) version: u64,
+    shape: u64,
     /// The elements that were animated last, and how many there were before.
     animated: VecDeque<NodeId>,
     animated_before: u64,
@@ -153,6 +154,7 @@ impl Document {
             root: NodeId { index: 0, generation: 0 },
             current: NodeId { index: 0, generation: 0 },
             version: 0,
+            shape: 0,
             animated: VecDeque::new(),
             animated_before: 0,
             animations: Vec::new(),
@@ -233,6 +235,21 @@ impl Document {
         self.version
     }
 
+    /// Changes whenever a node comes to a tree, leaves it or moves in it, and
+    /// whenever an element may be found by something else. What texts say and
+    /// what [`Self::content_mut`] is for do not matter.
+    pub fn shape(&self) -> u64 {
+        self.shape
+    }
+
+    /// Whether elements are found by an attribute, or belong together because of
+    /// it. This only knows the usual ones that they are not.
+    pub fn is_for_finding(attribute: &str) -> bool {
+        !matches!(attribute, "style" | "value" | "checked" | "disabled")
+            && !attribute.starts_with("data-")
+            && !attribute.starts_with("aria-")
+    }
+
     /// Whether there may be elements that animate others.
     pub fn has_animations(&self) -> bool {
         !self.animations.is_empty()
@@ -266,12 +283,13 @@ impl Document {
             return;
         }
         let version = self.version;
-        let Some(element) = self.element_mut(id) else { return };
+        let Some(element) = self.content_mut(id) else { return };
         let class = element.shown_attr("class").map(str::to_owned);
         element.extra_mut().animated = animated;
         // Which rules match other elements can depend on classes.
         let is_deep = element.shown_attr("class") != class.as_deref();
         self.version = version + u64::from(is_deep);
+        self.shape += u64::from(is_deep);
         if self.animated.len() >= MAX_KNOWN {
             self.animated.pop_front();
             self.animated_before += 1;
@@ -513,6 +531,9 @@ impl Document {
 
     pub fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.version += 1;
+        let is_text =
+            matches!(self.data(id), Some(NodeData::Text(_) | NodeData::CData(_) | NodeData::Comment(_)));
+        self.shape += u64::from(!is_text);
         self.note_data(id);
         self.note_names(id);
         self.node_mut(id).map(|n| &mut n.data)
@@ -520,6 +541,18 @@ impl Document {
 
     pub fn element_mut(&mut self, id: NodeId) -> Option<&mut Element> {
         match self.data_mut(id)? {
+            NodeData::Element(element) => Some(element),
+            _ => None,
+        }
+    }
+
+    /// An element, to change what the user or a script put in it, or attributes
+    /// that are not [for finding it](Self::is_for_finding).
+    pub fn content_mut(&mut self, id: NodeId) -> Option<&mut Element> {
+        let shape = self.shape;
+        self.data_mut(id)?;
+        self.shape = shape;
+        match &mut self.node_mut(id)?.data {
             NodeData::Element(element) => Some(element),
             _ => None,
         }
@@ -1028,6 +1061,7 @@ impl Document {
             return false;
         }
         self.version += 1;
+        self.shape += 1;
         self.detach(child);
         let previous = match reference {
             Some(r) => self.previous_sibling(r),
@@ -1065,6 +1099,7 @@ impl Document {
     /// Unlinks `id` from its parent, keeping it and its subtree alive.
     pub fn detach(&mut self, id: NodeId) {
         self.version += 1;
+        self.shape += 1;
         let reset = self.has_options.then(|| crate::forms::select::removing(self, id)).flatten();
         let shown = self.has_selectedcontent.then(|| crate::forms::select::losing(self, id)).flatten();
         let Some(node) = self.node_mut(id) else { return };

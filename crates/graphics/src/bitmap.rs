@@ -1,6 +1,6 @@
 use crate::profile::{self, Profile};
 use crate::surface::Picture;
-use crate::{gamut, partial};
+use crate::{density, gamut, partial};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use spook_css::color_space::Space;
@@ -35,6 +35,9 @@ pub struct Bitmap {
     scaled: Mutex<Scaled>,
     /// What turns it back to how the camera took it, and that picture.
     back: Orientation,
+    /// How large it is where nothing else is said. Mostly that is as many pixels
+    /// as it has.
+    natural: [f32; 2],
     unturned: OnceLock<Arc<Self>>,
     /// Pieces that were cut out of it, as x, y, width and height.
     pieces: Mutex<Vec<([u32; 4], Arc<Self>)>>,
@@ -48,6 +51,12 @@ struct Scaled {
     /// The first frame with this size. All of that frame is drawn alike.
     frame: u64,
     copy: Option<Arc<Pixmap>>,
+}
+
+/// Whether the width becomes the height.
+fn swaps_sides(orientation: Orientation) -> bool {
+    use Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    matches!(orientation, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH)
 }
 
 /// Has the alpha of each pixel in its colors.
@@ -121,10 +130,18 @@ impl Bitmap {
         reader.limits(limits);
         let format = reader.format()?;
         let mut decoder = reader.into_decoder().ok()?;
+        let metadata = decoder.exif_metadata().ok().flatten();
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let natural = metadata.and_then(|metadata| density::size(&metadata, decoder.dimensions().into()));
         let space = gamut::png_space(bytes);
         let profile = if space.is_none() { profile::find(bytes, format, &mut decoder) } else { None };
-        Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation, space, profile)
+        let mut bitmap =
+            Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation, space, profile)?;
+        if let Some([width, height]) = natural {
+            // That is from before it was turned.
+            bitmap.natural = if swaps_sides(orientation) { [height, width] } else { [width, height] };
+        }
+        Some(bitmap)
     }
 
     /// The same, but of a PNG file that is cut off or damaged this has what
@@ -187,6 +204,7 @@ impl Bitmap {
     pub(crate) fn of(picture: Pixmap) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            natural: [picture.width() as f32, picture.height() as f32],
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             full: picture.into(),
             wide: None,
@@ -220,7 +238,10 @@ impl Bitmap {
                 RgbaImage::from_raw(self.full.width(), self.full.height(), pixels)?.into();
             picture.apply_orientation(self.back);
             let size = IntSize::from_wh(picture.width(), picture.height())?;
-            Some(Self::of(Pixmap::from_vec(picture.into_rgba8().into_raw(), size)?).into())
+            let mut unturned = Self::of(Pixmap::from_vec(picture.into_rgba8().into_raw(), size)?);
+            let [width, height] = self.natural;
+            unturned.natural = if swaps_sides(self.back) { [height, width] } else { [width, height] };
+            Some(unturned.into())
         };
         self.unturned.get_or_init(|| turned().unwrap_or_else(|| self.clone())).clone()
     }
@@ -278,6 +299,12 @@ impl Bitmap {
         }
         pieces.push((area, piece.clone()));
         Some(piece)
+    }
+
+    /// How large it is where nothing else is said, which the metadata of a photo
+    /// can make another size than it has pixels.
+    pub fn natural_size(&self) -> [f32; 2] {
+        self.natural
     }
 
     pub fn width(&self) -> f32 {
@@ -365,6 +392,7 @@ fn half(picture: &Pixmap) -> Option<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::density::tests::metadata;
 
     #[test]
     fn png_dimensions_require_the_whole_valid_ihdr() {
@@ -568,5 +596,25 @@ mod tests {
         let head = [&[0xff, 0xe1, 0, list.len() as u8 + 2], &list[..]].concat();
         file.splice(2..2, head);
         assert_eq!(sizes(&file), Some((16.0, 32.0)));
+    }
+
+    #[test]
+    fn photos_are_as_large_as_their_resolution_says() {
+        let mut file = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut file, 100);
+        encoder.encode(&[200; 32 * 16], 32, 16, ExtendedColorType::L8).unwrap();
+        let photo = |turned: u8, size: [u16; 2]| {
+            let resolution = [[144, 1], [36, 1]];
+            let list = [b"Exif\0\0".to_vec(), metadata(resolution, 2, size, turned)].concat();
+            let mut file = file.clone();
+            file.splice(2..2, [&[0xff, 0xe1, 0, list.len() as u8 + 2], &list[..]].concat());
+            Arc::new(Bitmap::decode(&file).unwrap())
+        };
+        let sizes = |photo: Arc<Bitmap>| ([photo.width(), photo.height()], photo.natural_size());
+        assert_eq!(sizes(photo(1, [16, 32])), ([32.0, 16.0], [16.0, 32.0]));
+        assert_eq!(sizes(photo(6, [16, 32])), ([16.0, 32.0], [32.0, 16.0]));
+        assert_eq!(sizes(photo(6, [16, 32]).unturned()), ([32.0, 16.0], [16.0, 32.0]));
+        // This is of another size.
+        assert_eq!(sizes(photo(1, [16, 30])), ([32.0, 16.0], [32.0, 16.0]));
     }
 }
