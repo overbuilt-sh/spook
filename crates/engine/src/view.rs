@@ -448,7 +448,7 @@ pub struct Frame {
     finds: Option<Rc<Finds>>,
     selected: Shown,
     /// What that comes to in the boxes.
-    marks: Option<Rc<Selected>>,
+    pub marks: Option<Rc<Selected>>,
     /// How often boxes had turned.
     turns: u64,
     /// See [`View::restyled`]. Unset if nothing is highlighted.

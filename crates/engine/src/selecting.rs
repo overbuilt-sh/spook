@@ -3,7 +3,7 @@
 //! that of the document, which scripts see as well.
 
 use crate::geometry::{Around, invert};
-use crate::laid::{Laid, around};
+use crate::laid::{Laid, SomeTexts, all_around, around};
 use crate::scroll::{Link, Tree};
 use crate::svg_selecting::text_around;
 use crate::view::View;
@@ -248,6 +248,9 @@ pub struct Selected {
     caret: Option<(*const Fragment, f32)>,
     /// Parts that an input method is changing.
     composing: HashMap<*const Fragment, [f32; 2]>,
+    /// The nodes that all of this is in, with all around them, unless there are
+    /// too many.
+    pub around: Option<HashSet<NodeId>>,
 }
 
 /// What one can see of the selection.
@@ -257,6 +260,30 @@ pub struct Shown {
     pub caret: Option<Point>,
     pub composing: Option<(Point, Point)>,
     pub custom: Option<u64>,
+}
+
+impl Shown {
+    /// The nodes with all text that this is about, if these are few.
+    fn nodes(&self, document: &Document) -> Option<Vec<NodeId>> {
+        // Highlights can be anywhere.
+        if self.custom.is_some() {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        if self.caret.is_some_and(|caret| !add_place(document, caret, &mut nodes)) {
+            return None;
+        }
+        for (start, end) in [self.range, self.composing].into_iter().flatten() {
+            visit(document, start, end, &mut |visit| {
+                if let Visit::Text(node, _) = visit
+                    && nodes.len() <= MAX_NODES
+                {
+                    nodes.push(node);
+                }
+            });
+        }
+        (nodes.len() <= MAX_NODES).then_some(nodes)
+    }
 }
 
 impl Selected {
@@ -651,6 +678,24 @@ impl Texts {
         texts
     }
 
+    /// Those in the boxes of some elements.
+    pub fn within(root: &Fragment, movers: &Tree, around: &HashSet<NodeId>) -> Self {
+        let mut texts = Self::default();
+        texts.walk(root, movers, Around::default(), &|child| leads_to(child, around));
+        texts
+    }
+
+    /// Makes sure that nothing of these nodes is missing.
+    pub fn check(&self, all: &Self, nodes: &HashSet<NodeId>) {
+        let runs = |texts: &Self, node: &NodeId| {
+            let own = texts.of_node.get(node).into_iter().flatten();
+            own.map(|run| texts.runs[*run].address).collect::<Vec<_>>()
+        };
+        for node in nodes {
+            assert_eq!(runs(self, node), runs(all, node), "not all text of {node:?} was found");
+        }
+    }
+
     fn walk(
         &mut self,
         fragment: &Fragment,
@@ -676,6 +721,8 @@ impl Texts {
                 Vec::new()
             });
             known.push(first);
+            #[cfg(test)]
+            tests::RUNS.set(tests::RUNS.get() + 1);
             self.runs.push(Run {
                 address: fragment,
                 element: fragment.node,
@@ -832,6 +879,14 @@ impl Texts {
             .or_else(|| before.and_then(|child| inside(child).last()).map(end))
     }
 
+    /// Whether [`Self::resolve`] finds the same place if only the text around it is
+    /// known.
+    fn has_all_at(&self, document: &Document, (node, offset): Point) -> bool {
+        document.text(node).is_none_or(|text| {
+            self.of_node.contains_key(&node) && !(text.ends_with('\n') && offset == units(text, text.len()))
+        })
+    }
+
     /// Whether a line break has a line of its own, and does not end one with
     /// something else.
     fn has_own_line(&self, index: usize) -> bool {
@@ -850,6 +905,28 @@ impl Texts {
         let ([top, bottom], [from, to]) = (across(own), across(before));
         to.min(bottom) - from.max(top) < (bottom - top).min(to - from) / 2.0
     }
+}
+
+/// Whether a box is that of one of some elements, or of none.
+pub fn leads_to(fragment: &Fragment, around: &HashSet<NodeId>) -> bool {
+    fragment.node.is_none_or(|node| around.contains(&node))
+}
+
+/// More nodes than this are not worth looking for by themselves.
+const MAX_NODES: usize = 256;
+
+/// Adds the nodes with the text where a place shows. Returns whether there are few
+/// enough of them.
+fn add_place(document: &Document, (node, offset): Point, nodes: &mut Vec<NodeId>) -> bool {
+    nodes.push(node);
+    if document.text(node).is_none() {
+        let beside = document.children(node).skip((offset as usize).saturating_sub(1)).take(2);
+        for child in beside {
+            nodes.push(child);
+            nodes.extend(document.descendants(child).take(MAX_NODES));
+        }
+    }
+    nodes.len() < MAX_NODES
 }
 
 /// What one comes across on the way from one place in a document to another.
@@ -1108,10 +1185,7 @@ impl View {
             return self.allows_selecting(node);
         }
         let Some(root) = &laid.tree.root else { return false };
-        let ancestors = around(&document, node);
-        let mut texts = Texts::default();
-        let leads = |fragment: &Fragment| fragment.node.is_none_or(|node| ancestors.contains(&node));
-        texts.walk(root, &laid.movers, Around::default(), &leads);
+        let texts = Texts::within(root, &laid.movers, &around(&document, node));
         texts.runs.iter().filter(|run| run.element == Some(node) && run.is_selectable()).any(|run| {
             run.local(point, self.moved(&laid, run.link)).is_some_and(|[along, across]| {
                 let [length, height] = run.sides();
@@ -1201,11 +1275,50 @@ impl View {
         side(false).or_else(|| side(true))
     }
 
+    /// Where the next letter or word ends, if that is in the same paragraph.
+    fn step_inside(
+        &self,
+        laid: &Laid,
+        document: &Document,
+        from: Point,
+        word: bool,
+        forward: bool,
+    ) -> Option<Point> {
+        document.text(from.0)?;
+        let styles = self.styles.borrow();
+        let style = |node: NodeId| styles.map().get(&node);
+        let mut chain = document.flat_ancestors(from.0).skip(1);
+        let block = chain.find(|node| style(*node).is_none_or(|style| !is_in_line(style)))?;
+        let mut nodes = vec![from.0];
+        let mut open: Vec<NodeId> = document.flat_children(block).collect();
+        while let Some(node) = open.pop() {
+            if nodes.len() + open.len() > MAX_NODES {
+                return None;
+            }
+            nodes.push(node);
+            open.extend(document.flat_children(node));
+        }
+        let texts = laid.texts_in(&all_around(document, &nodes));
+        if !texts.of_node.contains_key(&from.0) || !texts.has_all_at(document, from) {
+            return None;
+        }
+        let collapses = document.flat_parent(from.0).and_then(style);
+        let collapses = collapses.is_none_or(|style| style.white_space.collapses_spaces());
+        let paragraph = Paragraph::around(document, self, &texts, from.0);
+        let to = paragraph.step(paragraph.place(document, from)?, word, forward, collapses)?;
+        paragraph.point(document, to, forward)
+    }
+
     /// Where a place in the text goes with a key.
     pub fn step_from(&self, from: Point, step: TextStep, forward: bool) -> Option<Point> {
         let laid = self.lay_out(true);
-        let texts = laid.texts();
         let document = &*self.document.borrow();
+        if let TextStep::Letter | TextStep::Word = step
+            && let Some(to) = self.step_inside(&laid, document, from, step == TextStep::Word, forward)
+        {
+            return Some(to);
+        }
+        let texts = laid.texts();
         // Those next to nodes that are not text start from the text there.
         let from = texts.resolve(document, from).or_else(|| {
             let next = document.children(from.0).nth(from.1 as usize);
@@ -1326,7 +1439,12 @@ impl View {
 
     /// Where a place in the text is in the window, and what moves it.
     pub fn text_rect(&self, laid: &Laid, at: Point) -> Option<(Rect, Link)> {
-        let (texts, document) = (laid.texts(), self.document.borrow());
+        let document = self.document.borrow();
+        let mut nodes = Vec::new();
+        let is_near = add_place(&document, at, &mut nodes);
+        let texts = is_near.then(|| laid.texts_in(&all_around(&document, &nodes)));
+        let texts = texts.filter(|texts| texts.has_all_at(&document, at));
+        let texts = texts.unwrap_or_else(|| SomeTexts::All(laid.texts()));
         let (index, at) = texts.run_of(&document, texts.resolve(&document, at)?)?;
         let run = &texts.runs[index];
         let along = run.extent(&self.fonts, at..at)[0];
@@ -1368,8 +1486,8 @@ impl View {
     /// between two letters has a box without a width.
     pub fn text_areas(&self, node: NodeId, part: Range<u32>) -> Vec<Rect> {
         let laid = self.laid_for(node);
-        let texts = laid.texts();
         let document = &*self.document.borrow();
+        let texts = laid.texts_in(&around(document, node));
         let on_window = |run: &Run, extent: [f32; 2]| {
             let ([x, y], rect) = (self.moved(&laid, run.link).map(f64::from), run.rect(extent));
             Rect { x: rect.x + x, y: rect.y + y, ..rect }
@@ -1579,8 +1697,16 @@ impl View {
     /// What of the text is selected, and how that looks.
     pub fn selected(&self, laid: &Laid, shown: Shown) -> Selected {
         let mut selected = Selected::default();
-        let texts = laid.texts();
         let document = &*self.document.borrow();
+        selected.around = shown.nodes(document).map(|nodes| all_around(document, &nodes));
+        let texts = selected.around.as_ref().map(|around| laid.texts_in(around));
+        let is_enough = |texts: &SomeTexts| shown.caret.is_none_or(|caret| texts.has_all_at(document, caret));
+        let texts = texts.filter(is_enough).unwrap_or_else(|| {
+            // The caret can also show in the text after that.
+            selected.around = None;
+            SomeTexts::All(laid.texts())
+        });
+        let texts = &*texts;
         if shown.custom.is_some() {
             self.custom_marks(document, texts, &mut selected);
         }
@@ -1911,6 +2037,57 @@ impl Paragraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Page;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many pieces of text were read.
+        pub static RUNS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// One letter in a long page, or a few words at the end of a chat.
+    #[test]
+    fn only_the_text_at_the_caret_is_read() {
+        let mut page = Page::new(300.0, 400.0);
+        let line = "<p>some <b>text</b> on a line</p>";
+        let html = format!(
+            "<!doctype html><body><div id=before>{0}</div><div id=editor contenteditable><p id=own>one <i>two</i></p>\
+            <p id=empty><br></p>{0}</div><div id=after>{0}</div><script></script>",
+            line.repeat(100)
+        );
+        page.load_html(&html, None);
+        page.wait();
+        page.evaluate("getSelection().collapse(own.firstChild, 2)").unwrap();
+        page.scene(1.0);
+        for (step, is_drawn) in [
+            ("own.firstChild.data = 'ones '", true),
+            ("after.append('more')", true),
+            ("own.firstChild.data = 'one '; getSelection().modify('move', 'forward', 'character')", true),
+            ("own.firstChild.appendData('s'); getSelection().modify('move', 'backward', 'word')", true),
+            ("getSelection().collapse(empty, 0)", true),
+            ("after.append('more')", true),
+            (
+                "getSelection().setBaseAndExtent(own.firstChild, 1, own.lastChild, 1); after.append('more')",
+                true,
+            ),
+            (
+                "after.append('more'); range = new Range(); range.selectNodeContents(own.firstChild);
+                range.getBoundingClientRect()",
+                false,
+            ),
+        ] {
+            RUNS.set(0);
+            page.evaluate(step).unwrap();
+            if is_drawn {
+                page.scene(1.0);
+                let frame = page.frame();
+                let selected = frame.marks.as_ref().expect("a caret or a selection shows");
+                assert!(!selected.shown().is_empty(), "after {step}");
+            }
+            let is_few = (1..40).contains(&RUNS.get()) || crate::view::is_checking();
+            assert!(is_few, "{} after {step}", RUNS.get());
+        }
+    }
 
     #[test]
     fn highlight_offsets_round_trip_across_multilingual_blocks() {

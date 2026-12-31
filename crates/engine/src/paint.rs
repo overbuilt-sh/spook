@@ -15,7 +15,7 @@ use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
 use crate::insets::{self, Spans};
 use crate::scroll::Tree;
-use crate::selecting::{Mark, OwnLines, SELECTION, Selected};
+use crate::selecting::{Mark, OwnLines, SELECTION, Selected, leads_to};
 use crate::shapes;
 use crate::turning::{Group, Groups, Turning, on_page};
 use spook_css::background::{Attachment, BackgroundStyle, BoxArea, Composite, MaskMode, Shadow};
@@ -329,7 +329,9 @@ pub fn paint(
         hits,
         parts,
         old: old.map(|old| (old, old.parts.places())),
-        marked: selected.map(|selected| holders(root, &selected.shown())).unwrap_or_default(),
+        marked: selected
+            .map(|selected| holders(root, &selected.shown(), selected.around.as_ref()))
+            .unwrap_or_default(),
         odd: &odd,
         waiting: &waiting,
         linked: 0,
@@ -382,11 +384,22 @@ pub fn paint(
 }
 
 /// The addresses of all fragments that have some others in them, however deep.
-fn holders(root: &Fragment, others: &HashSet<*const Fragment>) -> HashSet<usize> {
-    fn walk(fragment: &Fragment, others: &HashSet<*const Fragment>, found: &mut HashSet<usize>) -> bool {
+/// These are only in boxes of the elements in `around`, if that is known.
+fn holders(
+    root: &Fragment,
+    others: &HashSet<*const Fragment>,
+    around: Option<&HashSet<NodeId>>,
+) -> HashSet<usize> {
+    fn walk(
+        fragment: &Fragment,
+        others: &HashSet<*const Fragment>,
+        around: Option<&HashSet<NodeId>>,
+        found: &mut HashSet<usize>,
+    ) -> bool {
         let mut has_any = false;
-        for child in &fragment.children {
-            has_any |= walk(child, others, found) || others.contains(&std::ptr::from_ref(child));
+        let leads = |child: &&Fragment| around.is_none_or(|around| leads_to(child, around));
+        for child in fragment.children.iter().filter(leads) {
+            has_any |= walk(child, others, around, found) || others.contains(&std::ptr::from_ref(child));
         }
         if has_any {
             found.extend(fragment.children.address());
@@ -395,7 +408,7 @@ fn holders(root: &Fragment, others: &HashSet<*const Fragment>) -> HashSet<usize>
     }
     let mut found = HashSet::new();
     if !others.is_empty() {
-        walk(root, others, &mut found);
+        walk(root, others, around, &mut found);
     }
     found
 }
