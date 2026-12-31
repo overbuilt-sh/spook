@@ -152,10 +152,11 @@ pub fn publish(cx: &mut Cx, info: &DocumentInfo, report: spook_net::policies::Re
 }
 
 /// Lets servers know which script a document got, if its policies ask for that.
-/// Observers do not hear of it:
+/// An answer that says that something is wrong counts as well, but not a failure
+/// to get any. Observers do not hear of it:
 /// <https://w3c.github.io/webappsec-csp/#report-hash>
 pub fn script_came(cx: &mut Cx, info: &DocumentInfo, url: &Url, response: &Response) {
-    if cx.world.is_worker() || !response.is_ok() {
+    if cx.world.is_worker() {
         return;
     }
     let is_readable = !matches!(response.kind, ResponseKind::Opaque | ResponseKind::OpaqueRedirect);

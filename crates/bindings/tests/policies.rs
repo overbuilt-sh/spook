@@ -277,6 +277,8 @@ fn servers_can_ask_for_the_hashes_of_scripts() {
         ("https://other.example/b.js", one),
         ("https://example.org/dir/m.js", "sha256-mOy825fdVcHAvM4I4w9e6e4mXG/yxYn2jhNrwHRFGNI="),
         ("https://example.org/dir/n.js", one),
+        // The server did answer, with nothing in it.
+        ("https://example.org/dir/missing.js", "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="),
     ];
     assert_eq!(bodies.len(), expected.len(), "{bodies:?}");
     for (body, (url, hash)) in bodies.iter().zip(expected) {
