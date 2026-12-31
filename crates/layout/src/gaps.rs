@@ -145,6 +145,7 @@ impl<'a> Decorations<'a> {
         match &mut contents.groups {
             Groups::Rows(rows) => rows.iter_mut().flat_map(|r| &mut r.children).for_each(shift),
             Groups::Lanes(lanes) => lanes.iter_mut().flatten().for_each(shift),
+            Groups::Spans(spans) => spans.iter_mut().for_each(|(index, _)| shift(index)),
             Groups::Unknown => {}
         }
     }

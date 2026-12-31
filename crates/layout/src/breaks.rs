@@ -738,6 +738,7 @@ impl<'a> Planner<'a> {
         let is_new = self.is_start(before.bottom) && !first.iter().any(is_asked);
         let y = if is_new { before.bottom } else { self.after(before) };
         self.forced += 1;
+        let mut index = self.index(y);
         let Some(pages) = &mut self.pages else { return y };
         let starts_left = pages.starts_left;
         let side = |found: &dyn Fn(fn(Break) -> bool) -> bool| {
@@ -750,7 +751,6 @@ impl<'a> Planner<'a> {
         // The last one in the document counts.
         let side = side(&|is| second.iter().any(|next| before_any(next, is)))
             .or_else(|| side(&|is| first.iter().any(|last| after_any(last, is))));
-        let mut index = self.index(y);
         let is_blank = side.is_some_and(|is_left| is_left != pages.facts(index).is_left());
         if is_blank {
             pages.blanks.insert(index);
