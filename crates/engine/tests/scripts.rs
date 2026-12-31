@@ -1626,11 +1626,11 @@ fn load_waits_for_style_pictures_in_each_request_mode() {
 
 #[test]
 fn documents_in_embeds_and_objects_say_what_asked_for_them() {
-    let source = "<script>const said = () => performance.getEntriesByType('resource')
+    const SOURCE: &str = "<script>const said = () => performance.getEntriesByType('resource')
             .map(e => new URL(e.name).pathname + ' ' + e.initiatorType).sort().join()</script>
         <embed src=/a type=text/html><object data=/b type=text/html></object><iframe src=/c></iframe>";
     let mut page =
-        load(serve(&[("/", HTML, source), ("/a", HTML, "a"), ("/b", HTML, "b"), ("/c", HTML, "c")]));
+        load(serve(&[("/", HTML, SOURCE), ("/a", HTML, "a"), ("/b", HTML, "b"), ("/c", HTML, "c")]));
     let expected = "/a embed,/b object,/c iframe";
     page.run_until(Duration::from_secs(10), &mut |page| page.evaluate("said()").as_deref() == Ok(expected));
     assert_eq!(page.evaluate("said()").as_deref(), Ok(expected));
