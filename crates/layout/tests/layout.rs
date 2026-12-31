@@ -1225,6 +1225,83 @@ fn clearance_and_new_contexts() {
 }
 
 #[test]
+fn content_stays_beside_floated_sidebars() {
+    let at = |css: &str, html: &str| {
+        let css = format!(
+            "section,main{{display:block;overflow:hidden}} section{{width:200px}} aside{{float:left;height:30px}}
+             main{{margin-top:10px;height:20px}} {css}"
+        );
+        let html = format!("<section><div>{html}</div></section>");
+        ["s", "t"].map(|id| boxes(&css, &html, id)[0])
+    };
+    let html = "<aside id=s><p>aaaa</p></aside><main id=t>b</main>";
+    // The margin of the content moves both, as long as they fit.
+    for (css, sidebar, content) in [
+        ("aside{width:30%}", [0.0, 60.0, 30.0], [60.0, 140.0]),
+        ("aside{width:30%} main{display:flow-root;overflow:visible}", [0.0, 60.0, 30.0], [60.0, 140.0]),
+        ("aside{width:30%} main{width:70%}", [0.0, 60.0, 30.0], [60.0, 140.0]),
+        ("aside{width:30%} main{width:calc(100% - 60px)}", [0.0, 60.0, 30.0], [60.0, 140.0]),
+        ("aside{width:30%;margin-right:2%} main{width:68%}", [0.0, 60.0, 30.0], [64.0, 136.0]),
+        ("aside{width:30%;float:right} main{width:70%}", [140.0, 60.0, 30.0], [0.0, 140.0]),
+        ("aside{width:50px;padding:0 5px} main{padding:0 9px}", [0.0, 60.0, 30.0], [60.0, 140.0]),
+        ("aside{width:30%;box-sizing:border-box;padding:0 5px}", [0.0, 60.0, 30.0], [60.0, 140.0]),
+        ("aside{width:50px} main{margin-left:60px}", [0.0, 50.0, 30.0], [60.0, 140.0]),
+        // As wide as the text in it, with a height that is known or not.
+        ("", [0.0, 40.0, 30.0], [40.0, 160.0]),
+        ("aside{height:auto}", [0.0, 40.0, 20.0], [40.0, 160.0]),
+        ("aside{height:auto} p{display:inline}", [0.0, 40.0, 20.0], [40.0, 160.0]),
+        ("aside{height:auto;max-width:30px}", [0.0, 30.0, 20.0], [30.0, 170.0]),
+    ] {
+        let [x, width, height] = sidebar;
+        assert_eq!(at(css, html), [[x, 10.0, width, height], [content[0], 10.0, content[1], 20.0]], "{css}");
+    }
+    // One on each side.
+    let two = "<aside id=s></aside><aside class=r></aside><main id=t>b</main>";
+    let css = "aside{width:30%} .r{float:right;width:20%}";
+    assert_eq!(at(css, two), [[0.0, 10.0, 60.0, 30.0], [60.0, 10.0, 100.0, 20.0]]);
+    // Without room, as on narrow screens, the content goes below.
+    for (css, sidebar, content) in
+        [("aside{width:100%}", 200.0, 200.0), ("aside{width:40%} main{width:70%}", 80.0, 140.0)]
+    {
+        assert_eq!(at(css, html), [[0.0, 0.0, sidebar, 30.0], [0.0, 30.0, content, 20.0]], "{css}");
+    }
+}
+
+#[test]
+fn sidebars_and_what_clears_them() {
+    let at = |css: &str, html: &str| {
+        let css = format!(
+            "main{{display:block;overflow:hidden;margin-top:10px;height:20px}} aside{{float:left;width:30%;height:30px}}
+             .c::after{{content:'';clear:both;{css}}}"
+        );
+        ["s", "t"].map(|id| boxes(&css, html, id)[0])
+    };
+    let inside = "<div class=c><aside id=s></aside><main id=t>b</main></div>";
+    let before = "<div class=c><aside id=s></aside></div><main id=t>b</main>";
+    for css in ["display:block", "display:table"] {
+        assert_eq!(at(css, inside), [[0.0, 10.0, 60.0, 30.0], [60.0, 10.0, 140.0, 20.0]], "{css}");
+        assert_eq!(at(css, before), [[0.0, 0.0, 60.0, 30.0], [0.0, 40.0, 200.0, 20.0]], "{css}");
+    }
+    // The one that also keeps margins inside.
+    let both = "display:table} .c::before{content:'';display:table";
+    assert_eq!(at(both, inside), [[0.0, 0.0, 60.0, 30.0], [60.0, 10.0, 140.0, 20.0]]);
+}
+
+#[test]
+fn boxes_inside_each_other_find_the_same_floats() {
+    let place = |css: &str| {
+        let css = format!("i{{float:left;width:50px;height:30px}} div{{margin-top:4px}} {css}");
+        let html = "<i id=f></i><div id=a><div id=b><div id=c><p id=t>x</p></div></div></div>";
+        ["f", "a", "b", "c", "t"].map(|id| boxes(&css, html, id)[0][1])
+    };
+    assert_eq!(place(""), [4.0; 5]);
+    assert_eq!(place("#t{margin-top:9px}"), [9.0; 5]);
+    // What clears the float goes below it, and the others stay where they are.
+    assert_eq!(place("#t{clear:left}"), [4.0, 4.0, 4.0, 4.0, 34.0]);
+    assert_eq!(place("#b{clear:left}"), [4.0, 4.0, 34.0, 34.0, 34.0]);
+}
+
+#[test]
 fn margins_of_blocks_without_room_beside_floats_stay_below_those() {
     let css = "section{overflow:hidden;width:200px} b{display:block;overflow:hidden;height:10px;width:200px}
                i{display:block;float:left;width:200px;height:50px}";
