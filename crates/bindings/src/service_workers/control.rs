@@ -126,7 +126,8 @@ impl Controller for Reserved {
         self.all.look_up(&key);
         self.all.change(|inside| {
             // Nobody else may have been there since the browser started.
-            if let Some(space) = inside.known.get(&key).filter(|_| inside.life.find(&key, url).is_some()) {
+            let is_known = !inside.is_over && inside.life.find(&key, url).is_some();
+            if let Some(space) = inside.known.get(&key).filter(|_| is_known) {
                 let setting = || Setting {
                     home: self.home.clone(),
                     place: place.clone(),

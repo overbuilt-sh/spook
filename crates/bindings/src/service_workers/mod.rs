@@ -63,6 +63,8 @@ pub struct ServiceWorkers {
 
 #[derive(Default)]
 struct Inside {
+    /// Whether all pages are gone, and nobody will ask for anything any more.
+    is_over: bool,
     life: Lifecycle,
     settings: HashMap<String, Setting>,
     /// The storage keys whose workers were looked up, and how far those reach into
@@ -444,6 +446,11 @@ impl ServiceWorkers {
         let mut old = None;
         self.look_up(&key);
         self.change(|inside| {
+            // A worker can start while its page goes. What it would leave here knows
+            // this in turn, so that neither would ever go.
+            if inside.is_over {
+                return None;
+            }
             // These pages are the last to know how to load something. What the one
             // before knew can say goodbye to this, so it goes once this is unlocked.
             let known = inside.settings.get(&key).map(|setting| setting.commons.clone());
@@ -691,13 +698,16 @@ impl ServiceWorkers {
 impl ServiceWorkers {
     /// Ends all threads, once there are no pages anymore.
     pub fn stop(&self) {
-        let settings = {
-            let mut inside = self.inside();
+        let left = {
+            let inside = &mut *self.inside();
+            inside.is_over = true;
             inside.running.values().for_each(|running| running.post.stop());
-            std::mem::take(&mut inside.settings)
+            let waiting = (std::mem::take(&mut inside.awaited), std::mem::take(&mut inside.leaving));
+            let asked = (std::mem::take(&mut inside.held), std::mem::take(&mut inside.tickets));
+            (std::mem::take(&mut inside.settings), waiting, asked)
         };
         // These may know this, and have something to say when they go.
-        drop(settings);
+        drop(left);
     }
 }
 

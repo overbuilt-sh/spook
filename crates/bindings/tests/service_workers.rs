@@ -5,6 +5,8 @@ mod common;
 use common::Page;
 use spook_bindings::{Noticed, Permit, noticed};
 use spook_net::{Access, Url};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// What pages use here: it waits until a worker has a state, and for messages.
 const HELP: &str = "const sw = navigator.serviceWorker,
@@ -358,4 +360,25 @@ fn workers_show_notifications() {
     noticed(&mut page.vm, &world, last.unwrap_or_default(), Noticed::Closed);
     page.settle();
     assert_eq!(page.log(), "0\nclosed C");
+}
+
+#[test]
+fn workers_that_start_after_the_last_page_leave_nothing() {
+    let mut page = page(&[("sw.js", ""), ("own.js", "postMessage('here')")]);
+    run(&mut page, "await until((await sw.register('sw.js')).installing, 'activated')");
+    let services = page.host.services.clone();
+    // Whatever loads for the pages has this.
+    let network = Arc::downgrade(&page.host.resources.1);
+    services.stop();
+    // This one knows nothing of that, like one whose thread is only just there.
+    let log = page.run("new Worker('own.js').onmessage = event => console.log(event.data)");
+    assert_eq!(log, "here");
+    // The list of requests is in what loads, and has some that know that.
+    let requests = std::mem::take(&mut *page.host.resources.1.lock().unwrap());
+    drop((requests, page));
+    let end = Instant::now() + Duration::from_secs(20);
+    while network.strong_count() > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(network.strong_count(), 0);
 }
