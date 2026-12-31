@@ -3787,3 +3787,67 @@ fn a_history_has_at_most_fifty_steps() {
     page.evaluate("history.go(48)").unwrap();
     expect(&mut page, "[history.state, frame.contentWindow.location.hash].join()", "49,#b");
 }
+
+/// Two documents that ask for a transition between them.
+fn transition_site() -> Url {
+    serve(|path| {
+        html(
+            path,
+            "<style>@view-transition { navigation: auto; types: here }
+             #box { view-transition-name: box; width: 50px; height: 20px }
+             ::view-transition-group(*) { animation-duration: 100s }</style><div id=box></div>
+             <script>
+                 onpagereveal = e => {
+                     const t = e.viewTransition;
+                     log.push(t && [...t.types].join());
+                     if (!t) return;
+                     t.updateCallbackDone.then(() => log.push('updated'));
+                     t.ready.then(() => log.push('ready'), e => log.push(e.name));
+                     requestAnimationFrame(() => log.push('frame'));
+                 };
+                 onpageswap = e => {
+                     const t = e.viewTransition;
+                     requestAnimationFrame(() => box.style.width = '80px');
+                     t?.finished.then(() => log.push('left'));
+                     if (globalThis.skips) t.skipTransition();
+                 };
+                 const old = () => getComputedStyle(document.documentElement, '::view-transition-group(box)').width;
+             </script>",
+        )
+    })
+}
+
+#[test]
+fn view_transitions_go_from_one_document_to_the_next() {
+    let site = transition_site();
+    let mut page = at(site.join("/a").unwrap());
+    expect(&mut page, "log.join()", "");
+    page.evaluate("location.href = '/b'").unwrap();
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("location.pathname + log.includes('frame')").as_deref() == Ok("/btrue")
+    });
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok("here,updated,ready,frame"));
+    // The last frame of the document before it still changed something.
+    let started = "document.getAnimations().forEach(a => { a.pause(); a.currentTime = 0 }); old()";
+    assert_eq!(page.evaluate(started).as_deref(), Ok("80px"));
+    page.evaluate("document.activeViewTransition.skipTransition(); 0").unwrap();
+    // Nothing goes over if a script does not want it, or for the same document.
+    page.evaluate("globalThis.skips = true; location.href = '/c'").unwrap();
+    expect(&mut page, "location.pathname + log.join()", "/c");
+    page.evaluate("location.reload()").unwrap();
+    page.wait();
+    expect(&mut page, "location.pathname + log.join()", "/c");
+}
+
+#[test]
+fn view_transitions_go_from_one_document_to_the_next_in_frames() {
+    let site = transition_site();
+    let mut page = at(site.join("/a").unwrap());
+    page.evaluate("f = document.createElement('iframe'); f.src = '/b'; document.body.append(f); 0").unwrap();
+    expect(&mut page, "`${f.contentWindow.log?.length}`", "1");
+    page.evaluate("f.src = '/c'; 0").unwrap();
+    let state = "f.contentWindow.location.pathname + f.contentWindow.log.join()";
+    expect(&mut page, state, "/chere,updated,ready,frame");
+    let width = "f.contentWindow.eval('document.getAnimations().forEach(a => { a.pause(); a.currentTime = 0 }); old()')";
+    assert_eq!(page.evaluate(width).as_deref(), Ok("80px"));
+}

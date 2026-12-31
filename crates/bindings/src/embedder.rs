@@ -27,6 +27,7 @@ use spook_net::{
 };
 use spook_storage::Stores;
 use spook_text::OutlineCommand;
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -853,6 +854,31 @@ pub trait Embedder {
     }
 
     fn end_transition(&self) {}
+
+    /// The types of view transitions to and from other documents, or `None` if
+    /// style sheets do not ask for any.
+    fn navigation_types(&self) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Captures the old state for the document that comes next. It is not shown.
+    fn capture_for_next(&self) -> bool {
+        false
+    }
+
+    /// Takes what another document captured, or this one for the next.
+    fn take_captured(&self) -> Option<Box<dyn Any>> {
+        None
+    }
+
+    /// Gives this document what the one before it captured.
+    fn give_captured(&self, _captured: Box<dyn Any>) {}
+
+    /// Makes what it was given the old state of a transition. Returns whether
+    /// there is any.
+    fn use_captured(&self) -> bool {
+        false
+    }
 
     /// Makes boxes next to others stay on the side where they are now, as this
     /// is what the user gets to see.

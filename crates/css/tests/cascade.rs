@@ -2295,3 +2295,34 @@ fn functions_belong_to_trees() {
     assert_eq!(of(first), ["2px", "1px", "1px"]);
     assert_eq!(of(second), ["1px", "1px", "auto"]);
 }
+
+#[test]
+fn the_strongest_rule_says_if_navigations_have_transitions() {
+    let auto = "@view-transition { navigation: auto; types: a b }";
+    for (css, types) in [
+        ("", None),
+        (auto, Some(&["a", "b"][..])),
+        ("@view-transition { navigation: auto }", Some(&[][..])),
+        ("@view-transition { types: a }", None),
+        // Nothing comes from the rules before it.
+        (&format!("{auto} @view-transition {{ types: c }}"), None),
+        (&format!("{auto} @view-transition {{ navigation: auto; types: c }}"), Some(&["c"][..])),
+        (
+            &format!("{auto} @media print {{ @view-transition {{ navigation: none }} }}"),
+            Some(&["a", "b"][..]),
+        ),
+        (
+            &format!("@layer a, b; @layer b {{ {auto} }} @layer a {{ @view-transition {{}} }}"),
+            Some(&["a", "b"][..]),
+        ),
+        (&format!("{auto} @layer a {{ @view-transition {{ navigation: none }} }}"), Some(&["a", "b"][..])),
+        (&format!("p {{ {auto} }}"), None),
+        (&format!("@supports (top: 0) {{ {auto} }}"), Some(&["a", "b"][..])),
+    ] {
+        let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+        let found = engine.navigation_types(VIEWPORT);
+        let found: Option<Vec<&str>> = found.as_ref().map(|all| all.iter().map(String::as_str).collect());
+        assert_eq!(found.as_deref(), types, "{css}");
+    }
+    assert!(supports("at-rule(@view-transition)"));
+}

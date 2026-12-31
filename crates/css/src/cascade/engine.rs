@@ -27,8 +27,8 @@ use crate::selectors::{
 };
 use crate::syntax::{
     ContainerQueries, CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule,
-    KeyframesRule, MediaQueryList, PageRule, PositionTryRule, PropertyRule, Stylesheet, parse_declarations,
-    parse_stylesheet,
+    KeyframesRule, MediaQueryList, PageRule, PositionTryRule, PropertyRule, Stylesheet, ViewTransitionRule,
+    parse_declarations, parse_stylesheet,
 };
 use crate::values::anchor::{AnchorPart, Depths};
 use crate::values::background::LayerPart;
@@ -215,6 +215,7 @@ pub struct StyleEngine {
     seen_scopes: FastSet<*const ScopeRule>,
     pub(super) dependencies: Dependencies,
     counter_styles: Vec<CounterStyleRule>,
+    view_transitions: Vec<ViewTransitionRule>,
     font_faces: Vec<FontFaceRule>,
     font_palettes: Vec<FontPaletteRule>,
     font_feature_values: Vec<FontFeatureValuesRule>,
@@ -424,6 +425,7 @@ impl StyleEngine {
             seen_scopes: FastSet::default(),
             dependencies: Dependencies::default(),
             counter_styles: Vec::new(),
+            view_transitions: Vec::new(),
             font_faces: Vec::new(),
             font_palettes: Vec::new(),
             font_feature_values: Vec::new(),
@@ -551,6 +553,15 @@ impl StyleEngine {
         let style = same.map_or_else(make, |(_, style)| style);
         *known = Some((viewport, style.clone()));
         style
+    }
+
+    /// The types of the view transitions to and from other documents, or `None` if
+    /// this one takes part in none. Only the strongest rule counts:
+    /// <https://drafts.csswg.org/css-view-transitions-2/#resolve-view-transition-rule>
+    pub fn navigation_types(&self, viewport: Viewport) -> Option<Vec<String>> {
+        let applies = |rule: &&ViewTransitionRule| rule.media.iter().all(|media| media.matches(viewport));
+        let rule = &self.view_transitions.iter().rev().find(applies)?.rule;
+        (rule.is_auto == Some(true)).then(|| rule.types.clone().unwrap_or_default())
     }
 
     /// The counter styles that apply in a window of this size.

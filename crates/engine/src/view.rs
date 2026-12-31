@@ -80,6 +80,7 @@ use spook_net::{
 use spook_storage::Stores;
 use spook_svg::{Highlights, Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -264,6 +265,8 @@ pub struct View {
     /// The last drawing of several documents, and what it was made of.
     drawing: RefCell<Option<Drawing>>,
     transition: Cell<Option<Box<transition::Transition>>>,
+    /// The old state for this document from the one before it, or for the next.
+    captured: Cell<Option<Box<transition::Captives>>>,
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
@@ -503,6 +506,7 @@ impl View {
             drawings: Cell::new(0),
             drawing: RefCell::default(),
             transition: Cell::default(),
+            captured: Cell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
             unit_fonts: RefCell::default(),
@@ -4744,6 +4748,27 @@ impl Embedder for View {
 
     fn end_transition(&self) {
         View::end_transition(self);
+    }
+
+    fn navigation_types(&self) -> Option<Vec<String>> {
+        let engine = self.sheets.borrow_mut().engine(self.root);
+        engine.navigation_types(self.current_viewport())
+    }
+
+    fn capture_for_next(&self) -> bool {
+        View::capture_for_next(self)
+    }
+
+    fn take_captured(&self) -> Option<Box<dyn Any>> {
+        self.captured.take().map(|captured| captured as Box<dyn Any>)
+    }
+
+    fn give_captured(&self, captured: Box<dyn Any>) {
+        self.captured.set(captured.downcast().ok());
+    }
+
+    fn use_captured(&self) -> bool {
+        View::use_captured(self)
     }
 
     fn settle_timelines(&self) {

@@ -207,6 +207,7 @@ impl StyleEngine {
         }
         let sheets = || self.blocks.iter().map(|block| &*block.sheet).zip(&ranks);
         self.counter_styles = layered(sheets(), |sheet| &sheet.counter_styles, |rule| rule.layer);
+        self.view_transitions = layered(sheets(), |sheet| &sheet.view_transitions, |rule| rule.layer);
         self.font_faces = layered(sheets(), |sheet| &sheet.font_faces, |rule| rule.layer);
         self.font_palettes = layered(sheets(), |sheet| &sheet.font_palettes, |rule| rule.layer);
         self.font_feature_values = layered(sheets(), |sheet| &sheet.font_feature_values, |rule| rule.layer);

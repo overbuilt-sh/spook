@@ -3,6 +3,7 @@ pub(crate) mod container;
 pub(crate) mod function;
 mod import;
 mod media;
+mod navigation;
 mod parser;
 mod tokenizer;
 
@@ -10,9 +11,10 @@ pub(crate) use condition::{Condition, eat_word};
 pub use container::{Container, ContainerQueries};
 pub use import::{Import, imports};
 pub use media::MediaQueryList;
+pub(crate) use navigation::NavigationRule;
 pub(crate) use parser::{
     CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule, KeyframesRule,
-    PageDeclarations, PageRule, PositionTryRule, PropertyRule, resolve_addresses,
+    PageDeclarations, PageRule, PositionTryRule, PropertyRule, ViewTransitionRule, resolve_addresses,
 };
 pub use parser::{
     Stylesheet, parse_counter_styles, parse_declarations, parse_font_face, parse_stylesheet,

@@ -27,9 +27,9 @@ pub use cssom::{
     container_text, current_name, declaration_texts, declarations_for, easing_text, feature_families_text,
     find_sided, font_style, font_style_with, function_declaration_texts, function_text, function_value_text,
     import_text, inner_rule_text, is_canvas_filter, is_property, join_sides, keyframe_selector_text,
-    lone_style, media_matches, media_text, namespace_rules, namespace_text, page_selector_text, part_names,
-    remove_declaration, rule_text, rule_text_with, rule_texts, scope_text, selector_text, share, side_names,
-    unquoted, value_text, write_declarations, write_rule,
+    lone_style, media_matches, media_text, namespace_rules, namespace_text, navigation_types_of,
+    page_selector_text, part_names, remove_declaration, rule_text, rule_text_with, rule_texts, scope_text,
+    selector_text, share, side_names, unquoted, value_text, write_declarations, write_rule,
 };
 pub use selectors::{
     PseudoElement, SelectorList, Specificity, Tree as SelectorTree, named_view_pseudo, parse_selector_list,

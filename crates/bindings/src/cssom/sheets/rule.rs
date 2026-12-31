@@ -7,8 +7,8 @@ use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{
     DeclarationText, FunctionText, RuleKind, container_text, counter_descriptor, counter_style_name,
-    function_text, import_text, keyframe_selector_text, media_text, namespace_text, page_selector_text,
-    position_try, scope_text, selector_text,
+    function_text, import_text, keyframe_selector_text, media_text, namespace_text, navigation_types_of,
+    page_selector_text, position_try, scope_text, selector_text,
 };
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
@@ -48,6 +48,7 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::Property => "CSSPropertyRule",
         RuleKind::PositionTry => "CSSPositionTryRule",
         RuleKind::Function => "CSSFunctionRule",
+        RuleKind::ViewTransition => "CSSViewTransitionRule",
         RuleKind::FunctionDeclarations => "CSSFunctionDeclarations",
         RuleKind::Keyframes => "CSSKeyframesRule",
         RuleKind::Keyframe => "CSSKeyframeRule",
@@ -430,6 +431,21 @@ pub const PROPERTY_RULE: Interface = interface("CSSPropertyRule").extends("CSSRu
 /// <https://drafts.csswg.org/css-anchor-position/#interfaces>
 pub const POSITION_TRY_RULE: Interface =
     interface("CSSPositionTryRule").extends("CSSRule").members(&[Get("name", prelude), STYLE]);
+
+/// <https://drafts.csswg.org/css-view-transitions-2/#cssom>
+pub const VIEW_TRANSITION_RULE: Interface = interface("CSSViewTransitionRule").extends("CSSRule").members(&[
+    Get("navigation", |cx| descriptor(cx, "navigation")),
+    Get("types", |cx| {
+        cx.cached("types", |cx| {
+            let text = descriptor_text(cx, "types")?.unwrap_or_default();
+            let names = navigation_types_of(&text);
+            let names = names.iter().map(|name| cx.vm.new_string(name)).collect();
+            let list = cx.vm.new_array(names);
+            cx.freeze(list)?;
+            Ok(list.into())
+        })
+    }),
+]);
 
 /// <https://drafts.csswg.org/css-mixins-1/#the-cssfunctionrule-interface>
 pub const FUNCTION_RULE: Interface = interface("CSSFunctionRule").extends("CSSGroupingRule").members(&[

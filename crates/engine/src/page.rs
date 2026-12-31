@@ -1375,9 +1375,22 @@ impl Page {
         if matches!(old.goal, Some(Goal::Text(..))) {
             old.goal = None;
         }
+        // Documents without scripts can have view transitions too.
+        if to.is_some() && old.scripts.is_none() && old.view.navigation_types().is_some() {
+            let Scripts { vm, world } = old.scripts();
+            // Only what was seen can go over into something else.
+            world.run_frame(vm);
+        }
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
             left(vm, world, to);
+            // A sandbox makes the new one of another origin.
+            let sandbox = self.shown.view.policies().sandbox();
+            let is_own = sandbox.allows(spook_net::policies::Sandbox::SAME_ORIGIN);
+            if let Some(captured) = old.view.take_captured().filter(|_| is_own) {
+                self.shown.view.give_captured(captured);
+                self.shown.scripts();
+            }
             world.post.set_asleep(true);
             old.view.navigations();
         }

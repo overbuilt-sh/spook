@@ -11,7 +11,8 @@ use crate::selectors::{
 };
 use crate::syntax::function::{Function, Parameter, descriptor};
 use crate::syntax::{
-    ContainerQueries, Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts,
+    ContainerQueries, Cursor, NavigationRule, Token, scope_parts, scope_selectors, tokenize,
+    tokenize_with_starts,
 };
 use crate::values::container::is_container_name;
 use crate::values::counter_style;
@@ -59,6 +60,8 @@ pub enum RuleKind {
     Function,
     /// What the body of a function sets.
     FunctionDeclarations,
+    /// `@view-transition`
+    ViewTransition,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -362,6 +365,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             | "property"
             | "position-try"
             | "function"
+            | "view-transition"
             | "keyframes"
             | "-webkit-keyframes"
                 if is_nested =>
@@ -382,6 +386,10 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 return Some(property_rule(PropertyRule::parse(prelude, block)?));
             }
             "function" => (RuleKind::Function, write_function(&Function::declared(prelude)?)),
+            "view-transition" => {
+                let declarations = navigation_declarations(NavigationRule::parse(prelude, block)?);
+                return Some(RuleText { declarations, ..rule(RuleKind::ViewTransition, String::new()) });
+            }
             "position-try" => {
                 position_try::rule_name(prelude)?;
                 (RuleKind::PositionTry, text)
@@ -461,6 +469,32 @@ fn property_rule(PropertyRule { registration, syntax }: PropertyRule) -> RuleTex
             .collect(),
         ..rule(RuleKind::Property, registration.name.to_string())
     }
+}
+
+fn navigation_declarations(NavigationRule { is_auto, types }: NavigationRule) -> Vec<DeclarationText> {
+    let navigation = is_auto.map(|is_auto| if is_auto { "auto" } else { "none" }.to_owned());
+    let types = types.map(|types| match types.as_slice() {
+        [] => "none".to_owned(),
+        types => {
+            let word = |word: &String| write_tokens(&[Token::Ident(word.clone())]);
+            types.iter().map(word).collect::<Vec<_>>().join(" ")
+        }
+    });
+    let both = [("navigation", navigation), ("types", types)].into_iter();
+    both.filter_map(|(name, value)| {
+        Some(DeclarationText { name: name.to_owned(), value: value?, important: false })
+    })
+    .collect()
+}
+
+/// The types that the text of a descriptor has.
+pub fn navigation_types_of(text: &str) -> Vec<String> {
+    let tokens = tokenize(text);
+    let names = tokens.iter().filter_map(|token| match token {
+        Token::Ident(name) if !name.eq_ignore_ascii_case("none") => Some(name.to_string()),
+        _ => None,
+    });
+    names.collect()
 }
 
 fn feature_values_rule(values: FontFeatureValues) -> RuleText {
@@ -1161,6 +1195,7 @@ pub fn write_rule(
         RuleKind::Property => "@property",
         RuleKind::PositionTry => "@position-try",
         RuleKind::Function => "@function",
+        RuleKind::ViewTransition => "@view-transition",
         RuleKind::Keyframes => "@keyframes",
         RuleKind::Page => "@page",
         RuleKind::Margin | RuleKind::FeatureValues => "@",
@@ -1238,6 +1273,23 @@ mod tests {
             assert_eq!(write(&rule_text(css).unwrap()), text);
         }
         assert!(rule_text("@font-feature-values serif{}").is_none());
+    }
+
+    #[test]
+    fn view_transition_rules_are_written_in_one_way() {
+        for (inside, text) in [
+            ("", "@view-transition { }"),
+            ("navigation: AUTO", "@view-transition { navigation: auto; }"),
+            ("types: a\\ b  C;navigation:none", "@view-transition { navigation: none; types: a\\ b C; }"),
+            ("types: nOnE; types: 1; types: a none", "@view-transition { types: none; }"),
+            ("types: -ua-a; navigation: auto !important; color: red", "@view-transition { }"),
+        ] {
+            let rule = rule_text(&format!("@view-transition {{ {inside} }}")).unwrap();
+            assert_eq!(write(&rule), text);
+        }
+        assert_eq!(rule_text("@view-transition a {}"), None);
+        assert_eq!(navigation_types_of("a\\ b C"), ["a b", "C"]);
+        assert!(navigation_types_of("none").is_empty());
     }
 
     #[test]

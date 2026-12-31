@@ -1,6 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-window-object>
 
-use crate::animations::Objects;
+use crate::animations::{Objects, transition as view_transition};
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::{events, range};
@@ -789,6 +789,7 @@ pub fn left(vm: &mut Vm, world: &Rc<World>, to: Option<(Url, Kind)>) {
         let to = to.filter(|(url, _)| url.origin() == window.origin);
         navigation::swap(cx, &window, to);
         page_transition(cx, false);
+        cx.in_realm(window.realm, |cx| view_transition::left(cx, &window));
     });
 }
 
@@ -826,13 +827,26 @@ pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
 /// Tells a document that it is about to be seen:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#reveal>
 pub fn reveal(vm: &mut Vm, world: &Rc<World>, window: &Rc<Window>) {
-    if !listens(&Cx::new(vm, world), window, "pagereveal") {
+    let captured = window.view.take_captured();
+    let has_transition = captured.is_some();
+    if !has_transition && !listens(&Cx::new(vm, world), window, "pagereveal") {
         return;
     }
     world.run_for(vm, Some(&Rc::downgrade(window)), &[], |cx| {
-        let event = events::create(cx, "PageRevealEvent", "pagereveal", [false; 3], &[]);
-        events::dispatch_as(cx, cx.window().this.into(), event, true);
+        let window = cx.window();
+        let transition = captured.and_then(|captured| view_transition::arrive(cx, &window, captured));
+        let transition = transition.unwrap_or(Value::Null);
+        cx.hold(&[transition]);
+        if listens(cx, &window, "pagereveal") {
+            let fields = [("viewTransition", transition)];
+            let event = events::create(cx, "PageRevealEvent", "pagereveal", [false; 3], &fields);
+            events::dispatch_as(cx, window.this.into(), event, true);
+        }
     });
+    // Promises that were settled until then come first.
+    if has_transition {
+        world.run_for(vm, Some(&Rc::downgrade(window)), &[], view_transition::activate);
+    }
 }
 
 /// Tells a page and its frames that it is about to be printed, or was:

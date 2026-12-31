@@ -60,6 +60,10 @@ impl Rendering {
         self.has_frames() && !self.is_revealed.get()
     }
 
+    pub fn is_revealed(&self) -> bool {
+        self.is_revealed.get()
+    }
+
     /// Returns whether that is new.
     pub fn reveal(&self) -> bool {
         !self.is_revealed.replace(true)

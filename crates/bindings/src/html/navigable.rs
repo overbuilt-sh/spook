@@ -11,6 +11,7 @@ use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
 use super::tabs::{self, Errand, Tab};
 use super::{history, location, policy, reveal, script, trusted_types, user_activation};
+use crate::animations::transition as view_transition;
 use crate::dom::{events, mutation};
 use crate::embedder::{
     CacheMode, Destination, Kind, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response,
@@ -745,6 +746,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
         let hide = events::create(cx, "PageTransitionEvent", "pagehide", [true, true, false], &fields);
         events::dispatch_as(cx, window.this.into(), hide, true);
         window.put_away(cx, true);
+        view_transition::left(cx, window);
         before = Instant::now();
         let unload = events::create(cx, "Event", "unload", [false; 3], &[]);
         events::dispatch_as(cx, window.this.into(), unload, true);
@@ -810,6 +812,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     let is_first = old.is_none();
     let mut left = None;
     let mut saved = None;
+    let mut captured = None;
     if let Some(old) = &old {
         if !navigable.is_initial.get() {
             saved = navigable.entries.snapshot(cx, old, &origin.coming.kind);
@@ -821,6 +824,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         let is_direct = origin.load.as_ref().is_none_or(|load| load.is_direct);
         let to = (is_own && is_direct).then(|| (origin.url.clone(), origin.coming.kind.clone()));
         navigation::swap(cx, old, to);
+        captured = old.view.take_captured().map(|captured| (captured, old.origin.clone()));
         if navigable.is_closed.get() {
             cx.world.clone().close_realm(cx.vm, old);
             return;
@@ -873,6 +877,10 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     }
     if let Some((before, after, _)) = left.filter(|(_, _, old)| *old == window.origin) {
         window.timeline.was_left(before, after);
+    }
+    // A sandbox can still make it one of another origin.
+    if let Some((captured, _)) = captured.filter(|(_, origin)| *origin == window.origin) {
+        window.view.give_captured(captured);
     }
     let options = spook_html::Options { shadow_roots: true, scripting: window.scripts_run() };
     let parser = if is_blank {

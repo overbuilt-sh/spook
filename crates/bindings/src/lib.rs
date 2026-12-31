@@ -458,6 +458,7 @@ const MAIN: &[&Interface] = &[
     &cssom::sheets::FONT_FEATURE_VALUES_MAP,
     &cssom::sheets::PROPERTY_RULE,
     &cssom::sheets::POSITION_TRY_RULE,
+    &cssom::sheets::VIEW_TRANSITION_RULE,
     &cssom::sheets::FUNCTION_RULE,
     &cssom::sheets::FUNCTION_DECLARATIONS,
     &cssom::sheets::KEYFRAME_RULE,
