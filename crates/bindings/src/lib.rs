@@ -198,6 +198,7 @@ const MAIN: &[&Interface] = &[
     &dom::abort::priority::CHANGE,
     &html::scheduler::SCHEDULER,
     &html::parsing::DOM_PARSER,
+    &html::sanitizer::SANITIZER,
     &html::parsing::XML_SERIALIZER,
     &html::elements::HTML_ELEMENT,
     &html::elements::UNKNOWN,
