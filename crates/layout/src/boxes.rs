@@ -1417,6 +1417,8 @@ impl Builder<'_> {
     /// goes inside: <https://drafts.csswg.org/css-lists/#markers>
     #[inline(never)]
     fn marker(&mut self, id: NodeId, item: &Rc<ComputedStyle>, items: &mut Vec<Item>) -> Option<Marker> {
+        const SYMBOLS: [&str; 5] = ["disc", "circle", "square", "disclosure-open", "disclosure-closed"];
+        let is_symbol = matches!(&item.list_style, ListStyle::Named(name) if SYMBOLS.contains(&&**name));
         let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
         let mut style = own.cloned().unwrap_or_else(|| {
             let mut style = ComputedStyle::inheriting(item);
@@ -1432,6 +1434,9 @@ impl Builder<'_> {
             style.text.align_last = None;
             if own.is_none() {
                 style.unicode_bidi = UnicodeBidi::Isolate;
+            }
+            if is_symbol && style.generated.content.is_none() {
+                Rc::make_mut(&mut style.generated).is_symbol = true;
             }
         });
         let style = Rc::new(style);

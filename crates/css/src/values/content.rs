@@ -77,6 +77,9 @@ pub struct GeneratedStyle {
     pub marker_column: Option<usize>,
     /// Set on the summary that a `<details>` without one has, for hits.
     pub is_default_summary: bool,
+    /// Set on markers that are a bullet or a triangle. These are drawings, so
+    /// the font that has them does not make lines higher.
+    pub is_symbol: bool,
     pub view_name: Option<Rc<str>>,
     pub view_classes: Option<Rc<[Rc<str>]>>,
     /// `None` is `normal` or `none`.

@@ -1627,7 +1627,9 @@ impl<'a> Lines<'a> {
                     }
                     let group = &mut groups[level.group];
                     // Each font that is used counts.
-                    if let ([above, below], LineHeight::Normal) = (shaped.fallback, style.line_height) {
+                    if let ([above, below], LineHeight::Normal) = (shaped.fallback, style.line_height)
+                        && !style.generated.is_symbol
+                    {
                         group.include(level.shift, above, below);
                     }
                     if let Some(mark) = decoration::emphasis(style, text, self.layout.shaper, group, level) {
