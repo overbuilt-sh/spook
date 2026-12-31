@@ -406,6 +406,24 @@ fn embeds_show_documents_or_pictures_and_tell_when_those_are_there() {
 }
 
 #[test]
+fn embeds_that_are_hidden_or_have_nothing_to_show_take_no_room() {
+    let mut page = Page::new(400.0, 400.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } embed { width: 50px; height: 40px; background: red }
+         embed[hidden] { display: block; width: revert; height: revert }</style>
+         <embed id=a><embed id=b src='data:text/html,b'><embed id=c hidden src='data:text/html,c'>
+         <p id=d hidden>d</p>",
+        None,
+    );
+    page.wait();
+    let sizes = "[a, b, c, d].map(e => e.offsetWidth + 'x' + e.offsetHeight).join()";
+    assert_eq!(page.evaluate(sizes).as_deref(), Ok("0x0,50x40,0x0,0x0"));
+    page.evaluate("a.src = 'data:text/html,a'; b.removeAttribute('src'); 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate(sizes).as_deref(), Ok("50x40,0x0,0x0,0x0"));
+}
+
+#[test]
 fn objects_without_a_box_ask_for_nothing_until_they_have_one() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html(
