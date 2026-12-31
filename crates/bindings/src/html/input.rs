@@ -80,6 +80,9 @@ pub struct Key {
 pub struct Input {
     pub(super) pointer: Cell<super::pointer_lock::Pointer>,
     buttons: Cell<u16>,
+    /// What is around an element that was removed under the mouse. The mouse
+    /// has entered this already, but no event told it to be over it.
+    entered: Cell<Option<NodeId>>,
     pub capture: Capture,
     /// Whether the page wants no mouse events until the mouse is released, as
     /// it handles those of the pointer.
@@ -348,20 +351,43 @@ fn is_blocked(cx: &Cx, node: NodeId) -> bool {
     std::iter::once(node).chain(document.ancestors(node)).any(|n| document.is_disabled(n))
 }
 
+/// An element that is removed under the mouse leaves the mouse in what was
+/// around it: <https://w3c.github.io/uievents/#events-mouseevent-event-order>
+pub fn removing(cx: &Cx, node: NodeId) {
+    let input = &cx.world.input;
+    let document = cx.world.document.borrow();
+    let Some(inside) = document.interaction().hovered.or(input.entered.get()) else { return };
+    if document.is_shadow_including_ancestor(node, inside) {
+        let around = document.flat_parent(node).or_else(|| document.parent(node));
+        input.entered.set(around.filter(|around| document.element(*around).is_some()));
+    }
+}
+
+/// What a mouse event is for after a pointer event for the same: what was
+/// around it if a listener removed it, but nothing that has come instead.
+fn still(cx: &Cx, target: NodeId) -> Option<NodeId> {
+    let document = cx.world.document.borrow();
+    let known = [Some(target), cx.world.input.entered.get()];
+    known.into_iter().flatten().find(|node| document.is_connected(*node))
+}
+
 /// Finds what is under the mouse now, and tells what it left and entered.
 fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     let now = cx.world.document.borrow().interaction();
     let old = now.hovered;
-    if old == new {
+    if old == new && cx.world.input.entered.get().is_none() {
         return;
     }
+    let inside = old.or(cx.world.input.entered.take());
     cx.world.document.borrow_mut().set_interaction(Interaction { hovered: new, ..now });
     let chain = |cx: &Cx, node: Option<NodeId>| -> Vec<NodeId> {
         let document = cx.world.document.borrow();
         let all = node.into_iter().flat_map(|n| document.flat_ancestors(n));
         all.filter(|n| document.element(*n).is_some()).collect()
     };
-    let (left, entered) = (chain(cx, old), chain(cx, new));
+    let (left, entered) = (chain(cx, inside), chain(cx, new));
+    // Listeners may remove any of them.
+    let is_there = |cx: &Cx, node: NodeId| cx.world.document.borrow().is_connected(node);
     let related = |cx: &mut Cx, node: Option<NodeId>| {
         [("relatedTarget", node.and_then(|n| cx.wrap(n).ok()).unwrap_or(Value::Null))]
     };
@@ -369,17 +395,21 @@ fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
         ["pointerout", "pointerleave", "pointerover", "pointerenter"],
         ["mouseout", "mouseleave", "mouseover", "mouseenter"],
     ] {
-        if let Some(old) = old {
-            let fields = related(cx, new);
+        let fields = related(cx, new);
+        if let Some(old) = old.filter(|old| is_there(cx, *old)) {
             send(cx, old, kinds[0], mouse, &fields);
-            for node in left.iter().filter(|n| !entered.contains(n)) {
+        }
+        for node in left.iter().filter(|n| !entered.contains(n)) {
+            if is_there(cx, *node) {
                 send(cx, *node, kinds[1], mouse, &fields);
             }
         }
-        if let Some(new) = new {
-            let fields = related(cx, old);
+        let fields = related(cx, old);
+        if let Some(new) = new.filter(|new| is_there(cx, *new)) {
             send(cx, new, kinds[2], mouse, &fields);
-            for node in entered.iter().rev().filter(|n| !left.contains(n)) {
+        }
+        for node in entered.iter().rev().filter(|n| !left.contains(n)) {
+            if is_there(cx, *node) {
                 send(cx, *node, kinds[3], mouse, &fields);
             }
         }
@@ -419,12 +449,15 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         let target = target_of(cx, mouse);
         hover(cx, mouse, target);
         let moved = cx.world.input.pointer.get().position() != Some((mouse.x, mouse.y));
-        if let Some(target) = target
+        if let Some(target) = target.and_then(|target| still(cx, target))
             && moved
         {
             let none = [("button", (-1.0).into())];
             let mut goes_on = send(cx, target, "pointermove", mouse, &none);
-            if !cx.world.input.is_handled.get() && !is_blocked(cx, target) {
+            if !cx.world.input.is_handled.get()
+                && let Some(target) = still(cx, target)
+                && !is_blocked(cx, target)
+            {
                 goes_on &= send(cx, target, "mousemove", mouse, &[]);
             }
             if goes_on && cx.world.input.slider.get().is_some() {
@@ -508,11 +541,15 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             input.is_handled.set(true);
         }
         overlays::light_dismiss(cx, target, true, |cx, node| is_outside(cx, node, mouse));
+        input.selecting.set(None);
+        let pressed = target;
+        let Some(target) = still(cx, target) else { return true };
+        // The place in the text of a field that is gone means nothing.
+        let offset = offset.filter(|_| pressed == target);
         // Canceling `pointerdown` also keeps the mouse events away.
         let goes_on = !input.is_handled.get()
             && !is_blocked(cx, target)
             && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())]);
-        input.selecting.set(None);
         if goes_on && mouse.button == 0 && marker.is_none() {
             press(cx, target, mouse, count, offset);
             if offset.is_none() && input.slider.get().is_none() {
@@ -895,14 +932,21 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         });
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
-        if let Some(target) = target {
+        if input.pointer.get().target().is_none() {
+            // Listeners may have changed what is there since the mouse was pressed.
+            hover(cx, mouse, target);
+        }
+        if let Some(target) = target.and_then(|target| still(cx, target)) {
             overlays::light_dismiss(cx, target, false, |cx, node| is_outside(cx, node, mouse));
             let is_last = !input.is_pressed();
             send(cx, target, if is_last { "pointerup" } else { "pointermove" }, mouse, &button[..1]);
             if is_last {
                 capture::end(cx, mouse);
             }
-            if !input.is_handled.get() && !is_blocked(cx, target) {
+            if !input.is_handled.get()
+                && let Some(target) = still(cx, target)
+                && !is_blocked(cx, target)
+            {
                 send(cx, target, "mouseup", mouse, &button);
             }
             if is_last && under != Some(target) {

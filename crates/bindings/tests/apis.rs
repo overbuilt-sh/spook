@@ -1426,6 +1426,52 @@ fn elements_capture_the_mouse() {
 }
 
 #[test]
+fn the_mouse_is_in_what_was_around_a_removed_element() {
+    let mut page = Page::new("<body><div id=a><div id=b><p id=c>x</p></div></div>", &[]);
+    page.run(
+        "for (const type of ['down', 'move', 'up', 'over', 'out', 'enter', 'leave']
+                .flatMap(k => ['pointer' + k, 'mouse' + k]))
+            for (const node of [a, b, c]) node.addEventListener(type, e => {
+                if (e.target === node) log.push(type + ':' + node.id)
+            });
+        const log = [], told = () => log.splice(0).join(' ')",
+    );
+    let world = page.world.clone();
+    let point = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        page.host.under_mouse.set(document.element_by_id(document.root(), id));
+    };
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    point(&page, "c");
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    page.eval("told()");
+    // The mouse events go to what is left, which was entered before.
+    page.run("c.onpointerdown = () => c.remove()");
+    input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+    assert_eq!(page.eval("told()"), "pointerdown:c mousedown:b");
+    point(&page, "b");
+    input::mouse_released(&mut page.vm, &world, at(1.0));
+    assert_eq!(page.eval("told()"), "pointerover:b mouseover:b pointerup:b mouseup:b");
+    // This goes on if that is removed as well.
+    page.run("b.remove()");
+    point(&page, "a");
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    assert_eq!(page.eval("told()"), "pointerover:a mouseover:a");
+    page.run("a.append(b, c)");
+    point(&page, "c");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(
+        page.eval("told()"),
+        "pointerout:a pointerover:c pointerenter:c mouseout:a mouseover:c mouseenter:c pointermove:c mousemove:c"
+    );
+    // It leaves what is around it even if it never comes back to it.
+    page.run("a.remove()");
+    page.host.under_mouse.set(None);
+    input::mouse_moved(&mut page.vm, &world, at(3.0));
+    assert_eq!(page.eval("told()"), "");
+}
+
+#[test]
 fn files_are_read() {
     let source =
         "const said = [], blob = new Blob(['h\\u00e9'], { type: 'text/plain' }), r = new FileReader();

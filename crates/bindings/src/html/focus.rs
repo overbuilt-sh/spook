@@ -571,6 +571,7 @@ fn contains_focus(cx: &Cx, outer: NodeId, mut inner: NodeId) -> bool {
 
 /// An element that is removed loses the focus without anyone being told.
 pub fn removing(cx: &mut Cx, node: NodeId) {
+    super::input::removing(cx, node);
     let now = cx.world.document.borrow().interaction();
     let start = &cx.world.input.start;
     let focused = now.focused.filter(|n| !contains_focus(cx, node, *n));
