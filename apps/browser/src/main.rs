@@ -114,6 +114,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let own = proxy.clone();
     // This only fails once the event loop is gone.
     platform::listen(move |request| _ = proxy.send_event(Wake::Request(request)));
+    #[cfg(feature = "live-styles")]
+    {
+        let proxy = event_loop.create_proxy();
+        ui::styles::live::watch(move || proxy.send_event(Wake::Restyled).is_ok());
+    }
     let mut app = App::new(display, own, Shared::new(pages, store), has_news, addresses)?;
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)

@@ -2,7 +2,7 @@
 //! that instead of the strip.
 
 use super::strip::{Look, Places, STYLE, TAB_HEIGHT, write_tab};
-use super::{Button, LOGO, escape, icon, icons};
+use super::{Button, LOGO, escape, icon, icons, styles};
 use crate::platform::title_bar::TitleBar;
 use crate::spaces;
 use crate::tabs::Tabs;
@@ -100,30 +100,10 @@ fn has_buttons(bar: TitleBar) -> bool {
     bar.inset > 40.0
 }
 
-const OWN: &str = "\
-    .bar .icon{position:absolute}\
-    .space{position:absolute;margin:0;box-sizing:border-box;padding:0 9px}\
-    .space .label{max-width:none;flex:1;min-width:0}\
-    .space>svg{margin-left:auto}\
-    .small .space{padding:0;justify-content:center}\
-    .small .icon{border-radius:10px}\
-    .tabs{position:absolute;overflow:hidden}\
-    .tab,.new{border-radius:10px}\
-    .tab .close{border-radius:7px}\
-    .pin{flex:none;margin-left:6px;color:var(--dim)}\
-    .pin svg{width:12px;height:12px}\
-    .rest{position:absolute;left:10px;right:10px;height:1px;background:var(--line)}\
-    .new{position:absolute;right:auto;height:32px;box-sizing:border-box;padding:0 12px;color:var(--dim)}\
-    .new:hover{background:var(--hover);color:var(--text)}\
-    .new.down{background:var(--down);color:var(--text)}\
-    .new svg{width:16px;height:16px;flex:none}\
-    .new div{margin-left:8px}\
-    .small .new{padding:0;justify-content:center}";
-
 pub fn html(look: &Look, column: &Column) -> String {
     let Look { theme, tabs, places, scroll, .. } = look;
     let is_small = column.is_small;
-    let mut html = theme.head(&format!("{STYLE}{OWN}"));
+    let mut html = theme.head(format_args!("{}{}", styles::STRIP, styles::COLUMN));
     html += &super::spaces::strip(*theme, look.tint);
     let class = if is_small { "bar small" } else { "bar" };
     let _ = write!(html, "<div class='{class}' style='width:{}px;height:{}px'>", look.width, column.height);

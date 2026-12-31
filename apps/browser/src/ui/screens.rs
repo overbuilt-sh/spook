@@ -1,6 +1,6 @@
 //! What the browser itself shows in place of a page.
 
-use super::{Theme, escape, icon, icons};
+use super::{Theme, escape, icon, icons, styles};
 use spook_engine::{Distrust, Failure, FailureKind};
 
 /// Pages of the browser. The web cannot reach them, as they have no address.
@@ -61,22 +61,11 @@ impl Screen {
     }
 }
 
-const NOTICE: &str = "\
-    body{background:var(--pane);white-space:normal}\
-    .notice{margin:20vh auto 0;width:460px;max-width:86vw}\
-    .sign{color:var(--warn)}\
-    .sign svg{width:32px;height:32px}\
-    h1{font-size:20px;line-height:26px;font-weight:650;margin:14px 0 8px}\
-    p{font-size:14px;line-height:21px;margin:0 0 10px;color:var(--soft)}\
-    b{color:var(--text);font-weight:600}\
-    .detail{font-size:12px;line-height:17px;color:var(--dim);overflow-wrap:anywhere}\
-    .button{display:inline-block;margin:10px 0 18px}";
-
 fn notice(theme: Theme, [title, text, button, detail]: [&str; 4], is_down: bool) -> String {
     format!(
         "{}<div class=notice><div class=sign>{}</div><h1>{title}</h1><p>{text}</p>\
          <div class='button main{}' id=retry role=button>{button}</div><div class=detail>{detail}</div></div>",
-        theme.head(NOTICE),
+        theme.head(styles::INSTEAD),
         icon(icons::WARNING),
         if is_down { " down" } else { "" },
     )

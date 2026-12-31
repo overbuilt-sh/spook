@@ -1,0 +1,21 @@
+:root{
+    --chrome:#f8f8fa;
+    --pane:#ffffff;
+    --line:#e3e3e7;
+    --text:#1d1d1f;
+    --soft:#55555b;
+    --dim:#73737a;
+    --off:#c6c6cb;
+    --track:#eeeef1;
+    --active:#ffffff;
+    --active-line:#d9dbe0;
+    --hover:#e9e9ed;
+    --down:#dedee3;
+    --field:#f2f2f5;
+    --field-hover:#ebebef;
+    --accent:#7c5cff;
+    --on-accent:#ffffff;
+    --mark:#dcd2ff;
+    --warn:#a65a00;
+    --bad:#c4302b;
+}

@@ -20,7 +20,8 @@ use crate::tabs::{Saved, Tab, Tabs, name_of};
 use crate::trace::Asked;
 use crate::ui::menu::Menu;
 use crate::ui::{
-    Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
+    Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, styles,
+    suggestions,
 };
 use spook_compositor::{Canvas, Corners, Picture};
 use spook_engine::{
@@ -1879,7 +1880,7 @@ impl Browser {
         if let Some((text, _)) = &self.notice {
             let wide = (self.shared.text_width(text) + 36.0).min(width - 24.0).ceil();
             let mut html = Html::default();
-            html.add(&self.theme.head(NOTICE_STYLE)).add("<div class=cut>").say(text).end();
+            html.add(&self.theme.head(styles::NOTICE)).add("<div class=cut>").say(text).end();
             wanted.push((
                 Overlay::Notice,
                 html,
@@ -1890,14 +1891,6 @@ impl Browser {
     }
 
     fn bookmark_html(&self, out: &mut Html, id: BookmarkId) {
-        const STYLE: &str = "\
-            body{background:var(--pane)}\
-            .edit{padding:14px 16px 16px}\
-            h1{font-size:13px;line-height:18px;font-weight:650;margin:0 0 10px}\
-            .in{gap:8px;margin:10px 0 16px;padding:0 8px;height:28px;border-radius:8px;color:var(--soft)}\
-            .in:hover,.in.down{background:var(--hover)}\
-            .in .cut{flex:1}\
-            .end{gap:8px;justify-content:flex-end}";
         let bookmarks = self.space.bookmarks.borrow();
         let Some(one) = bookmarks.get(id) else { return };
         let title = match one.url() {
@@ -1905,7 +1898,7 @@ impl Browser {
             Some(_) if self.is_new_bookmark => "Bookmark added",
             Some(_) => "Bookmark",
         };
-        out.add(&self.theme.head(STYLE))
+        out.add(&self.theme.head(styles::BOOKMARK))
             .add("<div class=edit role=dialog aria-labelledby=title><h1 id=title>")
             .add(title)
             .add("</h1>");
@@ -2163,12 +2156,8 @@ fn without_scheme(url: &Url) -> String {
     text.strip_suffix('/').filter(|rest| !rest.contains('/')).unwrap_or(text).to_owned()
 }
 
-const NOTICE_STYLE: &str =
-    "body{background:var(--pane);color:var(--text)} .cut{padding:9px 18px;text-align:center}";
-
 fn status(theme: Theme, text: &str) -> String {
-    const STYLE: &str = "body{background:var(--pane);color:var(--soft)} .cut{padding:4px 10px}";
-    format!("{}<div class=cut>{}</div>", theme.head(STYLE), escape(text))
+    format!("{}<div class=cut>{}</div>", theme.head(styles::STATUS), escape(text))
 }
 
 #[cfg(test)]

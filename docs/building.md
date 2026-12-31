@@ -48,6 +48,18 @@ lets them compile in the background.
 - For one crate, `cargo check -p spook-css` is fine. For more, `--workspace` compiles less than several `-p`, since cargo
   picks the features of dependencies anew for each choice of crates.
 
+## Colors, spacing and layout of the interface
+
+The style sheets are files in `apps/browser/src/ui/styles`. In a program that was built with
+
+```sh
+tools/build --live                  # or cargo build --profile quick -p spook-browser --features live-styles
+```
+
+saving one of them changes the open windows at once, with nothing to compile. That program only works beside its source.
+All others contain the sheets, and `bundle.sh` refuses to make an app of one that does not. The colors that are drawn
+around the pages are in `theme.rs` too, and a test compares them.
+
 ## Profiles
 
 | | for | |

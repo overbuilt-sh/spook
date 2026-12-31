@@ -1,6 +1,6 @@
 //! Questions in front of a page, from scripts, servers and the browser.
 
-use super::{Html, Theme};
+use super::{Html, Theme, styles};
 use crate::browser::Field;
 use crate::commands::Command;
 
@@ -25,22 +25,8 @@ pub struct Look<'a> {
     pub other: Option<(&'a str, Command)>,
 }
 
-const STYLE: &str = "\
-    body{background:var(--pane)}\
-    .sheet{padding:18px 20px 16px}\
-    h1{font-size:14px;line-height:20px;font-weight:650;margin:0 0 6px;overflow-wrap:anywhere}\
-    p{margin:0 0 6px;color:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere}\
-    p.warn{color:var(--warn)}\
-    .input{margin-top:10px}\
-    .end{gap:8px;margin-top:16px}\
-    .space{flex:1}\
-    .button{min-width:72px}\
-    .button.main.final{background:#c93a35;border-color:#c93a35;color:white}\
-    .button.quiet{min-width:0;border-color:var(--pane);color:var(--soft);padding:0 8px;margin-left:-8px}\
-    .button.quiet:hover{border-color:var(--field)}";
-
 pub fn html(out: &mut Html, theme: Theme, look: &Look) {
-    out.add(&theme.head(STYLE))
+    out.add(&theme.head(styles::SHEET))
         .add("<div class=sheet role=dialog aria-modal=true aria-labelledby=title><h1 id=title>")
         .say(&look.title)
         .add("</h1>");

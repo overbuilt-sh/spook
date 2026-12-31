@@ -1,0 +1,10 @@
+.item{height:36px;padding:0 10px;margin:0 -10px;border-radius:8px;gap:12px}
+.item:hover{background:var(--hover)}
+.item b{font-weight:650}
+.item .icon{width:24px;height:24px;visibility:hidden}
+.item:hover .icon{visibility:visible}
+.item .icon:hover{background:var(--down)}
+.time{width:42px;flex:none;color:var(--dim);font-size:12px}
+.title{flex:0 1 auto}
+.site{flex:1 1 0;color:var(--dim);font-size:12px}
+.none{padding:48px 0;text-align:center;color:var(--dim)}

@@ -1,9 +1,9 @@
 //! The column at the side that has the tabs, if the user chose that.
 
-use super::{Browser, Effect, Held, MARGIN, NOTICE_STYLE, Overlay};
+use super::{Browser, Effect, Held, MARGIN, Overlay};
 use crate::pages::{Order, TabId};
-use crate::ui::Html;
 use crate::ui::column::{self, Column};
+use crate::ui::{Html, styles};
 
 impl Browser {
     pub(super) fn column(&self) -> Option<Column> {
@@ -93,7 +93,7 @@ impl Browser {
         let room = self.size.0 - column.width - 2.0 * MARGIN;
         let wide = (self.shared.text_width(title) + 36.0).min(320.0).min(room).ceil();
         let mut html = Html::default();
-        html.add(&self.theme.head(NOTICE_STYLE)).add("<div class=cut aria-hidden=true>").say(title).end();
+        html.add(&self.theme.head(styles::NOTICE)).add("<div class=cut aria-hidden=true>").say(title).end();
         Some((Overlay::Name, html, [column.width + 2.0, top - 2.0, wide, 36.0]))
     }
 }

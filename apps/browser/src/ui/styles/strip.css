@@ -1,0 +1,30 @@
+body{background:var(--chrome)}
+.bar{position:relative;overflow:hidden}
+.brand{position:absolute;top:0;height:100%}
+.brand>svg{width:22px;height:22px;flex:none}
+.space{height:34px;margin:0 0 0 -6px;padding:0 6px;border-radius:10px}
+.space:hover{background:var(--hover)}
+.space.down{background:var(--down)}
+.space .badge{width:22px;height:22px;border-radius:7px;font-size:12px;line-height:22px}
+.space .label{max-width:72px}
+.space>svg{width:12px;height:12px;margin-left:5px;color:var(--dim);flex:none}
+.label{margin-left:9px;font-size:12px;line-height:13px;font-weight:600;color:var(--soft)}
+.label div{font-size:10.5px;line-height:12px;font-weight:400;color:var(--dim)}
+.label .name{font-size:12px;line-height:14px;font-weight:600;color:var(--soft)}
+.track{position:absolute;height:32px;border-radius:16px;background:var(--track);overflow:hidden}
+.tab{position:absolute;top:0;height:32px;box-sizing:border-box;padding:0 11px;border-radius:16px;
+     border:1px solid transparent;color:var(--soft)}
+.tab:hover{background:var(--hover);color:var(--text)}
+.tab.active{background:var(--active);border-color:var(--active-line);color:var(--text)}
+.tab.pinned,.tab.small{padding:0;justify-content:center}
+.tab.waiting .tile{opacity:.55}
+.title{flex:1;margin-left:8px}
+.spin{color:var(--accent)}
+.close{width:20px;height:20px;flex:none;margin:0 -5px 0 4px;border-radius:10px;display:flex;
+       align-items:center;justify-content:center;color:var(--dim);visibility:hidden}
+.close svg{width:13px;height:13px}
+.tab:hover .close,.active .close{visibility:visible}
+.close:hover{background:var(--hover);color:var(--text)}
+.close.down{background:var(--down)}
+.gap{position:absolute;top:8px;width:1px;height:16px;background:var(--line)}
+.new{position:absolute;right:12px}

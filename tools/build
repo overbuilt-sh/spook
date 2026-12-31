@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Builds the browser, and only what changed since the last time.
 
-    tools/build [--at COMMIT] [PROFILE [NAME]]
+    tools/build [--at COMMIT] [--live] [PROFILE [NAME]]
 
 PROFILE is "quick" unless told: to try a change, not to measure. "timing" is for comparing the speed of two commits, and
 "release" is what users get. With NAME the program is kept as target/builds/NAME, to have two of them side by side.
+With --live the style sheets in apps/browser/src/ui/styles are read again when they change, see docs/building.md.
 --at checks out a commit or a branch from GitHub first, which needs a clone without changes.
 
 Build files stay. If they take more than SPOOK_TARGET_GB (20, on a Mac 10), the profile not used for longest goes.
@@ -23,9 +24,13 @@ def main():
     if args[:1] == ["--at"]:
         building.go_to(args[1])
         args = args[2:]
+    live = "--live" in args
+    args = [arg for arg in args if arg != "--live"]
     profile, name = (args + ["quick", None][len(args):])[:2]
+    if live and profile == "release":
+        sys.exit("A release never reads its style sheets from the source.")
     building.make_room()
-    ok, log = building.run(f"build-{profile}", ["build", "--locked", "--profile", profile, "-p", "spook-browser"])
+    ok, log = building.run(f"build-{profile}", ["build", "--locked", "--profile", profile, "-p", "spook-browser", *(["--features", "live-styles"] if live else [])])
     if not ok:
         sys.exit("\n".join(re.findall(r"^error.*(?:\n .*)*", log.read_text(), re.M)[:8])[:6000])
     folder = "debug" if profile == "dev" else profile

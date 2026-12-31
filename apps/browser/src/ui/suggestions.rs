@@ -1,6 +1,6 @@
 //! What the address field offers while someone types.
 
-use super::{Html, Theme, icon, icons, tile};
+use super::{Html, Theme, icon, icons, styles, tile};
 use crate::commands::Command;
 use crate::history::marked;
 use spook_engine::Url;
@@ -33,20 +33,7 @@ pub fn height(count: usize) -> f32 {
 }
 
 pub fn html(out: &mut Html, theme: Theme, list: &[Suggestion], chosen: usize, words: &[String]) {
-    const STYLE: &str = "\
-        body{background:var(--pane)}\
-        .all{padding:6px}\
-        .item{height:34px;box-sizing:border-box;padding:0 12px;border-radius:8px;gap:10px}\
-        .item:hover{background:var(--hover)}\
-        .item.chosen,.item.down{background:var(--down)}\
-        .item b{font-weight:650}\
-        .kind{width:16px;flex:none;color:var(--dim)}\
-        .title{flex:0 1 auto}\
-        .title:empty{display:none}\
-        .detail{flex:1 1 0;color:var(--dim);font-size:12px}\
-        .detail.alone{color:var(--text);font-size:13px}\
-        .tag{flex:none;color:var(--accent);font-size:12px;font-weight:600}";
-    out.add(&theme.head(STYLE)).add("<div class=all role=listbox aria-label=Suggestions>");
+    out.add(&theme.head(styles::SUGGESTIONS)).add("<div class=all role=listbox aria-label=Suggestions>");
     for (index, Suggestion { kind, title, detail, url, command }) in list.iter().enumerate() {
         let class = if index == chosen { "row item chosen" } else { "row item" };
         let more = format!("role=option aria-selected={}", index == chosen);

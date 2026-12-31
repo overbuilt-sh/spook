@@ -1,0 +1,14 @@
+:root{
+    --line:#9a9aa4;
+    --text:#ffffff;
+    --soft:#e8e8ec;
+    --dim:#d2d2d9;
+    --off:#8c8c96;
+    --active-line:#b9b9c1;
+    --field:#1b1b1e;
+    --field-hover:#252529;
+    --accent:#c9baff;
+    --warn:#ffc48f;
+    --bad:#ffb8b2;
+    --edge:#9a9aa4;
+}

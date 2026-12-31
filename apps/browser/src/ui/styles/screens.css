@@ -1,0 +1,9 @@
+body{background:var(--pane);white-space:normal}
+.notice{margin:20vh auto 0;width:460px;max-width:86vw}
+.sign{color:var(--warn)}
+.sign svg{width:32px;height:32px}
+h1{font-size:20px;line-height:26px;font-weight:650;margin:14px 0 8px}
+p{font-size:14px;line-height:21px;margin:0 0 10px;color:var(--soft)}
+b{color:var(--text);font-weight:600}
+.detail{font-size:12px;line-height:17px;color:var(--dim);overflow-wrap:anywhere}
+.button{display:inline-block;margin:10px 0 18px}

@@ -5,6 +5,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 # That of CI, so that what is fine here is fine there.
 CARGO = ["cargo", "+" + os.environ.get("SPOOK_TOOLCHAIN", "1.101.0")]
+# Lines in backtraces are enough for tests, and all else takes gigabytes.
+os.environ.setdefault("CARGO_PROFILE_DEV_DEBUG", "line-tables-only")
 # What the build files may take, in GB.
 ROOM = float(os.environ.get("SPOOK_TARGET_GB", 10 if sys.platform == "darwin" else 20))
 
