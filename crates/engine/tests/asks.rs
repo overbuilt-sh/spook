@@ -303,6 +303,8 @@ fn pages_load_however_what_they_ask_of_their_frames_ends() {
         ("", "f.location = 'javascript:stop()'"),
         ("", "f.location = 'javascript:parent.e.remove()'"),
         ("", "f.location = `javascript:location = '/nothing'`"),
+        ("", "f.location = `javascript:location = '/file'`"),
+        ("", "f.location = `javascript:location = '/file'`; e.remove()"),
         ("", "s.submit(); e.remove()"),
         ("", "s.submit(); f.stop()"),
         ("", "s.submit(); f.location = '/nothing'"),
@@ -329,6 +331,9 @@ fn pages_load_however_what_they_ask_of_their_frames_ends() {
         page.load_html(&html, Some(url.clone()));
         page.wait();
         assert_eq!(page.evaluate("count + document.readyState").unwrap(), "1complete", "{policy} {script}");
+        // Files that nobody takes keep their connections, of which each server only
+        // gets a few. The next page would wait for one forever.
+        drop(page.downloads());
     }
     // One that loads while it is about to leave tells the element once it stays.
     let frames = ["stops", "stopped", "stays", "saves", "submits"]
