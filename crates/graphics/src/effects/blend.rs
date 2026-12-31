@@ -3,6 +3,7 @@
 use super::Operator;
 use super::picture::Pixel;
 use spook_css::filter::BlendMode;
+use tiny_skia::{Mask, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 pub fn composite(operator: Operator, top: Pixel, below: Pixel) -> Pixel {
     let (a, b) = (top[3], below[3]);
@@ -37,6 +38,54 @@ pub fn blend(mode: BlendMode, top: Pixel, below: Pixel) -> Pixel {
         out[i] = top[i] * (1.0 - b) + below[i] * (1.0 - a) + a * b * mixed[i];
     }
     out
+}
+
+/// The modes that work on all channels of a color together.
+pub fn joint(mode: tiny_skia::BlendMode) -> Option<BlendMode> {
+    use tiny_skia::BlendMode as Skia;
+    Some(match mode {
+        Skia::Hue => BlendMode::Hue,
+        Skia::Saturation => BlendMode::Saturation,
+        Skia::Color => BlendMode::Color,
+        Skia::Luminosity => BlendMode::Luminosity,
+        _ => return None,
+    })
+}
+
+/// Draws a picture whose top left corner is at a pixel of the target. The mask is as large as the target.
+///
+/// The joint modes are done here, as tiny-skia 0.12 does not bring channels below zero back into range.
+pub fn draw(
+    target: &mut PixmapMut,
+    picture: &Pixmap,
+    [x, y]: [i32; 2],
+    paint: &PixmapPaint,
+    mask: Option<&Mask>,
+) {
+    let Some(mode) = joint(paint.blend_mode) else {
+        return target.draw_pixmap(x, y, picture.as_ref(), paint, Transform::identity(), mask);
+    };
+    let [across, down] = [target.width(), target.height()].map(i64::from);
+    let (x, y) = (i64::from(x), i64::from(y));
+    let (left, right) = (x.max(0), (x + i64::from(picture.width())).min(across));
+    let (top, bottom) = (y.max(0), (y + i64::from(picture.height())).min(down));
+    let pixels = target.data_mut().as_chunks_mut::<4>().0;
+    let from = picture.data().as_chunks::<4>().0;
+    for row in top..bottom {
+        for column in left..right {
+            let top = from[((row - y) * i64::from(picture.width()) + column - x) as usize];
+            let at = (row * across + column) as usize;
+            let cover = mask.map_or(255, |mask| mask.data()[at]);
+            if top[3] == 0 || cover == 0 {
+                continue;
+            }
+            let share = paint.opacity * f32::from(cover) / 255.0;
+            let top = top.map(|channel| f32::from(channel) / 255.0 * share);
+            let mixed = blend(mode, top, pixels[at].map(|channel| f32::from(channel) / 255.0));
+            let [r, g, b, a] = mixed.map(|channel| (channel * 255.0 + 0.5) as u8);
+            pixels[at] = [r.min(a), g.min(a), b.min(a), a];
+        }
+    }
 }
 
 type Color = [f32; 3];
@@ -108,4 +157,31 @@ fn with_saturation(color: Color, value: f32) -> Color {
     let low = color[0].min(color[1]).min(color[2]);
     let range = saturation(color);
     color.map(|channel| if range > 0.0 { (channel - low) * value / range } else { 0.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joint_modes_keep_colors_in_range() {
+        // Half of (52, 255, 52) on four fifths of (0, 102, 240), worked out with the formulas of the standard.
+        let mut top = Pixmap::new(1, 1).unwrap();
+        top.data_mut().copy_from_slice(&[26, 128, 26, 128]);
+        for (mode, expected) in [
+            (tiny_skia::BlendMode::Hue, [5, 125, 101, 230]),
+            (tiny_skia::BlendMode::Saturation, [11, 106, 188, 230]),
+            (tiny_skia::BlendMode::Color, [5, 125, 101, 230]),
+            (tiny_skia::BlendMode::Luminosity, [55, 138, 203, 230]),
+        ] {
+            let mut below = Pixmap::new(2, 1).unwrap();
+            below.data_mut().copy_from_slice(&[0, 82, 192, 204, 0, 82, 192, 204]);
+            let paint = PixmapPaint { blend_mode: mode, ..PixmapPaint::default() };
+            draw(&mut below.as_mut(), &top, [1, 0], &paint, None);
+            assert_eq!(below.data()[..4], [0, 82, 192, 204], "{mode:?}");
+            for (is, should) in below.data()[4..].iter().zip(expected) {
+                assert!(is.abs_diff(should) <= 2, "{mode:?}: {:?}", &below.data()[4..]);
+            }
+        }
+    }
 }

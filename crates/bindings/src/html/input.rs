@@ -701,7 +701,7 @@ fn press_aside(cx: &mut Cx, target: NodeId, mouse: Mouse, offset: Option<u32>) {
         return;
     }
     cx.world.input.focused_by_mouse.set(true);
-    let pending = Some(node).filter(|_| is_text);
+    let pending = is_text.then_some(node);
     let previous = cx.world.input.pending_caret.replace(pending);
     focus::set(cx, Some(node), true);
     let selected = cx.world.input.pending_caret.replace(previous) != pending;

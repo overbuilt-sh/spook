@@ -25,15 +25,15 @@ pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
     DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, container_text, current_name,
     declaration_texts, declarations_for, easing_text, find_sided, font_style, font_style_with, import_text,
-    inner_rule_text, is_property, join_sides, keyframe_selector_text, lone_style, media_matches, media_text,
-    page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text,
-    share, side_names, unquoted, value_text, write_declarations, write_rule,
+    inner_rule_text, is_canvas_filter, is_property, join_sides, keyframe_selector_text, lone_style,
+    media_matches, media_text, page_selector_text, part_names, remove_declaration, rule_text, rule_texts,
+    scope_text, selector_text, share, side_names, unquoted, value_text, write_declarations, write_rule,
 };
 pub use selectors::{
     PseudoElement, SelectorList, Specificity, Tree as SelectorTree, named_view_pseudo, parse_selector_list,
     valid_view_type,
 };
-pub use source_set::{SourceChoice, choose_source, choose_source_with_width};
+pub use source_set::{SourceChoice, choose_source, choose_source_with_width, is_picture_type};
 pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
 };

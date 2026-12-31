@@ -51,13 +51,14 @@ use spook_bindings::{
     Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side,
     Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace, TextStep, TextUnit,
 };
+use spook_css::filter::Filter;
 use spook_css::font::FontFace;
 use spook_css::link;
 use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    Changes, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
+    Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
     join_sides, media_matches, side_names,
 };
@@ -4356,7 +4357,7 @@ impl Embedder for View {
                 let [background, ink] = colors.unwrap_or_default();
                 let color = match property {
                     "color" => ink.unwrap_or(style.color),
-                    _ => background.unwrap_or(spook_css::Color::TRANSPARENT),
+                    _ => background.unwrap_or(Color::TRANSPARENT),
                 };
                 return Some(spook_css::color_text(color));
             }
@@ -4697,6 +4698,25 @@ impl Embedder for View {
             }
         };
         Some(Pixels { picture, size, is_shared })
+    }
+
+    fn canvas_filter(
+        &self,
+        canvas: NodeId,
+        filters: &Arc<[Filter<f32>]>,
+        color: Color,
+        [width, height]: [f32; 2],
+    ) -> Option<Vec<DisplayItem>> {
+        self.update_styles();
+        let document = self.document.borrow();
+        // One that is not in the document still finds what is.
+        let from = if document.is_connected(canvas) { canvas } else { self.root };
+        let mut groups = Vec::new();
+        let area = [0.0, 0.0, width, height];
+        let count = self.with_scene(&document, |scene, _| {
+            spook_svg::push_filters(scene, from, filters, color, area, &mut groups)
+        });
+        (count > 0).then_some(groups)
     }
 
     fn show_surface(&self, node: NodeId, surface: &SharedSurface) {

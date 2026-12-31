@@ -4082,6 +4082,29 @@ fn inner_text_has_the_case_that_shows() {
 }
 
 #[test]
+fn inner_text_leaves_out_white_space_that_does_not_show() {
+    let mut page = load("<div id=e></div>");
+    for (space, markup, expected) in [
+        ("normal", " \t a \n b <br> c <div></div> d ", "a b/c/d"),
+        ("pre", " a <br> b <hr> c ", " a / b / c "),
+        ("pre", "a\n<hr>\n<hr>b", "a////b"),
+        ("break-spaces", "a  ", "a  "),
+        ("pre-line", " \n\t a \n b  c\t \n ", "/a/b c/"),
+        ("pre-line", "a <b>\n b</b>", "a/b"),
+        ("normal", "a <img> b", "a  b"),
+        ("normal", "<img> a", " a"),
+        ("normal", "a <img>", "a "),
+        ("normal", "a<i style='display:inline-block'> b </i>c", "abc"),
+        ("normal", "a <i style='white-space:pre'>  b  </i> c", "a   b   c"),
+        ("normal", "<table><tr><td> a </td> <td> b </td></tr> <tr><td>c</table>", "a\tb/c"),
+    ] {
+        run(&mut page, &format!("e.style.whiteSpace = {space:?}; e.innerHTML = {markup:?}"));
+        let found = run(&mut page, "e.innerText.replaceAll('\\n', '/')");
+        assert_eq!(found, expected, "{space} {markup}");
+    }
+}
+
+#[test]
 fn an_empty_host_has_a_line_to_write_on() {
     let mut page = load("<div id=e contenteditable></div><p>after");
     assert_eq!(run(&mut page, "e.offsetHeight"), "30");

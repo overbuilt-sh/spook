@@ -1218,7 +1218,60 @@ fn margins_of_a_page_from_attributes() {
     let page = "<body id=t topmargin=1 marginwidth=2 leftmargin=3 bottommargin=x>";
     let margin = &style_of("", page).margin;
     let sides = [&margin.top, &margin.right, &margin.bottom, &margin.left].map(|side| side.resolve(0.0));
-    assert_eq!(sides, [Some(1.0), Some(2.0), Some(8.0), Some(2.0)]);
+    assert_eq!(sides, [Some(1.0), Some(2.0), Some(1.0), Some(2.0)]);
+}
+
+#[test]
+fn old_attributes_have_a_style() {
+    let value = |html: &str, name: &str| style_of("", html).value_text(name).unwrap();
+    for (html, name, expected) in [
+        // Lengths start with a digit, and some may be parts.
+        ("<img id=t width=' 0200.25in'>", "width", "200.25px"),
+        ("<img id=t width=20.%>", "width", "20%"),
+        ("<img id=t width=.5>", "width", "auto"),
+        ("<img id=t width=+5>", "width", "auto"),
+        ("<img id=t border=+7.9%>", "border-top-width", "7px"),
+        ("<table id=t width=0>", "width", "auto"),
+        ("<table id=t height=0>", "height", "0px"),
+        ("<table><td id=t height=0%>", "height", "auto"),
+        ("<img id=t width=10 height=20>", "aspect-ratio", "auto 10 / 20"),
+        ("<img id=t width=0 height=1>", "aspect-ratio", "auto 0 / 1"),
+        ("<img id=t width=10% height=1>", "aspect-ratio", "auto"),
+        ("<canvas id=t width=10.5 height=20%>", "aspect-ratio", "auto 10 / 20"),
+        ("<iframe id=t frameborder=no></iframe>", "border-top-width", "0px"),
+        ("<iframe id=t frameborder=1></iframe>", "border-top-width", "2px"),
+        ("<iframe id=t hspace=9></iframe>", "margin-left", "0px"),
+        ("<hr id=t>", "border-top-style", "inset"),
+        ("<hr id=t size=5>", "height", "3px"),
+        ("<hr id=t size=1>", "border-bottom-width", "0px"),
+        ("<hr id=t size=5 noshade>", "border-left-width", "2.5px"),
+        ("<hr id=t color=transparent>", "color", "rgb(128, 128, 128)"),
+        ("<hr id=t color=transparent>", "border-top-style", "solid"),
+        // Nearly any text is a color.
+        ("<font id=t color='#abc'>", "color", "rgb(170, 187, 204)"),
+        ("<font id=t color=abc>", "color", "rgb(10, 11, 12)"),
+        ("<font id=t color=chucknorris>", "color", "rgb(192, 0, 0)"),
+        ("<font id=t color=ReD>", "color", "rgb(255, 0, 0)"),
+        ("<font id=t color=' '>", "color", "rgb(0, 0, 0)"),
+        ("<img id=t align=AbsBottom>", "vertical-align", "bottom"),
+        ("<img id=t align=bottom>", "vertical-align", "baseline"),
+        ("<img id=t align=middle>", "vertical-align", "-webkit-baseline-middle"),
+        ("<i id=t align=center>", "text-align", "start"),
+        // Headings are in the center if nothing else is said.
+        ("<table><th id=t>", "text-align", "center"),
+        ("<table><tr align=right><th id=t>", "text-align", "-webkit-right"),
+        ("<table bordercolor=red><td id=t>", "border-top-color", "rgb(255, 0, 0)"),
+        ("<ul dir=rtl><li id=t dir=ltr>", "text-align", "right"),
+        ("<b><b id=t>", "font-weight", "900"),
+        ("<table><form id=t style='display:block!important'></form></table>", "display", "none"),
+        ("<input id=t type=hidden style='display:block'>", "display", "none"),
+    ] {
+        assert_eq!(value(html, name), expected, "{html}");
+    }
+    // A picture is as large as the source that it comes from says.
+    let picture = "<picture><source srcset=a media='(max-width: 1px)' width=1><source srcset=b width=7 height=9>\
+        <img id=t width=3></picture>";
+    assert_eq!([value(picture, "width"), value(picture, "height")], ["7px", "9px"]);
 }
 
 #[test]
@@ -1310,6 +1363,16 @@ fn elements_are_light_or_dark() {
         assert_eq!(look(&css, false), (light, color(light)), "{scheme}");
         assert_eq!(look(&css, true), (dark, color(dark)), "{scheme}");
     }
+    // A page says what `normal` means everywhere in it.
+    let markup = "<meta name=color-scheme content=dark><div style='color-scheme: light'><p id=t>";
+    let of_page =
+        |css: &str| (style_of(css, markup).dark, style_of(css, markup).value_text("color-scheme").unwrap());
+    assert_eq!(of_page("#t { color-scheme: normal }"), (true, "normal".into()));
+    assert_eq!(
+        of_page("#t { color-scheme: initial } :root { color-scheme: only light }"),
+        (true, "normal".into())
+    );
+    assert_eq!(of_page("#t { color: red }"), (false, "light".into()));
     // Colors know where they are, also in other values and through variables.
     let sides = "#t { color-scheme: dark; --c: light-dark(red, green); color: var(--c);
         background: linear-gradient(light-dark(red, green), Canvas); box-shadow: 0 0 1px light-dark(red, green) }";

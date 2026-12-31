@@ -1247,6 +1247,47 @@ fn canvases_show_what_scripts_draw() {
     assert_eq!(pixel(&mut page, 10, 10), [255; 4]);
 }
 
+#[test]
+fn pages_say_whether_they_can_be_dark() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<body><p id=p style='color-scheme: light'><script>
+        const meta = document.createElement('meta'), box = document.createElement('div');
+        meta.name = 'color-scheme'; meta.content = 'dark'; box.append(meta);
+        const look = () => [document.documentElement, p].map(e => getComputedStyle(e).colorScheme + getComputedStyle(e).color);
+        const looks = [];
+        const see = () => looks.push(look().join().replaceAll('rgb(255, 255, 255)', ' dark').replaceAll('rgb(0, 0, 0)', ' light'));
+        see(); document.body.append(box); see(); meta.content = 'dark; color: red'; see(); meta.content = 'dark';
+        see(); box.remove(); see(); document.title = looks.join('|');
+        </script>",
+        None,
+    );
+    page.wait();
+    // The color of `p` is inherited from the root element.
+    let (light, dark) = ("normal light,light light", "normal dark,light dark");
+    assert_eq!(page.title(), format!("{light}|{dark}|{light}|{dark}|{light}"));
+}
+
+#[test]
+fn canvas_filters_can_be_elements() {
+    let html = "<body><a href=''><svg width=0 height=0>\
+        <filter id=green color-interpolation-filters=sRGB>\
+        <feColorMatrix values='0 0 0 0 0  0 0 0 0 1  0 0 0 0 0  0 0 0 0 1'/></filter>\
+        <filter id=link><feFlood flood-color='color-mix(in srgb, currentColor 99%, transparent)'/></filter>\
+        </svg></a><script>\
+        const fill = filter => {\
+            const g = document.createElement('canvas').getContext('2d');\
+            g.filter = filter; g.fillStyle = 'red'; g.fillRect(0, 0, 50, 50);\
+            try { return [...g.getImageData(25, 25, 1, 1).data].join() } catch (e) { return e.name }\
+        };\
+        document.title = ['url(#green)', 'brightness(1.8) url(#green)', 'url(#link)', 'url(#none)'].map(fill).join(' ')\
+        </script>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    page.wait();
+    assert_eq!(page.title(), "0,255,0,255 0,255,0,255 SecurityError 255,0,0,255");
+}
+
 fn drawn(page: &mut Page, width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0; (width * height * 4) as usize];
     assert!(page.render(&mut pixels, width, height, 1.0));

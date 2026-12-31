@@ -1144,6 +1144,7 @@ impl ComputedStyle {
         overlay: Option<&Overlay>,
     ) -> Self {
         let Cascaded { mut declarations, keys, containers, facts } = cascaded;
+        let given = declarations;
         let facts = Facts { viewport: Some(viewport), ..facts };
         let whole = OnceCell::new();
         // Where the declarations were, if some are gone.
@@ -1175,14 +1176,20 @@ impl ComputedStyle {
         };
         let own = custom::compute(&ground, facts, overlay);
         (style.custom, style.copies_parent) = (own.custom, own.copies_parent);
-        // Colors depend on this.
+        // Colors depend on this. What the page says stays, whichever value wins.
+        let page = given.iter().find_map(|d| match &d.value {
+            Value::ColorScheme(scheme) if root.is_none() && scheme.is_of_page() => Some(scheme.clone()),
+            _ => None,
+        });
+        let page = page.unwrap_or_else(|| style.color_scheme.clone());
+        style.color_scheme = style.color_scheme.on_page_of(&page);
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::ColorScheme) {
             match &substitutions
                 .resolve(winner, &custom::Known { custom: &style.custom, parent: Some(outer), facts }, false)
                 .value
             {
-                Value::ColorScheme(scheme) => style.color_scheme = scheme.clone(),
-                Value::Initial => style.color_scheme = ColorScheme::default(),
+                Value::ColorScheme(scheme) => style.color_scheme = scheme.on_page_of(&page),
+                Value::Initial => style.color_scheme = ColorScheme::default().on_page_of(&page),
                 _ => {}
             }
         }
@@ -2025,6 +2032,17 @@ impl ComputedStyle {
             (Longhand::TextCombine, Value::Combine(value)) => self.text.combines = *value,
             (Longhand::UnicodeBidi, Value::UnicodeBidi(bidi)) => self.unicode_bidi = *bidi,
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
+            (Longhand::TextAlign, Value::Auto) => {
+                let around = context.parent.text_align;
+                self.text_align = if around == TextAlign::Start { TextAlign::Center } else { around };
+            }
+            (Longhand::TextAlign, Value::MatchParent) => {
+                self.text_align = match (context.parent.text_align, context.parent.rtl) {
+                    (TextAlign::Start, false) | (TextAlign::End, true) => TextAlign::Left,
+                    (TextAlign::Start, true) | (TextAlign::End, false) => TextAlign::Right,
+                    (align, _) => align,
+                };
+            }
             (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => {
                 self.white_space.spaces = space.spaces;
             }

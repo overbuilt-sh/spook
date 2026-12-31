@@ -101,7 +101,19 @@ fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, source: Sourc
 /// The label's control, in contrast, is resolved after listeners have run.
 /// <https://html.spec.whatwg.org/multipage/forms.html#the-label-element>
 pub fn click_target(cx: &Cx, path: &[(NodeId, bool)], bubbles: bool) -> Option<NodeId> {
-    let at = path.iter().position(|&(node, target)| (bubbles || target) && has_behavior(cx, node))?;
+    let mut found = (0..path.len()).filter(|&at| (bubbles || path[at].1) && has_behavior(cx, path[at].0));
+    let mut at = found.next()?;
+    // A label in a button is only its text, if it is not for anything.
+    let is_idle = |node| {
+        let document = cx.world.document.borrow();
+        document.element(node).is_some_and(|e| e.is_html("label"))
+            && forms::labeled(&document, node).is_none()
+    };
+    if is_idle(path[at].0)
+        && let Some(button) = found.find(|&at| html_name(cx, path[at].0) == "button")
+    {
+        at = button;
+    }
     let node = path[at].0;
     let document = cx.world.document.borrow();
     if document.element(node)?.is_html("label") {

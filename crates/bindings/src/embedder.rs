@@ -13,8 +13,9 @@ use crate::post::Post;
 use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
 use spook_animation::{Animations, Handle, Line, Target};
+use spook_css::filter::Filter;
 use spook_css::font::FontFace;
-use spook_css::{ComputedStyle, CueClasses, Declaration, Longhand};
+use spook_css::{Color, ComputedStyle, CueClasses, Declaration, Longhand};
 use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
@@ -1283,6 +1284,18 @@ pub trait Embedder {
         _source: &PictureSource,
         _scale: &dyn Fn([f64; 2]) -> f64,
     ) -> Option<Pixels> {
+        None
+    }
+
+    /// The groups that change what is drawn on a canvas of this size, for filters of which some are elements.
+    /// `None` if one of them is not there.
+    fn canvas_filter(
+        &self,
+        _canvas: NodeId,
+        _filters: &Arc<[Filter<f32>]>,
+        _color: Color,
+        _size: [f32; 2],
+    ) -> Option<Vec<spook_graphics::DisplayItem>> {
         None
     }
 

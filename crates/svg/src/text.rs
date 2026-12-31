@@ -433,7 +433,7 @@ fn baseline(style: &ComputedStyle, metrics: &FontMetrics) -> f32 {
     if style.font().vertical.is_some() {
         // Letters are aligned at their middle here.
         return match line {
-            Baseline::Own | Baseline::Central => 0.0,
+            Baseline::Own | Baseline::Central | Baseline::Halfway => 0.0,
             Baseline::Alphabetic => -metrics.sunk,
             Baseline::Middle => metrics.x_height / 2.0 - metrics.sunk,
             Baseline::Hanging => (metrics.ascent + metrics.sunk) * 0.8 - metrics.sunk,
@@ -449,7 +449,7 @@ fn baseline(style: &ComputedStyle, metrics: &FontMetrics) -> f32 {
         Baseline::Mathematical => metrics.ascent / 2.0,
         Baseline::TextTop => metrics.ascent,
         Baseline::TextBottom | Baseline::Ideographic => -metrics.descent,
-        Baseline::Own | Baseline::Alphabetic => 0.0,
+        Baseline::Own | Baseline::Alphabetic | Baseline::Halfway => 0.0,
     }
 }
 

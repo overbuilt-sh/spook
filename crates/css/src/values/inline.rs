@@ -54,6 +54,8 @@ pub enum Baseline {
     Mathematical,
     Hanging,
     TextTop,
+    /// The baseline itself, for the middle of a box.
+    Halfway,
 }
 
 /// How far a box is moved from its baseline, upwards.
@@ -95,7 +97,7 @@ const SOURCES: [(&str, BaselineSource); 3] =
     [("auto", BaselineSource::Auto), ("first", BaselineSource::First), ("last", BaselineSource::Last)];
 
 /// The names of baselines. SVG has more for some.
-const BASELINES: [(&str, Baseline); 13] = [
+const BASELINES: [(&str, Baseline); 14] = [
     ("baseline", Baseline::Own),
     ("text-bottom", Baseline::TextBottom),
     ("alphabetic", Baseline::Alphabetic),
@@ -105,6 +107,7 @@ const BASELINES: [(&str, Baseline); 13] = [
     ("mathematical", Baseline::Mathematical),
     ("hanging", Baseline::Hanging),
     ("text-top", Baseline::TextTop),
+    ("-webkit-baseline-middle", Baseline::Halfway),
     ("before-edge", Baseline::TextTop),
     ("text-before-edge", Baseline::TextTop),
     ("after-edge", Baseline::TextBottom),
@@ -205,7 +208,7 @@ pub(super) fn vertical_align(mut cursor: Cursor) -> Option<[Value; 3]> {
     while !cursor.is_empty() {
         if let Some(value) = keyword(&mut cursor, &SOURCES[1..]).filter(|_| source.is_none()) {
             source = Some(Value::BaselineSource(value));
-        } else if let Some(value) = keyword(&mut cursor, &BASELINES[..9]).filter(|_| line.is_none()) {
+        } else if let Some(value) = keyword(&mut cursor, &BASELINES[..10]).filter(|_| line.is_none()) {
             line = Some(Value::Baseline(value));
         } else {
             moved = Some(shift(&mut cursor).filter(|_| moved.is_none())?);

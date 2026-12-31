@@ -183,6 +183,13 @@ pub fn font_style_with(font: &str, others: &str, size: f32, units: FontUnits) ->
     Some(ComputedStyle::compute(all[..].into(), &parent, Some(&parent), viewport, &none, units, None))
 }
 
+/// Whether a canvas can have a filter: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-filter>
+pub fn is_canvas_filter(text: &str) -> bool {
+    value_text("filter", text).is_some()
+        && !WIDE_KEYWORDS.iter().any(|word| text.trim().eq_ignore_ascii_case(word))
+        && !crate::cascade::has_references(&tokenize(text))
+}
+
 /// What declarations make of an element that is nowhere.
 pub fn lone_style(declarations: &[Declaration]) -> ComputedStyle {
     let parent = ComputedStyle::default();
@@ -795,6 +802,24 @@ pub fn color_text(Color { r, g, b, a }: Color) -> String {
     let alpha =
         if (short * 255.0).round() == f32::from(a) { short } else { (exact * 1000.0).round() / 1000.0 };
     format!("rgba({r}, {g}, {b}, {})", number(alpha))
+}
+
+impl crate::color_space::AnyColor {
+    /// The color as a function of its own space:
+    /// <https://drafts.csswg.org/css-color/#serializing-color-function-values>
+    pub fn text(self) -> String {
+        use crate::color_space::Space;
+        let color =
+            if matches!(self.space, Space::Hsl | Space::Hwb) { self.convert(Space::Srgb) } else { self };
+        let part = |value: f64| if value.is_nan() { "none".to_owned() } else { number(value as f32) };
+        let [a, b, c] = color.values.map(part);
+        let alpha = if color.alpha == 1.0 { String::new() } else { format!(" / {}", part(color.alpha)) };
+        let name = color.space.name();
+        if matches!(color.space, Space::Lab | Space::Lch | Space::Oklab | Space::Oklch) {
+            return format!("{name}({a} {b} {c}{alpha})");
+        }
+        format!("color({name} {a} {b} {c}{alpha})")
+    }
 }
 
 fn px(n: f32) -> String {
@@ -1528,10 +1553,12 @@ impl ComputedStyle {
             "max-width" => limit(&self.max_width, "none"),
             "max-height" => limit(&self.max_height, "none"),
             "box-sizing" => on(self.border_box, "border-box", "content-box"),
-            "aspect-ratio" => match (self.aspect_ratio.auto, self.aspect_ratio.ratio) {
-                (_, None) => word("auto"),
-                (true, Some(ratio)) => format!("auto {} / 1", number(ratio)),
-                (false, Some(ratio)) => format!("{} / 1", number(ratio)),
+            "aspect-ratio" => match self.aspect_ratio.written {
+                None => word("auto"),
+                Some([width, height]) => {
+                    let auto = if self.aspect_ratio.auto { "auto " } else { "" };
+                    format!("{auto}{} / {}", number(width), number(height))
+                }
             },
             "position" => word(match self.position {
                 Position::Static => "static",

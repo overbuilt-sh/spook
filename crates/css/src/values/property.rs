@@ -335,6 +335,8 @@ pub enum Value {
     FontLanguage(Option<[u8; 4]>),
     FontSmoothing(Smoothing),
     Bolder,
+    /// What the parent has, as a side that does not depend on the direction.
+    MatchParent,
     Lighter,
     Smaller,
     Larger,
@@ -1716,7 +1718,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("start", Value::TextAlign(TextAlign::Start)),
                 ("justify", Value::TextAlign(TextAlign::Justify)),
                 ("justify-all", Value::TextAlign(TextAlign::JustifyAll)),
-                ("match-parent", Value::Inherit),
+                ("match-parent", Value::MatchParent),
+                // For headings of tables: the center, unless something around them says otherwise.
+                ("-internal-center", Value::Auto),
                 ("center", Value::TextAlign(TextAlign::Center)),
                 ("-webkit-left", Value::TextAlign(TextAlign::BlocksLeft)),
                 ("-webkit-center", Value::TextAlign(TextAlign::BlocksCenter)),
@@ -2294,7 +2298,7 @@ fn gap_length(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
-    let mut value = AspectRatio { auto: false, ratio: None };
+    let mut value = AspectRatio { auto: false, ratio: None, written: None };
     let mut count = 0;
     cursor.skip_whitespace();
     while !cursor.is_empty() {
@@ -2304,7 +2308,7 @@ fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
                 return None;
             }
         } else {
-            let width = number(&mut cursor).filter(|n| *n >= 0.0 && value.ratio.is_none() && count < 3)?;
+            let width = number(&mut cursor).filter(|n| *n >= 0.0 && value.written.is_none() && count < 3)?;
             cursor.skip_whitespace();
             let mut height = 1.0;
             if matches!(cursor.peek(), Some(Token::Delim('/'))) {
@@ -2312,14 +2316,11 @@ fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
                 cursor.skip_whitespace();
                 height = number(&mut cursor).filter(|n| *n >= 0.0)?;
             }
-            value.ratio = Some(width / height);
+            // A ratio with a zero in it is none.
+            value.ratio = Some(width / height).filter(|ratio| ratio.is_finite() && *ratio > 0.0);
+            value.written = Some([width, height]);
         }
         cursor.skip_whitespace();
-    }
-    // A ratio with a zero in it is none.
-    let is_real = |ratio: &f32| ratio.is_finite() && *ratio > 0.0;
-    if value.ratio.is_some_and(|ratio| !is_real(&ratio)) {
-        value = AspectRatio::AUTO;
     }
     (count > 0).then_some(Value::AspectRatio(value))
 }

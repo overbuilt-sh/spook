@@ -111,7 +111,9 @@ pub fn read_meta(document: &Document, node: NodeId, url: &Url, policies: &Polici
 fn meta(cx: &Cx, node: NodeId) {
     let info = cx.world.info(node);
     read_meta(&cx.world.document.borrow(), node, &info.client(), &info.policies());
-    cx.world.document.borrow_mut().read_language(node);
+    let mut document = cx.world.document.borrow_mut();
+    document.read_language(node);
+    document.read_scheme(node);
 }
 
 /// Looks at elements that the parser added.

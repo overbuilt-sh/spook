@@ -486,7 +486,15 @@ fn open(cx: &mut Cx, node: NodeId, writer: &Rc<crate::window::Window>) -> bool {
     // Abort listeners see the old document. They can remove the frame, open
     // another stream, or add listeners which must be erased with the old ones.
     let previous = window.scripts.rewrites.get();
+    // What it loads only ends with a navigation, which nobody wants anymore.
+    let was_going = window.navigable.is_going();
     super::navigable::stop(cx, &window.navigable);
+    if was_going && active() && window.scripts.rewrites.get() == previous {
+        cx.in_realm(window.realm, |cx| {
+            super::event_source::stop(cx);
+            crate::fetch::streaming::stop(cx);
+        });
+    }
     if window.scripts.is_announced.get() {
         window.scripts.is_muted.set(true);
     }

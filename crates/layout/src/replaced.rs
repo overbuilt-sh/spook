@@ -95,7 +95,8 @@ pub struct Proportion {
 
 impl Proportion {
     pub fn new(style: &ComputedStyle, natural: Option<&Natural>, inset: &Edges<f32>) -> Option<Self> {
-        let AspectRatio { auto, ratio } = style.aspect_ratio;
+        let AspectRatio { auto, ratio, .. } = style.aspect_ratio;
+        let auto = auto || ratio.is_none();
         let own = natural.and_then(|natural| natural.ratio).filter(|_| auto);
         if own.is_none() && (style.display.is_table() || style.display.is_table_part()) {
             return None;

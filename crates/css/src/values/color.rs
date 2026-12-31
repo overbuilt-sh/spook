@@ -65,12 +65,59 @@ impl Color {
         Some(Self { r: channels[0], g: channels[1], b: channels[2], a })
     }
 
+    /// What an old attribute stands for, which nearly any text does:
+    /// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-a-legacy-colour-value>
+    pub(crate) fn from_attribute(value: &str) -> Option<Self> {
+        let name = value.trim_ascii();
+        if value.is_empty() || name.eq_ignore_ascii_case("transparent") {
+            return None;
+        }
+        if let Some((_, rgb)) = NAMED.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)) {
+            return Some(Self::hex(*rgb));
+        }
+        if let Some(short) = name.strip_prefix('#').filter(|digits| digits.len() == 3)
+            && let Some(color) = Self::from_hex(short)
+        {
+            return Some(color);
+        }
+        // Those outside of the basic plane count twice.
+        let units = name.chars().flat_map(|c| std::iter::repeat_n(c, c.len_utf16())).take(128);
+        let mut digits: Vec<u8> = units.map(|c| c.to_digit(16).map_or(0, |digit| digit as u8)).collect();
+        if name.starts_with('#') {
+            digits.remove(0);
+        }
+        while digits.is_empty() || digits.len() % 3 != 0 {
+            digits.push(0);
+        }
+        let length = digits.len() / 3;
+        let mut parts = [0, 1, 2].map(|at| &digits[at * length..(at + 1) * length]);
+        parts = parts.map(|part| &part[length.saturating_sub(8)..]);
+        while parts[0].len() > 2 && parts.iter().all(|part| part[0] == 0) {
+            parts = parts.map(|part| &part[1..]);
+        }
+        let [r, g, b] = parts.map(|part| part.iter().take(2).fold(0, |value, digit| value * 16 + digit));
+        Some(Self::rgb(r, g, b))
+    }
+
     fn from_name(name: &str) -> Option<Self> {
         if name == "transparent" {
             return Some(Self::TRANSPARENT);
         }
         let is_name = |(n, _): &&(&str, u32)| *n == name;
         NAMED.iter().find(is_name).or_else(|| SYSTEM.iter().find(is_name)).map(|(_, rgb)| Self::hex(*rgb))
+    }
+}
+
+impl AnyColor {
+    /// Parses text that is a single color in any space and nothing else, where `currentcolor` is `current`.
+    pub fn from_css(text: &str, current: Color) -> Option<Self> {
+        let tokens = tokenize(text.trim());
+        let mut color = whole(Cursor::new(&tokens), Some(current), 0)?;
+        // Mixing makes a color of the new kind, even from old ones.
+        let is_mixed =
+            matches!(tokens.first(), Some(Token::Function(name)) if name.eq_ignore_ascii_case("color-mix"));
+        color.legacy &= !is_mixed;
+        Some(color)
     }
 }
 

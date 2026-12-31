@@ -1,13 +1,16 @@
 //! <https://html.spec.whatwg.org/multipage/canvas.html#2dcontext>
 
-use super::ink::{self, Style};
+use super::ink::{self, Style, Tint};
 use super::path::{IDENTITY, Matrix, Outline, PATH, Path2D, Point, apply, multiply, numbers};
 use super::{Backing, Source, pixels, source_at};
 use crate::cssom::geometry;
 use crate::dom::document::root_element;
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_css::{Color, ComputedStyle, FontRequest, FontStyle, Language, font_style_with, value_text};
+use spook_css::filter::{Filter, colored};
+use spook_css::{
+    Color, ComputedStyle, FontRequest, FontStyle, Language, font_style_with, is_canvas_filter, value_text,
+};
 use spook_dom::NodeId;
 use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Picture, Shadow};
 use spook_graphics::{DisplayItem, DisplayList, LineCap, LineJoin, Rasterizer, Surface, thick};
@@ -18,12 +21,14 @@ use spook_text::{
 };
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// States that `save()` keeps. More are not kept.
 const MAX_SAVED: usize = 4096;
 /// Lengths in a dash pattern.
 const MAX_DASHES: usize = 1024;
+/// How far outside of the canvas shapes are drawn whose filter or shadow may reach into it.
+const MAX_MARGIN: f32 = 1000.0;
 
 /// What `save()` keeps and `restore()` brings back.
 #[derive(Clone)]
@@ -36,6 +41,8 @@ pub struct Settings {
     alpha: f64,
     blend: Blend,
     shadow: Shadow,
+    /// The color of the shadow as it was written.
+    shadow_color: Tint,
     font: Rc<Font>,
     /// What text is drawn with, made of the font and what follows.
     request: Rc<FontRequest>,
@@ -51,6 +58,8 @@ pub struct Settings {
     direction: &'static str,
     smooth: bool,
     quality: &'static str,
+    /// As it was written, if it does anything.
+    filter: Option<Rc<str>>,
 }
 
 /// What `font` was set to.
@@ -87,12 +96,13 @@ impl Default for Settings {
         Self {
             transform: IDENTITY,
             clip: None,
-            fill: Style::Color(Color::BLACK),
-            stroke: Style::Color(Color::BLACK),
+            fill: Style::Color(Color::BLACK.into()),
+            stroke: Style::Color(Color::BLACK.into()),
             line,
             alpha: 1.0,
             blend: Blend::OVER,
             shadow: Shadow { color: Color::TRANSPARENT, offset: [0.0; 2], blur: 0.0 },
+            shadow_color: Color::TRANSPARENT.into(),
             font: Rc::new(Font { text, around: 10.0, is_thin: false, style }),
             request,
             letter_spacing: "0px".into(),
@@ -107,6 +117,7 @@ impl Default for Settings {
             direction: "inherit",
             smooth: true,
             quality: "low",
+            filter: None,
         }
     }
 }
@@ -195,8 +206,95 @@ impl Context {
             self.backing.set_clean(false);
         }
         let ink = style.ink();
-        self.surface().fill(path, even_odd, &self.settings.borrow().pen(&ink));
+        self.put(cx, path, even_odd, &self.settings.borrow().pen(&ink));
         self.backing.changed(cx);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/canvas.html#drawing-model>
+    fn put(&self, cx: &Cx, path: &Path, even_odd: bool, pen: &Pen) {
+        let Some(groups) = self.filter_groups(cx) else { return self.surface().fill(path, even_odd, pen) };
+        let Some((picture, [x, y])) = self.filtered(cx, path, even_odd, pen, groups) else { return };
+        let [width, height] = picture.size().map(|side| side as f32);
+        let (from, to) = ([0.0, 0.0, width, height], [x, y, width, height]);
+        // The shadow is that of the result.
+        let pen = Pen { transform: IDENTITY.map(|n| n as f32), alpha: 1.0, smooth: false, ..*pen };
+        self.surface().draw(&picture, from, to, &pen);
+    }
+
+    /// The groups that do what the filter says. Without one, or if it refers to an element that is not there,
+    /// shapes stay as they are.
+    fn filter_groups(&self, cx: &Cx) -> Option<Vec<DisplayItem>> {
+        let settings = self.settings.borrow();
+        settings.filter.as_ref()?;
+        let filters = settings.filters(&cx.view().fonts())?;
+        let color = text_color(cx, self);
+        if !filters.iter().any(|filter| matches!(filter, Filter::Reference(_))) {
+            return Some(vec![DisplayItem::PushFilters(colored(&filters, color))]);
+        }
+        let node = cx.node_of(self.canvas)?;
+        let size = self.backing.size().map(|side| side as f32);
+        cx.view_of(node).canvas_filter(node, &filters, color, size)
+    }
+
+    /// Draws a shape apart and filters it. Says where the corner of the picture is.
+    fn filtered(
+        &self,
+        cx: &Cx,
+        path: &Path,
+        even_odd: bool,
+        pen: &Pen,
+        groups: Vec<DisplayItem>,
+    ) -> Option<(Picture, [f32; 2])> {
+        let reach = match &groups[..] {
+            [DisplayItem::PushFilters(filters)] => Some(filters.iter().map(reach).sum::<f32>()),
+            // Elements can also draw where the shape is not.
+            _ => None,
+        };
+        let shadow = pen.shadow.filter(|shadow| shadow.color.a > 0);
+        let shadow = shadow.map_or(0.0, |s| s.offset[0].abs().max(s.offset[1].abs()) + 1.5 * s.blur + 1.0);
+        let around = |margin: f32| {
+            let [width, height] = self.backing.size().map(|side| side as f32);
+            let margin = margin.min(MAX_MARGIN);
+            [-margin, -margin, width + margin, height + margin]
+        };
+        let within = |[left, top, right, bottom]: [f32; 4], limit: [f32; 4]| {
+            let (left, top) = (left.max(limit[0]).floor(), top.max(limit[1]).floor());
+            let (right, bottom) = (right.min(limit[2]).ceil(), bottom.min(limit[3]).ceil());
+            (left < right && top < bottom).then_some([left, top, right, bottom])
+        };
+        let (shape, out) = match reach {
+            None => (around(shadow), around(shadow)),
+            Some(reach) => {
+                let bounds = path.bounds();
+                let bounds = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()];
+                let shape = within(bounds, around(reach + shadow))?;
+                let [left, top, right, bottom] = shape;
+                (shape, [left - reach, top - reach, right + reach, bottom + reach])
+            }
+        };
+        let (shape, out) = (within(shape, shape)?, within(out, around(shadow))?);
+        let surface = surface::apart(path, even_odd, pen, shape.map(|side| side as i32))?;
+        if groups.iter().any(|group| matches!(group, DisplayItem::PushEffects(effects) if effects.is_private))
+        {
+            self.backing.set_clean(false);
+        }
+
+        let mut list = DisplayList::default();
+        list.items.push(DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, -out[0], -out[1]]));
+        list.items.extend(groups);
+        let count = list.items.len();
+        let rect = [shape[0], shape[1], shape[2] - shape[0], shape[3] - shape[1]];
+        list.items.push(DisplayItem::Surface { surface: Arc::new(Mutex::new(surface)), rect });
+        list.items.extend((0..count).map(|_| DisplayItem::Pop));
+        list.finish();
+        let picture = self.picture(cx, &list, [out[2] - out[0], out[3] - out[1]].map(|side| side as u32))?;
+        Some((picture, [out[0], out[1]]))
+    }
+
+    fn picture(&self, cx: &Cx, list: &DisplayList, [width, height]: [u32; 2]) -> Option<Picture> {
+        let mut rasterizer = self.rasterizer.borrow_mut();
+        let rasterizer = rasterizer.get_or_insert_with(|| Rasterizer::new(cx.view().fonts().glyphs()));
+        Some(Picture::of(&rasterizer.picture(list, width, height)?))
     }
 
     fn fill(&self, cx: &Cx, outline: &Outline, even_odd: bool) {
@@ -249,9 +347,25 @@ impl Settings {
         self.request = Rc::new(style.as_ref().unwrap_or(&font.style).font());
     }
 
+    /// What the filter does with the font as it is now, which lengths can depend on.
+    fn filters(&self, fonts: &Fonts) -> Option<Arc<[Filter<f32>]>> {
+        let (font, filter) = (&self.font, self.filter.as_ref()?);
+        let filter = format!("filter: {filter}");
+        Font::styled(&font.text, &filter, font.around, font.is_thin, fonts)?.filters.clone()
+    }
+
     /// The outline of a line along a path.
     fn outline(&self, path: &Outline) -> Option<Path> {
         surface::outline(&path.commands, &self.line, self.transform.map(|n| n as f32))
+    }
+}
+
+/// How far around a shape a filter draws.
+fn reach(filter: &Filter<f32>) -> f32 {
+    match filter {
+        Filter::Blur(deviation) => 3.0 * deviation + 1.0,
+        Filter::Shadow { offset: [x, y], deviation, .. } => 3.0 * deviation + x.abs().max(y.abs()) + 1.0,
+        Filter::Color(..) | Filter::Reference(_) => 0.0,
     }
 }
 
@@ -297,14 +411,19 @@ fn transform(cx: &mut Cx, inner: Option<Matrix>) -> JsResult {
     })
 }
 
+/// The color of the text in a canvas, as scripts may know it.
+fn text_color(cx: &Cx, context: &Context) -> Color {
+    let color = cx.node_of(context.canvas).and_then(|node| {
+        let color = cx.view_of(node).computed_value(node, None, "color")?;
+        Color::from_css(&color)
+    });
+    color.unwrap_or(Color::BLACK)
+}
+
 /// A color as given for a canvas, where `currentcolor` is that of its text.
-fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Color> {
-    if !text.trim().eq_ignore_ascii_case("currentcolor") {
-        return Color::from_css(text);
-    }
-    let Some(node) = cx.node_of(context.canvas) else { return Some(Color::BLACK) };
-    let color = cx.view_of(node).computed_value(node, None, "color");
-    Some(color.and_then(|color| Color::from_css(&color)).unwrap_or(Color::BLACK))
+fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Tint> {
+    let is_relative = text.to_ascii_lowercase().contains("currentcolor");
+    Tint::from_css(text, if is_relative { text_color(cx, context) } else { Color::BLACK })
 }
 
 fn set_style(cx: &mut Cx, set: fn(&mut Settings, Style)) -> JsResult {
@@ -366,13 +485,14 @@ fn fill_pixels(cx: &mut Cx) -> JsResult<bool> {
     }
     let context = cx.state::<Context>()?;
     let settings = context.settings.borrow();
-    let Style::Color(color) = settings.fill else { return Ok(false) };
+    let Style::Color(Tint { shown: color, .. }) = settings.fill else { return Ok(false) };
     let [a, b, c, d, e, f] = settings.transform;
     let is_plain = color.a == 255
         && settings.alpha == 1.0
         && settings.blend == Blend::OVER
         && settings.shadow.color.a == 0
         && settings.clip.is_none()
+        && settings.filter.is_none()
         && b == 0.0
         && c == 0.0;
     let [x, y, width, height] = rect;
@@ -684,14 +804,14 @@ fn draw_colored(cx: &Cx, context: &Context, text: PlacedText, color: Color) {
     list.items.push(DisplayItem::Text { shaped: shaped.into(), origin: [0.0; 2], size, color, blur: None });
     list.items.push(DisplayItem::Pop);
     list.finish();
-    let mut rasterizer = context.rasterizer.borrow_mut();
-    let rasterizer = rasterizer.get_or_insert_with(|| Rasterizer::new(cx.view().fonts().glyphs()));
-    let Some(picture) = rasterizer.picture(&list, width as u32, height as u32) else { return };
+    let Some(picture) = context.picture(cx, &list, [width as u32, height as u32]) else { return };
     let (settings, ink) = (context.settings.borrow(), Ink::Color(color));
     let pen = Pen { transform: IDENTITY.map(|n| n as f32), ..settings.pen(&ink) };
     let [left, top, width, height] = [left, top, width, height].map(|n| n as f32);
     let (from, to) = ([0.0, 0.0, width, height], [left, top, width, height]);
-    context.surface().draw(&Picture::of(&picture), from, to, &pen);
+    if let Some((path, ink)) = surface::image_shape(&picture, from, to, pen.transform) {
+        context.put(cx, &path, false, &Pen { ink: &ink, ..pen });
+    }
     context.backing.changed(cx);
 }
 
@@ -863,7 +983,11 @@ fn draw_image(cx: &mut Cx) -> JsResult {
     let [across, down] = [0, 1].map(|axis| f64::from(pixels[axis]) / size[axis]);
     let from = [from[0] * across, from[1] * down, from[2] * across, from[3] * down];
     let [from, to] = [from, to].map(|rect| rect.map(|n| n as f32));
-    context.surface().draw(&picture, from, to, &context.settings.borrow().pen(&ink));
+    let settings = context.settings.borrow();
+    let pen = settings.pen(&ink);
+    if let Some((path, ink)) = surface::image_shape(&picture, from, to, pen.transform) {
+        context.put(cx, &path, false, &Pen { ink: &ink, ..pen });
+    }
     context.backing.changed(cx);
     Ok(Value::Undefined)
 }
@@ -984,6 +1108,21 @@ const MEMBERS: &[Member] = &[
         },
     ),
     Attr(
+        "filter",
+        |cx| {
+            let filter = setting(cx, |s| s.filter.clone())?;
+            cx.new_string(filter.as_deref().unwrap_or("none"))
+        },
+        |cx| {
+            let text = cx.string(0)?;
+            if is_canvas_filter(&text) {
+                let is_none = text.trim().eq_ignore_ascii_case("none");
+                settings(cx, |s| s.filter = (!is_none).then(|| text.into()))?;
+            }
+            Ok(Value::Undefined)
+        },
+    ),
+    Attr(
         "imageSmoothingEnabled",
         |cx| Ok(setting(cx, |s| s.smooth)?.into()),
         |cx| {
@@ -1045,13 +1184,17 @@ const MEMBERS: &[Member] = &[
     Attr(
         "shadowColor",
         |cx| {
-            let color = setting(cx, |s| s.shadow.color)?;
-            cx.new_string(&ink::serialize(color))
+            let color = setting(cx, |s| s.shadow_color)?;
+            cx.new_string(&color.text())
         },
         |cx| {
             let (text, context) = (cx.string(0)?, cx.state::<Context>()?);
             let color = parse_color(cx, &context, &text);
-            settings(cx, |s| s.shadow.color = color.unwrap_or(s.shadow.color))
+            settings(cx, |s| {
+                if let Some(color) = color {
+                    (s.shadow.color, s.shadow_color) = (color.shown, color);
+                }
+            })
         },
     ),
     // Rectangles.
