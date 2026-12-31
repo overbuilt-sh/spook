@@ -155,7 +155,11 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
     if let Some(child) = before {
         super::range::inserting(&cx.world, parent, child, 1);
     }
-    cx.world.document.borrow_mut().insert_before(parent, node, before);
+    {
+        let mut document = cx.world.document.borrow_mut();
+        document.insert_before(parent, node, before);
+        document.note_moved(node);
+    }
     selectedcontent::moved(cx, node, shown);
     crate::html::forms::prune_past_names(cx);
     let new_previous = cx.world.document.borrow().previous_sibling(node);

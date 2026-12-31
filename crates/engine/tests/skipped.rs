@@ -227,3 +227,19 @@ fn a_page_at_rest_stays_at_rest() {
         assert_eq!(page.evaluate(look).unwrap(), first);
     }
 }
+
+#[test]
+fn moved_boxes_stay_as_near_as_they_were() {
+    let mut page = long("");
+    page.evaluate("var place = document.body.appendChild(document.createElement('div')); 0").unwrap();
+    page.wait();
+    let sizes = "[s0.offsetHeight, s15.offsetHeight].join()";
+    assert_eq!(page.evaluate(sizes).unwrap(), "1000,100");
+    // Nothing had the time to look at them again.
+    let moved = format!("place.moveBefore(s0, null); place.moveBefore(s15, null); {sizes}");
+    assert_eq!(page.evaluate(&moved).unwrap(), "1000,100");
+    // One that left has to be looked at again.
+    page.wait();
+    let left = "s15.scrollIntoView(); s15.remove(); place.append(s15); s15.offsetHeight";
+    assert_eq!(page.evaluate(left).unwrap(), "100");
+}

@@ -28,6 +28,8 @@ pub enum Change {
         child: NodeId,
         next: Option<NodeId>,
     },
+    /// It was removed and added at once, so what is known of it still goes.
+    Moved(NodeId),
     TopLayer(NodeId),
     /// The document itself started or stopped being editable, or has another
     /// language.
@@ -131,6 +133,14 @@ impl Document {
     pub(crate) fn note_removed(&self, parent: NodeId, child: NodeId, next: Option<NodeId>) {
         if self.is_styled(parent) {
             self.note(parent, || Change::Removed { parent, child, next });
+        }
+    }
+
+    /// A node with all that is in it has another place, but never left:
+    /// <https://dom.spec.whatwg.org/#concept-node-move>
+    pub fn note_moved(&self, id: NodeId) {
+        if self.is_styled(id) {
+            self.note(id, || Change::Moved(id));
         }
     }
 
