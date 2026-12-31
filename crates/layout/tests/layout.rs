@@ -1324,6 +1324,19 @@ fn subgrid_clamps_missing_lines_to_the_nearest_edge() {
 }
 
 #[test]
+fn subgrid_items_past_the_edge_are_in_the_way_of_others() {
+    let html = "<div><section><i></i><i id=t></i></section></div>";
+    for line in ["5", "4 / 9", "2"] {
+        let css = format!(
+            "div{{display:grid;grid-template-columns:30px 60px}}\
+             section{{display:grid;grid-template-columns:subgrid;grid-column:1/-1}}\
+             i{{grid-column:2;height:10px}}#t{{grid-column:{line}}}"
+        );
+        assert_eq!(boxes(&css, html, "t")[0], [30.0, 10.0, 60.0, 10.0]);
+    }
+}
+
+#[test]
 fn packed_subgrid_transfers_the_selected_row_height_to_a_square() {
     let html = "<div><i></i><section><p id=t></p></section></div>";
     for placement in ["auto", "2"] {

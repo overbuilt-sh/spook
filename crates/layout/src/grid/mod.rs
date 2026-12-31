@@ -389,8 +389,15 @@ impl<'a> Grid<'a> {
             true => (OPEN_TRACKS + 10 * nodes.len()).min(MAX_TRACKS),
             false => MAX_TRACKS,
         };
-        let rows = Explicit::new(&grid.rows, repeats[0], &grid.areas, true, limit(0));
-        let columns = Explicit::new(&grid.columns, repeats[1], &grid.areas, false, limit(1));
+        let mut rows = Explicit::new(&grid.rows, repeats[0], &grid.areas, true, limit(0));
+        let mut columns = Explicit::new(&grid.columns, repeats[1], &grid.areas, false, limit(1));
+        // Subgrids have no implicit tracks. Even items that are completely out of
+        // range are in the nearest track, and in the way of others there.
+        for (axis, explicit) in [&mut rows, &mut columns].into_iter().enumerate() {
+            if grid.inherited_tracks[axis] && !explicit.tracks.is_empty() {
+                explicit.close();
+            }
+        }
         let inside = || nodes.iter().enumerate().filter(|(_, node)| !node.style.position.leaves_flow());
         let lanes = style.display.is_grid_lanes();
         let across =
@@ -404,8 +411,7 @@ impl<'a> Grid<'a> {
             })
             .collect();
         let mut placement = place(&wanted, [&rows, &columns], across || !lanes && grid.by_column, grid.dense);
-        // Subgrids have no implicit tracks. Resolve placement normally, then
-        // keep even completely out-of-range items on the nearest edge track.
+        // Automatic places can still be beyond the last track.
         for (axis, explicit) in [&rows, &columns].into_iter().enumerate() {
             if grid.inherited_tracks[axis] && !explicit.tracks.is_empty() {
                 let count = explicit.tracks.len();
