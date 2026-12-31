@@ -1443,6 +1443,61 @@ fn a_parent_push_during_child_navigation_discards_the_forward_snapshot() {
 }
 
 #[test]
+fn steps_of_a_frame_count_after_the_document_around_it_is_left() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const outer = document.createElement('iframe');
+         outer.src = '/outer'; document.body.append(outer); 0",
+    )
+    .unwrap();
+    expect(&mut page, "outer.contentDocument.title", "/outer");
+    page.wait();
+    page.evaluate(
+        "const inner = outer.contentDocument.createElement('iframe');
+         inner.src = '/one'; outer.contentDocument.body.append(inner); 0",
+    )
+    .unwrap();
+    expect(&mut page, "inner.contentDocument.title", "/one");
+    page.wait();
+    page.evaluate("inner.contentWindow.location = '/two'; 0").unwrap();
+    expect(&mut page, "inner.contentDocument.title", "/two");
+    page.wait();
+    page.evaluate("outer.contentWindow.location = '/next'; 0").unwrap();
+    let state = "[outer.contentDocument.title, history.length].join()";
+    expect(&mut page, state, "/next,3");
+    page.wait();
+    page.go_back();
+    expect(&mut page, state, "/outer,3");
+    page.wait();
+    assert!(page.can_go_back() && page.can_go_forward());
+    // Nothing of a removed frame counts, whatever was inside of it.
+    assert_eq!(page.evaluate("outer.remove(); history.length").as_deref(), Ok("1"));
+    page.wait();
+    assert!(!page.can_go_back() && !page.can_go_forward());
+}
+
+#[test]
+fn an_opened_window_keeps_the_steps_of_frames_that_it_left() {
+    let mut page = open_child(with_form(""));
+    page.evaluate(
+        "const frame = child.document.createElement('iframe');
+         frame.src = '/one'; child.document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/one");
+    page.wait();
+    page.evaluate("frame.contentWindow.location = '/two'; 0").unwrap();
+    expect(&mut page, "[frame.contentDocument.title, child.history.length].join()", "/two,2");
+    page.wait();
+    page.evaluate("child.location = '/next'; 0").unwrap();
+    let state = "[child.document.title, child.history.length].join()";
+    expect(&mut page, state, "/next,3");
+    page.wait();
+    page.evaluate("child.history.back(); 0").unwrap();
+    expect(&mut page, state, "/form,3");
+}
+
+#[test]
 fn back_skips_removed_frame_steps_and_keeps_the_replacement() {
     let mut page = load("/top");
     page.evaluate(
