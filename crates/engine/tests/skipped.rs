@@ -111,6 +111,39 @@ fn addresses_and_scripts_scroll_to_far_elements() {
 }
 
 #[test]
+fn smooth_scrolling_follows_far_elements() {
+    let glide = |page: &mut Page, script: &str| {
+        page.evaluate("window.rests = 0; addEventListener('scrollend', () => rests++, {once: true}); 0")
+            .unwrap();
+        page.evaluate(script).unwrap();
+        for _ in 0..5000 {
+            if page.evaluate("rests").unwrap() != "0" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            page.poll();
+        }
+        assert_eq!(page.evaluate("rests").unwrap(), "1", "{script}");
+    };
+    let mut page = long("");
+    // Sections on the way there get their real size, and back they lose it.
+    for id in ["p15", "p2"] {
+        glide(&mut page, &format!("{id}.scrollIntoView({{behavior: 'smooth'}})"));
+        for _ in 0..2 {
+            let top = number(&mut page, &format!("top_of('{id}')"));
+            assert!(top.abs() <= 1.0, "{id} is at {top}");
+            page.wait();
+        }
+    }
+    // Who scrolls elsewhere in the meantime gets there.
+    let elsewhere = "p15.scrollIntoView({behavior: 'smooth'}); scrollTo({top: 50, behavior: 'smooth'})";
+    glide(&mut page, elsewhere);
+    page.wait();
+    assert_eq!(page.evaluate("s0.offsetHeight").unwrap(), "1000");
+    assert!(number(&mut page, "top_of('p15')") > HEIGHT);
+}
+
+#[test]
 fn far_content_can_be_read_aloud() {
     let mut page = long("#s16 { content-visibility: hidden }");
     let mut tree = Tree::default();
