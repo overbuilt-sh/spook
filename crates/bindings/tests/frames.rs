@@ -1616,6 +1616,21 @@ fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
 }
 
 #[test]
+fn empty_documents_know_as_much_of_who_asked_for_them_as_another_site_would() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[("child.html", "")]);
+    assert_eq!(page.eval("frames[0].document.referrer"), "https://example.org/dir/page.html");
+    for (go, expected) in [
+        ("f.src = 'about:blank'", "https://example.org/"),
+        ("f.referrerPolicy = 'no-referrer'; f.src = 'about:blank?2'", ""),
+        ("f.referrerPolicy = 'unsafe-url'; f.src = 'about:blank?3'", "https://example.org/dir/page.html"),
+        ("f.referrerPolicy = ''; frames[0].location = 'about:blank?4'", "https://example.org/"),
+    ] {
+        page.run(go);
+        assert_eq!(page.eval("frames[0].document.referrer"), expected, "{go}");
+    }
+}
+
+#[test]
 fn documents_that_go_away_are_hidden() {
     let mut page = Page::new("<iframe id=f src=a.html></iframe>", &[("a.html", "")]);
     let log = page.run(
