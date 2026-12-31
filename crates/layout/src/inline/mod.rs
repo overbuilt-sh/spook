@@ -1834,7 +1834,7 @@ impl Lines<'_> {
             let piece = &mut pieces[index];
             let end = used + advance(piece, self.width);
             match piece {
-                Piece::Text { text, shaped, node, style, level, space, origin } if end > limit => {
+                Piece::Text { text, shaped, node, style, level, space, origin, .. } if end > limit => {
                     *space = 0.0;
                     elided = *node;
                     let shape = |text: &str| self.layout.shape(style, text, *level);
