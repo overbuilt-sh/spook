@@ -16,4 +16,5 @@ spook-text.workspace = true
 tiny-skia.workspace = true
 image.workspace = true
 png.workspace = true
+gif.workspace = true
 crc32fast.workspace = true

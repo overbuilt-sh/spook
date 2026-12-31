@@ -13,6 +13,7 @@ mod density;
 mod display_list;
 pub mod effects;
 mod filter;
+mod frames;
 pub mod gamut;
 mod gradient;
 mod icon;
