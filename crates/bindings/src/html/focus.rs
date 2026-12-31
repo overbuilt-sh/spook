@@ -91,11 +91,16 @@ fn index_of(document: &Document, node: NodeId) -> Option<i32> {
 pub fn tab_index(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let document = cx.world.document.borrow();
-    // Links count even if they go nowhere.
-    let is_link = document
-        .element(node)
-        .is_some_and(|element| element.name == "a" || element.is_html("area") || element.is_html("input"));
-    let default = if is_link || is_control(&document, node) { 0 } else { -1 };
+    // Goes by the kind of element. Links count even if they go nowhere, and
+    // what can be edited does not, although it takes the focus.
+    let is_listed = document.element(node).is_some_and(|element| match element.name.as_str() {
+        "a" => true,
+        _ if element.namespace != Namespace::Html => false,
+        "area" | "input" | "button" | "select" | "textarea" | "iframe" | "frame" | "object" => true,
+        "embed" | "audio" | "video" | "summary" => is_control(&document, node),
+        _ => false,
+    });
+    let default = if is_listed { 0 } else { -1 };
     Ok(index_of(&document, node).unwrap_or(default).into())
 }
 
