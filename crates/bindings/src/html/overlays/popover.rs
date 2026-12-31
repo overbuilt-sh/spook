@@ -382,6 +382,7 @@ pub fn activate(cx: &mut Cx, node: NodeId, clicked: Option<NodeId>) {
     let is_inside = {
         let document = cx.world.document.borrow();
         clicked.is_some_and(|clicked| document.is_shadow_including_ancestor(popover, clicked))
+            && node != popover
             && document.is_shadow_including_ancestor(node, popover)
     };
     let action = mutation::attr(cx, node, "popovertargetaction").unwrap_or_default().to_ascii_lowercase();

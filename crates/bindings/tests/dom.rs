@@ -35,6 +35,20 @@ fn interactive_label_descendants_do_not_click_the_first_control() {
 }
 
 #[test]
+fn buttons_open_popovers_that_they_are_or_whose_label_they_show() {
+    let mut page = page(
+        "<button popovertarget=p><label id=l>text</label></button><div id=p popover></div>
+         <button id=own popover popovertarget=own style='display:inline'>own</button>",
+    );
+    let log = page.run(
+        "const is = e => e.matches(':popover-open');
+         l.click(); console.log(is(p)); l.click(); console.log(is(p));
+         own.click(); console.log(is(own)); own.click(); console.log(is(own));",
+    );
+    assert_eq!(log, "true\nfalse\ntrue\nfalse");
+}
+
+#[test]
 fn label_click_uses_the_original_path_and_the_current_association() {
     let mut page = page("<div id=host></div>");
     let log = page.run(
