@@ -249,6 +249,9 @@ struct Group {
     boxes: Vec<Nearing>,
 }
 
+/// The ends of a selection, and what is in it.
+type Selected = (Option<[NodeId; 2]>, HashSet<NodeId>);
+
 /// All that is the same about such boxes until there is another layout, so that
 /// scrolling does not have to find what is around each of thousands.
 pub struct Nearby {
@@ -257,7 +260,7 @@ pub struct Nearby {
     /// The elements with these boxes, and all around them.
     around: HashSet<NodeId>,
     /// Those that were selected the last time, and between what.
-    selected: RefCell<Option<(Option<[NodeId; 2]>, HashSet<NodeId>)>>,
+    selected: RefCell<Option<Selected>>,
 }
 
 impl Nearby {
