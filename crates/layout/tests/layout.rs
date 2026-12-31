@@ -2823,6 +2823,20 @@ fn counters_nest() {
 }
 
 #[test]
+fn counters_stay_where_they_are_if_a_step_goes_too_far() {
+    let last = |start: &str, step: &str| {
+        let css = format!(
+            "div{{counter-reset:c {start}}} p{{counter-increment:c {step}}} p::before{{content:counter(c)}}"
+        );
+        let doc = spook_html::parse("<div><p></p><p></p><p id=x></p></div>");
+        let said = with(&doc, &css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
+        said[&(doc.element_by_id(doc.root(), "x").unwrap(), Part::Before)].clone()
+    };
+    assert_eq!(last("2000000000", "50000000"), "2100000000");
+    assert_eq!(last("-2000000000", "-50000000"), "-2100000000");
+}
+
+#[test]
 fn elements_without_a_box_share_counters_with_those_around_them() {
     let said = |css: &str, html: &str| {
         let shared = "p{counter-increment:c} p::before{content:counters(c,'.')} b{display:contents}";

@@ -309,7 +309,9 @@ impl<'a> Counters<'a> {
         for (name, change) in &changes.increment {
             let counter = self.changing(name);
             let step = if counter.reversed { -1 } else { 1 };
-            counter.value = counter.value.saturating_add(change.unwrap_or(step));
+            // It stays the same rather than at the end of the range:
+            // https://drafts.csswg.org/css-lists/#propdef-counter-increment
+            counter.value = counter.value.checked_add(change.unwrap_or(step)).unwrap_or(counter.value);
         }
         for (name, value) in &changes.set {
             self.changing(name).value = *value;
