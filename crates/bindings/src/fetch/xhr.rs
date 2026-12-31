@@ -331,6 +331,16 @@ pub fn progress(cx: &mut Cx, target: Value, kind: &str, loaded: usize, total: us
     events::dispatch(cx, target, event);
 }
 
+/// Corrects a type that names another encoding for text, which is always sent in
+/// this one: <https://xhr.spec.whatwg.org/#the-send()-method>
+fn say_utf_8(given: &mut String) {
+    let Some(mut kind) = MimeType::parse(given) else { return };
+    if kind.parameter("charset").is_some_and(|charset| !charset.eq_ignore_ascii_case("UTF-8")) {
+        kind.replace("charset", "UTF-8");
+        *given = kind.to_string();
+    }
+}
+
 fn send(cx: &mut Cx) -> JsResult {
     let xhr = cx.state::<Xhr>()?;
     let url = xhr.url.borrow().clone();
@@ -365,8 +375,12 @@ fn send(cx: &mut Cx) -> JsResult {
         } else {
             extract(cx, data)?
         };
-        if let Some(kind) = kind.filter(|_| headers::get(&request.headers, "content-type").is_none()) {
-            request.headers.push(("Content-Type".to_owned(), kind));
+        let is_text = kind.as_deref().is_some_and(|kind| kind.ends_with(";charset=UTF-8"))
+            && cx.state_of::<Blob>(data).is_none();
+        match request.headers.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
+            Some((_, given)) if is_text => say_utf_8(given),
+            Some(_) => {}
+            None => request.headers.extend(kind.map(|kind| ("Content-Type".to_owned(), kind))),
         }
         request.body = Some(bytes);
     }
@@ -599,5 +613,29 @@ fn response(cx: &mut Cx) -> JsResult {
         }),
         // What is not valid is null.
         _ => cx.cached("response", |cx| Ok(parse_json(cx, &bytes).unwrap_or(Value::Null))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_said_to_be_in_utf_8() {
+        for (given, expected) in [
+            ("text/javascript;charset=ASCII", "text/javascript;charset=UTF-8"),
+            ("YO/yo;charset=x;yo=YO; X=y", "yo/yo;charset=UTF-8;yo=YO;x=y"),
+            ("text/plain;charset=\" utf-8\"", "text/plain;charset=UTF-8"),
+            // What is right or says nothing about it stays exactly as it is.
+            ("text/plain;charset=utf-8 ;x=x", "text/plain;charset=utf-8 ;x=x"),
+            ("text/plain;charset=\"utf-8\"", "text/plain;charset=\"utf-8\""),
+            ("Text/Plain;  hi=bye", "Text/Plain;  hi=bye"),
+            ("charset=bogus", "charset=bogus"),
+            ("", ""),
+        ] {
+            let mut kind = given.to_owned();
+            say_utf_8(&mut kind);
+            assert_eq!(kind, expected, "{given}");
+        }
     }
 }

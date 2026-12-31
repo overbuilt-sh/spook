@@ -17,7 +17,8 @@ const PICTURE: &str = concat!(
 
 /// Serves canned responses by path, with a header that lets all origins read
 /// those below `/open`. `/echo` returns the request line and the body,
-/// `/language` the languages that were asked for, and `/cookies` the cookies.
+/// `/language` the languages that were asked for, `/cookies` the cookies and
+/// `/kind` the type of the body.
 fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -41,8 +42,13 @@ fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
             let cookies =
                 headers.iter().find_map(|h| h.to_lowercase().strip_prefix("cookie: ").map(str::to_owned));
             let cookies = cookies.unwrap_or_default();
+            let sent_kind = headers.iter().find_map(|h| {
+                let (name, value) = h.split_once(": ")?;
+                name.eq_ignore_ascii_case("content-type").then_some(value)
+            });
             let (kind, body) = match routes.iter().find(|(route, ..)| *route == path) {
                 Some((_, kind, body)) => (*kind, *body),
+                None if path == "/kind" => (TEXT, sent_kind.unwrap_or("none")),
                 None if path == "/language" => (TEXT, language.unwrap_or("none")),
                 None if path.starts_with("/cookies") => (HTML, &*cookies),
                 None => (HTML, if path.starts_with("/echo") { &*echo } else { "missing" }),
@@ -1052,6 +1058,24 @@ fn scripts_load_fonts() {
     assert_eq!(page.title(), "1,false,true,2,bold,error,NetworkError,true,loaded");
     page.run_until(std::time::Duration::from_secs(5), &mut |page| page.is_at_rest());
     assert!(page.is_at_rest());
+}
+
+#[test]
+fn only_text_changes_the_encoding_that_a_request_names() {
+    let mut page = load(serve(&[("/", HTML, "")]));
+    let all = page.evaluate(
+        "const plain = new XMLHttpRequest(), ask = (body, kind) => {
+            plain.open('POST', '/kind', false);
+            plain.setRequestHeader('content-type', kind);
+            plain.send(body);
+            return plain.responseText;
+        };
+        const page = new DOMParser().parseFromString('<p>', 'text/html');
+        ['a', new URLSearchParams('a=b'), page, new Blob(['a'], { type: 'text/plain;charset=UTF-8' }), new Uint8Array(1)]
+            .map(body => ask(body, 'a/b;charset=koi8-r')).join()",
+    );
+    let (text, bytes) = ("a/b;charset=UTF-8", "a/b;charset=koi8-r");
+    assert_eq!(all.unwrap(), [text, text, text, bytes, bytes].join(","));
 }
 
 #[test]

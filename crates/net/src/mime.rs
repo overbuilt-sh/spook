@@ -109,6 +109,13 @@ impl MimeType {
         }
     }
 
+    /// Gives a parameter that there is another value.
+    pub fn replace(&mut self, name: &str, value: &str) {
+        for (_, own) in self.parameters.iter_mut().filter(|(own, _)| own == name) {
+            value.clone_into(own);
+        }
+    }
+
     pub fn parameter(&self, name: &str) -> Option<&str> {
         self.parameters.iter().find(|(own, _)| own == name).map(|(_, value)| value.as_str())
     }
