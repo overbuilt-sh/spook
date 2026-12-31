@@ -408,7 +408,8 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
     match (element.as_str(), name) {
         ("script", "src" | "href") => {
             let connected = cx.world.document.borrow().is_connected(node);
-            if connected && old.is_none() {
+            // Those that did not run yet may do so with another address.
+            if connected && new.is_some() && (old.is_none() || name == "src") {
                 prepare_inserted_script(cx, node);
             }
         }

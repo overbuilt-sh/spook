@@ -560,9 +560,10 @@ fn dialog_submission_uses_live_submitter_kind_and_no_toggle_source() {
         assert_eq!(log, format!("true\nfalse [{expected}]"), "{control} {edit}");
         assert!(page.host.navigations.borrow().is_empty());
     }
+    // Without one the value stays, as the standard says.
     let mut page = Page::new("<dialog id=d open><form id=f method=dialog></form></dialog>", &[]);
     let log = page.run("d.returnValue = 'old'; f.submit(); console.log(d.open, '[' + d.returnValue + ']')");
-    assert_eq!(log, "false []");
+    assert_eq!(log, "false [old]");
 }
 
 #[test]

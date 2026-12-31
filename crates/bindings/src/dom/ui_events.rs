@@ -3,7 +3,9 @@
 //! and the events of HTML.
 
 use super::events::{self, COALESCED, Event, PREDICTED, event};
-use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str, Time, Undefined};
+use crate::webidl::Field::{
+    Any, Bool, Double, Long, Object, Of, OneOf, Required, RequiredOf, Str, Time, Undefined,
+};
 use crate::webidl::Member::{self, Const, Field, Get, Method};
 use crate::webidl::{Cx, Interface};
 use spook_js::{JsResult, Value};
@@ -232,7 +234,8 @@ pub const WHEEL_EVENT: Interface = event(
 )
 .extends("MouseEvent");
 
-pub const DRAG_EVENT: Interface = event("DragEvent", &[Field("dataTransfer", Object)]).extends("MouseEvent");
+pub const DRAG_EVENT: Interface =
+    event("DragEvent", &[Field("dataTransfer", Of("DataTransfer"))]).extends("MouseEvent");
 
 pub const KEYBOARD_EVENT: Interface = event(
     "KeyboardEvent",
@@ -281,7 +284,7 @@ pub const INPUT_EVENT: Interface = event(
     "InputEvent",
     &[
         Field("data", Any),
-        Field("dataTransfer", Object),
+        Field("dataTransfer", Of("DataTransfer")),
         Field("inputType", Str("")),
         Field("isComposing", Bool),
         Method("getTargetRanges", 0, |cx| {
@@ -488,9 +491,9 @@ pub const BEFORE_UNLOAD_EVENT: Interface = Interface {
     )
 };
 
-pub const SUBMIT_EVENT: Interface = event("SubmitEvent", &[Field("submitter", Object)]);
+pub const SUBMIT_EVENT: Interface = event("SubmitEvent", &[Field("submitter", Of("HTMLElement"))]);
 
-pub const FORM_DATA_EVENT: Interface = event("FormDataEvent", &[Field("formData", Required)]);
+pub const FORM_DATA_EVENT: Interface = event("FormDataEvent", &[Field("formData", RequiredOf("FormData"))]);
 
 pub const SNAP_EVENT: Interface =
     event("SnapEvent", &[Field("snapTargetBlock", Object), Field("snapTargetInline", Object)]);
@@ -498,11 +501,13 @@ pub const SNAP_EVENT: Interface =
 pub const VISIBILITY_STATE_EVENT: Interface =
     event("ContentVisibilityAutoStateChangeEvent", &[Field("skipped", Bool)]);
 
-pub const TOGGLE_EVENT: Interface =
-    event("ToggleEvent", &[Field("oldState", Str("")), Field("newState", Str("")), Field("source", Object)]);
+pub const TOGGLE_EVENT: Interface = event(
+    "ToggleEvent",
+    &[Field("oldState", Str("")), Field("newState", Str("")), Field("source", Of("Element"))],
+);
 
 pub const COMMAND_EVENT: Interface =
-    event("CommandEvent", &[Field("command", Str("")), Field("source", Object)]);
+    event("CommandEvent", &[Field("command", Str("")), Field("source", Of("Element"))]);
 
 pub const STORAGE_EVENT: Interface = event(
     "StorageEvent",
@@ -568,7 +573,7 @@ pub const CLOSE_EVENT: Interface =
     event("CloseEvent", &[Field("wasClean", Bool), Field("code", Long(0)), Field("reason", Str(""))])
         .everywhere();
 
-pub const CLIPBOARD_EVENT: Interface = event("ClipboardEvent", &[Field("clipboardData", Object)]);
+pub const CLIPBOARD_EVENT: Interface = event("ClipboardEvent", &[Field("clipboardData", Of("DataTransfer"))]);
 
 pub const TRACK_EVENT: Interface = event("TrackEvent", &[Field("track", Object)]);
 

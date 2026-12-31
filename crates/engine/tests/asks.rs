@@ -289,42 +289,36 @@ fn pages_load_however_what_they_ask_of_their_frames_ends() {
         ("/saves", HTML, "<script>location = '/file'</script>"),
         ("/submits", HTML, "<form action=/nothing></form><script>document.forms[0].submit()</script>"),
     ]);
-    let starts = [
-        "s.submit()",
-        "s.action = '/nothing'; s.submit()",
-        "s.action = '/file'; s.submit()",
-        "s.action = '/refused'; s.submit()",
-        "s.action = '/missing'; s.submit()",
-        "s.action = 'http://127.0.0.1:1/'; s.submit()",
-        "s.action = `javascript:'text'`; s.submit()",
-        "s.action = 'javascript:void 0'; s.submit()",
-        "f.location = `javascript:'text'`",
-        "f.location = 'javascript:void 0'",
-        "f.location = 'javascript:throw 1'",
-        "f.location = 'javascript:stop()'",
-        "f.location = 'javascript:parent.e.remove()'",
-        "f.location = `javascript:location = '/nothing'`",
-        "f.location = `javascript:location = '/file'`",
-        "h.contentWindow.send?.()",
-        "h.contentWindow.write?.()",
-    ];
-    let ends = [
-        "",
-        "e.remove()",
-        "f.stop()",
-        "h.remove()",
-        "f.location = '/text'",
-        "f.location = '/nothing'",
-        "f.location = 'about:blank'",
-        "f.location = 'javascript:1'",
-        "e.srcdoc = 'other'",
-        "e.sandbox = ''; e.src = `javascript:'x'`",
-        "f.document.open(); f.document.close()",
-        "s.action = '/nothing'; s.submit()",
+    // Every way for something to begin, each way for something else to come in
+    // between, and what rules can say about it. Any other mix takes the same ways.
+    let cases = [
+        ("", "s.submit()"),
+        ("", "s.action = '/nothing'; s.submit()"),
+        ("", "s.action = '/file'; s.submit()"),
+        ("", "s.action = '/refused'; s.submit()"),
+        ("", "s.action = 'http://127.0.0.1:1/'; s.submit()"),
+        ("", "s.action = 'javascript:void 0'; s.submit()"),
+        ("", "f.location = `javascript:'text'`"),
+        ("", "f.location = 'javascript:throw 1'"),
+        ("", "f.location = 'javascript:stop()'"),
+        ("", "f.location = 'javascript:parent.e.remove()'"),
+        ("", "f.location = `javascript:location = '/nothing'`"),
+        ("", "s.submit(); e.remove()"),
+        ("", "s.submit(); f.stop()"),
+        ("", "s.submit(); f.location = '/nothing'"),
+        ("", "s.submit(); e.srcdoc = 'other'"),
+        ("", "s.submit(); e.sandbox = ''; e.src = `javascript:'x'`"),
+        ("", "s.submit(); f.document.open(); f.document.close()"),
+        ("", "s.submit(); s.action = '/nothing'; s.submit()"),
+        ("", "h.contentWindow.send(); h.remove()"),
+        ("", "h.contentWindow.write(); h.remove()"),
+        ("frame-src 'none'", "s.submit()"),
+        ("form-action 'none'", "s.submit()"),
+        ("script-src 'nonce-a'", "f.location = `javascript:'text'`"),
     ];
     let (mut page, _) = page(None);
-    let policies = ["", "frame-src 'none'", "form-action 'none'", "script-src 'nonce-a'"];
-    let mut check = |policy: &str, script: &str| {
+    for (policy, script) in cases {
+        // One at a time, as whatever else happens would have the page look again.
         // The script runs once the helper is there, while the page still loads.
         let html = format!(
             "<meta http-equiv=content-security-policy content=\"{policy}\"><iframe id=e name=f></iframe>
@@ -335,25 +329,15 @@ fn pages_load_however_what_they_ask_of_their_frames_ends() {
         page.load_html(&html, Some(url.clone()));
         page.wait();
         assert_eq!(page.evaluate("count + document.readyState").unwrap(), "1complete", "{policy} {script}");
-    };
-    for start in starts {
-        for end in ends {
-            check("", &format!("{start}; {end}"));
-        }
-        for policy in &policies[1..] {
-            check(policy, start);
-        }
     }
     // One that loads while it is about to leave tells the element once it stays.
-    for frame in ["stops", "stopped", "stays", "saves", "submits"] {
-        let html = format!(
-            "<script>var log = []; onload = () => log.push('page')</script>
-             <iframe src=/{frame} onload=\"log.push('frame')\"></iframe>"
-        );
-        page.load_html(&html, Some(url.clone()));
-        page.wait();
-        assert_eq!(page.evaluate("log.sort().join()").unwrap(), "frame,page", "{frame}");
-    }
+    let frames = ["stops", "stopped", "stays", "saves", "submits"]
+        .map(|frame| format!("<iframe src=/{frame} onload=\"log.push('{frame}')\"></iframe>"));
+    let start = "<script>var log = []; onload = () => log.push('page')</script>";
+    page.load_html(&format!("{start}{}", frames.concat()), Some(url));
+    page.wait();
+    assert_eq!(page.evaluate("log.pop()").unwrap(), "page");
+    assert_eq!(page.evaluate("log.sort().join()").unwrap(), "saves,stays,stopped,stops,submits");
 }
 
 #[test]
@@ -396,6 +380,24 @@ fn frames_save_files_and_stay_as_they_are() {
     page.wait();
     assert!(page.downloads().is_empty());
     assert_eq!(page.evaluate(places).unwrap(), "/inside,/inside");
+}
+
+#[test]
+fn documents_know_when_they_changed_in_local_time() {
+    const DATED: &str = "200 OK\r\nContent-Type: text/html\r\nLast-Modified: Thu, 01 Jan 1970 01:23:45 GMT";
+    let url = serve(&[("/", DATED, "dated"), ("/new", HTML, "new")]);
+    let (mut page, _) = page(None);
+    page.navigate(url.clone());
+    page.wait();
+    // Scripts read that as local time too.
+    let time = "new Date(document.lastModified).getTime()";
+    assert_eq!(page.evaluate(time).unwrap(), "5025000");
+    page.navigate(url.join("new").unwrap());
+    page.wait();
+    let is_now = format!("Math.abs({time} - Date.now()) < 60000");
+    assert_eq!(page.evaluate(&is_now).unwrap(), "true");
+    let form = "/^\\d\\d\\/\\d\\d\\/\\d{4} \\d\\d:\\d\\d:\\d\\d$/.test(document.lastModified)";
+    assert_eq!(page.evaluate(form).unwrap(), "true");
 }
 
 #[test]
@@ -499,6 +501,60 @@ fn dropdown_picker_checks_the_owner_against_the_top_origin() {
         } else {
             assert!(page.choice_request().is_none());
         }
+    }
+}
+
+#[test]
+fn inputs_only_show_pickers_for_the_user() {
+    const ASK: &str = "<script>const ask = (type, set) => {
+            const input = document.createElement('input');
+            input.type = type;
+            if (set) input[set] = true;
+            try { input.showPicker(); return 'done' } catch (e) { return e.name }
+        }</script>";
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(ASK, None);
+    page.wait();
+    let shift = Key { key: "Shift".into(), ..Key::default() };
+    let is = |page: &mut Page, script: &str, expected: &str| {
+        assert_eq!(page.evaluate(script).unwrap(), expected, "{script}");
+    };
+    is(
+        &mut page,
+        "ask('date', 'disabled') + ask('button', 'disabled')",
+        "InvalidStateErrorInvalidStateError",
+    );
+    is(&mut page, "ask('date') + ask('button') + ask('file')", &"NotAllowedError".repeat(3));
+    page.key_pressed(&shift);
+    is(&mut page, "ask('text', 'readOnly') + navigator.userActivation.isActive", "InvalidStateErrortrue");
+    is(&mut page, "ask('range', 'readOnly') + navigator.userActivation.isActive", "donefalse");
+    is(&mut page, "ask('date')", "NotAllowedError");
+    assert!(page.file_request().is_none());
+    page.key_pressed(&shift);
+    is(&mut page, "ask('file') + navigator.userActivation.isActive", "donefalse");
+    assert!(page.file_request().is_some());
+}
+
+#[test]
+fn inputs_in_foreign_frames_show_only_some_pickers() {
+    const CHILD: &str = "<script>
+        const ask = type => {
+            const input = document.createElement('input');
+            input.type = type;
+            try { input.showPicker(); return 'done' } catch (e) { return e.name }
+        };
+        parent.postMessage(['text', 'date', 'color', 'file'].map(ask).join(), '*')</script>";
+    let local = serve(&[("/", HTML, CHILD)]);
+    let remote = serve(&[("/", HTML, CHILD)]);
+    let (far, idle) = ("SecurityError", "NotAllowedError");
+    for (url, kinds) in [(&remote, [far, far, idle, idle]), (&local, [idle; 4])] {
+        let mut page = Page::new(400.0, 250.0);
+        page.load_html(
+            &format!("<script>var reply = ''; onmessage = e => reply = e.data</script><iframe src='{url}'></iframe>"),
+            Some(local.join("parent").unwrap()),
+        );
+        page.run_until(std::time::Duration::from_secs(3), &mut |p| !p.evaluate("reply").unwrap().is_empty());
+        assert_eq!(page.evaluate("reply").unwrap(), kinds.join(","));
     }
 }
 

@@ -10,6 +10,9 @@ fn only_plain_spaces_around_types_do_not_matter() {
         ("type='text/javascript\u{b}'", false),
         ("type='text/javascript\u{a0}'", false),
         ("type=' '", false),
+        ("type=module", true),
+        ("type='module '", false),
+        ("type=' module'", false),
         ("language=JavaScript1.5", true),
         ("language='javascript '", false),
         ("language=javascript1.6", false),
@@ -652,4 +655,30 @@ fn handlers_only_become_code_where_scripts_run() {
          dispatchEvent(new ErrorEvent('error'))",
     );
     assert_eq!(log, "true\nnull\nfunction\n5");
+}
+
+#[test]
+fn listeners_hear_of_errors_before_promises_go_on() {
+    let markup = "<script>
+        addEventListener('error', e => {
+            console.log('first'); e.preventDefault(); Promise.resolve().then(() => console.log('then'));
+        });
+        addEventListener('error', () => console.log('second'));
+        </script>
+        <script>queueMicrotask(() => console.log('job')); console.log('body'); throw 1</script>
+        <script>setTimeout(\"queueMicrotask(() => console.log('later job')); throw 2\")</script>";
+    let expected = "body\nfirst\nsecond\njob\nthen\nfirst\nsecond\nlater job\nthen";
+    assert_eq!(output(markup, &[]), expected);
+}
+
+#[test]
+fn scripts_that_did_not_run_do_with_another_address() {
+    let resources = [("a.js", "console.log('a')"), ("b.js", "console.log('b')")];
+    let mut page = Page::new("<body>", &resources);
+    let start = "const s = document.createElement('script'); s.type = 'other'; s.src = 'a.js';
+                 document.body.append(s); s.type = ''";
+    assert_eq!(page.run(start), "");
+    assert_eq!(page.run("s.removeAttribute('src')"), "");
+    assert_eq!(page.run("s.type = 'other'; s.src = 'a.js'; s.type = ''; s.src = 'b.js'"), "b");
+    assert_eq!(page.run("s.src = 'a.js'"), "");
 }

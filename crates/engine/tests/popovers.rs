@@ -399,7 +399,11 @@ fn dialogs_open_and_close_with_what_is_around_and_in_them() {
     is(&mut page, "first.open", "false");
     let now = "document.activeElement.id || document.activeElement.localName";
     is(&mut page, &format!("out.focus(); stuck.show(); {now}"), "out");
-    is(&mut page, &format!("stuck.close(); stuck.showModal(); {now}"), "body");
+    // What is behind a modal one loses the focus with the next frame, as the
+    // standard says, not at once.
+    is(&mut page, &format!("stuck.close(); stuck.showModal(); {now}"), "out");
+    page.wait();
+    is(&mut page, now, "body");
     is(&mut page, &format!("stuck.close(); {now}"), "out");
     // What shows in it is in it.
     let inner = "inner = host.shadowRoot.querySelector('dialog'); inner.show(); slotted.focus()";

@@ -219,8 +219,7 @@ fn begin(cx: &mut Cx, source: Option<String>, address: &str) {
         if result.is_err() && (is_strict || !cx.vm.is_script(&source)) {
             return fail(cx);
         }
-        cx.check(result);
-        cx.checkpoint_if_done();
+        cx.as_script(|cx| cx.check(result));
         return ready(cx);
     }
     let name = address.to_owned();

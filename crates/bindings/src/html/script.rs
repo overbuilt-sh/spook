@@ -457,15 +457,15 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     let language = attr("language").filter(|_| !is_svg(cx, node));
     let kind = match (attr("type"), language) {
         (Some(kind), _) if kind.is_empty() => "text/javascript".to_owned(),
-        (Some(kind), _) => kind.trim_ascii().to_owned(),
+        (Some(kind), _) => kind,
         (None, Some(language)) if !language.is_empty() => format!("text/{language}"),
         _ => "text/javascript".to_owned(),
     };
     let is_module = kind.eq_ignore_ascii_case("module");
     let is_map = kind.eq_ignore_ascii_case("importmap");
     let is_speculation = kind.eq_ignore_ascii_case("speculationrules");
-    // Languages count only without any space around them.
-    let is_classic = kind.trim_ascii() == kind && is_javascript(&kind);
+    // Space around it is fine only in a type, and only in one of JavaScript.
+    let is_classic = is_javascript(&kind) && (attr("type").is_some() || kind.trim_ascii() == kind);
     if !is_module && !is_map && !is_speculation && !is_classic {
         return;
     }
@@ -646,9 +646,9 @@ fn run(cx: &mut Cx, script: &Script) {
     let could_write = scripts.no_writing.replace(script.is_async);
     let result =
         cx.vm.in_realm(window.realm, |vm| vm.run_script_at(&text, &address, script.place.borrow().clone()));
-    cx.check(result);
-    // What promises do right after the script still belongs to it.
-    cx.checkpoint_if_done();
+    // What promises do right after the script still belongs to it, but every
+    // listener hears of an error before that.
+    cx.as_script(|cx| cx.check(result));
     scripts.current.set(outer);
     scripts.no_writing.set(could_write);
     if script.is_external {

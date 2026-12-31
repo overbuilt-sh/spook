@@ -292,7 +292,8 @@ pub struct DocumentInfo {
     pub policies: RefCell<Arc<Policies>>,
     pub encoding: Cell<Encoding>,
     pub content_type: RefCell<String>,
-    pub last_modified: RefCell<String>,
+    /// What the server said about that, if it did.
+    pub last_modified: RefCell<Option<String>>,
     pub ready: Cell<ReadyState>,
     /// What `document.write` adds to while no window shows the document.
     pub stream: RefCell<Option<Box<spook_html::Parser>>>,
@@ -315,7 +316,7 @@ impl Default for DocumentInfo {
             policies: RefCell::default(),
             encoding: Cell::default(),
             content_type: RefCell::new("text/html".to_owned()),
-            last_modified: RefCell::new("01/01/1970 00:00:00".to_owned()),
+            last_modified: RefCell::default(),
             ready: Cell::default(),
             stream: RefCell::default(),
             refresh: RefCell::default(),
@@ -530,9 +531,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     if let Some(language) = origin.language {
         world.document.borrow_mut().set_default_language(document, &language);
     }
-    if let Some(time) = origin.last_modified {
-        *info.last_modified.borrow_mut() = time;
-    }
+    *info.last_modified.borrow_mut() = origin.last_modified;
     let around = match &navigable.parent {
         Some(parent) => parent.window(),
         // Those who open a window decide what is in it.
@@ -1232,7 +1231,7 @@ pub const WINDOW: Interface = interface("Window")
         Get("navigation", navigation::of_window),
         Get("customElements", custom_elements::registry::of_window),
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
-        Get("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
+        replaceable!("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         replaceable!("screen", |cx| cx.cached("screen", |cx| cx.create("Screen", ()))),
         Member::Secure(&crate::html::cookies::STORE),
         Get("localStorage", |cx| storage::area(cx, false)),

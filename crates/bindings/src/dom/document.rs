@@ -423,8 +423,12 @@ pub const DOCUMENT: Interface = interface("Document")
         cookies::COOKIE,
         Get("lastModified", |cx| {
             let node = cx.this_node()?;
+            // It is now if nobody said when.
             let time = cx.world.info(node).last_modified.borrow().clone();
-            cx.new_string(&time)
+            let time = time.and_then(|time| cx.vm.parse_date(&time));
+            let [year, month, day, hours, minutes, seconds, _] = cx.vm.local_date(time);
+            let month = month + 1.0;
+            cx.new_string(&format!("{month:02}/{day:02}/{year:04} {hours:02}:{minutes:02}:{seconds:02}"))
         }),
         Get("readyState", |cx| {
             let node = cx.this_node()?;

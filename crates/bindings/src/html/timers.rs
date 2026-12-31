@@ -163,7 +163,7 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
                 let source = cx.text(timer.callback).unwrap_or_default();
                 let (name, place) = super::script::place_of_text(cx);
                 let result = cx.vm.run_script_at(&source, &name, place);
-                cx.check(result);
+                cx.as_script(|cx| cx.check(result));
             } else {
                 cx.call_back(timer.callback, window, &timer.arguments);
             }

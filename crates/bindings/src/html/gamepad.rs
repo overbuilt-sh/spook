@@ -36,7 +36,7 @@ pub const BUTTON: Interface = interface("GamepadButton").secure().members(&[
 ]);
 
 pub const EVENT: Interface =
-    events::event("GamepadEvent", &[Field("gamepad", crate::webidl::Field::Required)]).secure();
+    events::event("GamepadEvent", &[Field("gamepad", crate::webidl::Field::RequiredOf("Gamepad"))]).secure();
 
 pub const GAMEPAD: Interface = interface("Gamepad").secure().members(&[
     Get("id", |cx| cx.new_string("Gamepad")),

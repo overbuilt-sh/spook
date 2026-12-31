@@ -437,7 +437,8 @@ pub const CUES: Interface =
         Method("getCueById", 1, |cx| {
             let id = cx.vm.to_js_string(cx.arg(0))?;
             read(cx, |entries| {
-                let found = entries.iter().find(|entry| *entry.cue.id.borrow() == id);
+                // Cues without an id are not found by that.
+                let found = entries.iter().find(|entry| !id.is_empty() && *entry.cue.id.borrow() == id);
                 found.map_or(Value::Null, |entry| entry.object)
             })
         }),

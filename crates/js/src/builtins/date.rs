@@ -401,6 +401,20 @@ fn parse(vm: &mut Vm, text: &str) -> f64 {
     }
 }
 
+impl Vm {
+    /// Reads a date as `Date.parse()` does, in milliseconds since 1970.
+    pub fn parse_date(&mut self, text: &str) -> Option<f64> {
+        Some(parse(self, text)).filter(|time| time.is_finite())
+    }
+
+    /// The year, month (from 0), day, hours, minutes, seconds and milliseconds
+    /// where the host is, of a time or of now.
+    pub fn local_date(&mut self, time: Option<f64>) -> [f64; 7] {
+        let time = time.unwrap_or_else(|| self.hooks.now().floor());
+        split(to_local(self, time))
+    }
+}
+
 struct Digits<'a>(&'a str);
 
 impl Digits<'_> {
