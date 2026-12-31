@@ -99,6 +99,16 @@ fn embeds_can_hold_documents() {
 }
 
 #[test]
+fn windows_of_objects_keep_their_first_name() {
+    let mut page = Page::new(
+        "<object id=a name=one data=child.html></object><iframe id=b name=one></iframe>",
+        &[("child.html", "")],
+    );
+    page.run("a.name = b.name = 'two'");
+    assert_eq!(page.eval("[a.name, a.contentWindow.name, b.contentWindow.name].join()"), "two,one,two");
+}
+
+#[test]
 fn nobody_can_replace_what_a_window_and_its_location_are() {
     let mut page = Page::new("<iframe id=a></iframe>", &[]);
     let log = page.run(
