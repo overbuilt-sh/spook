@@ -3214,10 +3214,8 @@ fn elements_from_markup_change_only_when_they_are_made_and_put_somewhere() {
     let mut page = page("<div id=box></div>");
     let version = |page: &Page| page.world.document.borrow().version();
     let before = version(&page);
-    assert_eq!(
-        page.eval("box.innerHTML = `<div>${'<p></p>'.repeat(1000)}</div>`; box.firstChild.childNodes.length"),
-        "1000"
-    );
+    page.run("box.innerHTML = `<div>${'<p></p>'.repeat(1000)}</div>`");
+    assert_eq!(page.eval("box.firstChild.childNodes.length"), "1000");
     let changes = version(&page) - before;
     assert!(changes < 2500, "{changes} changes");
     // Scripts from markup still never run.

@@ -802,8 +802,10 @@ fn traps_are_held_to_what_their_target_has() {
             &format!("{fixed} new Proxy(t, {{ set: () => true }}).a = 5"),
             "throws TypeError: 'set' on proxy: the trap result for property 'a' is inconsistent with the target",
         ),
+        // The length of an array can be written, so the trap may say what it wants, until it is frozen.
+        ("new Proxy([1, 2], { get: () => 7 }).length", "7"),
         (
-            "new Proxy([1, 2], { get: () => 7 }).length",
+            "new Proxy(Object.freeze([1, 2]), { get: () => 7 }).length",
             "throws TypeError: 'get' on proxy: the trap result for property 'length' is inconsistent with the target",
         ),
         (
