@@ -57,6 +57,12 @@ impl State {
         }
     }
 
+    /// Whether a space goes on with a word.
+    fn is_typing(&self) -> bool {
+        let search = self.search.borrow();
+        search.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(1))
+    }
+
     /// A repeated initial cycles between matches. Continuing a word
     /// instead includes the current choice in the search.
     fn prefix(&self, key: &str) -> Option<(String, bool)> {
@@ -394,10 +400,38 @@ pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
     let current = end.or_else(|| selected.first().copied());
     let at = current.and_then(|node| options.iter().position(|n| *n == node));
     let view = cx.view_of(select);
-    let shown = |n| visible(&document, &*view, select, n);
-    let enabled = |n| !document.is_disabled(n);
     let extend = multiple && shift && search.is_none();
-    let next = if let Some((prefix, continuing)) = search {
+    let next = find(&document, &*view, (select, &options), at, name, search);
+    drop(document);
+    if let Some(next) = next {
+        let anchor = anchor.or(current).unwrap_or(next);
+        choose(cx, select, next, if extend { Change::Extend(anchor) } else { Change::Replace });
+        let reveal = {
+            let document = cx.world.document.borrow();
+            list && document.interaction().focused == Some(select)
+                && document.select_of(next) == Some(select)
+                && document.is_selected(next)
+        };
+        if reveal {
+            view.reveal(next);
+        }
+    }
+    true
+}
+
+/// The option that a key leads to from the one at a place, or what is typed.
+fn find(
+    document: &Document,
+    view: &dyn Embedder,
+    (select, options): (NodeId, &[NodeId]),
+    at: Option<usize>,
+    name: &str,
+    search: Option<(String, bool)>,
+) -> Option<NodeId> {
+    let list = is_list(document, select);
+    let shown = |n| visible(document, view, select, n);
+    let enabled = |n| !document.is_disabled(n);
+    if let Some((prefix, continuing)) = search {
         let start = at.map_or(0, |i| i + usize::from(!continuing));
         options[start..].iter().chain(&options[..start]).copied().find(|&node| {
             enabled(node)
@@ -434,20 +468,89 @@ pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
             index = i.checked_add_signed(if back { -1 } else { 1 });
         }
         found
-    };
-    drop(document);
-    if let Some(next) = next {
-        let anchor = anchor.or(current).unwrap_or(next);
-        choose(cx, select, next, if extend { Change::Extend(anchor) } else { Change::Replace });
-        let reveal = {
-            let document = cx.world.document.borrow();
-            list && document.interaction().focused == Some(select)
-                && document.select_of(next) == Some(select)
-                && document.is_selected(next)
-        };
-        if reveal {
-            view.reveal(next);
+    }
+}
+
+/// The name of an arrow key where lines run down, as options are next to each
+/// other there.
+fn turned<'a>(cx: &Cx, select: NodeId, key: &'a input::Key) -> &'a str {
+    let next_side = cx.view_of(select).layout_style(select).map_or(2, |style| style.writing.side(2));
+    match (next_side, key.key.as_str()) {
+        (1, "ArrowRight") | (3, "ArrowLeft") => "ArrowDown",
+        (1, "ArrowLeft") | (3, "ArrowRight") => "ArrowUp",
+        (1 | 3, "ArrowUp") => "ArrowLeft",
+        (1 | 3, "ArrowDown") => "ArrowRight",
+        (_, name) => name,
+    }
+}
+
+/// What a key does in a `<select>` with options that the page shows. Those can
+/// have the focus, which the choice does not follow. Returns whether the key did
+/// anything.
+pub(super) fn picker_key(cx: &mut Cx, key: &input::Key) -> bool {
+    let input::Modifiers { control, alt, meta, .. } = key.modifiers;
+    let focused = cx.world.document.borrow().interaction().focused;
+    let Some(focused) = focused.filter(|_| !control && !alt && !meta) else { return false };
+    let (select, is_open) = {
+        let document = cx.world.document.borrow();
+        let select = if is_select(&document, focused) { Some(focused) } else { document.select_of(focused) };
+        let Some(select) = select else { return false };
+        // Something else in the picker takes keys as anywhere.
+        if select != focused && !document.element(focused).is_some_and(|e| e.is_html("option")) {
+            return false;
         }
+        if document.is_disabled(select) || document.is_inert(select) {
+            return false;
+        }
+        (select, document.element(select).is_some_and(Element::is_picker_open))
+    };
+    let is_typing = key.key == " " && cx.world.input.choices.is_typing();
+    if !is_open {
+        let opens = match key.key.as_str() {
+            "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => true,
+            " " => !is_typing,
+            "Enter" => !cfg!(target_os = "macos"),
+            _ => false,
+        };
+        return opens && select == focused && has_picker(cx, select) && open(cx, select);
+    }
+    let name = turned(cx, select, key);
+    match name {
+        "Tab" => {
+            // The focus goes on from the `<select>`.
+            picker::hide(cx, select, true);
+            return false;
+        }
+        "Enter" | " " if !is_typing => {
+            // Not if the key that opened it is still down.
+            if !key.repeat && select != focused {
+                choose_shown(cx, select, focused);
+            }
+            return true;
+        }
+        "ArrowLeft" | "ArrowRight" => return true,
+        _ => {}
+    }
+    let state = &cx.world.input.choices;
+    let search = match name {
+        "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp" | "PageDown" => {
+            state.search.take();
+            None
+        }
+        _ if name.chars().count() == 1 => match state.prefix(name) {
+            Some(prefix) => Some(prefix),
+            None => return false,
+        },
+        _ => return false,
+    };
+    let next = {
+        let document = cx.world.document.borrow();
+        let options = document.options(select);
+        let at = options.iter().position(|n| *n == focused);
+        find(&document, &*cx.view_of(select), (select, &options), at, name, search)
+    };
+    if let Some(next) = next {
+        focus_option(cx, select, next);
     }
     true
 }

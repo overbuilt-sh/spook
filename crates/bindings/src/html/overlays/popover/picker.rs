@@ -80,6 +80,7 @@ pub fn hide(cx: &mut Cx, select: NodeId, fires: bool) {
         return;
     }
     set_open(cx, select, false);
+    cx.world.input.choices.clear();
     let watcher = overlay(cx, select, |overlay| {
         overlay.opened = None;
         overlay.watcher.take()

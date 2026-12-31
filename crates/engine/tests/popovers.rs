@@ -264,6 +264,55 @@ fn open_pickers_close_like_popovers() {
 }
 
 #[test]
+fn keys_move_between_the_options_of_a_picker_before_one_is_chosen() {
+    let mut page = page_with_picker(
+        "<select id=s><option id=a>a</option><option id=b>bus</option><option hidden>x</option>\
+         <option disabled>y</option><option id=c>car</option></select><button id=next>n</button>",
+    );
+    let press = |page: &mut Page, key: &str| {
+        // Nothing is left for scrolling.
+        assert!(!page.key_pressed(&Key { key: key.into(), ..Key::default() }), "{key}");
+    };
+    let now = "state()+' '+document.activeElement.id";
+    page.evaluate("s.focus()").unwrap();
+    for key in ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", " "] {
+        press(&mut page, key);
+        is(&mut page, now, "true,a a");
+        press(&mut page, "Escape");
+        is(&mut page, now, "false,a s");
+    }
+    press(&mut page, "ArrowDown");
+    let steps = [
+        ("ArrowUp", "a"),
+        ("ArrowDown", "b"),
+        ("ArrowRight", "b"),
+        ("ArrowLeft", "b"),
+        ("ArrowDown", "c"),
+        ("ArrowDown", "c"),
+        ("Home", "a"),
+        ("End", "c"),
+        ("b", "b"),
+    ];
+    for (key, id) in steps {
+        press(&mut page, key);
+        is(&mut page, now, &format!("true,a {id}"));
+    }
+    // A key that is still down from opening it chooses nothing.
+    page.key_pressed(&Key { key: "Enter".into(), repeat: true, ..Key::default() });
+    is(&mut page, now, "true,a b");
+    page.evaluate("take();addEventListener('keypress',e=>e.preventDefault())").unwrap();
+    press(&mut page, "Enter");
+    is(&mut page, "take()+' '+state()", "input s open,change s open,focusin s false,bus");
+    press(&mut page, " ");
+    is(&mut page, now, "true,bus b");
+    press(&mut page, "Tab");
+    is(&mut page, now, "false,bus next");
+    // Events from scripts do nothing.
+    let events = "for(const key of ['Enter',' ','ArrowDown'])s.dispatchEvent(new KeyboardEvent('keydown',{key}));s.click();state()";
+    is(&mut page, events, "false,bus");
+}
+
+#[test]
 fn pickers_stay_open_with_popovers_around_and_in_them() {
     let mut page = page_with_picker(
         "<div id=out popover style='inset:0 auto auto 0'>

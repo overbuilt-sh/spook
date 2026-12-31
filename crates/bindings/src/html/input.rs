@@ -1381,6 +1381,13 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         if key.key == "Escape" && close_watcher::close_requested(cx, &window) {
             return false;
         }
+        // Letters look for an option below, once the page heard of them.
+        if (key.key == " " || key.key.chars().count() > 1)
+            && before == cx.world.document.borrow().interaction().focused
+            && choices::picker_key(cx, key)
+        {
+            return false;
+        }
         if inserts && !send_key(cx, "keypress", key) {
             return false;
         }
@@ -1418,7 +1425,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
                     && [before, after]
                         .into_iter()
                         .flatten()
-                        .any(|node| super::html_name(cx, node) == "select")))
+                        .any(|node| matches!(&*super::html_name(cx, node), "select" | "option"))))
         {
             return false;
         }
@@ -1538,6 +1545,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     if let Some(host) = typing::host_in_use(cx)
         && edit_host(cx, host, key)
     {
+        return true;
+    }
+    if choices::picker_key(cx, key) {
         return true;
     }
     if let Some(node) = focused.filter(|node| super::html_name(cx, *node) == "select") {
