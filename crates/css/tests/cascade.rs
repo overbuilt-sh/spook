@@ -2979,3 +2979,31 @@ fn old_boxes_keep_their_name_unless_their_lines_are_counted() {
         assert_eq!(style.value_text("display").as_deref(), Some(name), "{css}");
     }
 }
+
+#[test]
+fn line_clamp_stands_for_three_properties() {
+    let read = |list: &[DeclarationText], name: &str| find_sided(list, name).map(|d| d.value);
+    let list = declaration_texts("-webkit-line-clamp: 2");
+    for (name, value) in [
+        ("max-lines", "2"),
+        ("block-ellipsis", "ellipsis"),
+        ("continue", "-webkit-legacy"),
+        ("line-clamp", "2 -webkit-legacy"),
+        ("-webkit-line-clamp", "2"),
+    ] {
+        assert_eq!(read(&list, name).as_deref(), Some(value), "{name}");
+    }
+    // What is set later counts, whether it is all of it or a part.
+    let mut list = declaration_texts("-webkit-line-clamp: 2; continue: collapse; max-lines: 5");
+    assert_eq!(read(&list, "line-clamp").as_deref(), Some("5"));
+    assert_eq!(read(&list, "-webkit-line-clamp").as_deref(), Some(""));
+    let new = |name: &str, value: &str| DeclarationText {
+        name: name.to_owned(),
+        value: value.to_owned(),
+        important: false,
+    };
+    new("-webkit-line-clamp", "1").set_in(&mut list);
+    assert_eq!(list, [new("-webkit-line-clamp", "1")]);
+    new("line-clamp", "none").set_in(&mut list);
+    assert_eq!(list, [new("line-clamp", "none")]);
+}

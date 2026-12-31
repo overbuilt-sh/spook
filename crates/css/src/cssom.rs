@@ -38,7 +38,7 @@ use crate::corners;
 use crate::syntax::{Cursor, MediaQueryList, Token, is_image_set, parse_declarations, seen_query, tokenize};
 use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
-use crate::values::clamp::{Continue, LineClamp};
+use crate::values::clamp::LineClamp;
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
 use crate::values::contain;
 use crate::values::container::ContainerType;
@@ -1912,12 +1912,7 @@ impl ComputedStyle {
             }
             "max-lines" => self.declared_clamp().lines_text(),
             "block-ellipsis" => self.declared_clamp().ellipsis_text(),
-            "continue" => word(match self.declared_clamp().mode {
-                Continue::Normal => "normal",
-                Continue::Collapse => "collapse",
-                Continue::Discard => "discard",
-                Continue::Legacy => "-webkit-legacy",
-            }),
+            "continue" => word(self.declared_clamp().mode.name()),
             "line-clamp" | "-webkit-line-clamp" => self.declared_clamp().text(name != "line-clamp"),
             "overflow-x" => word(overflow(self.overflow_x)),
             "overflow-y" => word(overflow(self.overflow_y)),
