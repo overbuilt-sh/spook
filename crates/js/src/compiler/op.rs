@@ -663,6 +663,12 @@ pub enum Op {
         left: u16,
         constant: u16,
     },
+    /// The same if a property of an object is true or not.
+    JumpIfNamed {
+        when: bool,
+        object: u16,
+        site: u16,
+    },
     /// Loads the next value of an iterator and skips the next instruction, a
     /// jump. Without a value it goes on with that.
     Step {

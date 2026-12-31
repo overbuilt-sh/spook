@@ -722,6 +722,15 @@ impl Vm {
                     Op::JumpIfConstant { op, when, left, constant } => {
                         jump_if!(op, when, get!(left), constant!(constant));
                     }
+                    Op::JumpIfNamed { when, object, site } => {
+                        let site = &code.sites[usize::from(site)];
+                        let object = get!(object);
+                        let value = match self.cached_get(object, site) {
+                            Some(value) => value,
+                            None => check!(self.get_at_site(object.get(), site)).into(),
+                        };
+                        take_jump!(self.is_truthy(value) == when);
+                    }
                     Op::Step { slot, to } => {
                         let at = base + usize::from(slot);
                         let value = match self.step_array(at) {
@@ -791,7 +800,10 @@ impl Vm {
         match value {
             Packed::TRUE => true,
             Packed::FALSE | Packed::UNDEFINED | Packed::NULL => false,
-            value => self.to_boolean(value.get()),
+            value => match value.as_object() {
+                Some(object) => !self.heap.is_undetectable(object),
+                None => self.to_boolean(value.get()),
+            },
         }
     }
 

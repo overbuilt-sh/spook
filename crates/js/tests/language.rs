@@ -774,6 +774,46 @@ fn large_switches_find_the_first_equal_case() {
 }
 
 #[test]
+fn conditions_look_at_properties() {
+    let values = "[0, -0, NaN, 1, '', 'a', null, undefined, false, true, 0n, 1n, {}, [], Symbol()]";
+    let yes = "false,false,false,true,false,true,false,false,false,true,false,true,true,true,true";
+    let no = "true,true,true,false,true,false,true,true,true,false,true,false,false,false,false";
+    let by = |body: &str| format!("{values}.map(a => {{ const o = {{ a, b: 1 }}; {body} }}).join()");
+    check(&[
+        (&by("if (o.a) return true; return false"), yes),
+        (&by("if (!o.a) return true; return false"), no),
+        (&by("if (o.b && o.a) return true; else return false"), yes),
+        (&by("if (!(o.missing || o.a)) return true; else return false"), no),
+        (&by("return [5].concat(o.a ? true : false)[1]"), yes),
+        (&by("for (; !o.a; ) { return true } return false"), no),
+        (&by("while (o.a) return true; return false"), yes),
+        ("let n = 0; const o = { get a() { return ++n > 2 } }; while (!o.a); n", "3"),
+        ("let n = 3; const o = { get length() { return n-- } }; let k = 0; while (o.length) k++; k", "3"),
+        (
+            "const f = x => { if (x.length) return 1; return 0 }; [f('a'), f(''), f([]), f([1]), f(5), f({ length: 1 })]",
+            "1,0,0,1,0,1",
+        ),
+        (
+            "function A() {} A.prototype.a = 1; const f = o => { if (o.a) return 1; return 0 };
+          [f(new A), f(new A), (A.prototype.a = 0, f(new A)), (delete A.prototype.a, f(new A)), f({ a: 2 })]",
+            "1,1,0,0,1",
+        ),
+        (
+            "const f = o => { if (o.a.b) return 1; return 0 }; try { f({}) } catch (e) { e.message }",
+            "Cannot read properties of undefined (reading 'b')",
+        ),
+        (
+            "try { (o => { if (o.a) return 1 })(null) } catch (e) { e.message }",
+            "Cannot read properties of null (reading 'a')",
+        ),
+        (
+            "const f = o => { try { if (o.a) return 1 } catch { return 2 } finally { if (o) return 3 } return 4 }; [f(null), f({})]",
+            "2,3",
+        ),
+    ]);
+}
+
+#[test]
 fn calls_give_functions_what_they_expect() {
     check(&[
         // Too few arguments, too many, and what earlier calls left behind.

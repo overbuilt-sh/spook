@@ -402,6 +402,17 @@ impl Lowering<'_> {
             && self.stack[top] == Entry::Home
             && self.ops[at].result_mut().copied() == Some(self.home(top))
         {
+            // Stays where it is, as errors tell where a property was read.
+            if let Op::GetNamed { object, site, .. } = self.ops[at]
+                && self.stack.iter().all(|entry| *entry == Entry::Home)
+            {
+                self.ops[at] = Op::JumpIfNamed { when, object, site };
+                self.pop();
+                self.record(target as usize, top);
+                self.definition = None;
+                self.emit(Op::Jump(target));
+                return;
+            }
             let compare = match self.ops[at] {
                 Op::Compute { op, left, right, .. } if op.is_comparison() => {
                     Some(Op::JumpIfCompared { op, when, left, right })
