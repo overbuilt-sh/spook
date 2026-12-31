@@ -969,7 +969,8 @@ mod tests {
         let mut document = spook_html::parse(&html);
         document.validity = validity;
         let find = |document: &Document, id| document.element_by_id(document.root(), id).unwrap();
-        let css = "form:invalid, fieldset:invalid { color: #100000 }";
+        // A fieldset does not get the color of its form.
+        let css = "fieldset { color: #000000 } form:invalid, fieldset:invalid { color: #100000 }";
         let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
         let mut styles = Styles::default();
         let mut update = |document: &Document| {
