@@ -1049,6 +1049,36 @@ mod tests {
     }
 
     #[test]
+    fn styles_that_no_element_has_any_more_go() {
+        let mut document = spook_html::parse("<p style='width:0'><b>a</b></p><p style='top:0'>b</p>");
+        let engine = Rc::new(StyleEngine::new([parse_stylesheet("b{color:red}").into()]));
+        let mut styles = Styles::default();
+        let rows: Vec<_> = document
+            .descendants(document.root())
+            .filter(|id| document.element(*id).is_some_and(|e| matches!(&*e.name, "p" | "b")))
+            .collect();
+        let mut seen = Vec::new();
+        for step in 0..5000 {
+            let moved = document.element_mut(rows[0]).unwrap();
+            let style = moved.attributes.iter_mut().find(|attribute| attribute.name == "style").unwrap();
+            style.value = format!("width:{step}px");
+            styles.update(&StyleInput {
+                engine: &engine,
+                document: &document,
+                root: document.root(),
+                container: None,
+                viewport: Viewport::screen(800.0, 600.0),
+                units: &|font, _| font.size,
+                fonts: 0,
+            });
+            seen.push(Rc::downgrade(styles.map().get(&rows[0]).unwrap()));
+        }
+        let left = seen.iter().filter(|style| style.strong_count() > 0).count();
+        assert!((1..=1100).contains(&left), "{left} styles");
+        assert!(rows.iter().all(|id| styles.map().get(id).is_some()));
+    }
+
+    #[test]
     fn rows_that_leave_together_are_looked_for_once() {
         let extras = |count: usize| {
             let rows: String = (0..count).map(|index| format!("<li id=r{index} class=c{index}>")).collect();
