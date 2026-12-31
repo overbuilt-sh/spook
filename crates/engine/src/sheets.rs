@@ -3,17 +3,19 @@
 use crate::loader::{resolve, resolve_in};
 use crate::network::{Network, Signal};
 use crate::parsed::ParsedSheets;
-use spook_bindings::ScriptSheet;
+use spook_bindings::{ImportedSheet, ScriptSheet};
 use spook_css::font::FontFace;
 use spook_css::registered::Registration;
 use spook_css::{
     Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, namespace_rules, parse_stylesheet,
+    supports,
 };
 use spook_dom::{Document, Namespace, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
 use spook_net::{Credentials, Mode, Request, Response, ResponseKind, Url};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -80,6 +82,7 @@ pub struct LoadedSheet {
 /// The texts of a sheet and, before it, of those that it imports.
 struct Loaded {
     texts: Vec<StyleText>,
+    imports: Arc<[Imported]>,
     /// Set for what came from elsewhere.
     main: Option<Main>,
     /// Whether all that it imports could be loaded, too.
@@ -95,6 +98,24 @@ struct Main {
     /// All texts, if the sheet is for certain media only. Pages change those to
     /// apply a sheet later than it loads.
     texts: Option<Arc<[StyleText]>>,
+}
+
+/// What came of an import, for scripts to look into.
+struct Imported {
+    /// Which of the imports of the sheet it is.
+    index: usize,
+    /// Which of the texts of the sheet are for it.
+    texts: Range<usize>,
+    /// The at-rules around it, the first of which is the innermost.
+    wrappers: Vec<String>,
+    /// What was there and at which address, if it could be loaded.
+    found: Option<(Url, Main, Arc<[Imported]>)>,
+}
+
+/// The texts of a sheet, which is the last, and of those that it imports.
+struct Gathered {
+    texts: Vec<StyleText>,
+    imports: Arc<[Imported]>,
 }
 
 /// What loading a sheet and those it imports needs.
@@ -120,7 +141,21 @@ impl Loading {
     }
 }
 
+impl Gathered {
+    /// The sheet itself.
+    fn main(&self) -> Option<Main> {
+        let StyleText { css, base, is_readable, .. } = self.texts.last()?;
+        Some(Main { css: css.as_str().into(), base: base.clone(), is_readable: *is_readable, texts: None })
+    }
+}
+
 impl Source {
+    /// Whether it does not apply while the page has the look of this name.
+    fn is_off_with(&self, preferred: &str) -> bool {
+        let is_other = if self.title.is_empty() { self.is_alternate } else { self.title != preferred };
+        is_other && !self.is_enabled
+    }
+
     /// Whether an element still asks for the same, though maybe for other
     /// media. What addresses are relative to only counts when it asks, and not
     /// when scripts change the address of the page later.
@@ -138,7 +173,7 @@ impl Source {
     fn load(self, loading: &Loading) -> Option<Loaded> {
         let loading = &Loading { budget: budget(), has_failed: Arc::default(), ..loading.clone() };
         let mut main = None;
-        let texts = match &self.content {
+        let Gathered { texts, imports } = match &self.content {
             Content::Inline(css) => {
                 // The page itself reports this, and once is enough.
                 if !loading.network.policies.would_allow_inline(Inline::Style, &self.nonce, css) {
@@ -164,16 +199,14 @@ impl Source {
                     ..loading.network.request(url.clone())
                 };
                 let loading = &Loading { is_lax: self.is_lax, ..loading.clone() };
-                let texts = load_stylesheet(request, loading, &[])?;
-                main = texts.last().map(|StyleText { css, base, is_readable, .. }| {
-                    let texts = (!self.media.is_empty()).then(|| texts.as_slice().into());
-                    Main { css: css.as_str().into(), base: base.clone(), is_readable: *is_readable, texts }
-                });
-                texts
+                let found = load_stylesheet(request, loading, &[])?;
+                let texts = (!self.media.is_empty()).then(|| found.texts.as_slice().into());
+                main = found.main().map(|main| Main { texts, ..main });
+                found
             }
         };
         let is_whole = !loading.has_failed.load(Relaxed);
-        Some(Loaded { texts: wrap(texts, &[media_rule(&self.media)]), main, is_whole })
+        Some(Loaded { texts: wrap(texts, &[media_rule(&self.media)]), imports, main, is_whole })
     }
 }
 
@@ -266,8 +299,7 @@ fn choose(sources: &mut [(NodeId, Source)], preferred: &mut String) {
         *preferred = titles.find(|title| !title.is_empty()).cloned().unwrap_or_default();
     }
     for (_, source) in sources {
-        let is_other = if source.title.is_empty() { source.is_alternate } else { source.title != *preferred };
-        source.is_off = is_other && !source.is_enabled;
+        source.is_off = source.is_off_with(preferred);
     }
 }
 
@@ -294,14 +326,31 @@ pub fn gather(
 ) -> Vec<LoadedSheet> {
     let loading = loading(network.clone(), encoding);
     let mut sources = find(document, document.root(), base, encoding);
-    choose(&mut sources, &mut String::new());
-    // Without scripts, nobody chooses them.
-    sources.retain(|(_, source)| !source.is_off);
+    let order: Vec<NodeId> = sources.iter().map(|(node, _)| *node).collect();
+    let mut all = Vec::new();
+    // Without scripts, nobody chooses the others. They only have their turn if
+    // none with the first title could be loaded.
+    loop {
+        let mut preferred = String::new();
+        choose(&mut sources, &mut preferred);
+        let (off, on): (Vec<_>, Vec<_>) = sources.into_iter().partition(|(_, source)| source.is_off);
+        all.extend(gather_these(document, on, &loading));
+        let is_there = |sheet: &LoadedSheet| !sheet.source.title.is_empty() && sheet.loaded.is_some();
+        if preferred.is_empty() || off.is_empty() || all.iter().any(is_there) {
+            break;
+        }
+        sources = off;
+    }
+    all.sort_by_key(|sheet| order.iter().position(|node| *node == sheet.node));
+    all
+}
+
+fn gather_these(document: &Document, sources: Vec<(NodeId, Source)>, loading: &Loading) -> Vec<LoadedSheet> {
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
             .into_iter()
             .map(|(node, source)| {
-                let (wanted, loading) = (source.clone(), &loading);
+                let wanted = source.clone();
                 let texts = if matches!(source.content, Content::Inline(_)) {
                     Ok(wanted.load(loading))
                 } else {
@@ -334,7 +383,7 @@ fn is_alternate(element: &spook_dom::Element) -> bool {
 
 enum State {
     Loading(Receiver<Option<Loaded>>),
-    Ready { rules: Rc<[Rc<Stylesheet>]>, main: Option<Main>, is_whole: bool },
+    Ready { rules: Rc<[Rc<Stylesheet>]>, imports: Arc<[Imported]>, main: Option<Main>, is_whole: bool },
     Failed,
 }
 
@@ -399,6 +448,8 @@ pub struct Sheets {
     registrations: Vec<Rc<Registration>>,
     /// The title of the sheets that apply, besides those without one.
     preferred: String,
+    /// Whether one of those was there. Until then others can take their place.
+    is_settled: bool,
     loading: Loading,
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
@@ -417,8 +468,9 @@ impl Sheets {
         signal: Arc<Signal>,
         parsed: Rc<ParsedSheets>,
     ) -> Self {
-        let mut titles = loaded.iter().map(|sheet| &sheet.source.title);
-        let preferred = titles.find(|title| !title.is_empty()).cloned().unwrap_or_default();
+        let titled = || loaded.iter().filter(|sheet| !sheet.source.title.is_empty());
+        let first = titled().find(|sheet| sheet.loaded.is_some()).or_else(|| titled().next());
+        let preferred = first.map(|sheet| sheet.source.title.clone()).unwrap_or_default();
         let sheets = loaded
             .into_iter()
             .map(|LoadedSheet { node, around, shadow, source, loaded }| Sheet {
@@ -431,6 +483,7 @@ impl Sheets {
             adopted: Vec::new(),
             registrations: Vec::new(),
             preferred,
+            is_settled: false,
             loading: loading(network, encoding),
             signal,
             parsed,
@@ -479,9 +532,9 @@ impl Sheets {
             }
             // Many shadow trees have the same style sheet.
             let twin = self.sheets.iter().filter(|_| shadow.is_some()).find_map(|sheet| match &sheet.state {
-                State::Ready { rules, main, is_whole } if sheet.source == source => {
-                    let (rules, main) = (rules.clone(), main.clone());
-                    Some(State::Ready { rules, main, is_whole: *is_whole })
+                State::Ready { rules, imports, main, is_whole } if sheet.source == source => {
+                    let (rules, imports, main) = (rules.clone(), imports.clone(), main.clone());
+                    Some(State::Ready { rules, imports, main, is_whole: *is_whole })
                 }
                 _ => None,
             });
@@ -492,9 +545,10 @@ impl Sheets {
             }
             // Nor does it load again if it is only for other media now.
             let known = old.iter().find_map(|sheet| match &sheet.state {
-                State::Ready { main: Some(main), is_whole, .. } if is_still(sheet) => {
+                State::Ready { main: Some(main), imports, is_whole, .. } if is_still(sheet) => {
                     let texts = wrap(main.texts.as_ref()?.to_vec(), &[media_rule(&source.media)]);
-                    Some(Loaded { texts, main: Some(main.clone()), is_whole: *is_whole })
+                    let (imports, main) = (imports.clone(), Some(main.clone()));
+                    Some(Loaded { texts, imports, main, is_whole: *is_whole })
                 }
                 _ => None,
             });
@@ -558,6 +612,7 @@ impl Sheets {
             });
         }
         self.adopted.retain(|(root, _)| document.contains(*root));
+        changed |= self.settle();
         if changed || !old.is_empty() {
             self.changed();
         }
@@ -583,8 +638,39 @@ impl Sheets {
             }
         }
         if changed {
+            self.settle();
             self.changed();
         }
+    }
+
+    /// Lets the next title decide what applies if all sheets of the first one
+    /// could not be loaded or are gone before they were, as those were never
+    /// added to the page. Returns whether that changed something.
+    fn settle(&mut self) -> bool {
+        if self.is_settled || self.preferred.is_empty() {
+            return false;
+        }
+        let mut own = self.sheets.iter().filter(|sheet| sheet.source.title == self.preferred);
+        self.is_settled = own.clone().any(|sheet| matches!(sheet.state, State::Ready { .. }));
+        if self.is_settled || own.any(Sheet::is_loading) {
+            return false;
+        }
+        let can_decide = |sheet: &&Sheet| {
+            let Source { title, is_alternate, .. } = &sheet.source;
+            !title.is_empty() && !is_alternate && !matches!(sheet.state, State::Failed)
+        };
+        let Some(next) = self.sheets.iter().find(can_decide) else { return false };
+        self.preferred = next.source.title.clone();
+        self.is_settled = matches!(next.state, State::Ready { .. });
+        for sheet in &mut self.sheets {
+            let is_off = sheet.source.is_off_with(&self.preferred);
+            if std::mem::replace(&mut sheet.source.is_off, is_off) != is_off
+                && let Some(script) = &sheet.script
+            {
+                script.disable(is_off);
+            }
+        }
+        true
     }
 
     /// Whether any sheet that applies is on its way.
@@ -622,7 +708,7 @@ impl Sheets {
     pub fn script(&mut self, node: NodeId) -> Option<Rc<ScriptSheet>> {
         let sheet = self.sheets.iter_mut().find(|sheet| sheet.node == node)?;
         let sheet = if sheet.is_loading() { sheet.former.as_deref_mut()? } else { sheet };
-        let State::Ready { rules, main, .. } = &sheet.state else { return None };
+        let State::Ready { rules, imports, main, .. } = &sheet.state else { return None };
         let make = || {
             let source = &sheet.source;
             let (text, base, address) = match &source.content {
@@ -634,12 +720,11 @@ impl Sheets {
                 }
             };
             let is_readable = main.as_ref().is_none_or(|main| main.is_readable);
-            // The last is the sheet itself.
-            let imported = rules.split_last().map_or(&[][..], |(_, imported)| imported).into();
+            let imported = for_scripts(imports, rules);
             let media = source.media.clone();
             let script = ScriptSheet::loaded(text.into(), media, base, address, is_readable, imported);
             if source.is_off {
-                script.disable();
+                script.disable(true);
             }
             script
         };
@@ -761,9 +846,33 @@ fn shadow_of(document: &Document, node: NodeId) -> Option<NodeId> {
 }
 
 fn ready(loaded: Option<Loaded>, network: &Network, parsed: &ParsedSheets) -> State {
-    let Some(Loaded { texts, main, is_whole }) = loaded else { return State::Failed };
+    let Some(Loaded { texts, imports, main, is_whole }) = loaded else { return State::Failed };
     let rules = texts.iter().map(|text| parsed.parse(text, network)).collect();
-    State::Ready { rules, main, is_whole }
+    State::Ready { rules, imports, main, is_whole }
+}
+
+/// The sheets that one imports. `rules` are those of all its texts.
+fn for_scripts(imports: &[Imported], rules: &[Rc<Stylesheet>]) -> Vec<Rc<ImportedSheet>> {
+    let one = |import: &Imported| {
+        let rules = rules.get(import.texts.clone()).unwrap_or_default();
+        // Scripts can change the media, which are the outermost.
+        let (media, mut wrappers) = (import.wrappers.last(), import.wrappers.clone());
+        let media = media.and_then(|rule| rule.strip_prefix("media ")).unwrap_or("").to_owned();
+        wrappers.retain(|rule| !rule.starts_with("media "));
+        let sheet = import.found.as_ref().map(|(address, main, imports)| {
+            let (text, base, address) = (&*main.css, main.base.clone(), Some(address.clone()));
+            ScriptSheet::loaded(
+                text.into(),
+                media,
+                base,
+                address,
+                main.is_readable,
+                for_scripts(imports, rules),
+            )
+        });
+        Rc::new(ImportedSheet { index: import.index, wrappers, rules: rules.into(), sheet })
+    };
+    imports.iter().map(one).collect()
 }
 
 /// What a style sheet says about its own encoding:
@@ -783,7 +892,7 @@ fn encoding(response: &Response) -> Option<Encoding> {
 
 /// Loads a style sheet and those it imports. `around` has the addresses of the
 /// ones that led to it.
-fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> Option<Vec<StyleText>> {
+fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> Option<Gathered> {
     let url = request.url.clone();
     request.destination = Destination::Style;
     if !around.is_empty() {
@@ -817,18 +926,27 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
 }
 
 /// Puts the style sheets that `style` imports before it.
-fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<StyleText> {
+fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Gathered {
     let imports = if around.len() < MAX_IMPORT_DEPTH { imports(&style.css) } else { Vec::new() };
-    let mut sheets: Vec<StyleText> = thread::scope(|scope| {
+    let budget = loading.budget.load(Relaxed).max(0) as usize;
+    let (mut sheets, mut found) = (Vec::new(), Vec::new());
+    thread::scope(|scope| {
         let tasks: Vec<_> = imports
             .iter()
-            .take(loading.budget.load(Relaxed).max(0) as usize)
-            .filter_map(|import| {
+            .enumerate()
+            .map(|(index, import)| {
+                if index >= budget {
+                    return None;
+                }
                 // An empty address would be that of the style sheet itself.
                 let address = Some(&import.url).filter(|address| !address.is_empty())?;
+                let mut conditions = import.wrappers.iter().filter_map(|rule| rule.strip_prefix("supports "));
+                if !conditions.all(supports) {
+                    return None;
+                }
                 let Some(target) = resolve(style.base.as_ref(), address) else { return loading.fail() };
                 // Sheets that others import come from those.
-                let mut request = loading.network.request(target);
+                let mut request = loading.network.request(target.clone());
                 if let Some((referrer, policy)) = &style.referrer {
                     (request.referrer, request.referrer_policy) = (Some(referrer.clone()), *policy);
                 }
@@ -839,16 +957,35 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
                 let blocks_for = loading.blocks_for.filter(fits);
                 request.blocks_rendering = blocks_for.is_some();
                 let loading = Loading { blocks_for, ..loading.clone() };
-                let task = move || {
-                    wrap(load_stylesheet(request, &loading, around).unwrap_or_default(), &import.wrappers)
-                };
-                thread::Builder::new().spawn_scoped(scope, task).ok()
+                let task = move || load_stylesheet(request, &loading, around);
+                Some((target, thread::Builder::new().spawn_scoped(scope, task).ok()?))
             })
             .collect();
-        tasks.into_iter().flat_map(|task| task.join().unwrap_or_default()).collect()
+        let of_layers =
+            |css: &str| StyleText { css: css.to_owned(), base: None, referrer: None, is_readable: true };
+        for (index, (import, task)) in imports.iter().zip(tasks).enumerate() {
+            if !import.before.is_empty() {
+                sheets.push(of_layers(&import.before));
+            }
+            let start = sheets.len();
+            let loaded = task.and_then(|(target, task)| Some((target, task.join().ok()??)));
+            let loaded = loaded.and_then(|(target, loaded)| {
+                let main = loaded.main()?;
+                sheets.extend(wrap(loaded.texts, &import.wrappers));
+                Some((target, main, loaded.imports))
+            });
+            // Its layer is there even if nothing is in it.
+            if loaded.is_none() && import.wrappers.iter().any(|rule| rule.starts_with("layer")) {
+                sheets.extend(wrap(vec![of_layers("")], &import.wrappers));
+            }
+            if sheets.len() > start {
+                let (texts, wrappers) = (start..sheets.len(), import.wrappers.clone());
+                found.push(Imported { index, texts, wrappers, found: loaded });
+            }
+        }
     });
     sheets.push(style);
-    sheets
+    Gathered { texts: sheets, imports: found.into() }
 }
 
 fn loading(network: Network, encoding: Encoding) -> Loading {

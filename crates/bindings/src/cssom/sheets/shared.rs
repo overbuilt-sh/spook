@@ -5,7 +5,7 @@ use spook_css::{
     parse_stylesheet_at, rule_texts, write_rule,
 };
 use spook_dom::NodeId;
-use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 use url::Url;
 
@@ -16,6 +16,8 @@ pub struct Rule {
     pub declarations: RefCell<Vec<DeclarationText>>,
     pub rules: RefCell<Vec<Rc<Rule>>>,
     parent: RefCell<Weak<Rule>>,
+    /// What an import got.
+    pub imported: OnceCell<Rc<ImportedSheet>>,
     /// Those of a sheet are parsed one by one, so that adding one does not
     /// take longer the more there are.
     parsed: RefCell<Option<Rc<Stylesheet>>>,
@@ -31,6 +33,7 @@ impl Rule {
             declarations: text.declarations.into(),
             rules: RefCell::default(),
             parent: RefCell::default(),
+            imported: OnceCell::new(),
             parsed: RefCell::default(),
             source: Some(text.source).filter(|source| !source.is_empty()).into(),
         });
@@ -85,6 +88,52 @@ impl Rule {
     }
 }
 
+/// What an import of a sheet got.
+pub struct ImportedSheet {
+    /// Which of the imports it is.
+    pub index: usize,
+    /// The at-rules around it besides its media, the innermost first.
+    pub wrappers: Vec<String>,
+    /// What applies until a script changes something.
+    pub rules: Rc<[Rc<Stylesheet>]>,
+    /// The sheet, if it could be loaded. Its media are those of the import.
+    pub sheet: Option<Rc<ScriptSheet>>,
+}
+
+impl ImportedSheet {
+    /// What applies now. `media` are those of the sheet that imports it, if
+    /// they are not the ones that it was loaded with.
+    fn parsed(&self, media: &str, is_moved: bool) -> Rc<[Rc<Stylesheet>]> {
+        let Some(sheet) = self.sheet.as_ref().filter(|sheet| is_moved || sheet.is_changed()) else {
+            return self.rules.clone();
+        };
+        let known = sheet.parsed.borrow().clone();
+        known.unwrap_or_else(|| {
+            let mut parsed = Vec::new();
+            self.parse_inside(&ScriptSheet::media_rules(media), &mut parsed);
+            let parsed: Rc<[_]> = parsed.into();
+            *sheet.parsed.borrow_mut() = Some(parsed.clone());
+            parsed
+        })
+    }
+
+    fn parse_inside(&self, around: &[String], parsed: &mut Vec<Rc<Stylesheet>>) {
+        match &self.sheet {
+            Some(sheet) => {
+                let media = ScriptSheet::media_rules(&sheet.media());
+                sheet.parse_inside(&[self.wrappers.as_slice(), media.as_slice(), around].concat(), parsed);
+            }
+            None => parsed.extend(self.rules.iter().cloned()),
+        }
+    }
+
+    fn forget(&self) {
+        if let Some(sheet) = &self.sheet {
+            sheet.parsed.take();
+        }
+    }
+}
+
 /// A style sheet that a script made or asked for.
 pub struct ScriptSheet {
     /// The document whose script made it with `new`.
@@ -96,12 +145,14 @@ pub struct ScriptSheet {
     /// Whether scripts of the page may see what is in there.
     pub is_readable: bool,
     media: RefCell<String>,
+    /// Those that it was loaded with.
+    first_media: String,
     disabled: Cell<bool>,
     /// The text, until somebody asks for its rules.
     text: RefCell<Rc<str>>,
     rules: RefCell<Option<Vec<Rc<Rule>>>>,
     /// What it imports.
-    imported: Rc<[Rc<Stylesheet>]>,
+    imported: Vec<Rc<ImportedSheet>>,
     parsed: RefCell<Option<Rc<[Rc<Stylesheet>]>>>,
     is_changed: Cell<bool>,
 }
@@ -114,14 +165,16 @@ impl ScriptSheet {
         base: Option<Url>,
         address: Option<Url>,
         is_readable: bool,
-        imported: Rc<[Rc<Stylesheet>]>,
+        imported: Vec<Rc<ImportedSheet>>,
     ) -> Rc<Self> {
+        let media = Self::usable_media(&media);
         Rc::new(Self {
             constructor: None,
             base,
             address,
             is_readable,
-            media: Self::usable_media(&media).into(),
+            first_media: media.clone(),
+            media: media.into(),
             disabled: Cell::new(false),
             text: text.into(),
             rules: RefCell::default(),
@@ -138,10 +191,11 @@ impl ScriptSheet {
             address: None,
             is_readable: true,
             media: Self::usable_media(&media).into(),
+            first_media: String::new(),
             disabled: Cell::new(disabled),
             text: RefCell::new("".into()),
             rules: RefCell::default(),
-            imported: Rc::new([]),
+            imported: Vec::new(),
             parsed: RefCell::default(),
             is_changed: Cell::new(true),
         })
@@ -168,7 +222,11 @@ impl ScriptSheet {
         }
         let media = self.media.borrow();
         let media = media.trim();
-        let absolute = |address: &str| Some(self.base.as_ref()?.join(address).ok()?.to_string());
+        let absolute = |address: &str| self.absolute(address);
+        // Which imports are left is up to the rules.
+        if !self.imported.is_empty() {
+            drop(self.rules());
+        }
         let rules = self.rules.borrow();
         // Each rule is on its own here, and does not see those that declare them.
         let namespaces = match rules.as_ref() {
@@ -184,19 +242,61 @@ impl ScriptSheet {
                 Rc::new(parse_stylesheet_at(&text, &absolute))
             }
         };
-        let imported = self.imported.iter().cloned();
-        let Some(rules) = rules.as_ref() else {
-            return imported.chain([parse(&self.text.borrow())]).collect();
-        };
-        let own = rules.iter().map(|rule| {
+        let Some(rules) = rules.as_ref() else { return Rc::new([parse(&self.text.borrow())]) };
+        let is_moved = media != self.first_media.trim();
+        let mut all = Vec::with_capacity(rules.len());
+        for rule in rules {
+            if let Some(imported) = rule.imported.get() {
+                all.extend(imported.parsed(media, is_moved).iter().cloned());
+                continue;
+            }
             let mut parsed = rule.parsed.borrow_mut();
             let parse = || match rule.source.borrow().as_deref() {
                 Some(source) => parse(source),
                 None => parse(&rule.text()),
             };
-            parsed.get_or_insert_with(parse).clone()
-        });
-        imported.chain(own).collect()
+            all.push(parsed.get_or_insert_with(parse).clone());
+        }
+        all.into()
+    }
+
+    fn absolute(&self, address: &str) -> Option<String> {
+        Some(self.base.as_ref()?.join(address).ok()?.to_string())
+    }
+
+    fn media_rules(media: &str) -> Vec<String> {
+        let media = media.trim();
+        if media.is_empty() { Vec::new() } else { vec![format!("media {media}")] }
+    }
+
+    /// Parses a sheet that another one imports, whose at-rules are `around` it.
+    /// Its rules stay together, as layers without a name are not the same.
+    fn parse_inside(&self, around: &[String], parsed: &mut Vec<Rc<Stylesheet>>) {
+        if self.disabled.get() {
+            return;
+        }
+        let namespaces = self.namespaces();
+        let parse = |css: String| {
+            let css = around.iter().fold(css, |css, rule| format!("@{rule} {{\n{css}\n}}"));
+            let css = format!("{namespaces}{css}");
+            Rc::new(parse_stylesheet_at(&css, &|address: &str| self.absolute(address)))
+        };
+        let mut own = String::new();
+        for rule in self.rules().iter() {
+            if let Some(imported) = rule.imported.get() {
+                if !own.is_empty() {
+                    parsed.push(parse(std::mem::take(&mut own)));
+                }
+                imported.parse_inside(around, parsed);
+                continue;
+            }
+            match rule.source.borrow().as_deref() {
+                Some(source) => own.push_str(source),
+                None => own.push_str(&rule.text()),
+            }
+            own.push('\n');
+        }
+        parsed.push(parse(own));
     }
 
     fn namespaces_in(rules: &[Rc<Rule>]) -> String {
@@ -238,7 +338,14 @@ impl ScriptSheet {
             index += 1;
             rule.kind != RuleKind::Import || (index <= first && self.constructor.is_none())
         });
-        rules.into_iter().map(Rule::new).collect()
+        let rules: Vec<Rc<Rule>> = rules.into_iter().map(Rule::new).collect();
+        let imports: Vec<&Rc<Rule>> = rules.iter().filter(|rule| rule.kind == RuleKind::Import).collect();
+        for imported in &self.imported {
+            if let Some(rule) = imports.get(imported.index) {
+                _ = rule.imported.set(imported.clone());
+            }
+        }
+        rules
     }
 
     /// Takes a text in place of the rules.
@@ -260,6 +367,7 @@ impl ScriptSheet {
         *self.media.borrow_mut() = media;
         for rule in self.rules.borrow().iter().flatten() {
             rule.parsed.take();
+            rule.imported.get().inspect(|imported| imported.forget());
         }
     }
 
@@ -273,9 +381,10 @@ impl ScriptSheet {
         self.disabled.get()
     }
 
-    /// It does not apply until a script says so.
-    pub fn disable(&self) {
-        self.set_disabled(true);
+    /// Whether it does not apply until a script says so.
+    pub fn disable(&self, is_off: bool) {
+        self.set_disabled(is_off);
+        self.parsed.take();
     }
 
     pub(super) fn set_disabled(&self, disabled: bool) {

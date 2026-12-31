@@ -278,6 +278,20 @@ fn animated_boxes_keep_the_place_they_chose() {
 }
 
 #[test]
+fn animations_go_from_one_anchor_to_another() {
+    let mut page = open(
+        "#b { anchor-name: --b; width: 80px; height: 20px; margin-left: 100px }
+        @keyframes go { from { left: anchor(--a left); width: anchor-size(--a width) }
+            to { left: anchor(--b left); width: calc(anchor-size(--b width) + 20px) } }
+        #t { top: 60px; animation: go 1000s steps(2, start) }",
+        "<div id=a></div><div id=b></div><div id=t></div>",
+    );
+    assert_eq!(page.evaluate("at() + ' ' + t.offsetWidth").unwrap(), "50,60 70");
+    // Those that are in the flow have no anchors.
+    assert_eq!(page.evaluate("t.style.position = 'relative'; at()").unwrap(), "0,100");
+}
+
+#[test]
 fn boxes_follow_an_anchor_that_is_animated() {
     let mut page = open(
         "@keyframes go { from { transform: none } to { transform: translate(100px) } }

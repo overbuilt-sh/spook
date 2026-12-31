@@ -6,7 +6,7 @@ use super::sheet::{SheetObject, object_for};
 use crate::dom::collection::context;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_css::{RuleKind, import_text, media_text};
+use spook_css::{RuleKind, import_text, import_with_media, media_text};
 use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::rc::Rc;
@@ -180,9 +180,20 @@ fn write(cx: &mut Cx, owner: Value, text: &str) {
     if let Some(state) = cx.state_of::<SheetObject>(owner) {
         state.sheet.set_media(text);
         state.changed(cx);
-    } else if let Some(state) = cx.state_of::<RuleObject>(owner)
-        && state.rule.kind == RuleKind::Media
-    {
+    } else if let Some(state) = cx.state_of::<RuleObject>(owner) {
+        let text = match state.rule.kind {
+            RuleKind::Media => text,
+            RuleKind::Import => {
+                let sheet = state.rule.imported.get().and_then(|imported| imported.sheet.as_ref());
+                if let Some(sheet) = sheet {
+                    sheet.set_media(text.clone());
+                    sheet.touch();
+                }
+                let prelude = state.rule.prelude.borrow();
+                import_with_media(&prelude, text).unwrap_or_else(|| prelude.clone())
+            }
+            _ => return,
+        };
         *state.rule.prelude.borrow_mut() = text;
         state.changed(cx);
     }

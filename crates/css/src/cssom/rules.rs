@@ -11,7 +11,7 @@ use crate::selectors::{
 };
 use crate::syntax::function::{Function, Parameter, descriptor};
 use crate::syntax::{
-    ContainerQueries, Cursor, NavigationRule, Token, scope_parts, scope_selectors, tokenize,
+    ContainerQueries, Cursor, NavigationRule, Token, layer_name, scope_parts, scope_selectors, tokenize,
     tokenize_with_starts,
 };
 use crate::values::container::is_container_name;
@@ -20,7 +20,7 @@ use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_val
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
 use crate::values::registered::{PropertyRule, Syntax, short_property};
 use crate::values::timeline::{keyframe_point, keyframe_point_text};
-use crate::values::{FontFamily, position_try};
+use crate::values::{FontFamily, link, position_try};
 use spook_dom::Namespace;
 use std::fmt::Write;
 use std::rc::Rc;
@@ -325,7 +325,9 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         if cursor.next() != Some(&Token::OpenCurly) {
             let (kind, prelude) = match name.as_str() {
                 _ if !is_known => return None,
-                "layer" if !prelude.is_empty() => (RuleKind::LayerStatement, write_tokens(prelude.tokens())),
+                "layer" if prelude.split_commas().into_iter().all(|name| layer_name(name, &[]).is_some()) => {
+                    (RuleKind::LayerStatement, write_tokens(prelude.tokens()))
+                }
                 "import" if !is_nested && around.depth == 0 => {
                     (RuleKind::Import, write_import(&import_parts(prelude)?))
                 }
@@ -355,7 +357,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 ContainerQueries::parse(prelude)?;
                 (RuleKind::Container, write_queries(prelude))
             }
-            "layer" => (RuleKind::Layer, text),
+            "layer" if prelude.is_empty() || layer_name(prelude, &[]).is_some() => (RuleKind::Layer, text),
             "starting-style" if prelude.is_empty() => (RuleKind::StartingStyle, text),
             "scope" => (RuleKind::Scope, write_scope(prelude, around)?),
             "font-face"
@@ -899,6 +901,9 @@ fn read_descriptors(kind: RuleKind, mut cursor: Cursor) -> Vec<DeclarationText> 
             _ if name.starts_with("font-family") => {
                 checked(&name, item).unwrap_or_else(|| write_tokens(item.tokens()))
             }
+            RuleKind::FontFace if name == "src" && !item.split_commas().into_iter().any(link::is_known) => {
+                String::new()
+            }
             _ => write_tokens(item.tokens()),
         };
         if !value.is_empty() {
@@ -1099,6 +1104,11 @@ pub fn import_text(prelude: &str) -> Option<ImportText> {
     import_parts(Cursor::new(&tokenize(prelude)))
 }
 
+/// The same import, but for other media.
+pub fn import_with_media(prelude: &str, media: String) -> Option<String> {
+    Some(write_import(&ImportText { media, ..import_text(prelude)? }))
+}
+
 fn import_parts(mut cursor: Cursor) -> Option<ImportText> {
     cursor.trim();
     let address = match cursor.next()? {
@@ -1119,8 +1129,15 @@ fn import_parts(mut cursor: Cursor) -> Option<ImportText> {
             parts.layer = Some(String::new());
         }
         Some(Token::Function(name)) if name.eq_ignore_ascii_case("layer") => {
-            cursor.next();
-            parts.layer = Some(write_tokens(cursor.block(&Token::CloseParen).tokens()));
+            let mut after = cursor;
+            after.next();
+            let mut name = after.block(&Token::CloseParen);
+            name.trim();
+            // Anything else is a media query that nobody knows.
+            if layer_name(name, &[]).is_some() {
+                parts.layer = Some(write_tokens(name.tokens()));
+                cursor = after;
+            }
         }
         _ => {}
     }
@@ -1360,6 +1377,12 @@ mod tests {
             ("a:not( .b , .c ):nth-child( 2n + 1 ) {}", "a:not(.b, .c):nth-child(2n + 1) { }"),
             ("@media (MIN-width:1px){a{top:0}}", "@media (min-width: 1px) {\n  a { top: 0px; }\n}"),
             ("@layer a,b;", "@layer a, b;"),
+            ("@font-face{src:url('a' integrity('b'))}", "@font-face { src: url(\"a\" integrity(\"b\")); }"),
+            ("@font-face{src:url('a' b(c));size-adjust:1%}", "@font-face { size-adjust: 1%; }"),
+            ("@layer a.b{}", "@layer a.b {\n}"),
+            ("@import 'x' layer( a.b );", "@import url(\"x\") layer(a.b);"),
+            ("@import 'x' layer(a b) screen, print;", "@import url(\"x\") not all, print;"),
+            ("@import 'x' layer() supports(top: 0) screen;", "@import url(\"x\") not all;"),
             (
                 "@property --a type(b | c):b;",
                 "@property --a { syntax: \"b | c\"; inherits: true; initial-value: b; }",

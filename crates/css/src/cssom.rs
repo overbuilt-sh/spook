@@ -482,6 +482,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     close(&mut tokens);
     tokens = calculation::simplify(&tokens);
     simplify_alignment(name, &mut tokens);
+    link::order_modifiers(&mut tokens);
     if !has_references {
         anchor::order_functions(&mut tokens);
     }

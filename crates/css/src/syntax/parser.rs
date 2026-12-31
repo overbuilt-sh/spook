@@ -350,11 +350,10 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 if cursor.next() != Some(&Token::OpenCurly) {
                     if name == "layer" {
                         // Only sets the order.
-                        for name in prelude.split_commas() {
-                            if let Some(path) = layer_name(name, &around.layer) {
-                                sheet.layer(&path);
-                            }
-                        }
+                        let paths =
+                            prelude.split_commas().into_iter().map(|name| layer_name(name, &around.layer));
+                        let paths: Option<Vec<_>> = paths.collect();
+                        paths.iter().flatten().for_each(|path| _ = sheet.layer(path));
                     }
                     continue;
                 }

@@ -317,9 +317,13 @@ pub const IMPORT_RULE: Interface = interface("CSSImportRule").extends("CSSRule")
         let address = import_text(&state.rule.prelude.borrow()).unwrap_or_default().address;
         cx.new_string(&address)
     }),
-    Get("media", lists::media),
-    // What is imported applies, but is not kept as rules.
-    Get("styleSheet", |_| Ok(Value::Null)),
+    Attr("media", lists::media, lists::set_media),
+    Get("styleSheet", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        let sheet = state.rule.imported.get().and_then(|imported| imported.sheet.clone());
+        let Some(sheet) = sheet else { return Ok(Value::Null) };
+        cx.cached("styleSheet", |cx| cx.create("CSSStyleSheet", SheetObject::imported(sheet, cx.this)))
+    }),
     Get("layerName", |cx| {
         let state = cx.state::<RuleObject>()?;
         let layer = import_text(&state.rule.prelude.borrow()).unwrap_or_default().layer;
