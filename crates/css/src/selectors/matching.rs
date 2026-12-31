@@ -454,6 +454,7 @@ fn matches_host(compound: &Compound, document: &Tree, id: NodeId) -> bool {
 
 pub(super) fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
     let name = named(&selector.name, element);
+    let is_html = element.namespace == Namespace::Html;
     element.attributes.iter().any(|attribute| {
         let is_named = match (&selector.namespace, &attribute.namespace) {
             (None | Some(Namespace::None), None) => attribute.name == *name,
@@ -461,15 +462,17 @@ pub(super) fn matches_attribute(selector: &AttributeSelector, element: &Element)
             (Some(wanted), Some(own)) => wanted.uri() == Some(&**own) && attribute.local_name() == name,
             (Some(_), None) => false,
         };
-        is_named && matches_value(selector, &attribute.value)
+        let is_plain = is_html && attribute.namespace.is_none();
+        let ignore_case = selector.ignore_case || selector.ignore_case_in_html && is_plain;
+        is_named && matches_value(selector, &attribute.value, ignore_case)
     })
 }
 
-fn matches_value(selector: &AttributeSelector, actual: &str) -> bool {
+fn matches_value(selector: &AttributeSelector, actual: &str, ignore_case: bool) -> bool {
     let lower = |text: &str| text.to_ascii_lowercase();
     let (lower_actual, lower_expected);
     let (mut actual, mut expected) = (actual, selector.value.as_str());
-    if selector.ignore_case {
+    if ignore_case {
         (lower_actual, lower_expected) = (lower(actual), lower(expected));
         (actual, expected) = (&lower_actual, &lower_expected);
     }

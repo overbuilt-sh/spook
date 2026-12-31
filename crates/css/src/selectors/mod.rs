@@ -88,6 +88,8 @@ pub struct AttributeSelector {
     pub operator: AttributeMatch,
     pub value: String,
     pub ignore_case: bool,
+    /// Whether the case does not matter on HTML elements either.
+    pub ignore_case_in_html: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

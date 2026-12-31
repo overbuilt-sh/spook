@@ -2563,3 +2563,24 @@ fn other_selects_and_elements_look_as_ever() {
         assert!(parse_selector_list(selector).is_some(), "{selector}");
     }
 }
+
+#[test]
+fn values_of_old_attributes_have_no_case_in_html() {
+    let is_one = |selector: &str, html: &str| {
+        style_of(&format!("{selector} {{ text-indent: 1px }}"), html).value_text("text-indent").unwrap()
+            == "1px"
+    };
+    for (selector, html, expected) in [
+        ("[lang=es]", "<p id=t lang=ES>", true),
+        ("[lang|='EN']", "<p id=t lang=en-GB>", true),
+        ("[TYPE^=su]", "<input id=t type=SUBMIT>", true),
+        ("[*|type=a]", "<p id=t type=A>", true),
+        ("[type=a s]", "<p id=t type=A>", false),
+        ("[title=a]", "<p id=t title=A>", false),
+        ("[title=a i]", "<p id=t title=A>", true),
+        ("[type=a]", "<svg><g id=t type=A></g></svg>", false),
+        ("[type=a i]", "<svg><g id=t type=A></g></svg>", true),
+    ] {
+        assert_eq!(is_one(selector, html), expected, "{selector} {html}");
+    }
+}
