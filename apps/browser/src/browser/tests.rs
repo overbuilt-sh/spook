@@ -1519,6 +1519,28 @@ fn files_are_downloaded_and_shown() {
 }
 
 #[test]
+fn files_are_downloaded_while_a_page_waits_for_an_answer() {
+    let directory = std::env::temp_dir().join(format!("spook-browser-asking-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let mut browser = browser();
+    browser.shared.settings.borrow_mut().downloads = Some(directory.clone());
+    // One more than there may be without the user.
+    let script = "for (let i = 0; i < 11; i++) file.click(); document.title = confirm('Wait?')";
+    let html = format!(
+        "<a id=file download=a.txt href='data:text/plain,a'></a><button {BUTTON} onclick=\"{script}\">Go</button>"
+    );
+    open_page(&mut browser, "asks-and-saves.html", &html);
+    click_page(&mut browser);
+    until(&mut browser, |b| b.shared.downloads.borrow().list.len() == 10);
+    until(&mut browser, |b| b.shared.downloads.borrow().running() == 0);
+    assert!(is_asked(&browser));
+    choose(&mut browser, &Command::Answer(true));
+    until(&mut browser, |b| b.tabs.active().title() == "true");
+    assert_eq!(browser.shared.downloads.borrow().list.len(), 10);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn downloads_are_there_after_a_restart() {
     let directory = made_up("downloads-kept");
     let files = directory.join("files");
