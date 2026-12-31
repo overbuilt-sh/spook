@@ -6394,6 +6394,44 @@ fn tab_uses_slot_order_without_stopping_on_the_insertion_points() {
 }
 
 #[test]
+fn boxes_around_a_modal_dialog_do_not_hold_what_is_fixed_in_it() {
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html(
+        "<style>body {margin:0} #around {margin:60px} #f {position:fixed;top:5px;left:7px;width:9px;height:9px}
+         #d {transform:none}</style>
+         <div id=around><dialog id=d>Text<div id=f></div></dialog></div>",
+        None,
+    );
+    page.evaluate("d.showModal()").unwrap();
+    let place = "(r => [r.x, r.y].join())(f.getBoundingClientRect())";
+    for style in
+        ["", "contain: layout", "transform: translate(30px, 40px)", "will-change: transform", "scale: 1"]
+    {
+        page.evaluate(&format!("around.style = '{style}'")).unwrap();
+        assert_eq!(page.evaluate(place).unwrap(), "7,5", "{style}");
+    }
+    // The dialog itself still does.
+    page.evaluate("d.style = 'transform: translate(0); margin: 0; border: 0; inset: 20px auto auto 10px'")
+        .unwrap();
+    assert_eq!(page.evaluate(place).unwrap(), "17,25");
+}
+
+#[test]
+fn backdrops_have_nothing_in_them() {
+    let mut page = Page::new(100.0, 50.0);
+    page.load_html(
+        "<style>#d {left:0;margin:0;border:0;padding:0;width:9px;height:9px} #d::backdrop {
+         content:'MMMMMMMM';background:#00f;color:#f00;font:40px/50px sans-serif}</style><dialog id=d></dialog>",
+        None,
+    );
+    page.evaluate("d.showModal()").unwrap();
+    page.wait();
+    let mut pixels = vec![0; 100 * 50 * 4];
+    assert!(page.render(&mut pixels, 100, 50, 1.0));
+    assert!(pixels.as_chunks::<4>().0.iter().skip(50 * 100 / 2).all(|pixel| pixel[0] == 0));
+}
+
+#[test]
 fn what_shows_on_top_always_has_a_box() {
     let mut page = Page::new(500.0, 400.0);
     page.load_html(
