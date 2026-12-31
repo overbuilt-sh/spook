@@ -25,7 +25,7 @@ use spook_css::font::{
 use spook_css::writing::Orientation;
 use spook_css::{FontFamily, FontStyle, Language};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -97,7 +97,7 @@ pub struct Fonts {
 #[derive(Default)]
 pub(crate) struct Cache {
     /// Those that are no longer needed are `None`.
-    faces: Vec<Option<Face>>,
+    faces: Vec<Option<Box<Face>>>,
     pub(crate) face_ids: HashMap<FaceKey, Option<FaceId>>,
     /// Those that have the shapes for a size.
     sized: HashMap<(FaceId, u32), FaceId>,
@@ -108,6 +108,8 @@ pub(crate) struct Cache {
     recent: [Option<(ListKey, usize)>; 4],
     next_recent: usize,
     pub(crate) selections: Vec<Selection>,
+    /// Those of them that are for new ones, as their fonts are gone.
+    vacant: Vec<usize>,
     /// The installed fonts to try for scripts.
     pub(crate) fallbacks: HashMap<FallbackKey, Rc<[usize]>>,
     /// Kept for its memory.
@@ -118,6 +120,8 @@ pub(crate) struct Cache {
     /// Shaped words by selection, size, spacing and direction.
     words: Vec<HashMap<Box<str>, Arc<ShapedText>>>,
     word_lists: HashMap<WordKey, usize>,
+    /// The empty ones that no kind of word has.
+    free_lists: Vec<usize>,
     /// The last one used, which text nearly always stays with.
     recent_words: Option<(WordKey, usize)>,
     word_count: usize,
@@ -357,6 +361,9 @@ impl Fonts {
             }
             !gone
         });
+        if !faces.is_empty() {
+            cache.forget_selections(&faces.iter().map(|face| face.id).collect());
+        }
     }
 }
 
@@ -371,7 +378,7 @@ impl Cache {
         }
         let id = load(&key, &self.palettes).map(|face| {
             let id = self.glyphs.add(face.drawn.clone());
-            self.faces.push(Some(face));
+            self.faces.push(Some(face.into()));
             id
         });
         self.face_ids.insert(key, id);
@@ -429,12 +436,19 @@ impl Cache {
         found
     }
 
+    /// How many lists of words there are.
+    #[cfg(test)]
+    pub fn word_lists(&self) -> usize {
+        self.words.len()
+    }
+
     /// Where the words of this kind are.
     fn word_list(&mut self, key: WordKey) -> usize {
         if let Some((_, list)) = self.recent_words.filter(|(recent, _)| *recent == key) {
             return list;
         }
-        let list = *self.word_lists.entry(key).or_insert(self.words.len());
+        let new = || self.free_lists.pop().unwrap_or(self.words.len());
+        let list = *self.word_lists.entry(key).or_insert_with(new);
         if list == self.words.len() {
             self.words.push(HashMap::new());
         }
@@ -446,23 +460,56 @@ impl Cache {
     fn forget_outdated(&mut self) {
         if self.selections.len() > MAX_SELECTIONS {
             self.selections.clear();
+            self.vacant.clear();
             self.known.clear();
             self.forget_words();
             return;
         }
-        let selections = &self.selections;
-        let is_outdated = |key: &WordKey| selections[key.0].faces.iter().any(Candidate::is_outdated);
-        for (_, list) in self.word_lists.extract_if(|key, _| is_outdated(key)) {
+        let is_outdated = |selection: &Selection| selection.faces.iter().any(Candidate::is_outdated);
+        let all = self.selections.iter().enumerate();
+        let outdated = all.filter(|(_, selection)| is_outdated(selection)).map(|(index, _)| index).collect();
+        self.forget_words_of(&outdated);
+    }
+
+    /// Frees the words that were shaped for these selections.
+    fn forget_words_of(&mut self, selections: &HashSet<usize>) {
+        let is_it = |key: &WordKey| selections.contains(&key.0);
+        for (_, list) in self.word_lists.extract_if(|key, _| is_it(key)) {
             self.word_count -= std::mem::take(&mut self.words[list]).len();
+            self.free_lists.push(list);
         }
         self.recent_words = None;
-        self.clustered.retain(|(key, _), _| !is_outdated(key));
-        self.parts.retain(|(key, ..), _| !is_outdated(key));
+        self.clustered.retain(|(key, _), _| !is_it(key));
+        self.parts.retain(|(key, ..), _| !is_it(key));
+    }
+
+    /// Lets go of all that was chosen from web fonts that are gone, by their
+    /// numbers. It would keep their files.
+    fn forget_selections(&mut self, gone: &HashSet<usize>) {
+        self.web.retain(|web| !gone.contains(&web.id));
+        self.web_done = self.web.iter().filter(|web| web.is_done()).count();
+        let is_gone = |face: &Candidate| matches!(face, Candidate::Web(web, _) if gone.contains(&web.id));
+        let mut vacant = HashSet::new();
+        for (index, selection) in self.selections.iter_mut().enumerate() {
+            if selection.faces.iter().any(is_gone) {
+                (selection.options, selection.faces, selection.chosen) = (None, Vec::new(), HashMap::new());
+                vacant.insert(index);
+            }
+        }
+        if vacant.is_empty() {
+            return;
+        }
+        self.known.retain(|_, index| !vacant.contains(index));
+        self.lists.retain(|_, index| !vacant.contains(index));
+        self.recent = Default::default();
+        self.forget_words_of(&vacant);
+        self.vacant.extend(vacant);
     }
 
     fn forget_words(&mut self) {
         self.words.clear();
         self.word_lists.clear();
+        self.free_lists.clear();
         self.recent_words = None;
         self.word_count = 0;
         self.clustered.clear();
@@ -536,17 +583,26 @@ impl Cache {
             faces.extend(self.system_face(database, index, look, options).map(Candidate::Ready));
         }
         let known = (look, options.clone(), language, kind, faces.iter().map(Candidate::known).collect());
-        let index = *self.known.entry(known).or_insert(self.selections.len());
-        if index == self.selections.len() {
-            let options = options.clone();
-            self.selections.push(Selection { look, options, language, kind, faces, chosen: HashMap::new() });
-        }
+        let index = match self.known.get(&known) {
+            Some(index) => *index,
+            None => {
+                let index = self.vacant.pop().unwrap_or(self.selections.len());
+                let options = options.clone();
+                let new = Selection { look, options, language, kind, faces, chosen: HashMap::new() };
+                match self.selections.get_mut(index) {
+                    Some(vacant) => *vacant = new,
+                    None => self.selections.push(new),
+                }
+                self.known.insert(known, index);
+                index
+            }
+        };
         self.lists.insert(key.clone(), index);
         index
     }
 
     pub(crate) fn get(&self, face: FaceId) -> Option<&Face> {
-        self.faces.get(face.0 as usize)?.as_ref()
+        self.faces.get(face.0 as usize)?.as_deref()
     }
 
     pub(crate) fn covers(&self, face: FaceId, c: char) -> bool {
