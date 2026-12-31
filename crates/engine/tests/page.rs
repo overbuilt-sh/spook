@@ -726,22 +726,88 @@ fn navigates_follows_links_and_goes_back() {
 
 #[test]
 fn web_pages_cannot_read_local_files() {
+    const PAGE: &str = "<title>Web</title><body style='margin:0'><a id=link style='display:block'>x</a>
+        <form id=form></form><script>
+            var log = [], frame = document.createElement('iframe');
+            const load = (tag, name, url) => new Promise((yes, no) => {
+                const element = document.createElement(tag);
+                Object.assign(element, { [name]: url, rel: 'stylesheet', onload: yes, onerror: no });
+                document.body.append(element);
+            });
+            const work = url => new Promise((yes, no) => {
+                Object.assign(new Worker(url), { onmessage: yes, onerror: no });
+            });
+            const ways = {
+                fetch: dir => fetch(dir + 'secret.html'),
+                opaque: dir => fetch(dir + 'secret.html', { mode: 'no-cors' }),
+                redirect: () => fetch('/away'),
+                request: dir => new Promise((yes, no) => {
+                    const request = new XMLHttpRequest();
+                    request.open('GET', dir + 'secret.html');
+                    Object.assign(request, { onload: yes, onerror: no }).send();
+                }),
+                image: dir => load('img', 'src', dir + 'secret.svg'),
+                script: dir => load('script', 'src', dir + 'secret.js'),
+                sheet: dir => load('link', 'href', dir + 'secret.css'),
+                worker: dir => work(dir + 'secret.js'),
+                import: dir => work(URL.createObjectURL(new Blob([`importScripts('${dir}secret.js')`]))),
+            };
+            const read = dir => Object.entries(ways).forEach(async ([name, way]) => {
+                try { await way(dir); log.push(name + ' read it') } catch { log.push(name) }
+            });
+        </script>";
     let dir = std::env::temp_dir().join(format!("spook-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("secret.html"), "<title>secret</title>").unwrap();
+    for (name, text) in [
+        ("secret.html", "<title>secret</title><img id=image src=secret.svg><script src=secret.js></script>"),
+        ("secret.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='7' height='7'></svg>"),
+        ("secret.js", "self.secret = 'told'; postMessage('told')"),
+        ("secret.css", "body { color: red }"),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
     let secret = Url::from_file_path(dir.join("secret.html")).unwrap();
+    let away: &str = Box::leak(format!("302 Found\r\nLocation: {secret}").into_boxed_str());
+    let url = serve(Box::leak(Box::new([("/", HTML, PAGE), ("/away", away, "")])));
     let mut page = Page::new(200.0, 100.0);
-    page.load_html(
-        &format!("<body style='margin:0'><a style='display:block' href='{secret}'>x</a>"),
-        Some(Url::parse("http://127.0.0.1/").unwrap()),
-    );
+    page.navigate(url.clone());
+    page.wait();
+
+    // Nothing happens when it wants to go there.
+    page.evaluate(&format!("link.href = '{secret}'; 0")).unwrap();
     assert!(page.click(5.0, 5.0));
     page.wait();
-    assert_eq!(page.title(), "Can’t open this page");
-    // The user may open the same file.
+    assert_eq!((page.title(), page.url()), ("Web", Some(&url)));
+    for go in ["location = link.href", "form.action = link.href; form.submit()"] {
+        page.evaluate(&format!("{go}; 0")).unwrap();
+        page.wait();
+        assert_eq!((page.title(), page.url()), ("Web", Some(&url)), "{go}");
+    }
+    // The same goes for frames, which stay empty.
+    for go in
+        ["frame.src = link.href; document.body.append(frame)", "frame.contentWindow.location = link.href"]
+    {
+        page.evaluate(&format!("{go}; 0")).unwrap();
+        page.wait();
+        let inside =
+            "(d => [d.URL, d.title, d.images.length, frame.contentWindow.secret])(frame.contentDocument)";
+        assert_eq!(page.evaluate(&format!("{inside}.join()")).as_deref(), Ok("about:blank,,0,"), "{go}");
+    }
+    page.evaluate("read(new URL('.', link.href).href); 0").unwrap();
+    let all = "log.length === Object.keys(ways).length";
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate(all).as_deref() == Ok("true")
+    });
+    assert_eq!(
+        page.evaluate("[...log.toSorted(), self.secret, document.images[0].naturalWidth].join()").as_deref(),
+        Ok("fetch,image,import,opaque,redirect,request,script,sheet,worker,,0")
+    );
+
+    // The user may open the same file, which can show the others.
     page.navigate(secret);
     page.wait();
     assert_eq!(page.title(), "secret");
+    assert_eq!(page.evaluate("self.secret + image.naturalWidth").as_deref(), Ok("told7"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
