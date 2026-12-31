@@ -53,8 +53,23 @@ pub fn placeholder(node: &Rc<BoxNode>, area: Rect, align: [f32; 2]) -> Fragment 
         cut: None,
         breaking: None,
         scrolling: None,
-        content: FragmentContent::OutOfFlow(OutOfFlow { node: node.clone(), align, area: None }),
+        content: FragmentContent::OutOfFlow(OutOfFlow {
+            node: node.clone(),
+            align,
+            safe: [None; 2],
+            area: None,
+        }),
         children: Fragments::default(),
+    }
+}
+
+/// Lets a box that `placeholder` stands for start where `container` does along the
+/// axes that are `safe`, if there is no room for it.
+/// <https://drafts.csswg.org/css-align/#overflow-values>
+pub fn keep_safe(placeholder: &mut Fragment, safe: [bool; 2], container: &ComputedStyle) {
+    if let FragmentContent::OutOfFlow(out) = &mut placeholder.content {
+        let starts = [f32::from(container.rtl), 0.0];
+        out.safe = [0, 1].map(|axis| safe[axis].then_some(starts[axis]));
     }
 }
 
@@ -405,7 +420,7 @@ impl Layout<'_> {
         mut around: Surroundings,
         mut split: &[Split],
     ) {
-        if let FragmentContent::OutOfFlow(OutOfFlow { node, align, area }) = &fragment.content {
+        if let FragmentContent::OutOfFlow(OutOfFlow { node, align, safe, area }) = &fragment.content {
             let is_fixed = node.style.position == Position::Fixed;
             let is_on_top = node.style.is_on_top;
             let mut containing = match is_fixed {
@@ -425,7 +440,7 @@ impl Layout<'_> {
                     // high it is.
                     let place = fragment.rect.translate(x, y);
                     let block = Containing { area: place, ..containing };
-                    let laid = self.absolute(node, (&block, around.writing), place, *align, &Hold::default());
+                    let laid = self.absolute_safely(node, (&block, around.writing), place, (*align, *safe));
                     let margin = style.margin.top.resolve(place.width).unwrap_or(0.0);
                     (fragment.rect.y, fragment.rect.height) = (laid.rect.y - margin - y, 0.0);
                     if let FragmentContent::OutOfFlow(out) = &mut fragment.content {
@@ -463,7 +478,7 @@ impl Layout<'_> {
                     laid
                 }
                 None if is_placed => return self.anchors.wait(),
-                _ => self.absolute(node, (&containing, around.writing), place, *align, &Hold::default()),
+                _ => self.absolute_safely(node, (&containing, around.writing), place, (*align, *safe)),
             };
             if is_in_area {
                 keep_basis(&mut laid, &node.style, containing.area.width);
@@ -553,6 +568,33 @@ impl Layout<'_> {
                 }
             });
         }
+    }
+
+    /// The same as [`Self::absolute`] for a box without an anchor. Where it has no
+    /// insets and does not fit into its place, `safe` counts instead of `align`.
+    fn absolute_safely(
+        &self,
+        node: &BoxNode,
+        (containing, writing): (&Containing, WritingMode),
+        place: Rect,
+        (align, safe): ([f32; 2], [Option<f32>; 2]),
+    ) -> Fragment {
+        let mut laid = self.absolute(node, (containing, writing), place, align, &Hold::default());
+        if safe == [None; 2] {
+            return laid;
+        }
+        let Edges { top, right, bottom, left } = &node.style.inset;
+        let margin = node.style.margin.map(|m| m.resolve(containing.area.width).unwrap_or(0.0));
+        let is_free = [[left, right], [top, bottom]].map(|insets| insets == [&Size::Auto; 2]);
+        let spare = [
+            place.width - laid.rect.width - margin.left - margin.right,
+            place.height - laid.rect.height - margin.top - margin.bottom,
+        ];
+        laid.shift([0, 1].map(|axis| match safe[axis] {
+            Some(start) if is_free[axis] && spare[axis] < 0.0 => spare[axis] * (start - align[axis]),
+            _ => 0.0,
+        }));
+        laid
     }
 
     /// Lays out an absolutely positioned box and places its border box, in the

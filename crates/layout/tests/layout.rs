@@ -5579,6 +5579,29 @@ fn rows_are_no_higher_for_subgrids_that_share_columns_in_a_subgrid() {
 }
 
 #[test]
+fn safe_alignment_keeps_large_absolute_boxes_at_the_start_of_containers() {
+    // <https://wpt.live/css/css-flexbox/abspos/flex-abspos-staticpos-align-self-safe-001.html>
+    let place = |css: &str| {
+        let css = format!(
+            "div{{display:flex;position:relative;width:50px;height:50px}} \
+             #t{{position:absolute;width:70px;height:70px;align-self:safe center}}{css}"
+        );
+        let [x, y, ..] = boxes(&css, "<div><p id=t></p></div>", "t")[0];
+        [x, y]
+    };
+    assert_eq!(place(""), [0.0, 0.0]);
+    assert_eq!(place("div{flex-direction:column}"), [0.0, 0.0]);
+    assert_eq!(place("div{flex-direction:column;direction:rtl}"), [-20.0, 0.0]);
+    assert_eq!(place("div{justify-content:safe center}"), [0.0, 0.0]);
+    assert_eq!(place("div{display:grid;justify-items:safe end}"), [0.0, 0.0]);
+    // It is in the middle if it fits, or does not ask for that.
+    assert_eq!(place("#t{height:30px}"), [0.0, 10.0]);
+    assert_eq!(place("#t{align-self:center}"), [0.0, -10.0]);
+    // Its margins have to fit as well.
+    assert_eq!(place("#t{height:40px;margin:10px 0}"), [0.0, 10.0]);
+}
+
+#[test]
 fn limits_of_absolute_boxes_stretch_between_their_insets() {
     // <https://wpt.live/css/css-sizing/stretch/stretch-max-block-size-001.html>
     let height = |css: &str| {
