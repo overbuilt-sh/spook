@@ -349,9 +349,11 @@ impl Network {
                 request.controller = lock(&self.controller).clone();
             }
         }
-        // The page may choose another before this is on its way.
+        // The page may choose another before this is on its way. That it has
+        // none yet counts as well, or the network would ask again later.
         if let Some(policies) = &request.policies {
-            request.referrer_policy = request.referrer_policy.or(policies.referrer());
+            let usual = ReferrerPolicy::StrictOriginWhenCrossOrigin;
+            request.referrer_policy = request.referrer_policy.or(policies.referrer()).or(usual);
         }
         request
     }

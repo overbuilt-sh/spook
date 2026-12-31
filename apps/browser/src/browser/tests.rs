@@ -1436,7 +1436,7 @@ fn whoever_stays_is_not_asked_again_until_they_do_something() {
     let mut browser = browser();
     page("elsewhere.html", "<title>elsewhere</title>");
     let html = format!(
-        "<button {BUTTON} onclick='leave()'>Go</button><script>
+        "<title>wait</title><body><button {BUTTON} onclick='leave()'>Go</button><script>
             let tries = 0;
             onbeforeunload = () => 1;
             const leave = () => {{
@@ -1444,9 +1444,11 @@ fn whoever_stays_is_not_asked_again_until_they_do_something() {
                 document.title = 'stayed ' + ++tries;
                 if (tries < 3) setTimeout(leave, 1);
             }};
+            document.title = 'ready';
         </script>"
     );
-    open_page(&mut browser, "leaving.html", &html);
+    // The button shows before the script after it runs.
+    go(&mut browser, &page("leaving.html", &html), "ready");
     click_page(&mut browser);
     until(&mut browser, is_asked);
     choose(&mut browser, &Command::Answer(false));
