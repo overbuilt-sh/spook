@@ -2129,6 +2129,10 @@ impl ComputedStyle {
                 let around = context.parent.text_align;
                 self.text_align = if around == TextAlign::Start { TextAlign::Center } else { around };
             }
+            // There is no parent to match for the root element.
+            (Longhand::TextAlign, Value::MatchParent) if context.root.is_none() => {
+                self.text_align = TextAlign::Start;
+            }
             (Longhand::TextAlign, Value::MatchParent) => {
                 self.text_align = match (context.parent.text_align, context.parent.rtl) {
                     (TextAlign::Start, false) | (TextAlign::End, true) => TextAlign::Left,

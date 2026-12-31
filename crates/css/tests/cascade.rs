@@ -214,6 +214,15 @@ fn offset_sets_all_of_a_path() {
 }
 
 #[test]
+fn text_matches_the_side_of_its_parent_if_there_is_one() {
+    let css = "html, div { text-align: match-parent } html { direction: rtl }";
+    let side = |html: &str| style_of(css, html).value_text("text-align").unwrap();
+    assert_eq!(side("<html id=t>"), "start");
+    assert_eq!(side("<div id=t></div>"), "right");
+    assert_eq!(side("<body dir=ltr style='text-align: end'><div id=t></div>"), "right");
+}
+
+#[test]
 fn explicit_and_animated_initial_positions_compare_equal() {
     let style = |css: &str| style_of(&format!("#t {{ {css} }}"), "<div id=t></div>");
     let initial = style("");
