@@ -109,6 +109,7 @@ impl StyleEngine {
         let trees = self.trees.iter().map(|(root, index)| (*root, owned(&self.shadows[*index].blocks)));
         let mut engine = Self::with_shadows(owned(&self.blocks), trees);
         engine.register(&self.registrations);
+        engine.encoding = self.encoding;
         engine
     }
 
