@@ -291,8 +291,6 @@ fn as_atomic(
     }
     // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
     let scrolls = node.style.overflow_y.scrolls();
-    // Tables have no line boxes that an inline block would line up by.
-    let last_baseline = laid.outside_tables.unwrap_or(laid.last_baseline);
     let baseline = match (node.style.vertical_align.source, node.style.display) {
         (BaselineSource::First, _)
         | (
@@ -303,9 +301,12 @@ fn as_atomic(
             | Display::InlineGridLanes
             | Display::InlineGridLanesPair,
         ) => laid.first_baseline,
-        (BaselineSource::Last, _) => last_baseline,
+        (BaselineSource::Last, _) => laid.last_baseline,
         // Buttons line up with their text even if they scroll.
         _ => {
+            // Tables have no line boxes that an inline block would line up by,
+            // unless it asks for its last baseline.
+            let last_baseline = laid.outside_tables.unwrap_or(laid.last_baseline);
             last_baseline.filter(|_| !scrolls || node.is_button || node.style.display != Display::InlineBlock)
         }
     };

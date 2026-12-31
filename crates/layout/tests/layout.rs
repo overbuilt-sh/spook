@@ -2404,6 +2404,9 @@ fn inline_blocks_do_not_line_up_by_tables() {
         assert_eq!(line(&format!("<p>a</p>{table}")), first, "{table}");
         assert!(line(&format!("<div style=display:flex>{table}</div>")) < bottom, "{table}");
     }
+    // Those that ask for their last baseline do.
+    let last = "<style>#i{baseline-source:last}</style><table><tr><td></table><table><tr><td>a</table>";
+    assert_eq!(line(last), line("<p style=height:20px></p><p>a</p>"));
 }
 
 #[test]
