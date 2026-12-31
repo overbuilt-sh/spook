@@ -758,9 +758,8 @@ fn build_path(
         let document = cx.world.document.borrow();
         let is_closed = |n: NodeId| matches!(document.data(n), Some(NodeData::ShadowRoot { options, .. }) if !options.open);
         let Some(node) = node else { return (false, false) };
-        let in_closed = is_closed(document.root_of(node));
         let is_slot = document.element(node).is_some_and(|e| e.is_html("slot"));
-        (is_closed(node), is_slot && in_closed)
+        (is_closed(node), is_slot && is_closed(document.root_of(node)))
     };
     let step = |cx: &Cx, object, node, target, related| {
         let (is_closed_root, is_slot_in_closed_tree) = closed(cx, node);
@@ -793,6 +792,8 @@ fn build_path(
         let is_inside = {
             let document = cx.world.document.borrow();
             parent_node.is_none()
+                // The node before was inside, and its parent is in the same tree.
+                || document.parent(node) == parent_node
                 || current.is_some_and(|c| {
                     parent_node.is_some_and(|p| document.is_shadow_including_ancestor(document.root_of(c), p))
                 })

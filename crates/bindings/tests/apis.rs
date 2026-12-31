@@ -2380,6 +2380,31 @@ fn details_that_the_page_has_open_say_so_and_only_one_with_a_name_stays_open() {
 }
 
 #[test]
+fn events_go_through_slots_and_out_of_shadow_trees() {
+    let mut page = Page::new("<div id=host><p id=slotted><b id=deep></b></p></div>", &[]);
+    let log = page.run(
+        "const root = host.attachShadow({ mode: 'closed' });
+         root.innerHTML = '<section><slot></slot><i></i></section>';
+         const name = o => o === window ? 'window' : o === document ? 'document' : o === root ? 'root' : o.localName;
+         const seen = [];
+         const hear = (object, kind) => object.addEventListener(kind, e =>
+             seen.push(`${name(object)} ${name(e.target)} ${e.eventPhase} ${e.composedPath().map(name)}`));
+         for (const object of [slotted, root, host]) { hear(object, 'one'); hear(object, 'two') }
+         deep.dispatchEvent(new Event('one', { bubbles: true, composed: true }));
+         root.querySelector('i').dispatchEvent(new Event('two', { bubbles: true, composed: true }));
+         console.log(seen.join(';'))",
+    );
+    let outer = "div,body,html,document,window";
+    assert_eq!(
+        log,
+        format!(
+            "p b 3 b,p,{outer};root b 3 b,p,slot,section,root,{outer};div b 3 b,p,{outer};\
+             root i 3 i,section,root,{outer};div div 2 {outer}"
+        )
+    );
+}
+
+#[test]
 fn commands_stay_in_the_tree_of_what_they_are_for() {
     let mut page = Page::new("<div id=outer></div>", &[]);
     let log = page.run(
