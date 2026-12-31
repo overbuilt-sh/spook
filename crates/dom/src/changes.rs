@@ -293,7 +293,9 @@ mod tests {
         let list = document.create_element("ul", vec![]);
         document.append(root, list);
         let old: Vec<_> = (0..3).map(|_| document.create_element("li", vec![])).collect();
-        old.iter().for_each(|child| document.append(list, *child));
+        old.iter().for_each(|child| {
+            document.append(list, *child);
+        });
         document.take_changes(root);
         [list].iter().chain(&old).for_each(|id| document.set_styled(*id, true));
         (document, list, old)
@@ -308,7 +310,9 @@ mod tests {
         for _ in 0..500 {
             rows.drain(..).for_each(|row| document.detach(row));
             rows.extend((0..100).map(|_| document.create_element("li", vec![])));
-            rows.iter().for_each(|row| document.append(list, *row));
+            rows.iter().for_each(|row| {
+                document.append(list, *row);
+            });
             assert!(document.with_changes(root, |changes, _| changes.len()).unwrap() < 400);
         }
         let changes = document.take_changes(root).unwrap();
