@@ -258,7 +258,7 @@ fn pages_hear_what_their_policy_keeps_from_worklets() {
                 await audioWorklet.addModule('data:text/javascript,' + i).catch(() => failed++);
             }
         })()</script>";
-    let mut page = load(serve(&[("/", HEAD, markup)]));
+    let mut page = load(serve(Vec::leak(vec![("/", HEAD, markup)])));
     page.run_until(std::time::Duration::from_secs(10), &mut |page| {
         page.evaluate("failed").as_deref() == Ok("20")
     });
