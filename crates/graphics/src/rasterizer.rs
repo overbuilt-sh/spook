@@ -40,6 +40,8 @@ const MAX_CACHED_GLYPHS: usize = 20_000;
 const MAX_COLORED: usize = 512;
 /// The most pictures of glyphs that are kept.
 const MAX_PAINTED: usize = 1000;
+/// How many bytes of pixels each of these two keeps, and one more picture.
+const MAX_PICTURE_BYTES: usize = 32 << 20;
 /// How many pixels there are in an em of those at most.
 const MAX_PAINTED_SIZE: f32 = 512.0;
 /// How deep filters can be nested.
@@ -81,8 +83,10 @@ pub struct Rasterizer {
     like_mac: bool,
     /// Those with colors of their own.
     colored: HashMap<(FaceId, u32), Option<Arc<Colored>>>,
+    colored_bytes: usize,
     /// What those looked like that take the longest.
     painted: HashMap<PaintedKey, Option<Arc<painted::Picture>>>,
+    painted_bytes: usize,
 }
 
 /// A glyph, how many pixels are in an em, and the color of the text.
@@ -845,8 +849,12 @@ impl Rasterizer {
             return known.clone();
         }
         let new = load();
-        if self.colored.len() >= MAX_COLORED {
+        if self.colored.len() >= MAX_COLORED || self.colored_bytes > MAX_PICTURE_BYTES {
             self.colored.clear();
+            self.colored_bytes = 0;
+        }
+        if let Some(Colored::Picture(bitmap, _)) = new.as_deref() {
+            self.colored_bytes += (bitmap.width() * bitmap.height()) as usize * 4;
         }
         self.colored.insert((face, glyph), new.clone());
         new
@@ -879,14 +887,16 @@ impl Rasterizer {
                 // Pictures of it are made for the size that they are shown in,
                 // as far as there is one.
                 let pixels = (size * device_scale(canvas)).min(MAX_PAINTED_SIZE);
-                if self.painted.len() >= MAX_PAINTED {
+                if self.painted.len() >= MAX_PAINTED || self.painted_bytes > MAX_PICTURE_BYTES {
                     self.painted.clear();
+                    self.painted_bytes = 0;
                 }
                 let key = (id.0, id.1, pixels.to_bits(), [color.r, color.g, color.b]);
-                let picture = self
-                    .painted
-                    .entry(key)
-                    .or_insert_with(|| painted::paint(steps, *area, pixels, color).map(Arc::new));
+                let picture = self.painted.entry(key).or_insert_with(|| {
+                    let new = painted::paint(steps, *area, pixels, color)?;
+                    self.painted_bytes += new.0.data().len();
+                    Some(Arc::new(new))
+                });
                 if let Some((picture, [left, top])) = picture.as_deref() {
                     let is_plain = canvas.is_upright() && canvas.transform.sx == canvas.transform.sy;
                     let [across, down] = canvas.device(x, y).map(f32::round);
@@ -954,6 +964,7 @@ impl Rasterizer {
         if self.glyphs.len() > MAX_CACHED_GLYPHS {
             self.glyphs.clear();
             self.colored.clear();
+            self.colored_bytes = 0;
         }
         let upright = canvas.is_upright();
         if upright {
@@ -1377,6 +1388,25 @@ mod tests {
             assert!(rasterizer.colored(FaceId(0), glyph).is_none());
         }
         assert!(rasterizer.colored.len() <= MAX_COLORED);
+    }
+
+    #[test]
+    fn large_pictures_of_glyphs_do_not_fill_the_memory() {
+        let mut rasterizer = Rasterizer::default();
+        let mut pixels = Pixmap::new(8, 8).unwrap();
+        let mut canvas = Canvas::new(pixels.as_mut(), 1.0, [0.0; 2], Arc::default());
+        let glyph = Colored::Painted(Vec::new(), [0.0, 0.0, 1.0, 1.0]);
+        let mut has_started_over = false;
+        // Each is a megabyte.
+        for r in 0..80 {
+            let (before, color) = (rasterizer.painted.len(), Color { r, g: 0, b: 0, a: 255 });
+            rasterizer.draw_colored(&mut canvas, &glyph, (FaceId(0), 1), [0.0; 2], 512.0, color);
+            let sizes = rasterizer.painted.values().flatten().map(|picture| picture.0.data().len());
+            assert_eq!(rasterizer.painted_bytes, sizes.sum::<usize>());
+            assert!(rasterizer.painted_bytes < MAX_PICTURE_BYTES + (2 << 20));
+            has_started_over |= rasterizer.painted.len() < before;
+        }
+        assert!(has_started_over);
     }
 
     #[test]
