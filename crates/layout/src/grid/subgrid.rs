@@ -2,28 +2,142 @@
 //! original computed style and measurement cache independent of placement.
 
 use super::baselines::{Reaches, reach_down};
+use super::place::Place;
 use super::tracks::{Room, size_tracks};
 use super::{Explicit, Grid, Item, Lanes, height_in};
-use crate::block::{Layout, Space, content_size, inset};
+use crate::block::{Intrinsic, Layout, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode};
-use spook_css::grid::{Breadth, Sections, Track};
-use spook_css::{ComputedStyle, LengthPercentage};
+use crate::turn::turn;
+use spook_css::grid::{Breadth, GridStyle, Sections, Track};
+use spook_css::{ComputedStyle, Edges, LengthPercentage, Size};
 use std::ops::Range;
 use std::rc::Rc;
+
+/// The gap that a subgrid has itself, in a grid with the gap `around`.
+fn own_gap(style: &ComputedStyle, axis: usize, around: f32) -> f32 {
+    let flex = &style.flex;
+    if flex.normal_gap[axis] { around } else { [&flex.row_gap, &flex.column_gap][axis].resolve(0.0) }
+}
 
 fn independent(style: &ComputedStyle) -> bool {
     let contain = style.containment(false);
     contain.layout || contain.paint || style.container_type.has_size()
 }
 
+/// The content of a grid that may be turned.
+fn content(node: &BoxNode) -> &BoxNode {
+    match &node.content {
+        BoxContent::Turned(inner, _) => inner,
+        _ => node,
+    }
+}
+
+/// Which tracks of a box follow each other along the rows (0) or the columns (1)
+/// around it.
+fn own_axis(node: &BoxNode, axis: usize) -> usize {
+    if node.across().is_some() { 1 - axis } else { axis }
+}
+
+/// Whether the top or left of a box, as the one around it sees it, is the bottom
+/// or right for what is in there.
+fn is_mirrored(node: &BoxNode, axis: usize) -> bool {
+    let BoxContent::Turned(inner, around) = &node.content else { return false };
+    let start = Edges { top: axis == 0, right: false, bottom: false, left: axis == 1 };
+    let seen = turn(start, *around, inner.style.writing);
+    seen.bottom || seen.right
+}
+
+/// Whether a box has the rows (0) or columns (1) of the grid around it.
+pub(super) fn shares(node: &BoxNode, axis: usize) -> bool {
+    let grid = &node.style.grid;
+    let own = [&grid.rows, &grid.columns][own_axis(node, axis)];
+    own.subgrid.is_some() && node.style.display.is_grid() && !independent(&node.style)
+}
+
+/// What is in such a box, if that counts for the size of the tracks.
+fn sharing(node: &BoxNode, axis: usize) -> Option<&[Rc<BoxNode>]> {
+    let contain = node.style.containment(false);
+    match &content(node).content {
+        BoxContent::Grid(children)
+            if shares(node, axis)
+                && !children.is_empty()
+                && !node.style.display.is_grid_lanes()
+                && ![contain.height, contain.width][axis] =>
+        {
+            Some(children)
+        }
+        _ => None,
+    }
+}
+
+/// Whether there are turned boxes among those that share these tracks.
+pub(super) fn has_turned(node: &BoxNode, axis: usize) -> bool {
+    let Some(children) = sharing(node, axis) else { return false };
+    let own = own_axis(node, axis);
+    matches!(node.content, BoxContent::Turned(..)) || children.iter().any(|child| has_turned(child, own))
+}
+
+/// Whether items in there can share baselines with those outside.
+fn has_baselines_in(node: &BoxNode, axis: usize) -> bool {
+    let own = own_axis(node, axis);
+    let flex = &content(node).style.flex;
+    let is_aligned = |child: &Rc<BoxNode>| {
+        let how = [flex.align_of(&child.style.flex), flex.justify_of(&child.style.flex)][own];
+        !child.style.position.leaves_flow() && (how.is_baseline() || has_baselines_in(child, own))
+    };
+    sharing(node, axis).is_some_and(|children| children.iter().any(is_aligned))
+}
+
+/// Stands in for the tracks of the grid around, whose sizes are not known yet.
+fn open_tracks(grid: &mut GridStyle, axis: usize, count: usize) {
+    let template = if axis == 0 { &mut grid.rows } else { &mut grid.columns };
+    let Some(names) = template.subgrid.take() else { return };
+    template.before = Sections::named(vec![(vec![Track::AUTO], count)], &names.lines(count + 1));
+    grid.inherited_tracks[axis] = true;
+}
+
+/// How a box in subgrids sees the tracks that are sized.
+#[derive(Clone, Copy)]
+pub(super) struct Way<'e> {
+    /// The first track that it is in.
+    pub first: usize,
+    /// What the boxes around take of each of those, before and after.
+    pub edges: &'e [[f32; 2]],
+    pub gap: f32,
+    /// Whether its top or left is at the bottom or right of the outermost grid.
+    pub is_mirrored: bool,
+    /// Whether that grid has columns that count from the right.
+    pub is_rtl: bool,
+}
+
 pub(super) struct Contribution<'a> {
     pub node: &'a BoxNode,
     pub span: Range<usize>,
     pub extra: f32,
+    /// How much room it takes, if that is not its width.
+    pub size: Option<f32>,
+    /// The edge that its baseline keeps to and the track, and how far it is from
+    /// there.
+    pub baseline: Option<((usize, usize), f32)>,
     /// How high its area is, if that is known before the columns are.
     pub height: Option<f32>,
     /// Whether it is as high as that.
     pub fills: bool,
+}
+
+impl Contribution<'_> {
+    /// How far it has to move for its baseline to meet the others.
+    pub fn shim(&self, most: &Reaches) -> f32 {
+        self.baseline.and_then(|(group, reach)| Some(most.get(&group)? - reach)).unwrap_or(0.0)
+    }
+}
+
+/// Adds how far the baselines of these reach.
+pub(super) fn reach_furthest(items: &[Contribution], most: &mut Reaches) {
+    for (group, reach) in items.iter().filter_map(|item| item.baseline) {
+        let most = most.entry(group).or_insert(f32::NEG_INFINITY);
+        *most = reach.max(*most);
+    }
 }
 
 /// The rows that an item is in, if their sizes do not depend on its columns.
@@ -33,6 +147,8 @@ pub(super) struct Around<'a> {
     pub place: &'a Range<usize>,
     /// Whether the item is as high as its area.
     pub fills: bool,
+    /// Whether the grid around has lanes, where turned boxes share nothing.
+    pub in_lanes: bool,
 }
 
 impl Around<'_> {
@@ -40,9 +156,11 @@ impl Around<'_> {
         self.rows.map(|rows| rows.length(self.place))
     }
 
-    /// The part of the rows that a subgrid has.
-    fn inherit(&self, style: &ComputedStyle) -> Option<Lanes> {
+    /// The part of the rows that a subgrid has. They are its columns if it is
+    /// turned, which `axis` says.
+    fn inherit(&self, style: &ComputedStyle, axis: usize) -> Option<Lanes> {
         let rows = self.rows.filter(|rows| rows.stretches.is_empty())?;
+        let own_gap = own_gap(style, axis, rows.gap);
         let edges = inset(style, 0.0);
         let [top, bottom] = [(&style.margin.top, edges.top), (&style.margin.bottom, edges.bottom)]
             .map(|(margin, edge)| edge + margin.resolve(0.0).unwrap_or(0.0));
@@ -53,10 +171,7 @@ impl Around<'_> {
         if let Some([_, size]) = tracks.last_mut() {
             *size -= bottom;
         }
-        let half = match style.flex.normal_gap[0] {
-            true => 0.0,
-            false => (style.flex.row_gap.resolve(0.0) - rows.gap) / 2.0,
-        };
+        let half = (own_gap - rows.gap) / 2.0;
         let size = tracks.iter().map(|track| track[1]).sum();
         let count = tracks.len();
         Some(
@@ -150,7 +265,7 @@ impl Layout<'_> {
         let inset = inset(style, space.width);
         let width = (space.exact_width.unwrap_or(space.width) - inset.left - inset.right).max(0.0);
         let column_gap = style.flex.column_gap.resolve(width);
-        let (axis, sizes) = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, None);
+        let (axis, sizes, _) = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, None);
         let justify = (style.flex.justify_content, style.rtl);
         let columns =
             Lanes::new(&axis, &sizes, column_gap, justify, Some(width)).inset(style.grid.subgrid_inset[1]);
@@ -204,6 +319,146 @@ impl Layout<'_> {
         }
     }
 
+    /// Finds what is in a box that shares the rows (0) or columns (1) around it,
+    /// however often boxes in there are turned. `area` is the width of its area
+    /// and that of its content, or the height of that if only the columns are
+    /// shared, and the tracks that it has of the grid around it the other way.
+    pub(super) fn gather<'a>(
+        &self,
+        (node, place): (&'a BoxNode, &Place),
+        axis: usize,
+        way: Way,
+        (width, room, others): (f32, Option<f32>, Option<&Lanes>),
+        out: &mut Vec<Contribution<'a>>,
+    ) {
+        let Some(children) = sharing(node, axis) else { return };
+        let (style, inner) = (&node.style, content(node));
+        let own = own_axis(node, axis);
+        let mut open = (*inner.style).clone();
+        let tracks = Rc::make_mut(&mut open.grid);
+        open_tracks(tracks, own, place[axis].len());
+        open_tracks(tracks, 1 - own, place[1 - axis].len());
+        let grid = Grid::new(children, &open, [1, 1]);
+
+        // What the box itself takes at both ends, and between its tracks.
+        let inset = inset(style, width);
+        let margin = |size: &Size| size.resolve(width).unwrap_or(0.0);
+        let mut ends = match axis {
+            0 => [margin(&style.margin.top) + inset.top, margin(&style.margin.bottom) + inset.bottom],
+            _ => [margin(&style.margin.left) + inset.left, margin(&style.margin.right) + inset.right],
+        };
+        if way.is_mirrored != way.is_rtl {
+            ends.reverse();
+        }
+        let gap = own_gap(&inner.style, own, way.gap);
+        let half = (gap - way.gap) / 2.0;
+        let count = way.edges.len();
+        let edges: Vec<[f32; 2]> = way
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(index, [before, after])| {
+                let own = [index == 0, index + 1 == count];
+                let own = [0, 1].map(|end| if own[end] { ends[end] } else { half });
+                [before + own[0], after + own[1]]
+            })
+            .collect();
+        // Those are there without any items as well.
+        for (index, extra) in [(0, edges[0][0]), (count - 1, edges[count - 1][1])] {
+            let span = way.first + index..way.first + index + 1;
+            let (size, baseline) = (Some(0.0), None);
+            out.push(Contribution { node, span, extra, size, baseline, height: None, fills: false });
+        }
+
+        let is_mirrored = way.is_mirrored != is_mirrored(node, axis);
+        let is_reversed = (is_mirrored != way.is_rtl) != (own == 1 && inner.style.rtl);
+        let flip = |range: &Range<usize>| match is_reversed {
+            true => count - range.end.min(count)..count - range.start,
+            false => range.start..range.end.min(count),
+        };
+        // Heights depend on how wide the columns in there are.
+        let columns = (own == 0 && others.is_none()).then(|| {
+            let gap = open.flex.column_gap.resolve(room.unwrap_or(0.0));
+            let (axis, sizes, _) =
+                self.column_sizes(&grid, &open, room.map_or(Room::Max, Room::Exactly), gap, None);
+            let how = (open.flex.justify_content, open.rtl);
+            Lanes::new(&axis, &sizes, gap, how, room).inset(open.grid.subgrid_inset[1])
+        });
+        let others_reversed =
+            others.is_some() && self::is_mirrored(node, 1 - axis) != (own == 0 && inner.style.rtl);
+        for child in &grid.items {
+            let across = &child.place[1];
+            let width = match (&columns, others) {
+                (Some(columns), _) => columns.length(across),
+                (None, Some(others)) if own == 0 => {
+                    let across = across.start..across.end.min(others.count);
+                    match others_reversed {
+                        true => others.length(&(others.count - across.end..others.count - across.start)),
+                        false => others.length(&across),
+                    }
+                }
+                _ => 0.0,
+            };
+            let bound = columns.as_ref().and_then(|columns| {
+                let axes = [None, Some((columns, &grid.columns, grid.placement.before[1]))];
+                inherit(child, width, axes, Some(&Reaches::new()))
+            });
+            let place = flip(&child.place[own]);
+            if sharing(child.node, own).is_some() {
+                let style = &child.node.style;
+                let edges_across = crate::block::inset(style, width);
+                let room = match own {
+                    0 => self
+                        .item_space(child, width)
+                        .exact_width
+                        .map(|width| (width - edges_across.left - edges_across.right).max(0.0)),
+                    _ => content_size(&style.height, None, edges_across.top + edges_across.bottom, style),
+                };
+                let first = way.first + place.start;
+                let way = Way { first, edges: &edges[place], gap, is_mirrored, is_rtl: way.is_rtl };
+                self.gather((child.node, &child.place), own, way, (width, room, None), out);
+                continue;
+            }
+            let baseline = child.baselines[own];
+            let is_cyclic = |sizes: [&Size; 3]| sizes.iter().any(|size| size.has_percentage());
+            let style = &child.node.style;
+            let (size, reach) = if own == 0 {
+                let bound = bound.as_ref().map(|node| Item { node, ..child.clone() });
+                let child = bound.as_ref().unwrap_or(child);
+                let size = self.measure(child.node, self.item_space(child, width));
+                let margins = margin_sum([&style.margin.top, &style.margin.bottom], width);
+                let reach = baseline.and_then(|baseline| {
+                    let at = baseline.select(size);
+                    let is_out =
+                        at.is_none() && is_cyclic([&style.height, &style.min_height, &style.max_height]);
+                    (!is_out).then(|| reach_down((baseline, at), child, &open, width, size.height))
+                });
+                (Some(size.height + margins), reach)
+            } else {
+                let is_out = child.node.across().is_none()
+                    && is_cyclic([&style.width, &style.min_width, &style.max_width]);
+                let baseline = baseline.filter(|_| !is_out);
+                (None, baseline.map(|own| self.natural_reach(own, child, &open, Intrinsic::Max)))
+            };
+            let baseline = baseline.zip(reach).map(|(baseline, reach)| {
+                let track = child.track(own, baseline.group());
+                let track = flip(&(track..track + 1)).start;
+                let side = usize::from((baseline.group() == 1) != is_mirrored);
+                let end = usize::from((side == 1) != way.is_rtl);
+                ((side, way.first + track), reach + edges[track][end])
+            });
+            out.push(Contribution {
+                node: child.node,
+                extra: edges[place.start][0] + edges[place.end - 1][1],
+                span: way.first + place.start..way.first + place.end,
+                size,
+                baseline,
+                height: None,
+                fills: false,
+            });
+        }
+    }
+
     /// Size automatic parent rows from the child rows before distributing
     /// any remaining space across the full span of the subgrid.
     pub(super) fn subgrid_rows(
@@ -231,7 +486,7 @@ impl Layout<'_> {
         let edges = inset(style, space.width);
         let width = (space.exact_width.unwrap_or(space.width) - edges.left - edges.right).max(0.0);
         let column_gap = style.flex.column_gap.resolve(width);
-        let (axis, sizes) = self.column_sizes(&grid, style, super::Room::Exactly(width), column_gap, None);
+        let (axis, sizes, _) = self.column_sizes(&grid, style, super::Room::Exactly(width), column_gap, None);
         let columns =
             Lanes::new(&axis, &sizes, column_gap, (style.flex.justify_content, style.rtl), Some(width));
         let top = edges.top + style.margin.top.resolve(space.width).unwrap_or(0.0);
@@ -272,86 +527,114 @@ impl Layout<'_> {
             }
         }
     }
-}
 
-/// A subgrid's children participate directly in sizing their ancestor's
-/// tracks. Apply the container's edges only to items touching those edges.
-pub(super) fn contribute<'a>(
-    out: &mut Vec<Contribution<'a>>,
-    node: &'a BoxNode,
-    span: Range<usize>,
-    edges: [f32; 2],
-    gap: f32,
-    root_rtl: bool,
-    around: Around,
-) {
-    let style = &node.style;
-    if let Some(names) = &style.grid.columns.subgrid
-        && let BoxContent::Grid(children) = &node.content
-        && !children.is_empty()
-        && !style.containment(false).width
-        && !independent(style)
-    {
-        let mut inner = (**style).clone();
-        let own = Rc::make_mut(&mut inner.grid);
-        own.inherited_tracks[1] = true;
-        let template = &mut own.columns;
-        template.subgrid = None;
-        let names = names.lines(span.len() + 1);
-        template.before = Sections::named(vec![(vec![Track::AUTO], span.len())], &names);
-        let shared = style.grid.rows.subgrid.as_ref().and_then(|names| {
-            let rows = around.inherit(style)?;
-            own.inherited_tracks[0] = true;
-            own.rows.subgrid = None;
-            let names = names.lines(rows.count + 1);
-            own.rows.before = Sections::named(vec![(vec![Track::AUTO], rows.count)], &names);
-            Some(rows)
-        });
-        let grid = Grid::new(children, &inner, [1, 1]);
-        let rows = match style.grid.rows.subgrid {
-            Some(_) => shared,
-            None => around.own(&grid, style),
-        };
-        let inset = inset(style, 0.0);
-        let left = edges[0] + inset.left + style.margin.left.resolve(0.0).unwrap_or(0.0);
-        let right = edges[1] + inset.right + style.margin.right.resolve(0.0).unwrap_or(0.0);
-        let own_gap = if style.flex.normal_gap[1] { gap } else { style.flex.column_gap.resolve(0.0) };
-        let half = (own_gap - gap) / 2.0;
-        for child in grid.items {
-            let range = &child.place[1];
-            let mut start = range.start.min(span.len() - 1);
-            let mut end = range.end.min(span.len());
-            if style.rtl != root_rtl {
-                (start, end) = (span.len() - end, span.len() - start);
+    /// A subgrid's children participate directly in sizing their ancestor's
+    /// tracks. Apply the container's edges only to items touching those edges.
+    pub(super) fn contribute<'a>(
+        &self,
+        out: &mut Vec<Contribution<'a>>,
+        (node, span): (&'a BoxNode, Range<usize>),
+        edges: [f32; 2],
+        gap: f32,
+        root_rtl: bool,
+        around: Around,
+    ) {
+        let style = &node.style;
+        let is_turned = matches!(node.content, BoxContent::Turned(..));
+        if !around.in_lanes && (is_turned && sharing(node, 1).is_some() || has_baselines_in(node, 1)) {
+            let mut ends = edges;
+            if root_rtl {
+                ends.reverse();
             }
-            let (at_left, at_right) =
-                if root_rtl { (end == span.len(), start == 0) } else { (start == 0, end == span.len()) };
-            let extra = [if at_left { left } else { half }, if at_right { right } else { half }];
-            let fills = child.node.replaced.is_none() && child.stretches_down();
-            let around = Around { rows: rows.as_ref(), place: &child.place[0], fills };
-            let span = span.start + start..span.start + end;
-            contribute(out, child.node, span, extra, own_gap, root_rtl, around);
+            let mut edges = vec![[0.0; 2]; span.len()];
+            edges[0][0] = ends[0];
+            edges[span.len() - 1][1] = ends[1];
+            let way = Way { first: span.start, edges: &edges, gap, is_mirrored: false, is_rtl: root_rtl };
+            let inset = inset(style, 0.0);
+            // Only those that are turned have lines as long as this.
+            let height = content_size(&style.height, None, inset.top + inset.bottom, style)
+                .or_else(|| Some(height_in(style, 0.0, around.height().filter(|_| around.fills)?)));
+            let own = own_axis(node, 0);
+            let others = around.inherit(style, own).filter(|_| own == 1 && shares(node, 0));
+            let columns = 0..span.len();
+            let place = [around.place.clone(), columns];
+            self.gather((node, &place), 1, way, (0.0, height, others.as_ref()), out);
+            return;
         }
-    } else {
-        let height = around.height();
-        let fills = around.fills && height.is_some();
-        out.push(Contribution { node, span, extra: edges[0] + edges[1], height, fills });
+        if let Some(names) = &style.grid.columns.subgrid
+            && let BoxContent::Grid(children) = &node.content
+            && !children.is_empty()
+            && !style.containment(false).width
+            && !independent(style)
+        {
+            let mut inner = (**style).clone();
+            let own = Rc::make_mut(&mut inner.grid);
+            own.inherited_tracks[1] = true;
+            let template = &mut own.columns;
+            template.subgrid = None;
+            let names = names.lines(span.len() + 1);
+            template.before = Sections::named(vec![(vec![Track::AUTO], span.len())], &names);
+            let shared = style.grid.rows.subgrid.as_ref().and_then(|names| {
+                let rows = around.inherit(style, 0)?;
+                own.inherited_tracks[0] = true;
+                own.rows.subgrid = None;
+                let names = names.lines(rows.count + 1);
+                own.rows.before = Sections::named(vec![(vec![Track::AUTO], rows.count)], &names);
+                Some(rows)
+            });
+            let grid = Grid::new(children, &inner, [1, 1]);
+            let rows = match style.grid.rows.subgrid {
+                Some(_) => shared,
+                None => around.own(&grid, style),
+            };
+            let inset = inset(style, 0.0);
+            let left = edges[0] + inset.left + style.margin.left.resolve(0.0).unwrap_or(0.0);
+            let right = edges[1] + inset.right + style.margin.right.resolve(0.0).unwrap_or(0.0);
+            let own_gap = if style.flex.normal_gap[1] { gap } else { style.flex.column_gap.resolve(0.0) };
+            let half = (own_gap - gap) / 2.0;
+            for child in grid.items {
+                let range = &child.place[1];
+                let mut start = range.start.min(span.len() - 1);
+                let mut end = range.end.min(span.len());
+                if style.rtl != root_rtl {
+                    (start, end) = (span.len() - end, span.len() - start);
+                }
+                let (at_left, at_right) =
+                    if root_rtl { (end == span.len(), start == 0) } else { (start == 0, end == span.len()) };
+                let extra = [if at_left { left } else { half }, if at_right { right } else { half }];
+                let fills = child.node.replaced.is_none() && child.stretches_down();
+                let in_lanes = around.in_lanes || style.display.is_grid_lanes();
+                let around = Around { rows: rows.as_ref(), place: &child.place[0], fills, in_lanes };
+                let span = span.start + start..span.start + end;
+                self.contribute(out, (child.node, span), extra, own_gap, root_rtl, around);
+            }
+        } else {
+            let height = around.height();
+            let fills = around.fills && height.is_some();
+            let extra = edges[0] + edges[1];
+            out.push(Contribution { node, span, extra, size: None, baseline: None, height, fills });
+        }
     }
 }
 
+fn margin_sum(margins: [&Size; 2], width: f32) -> f32 {
+    margins.iter().filter_map(|margin| margin.resolve(width)).sum()
+}
+
 /// Gives a subgrid the tracks that it is in. `shared` is how far baselines in
-/// the rows reach.
+/// those reach, or `None` for the tracks of lanes.
 pub(super) fn inherit(
     item: &Item,
     width: f32,
     axes: [Option<(&Lanes, &Explicit, usize)>; 2],
-    shared: &Reaches,
+    shared: Option<&Reaches>,
 ) -> Option<Rc<BoxNode>> {
     let source = &item.node.style;
     let grid = &source.grid;
     if !source.display.is_grid()
         || grid.rows.subgrid.is_none() && grid.columns.subgrid.is_none()
         || independent(source)
+        || shared.is_none() && item.node.across().is_some()
     {
         return None;
     }
@@ -362,43 +645,52 @@ pub(super) fn inherit(
         [(&margin.top, edges.top), (&margin.bottom, edges.bottom)],
         [(&margin.left, edges.left), (&margin.right, edges.right)],
     ];
+    let rtl = content(item.node).style.rtl;
+    let mut is_bound = [false; 2];
     for (axis, lanes) in axes.into_iter().enumerate() {
         let Some((lanes, explicit, before_lines)) = lanes else { continue };
+        // The tracks of a turned box can go the other way, or across.
+        let own = own_axis(item.node, axis);
+        let is_mirrored = is_mirrored(item.node, axis);
         let grid = Rc::make_mut(&mut style.grid);
-        let template = if axis == 0 { &mut grid.rows } else { &mut grid.columns };
+        let template = if own == 0 { &mut grid.rows } else { &mut grid.columns };
         let Some(names) = template.subgrid.take() else { continue };
-        grid.inherited_tracks[axis] = true;
+        grid.inherited_tracks[own] = true;
+        is_bound[axis] = true;
         let span = &item.place[axis];
         let count = span.len();
-        if axis == 0 {
+        if own == 0 {
             grid.areas.rows = grid.areas.rows.min(count);
         } else {
             grid.areas.columns = grid.areas.columns.min(count);
         }
         for area in &mut grid.areas.named {
-            let lines = if axis == 0 { &mut area.rows } else { &mut area.columns };
+            let lines = if own == 0 { &mut area.rows } else { &mut area.columns };
             *lines = lines.map(|line| line.min(count));
         }
         let [before, after] = sides[axis].map(|(margin, edge)| edge + margin.resolve(width).unwrap_or(0.0));
         let (before, after) = if axis == 1 && item.rtl { (after, before) } else { (before, after) };
-        let reverse = axis == 1 && item.rtl != style.rtl;
-        let normal = style.flex.normal_gap[axis];
-        let gap = if axis == 0 { &mut style.flex.row_gap } else { &mut style.flex.column_gap };
+        let reverse = ((axis == 1 && item.rtl) != is_mirrored) != (own == 1 && rtl);
+        let normal = style.flex.normal_gap[own];
+        let gap = if own == 0 { &mut style.flex.row_gap } else { &mut style.flex.column_gap };
         let parent_gap = lanes.gap;
-        grid.subgrid_inset[axis] = if normal { 0.0 } else { (gap.resolve(width) - parent_gap) / 2.0 };
+        grid.subgrid_inset[own] = if normal { 0.0 } else { (gap.resolve(width) - parent_gap) / 2.0 };
         *gap = LengthPercentage::Px(parent_gap);
-        if axis == 0 {
-            let half = grid.subgrid_inset[0];
-            let own = shared.iter().filter(|((_, row), _)| span.contains(row)).map(|((side, row), reach)| {
-                let index = row - span.start;
-                let edge = match side {
-                    0 if index == 0 => before,
-                    1 if index + 1 == count => after,
+        if let Some(shared) = shared {
+            let half = grid.subgrid_inset[own];
+            let inside = shared.iter().filter(|((_, track), _)| span.contains(track));
+            let reaches = inside.map(|((side, track), reach)| {
+                let index = track - span.start;
+                let is_end = (*side == 1) != (axis == 1 && item.rtl);
+                let edge = match is_end {
+                    false if index == 0 => before,
+                    true if index + 1 == count => after,
                     _ => half,
                 };
-                ((*side, index), reach - edge)
+                let side = usize::from((*side == 1) != is_mirrored);
+                ((side, if reverse { count - 1 - index } else { index }), reach - edge)
             });
-            grid.shared_baselines = own.collect();
+            grid.shared_baselines[own] = reaches.collect();
         }
         let mut parts = lanes.lengths(span);
         if let Some(first) = parts.first_mut().and_then(|(lengths, _)| lengths.first_mut()) {
@@ -432,10 +724,26 @@ pub(super) fn inherit(
         }
         template.before = Sections::named(parts.collect(), &names);
     }
+    if shared.is_some() {
+        // It fills those tracks, whatever its sizes and margins say.
+        let fill = |margin: &mut Size| {
+            if *margin == Size::Auto {
+                *margin = Size::Fixed(LengthPercentage::ZERO);
+            }
+        };
+        if is_bound[0] {
+            (style.height, style.min_height, style.max_height) = (Size::Auto, Size::Auto, Size::Auto);
+            fill(&mut style.margin.top);
+            fill(&mut style.margin.bottom);
+        }
+        if is_bound[1] {
+            (style.width, style.min_width, style.max_width) = (Size::Auto, Size::Auto, Size::Auto);
+            fill(&mut style.margin.left);
+            fill(&mut style.margin.right);
+        }
+    }
     let mut bound = item.node.with_style(Rc::new(style));
-    if let BoxContent::Turned(inner, _) = &mut bound.content
-        && item.node.across().is_none()
-    {
+    if let BoxContent::Turned(inner, _) = &mut bound.content {
         let mut own = (*inner.style).clone();
         own.grid = bound.style.grid.clone();
         own.flex = bound.style.flex.clone();
