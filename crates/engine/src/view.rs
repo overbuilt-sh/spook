@@ -4457,7 +4457,7 @@ impl Embedder for View {
         }
     }
 
-    fn hold(&self, until: Option<Instant>) {
+    fn hold_back(&self, until: Option<Instant>) {
         if self.around.is_some() && self.held.replace(until).is_some() && until.is_none() {
             // It shows now, even if nothing else changed.
             self.drawings.set(self.drawings.get() + 1);

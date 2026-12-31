@@ -847,7 +847,7 @@ pub trait Embedder {
 
     /// The document is not drawn in the one around it while style sheets are
     /// missing, but only until then. `None` ends that.
-    fn hold(&self, _until: Option<std::time::Instant>) {}
+    fn hold_back(&self, _until: Option<std::time::Instant>) {}
 
     /// When something was painted at first, and when text or a picture was.
     fn painted(&self) -> [Option<std::time::Instant>; 2] {

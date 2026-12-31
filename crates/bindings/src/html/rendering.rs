@@ -158,7 +158,7 @@ fn block(cx: &Cx, window: &Window, node: NodeId, blocker: Blocker, is_new: bool)
         blockers.retain(|(known, _)| *known != node);
         blockers.push((node, blocker));
         if blocker == Blocker::Sheet {
-            window.view.hold(Some(rendering.latest()));
+            window.view.hold_back(Some(rendering.latest()));
         }
     }
 }
@@ -288,7 +288,7 @@ pub fn begin(world: &World, windows: Vec<Rc<Window>>) -> Vec<Rc<Window>> {
     let windows: Vec<_> = windows.into_iter().filter(is_due).collect();
     for window in &windows {
         if !window.rendering.has_begun() {
-            window.view.hold(None);
+            window.view.hold_back(None);
         }
         window.rendering.begin();
     }
