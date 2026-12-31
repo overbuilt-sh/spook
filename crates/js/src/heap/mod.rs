@@ -458,6 +458,16 @@ impl Heap {
         })
     }
 
+    /// Creates an ordinary object with all values that belong to a shape.
+    #[inline]
+    pub fn new_object_like(&mut self, shape: ShapeId, slots: Slots) -> ObjectId {
+        self.allocated += slots.len() * size_of::<Packed>();
+        self.insert_object(shape, |object| {
+            object.kind = Kind::Ordinary;
+            object.slots = slots;
+        })
+    }
+
     /// Creates an empty array with room for its elements. It is made where it
     /// stays, as the processor waits when parts just written are moved together.
     pub fn new_array(&mut self, prototype: ObjectId, length: u32, room: usize) -> ObjectId {

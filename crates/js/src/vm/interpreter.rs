@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use super::sites::SharedSites;
 use super::*;
-use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
+use crate::compiler::{Cache, Literal, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
 use crate::heap::{ArrayIterator, Atom, Elements, Host, IterationKind, Object, PropertyKey, Slots};
 use crate::numeric::to_int32;
 use crate::syntax::ast::{BinaryOp, MethodKind};
@@ -52,8 +52,6 @@ fn compute_numbers(op: BinaryOp, a: f64, b: f64) -> Packed {
     match op {
         BinaryOp::BitAnd => Packed::number(f64::from(to_int32(a) & to_int32(b))),
         BinaryOp::BitOr => Packed::number(f64::from(to_int32(a) | to_int32(b))),
-        BinaryOp::Mul => Packed::number(a * b),
-        BinaryOp::Div => Packed::number(a / b),
         op if op.is_comparison() => Packed::bool(compare_numbers(op, a, b)),
         op => compute_rarely(op, a, b),
     }
@@ -228,7 +226,12 @@ impl Vm {
             // Registers count from the function on, before `this` and the locals.
             let registers = base - 2;
             let end = base + code.frame_size as usize;
-            self.stack.resize(end, Packed::UNDEFINED);
+            // After a call there mostly is enough already.
+            if self.stack.len() < end {
+                self.stack.resize(end, Packed::UNDEFINED);
+            } else {
+                self.stack.truncate(end);
+            }
             macro_rules! get {
                 ($register:expr) => {
                     self.stack[registers + usize::from($register)]
@@ -255,6 +258,61 @@ impl Vm {
                         }
                         None => continue 'frame,
                     }
+                }};
+            }
+            // Calls the function in a register. Most are closures, which only need a frame.
+            macro_rules! call_register {
+                ($callee:expr, $count:expr) => {{
+                    let first = base + usize::from($callee);
+                    let count = usize::from($count);
+                    self.stack.truncate(first + count);
+                    safe_point!();
+                    if let Some(function) = self.stack[first - 2].as_object() {
+                        frame!().pc = pc;
+                        if self.enter_directly(function, first) {
+                            continue 'frame;
+                        }
+                    }
+                    call_at!(count, Packed::UNDEFINED);
+                }};
+            }
+            // Ends the running function with a result.
+            macro_rules! leave {
+                ($value:expr) => {{
+                    let mut value: Packed = $value;
+                    let frame = frame!();
+                    let (coroutine, caller_realm) = (frame.coroutine, frame.caller_realm);
+                    if frame.is_construct() {
+                        if value.as_object().is_none() {
+                            value = self.stack[base - 1];
+                        }
+                        // The next instance will need as much room.
+                        if let Some(instance) = value.as_object() {
+                            code.instance_slots.set(self.heap[instance].slots.len().min(256) as u32);
+                        }
+                    }
+                    self.realm = caller_realm as u32;
+                    self.frames.leave();
+                    if let Some(coroutine) = coroutine {
+                        self.stack.truncate(base - 2);
+                        let value = value.get();
+                        self.heap.recent.push(value.into());
+                        match self.finish_coroutine(coroutine, Ok(value)) {
+                            Ok(value) => deliver!(value),
+                            Err(error) => {
+                                pending = Some(error);
+                                continue 'frame;
+                            }
+                        }
+                    }
+                    if self.frames.len() <= depth {
+                        self.stack.truncate(base - 2);
+                        return Ok(value);
+                    }
+                    // What is behind it are places for operands of the caller,
+                    // which writes them before it reads them.
+                    self.stack[base - 2] = value;
+                    continue 'frame;
                 }};
             }
             macro_rules! numbers {
@@ -322,6 +380,10 @@ impl Vm {
                 pc += 1;
                 match op {
                     Op::Move { to, from } => set!(to, get!(from)),
+                    Op::MoveTwo { to, first, second } => {
+                        set!(to, get!(first));
+                        set!(to + 1, get!(second));
+                    }
                     Op::Exchange { a, b } => {
                         self.stack.swap(registers + usize::from(a), registers + usize::from(b));
                     }
@@ -483,6 +545,11 @@ impl Vm {
                         let object = self.heap.new_object_with(Some(prototype), Kind::Ordinary, slots);
                         set!(to, Packed::object(object));
                     }
+                    Op::NewObjectFrom { to, first, literal } => {
+                        let first = registers + usize::from(first);
+                        let object = self.object_from(&code.literals[usize::from(literal)], first);
+                        set!(to, Packed::object(object));
+                    }
                     Op::JoinRegisters { to, first, count } => {
                         let first = registers + usize::from(first);
                         let value = check!(self.join_strings(first, usize::from(count)));
@@ -507,11 +574,10 @@ impl Vm {
                     }
 
                     // Calls.
-                    Op::CallAt { callee, count } => {
-                        let count = usize::from(count);
-                        self.stack.truncate(base + usize::from(callee) + count);
-                        safe_point!();
-                        call_at!(count, Packed::UNDEFINED);
+                    Op::CallAt { callee, count } => call_register!(callee, count),
+                    Op::CallFunctionAt { callee, count } => {
+                        set!(callee + 1, Packed::UNDEFINED);
+                        call_register!(callee, count);
                     }
                     Op::NewAt { callee, count } => {
                         let function = get!(callee);
@@ -531,41 +597,8 @@ impl Vm {
                         tail_call!(count);
                         call_at!(count, Packed::UNDEFINED);
                     }
-                    Op::ReturnRegister(value) => {
-                        let mut value = get!(value);
-                        let frame = frame!();
-                        let (coroutine, caller_realm) = (frame.coroutine, frame.caller_realm);
-                        if frame.is_construct() {
-                            if value.as_object().is_none() {
-                                value = self.stack[base - 1];
-                            }
-                            // The next instance will need as much room.
-                            if let Some(instance) = value.as_object() {
-                                code.instance_slots.set(self.heap[instance].slots.len().min(256) as u32);
-                            }
-                        }
-                        self.realm = caller_realm as u32;
-                        self.frames.leave();
-                        if let Some(coroutine) = coroutine {
-                            self.stack.truncate(base - 2);
-                            let value = value.get();
-                            self.heap.recent.push(value.into());
-                            match self.finish_coroutine(coroutine, Ok(value)) {
-                                Ok(value) => deliver!(value),
-                                Err(error) => {
-                                    pending = Some(error);
-                                    continue 'frame;
-                                }
-                            }
-                        }
-                        if self.frames.len() <= depth {
-                            self.stack.truncate(base - 2);
-                            return Ok(value);
-                        }
-                        self.stack[base - 2] = value;
-                        self.stack.truncate(base - 1);
-                        continue 'frame;
-                    }
+                    Op::ReturnRegister(value) => leave!(get!(value)),
+                    Op::ReturnConstant(index) => leave!(code.constants[index as usize]),
 
                     // Operators.
                     Op::NotRegister { to, from } => {
@@ -650,6 +683,15 @@ impl Vm {
                     Op::MulRegisters { to, left, right } => {
                         numbers!(to, get!(left), get!(right), *, Self::multiply_values);
                     }
+                    Op::MulConstant { to, left, constant } => {
+                        numbers!(to, get!(left), constant!(constant), *, Self::multiply_values);
+                    }
+                    Op::DivRegisters { to, left, right } => {
+                        numbers!(to, get!(left), get!(right), /, Self::divide_values);
+                    }
+                    Op::DivConstant { to, left, constant } => {
+                        numbers!(to, get!(left), constant!(constant), /, Self::divide_values);
+                    }
                     Op::Compute { op, to, left, right } => compute!(op, to, get!(left), get!(right)),
                     Op::ComputeConstant { op, to, left, constant } => {
                         compute!(op, to, get!(left), constant!(constant));
@@ -691,6 +733,24 @@ impl Vm {
                     }
                     Op::JumpIfConstant { op, when, left, constant } => {
                         jump_if!(op, when, get!(left), constant!(constant));
+                    }
+                    Op::JumpIfSame { when, left, right } => {
+                        take_jump!(self.is_same(get!(left), get!(right)) == when);
+                    }
+                    Op::JumpIfSameConstant { when, left, constant } => {
+                        take_jump!(self.is_same(get!(left), constant!(constant)) == when);
+                    }
+                    Op::JumpIfLess { when, left, right } => {
+                        jump_if!(BinaryOp::Lt, when, get!(left), get!(right));
+                    }
+                    Op::JumpIfNamed { when, object, site } => {
+                        let site = &code.sites[usize::from(site)];
+                        let object = get!(object);
+                        let value = match self.cached_get(object, site) {
+                            Some(value) => value,
+                            None => check!(self.get_at_site(object.get(), site)).into(),
+                        };
+                        take_jump!(self.is_truthy(value) == when);
                     }
                     Op::Step { slot, to } => {
                         let at = base + usize::from(slot);
@@ -756,12 +816,28 @@ impl Vm {
         self.arithmetic(BinaryOp::Mul, left, right)
     }
 
+    fn divide_values(&mut self, left: Value, right: Value) -> JsResult {
+        self.arithmetic(BinaryOp::Div, left, right)
+    }
+
     #[inline(always)]
     pub(crate) fn is_truthy(&self, value: Packed) -> bool {
         match value {
             Packed::TRUE => true,
             Packed::FALSE | Packed::UNDEFINED | Packed::NULL => false,
-            value => self.to_boolean(value.get()),
+            value => match value.as_object() {
+                Some(object) => !self.heap.is_undetectable(object),
+                None => self.to_boolean(value.get()),
+            },
+        }
+    }
+
+    /// `===`, which neither NaN nor zeros with different signs decide by their bits.
+    #[inline(always)]
+    fn is_same(&mut self, left: Packed, right: Packed) -> bool {
+        match (left.as_number(), right.as_number()) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.packed_equal(left, right),
         }
     }
 
@@ -1124,6 +1200,36 @@ impl Vm {
             return self.throw_type(&format!("Cannot create property '{name}' on {what}"));
         }
         Ok(())
+    }
+
+    /// Makes the object of a literal from the values from `first` on the stack on.
+    #[inline]
+    fn object_from(&mut self, literal: &Literal, first: usize) -> ObjectId {
+        let prototype = self.intrinsics().object_prototype;
+        if let Some((known, shape)) = literal.made.get()
+            && known == prototype
+            // The collector frees shapes that no object has.
+            && self.heap.shapes.contains(shape)
+        {
+            let slots = Slots::from(&self.stack[first..first + literal.keys.len()]);
+            return self.heap.new_object_like(shape, slots);
+        }
+        self.first_object_from(literal, first, prototype)
+    }
+
+    #[inline(never)]
+    fn first_object_from(&mut self, literal: &Literal, first: usize, prototype: ObjectId) -> ObjectId {
+        let slots = Slots::with_capacity(literal.keys.len());
+        let object = self.heap.new_object_with(Some(prototype), Kind::Ordinary, slots);
+        for (at, key) in literal.keys.iter().enumerate() {
+            let value = self.stack[first + at].get();
+            self.heap.add_property(object, *key, value, Flags::ALL);
+        }
+        let shape = self.heap[object].shape;
+        if self.heap.shapes[shape].is_shared {
+            literal.made.set(Some((prototype, shape)));
+        }
+        object
     }
 
     pub(super) fn define_field(&mut self, object: Packed, site: &Site, value: Packed) {

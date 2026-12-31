@@ -14,6 +14,9 @@ fn has_spread(arguments: &[Element]) -> bool {
     arguments.iter().any(|a| matches!(a, Element::Spread(_)))
 }
 
+/// Larger literals get their properties one by one, so that the frame stays small.
+const MOST_FIELDS: usize = 16;
+
 /// How many pieces of a template are on the stack before they are joined.
 const MOST_PIECES: u32 = 32;
 
@@ -747,6 +750,9 @@ impl Compiler<'_> {
     }
 
     fn object(&mut self, properties: &[Property]) -> Result<()> {
+        if self.plain_object(properties)? {
+            return Ok(());
+        }
         self.emit(Op::NewObject(room_for(properties.len())));
         for property in properties {
             match property {
@@ -784,6 +790,34 @@ impl Compiler<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Compiles a literal of a few different names with values, whose object can
+    /// be made at once when all values are there. Says whether it is one.
+    fn plain_object(&mut self, properties: &[Property]) -> Result<bool> {
+        let literal = self.unit.literals.len();
+        let Ok(index) = u16::try_from(literal) else { return Ok(false) };
+        if properties.is_empty() || properties.len() > MOST_FIELDS {
+            return Ok(false);
+        }
+        let mut fields: Vec<(Name, ExprId)> = Vec::with_capacity(properties.len());
+        for property in properties {
+            let Property::Value { name: PropertyName::Static(name), value, .. } = property else {
+                return Ok(false);
+            };
+            if fields.iter().any(|(known, _)| known == name) || self.text(*name).as_index().is_some() {
+                return Ok(false);
+            }
+            fields.push((*name, *value));
+        }
+        let keys = fields.iter().map(|(name, _)| self.atom(*name)).collect();
+        // Those in the values come after it.
+        self.unit.literals.push(Literal { keys, made: Cell::default() });
+        for (name, value) in &fields {
+            self.named_expr(*value, NameHint::Static(*name))?;
+        }
+        self.emit(Op::NewObjectOf { count: fields.len() as u16, literal: index });
+        Ok(true)
     }
 
     /// Pushes a property key, evaluating it if it is computed.

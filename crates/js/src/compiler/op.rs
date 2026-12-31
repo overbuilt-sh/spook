@@ -146,6 +146,11 @@ pub enum Op {
 
     /// With room for this many properties.
     NewObject(u16),
+    /// `value... -> object`, with the names of a literal.
+    NewObjectOf {
+        count: u16,
+        literal: u16,
+    },
     /// With room for this many elements.
     NewArray(u16),
     /// `object value -> object`
@@ -397,6 +402,12 @@ pub enum Op {
         to: u16,
         from: u16,
     },
+    /// Copies one register to `to`, and then another one to that after it.
+    MoveTwo {
+        to: u16,
+        first: u16,
+        second: u16,
+    },
     Exchange {
         a: u16,
         b: u16,
@@ -499,6 +510,12 @@ pub enum Op {
         to: u16,
         count: u16,
     },
+    /// Makes the object of a literal from the values from `first` on.
+    NewObjectFrom {
+        to: u16,
+        first: u16,
+        literal: u16,
+    },
     /// Joins the strings in as many registers.
     JoinRegisters {
         to: u16,
@@ -529,6 +546,11 @@ pub enum Op {
         callee: u16,
         count: u16,
     },
+    /// The same with undefined for `this`, which nobody has put there yet.
+    CallFunctionAt {
+        callee: u16,
+        count: u16,
+    },
     TailCallAt {
         callee: u16,
         count: u16,
@@ -538,6 +560,7 @@ pub enum Op {
         count: u16,
     },
     ReturnRegister(u16),
+    ReturnConstant(u32),
 
     NotRegister {
         to: u16,
@@ -589,6 +612,21 @@ pub enum Op {
         to: u16,
         left: u16,
         right: u16,
+    },
+    DivRegisters {
+        to: u16,
+        left: u16,
+        right: u16,
+    },
+    MulConstant {
+        to: u16,
+        left: u16,
+        constant: u16,
+    },
+    DivConstant {
+        to: u16,
+        left: u16,
+        constant: u16,
     },
     AddConstant {
         to: u16,
@@ -650,6 +688,29 @@ pub enum Op {
         when: bool,
         left: u16,
         constant: u16,
+    },
+    /// The same for `===`, and by numbers mostly for `<`, which are by far the
+    /// most common.
+    JumpIfSame {
+        when: bool,
+        left: u16,
+        right: u16,
+    },
+    JumpIfSameConstant {
+        when: bool,
+        left: u16,
+        constant: u16,
+    },
+    JumpIfLess {
+        when: bool,
+        left: u16,
+        right: u16,
+    },
+    /// The same if a property of an object is true or not.
+    JumpIfNamed {
+        when: bool,
+        object: u16,
+        site: u16,
     },
     /// Loads the next value of an iterator and skips the next instruction, a
     /// jump. Without a value it goes on with that.
@@ -717,6 +778,7 @@ impl Op {
             | Self::LoadArgument { to, .. }
             | Self::GetPrivateTo { to, .. }
             | Self::NewObjectTo { to, .. }
+            | Self::NewObjectFrom { to, .. }
             | Self::JoinRegisters { to, .. }
             | Self::NewArrayTo { to, .. }
             | Self::NewFunction { to, .. }
@@ -732,6 +794,9 @@ impl Op {
             | Self::AddRegisters { to, .. }
             | Self::SubRegisters { to, .. }
             | Self::MulRegisters { to, .. }
+            | Self::DivRegisters { to, .. }
+            | Self::MulConstant { to, .. }
+            | Self::DivConstant { to, .. }
             | Self::AddConstant { to, .. }
             | Self::SubConstant { to, .. }
             | Self::Compute { to, .. }

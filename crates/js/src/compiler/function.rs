@@ -371,6 +371,7 @@ impl Compiler<'_> {
             functions: unit.functions,
             environments: unit.environments,
             templates: unit.templates,
+            literals: unit.literals,
             regexps: unit.regexps,
             dynamic: unit.dynamic,
             evals: unit.evals,

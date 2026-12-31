@@ -18,7 +18,7 @@ pub(crate) struct Frames {
 
 impl Frames {
     /// Starts a frame at its first instruction.
-    #[inline]
+    #[inline(always)]
     pub fn enter(
         &mut self,
         code: Rc<Code>,
@@ -38,7 +38,7 @@ impl Frames {
             frame.coroutine = coroutine;
             frame.caller_realm = caller_realm;
         } else {
-            self.frames.push(Frame {
+            self.add(Frame {
                 code,
                 pc: 0,
                 base,
@@ -51,6 +51,12 @@ impl Frames {
             });
         }
         self.count += 1;
+    }
+
+    /// Calls are rarely nested deeper than ever before.
+    #[cold]
+    fn add(&mut self, frame: Frame) {
+        self.frames.push(frame);
     }
 
     /// Ends the topmost frame.

@@ -66,9 +66,21 @@ impl Vm {
     }
 
     fn call_trap(&mut self, trap: &Trap, arguments: &[Value]) -> JsResult {
-        let mut all = vec![trap.target.into()];
-        all.extend(arguments);
-        self.call(trap.function, trap.handler, &all)
+        let mut all = [Value::Undefined; 4];
+        all[0] = trap.target.into();
+        // No trap gets more than three things besides the target.
+        all[1..=arguments.len()].copy_from_slice(arguments);
+        self.call(trap.function, trap.handler, &all[..=arguments.len()])
+    }
+
+    /// Whether a trap can say what it wants about a property of the target, as
+    /// that is not there or can still change.
+    fn is_free(&self, target: ObjectId, key: PropertyKey) -> bool {
+        let PropertyKey::Atom(name) = key else { return false };
+        // Arrays and strings have a length that is not in their shape.
+        name != self.names.length
+            && self.heap[target].has_only_usual_names()
+            && self.heap.find_property(target, name).is_none_or(|(_, flags)| flags.configurable())
     }
 
     fn call_trap_for_bool(&mut self, trap: &Trap, arguments: &[Value]) -> JsResult<bool> {
@@ -226,6 +238,9 @@ impl Vm {
         }
         let key_value = self.heap.key_value(key);
         let result = self.call_trap(&trap, &[key_value, receiver])?;
+        if self.is_free(trap.target, key) {
+            return Ok(result);
+        }
         if let Some(property) = self.get_own_property(trap.target, key)?
             && !property.flags.configurable()
         {
@@ -255,6 +270,9 @@ impl Vm {
         let key_value = self.heap.key_value(key);
         if !self.call_trap_for_bool(&trap, &[key_value, value, receiver])? {
             return Ok(false);
+        }
+        if self.is_free(trap.target, key) {
+            return Ok(true);
         }
         if let Some(property) = self.get_own_property(trap.target, key)?
             && !property.flags.configurable()

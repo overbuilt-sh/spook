@@ -774,6 +774,237 @@ fn large_switches_find_the_first_equal_case() {
 }
 
 #[test]
+fn traps_are_held_to_what_their_target_has() {
+    let fixed = "const t = {}; Object.defineProperty(t, 'a', { value: 1 }); t.b = 2;";
+    check(&[
+        (
+            &format!(
+                "{fixed} const p = new Proxy(t, {{ get: (t, k, r) => k === 'a' ? 1 : [k, r === p].join() }}); [p.a, p.b, p.c]"
+            ),
+            "1,b,true,c,true",
+        ),
+        (
+            &format!("{fixed} new Proxy(t, {{ get: () => 5 }}).a"),
+            "throws TypeError: 'get' on proxy: the trap result for property 'a' is inconsistent with the target",
+        ),
+        // What the trap itself does to the target counts.
+        (
+            "new Proxy({}, { get(t, k) { Object.defineProperty(t, k, { value: 1, configurable: false }); return 2 } }).a",
+            "throws TypeError: 'get' on proxy: the trap result for property 'a' is inconsistent with the target",
+        ),
+        (
+            &format!(
+                "{fixed} 'use strict'; const p = new Proxy(t, {{ set: () => true }}); p.b = 5; p.c = 6; [t.b, t.c, Reflect.set(p, 'b', 1)]"
+            ),
+            "2,,true",
+        ),
+        (
+            &format!("{fixed} new Proxy(t, {{ set: () => true }}).a = 5"),
+            "throws TypeError: 'set' on proxy: the trap result for property 'a' is inconsistent with the target",
+        ),
+        (
+            "new Proxy([1, 2], { get: () => 7 }).length",
+            "throws TypeError: 'get' on proxy: the trap result for property 'length' is inconsistent with the target",
+        ),
+        (
+            "const p = new Proxy([1, 2], { get: (t, k) => k === 'length' ? t.length : k }); [p.length, p[0], p[5]]",
+            "2,0,5",
+        ),
+        (
+            "const p = new Proxy(new Proxy({ a: 1 }, { get: (t, k) => t[k] + 1 }), { get: (t, k) => t[k] + 1 }); p.a",
+            "3",
+        ),
+    ]);
+}
+
+#[test]
+fn instances_get_the_prototype_of_the_moment() {
+    check(&[
+        ("function F() {} const a = new F, old = F.prototype; F.prototype = { x: 1 }; const b = new F; F.prototype = 5; const c = new F;
+          [a instanceof Object, Object.getPrototypeOf(a) === old, b.x, Object.getPrototypeOf(c) === Object.prototype]", "true,true,1,true"),
+        ("class A {} class B extends A {} const make = C => new C; [A, B, A, B].map(C => Object.getPrototypeOf(make(C)) === C.prototype)",
+            "true,true,true,true"),
+        ("class A { constructor() { this.t = new.target.name } } function N() {} N.prototype = null;
+          const o = Reflect.construct(A, [], N); [o.t, Object.getPrototypeOf(o) === Object.prototype]", "N,true"),
+        ("let n = 0; const P = new Proxy(function () {}, { get(t, k) { if (k === 'prototype') n++; return t[k] } }); new P; new P; n", "2"),
+        ("let n = 0; const f = function () {}.bind(); Object.defineProperty(f, 'prototype', { get() { n++; return Array.prototype } });
+          const o = [1, 2].map(() => Reflect.construct(Object, [], f)); [n, o.every(o => o instanceof Array)]", "2,true"),
+    ]);
+}
+
+#[test]
+fn products_and_quotients() {
+    check(&[
+        (
+            "const f = x => [x * 2, x / 2, x * x, x / x, 6 / x].join(); [3, '4', null, true, [8], 'a', { valueOf: () => 2 }].map(f).join(' ')",
+            "6,1.5,9,1,2 8,2,16,1,1.5 0,0,0,NaN,Infinity 2,0.5,1,1,6 16,4,64,1,0.75 NaN,NaN,NaN,NaN,NaN 4,1,4,1,3",
+        ),
+        (
+            "const f = x => x / 0, g = x => x * -0; [f(1), f(-1), f(0), 1 / g(1), 1 / g(-1), 1 / (0 / -5)]",
+            "Infinity,-Infinity,NaN,-Infinity,Infinity,-Infinity",
+        ),
+        ("const f = (a, b) => [a * b, a / b, a * 3n, a / 2n].join(); f(7n, 2n)", "14,3,21,3"),
+        ("const f = a => a * 2; try { f(1n) } catch (e) { e.name }", "TypeError"),
+        ("const f = a => a / 0n; try { f(1n) } catch (e) { e.name }", "RangeError"),
+        (
+            "const log = [], o = n => ({ valueOf() { log.push(n); return n } }); [o(6) / o(3), o(2) * o(4), log]",
+            "2,8,6,3,2,4",
+        ),
+    ]);
+}
+
+#[test]
+fn literals_make_objects() {
+    check(&[
+        (
+            "const log = [], see = v => (log.push(v), v);
+             const f = i => ({ b: see(i), a: see(i + 1), 'c d': see(i + 2), e: { b: see(i + 3) } });
+             [JSON.stringify(f(1)), JSON.stringify(f(5)), log].join()",
+            r#"{"b":1,"a":2,"c d":3,"e":{"b":4}},{"b":5,"a":6,"c d":7,"e":{"b":8}},1,2,3,4,5,6,7,8"#,
+        ),
+        // Each object is one of its own.
+        ("const f = () => ({ a: 1, b: 2 }); const x = f(), y = f(); x.a = 5; delete x.b; x.c = 3; [JSON.stringify([x, y, f()])].join()",
+            r#"[{"a":5,"c":3},{"a":1,"b":2},{"a":1,"b":2}]"#),
+        ("const f = () => ({ a: 1, b: 2 }); const x = Object.freeze(f()); [Object.isFrozen(x), Object.isFrozen(f()), Object.isExtensible(f())]",
+            "true,false,true"),
+        ("Object.getOwnPropertyNames({ b: 1, 2: 2, a: 3, 1: 4 }).join('')", "12ba"),
+        ("JSON.stringify([{ a: 1, b: 2, a: 3 }, { a: 1, get a() { return 2 } }, { a: 1, ['a']: 4 }])",
+            r#"[{"a":3,"b":2},{"a":2},{"a":4}]"#),
+        ("const { f, g, C, h } = { f: () => 1, g: function () {}, C: class {}, h: (() => 1) }; [f.name, g.name, C.name, h.name]", "f,g,C,h"),
+        // Setters of what it inherits from do not see it, nor does its prototype change.
+        ("Object.defineProperty(Object.prototype, 'k', { set() { throw 1 }, configurable: true });
+          const o = { k: 1, l: 2 }; delete Object.prototype.k; [o.k, Object.hasOwn(o, 'k')]", "1,true"),
+        ("const __proto__ = null, o = { a: 1, __proto__ }, p = { a: 1, __proto__: null };
+          [Object.getPrototypeOf(o) === Object.prototype, Object.hasOwn(o, '__proto__'), Object.getPrototypeOf(p)]", "true,true,"),
+        ("const f = x => { try { return { a: 1, b: x.y } } catch (e) { return { a: e.name } } }; [f({ y: 2 }).b, f().a]", "2,TypeError"),
+        ("function* g() { return { a: yield 1, b: yield 2 } } const i = g(); i.next(); i.next('x'); JSON.stringify(i.next('y').value)",
+            r#"{"a":"x","b":"y"}"#),
+        ("(async () => JSON.stringify({ a: await 1, b: await 2, c: [await 3] }))()", r#"{"a":1,"b":2,"c":[3]}"#),
+        ("const f = n => ({ n, inner: n ? f(n - 1) : null }); JSON.stringify(f(2))",
+            r#"{"n":2,"inner":{"n":1,"inner":{"n":0,"inner":null}}}"#),
+        ("const o = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }; o.g = 7; Object.values(o).join('')", "1234567"),
+    ]);
+}
+
+#[test]
+fn literals_make_objects_while_garbage_is_collected() {
+    let source = "const f = i => ({ id: i, text: 'x' + i, inner: { list: [i, 'y' + i] } });
+        let all = []; for (let i = 0; i < 40; i++) { all.push(f(i)); if (i % 9 === 0) all = all.slice(-3) }
+        JSON.stringify(all.slice(-1))";
+    for stress_gc in [1, 2, 3] {
+        let limits = spook_js::Limits { stress_gc, ..spook_js::Limits::default() };
+        let mut vm = spook_js::Vm::new(Box::new(spook_js::NoHooks), limits);
+        assert_eq!(
+            common::run_in(&mut vm, source),
+            r#"[{"id":39,"text":"x39","inner":{"list":[39,"y39"]}}]"#,
+            "{stress_gc}"
+        );
+    }
+}
+
+#[test]
+fn conditions_look_at_properties() {
+    let values = "[0, -0, NaN, 1, '', 'a', null, undefined, false, true, 0n, 1n, {}, [], Symbol()]";
+    let yes = "false,false,false,true,false,true,false,false,false,true,false,true,true,true,true";
+    let no = "true,true,true,false,true,false,true,true,true,false,true,false,false,false,false";
+    let by = |body: &str| format!("{values}.map(a => {{ const o = {{ a, b: 1 }}; {body} }}).join()");
+    check(&[
+        (&by("if (o.a) return true; return false"), yes),
+        (&by("if (!o.a) return true; return false"), no),
+        (&by("if (o.b && o.a) return true; else return false"), yes),
+        (&by("if (!(o.missing || o.a)) return true; else return false"), no),
+        (&by("return [5].concat(o.a ? true : false)[1]"), yes),
+        (&by("for (; !o.a; ) { return true } return false"), no),
+        (&by("while (o.a) return true; return false"), yes),
+        ("let n = 0; const o = { get a() { return ++n > 2 } }; while (!o.a); n", "3"),
+        ("let n = 3; const o = { get length() { return n-- } }; let k = 0; while (o.length) k++; k", "3"),
+        (
+            "const f = x => { if (x.length) return 1; return 0 }; [f('a'), f(''), f([]), f([1]), f(5), f({ length: 1 })]",
+            "1,0,0,1,0,1",
+        ),
+        (
+            "function A() {} A.prototype.a = 1; const f = o => { if (o.a) return 1; return 0 };
+          [f(new A), f(new A), (A.prototype.a = 0, f(new A)), (delete A.prototype.a, f(new A)), f({ a: 2 })]",
+            "1,1,0,0,1",
+        ),
+        (
+            "const f = o => { if (o.a.b) return 1; return 0 }; try { f({}) } catch (e) { e.message }",
+            "Cannot read properties of undefined (reading 'b')",
+        ),
+        (
+            "try { (o => { if (o.a) return 1 })(null) } catch (e) { e.message }",
+            "Cannot read properties of null (reading 'a')",
+        ),
+        (
+            "const f = o => { try { if (o.a) return 1 } catch { return 2 } finally { if (o) return 3 } return 4 }; [f(null), f({})]",
+            "2,3",
+        ),
+    ]);
+}
+
+#[test]
+fn conditions_compare_values() {
+    // Each comparison as a condition, by hand and as a value.
+    let source = "
+        const object = {}, symbol = Symbol(), big = 10n ** 20n;
+        const values = [0, -0, 1, NaN, '', 'a', 'a' + '', '1', null, undefined, false, true, object, symbol, 1n, big, 10n ** 20n];
+        let wrong = 0, equal = 0;
+        for (const a of values) for (const b of values) {
+            const same = (a, b) => typeof a === typeof b && (Object.is(a, b) || (a === 0 && b === 0)) && !Object.is(a, NaN);
+            const results = [];
+            if (a === b) results.push(1); else results.push(0);
+            if (a !== b) results.push(0); else results.push(1);
+            if (!(a === b)) results.push(0); else results.push(1);
+            results.push(a === b ? 1 : 0, Number(a === b), Number(!(a !== b)));
+            const expected = Number(same(a, b));
+            equal += expected;
+            if (results.some(result => result !== expected)) wrong++;
+        }
+        const constants = values.map(v => {
+            const out = [];
+            if (v === 0) out.push('zero');
+            if (v !== null) out.push('some');
+            if (v === undefined) out.push('undefined');
+            if (v === 'a') out.push('a');
+            if (v !== true && v === false) out.push('false');
+            if (v === 1n) out.push('big');
+            return out.join('+');
+        });
+        let less = '';
+        for (const [a, b] of [[1, 2], [2, 1], [1, 1], [NaN, 1], [1, NaN], [-0, 0], ['a', 'b'], ['b', 'a'], ['2', 10], [1n, 2], [null, 1], [undefined, 1]]) {
+            if (a < b) less += 1; else less += 0;
+            if (!(a < b)) less += 'n'; else less += 'y';
+        }
+        [wrong, equal, constants.join(), less].join(' ')";
+    let expected = "0 22 zero+some,zero+some,some,some,some,some+a,some+a,some,,some+undefined,some+false,some,some,some,some+big,some,some \
+         1y0n0n0n0n0n1y0n1y1y1y0n";
+    check(&[(source, expected)]);
+}
+
+#[test]
+fn calls_give_functions_what_they_expect() {
+    check(&[
+        // Too few arguments, too many, and what earlier calls left behind.
+        (
+            "function f(a, b) { var c, d; const seen = [a, b, c, d].join(); [a, b, c, d] = [1, 2, 3, 4]; return seen }
+             [f(5, 6, 7, 8), f(9), f(), [f(5, 6, 7, 8), f(9), f()]].join(' ')",
+            "5,6,, 9,,, ,,, 5,6,,,9,,,,,,,",
+        ),
+        ("function f() { return typeof this } function g() { 'use strict'; return typeof this } [f(), g()]", "object,undefined"),
+        ("function f() { 'use strict'; return this } [f.call(1), f(), { f }.f() === f()]", "1,,false"),
+        ("function f(...rest) { return rest.length } [f(), f(1, 2), Math.max(1, f(1, 2, 3))]", "0,2,3"),
+        ("let n = 0; const g = () => ++n, f = (a, b, c) => [c, b, a].join(); f(g(), g(), g())", "3,2,1"),
+        ("let a = 1, b = 2; const f = (...all) => all.join(); f(b, a, a, b, 5, 'x', b)", "2,1,1,2,5,x,2"),
+        ("const f = (a, b) => a + b, g = x => f(x, f(x, x)); let y = 4; g(y) + f(y, y = 1)", "17"),
+        ("const f = n => { if (n) return f(n - 1) + 1; return 0 }; f(500)", "500"),
+        ("const f = () => { return }, g = () => {}, h = () => false, i = () => -0; [f(), g(), h(), 1 / i()]", ",,false,-Infinity"),
+        ("function F() { this.x = 1; return null } function G() { return 5 } [new F().x, typeof new G()]", "1,object"),
+        ("let x; x()", "throws TypeError: undefined is not a function"),
+        ("(function () { 'use strict'; const o = {}; o.f(1) })()", "throws TypeError: undefined is not a function"),
+    ]);
+}
+
+#[test]
 fn errors_in_functions_end_the_loops_around() {
     for source in ["for (;;) (function () { ) })", "while (1) x => { ) }", "do ({ m() { ) } }); while (1)"] {
         assert!(common::run(source).starts_with("throws SyntaxError"), "{source}");

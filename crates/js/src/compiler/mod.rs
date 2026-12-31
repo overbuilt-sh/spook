@@ -20,8 +20,8 @@ use std::rc::Rc;
 
 use code::Origin;
 pub use code::{
-    Cache, Code, Dynamic, EvalContext, FunctionInfo, GlobalDeclarations, LazyCode, Place, Program, Site,
-    Source, Template,
+    Cache, Code, Dynamic, EvalContext, FunctionInfo, GlobalDeclarations, LazyCode, Literal, Place, Program,
+    Site, Source, Template,
 };
 pub use op::*;
 pub use switch::Switch;
@@ -106,6 +106,7 @@ struct Unit {
     functions: Vec<Rc<LazyCode>>,
     environments: Vec<Vec<Packed>>,
     templates: Vec<Template>,
+    literals: Vec<Literal>,
     regexps: Vec<(JsString, JsString, Rc<crate::regexp::Program>)>,
     dynamic: Vec<code::Dynamic>,
     evals: Vec<EvalContext>,

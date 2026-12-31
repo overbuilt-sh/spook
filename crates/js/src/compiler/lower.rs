@@ -68,6 +68,8 @@ struct Lowering<'a> {
     cut: Option<usize>,
     /// The instruction that put the topmost value into its home, if it is the last one.
     definition: Option<usize>,
+    /// The last copy to a home, which the next one can become a part of.
+    last_move: Option<usize>,
     has_failed: bool,
 }
 
@@ -88,6 +90,7 @@ pub fn lower(code: &mut Code) -> Result<(), ()> {
         heights: vec![None; old.len() + 1],
         cut: None,
         definition: None,
+        last_move: None,
         has_failed: false,
         old: &old,
         switches: &code.switches,
@@ -118,6 +121,7 @@ pub fn lower(code: &mut Code) -> Result<(), ()> {
                 is_reachable = true;
             }
             lowering.definition = None;
+            lowering.last_move = None;
         }
         new_index[at] = lowering.ops.len() as u32;
         next += 1;
@@ -208,15 +212,26 @@ impl Lowering<'_> {
     }
 
     fn move_to(&mut self, register: u16, entry: Entry) {
+        self.definition = None;
+        if let Entry::Register(second) = entry {
+            if let Some(at) = self.last_move.take().filter(|at| *at + 1 == self.ops.len())
+                && let Op::Move { to, from: first } = self.ops[at]
+                && to.checked_add(1) == Some(register)
+            {
+                self.ops[at] = Op::MoveTwo { to, first, second };
+                return;
+            }
+            self.emit_on_registers(Op::Move { to: register, from: second });
+            self.last_move = Some(self.ops.len() - 1);
+            return;
+        }
         self.emit_on_registers(match entry {
-            Entry::Home => unreachable!("the caller knows which register that is"),
-            Entry::Register(from) => Op::Move { to: register, from },
+            Entry::Home | Entry::Register(_) => unreachable!("the caller knows which register that is"),
             Entry::Constant(index) => match self.constants[index as usize].as_number() {
                 Some(n) if is_small(n) => Op::LoadInt { to: register, value: n as i32 },
                 _ => Op::LoadConstant { to: register, index },
             },
         });
-        self.definition = None;
     }
 
     fn bring_all_home(&mut self) {
@@ -352,6 +367,8 @@ impl Lowering<'_> {
             return self.define(|to| match op {
                 BinaryOp::Add => Op::AddConstant { to, left, constant },
                 BinaryOp::Sub => Op::SubConstant { to, left, constant },
+                BinaryOp::Mul => Op::MulConstant { to, left, constant },
+                BinaryOp::Div => Op::DivConstant { to, left, constant },
                 _ => Op::ComputeConstant { op, to, left, constant },
             });
         }
@@ -361,6 +378,7 @@ impl Lowering<'_> {
             BinaryOp::Add => Op::AddRegisters { to, left, right },
             BinaryOp::Sub => Op::SubRegisters { to, left, right },
             BinaryOp::Mul => Op::MulRegisters { to, left, right },
+            BinaryOp::Div => Op::DivRegisters { to, left, right },
             _ => Op::Compute { op, to, left, right },
         });
     }
@@ -370,8 +388,8 @@ impl Lowering<'_> {
         let constant = self.constant_operand();
         let left = self.operand(1);
         let compare = match constant {
-            Some(constant) => Op::JumpIfConstant { op, when, left, constant },
-            None => Op::JumpIfCompared { op, when, left, right: self.operand(0) },
+            Some(constant) => compare_with_constant(op, when, left, constant),
+            None => compare(op, when, left, self.operand(0)),
         };
         self.drop_entries(2);
         self.jump(compare, target, 0);
@@ -387,12 +405,23 @@ impl Lowering<'_> {
             && self.stack[top] == Entry::Home
             && self.ops[at].result_mut().copied() == Some(self.home(top))
         {
+            // Stays where it is, as errors tell where a property was read.
+            if let Op::GetNamed { object, site, .. } = self.ops[at]
+                && self.stack.iter().all(|entry| *entry == Entry::Home)
+            {
+                self.ops[at] = Op::JumpIfNamed { when, object, site };
+                self.pop();
+                self.record(target as usize, top);
+                self.definition = None;
+                self.emit(Op::Jump(target));
+                return;
+            }
             let compare = match self.ops[at] {
                 Op::Compute { op, left, right, .. } if op.is_comparison() => {
-                    Some(Op::JumpIfCompared { op, when, left, right })
+                    Some(compare(op, when, left, right))
                 }
                 Op::ComputeConstant { op, left, constant, .. } if op.is_comparison() => {
-                    Some(Op::JumpIfConstant { op, when, left, constant })
+                    Some(compare_with_constant(op, when, left, constant))
                 }
                 _ => None,
             };
@@ -604,6 +633,13 @@ impl Lowering<'_> {
             }
 
             Op::NewObject(count) => self.define(|to| Op::NewObjectTo { to, count }),
+            Op::NewObjectOf { count, literal } => {
+                let first = height - usize::from(count);
+                (first..height).for_each(|place| self.bring_home(place));
+                self.drop_entries(usize::from(count));
+                let first = self.home(first);
+                self.define(|to| Op::NewObjectFrom { to, first, literal });
+            }
             Op::JoinStrings(count) => {
                 let first = height - count as usize;
                 (first..height).for_each(|place| self.bring_home(place));
@@ -626,10 +662,18 @@ impl Lowering<'_> {
 
             Op::Call(count) | Op::TailCall(count) | Op::New(count) => {
                 let callee = height - count as usize - 2;
+                // The call itself can see to a `this` that is undefined.
+                let is_function = matches!(op, Op::Call(_))
+                    && matches!(self.stack[callee + 1], Entry::Constant(index)
+                        if self.constants[index as usize].is_undefined());
+                if is_function {
+                    self.stack[callee + 1] = Entry::Home;
+                }
                 (callee..height).for_each(|place| self.bring_home(place));
                 self.drop_entries(count as usize + 2);
                 let (callee, count) = (self.home(callee), count as u16);
                 self.define(|_| match op {
+                    Op::Call(_) if is_function => Op::CallFunctionAt { callee, count },
                     Op::Call(_) => Op::CallAt { callee, count },
                     Op::TailCall(_) => Op::TailCallAt { callee, count },
                     _ => Op::NewAt { callee, count },
@@ -703,8 +747,13 @@ impl Lowering<'_> {
                 self.push(Entry::Home);
             }
             Op::Return => {
-                let value = self.operand(0);
-                self.emit_on_registers(Op::ReturnRegister(value));
+                if let Some(Entry::Constant(index)) = self.stack.last() {
+                    let index = *index;
+                    self.emit_on_registers(Op::ReturnConstant(index));
+                } else {
+                    let value = self.operand(0);
+                    self.emit_on_registers(Op::ReturnRegister(value));
+                }
                 return (false, 0);
             }
             _ => return (self.on_stack(op), 0),
@@ -768,6 +817,24 @@ impl Lowering<'_> {
         self.cut = (!leaves).then_some(self.stack.len());
         self.max_height = self.max_height.max(self.stack.len());
         true
+    }
+}
+
+/// The instruction that jumps if comparing two registers gives `when`.
+fn compare(op: BinaryOp, when: bool, left: u16, right: u16) -> Op {
+    match op {
+        BinaryOp::StrictEq => Op::JumpIfSame { when, left, right },
+        BinaryOp::StrictNe => Op::JumpIfSame { when: !when, left, right },
+        BinaryOp::Lt => Op::JumpIfLess { when, left, right },
+        _ => Op::JumpIfCompared { op, when, left, right },
+    }
+}
+
+fn compare_with_constant(op: BinaryOp, when: bool, left: u16, constant: u16) -> Op {
+    match op {
+        BinaryOp::StrictEq => Op::JumpIfSameConstant { when, left, constant },
+        BinaryOp::StrictNe => Op::JumpIfSameConstant { when: !when, left, constant },
+        _ => Op::JumpIfConstant { op, when, left, constant },
     }
 }
 
