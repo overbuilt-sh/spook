@@ -81,6 +81,7 @@ pub fn computed_style(cx: &mut Cx) -> JsResult {
 
 /// What a computed declaration lists.
 const COMPUTED: &[&str] = &[
+    "accent-color",
     "align-content",
     "align-items",
     "align-self",

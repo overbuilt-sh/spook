@@ -511,7 +511,9 @@ fn inner_text(cx: &mut Cx) -> JsResult {
         let text = cx.world.document.borrow().text(node).map(str::to_owned);
         if let Some(text) = text {
             let parent = cx.world.document.borrow().parent_element(node).unwrap_or(root);
-            if style(cx, parent, "visibility").is_some_and(|v| v != "visible") {
+            if style(cx, parent, "visibility").is_some_and(|v| v != "visible")
+                || cx.view_of(parent).hides(parent)
+            {
                 continue;
             }
             // Between cells and items, white space alone never shows.

@@ -6,6 +6,7 @@ use crate::laid::around;
 use crate::scroll::Tree;
 use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
+use spook_css::color_space::AnyColor;
 use spook_css::{Color, ComputedStyle, Edges, Gauge, LineHeight, TextAlign, image};
 use spook_dom::forms::gauge::{self, Level};
 use spook_dom::forms::range::Slider;
@@ -378,9 +379,10 @@ impl Track {
         if self.radius <= 0.0 {
             return;
         }
+        let accent = |usual| style.accent().unwrap_or(usual);
         let (rail, ink) = match (style.dark, disabled) {
-            (false, false) => (Color::rgb(195, 199, 205), ACCENT),
-            (true, false) => (Color::rgb(100, 105, 113), Color::rgb(100, 174, 255)),
+            (false, false) => (Color::rgb(195, 199, 205), accent(ACCENT)),
+            (true, false) => (Color::rgb(100, 105, 113), accent(Color::rgb(100, 174, 255))),
             (false, true) => (Color::rgb(222, 224, 228), Color::rgb(157, 162, 169)),
             (true, true) => (Color::rgb(72, 76, 82), Color::rgb(133, 139, 146)),
         };
@@ -423,6 +425,7 @@ fn draw_gauge(
         return;
     }
     let ink = match gauge.level() {
+        _ if is_progress && let Some(accent) = style.accent() => accent,
         _ if is_progress && style.dark => Color::rgb(100, 174, 255),
         _ if is_progress => ACCENT,
         Level::Best => Color::rgb(16, 124, 16),
@@ -564,7 +567,9 @@ pub fn draw(
     }
     let is_on = element.is_checked();
     let is_mixed = kind == "checkbox" && element.extra.as_ref().is_some_and(|extra| extra.indeterminate);
-    let mut color = if is_on || is_mixed { ACCENT } else { GRAY };
+    let accent = style.accent();
+    let mut color = if is_on || is_mixed { accent.unwrap_or(ACCENT) } else { GRAY };
+    let mark = accent.map_or(Color::WHITE, |accent| AnyColor::from(accent).contrasting());
     if document.is_disabled(node) {
         color.a = 100;
     }
@@ -585,9 +590,9 @@ pub fn draw(
     }
     let place = [side / 13.0, 0.0, 0.0, side / 13.0, rect.x, rect.y];
     if is_mixed {
-        items.push(line([[3.5, 6.5], [6.5, 6.5], [9.5, 6.5]], Color::WHITE, 2.0, place));
+        items.push(line([[3.5, 6.5], [6.5, 6.5], [9.5, 6.5]], mark, 2.0, place));
     } else if is_filled {
-        items.push(line([[3.0, 6.8], [5.5, 9.2], [10.0, 4.0]], Color::WHITE, 2.0, place));
+        items.push(line([[3.0, 6.8], [5.5, 9.2], [10.0, 4.0]], mark, 2.0, place));
     } else if is_on {
         let inset = side * 0.23;
         let dot = [rect.x + inset, rect.y + inset, rect.width - 2.0 * inset, rect.height - 2.0 * inset];

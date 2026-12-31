@@ -14,7 +14,7 @@ use crate::syntax::{Cursor, Token, tokenize};
 pub struct Measure<'a> {
     /// Leaves only percentages.
     pub length: &'a dyn Fn(&Length) -> LengthPercentage,
-    pub is_dark: bool,
+    pub sides: scheme::Sides,
 }
 
 /// Lengths that are computed already, or say nothing about an element.
@@ -28,6 +28,8 @@ pub struct Needs {
     /// Its font, the direction of its lines or its color scheme.
     pub font: bool,
     pub line: bool,
+    /// Its `accent-color` and with that the color of its text.
+    pub accent: bool,
     /// The same for the root element.
     pub root_font: bool,
     pub root_line: bool,
@@ -36,7 +38,7 @@ pub struct Needs {
 
 impl Needs {
     pub fn of(tokens: &[Token]) -> Self {
-        let mut needs = Self::default();
+        let mut needs = Self { accent: scheme::uses_accent(tokens), ..Self::default() };
         for token in tokens {
             match token {
                 Token::Dimension(_, unit) => match unit.as_str() {
@@ -138,7 +140,7 @@ impl Syntax {
     /// `currents` are the colors of the text.
     pub fn mix(&self, a: &[Token], b: &[Token], currents: [Color; 2], how: How) -> Option<Vec<Token>> {
         let Self::One(all) = self else { return None };
-        let measure = &Measure { length: &absolute_length, is_dark: false };
+        let measure = &Measure { length: &absolute_length, sides: Default::default() };
         // Values of different kinds have nothing between them.
         let own = |tokens| {
             let mut found = all.iter().enumerate();
@@ -245,7 +247,7 @@ impl Kind {
         let sided;
         let mut cursor = value;
         if matches!(self, Self::Color | Self::Image) && scheme::has_two_sides("color", value.tokens()) {
-            sided = scheme::one_side(value.tokens(), measure.is_dark);
+            sided = scheme::one_side(value.tokens(), measure.sides);
             cursor = Cursor::new(&sided);
         }
         let start = cursor;
@@ -448,7 +450,7 @@ mod tests {
             }
             _ => LengthPercentage::ZERO,
         };
-        run(&Measure { length: &length, is_dark: true })
+        run(&Measure { length: &length, sides: scheme::Sides { dark: true, accent: None } })
     }
 
     #[test]

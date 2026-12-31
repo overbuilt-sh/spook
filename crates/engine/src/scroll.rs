@@ -493,9 +493,10 @@ impl Tree {
             };
             if ends.is_some_and(is_beyond) { NOTHING } else { shown }
         };
-        let is_simple = fragment.children.summary().is_simple && fragment.legend().is_none();
+        let summary = fragment.children.summary();
+        let is_simple = summary.is_simple && !summary.has_hollow && fragment.legend().is_none();
         if is_simple {
-            let [left, top, right, bottom] = fragment.children.summary().reach;
+            let [left, top, right, bottom] = summary.reach;
             content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
             if !self.anchors.is_empty() {
                 self.note_anchors(fragment, inside.flow);

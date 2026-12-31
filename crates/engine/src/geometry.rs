@@ -405,8 +405,9 @@ fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
         }
         return;
     }
-    if fragment.children.summary().is_simple {
-        let [_, _, right, bottom] = fragment.children.summary().reach;
+    let inside = fragment.children.summary();
+    if inside.is_simple && !inside.has_hollow {
+        let [_, _, right, bottom] = inside.reach;
         *size = [size[0].max(x + right), size[1].max(y + bottom)];
     } else {
         fragment.children.iter().for_each(|child| reach(child, x, y, size));

@@ -27,6 +27,45 @@ const RED: Color = Color::rgb(255, 0, 0);
 const GREEN: Color = Color::rgb(0, 128, 0);
 
 #[test]
+fn selectors_know_the_namespaces_of_their_sheet() {
+    const HTML: &str = "http://www.w3.org/1999/xhtml";
+    const SVG: &str = "http://www.w3.org/2000/svg";
+    let is_red = |rules: &str, selector: &str| {
+        let css = format!("{rules} {selector} {{ color: red }}");
+        style_of(&css, "<div class=o><svg><a id=t class=c xlink:href=x></a></svg></div>").color == RED
+    };
+    let named = format!(
+        "@namespace h '{HTML}'; @NAMESPACE s url({SVG}); @namespace x url('http://www.w3.org/1999/xlink');"
+    );
+    for selector in
+        ["s|a", "s|*", "h|div s|a", "a", ".c", "[x|href]", "[x|href=x]", ":not(h|a)#t", "[*|href]"]
+    {
+        assert!(is_red(&named, selector), "{selector}");
+    }
+    for selector in ["h|a", "|a", "S|a", "n|a", "a, n|a", "[s|href]", "[href]", "s|div a"] {
+        assert!(!is_red(&named, selector), "{selector}");
+    }
+    let html = format!("@namespace '{HTML}'; @namespace s '{SVG}';");
+    // The default is also for what has no type, but for alternatives.
+    for selector in ["*|a", "s|a", "*|*.c", ".o s|a", "*|*:is(.c)", "*|*:not(a)", "*|*:where(.o .c)"] {
+        assert!(is_red(&html, selector), "{selector}");
+    }
+    for selector in ["a", ".c", "#t", "*|*:is(a)", "*|*:is(*.c)", ":is(.c)", "svg .c"] {
+        assert!(!is_red(&html, selector), "{selector}");
+    }
+    // Other rules come after them, but what is not valid is no rule.
+    let with = |before: &str| is_red(&format!("{before} @namespace s '{SVG}';"), "s|a");
+    for before in ["@import 'x';", "@layer a;", "@nothing {}", "s|a {}", "@namespace s 'x';"] {
+        assert!(with(before), "{before}");
+    }
+    for before in ["p {}", "@media print {}", "@supports (color: red) {}", "@media print {"] {
+        assert!(!with(before), "{before}");
+    }
+    let asks = |selector: &str| is_red(&format!("{named} @supports selector({selector}) {{"), "a");
+    assert!(asks("s|a") && !asks("n|a"));
+}
+
+#[test]
 fn angles_retain_their_dimension_in_calculated_values() {
     for invalid in [
         "abs(0deg)",
@@ -232,11 +271,15 @@ fn only_shapes_with_an_inside_say_how_to_fill_it() {
 }
 
 #[test]
-fn scroll_markers_have_their_side_in_front_of_their_mode() {
+fn scroll_markers_have_a_side_and_a_mode_in_any_order() {
     for text in ["none", "before", "after links", "before tabs"] {
         assert_eq!(value_text("scroll-marker-group", text).as_deref(), Some(text));
     }
-    for wrong in ["links after", "tabs before", "after before", "after links tabs", "after, tabs"] {
+    // <https://drafts.csswg.org/css-overflow-5/#scroll-marker-group-property>
+    for (text, right) in [("links after", "after links"), ("tabs before", "before tabs"), ("tabs", "tabs")] {
+        assert_eq!(value_text("scroll-marker-group", text).as_deref(), Some(right));
+    }
+    for wrong in ["after before", "after links tabs", "links after tabs", "after, tabs"] {
         assert_eq!(value_text("scroll-marker-group", wrong), None, "{wrong}");
     }
 }
@@ -325,8 +368,13 @@ fn colors_in_newer_spaces_mix_in_oklab() {
             assert_eq!(style.mix(property, &from, &to, how), Mixed::Smooth, "{name}: {ends:?}");
             style.value_text(name).unwrap().replace(" 1px 1px 0px 0px", "")
         });
-        texts.sort();
-        assert_eq!(texts[0], texts[4], "{ends:?}");
+        if matches!(how, Add) {
+            // Shadows come after those that are there:
+            // <https://drafts.csswg.org/css-backgrounds/#box-shadow>
+            assert_eq!(texts[4], "color(srgb 0 0 0 / 0.5), rgba(255, 255, 255, 0.25)");
+            texts[4] = texts[0].clone();
+        }
+        assert!(texts.iter().all(|text| *text == texts[0]), "{ends:?}: {texts:?}");
         texts[0].clone()
     };
     use mix::How::{Add, Between};
@@ -382,7 +430,18 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
     for html in
         ["<textarea id=t></textarea>", "<input id=t>", "<button id=t></button>", "<select id=t></select>"]
     {
-        for css in ["", "color: red; padding: 0", "background: revert", "border-radius: revert"] {
+        for css in [
+            "",
+            "color: red; padding: 0",
+            "background: revert",
+            "border-radius: revert",
+            // What is taken back again does not count.
+            "background: red; border-color: red; all: revert",
+            "background: red; } #t#t { background: revert",
+            // Neither does what has nothing to do with the look.
+            "background-repeat: no-repeat",
+            "background-blend-mode: normal",
+        ] {
             // Scripts do not hear of what is only part of the native look.
             assert_eq!((is_round(css, html), radius(css, html).as_str()), (true, "0px"), "{html} {css}");
         }
@@ -395,14 +454,8 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
         assert_eq!(radius("background: red", html), "0px", "{html}");
         assert_eq!(radius("border-color: red !important", html), "0px", "{html}");
         assert_eq!(radius("background: red; border-radius: 6px", html), "6px", "{html}");
-        // What is taken back again does not count.
-        assert_eq!(radius("background: red; border-color: red; all: revert", html), "4px", "{html}");
-        assert_eq!(radius("background: red; } #t#t { background: revert", html), "4px", "{html}");
         assert_eq!(radius("background: red; } #t#t { background: revert-rule", html), "0px", "{html}");
         assert_eq!(radius("all: revert; background: red", html), "0px", "{html}");
-        // Neither does what has nothing to do with the look.
-        assert_eq!(radius("background-repeat: no-repeat", html), "4px", "{html}");
-        assert_eq!(radius("background-blend-mode: normal", html), "4px", "{html}");
     }
     let inline = "<textarea id=t style='background-color: red'></textarea>";
     assert_eq!((is_round("", inline), radius("", inline).as_str()), (false, "0px"));
@@ -1353,6 +1406,58 @@ fn counter_styles() {
     assert_eq!([write("ethiopic-numeric", 100), write("nothing", 3)], ["፻", "3"]);
     assert_eq!(styles.marker(&ListStyle::Named("dice".into()), 1).as_deref(), Some("A)"));
     assert_eq!(styles.marker(&ListStyle::Named("loop".into()), 1).as_deref(), Some("<1. "));
+}
+
+#[test]
+fn counter_styles_that_extend_each_other_extend_decimal() {
+    let css = "@counter-style a{system:extends b;prefix:a}@counter-style b{system:extends c;suffix:b}\
+               @counter-style c{system:extends b;pad:2 c}@counter-style bad{symbols:'x' inherit}\
+               @counter-style marks{system:alphabetic;symbols:a\\301  a\\300;pad:3 o}";
+    let styles = StyleEngine::new([parse_stylesheet(css).into()]).counter_styles(VIEWPORT);
+    let marker = |name: &str| styles.marker(&ListStyle::Named(name.into()), 1).unwrap();
+    assert_eq!(["a", "b", "c", "bad"].map(marker), ["a1b", "1b", "c1. ", "1. "]);
+    assert_eq!(styles.write(&ListStyle::Named("marks".into()), 1), "ooa\u{301}");
+}
+
+#[test]
+fn accent_colors() {
+    let look = |css: &str, names: [&str; 3]| {
+        let css = format!("#p {{ color: #261200 }} {css}");
+        let style = style_of(&css, "<div id=p><div id=t>");
+        names.map(|name| style.value_text(name).unwrap()).join(" ")
+    };
+    let all = ["accent-color", "fill", "background-color"];
+    let uses = "fill: AccentColor; background-color: AccentColorText";
+    assert_eq!(look("#t { accent-color: auto auto }", all), "auto rgb(0, 0, 0) rgba(0, 0, 0, 0)");
+    assert_eq!(look(&format!("#t {{ {uses} }}"), all), "auto rgb(0, 117, 255) rgb(255, 255, 255)");
+    let orange = format!("#p {{ accent-color: orange }} #t {{ {uses} }}");
+    assert_eq!(look(&orange, all), "rgb(255, 165, 0) rgb(255, 165, 0) rgb(0, 0, 0)");
+    // In itself it is that of the parent, which may go by the text there.
+    let nested = |parent: &str, own: &str| {
+        look(
+            &format!("#p {{ accent-color: {parent} }} #t {{ color: red; accent-color: {own}; {uses} }}"),
+            all,
+        )
+    };
+    let brown = "rgb(38, 18, 0) rgb(38, 18, 0) rgb(255, 255, 255)";
+    assert_eq!(nested("currentcolor", "AccentColor"), brown);
+    assert_eq!(nested("#261200", "AccentColor"), brown);
+    assert_eq!(nested("#261200", "AccentColorText"), "rgb(255, 255, 255) rgb(255, 255, 255) rgb(0, 0, 0)");
+    assert_eq!(nested("blue", "currentcolor"), "rgb(255, 0, 0) rgb(255, 0, 0) rgb(0, 0, 0)");
+    // Each going by the other ends at the color of the parent.
+    let circle = format!(
+        "#p {{ accent-color: blue }} #t {{ color: AccentColor; accent-color: currentcolor; {uses} }}"
+    );
+    assert_eq!(
+        look(&circle, ["color", "fill", "accent-color"]),
+        "rgb(38, 18, 0) rgb(38, 18, 0) rgb(38, 18, 0)"
+    );
+    let typed = "@property --c { syntax: '<color>'; inherits: false; initial-value: red }
+        #t { accent-color: lime; --c: AccentColor; fill: var(--c) }";
+    assert_eq!(look(typed, ["--c", "fill", "color"]), "rgb(0, 255, 0) rgb(0, 255, 0) rgb(38, 18, 0)");
+    // Old names of colors know the scheme, too.
+    let dark = "#t { color-scheme: dark; fill: Menu; background-color: WindowText }";
+    assert_eq!(look(dark, all), "auto rgb(18, 18, 18) rgb(255, 255, 255)");
 }
 
 #[test]

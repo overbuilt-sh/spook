@@ -384,7 +384,7 @@ fn matches_compound(compound: &Compound, document: &Tree, id: NodeId) -> bool {
     // The numbers are the same for names that only differ in case.
     let is_tag = || {
         compound.tag.as_ref().is_none_or(|tag| *named(tag, element) == element.name)
-            && (!compound.no_namespace || element.namespace == Namespace::None)
+            && compound.namespace.as_ref().is_none_or(|wanted| *wanted == element.namespace)
     };
     let has_names = match (&compound.names, document.facts(id)) {
         (Some(names), Some(facts)) => names.iter().all(|name| facts.names.contains(name)),
@@ -423,7 +423,7 @@ fn is_only_scope(compound: &Compound, document: &Tree, id: NodeId) -> bool {
 
 fn has_no_features(compound: &Compound) -> bool {
     compound.tag.is_none()
-        && !compound.no_namespace
+        && compound.namespace.is_none()
         && compound.ids.is_empty()
         && compound.classes.is_empty()
         && compound.attributes.is_empty()
@@ -455,9 +455,11 @@ fn matches_host(compound: &Compound, document: &Tree, id: NodeId) -> bool {
 pub(super) fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
     let name = named(&selector.name, element);
     element.attributes.iter().any(|attribute| {
-        let is_named = match (selector.any_namespace, &attribute.namespace) {
-            (_, None) => attribute.name == *name,
-            (any, Some(_)) => any && attribute.local_name() == name,
+        let is_named = match (&selector.namespace, &attribute.namespace) {
+            (None | Some(Namespace::None), None) => attribute.name == *name,
+            (None, Some(_)) => attribute.local_name() == name,
+            (Some(wanted), Some(own)) => wanted.uri() == Some(&**own) && attribute.local_name() == name,
+            (Some(_), None) => false,
         };
         is_named && matches_value(selector, &attribute.value)
     })
@@ -520,6 +522,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
                 .children(id)
                 .all(|c| document.element(c).is_none() && document.text(c).is_none_or(str::is_empty))
         }
+        PseudoClass::HasSlotted => element.is_html("slot") && document.has_slotted(id),
         PseudoClass::Link => matches!(element.name.as_str(), "a" | "area") && element.link().is_some(),
         PseudoClass::OnlyChild => {
             document.note(id, mark::FIRST | mark::LAST);
@@ -735,6 +738,23 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Modal => element.extra.as_ref().is_some_and(|e| e.modal),
         State::Fullscreen => element.extra.as_ref().is_some_and(|e| e.fullscreen),
         State::Open => is_one(&["details", "dialog"]) && element.attr("open").is_some(),
+        State::Playing
+        | State::Paused
+        | State::Seeking
+        | State::Muted
+        | State::Buffering
+        | State::Stalled => {
+            let media = element.media_state();
+            let is_so = match state {
+                State::Playing => media.plays,
+                State::Paused => !media.plays,
+                State::Seeking => media.is_seeking,
+                State::Muted => media.is_muted,
+                State::Buffering => media.is_buffering,
+                _ => media.is_stalled,
+            };
+            is_so && is_one(&["audio", "video"])
+        }
         State::Scope => document.scope.get().map_or_else(|| is_root(document, id), |scope| scope == id),
     }
 }

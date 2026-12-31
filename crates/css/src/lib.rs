@@ -27,9 +27,9 @@ pub use cssom::{
     DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, container_text, current_name,
     declaration_texts, declarations_for, easing_text, feature_families_text, find_sided, font_style,
     font_style_with, import_text, inner_rule_text, is_canvas_filter, is_property, join_sides,
-    keyframe_selector_text, lone_style, media_matches, media_text, page_selector_text, part_names,
-    remove_declaration, rule_text, rule_texts, scope_text, selector_text, share, side_names, unquoted,
-    value_text, write_declarations, write_rule,
+    keyframe_selector_text, lone_style, media_matches, media_text, namespace_rules, namespace_text,
+    page_selector_text, part_names, remove_declaration, rule_text, rule_text_with, rule_texts, scope_text,
+    selector_text, share, side_names, unquoted, value_text, write_declarations, write_rule,
 };
 pub use selectors::{
     PseudoElement, SelectorList, Specificity, Tree as SelectorTree, named_view_pseudo, parse_selector_list,
@@ -44,6 +44,7 @@ pub use typed::{
     number_text, parse_color, parse_numeric_text, parse_transform_list, parse_unparsed, single_ident,
     split_value_list, valid_unit,
 };
+pub use values::counter_style::{counter_descriptor, counter_style_name};
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, Distribute, FlexStyle,
     FlexWrap, Float, FontFamily, FontStyle, FontUnit, Gauge, Language, LengthPercentage, LineHeight,

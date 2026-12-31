@@ -2164,7 +2164,12 @@ impl View {
         let Scrolling { to, behavior, is_relative } = scrolling;
         let to = to.map(|along| along as f32);
         let to = self.aim(node, Aim { from: self.offset(node), to, is_directed: is_relative });
-        self.scroll_to_place(node, to, behavior)
+        let moves = self.scroll_to_place(node, to, behavior);
+        let mut glides = self.glides.borrow_mut();
+        if let Some(glide) = glides.iter_mut().find(|glide| glide.node == node) {
+            glide.is_fixed = !is_relative && glide.seeks.is_none();
+        }
+        moves
     }
 
     /// The destination already accounts for snapping.
@@ -2202,7 +2207,7 @@ impl View {
         let seeks = self.seeking.get();
         match glides.iter_mut().find(|glide| glide.node == node) {
             Some(glide) => {
-                glide.seeks = seeks;
+                (glide.seeks, glide.is_fixed) = (seeks, false);
                 if glide.to == to {
                     return true;
                 }

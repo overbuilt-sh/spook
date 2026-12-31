@@ -70,6 +70,50 @@ fn load(url: Url) -> Page {
 }
 
 #[test]
+fn scripts_change_counter_styles() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<!doctype html><style id=s>@counter-style foo { system: fixed 2; symbols: A 'B' url(c.png);
+           pad: 'x' 3; pad: 1; range: 0 -1; negative: '(' ')' }
+         @counter-style UPPER-ROMAN { system: additive; additive-symbols: 'X' 10, 1 I }
+         @counter-style decimal { symbols: X } @counter-style wide { symbols: W W }</style>
+         <style>span::before { content: counter(list-item, wide) } span { counter-increment: list-item }</style>
+         <span id=t></span>",
+        None,
+    );
+    page.wait();
+    let mut check = |script: &str, wanted: &str| {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(wanted), "{script}");
+    };
+    check(
+        "const [foo, roman, wide] = s.sheet.cssRules; '' + s.sheet.cssRules.length + foo.cssText",
+        "3@counter-style foo { system: fixed 2; symbols: A \"B\" url(\"c.png\"); pad: 3 \"x\"; \
+         negative: \"(\" \")\"; }",
+    );
+    check("[roman.name, roman.additiveSymbols].join()", "upper-roman,10 \"X\", 1 I");
+    // None of these are valid, or fit the rest of the rule.
+    check(
+        "for (const name of ['', '123', 'none', 'Disc']) foo.name = name;
+         for (const system of ['cyclic', 'extends decimal', 'fixed x']) foo.system = system;
+         foo.symbols = ''; foo.symbols = 'default'; foo.pad = '3'; foo.range = '3 1'; foo.prefix = 'a b';
+         roman.additiveSymbols = '1 I, 10 X'; roman.additiveSymbols = '-1 I'; foo.fallback = 'none';
+         [foo.name, foo.system, foo.symbols, foo.pad, foo.range, foo.prefix, foo.fallback].join('|')",
+        "foo|fixed 2|A \"B\" url(\"c.png\")|3 \"x\"|||",
+    );
+    check(
+        "foo.name = 'Lower-Greek'; foo.system = 'FIXED 7'; foo.range = 'INFINITE 1,3 4'; foo.speakAs = 'words';
+         foo.additiveSymbols = '\"a\" 5, 1 b'; foo.fallback = 'Mine';
+         [foo.name, foo.system, foo.range, foo.speakAs, foo.additiveSymbols, foo.fallback].join('|')",
+        "lower-greek|fixed 7|infinite 1, 3 4|words|5 \"a\", 1 b|Mine",
+    );
+    // The page shows it at once.
+    let widths = "const width = () => t.getBoundingClientRect().width, before = width();
+        wide.symbols = '\"WWWW\"'; const after = width(); wide.name = 'other';
+        [before * 3 < after, width() < before].join()";
+    check(widths, "true,true");
+}
+
+#[test]
 fn queries_from_roots_that_are_no_elements_have_no_scope() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html("<div id=h></div>", None);
@@ -905,6 +949,37 @@ fn sheets_stay_the_same_for_other_media() {
     assert_eq!(after("s.textContent = 'p { color: rgb(2, 2, 2) }'"), "2, 2, 2 false");
 }
 
+#[test]
+fn scripts_see_and_change_the_namespaces_of_sheets() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<style id=s media=all>@namespace url(http://www.w3.org/1999/xhtml); @namespace v 'http://www.w3.org/2000/svg';
+         v|a { color: rgb(1, 1, 1) }</style><svg><a id=t></a></svg>",
+        None,
+    );
+    let start =
+        "sheet = s.sheet; rules = sheet.cssRules; look = () => getComputedStyle(t).color.slice(4, -1);
+        fails = f => { try { f(); return 'no' } catch (e) { return e.name } };
+        [first, second, third] = rules;
+        [look(), rules.length, first.type, second instanceof CSSNamespaceRule, first.prefix, second.prefix,
+            second.namespaceURI, second.cssText, third.selectorText].join('|')";
+    let right = "1, 1, 1|3|10|true||v|http://www.w3.org/2000/svg|@namespace v url(\"http://www.w3.org/2000/svg\");|v|a";
+    assert_eq!(page.evaluate(start).as_deref(), Ok(right));
+    let change = "const log = [];
+        third.selectorText = '*|*#t'; log.push(third.selectorText, look());
+        third.selectorText = 'a'; log.push(third.selectorText, look());
+        third.selectorText = 'w|a'; log.push(third.selectorText);
+        sheet.insertRule('v|a { color: rgb(2, 2, 2) }', 3); log.push(look());
+        log.push(fails(() => sheet.insertRule('w|a {}', 3)), fails(() => sheet.insertRule('b {}', 1)),
+            fails(() => sheet.insertRule('@namespace w \"w\"', 2)), fails(() => sheet.deleteRule(0)));
+        sheet.deleteRule(3); sheet.deleteRule(2); sheet.deleteRule(0);
+        sheet.insertRule('@namespace w \"http://www.w3.org/2000/svg\"', 1);
+        sheet.insertRule('w|a { color: rgb(3, 3, 3) }', 2); log.push(rules.length, look()); log.join('|')";
+    let right = "*|*#t|1, 1, 1|a|0, 0, 0|a|2, 2, 2|SyntaxError|HierarchyRequestError|InvalidStateError|\
+        InvalidStateError|3|3, 3, 3";
+    assert_eq!(page.evaluate(change).as_deref(), Ok(right));
+}
+
 /// Google makes sure of its rules like this before it uses them.
 #[test]
 fn documents_without_a_window_have_style_sheets() {
@@ -1221,6 +1296,18 @@ fn canvases_keep_the_direction_of_the_element_that_gave_them_away() {
 }
 
 #[test]
+fn canvases_know_their_accent_color() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<div style='accent-color: rgb(12, 34, 56)'><canvas id=c></canvas></div>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    run("var g = c.getContext('2d'); var set = color => (g.fillStyle = color, g.fillStyle)");
+    assert_eq!(run("set('AccentColor')"), "#0c2238");
+    assert_eq!(run("set('AccentColorText')"), "#ffffff");
+    assert_eq!(run("c.style.accentColor = 'red'; set('rgb(from AccentColor r 255 b)')"), "color(srgb 1 1 0)");
+    assert_eq!(run("c.style.accentColor = 'initial'; set('AccentColor')"), "#0075ff");
+}
+
+#[test]
 fn canvases_know_the_color_of_their_text() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html("<canvas id=c width=100 height=100 style='color: magenta'></canvas>", None);
@@ -1416,6 +1503,30 @@ fn rules_of_the_page_stay_out_of_shadow_trees() {
         </script>";
     let page = load(serve(Box::leak(Box::new([("/", HTML, page)]))));
     assert_eq!(page.title(), "1,auto");
+}
+
+#[test]
+fn slots_know_whether_anything_is_in_them() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<div id=o><template shadowrootmode=open><div id=i><template shadowrootmode=open><style>
+         :host:has(:has-slotted) { z-index: 1 } b { z-index: 2 } slot:not(:has-slotted) + b { z-index: 3 }
+         </style><slot>own</slot><b style='position: relative'></b></template><slot id=s></slot></div></template></div>",
+        None,
+    );
+    let script = "outer = o.shadowRoot; inner = outer.getElementById('i'); own = inner.shadowRoot;
+        s = outer.getElementById('s'); b = own.querySelector('b'); inner.style.position = 'relative';
+        const log = [], look = () => log.push(getComputedStyle(b).zIndex + getComputedStyle(inner).zIndex[0]
+            + own.querySelectorAll(':has-slotted').length);
+        look(); o.append(' '); look(); o.replaceChildren(document.createComment('c')); look();
+        s.append(document.createElement('i')); look(); s.firstChild.replaceWith(document.createElement('slot')); look();
+        s.firstChild.append('deep'); look(); s.replaceChildren(); look();
+        o.innerHTML = '<p slot=n></p>'; look(); s.name = 'n'; look(); s.remove(); look();
+        inner.append('x'); look();
+        log.push(CSS.supports('selector(:has-slotted)'), CSS.supports('selector(:has-slotted(*))'),
+            document.querySelectorAll(':has-slotted').length); log.join()";
+    let right = "3a0,211,3a0,211,3a0,211,3a0,3a0,211,3a0,211,true,false,0";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(right));
 }
 
 /// No page may use up the stack, whatever its scripts put into each other.

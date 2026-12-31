@@ -325,7 +325,7 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 21] = [
+const OWN_STATES: [State; 27] = [
     State::Checked,
     State::Default,
     State::Indeterminate,
@@ -347,6 +347,12 @@ const OWN_STATES: [State; 21] = [
     State::Modal,
     State::Fullscreen,
     State::Open,
+    State::Playing,
+    State::Paused,
+    State::Seeking,
+    State::Muted,
+    State::Buffering,
+    State::Stalled,
 ];
 
 /// States that elements have while the user does something with them.
@@ -1379,6 +1385,15 @@ impl Styles {
             .any(|n| document.element(*n).is_some_and(|e| e.is_html("slot")))
     }
 
+    /// The hosts that a slot is in, itself or as a part of what another slot
+    /// has for when it is empty.
+    fn hosts_shown(document: &Document, slot: NodeId) -> Vec<NodeId> {
+        let is_slot = |id: &NodeId| document.element(*id).is_some_and(|element| element.is_html("slot"));
+        let around = std::iter::once(slot).chain(document.ancestors(slot)).take_while(is_slot);
+        let around = around.filter_map(|id| document.parent(id));
+        around.filter(|id| document.shadow_root(*id).is_some()).collect()
+    }
+
     /// Something came into a node, left it, or has other text.
     fn children_changed(
         &mut self,
@@ -1432,6 +1447,9 @@ impl Styles {
                 events.hosts.extend(document.shadow_root(parent).map(|_| parent));
                 if is_new && Self::is_slot_in(document, child) {
                     events.hosts.extend(document.host(document.root_of(parent)));
+                }
+                if self.uses(Feature::Slotted) {
+                    events.hosts.extend(Self::hosts_shown(document, parent));
                 }
             }
         }
@@ -1857,6 +1875,9 @@ impl Styles {
                 if element.is_html("slot") {
                     // What is in here comes and goes with the slot.
                     events.hosts.extend(document.host(document.root_of(id)));
+                    if engine.dependencies.contains(Feature::Slotted) {
+                        events.features.push((id, Feature::Slotted));
+                    }
                 }
                 if Self::depth(document, root, id).is_some() {
                     self.ask(document, root, id, Task::Rules);

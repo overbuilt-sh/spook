@@ -25,6 +25,10 @@ pub struct Glide {
     pub to: [f32; 2],
     /// The element that it brings into view, if that is what it is for.
     pub seeks: Option<NodeId>,
+    /// Whether it goes to a place that a script named, which stays the same if
+    /// boxes on the way there change their size:
+    /// <https://drafts.csswg.org/cssom-view/#perform-a-scroll>
+    pub is_fixed: bool,
     /// Along which axes nothing of that was seen when this started.
     pub was_hidden: [bool; 2],
     from: [f32; 2],
@@ -34,7 +38,16 @@ pub struct Glide {
 
 impl Glide {
     pub fn new(node: Option<NodeId>, from: [f32; 2], to: [f32; 2], now: Instant) -> Self {
-        Self { node, to, seeks: None, was_hidden: [false; 2], from, speed: [0.0; 2], start: now }
+        Self {
+            node,
+            to,
+            seeks: None,
+            is_fixed: false,
+            was_hidden: [false; 2],
+            from,
+            speed: [0.0; 2],
+            start: now,
+        }
     }
 
     /// Goes elsewhere from where it is.
@@ -45,8 +58,10 @@ impl Glide {
 
     /// Goes on somewhere else after everything moved.
     pub fn shift(&mut self, by: [f32; 2]) {
-        for place in [&mut self.from, &mut self.to] {
-            *place = [place[0] + by[0], place[1] + by[1]];
+        let moved = |place: [f32; 2]| [place[0] + by[0], place[1] + by[1]];
+        self.from = moved(self.from);
+        if !self.is_fixed {
+            self.to = moved(self.to);
         }
     }
 
@@ -109,6 +124,18 @@ mod tests {
         }
         assert_eq!(last, 1700.0);
         assert!((40..90).contains(&steps), "{steps}");
+    }
+
+    #[test]
+    fn glides_to_a_place_still_end_there_after_all_moved() {
+        let start = Instant::now();
+        for (is_fixed, end) in [(false, 950.0), (true, 50.0)] {
+            let mut glide = Glide::new(None, [0.0, 700.0], [0.0, 50.0], start);
+            glide.is_fixed = is_fixed;
+            glide.shift([0.0, 900.0]);
+            assert_eq!(glide.place(start, 1.0).0, [0.0, 1600.0]);
+            assert_eq!(glide.place(start + STEP * 1000, 1.0), ([0.0, end], true));
+        }
     }
 
     #[test]

@@ -297,7 +297,7 @@ fn custom_properties_preserve_case_and_nested_fallbacks() {
                     String(variable.fallback).trim(), map.get('width') instanceof CSSUnparsedValue].join('|');
         })()",
     );
-    assert_eq!(answer, "10px|20px|--Size|var(--size, 3px)|true");
+    assert_eq!(answer, "10px|20px|--Size|var(--size,3px)|true");
 }
 
 #[test]

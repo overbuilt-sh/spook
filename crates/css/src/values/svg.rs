@@ -45,6 +45,7 @@ pub enum SvgProperty {
     TextStrokeWidth,
     TextStrokeColor,
     CaretColor,
+    AccentColor,
     // Not inherited.
     X,
     Y,
@@ -85,6 +86,8 @@ enum Grammar {
     Line,
     /// A color for the caret and maybe one for the letter in it.
     Caret,
+    /// One color or `auto`.
+    Accent,
     Dashes,
     Url,
     Order,
@@ -108,7 +111,7 @@ const PLACE: Grammar = Grammar::Length { negative: true, plain: false, words: &[
 const RADIUS: Grammar = Grammar::Length { negative: false, plain: false, words: &["auto"] };
 
 /// By name, with what it is at first.
-const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 45] = [
+const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 46] = [
     (P::Fill, "fill", Grammar::Paint, "rgb(0, 0, 0)"),
     (P::FillOpacity, "fill-opacity", Grammar::Opacity, "1"),
     (P::FillRule, "fill-rule", Grammar::Words(&["nonzero", "evenodd"]), "nonzero"),
@@ -175,6 +178,7 @@ const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 45] = [
     (P::TextStrokeWidth, "-webkit-text-stroke-width", Grammar::Line, "0px"),
     (P::TextStrokeColor, "-webkit-text-stroke-color", Grammar::Color, "currentcolor"),
     (P::CaretColor, "caret-color", Grammar::Caret, "auto"),
+    (P::AccentColor, "accent-color", Grammar::Accent, "auto"),
     (P::X, "x", PLACE, "0px"),
     (P::Y, "y", PLACE, "0px"),
     (P::Cx, "cx", PLACE, "0px"),
@@ -391,6 +395,10 @@ pub(super) fn value(mut cursor: Cursor, property: SvgProperty) -> Option<SvgValu
                     false => SvgValue::Colors([first, plain_color(&mut cursor)?]),
                 }
             }
+        },
+        Grammar::Accent => match word(&mut cursor, &["auto"]) {
+            Some(auto) => auto,
+            None => SvgValue::Color(plain_color(&mut cursor)?),
         },
         Grammar::Line => match super::property::border_width(&mut cursor)? {
             Value::Length(width) => SvgValue::Length(width),

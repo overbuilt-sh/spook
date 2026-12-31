@@ -460,6 +460,19 @@ fn range_slider_stretches_to_grid_tracks_including_zero() {
 }
 
 #[test]
+fn controls_have_the_accent_color_of_the_page() {
+    let mut page = load(
+        "<style>body{accent-color:lime}input,progress{display:block;margin:0;width:20px;height:20px}</style>
+         <input type=checkbox checked><progress value=1></progress><input type=checkbox>",
+    );
+    let image = drawn(&mut page);
+    let pixel =
+        |x: u32, y: u32| -> [u8; 3] { image[((y * WIDTH + x) * 4) as usize..][..3].try_into().unwrap() };
+    assert_eq!([pixel(10, 2), pixel(10, 30)], [[0, 255, 0]; 2]);
+    assert_ne!(pixel(10, 50), [0, 255, 0]);
+}
+
+#[test]
 fn progress_and_meter_show_their_value_and_follow_the_page() {
     let mut page = load(
         "<style>progress,meter{display:block;width:100px;height:20px}</style>
@@ -530,7 +543,8 @@ fn range_slider_native_paint_moves_with_the_value_and_respects_appearance() {
         assert_eq!(pixel(&custom, x, 8), [51, 68, 85]);
     }
     assert_eq!(pixel(&custom, 122, 8), accent);
-    page.click(32.5, 8.0);
+    // It still takes up 16 of the 130 pixels, so its center goes from 8 to 122.
+    page.click(36.5, 8.0);
     assert_eq!(run(&mut page, "q.value"), "25");
     for width in [390.0, 1024.0] {
         page.resize(width, HEIGHT as f32);

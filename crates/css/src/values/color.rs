@@ -5,7 +5,7 @@ use super::color_space::{AnyColor, HueMethod, Space};
 use crate::syntax::{Cursor, Token, tokenize};
 
 /// A non-premultiplied sRGB color.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Color {
     pub r: u8,
     pub g: u8,
@@ -109,6 +109,12 @@ impl Color {
 }
 
 impl AnyColor {
+    /// White or black, whichever is easier to read on this.
+    pub fn contrasting(self) -> Color {
+        let light = self.convert(Space::XyzD65).values[1] + 0.05;
+        if 1.05 / light >= light / 0.05 { Color::WHITE } else { Color::BLACK }
+    }
+
     /// Parses text that is a single color in any space and nothing else, where `currentcolor` is `current`.
     pub fn from_css(text: &str, current: Color) -> Option<Self> {
         let tokens = tokenize(text.trim());
@@ -157,9 +163,7 @@ fn function(name: &str, mut body: Cursor, current: Option<Color>, depth: usize) 
             return colors.first().copied().filter(|_| colors.len() == 2);
         }
         "contrast-color" => {
-            let color = whole(body, current, depth)?.convert(Space::XyzD65);
-            let (white, black) = (1.05 / (color.values[1] + 0.05), (color.values[1] + 0.05) / 0.05);
-            return Some(if white >= black { Color::WHITE } else { Color::BLACK }.into());
+            return Some(whole(body, current, depth)?.contrasting().into());
         }
         _ => {}
     }
@@ -294,7 +298,7 @@ fn component(cursor: &mut Cursor) -> Option<Component> {
         Token::Ident(word) if word.eq_ignore_ascii_case("none") => Component::None,
         Token::Number(n) => Component::Number(f64::from(*n)),
         Token::Percentage(n) => Component::Percent(f64::from(*n)),
-        Token::Dimension(n, unit) => Component::Angle(f64::from(calc::angle(*n, unit)?).to_degrees()),
+        Token::Dimension(n, unit) => Component::Angle(calc::degrees(*n, unit)?),
         _ => {
             let start = *cursor;
             if let Some(number) = calc::parse_number(cursor) {

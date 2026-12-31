@@ -20,10 +20,11 @@ mod transforms;
 pub(crate) use calculation::simplify as simplify_sums;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
+pub(crate) use rules::declared_namespaces;
 pub use rules::{
     ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, feature_families_text, import_text,
-    inner_rule_text, keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text,
-    selector_text, unquoted, write_declarations, write_rule,
+    inner_rule_text, keyframe_selector_text, namespace_rules, namespace_text, page_selector_text, rule_text,
+    rule_text_with, rule_texts, scope_text, selector_text, unquoted, write_declarations, write_rule,
 };
 pub(crate) use transforms::functions as transform_functions;
 
@@ -466,8 +467,17 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         && (tokens.len() == 1 || is_list)
         && !tokens.iter().any(|t| matches!(t, Token::Function(_)))
     {
-        for token in tokens.iter_mut().filter(|t| **t == Token::Number(0.0)) {
+        let mut lengths = tokens.clone();
+        for token in lengths.iter_mut().filter(|t| **t == Token::Number(0.0)) {
             *token = Token::Dimension(0.0, "px".to_owned());
+        }
+        // Properties like `font-size-adjust` only take numbers.
+        let mut read = Vec::new();
+        if lengths != tokens {
+            parse_property(name, Cursor::new(&lengths), false, &mut read);
+        }
+        if !read.is_empty() {
+            tokens = lengths;
         }
     }
     let text = write_tokens(&tokens);
@@ -622,8 +632,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
         [Value::MarginTrim(trims)] => return Some(inline::margin_trim(*trims).to_owned()),
         [Value::Spacing(_)] if name == "text-decoration-inset" => {
+            let with_unit = |word: &str| if word == "0" { "0px" } else { word }.to_owned();
             if let [first, second] = parts::words(&text)[..] {
-                return Some(two(first.to_owned(), second.to_owned()));
+                return Some(two(with_unit(first), with_unit(second)));
             }
         }
         [Value::FontSizeAdjust(_)] => {
@@ -2047,7 +2058,7 @@ impl ComputedStyle {
         Some(
             match name {
                 "resize" | "float-reference" => "none",
-                "caret-color" | "accent-color" | "columns" | "column-count" | "column-width" => "auto",
+                "caret-color" | "columns" | "column-count" | "column-width" => "auto",
                 _ => return None,
             }
             .to_owned(),
@@ -2083,6 +2094,14 @@ mod tests {
     #[test]
     fn values_are_checked() {
         assert_eq!(value_text("width", "0").as_deref(), Some("0px"));
+        for (value, right) in
+            [("0 20%", "0px 20%"), ("0 0px", "0px"), ("calc(10% - 1em) 0", "calc(10% - 1em) 0px")]
+        {
+            assert_eq!(value_text("text-decoration-inset", value).as_deref(), Some(right));
+        }
+        for name in ["font-size-adjust", "animation-iteration-count"] {
+            assert_eq!(value_text(name, "0").as_deref(), Some("0"), "{name}");
+        }
         assert_eq!(value_text("width", "10px;"), None);
         assert_eq!(value_text("width", "red"), None);
         let reference = "calc(var(--Own-Name) + 1px)";

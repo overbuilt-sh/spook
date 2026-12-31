@@ -4,6 +4,7 @@
 use super::custom_map::Tokens;
 use crate::Viewport;
 use crate::hash::FastHasher;
+use crate::selectors::Namespaces;
 use crate::syntax::container::{Feature, Numeric, OwnStyle, style_query};
 use crate::syntax::{Condition, Cursor, MediaQueryList, Token, is_supported, tokenize};
 use crate::values::registered::Syntax;
@@ -567,7 +568,10 @@ impl Substitution<'_> {
                     let is_so = |query: Cursor| MediaQueryList::parse(query).matches(viewport?).then_some(());
                     Some(Test::Known(is_so(body).or_else(|| is_so(wrapped)).is_some()))
                 }
-                "supports" => Some(Test::Known(is_supported(body) || is_supported(wrapped))),
+                "supports" => {
+                    let names = Namespaces::default();
+                    Some(Test::Known(is_supported(body, &names) || is_supported(wrapped, &names)))
+                }
                 _ => None,
             }
         };

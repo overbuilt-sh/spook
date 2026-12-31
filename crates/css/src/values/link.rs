@@ -73,14 +73,14 @@ impl LinkParameter {
             Some(value) => value.to_vec(),
             None => match &*self.name {
                 "color" => return Some(color_text(style?.color)),
-                "accent-color" => return None,
+                "accent-color" => return style?.accent().map(color_text),
                 name => style?.custom.get(name)?.to_vec(),
             },
         };
         match self.kind.as_deref() {
             None => return Some(write_tokens(&own)),
             Some("color") => {
-                let own = scheme::one_side(&own, style.is_some_and(|style| style.dark));
+                let own = scheme::one_side(&own, style.map(ComputedStyle::sides).unwrap_or_default());
                 let mut cursor = Cursor::new(&own);
                 cursor.trim();
                 let color = parse_any(&mut cursor, style.map(|style| style.color), 0)?.to_srgb();

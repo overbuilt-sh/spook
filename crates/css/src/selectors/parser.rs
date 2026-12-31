@@ -1,8 +1,9 @@
 use super::{
-    AttributeMatch, AttributeSelector, Combinator, Compound, CueSelector, PseudoClass, PseudoElement, Reach,
-    Selector, SelectorList, State,
+    AttributeMatch, AttributeSelector, Combinator, Compound, CueSelector, Namespaces, PseudoClass,
+    PseudoElement, Reach, Selector, SelectorList, State,
 };
 use crate::syntax::{Cursor, Token, tokenize};
+use spook_dom::Namespace;
 use std::rc::Rc;
 
 const MAX_NESTING: usize = 8;
@@ -18,11 +19,11 @@ pub fn valid_view_type(name: &str) -> bool {
 
 /// Parses a selector list. One invalid selector invalidates the whole list.
 pub fn parse_selector_list(css: &str) -> Option<SelectorList> {
-    parse_selectors(Cursor::new(&tokenize(css)))
+    parse_selectors(Cursor::new(&tokenize(css)), &Namespaces::default())
 }
 
-pub fn parse_selectors(cursor: Cursor) -> Option<SelectorList> {
-    parse_nested(cursor, Place::default())
+pub fn parse_selectors(cursor: Cursor, namespaces: &Namespaces) -> Option<SelectorList> {
+    parse_nested(cursor, Place::with(namespaces))
 }
 
 /// Parses the selectors of a rule in another one, which are relative to it
@@ -32,8 +33,9 @@ pub fn parse_nested_selectors(
     cursor: Cursor,
     parent: &Rc<SelectorList>,
     parent_has: bool,
+    namespaces: &Namespaces,
 ) -> Option<SelectorList> {
-    let place = Place { parent: Some(parent), parent_has, ..Place::default() };
+    let place = Place { parent: Some(parent), parent_has, ..Place::with(namespaces) };
     let parse = |part: Cursor| {
         let mut start = part;
         start.skip_whitespace();
@@ -54,15 +56,16 @@ pub fn parse_nested_selectors(
 /// Parses the selectors of a rule in an `@scope`, or those that say where one
 /// ends. They are about what is in its root unless they name that:
 /// <https://drafts.csswg.org/css-cascade-6/#scoped-rules>
-pub fn parse_scoped_selectors(cursor: Cursor) -> Option<SelectorList> {
+pub fn parse_scoped_selectors(cursor: Cursor, namespaces: &Namespaces) -> Option<SelectorList> {
+    let place = Place::with(namespaces);
     let parse = |part: Cursor| {
         let mut start = part;
         start.skip_whitespace();
         let has_combinator = matches!(start.peek(), Some(Token::Delim('>' | '+' | '~')));
         if !has_combinator && names_scope(part) {
-            return parse_selector(part, Place::default());
+            return parse_selector(part, place);
         }
-        let (combinator, mut selector) = parse_relative(part, Place::default())?;
+        let (combinator, mut selector) = parse_relative(part, place)?;
         selector.ancestry.push((combinator, Compound::root()));
         Some(selector)
     };
@@ -82,8 +85,8 @@ pub fn uses_has(cursor: Cursor) -> bool {
 
 /// Whether all of a selector is supported, even what may be left out:
 /// <https://drafts.csswg.org/css-conditional-4/#support-definition-ext>
-pub fn supports_selector(cursor: Cursor) -> bool {
-    parse_selector(cursor, Place { is_strict: true, ..Place::default() }).is_some()
+pub fn supports_selector(cursor: Cursor, namespaces: &Namespaces) -> bool {
+    parse_selector(cursor, Place { is_strict: true, ..Place::with(namespaces) }).is_some()
 }
 
 /// Where a selector is.
@@ -98,12 +101,41 @@ struct Place<'a> {
     parent: Option<&'a Rc<SelectorList>>,
     /// Whether there is a `:has()` in that.
     parent_has: bool,
+    /// Those that the style sheet declares.
+    namespaces: Option<&'a Namespaces>,
+    /// Whether it is directly in `:is()`, `:where()` or `:not()`.
+    is_alternative: bool,
 }
 
-impl Place<'_> {
-    fn inside(self) -> Option<Self> {
-        (self.depth < MAX_NESTING).then_some(Self { depth: self.depth + 1, ..self })
+impl<'a> Place<'a> {
+    fn with(namespaces: &'a Namespaces) -> Self {
+        Self { namespaces: Some(namespaces), ..Self::default() }
     }
+
+    fn inside(self) -> Option<Self> {
+        let depth = self.depth + 1;
+        (self.depth < MAX_NESTING).then_some(Self { depth, is_alternative: false, ..self })
+    }
+
+    fn default_namespace(self) -> Option<Namespace> {
+        self.namespaces?.default.clone()
+    }
+
+    /// What does not say a type is as if it had a `*`, unless it is about a host:
+    /// <https://drafts.csswg.org/selectors/#universal-selector>
+    fn imply_type(self, compound: &mut Compound) {
+        let is_host = |pseudo: &PseudoClass| {
+            matches!(pseudo, PseudoClass::Host(_) | PseudoClass::HostContext(_) | PseudoClass::Nesting(_))
+        };
+        if !compound.pseudo_classes.iter().any(is_host) {
+            compound.namespace = self.default_namespace();
+        }
+    }
+}
+
+/// Whether a compound starts with a type or a `*`.
+fn has_type(cursor: &Cursor) -> bool {
+    matches!(cursor.peek(), Some(Token::Ident(_) | Token::Delim('*' | '|')))
 }
 
 fn parse_nested(cursor: Cursor, place: Place) -> Option<SelectorList> {
@@ -147,6 +179,7 @@ fn parse_relative(mut cursor: Cursor, place: Place) -> Option<(Combinator, Selec
 fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
     cursor.skip_whitespace();
     let mut highlight = None;
+    let mut is_typed = has_type(&cursor);
     let mut subject = parse_compound(&mut cursor, place, &mut highlight)?;
     let mut ancestry = Vec::new();
     loop {
@@ -167,11 +200,20 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
         if subject.pseudo_element.is_some() || subject.reach.is_some() {
             return None;
         }
+        let is_next_typed = has_type(&cursor);
         let next = parse_compound(&mut cursor, place, &mut highlight)?;
-        ancestry.push((combinator, std::mem::replace(&mut subject, next)));
+        let mut around = std::mem::replace(&mut subject, next);
+        if !std::mem::replace(&mut is_typed, is_next_typed) {
+            place.imply_type(&mut around);
+        }
+        ancestry.push((combinator, around));
     }
     if place.depth > 0 && (subject.pseudo_element.is_some() || subject.reach.is_some()) {
         return None;
+    }
+    // Alternatives leave the namespace to what is around them.
+    if !is_typed && !place.is_alternative {
+        place.imply_type(&mut subject);
     }
     ancestry.reverse();
     ancestry.shrink_to_fit();
@@ -180,14 +222,18 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
 }
 
 fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<str>>) -> Option<Compound> {
-    let no_namespace = parse_prefix(cursor)? == Prefix::Empty;
-    let mut compound = Compound { no_namespace, ..Compound::default() };
+    let mut compound = Compound::default();
+    if has_type(cursor) {
+        compound.namespace = match parse_prefix(cursor, place)? {
+            Prefix::Missing => place.default_namespace(),
+            Prefix::Any => None,
+            Prefix::Of(namespace) => Some(namespace),
+        };
+    }
     let mut any = true;
     match cursor.peek() {
         Some(Token::Ident(name)) => compound.tag = Some(name.clone()),
         Some(Token::Delim('*')) => {}
-        // Something has to follow a prefix.
-        _ if compound.no_namespace => return None,
         _ => any = false,
     }
     if any {
@@ -212,7 +258,7 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
             }
             Some(Token::OpenSquare) => {
                 cursor.next();
-                compound.attributes.push(parse_attribute(cursor.block(&Token::CloseSquare))?);
+                compound.attributes.push(parse_attribute(cursor.block(&Token::CloseSquare), place)?);
             }
             Some(Token::Delim('&')) => {
                 if place.in_has && place.parent_has {
@@ -291,24 +337,25 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Prefix {
     Missing,
-    /// `|name`, for what is in no namespace.
-    Empty,
     /// `*|name`
     Any,
+    /// `ns|name`, or `|name` for what is in no namespace.
+    Of(Namespace),
 }
 
-/// Reads the namespace before a name. Nothing declares any with a name here,
-/// so that those are not valid:
+/// Reads the namespace before a name, which has to be declared:
 /// <https://drafts.csswg.org/selectors/#type-nmsp>
-fn parse_prefix(cursor: &mut Cursor) -> Option<Prefix> {
+fn parse_prefix(cursor: &mut Cursor, place: Place) -> Option<Prefix> {
     let (length, prefix) = match cursor.tokens() {
         // This is the operator of an attribute.
         [_, Token::Delim('|'), Token::Delim('='), ..] => return Some(Prefix::Missing),
-        [Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => (1, Prefix::Empty),
+        [Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => (1, Prefix::Of(Namespace::None)),
         [Token::Delim('*'), Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => (2, Prefix::Any),
+        [Token::Ident(name), Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => {
+            (2, Prefix::Of(place.namespaces?.find(name)?.clone()))
+        }
         [Token::Ident(_), Token::Delim('|'), ..] => return None,
         _ => return Some(Prefix::Missing),
     };
@@ -318,13 +365,18 @@ fn parse_prefix(cursor: &mut Cursor) -> Option<Prefix> {
     Some(prefix)
 }
 
-fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
+fn parse_attribute(mut cursor: Cursor, place: Place) -> Option<AttributeSelector> {
     cursor.skip_whitespace();
-    let any_namespace = parse_prefix(&mut cursor)? == Prefix::Any;
+    // The default is not for attributes.
+    let namespace = match parse_prefix(&mut cursor, place)? {
+        Prefix::Missing => Some(Namespace::None),
+        Prefix::Any => None,
+        Prefix::Of(namespace) => Some(namespace),
+    };
     let Some(Token::Ident(name)) = cursor.next() else { return None };
     let mut selector = AttributeSelector {
         name: name.clone(),
-        any_namespace,
+        namespace,
         operator: AttributeMatch::Exists,
         value: String::new(),
         ignore_case: false,
@@ -365,8 +417,10 @@ fn is_about_itself(pseudo: &PseudoClass) -> bool {
         PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
             list.0.iter().all(|selector| {
                 let own = &selector.subject;
-                let is_bare =
-                    own.tag.is_none() && !own.no_namespace && own.ids.is_empty() && own.classes.is_empty();
+                let is_bare = own.tag.is_none()
+                    && own.namespace.is_none()
+                    && own.ids.is_empty()
+                    && own.classes.is_empty();
                 is_bare
                     && own.attributes.is_empty()
                     && selector.ancestry.is_empty()
@@ -626,6 +680,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "heading" => PseudoClass::Heading(Vec::new()),
                 "visited" => PseudoClass::Never,
                 "host" => PseudoClass::Host(None),
+                "has-slotted" => PseudoClass::HasSlotted,
                 "hover" => PseudoClass::State(State::Hover),
                 "active" => PseudoClass::State(State::Active),
                 "focus" => PseudoClass::State(State::Focus),
@@ -653,6 +708,14 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "modal" => PseudoClass::State(State::Modal),
                 "fullscreen" => PseudoClass::State(State::Fullscreen),
                 "open" => PseudoClass::State(State::Open),
+                "playing" => PseudoClass::State(State::Playing),
+                "paused" => PseudoClass::State(State::Paused),
+                "seeking" => PseudoClass::State(State::Seeking),
+                "muted" => PseudoClass::State(State::Muted),
+                "buffering" => PseudoClass::State(State::Buffering),
+                "stalled" => PseudoClass::State(State::Stalled),
+                // Pages can always change it here.
+                "volume-locked" => PseudoClass::Never,
                 "defined" => PseudoClass::State(State::Defined),
                 "scope" => PseudoClass::State(State::Scope),
                 _ => return None,
@@ -661,6 +724,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
         Token::Function(name) => {
             let body = cursor.block(&Token::CloseParen);
             let inside = place.inside()?;
+            let alternative = Place { is_alternative: true, ..inside };
             Some(match name.to_ascii_lowercase().as_str() {
                 "host" => PseudoClass::Host(Some(parse_one_compound(body, inside)?)),
                 "host-context" => PseudoClass::HostContext(parse_one_compound(body, inside)?),
@@ -717,9 +781,9 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                         _ => PseudoClass::Never,
                     }
                 }
-                "not" => PseudoClass::Not(parse_nested(body, inside)?),
-                "is" => PseudoClass::Is(parse_forgiving(body, inside)?),
-                "where" => PseudoClass::Where(parse_forgiving(body, inside)?),
+                "not" => PseudoClass::Not(parse_nested(body, alternative)?),
+                "is" => PseudoClass::Is(parse_forgiving(body, alternative)?),
+                "where" => PseudoClass::Where(parse_forgiving(body, alternative)?),
                 "has" if !place.in_has => {
                     let inside = Place { in_has: true, ..inside };
                     let relative = body.split_commas().into_iter().map(|c| parse_relative(c, inside));

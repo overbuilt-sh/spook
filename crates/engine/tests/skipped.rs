@@ -150,6 +150,7 @@ fn smooth_scrolling_follows_far_elements() {
     glide(&mut page, elsewhere);
     page.wait();
     assert_eq!(page.evaluate("s0.offsetHeight").unwrap(), "1000");
+    assert_eq!(page.evaluate("scrollY").unwrap(), "50");
     assert!(number(&mut page, "top_of('p15')") > HEIGHT);
 }
 

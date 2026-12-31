@@ -16,6 +16,7 @@ pub enum Feature {
     CustomState,
     Link,
     ViewTransition,
+    Slotted,
     Has(*const Relative),
 }
 
@@ -188,6 +189,7 @@ impl Dependencies {
             PseudoClass::State(state) => self.note(Feature::State(*state), goal),
             PseudoClass::CustomState(_) => self.note(Feature::CustomState, goal),
             PseudoClass::Link => self.note(Feature::Link, goal),
+            PseudoClass::HasSlotted => self.note(Feature::Slotted, goal),
             PseudoClass::ViewTypes(_) => self.note(Feature::ViewTransition, goal),
             PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
                 self.list(names, list, goal)

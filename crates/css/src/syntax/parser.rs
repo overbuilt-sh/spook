@@ -3,10 +3,11 @@
 use super::condition::Condition;
 use super::{ContainerQueries, Cursor, MediaQueryList, Token, tokenize};
 use crate::cascade::{Keyframe, Viewport};
+use crate::cssom::declared_namespaces;
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
-    SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, supports_selector,
-    uses_has,
+    Namespaces, SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors,
+    supports_selector, uses_has,
 };
 use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontFeatureValues, FontPalette};
@@ -182,6 +183,8 @@ struct Surroundings {
     scope: Option<Rc<ScopeRule>>,
     is_starting: bool,
     depth: usize,
+    /// Those of the style sheet.
+    namespaces: Rc<Namespaces>,
 }
 
 impl Surroundings {
@@ -200,9 +203,11 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
 /// the document that uses them.
 pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>) -> Stylesheet {
     let mut tokens = tokenize(css);
+    // Those of namespaces are only names, which stay as they are.
+    let namespaces = declared_namespaces(&tokens).into();
     resolve_addresses(&mut tokens, absolute);
     let mut sheet = Stylesheet::default();
-    parse_rules(Cursor::new(&tokens), &Surroundings::default(), &mut sheet);
+    parse_rules(Cursor::new(&tokens), &Surroundings { namespaces, ..Surroundings::default() }, &mut sheet);
     sheet
 }
 
@@ -373,7 +378,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         Some(queries) => inner.containers.push(queries.into()),
                         None => continue,
                     },
-                    "supports" if is_supported(prelude) => {}
+                    "supports" if is_supported(prelude, &around.namespaces) => {}
                     "starting-style" if prelude.tokens().iter().all(|token| *token == Token::Whitespace) => {
                         inner.is_starting = true;
                     }
@@ -450,9 +455,9 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 }
                 let block = cursor.block(&Token::CloseCurly);
                 let selectors = match &around.parent {
-                    Some(parent) => parse_nested_selectors(prelude, parent, around.has),
-                    None if is_nested => parse_scoped_selectors(prelude),
-                    None => parse_selectors(prelude),
+                    Some(parent) => parse_nested_selectors(prelude, parent, around.has, &around.namespaces),
+                    None if is_nested => parse_scoped_selectors(prelude, &around.namespaces),
+                    None => parse_selectors(prelude, &around.namespaces),
                 };
                 if let Some(selectors) = selectors
                     && around.depth < MAX_RULE_DEPTH
@@ -583,7 +588,7 @@ fn keyframes(mut cursor: Cursor) -> Vec<Keyframe> {
 /// Reads `(.start) to (.end)`, which may each be missing.
 fn scope_rule(prelude: Cursor, around: &Surroundings) -> Option<ScopeRule> {
     let parent = around.parent.as_ref().map(|parent| (parent, around.has));
-    let [start, end] = scope_selectors(prelude, parent, around.scope.is_some())?;
+    let [start, end] = scope_selectors(prelude, parent, around.scope.is_some(), &around.namespaces)?;
     Some(ScopeRule { start, end, outer: around.scope.clone() })
 }
 
@@ -593,18 +598,19 @@ pub fn scope_selectors(
     prelude: Cursor,
     parent: Option<(&Rc<SelectorList>, bool)>,
     is_scoped: bool,
+    namespaces: &Namespaces,
 ) -> Option<[Option<SelectorList>; 2]> {
     let [start, end] = scope_parts(prelude)?;
     let start = start.map(|start| match parent {
-        Some((parent, has)) => parse_nested_selectors(start, parent, has),
-        None if is_scoped => parse_scoped_selectors(start),
-        None => parse_selectors(start),
+        Some((parent, has)) => parse_nested_selectors(start, parent, has, namespaces),
+        None if is_scoped => parse_scoped_selectors(start, namespaces),
+        None => parse_selectors(start, namespaces),
     });
     let plain = |list: Option<Option<SelectorList>>| match list {
         Some(list) => list.filter(SelectorList::is_plain).map(Some),
         None => Some(None),
     };
-    Some([plain(start)?, plain(end.map(parse_scoped_selectors))?])
+    Some([plain(start)?, plain(end.map(|end| parse_scoped_selectors(end, namespaces)))?])
 }
 
 /// What is in the parentheses of `(.start) to (.end)`.
@@ -630,8 +636,8 @@ pub fn scope_parts(mut prelude: Cursor) -> Option<[Option<Cursor>; 2]> {
 /// What `CSS.supports` says about a condition, which may be a declaration
 /// without the parentheses around it.
 pub fn supports(condition: &str) -> bool {
-    is_supported(Cursor::new(&tokenize(condition)))
-        || is_supported(Cursor::new(&tokenize(&format!("({condition})"))))
+    let is_so = |text: &str| is_supported(Cursor::new(&tokenize(text)), &Namespaces::default());
+    is_so(condition) || is_so(&format!("({condition})"))
 }
 
 /// The rules that do something here.
@@ -656,7 +662,7 @@ const AT_RULES: [&str; 17] = [
 ];
 
 /// <https://drafts.csswg.org/css-conditional/#at-supports>
-pub(crate) fn is_supported(prelude: Cursor) -> bool {
+pub(crate) fn is_supported(prelude: Cursor, namespaces: &Namespaces) -> bool {
     let test = |function: Option<&str>, mut body: Cursor| match function {
         None => {
             let mut rest = body;
@@ -665,7 +671,7 @@ pub(crate) fn is_supported(prelude: Cursor) -> bool {
         }
         Some("selector") => {
             body.trim();
-            Some(supports_selector(body))
+            Some(supports_selector(body, namespaces))
         }
         Some("font-tech") => Some(font::is_known_tech(body)),
         Some("font-format") => Some(font::is_known_format(body)),

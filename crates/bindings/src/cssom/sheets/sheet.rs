@@ -5,7 +5,7 @@ use super::rule::RuleObject;
 use super::shared::{Rule, ScriptSheet};
 use crate::webidl::Member::{Async, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_css::{RuleKind, inner_rule_text, media_text, rule_text};
+use spook_css::{RuleKind, inner_rule_text, media_text, rule_text_with};
 use spook_dom::NodeId;
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
@@ -179,9 +179,10 @@ pub fn insert(
     text: &str,
     index: u32,
 ) -> JsResult {
+    let namespaces = state.sheet.namespaces();
     let found = match group {
-        None => rule_text(text),
-        Some(group) => inner_rule_text(text, group.clone().selectors().as_deref()),
+        None => rule_text_with(text, &namespaces),
+        Some(group) => inner_rule_text(text, group.clone().selectors().as_deref(), &namespaces),
     };
     let Some(found) = found else { return cx.throw("SyntaxError", "The rule is not valid") };
     let index = index as usize;
@@ -195,16 +196,24 @@ pub fn insert(
     if group.is_none() {
         let is_import = |rule: &Rc<Rule>| rule.kind == RuleKind::Import;
         let is_early = |rule: &Rc<Rule>| is_import(rule) || rule.kind == RuleKind::LayerStatement;
+        let is_namespace = |rule: &Rc<Rule>| rule.kind == RuleKind::Namespace;
         let fits = {
             let rules = state.sheet.rules();
             match found.kind {
                 RuleKind::Import => rules[..index].iter().all(is_early),
                 RuleKind::LayerStatement => true,
-                _ => !rules[index..].iter().any(is_import),
+                RuleKind::Namespace => {
+                    rules[..index].iter().all(|rule| is_early(rule) || is_namespace(rule))
+                        && !rules[index..].iter().any(is_import)
+                }
+                _ => !rules[index..].iter().any(|rule| is_import(rule) || is_namespace(rule)),
             }
         };
         if !fits {
-            return cx.throw("HierarchyRequestError", "Imports have to come first");
+            return cx.throw("HierarchyRequestError", "Imports and namespaces have to come first");
+        }
+        if found.kind == RuleKind::Namespace && !state.sheet.can_change_namespaces() {
+            return cx.throw("InvalidStateError", "Other rules may use the namespaces");
         }
     }
     let rule = Rule::new(found);
@@ -225,6 +234,10 @@ pub fn delete(cx: &mut Cx, state: &SheetObject, group: Option<&Rc<Rule>>, index:
     let count = group.map_or_else(|| state.sheet.rules().len(), |group| group.rules.borrow().len());
     if index >= count {
         return cx.throw("IndexSizeError", "There is no such rule");
+    }
+    let is_namespace = group.is_none() && state.sheet.rules()[index].kind == RuleKind::Namespace;
+    if is_namespace && !state.sheet.can_change_namespaces() {
+        return cx.throw("InvalidStateError", "Other rules may use the namespaces");
     }
     let old = match group {
         None => state.sheet.rules_mut().remove(index),

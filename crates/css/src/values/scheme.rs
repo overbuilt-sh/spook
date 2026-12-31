@@ -1,7 +1,9 @@
 //! Light and dark: <https://drafts.csswg.org/css-color-adjust/>
 
 use super::Color;
-use crate::syntax::{Cursor, Token};
+use super::color_space::AnyColor;
+use crate::cssom::write_tokens;
+use crate::syntax::{Cursor, Token, tokenize};
 use std::rc::Rc;
 
 /// The value of `color-scheme`.
@@ -91,7 +93,52 @@ const SYSTEM: &[(&str, u32, u32)] = &[
     ("selecteditem", 0xb5d5ff, 0x3f638b), ("selecteditemtext", 0x000000, 0xffffff),
     ("graytext", 0x808080, 0x9a9a9a), ("accentcolor", 0x0075ff, 0x99c8ff),
     ("accentcolortext", 0xffffff, 0x000000),
+    // Old names, which stand for others.
+    ("activeborder", 0x767676, 0x858585), ("activecaption", 0xffffff, 0x121212),
+    ("appworkspace", 0xffffff, 0x121212), ("background", 0xffffff, 0x121212),
+    ("buttonhighlight", 0xefefef, 0x4a4a4a), ("buttonshadow", 0xefefef, 0x4a4a4a),
+    ("captiontext", 0x000000, 0xffffff), ("inactiveborder", 0x767676, 0x858585),
+    ("inactivecaption", 0xffffff, 0x121212), ("inactivecaptiontext", 0x808080, 0x9a9a9a),
+    ("infobackground", 0xffffff, 0x121212), ("infotext", 0x000000, 0xffffff), ("menu", 0xffffff, 0x121212),
+    ("menutext", 0x000000, 0xffffff), ("scrollbar", 0xffffff, 0x121212),
+    ("threeddarkshadow", 0x767676, 0x858585), ("threedface", 0xefefef, 0x4a4a4a),
+    ("threedhighlight", 0x767676, 0x858585), ("threedlightshadow", 0x767676, 0x858585),
+    ("threedshadow", 0x767676, 0x858585), ("window", 0xffffff, 0x121212),
+    ("windowframe", 0x767676, 0x858585), ("windowtext", 0x000000, 0xffffff),
 ];
+
+/// What the colors of the system go by in an element.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Sides {
+    pub dark: bool,
+    /// Its `accent-color`, unless that is `auto`.
+    pub accent: Option<Color>,
+}
+
+impl Sides {
+    /// A color of the system, if a token is one.
+    fn color(self, token: &Token) -> Option<Color> {
+        let (name, light, of_dark) = system(token)?;
+        Some(match (self.accent, *name) {
+            (Some(accent), "accentcolor") => accent,
+            (Some(accent), "accentcolortext") => AnyColor::from(accent).contrasting(),
+            _ => {
+                let [_, r, g, b] = if self.dark { of_dark } else { light }.to_be_bytes();
+                Color::rgb(r, g, b)
+            }
+        })
+    }
+}
+
+/// Whether a value has a color that goes by `accent-color`.
+pub(crate) fn uses_accent(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| system(token).is_some_and(|(name, ..)| name.starts_with("accentcolor")))
+}
+
+/// The text of a color with this accent in place of its names.
+pub fn with_accent(text: &str, accent: Color) -> String {
+    write_tokens(&one_side(&tokenize(text), Sides { dark: false, accent: Some(accent) }))
+}
 
 fn system(token: &Token) -> Option<&'static (&'static str, u32, u32)> {
     let Token::Ident(word) = token else { return None };
@@ -147,30 +194,33 @@ pub fn has_two_sides(property: &str, tokens: &[Token]) -> bool {
 }
 
 /// Leaves only the colors for one of them.
-pub fn one_side(tokens: &[Token], dark: bool) -> Vec<Token> {
+pub fn one_side(tokens: &[Token], sides: Sides) -> Vec<Token> {
     let mut out = Vec::with_capacity(tokens.len());
-    write_side(Cursor::new(tokens), dark, &mut out, 0);
+    write_side(Cursor::new(tokens), sides, &mut out, 0);
     out
 }
 
-fn write_side(mut cursor: Cursor, dark: bool, out: &mut Vec<Token>, depth: usize) {
+fn write_side(mut cursor: Cursor, sides: Sides, out: &mut Vec<Token>, depth: usize) {
     while let Some(token) = cursor.next() {
         match token {
             Token::Function(name) if depth < 16 && name.eq_ignore_ascii_case("light-dark") => {
-                let sides = cursor.block(&Token::CloseParen).split_commas();
-                if let [light, of_dark] = sides[..] {
-                    let mut side = if dark { of_dark } else { light };
+                let both = cursor.block(&Token::CloseParen).split_commas();
+                if let [light, of_dark] = both[..] {
+                    let mut side = if sides.dark { of_dark } else { light };
                     side.trim();
                     match side.peek() {
                         // Neither a color nor a picture, although some places take the address of one.
                         Some(Token::String(_)) => out.push(Token::BadString),
-                        _ => write_side(side, dark, out, depth + 1),
+                        _ => write_side(side, sides, out, depth + 1),
                     }
                 }
             }
-            token => out.push(match system(token) {
-                Some((_, light, of_dark)) => {
-                    let digits = format!("{:06x}", if dark { of_dark } else { light });
+            token => out.push(match sides.color(token) {
+                Some(Color { r, g, b, a }) => {
+                    let mut digits = format!("{r:02x}{g:02x}{b:02x}");
+                    if a < 255 {
+                        digits += &format!("{a:02x}");
+                    }
                     let is_id = !digits.starts_with(|c: char| c.is_ascii_digit());
                     Token::Hash(digits, is_id)
                 }

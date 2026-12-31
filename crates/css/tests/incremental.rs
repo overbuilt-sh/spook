@@ -46,6 +46,7 @@ const SHADOW: &str = "
     ::slotted(.b) { height: 13px } .c ::slotted(*) { height: 14px } p + p { height: 15px } :host(:hover) p { top: 1px }
     @scope (.a) to (.b) { p { min-width: 7px } } @scope (:host(.c)) { .a { min-width: 8px } }
     :host:has(.d) { top: 2px } ::slotted(p:first-child) { top: 3px }
+    :has-slotted { height: 16px } slot:not(:has-slotted) + * { bottom: 2px } :host:has(:has-slotted) { bottom: 3px }
 ";
 /// Style sheets that come and go.
 const SHEETS: [&str; 14] = [

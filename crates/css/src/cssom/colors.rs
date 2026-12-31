@@ -160,7 +160,7 @@ fn absolute(name: &str, body: Cursor) -> Option<String> {
         let plain = match value.as_slice() {
             [Token::Number(n)] => f64::from(*n),
             [Token::Percentage(n)] => f64::from(*n) * percent,
-            [Token::Dimension(n, unit)] => f64::from(calc::angle(*n, unit)?).to_degrees(),
+            [Token::Dimension(n, unit)] => calc::degrees(*n, unit)?,
             tokens => {
                 out.push_str(&write_tokens(tokens));
                 continue;
