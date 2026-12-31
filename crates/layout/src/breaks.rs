@@ -2223,9 +2223,17 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
     let mut groups = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.groups));
     let mut found = Vec::new();
     let mut index = 0;
+    // Where those were that are taken out.
+    let mut gone = Vec::new();
     fragment.children.edit(|children| {
+        let mut is_in_line = vec![false; if lines.is_empty() { 0 } else { children.len() }];
+        for line in &lines {
+            let Range { start, end } = line.children;
+            is_in_line.iter_mut().take(end).skip(start).for_each(|is_in| *is_in = true);
+        }
         while index < children.len() {
-            let is_whole = is_whole || lines.iter().any(|line| line.children.contains(&index));
+            let place = index + gone.len();
+            let is_whole = is_whole || is_in_line.get(place) == Some(&true);
             let child = &mut children[index];
             for mut inner in hoist(child, is_whole, is_moved) {
                 inner.rect = inner.rect.translate(child.rect.x, child.rect.y);
@@ -2236,10 +2244,7 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
                 if is_whole || leaves(child) {
                     found.push(children.remove(index));
                     groups.iter_mut().for_each(|groups| groups.removed(index));
-                    for line in &mut lines {
-                        line.children.start -= usize::from(line.children.start > index);
-                        line.children.end -= usize::from(line.children.end > index);
-                    }
+                    gone.push(place);
                     continue;
                 }
             }
@@ -2247,6 +2252,10 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
         }
     });
     if let Some(breaking) = &mut fragment.breaking {
+        for line in lines.iter_mut().filter(|_| !gone.is_empty()) {
+            let after = |index: usize| index - gone.partition_point(|gone| *gone < index);
+            line.children = after(line.children.start)..after(line.children.end);
+        }
         lines.retain(|line| !line.children.is_empty());
         breaking.lines = lines;
         breaking.groups = groups.unwrap_or_default();
