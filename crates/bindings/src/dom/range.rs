@@ -1246,7 +1246,7 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
     let base = cx.world.base_url(start.0);
     crate::html::clipboard::prepare_copy(&mut cx.world.document.borrow_mut(), fragment, &base);
     let document = cx.world.document.borrow();
-    Some(spook_html::serialize_children(&document, fragment, &|_| false, &|_| false))
+    Some(spook_html::serialize_children(&document, fragment, &|_| false, &|_| false, &|_| false))
 }
 
 /// Where the selection of a document was started and where it ends.
