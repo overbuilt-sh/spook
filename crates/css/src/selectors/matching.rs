@@ -735,6 +735,23 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Modal => element.extra.as_ref().is_some_and(|e| e.modal),
         State::Fullscreen => element.extra.as_ref().is_some_and(|e| e.fullscreen),
         State::Open => is_one(&["details", "dialog"]) && element.attr("open").is_some(),
+        State::Playing
+        | State::Paused
+        | State::Seeking
+        | State::Muted
+        | State::Buffering
+        | State::Stalled => {
+            let media = element.media_state();
+            let is_so = match state {
+                State::Playing => media.plays,
+                State::Paused => !media.plays,
+                State::Seeking => media.is_seeking,
+                State::Muted => media.is_muted,
+                State::Buffering => media.is_buffering,
+                _ => media.is_stalled,
+            };
+            is_so && is_one(&["audio", "video"])
+        }
         State::Scope => document.scope.get().map_or_else(|| is_root(document, id), |scope| scope == id),
     }
 }

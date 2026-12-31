@@ -212,6 +212,34 @@ fn run(page: &mut Page, script: &str) -> String {
 }
 
 #[test]
+fn selectors_follow_what_a_film_does() {
+    let url = serve(
+        "<style>div { color: black } div:has(:playing) { color: lime } div:has(:seeking) { color: blue }
+         video:muted { opacity: .5 }</style>
+         <div><video preload=none></video></div><p>:</p>",
+    );
+    let mut page = load(url, None);
+    let script = "const v = document.querySelector('video'), p = document.querySelector('p');
+        const names = ['playing', 'paused', 'seeking', 'muted', 'buffering', 'stalled', 'volume-locked'];
+        const is = it => names.filter(name => it.matches(':' + name)).join('+');
+        const color = () => getComputedStyle(v.parentNode).color.replace('rgb', '');
+        const log = [is(p) + '.', is(v), color()];
+        v.setAttribute('muted', ''); log.push(is(v), getComputedStyle(v).opacity);
+        v.muted = false; log.push(is(v)); v.muted = true; v.removeAttribute('muted'); log.push(is(v));
+        v.play().catch(() => 0); log.push(is(v), color());
+        v.load(); log.push(is(v), color());
+        await new Promise(done => { v.oncanplaythrough = done; v.preload = 'auto'; v.src = 'vp9.webm' });
+        v.currentTime = 1; log.push(is(v), color());
+        await new Promise(done => v.onseeked = done); log.push(is(v));
+        await v.play(); log.push(is(v).startsWith('playing+muted'));
+        v.src = ''; log.push(is(v));
+        return log.join(' ')";
+    let wanted = ". paused (0, 0, 0) paused+muted 0.5 paused paused+muted playing+muted (0, 255, 0) \
+        paused+muted (0, 0, 0) paused+seeking+muted (0, 0, 255) paused+muted true paused+muted";
+    assert_eq!(run(&mut page, script), wanted);
+}
+
+#[test]
 fn preload_none_waits_for_play_and_resumes_only_once() {
     let (url, requests) = serve_counted("<video muted preload=none src=vp9.webm></video>", None);
     let mut page = load(url, None);

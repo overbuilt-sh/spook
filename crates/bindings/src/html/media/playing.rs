@@ -17,7 +17,7 @@ use crate::webaudio::Route;
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
-use spook_dom::NodeId;
+use spook_dom::{MediaState, NodeId};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_media::{Answer, Append, Failure, News, Picture, Player, Ready, SECOND};
 use spook_net::policies::Feature;
@@ -84,6 +84,8 @@ pub struct Media {
     has_sound: Cell<Option<bool>>,
     pub is_paused: Cell<bool>,
     pub is_seeking: Cell<bool>,
+    /// Whether nothing has come for a while.
+    is_stalled: Cell<bool>,
     /// Whether scripts turned the sound off or on.
     muted: Cell<Option<bool>>,
     /// What the attribute says otherwise.
@@ -304,6 +306,8 @@ impl Players {
                         file.count == turn && file.loading.is_some() && lock(&file.last_data).is_none()
                     });
                     if media.run.get() == run && media.network.get() == LOADING && active {
+                        media.is_stalled.set(true);
+                        show_state(cx, media);
                         fire(cx, media, "stalled");
                     }
                 });
@@ -613,6 +617,7 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         has_sound: Cell::new(None),
         is_paused: Cell::new(true),
         is_seeking: Cell::new(false),
+        is_stalled: Cell::new(false),
         muted: Cell::new(None),
         starts_muted: Cell::new(has_attribute(cx, node, "muted")),
         volume: Cell::new(1.0),
@@ -649,6 +654,33 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
     });
     cx.world.players.0.borrow_mut().insert(node, media.clone());
     Ok(media)
+}
+
+// What selectors know of it.
+
+/// Tells style sheets how it is now.
+fn show_state(cx: &Cx, media: &Media) {
+    let plays = !media.is_paused.get();
+    let is_buffering = plays && media.network.get() == LOADING && media.ready.get() <= Ready::Current;
+    let state = MediaState {
+        plays,
+        is_seeking: media.is_seeking.get(),
+        is_muted: media.is_muted(),
+        is_buffering,
+        is_stalled: is_buffering && media.is_stalled.get(),
+    };
+    let mut document = cx.world.document.borrow_mut();
+    // Only what is new may have other styles.
+    if document.element(media.node).is_some_and(|element| element.media_state() != state)
+        && let Some(element) = document.element_mut(media.node)
+    {
+        element.extra_mut().media = Some(state);
+    }
+}
+
+fn set_network(cx: &Cx, media: &Media, network: u8) {
+    media.network.set(network);
+    show_state(cx, media);
 }
 
 // What the document does.
@@ -749,6 +781,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
                 if was_muted != media.is_muted() {
                     follow_volume(cx, &media);
                 }
+                show_state(cx, &media);
             }
         }
         "loading" if !new.is_some_and(is_lazy) => {
@@ -786,7 +819,7 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
         queue_microtask(cx, vec![media.object.into()], move |cx, values| {
             let media = cx.node_of(values[0]).and_then(|node| cx.world.players.of(node));
             if let Some(media) = media.filter(|media| media.run.get() == run) {
-                media.network.set(LOADING);
+                set_network(cx, &media, LOADING);
                 let realm = media.realm.get();
                 cx.in_realm(realm, |cx| next_source(cx, &media));
             }
@@ -881,6 +914,7 @@ pub fn load(cx: &mut Cx, media: &Rc<Media>) {
     media.run.set(media.run.get() + 1);
     media.wants_source.set(false);
     media.is_lazy.set(false);
+    media.is_stalled.set(false);
     media.file.take();
     let source = media.source.take();
     if let Some((source, _)) = source {
@@ -922,7 +956,7 @@ pub fn load(cx: &mut Cx, media: &Rc<Media>) {
 
 /// <https://html.spec.whatwg.org/multipage/media.html#concept-media-load-algorithm>
 fn select(cx: &mut Cx, media: &Rc<Media>) {
-    media.network.set(NO_SOURCE);
+    set_network(cx, media, NO_SOURCE);
     media.shows_poster.set(true);
     media.is_near.set(false);
     media.delays_load.set(!may_wait(cx, media));
@@ -991,11 +1025,11 @@ fn select_now(cx: &mut Cx, media: &Rc<Media>) {
     let given = media.given.get();
     let address = attribute(cx, media.node, "src");
     if given.is_none() && address.is_none() && first_source(cx, media.node, None).is_none() {
-        media.network.set(EMPTY);
+        set_network(cx, media, EMPTY);
         media.delays_load.set(false);
         return;
     }
-    media.network.set(LOADING);
+    set_network(cx, media, LOADING);
     fire_soon(cx, media, "loadstart");
     media.candidate.set(None);
     media.is_candidate_gone.set(false);
@@ -1019,7 +1053,7 @@ fn next_source(cx: &mut Cx, media: &Rc<Media>) {
             media.candidate.set(cx.world.document.borrow().last_child(media.node));
             media.is_candidate_gone.set(true);
             media.wants_source.set(true);
-            media.network.set(NO_SOURCE);
+            set_network(cx, media, NO_SOURCE);
             // One that plays has no poster, also if a later source is found.
             if media.is_paused.get() {
                 media.shows_poster.set(true);
@@ -1168,7 +1202,7 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
         // task to release the load delay. A loadstart or suspend listener
         // may request playback, change preload, or replace the resource.
         file.suspending = true;
-        media.network.set(IDLE);
+        set_network(cx, media, IDLE);
         fire_soon(cx, media, "suspend");
         let run = media.run.get();
         later(cx, media, move |cx, media| {
@@ -1190,7 +1224,7 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
     }
     if !wants_more || !has_parts && size > MAX_FILE {
         if file.loading.take().is_some() || media.network.get() == LOADING {
-            media.network.set(IDLE);
+            set_network(cx, media, IDLE);
             media.delays_load.set(false);
             fire_soon(cx, media, "suspend");
         }
@@ -1214,7 +1248,7 @@ fn load_part(cx: &mut Cx, media: &Rc<Media>, part: Option<(u64, u64)>) {
         Some((run, from)) if wants_more => request(cx, media, file, run, from),
         Some(_) => _ = media.with(|player| player.set_loading(false)),
         None if media.network.get() == LOADING => {
-            media.network.set(IDLE);
+            set_network(cx, media, IDLE);
             media.delays_load.set(false);
             fire_soon(cx, media, "progress");
             fire_soon(cx, media, "suspend");
@@ -1225,7 +1259,7 @@ fn load_part(cx: &mut Cx, media: &Rc<Media>, part: Option<(u64, u64)>) {
 
 /// Asks for a file from some place on.
 fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64) {
-    media.network.set(LOADING);
+    set_network(cx, media, LOADING);
     let Some(player) = media.player.borrow().clone() else { return };
     let node = media.node;
     let window = cx.world.window_for(node).unwrap_or_else(|| cx.window());
@@ -1349,6 +1383,9 @@ enum Progress {
 }
 
 fn progress(cx: &mut Cx, media: &Rc<Media>, news: Progress) {
+    if media.is_stalled.replace(false) {
+        show_state(cx, media);
+    }
     match news {
         Progress::Start(response) => {
             if response.kind == ResponseKind::Opaque {
@@ -1372,7 +1409,7 @@ fn progress(cx: &mut Cx, media: &Rc<Media>, news: Progress) {
             }
             fire(cx, media, "progress");
             if media.network.get() == LOADING {
-                media.network.set(IDLE);
+                set_network(cx, media, IDLE);
                 fire(cx, media, "suspend");
             }
         }
@@ -1418,7 +1455,7 @@ fn fail_soon(cx: &Cx, media: &Rc<Media>, code: u8, why: &'static str) {
 
 /// <https://html.spec.whatwg.org/multipage/media.html#dedicated-media-source-failure-steps>
 fn fail_now(cx: &mut Cx, media: &Rc<Media>, code: u8, why: &'static str) {
-    media.network.set(NO_SOURCE);
+    set_network(cx, media, NO_SOURCE);
     media.shows_poster.set(true);
     set_error(cx, media, code, why);
     // A listener can load and play a replacement. Only reject the batch
@@ -1436,7 +1473,7 @@ fn fail_now(cx: &mut Cx, media: &Rc<Media>, code: u8, why: &'static str) {
 /// It started, but cannot go on.
 fn fail(cx: &mut Cx, media: &Rc<Media>, code: u8, why: &'static str) {
     set_error(cx, media, code, why);
-    media.network.set(IDLE);
+    set_network(cx, media, IDLE);
     media.delays_load.set(false);
     fire(cx, media, "error");
 }
@@ -1556,6 +1593,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             if media.with(Player::is_seeking) == Some(true) || !media.is_seeking.replace(false) {
                 return;
             }
+            show_state(cx, media);
             fetch_on(cx, media);
             timeline::seeked(cx, media);
             timeline::after(cx, media, |cx, media| {
@@ -1603,6 +1641,7 @@ fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
         }
     }
     if !media.is_paused.replace(true) {
+        show_state(cx, media);
         media.with(Player::pause);
         hear_it(cx, media);
         fire(cx, media, "pause");
@@ -1646,6 +1685,7 @@ fn set_ready(cx: &mut Cx, media: &Rc<Media>, ready: Ready) {
     let ready = if blocked { Ready::Current } else { ready };
     let run = media.run.get();
     let old = media.ready.replace(ready);
+    show_state(cx, media);
     let is_same = |media: &Media| media.run.get() == run && media.ready.get() == ready;
     if ready >= Ready::Current && !media.has_data.replace(true) {
         media.delays_load.set(false);
@@ -1835,6 +1875,7 @@ fn start(cx: &mut Cx, media: &Rc<Media>) {
     if media.is_paused.get() {
         timeline::starting(cx, media);
         media.is_paused.set(false);
+        show_state(cx, media);
         hide_poster(cx, media);
         fire_soon(cx, media, "play");
         if is_ready {
@@ -1901,6 +1942,7 @@ pub fn pause(cx: &mut Cx, media: &Rc<Media>) {
     if media.is_paused.replace(true) {
         return;
     }
+    show_state(cx, media);
     media.with(Player::pause);
     // Sample the frozen clock so played.end() agrees with currentTime.
     media.note_played(false);
@@ -1938,6 +1980,7 @@ pub fn seek(cx: &mut Cx, media: &Rc<Media>, to: f64) {
     hide_poster(cx, media);
     media.note_played(false);
     media.is_seeking.set(true);
+    show_state(cx, media);
     let end = media.seekable().last().map_or(0.0, |range| range[1]);
     let to = to.clamp(0.0, end);
     fire_soon(cx, media, "seeking");
@@ -1959,6 +2002,7 @@ pub fn seek(cx: &mut Cx, media: &Rc<Media>, to: f64) {
 pub fn set_muted(cx: &mut Cx, media: &Rc<Media>, is_muted: bool) {
     let was_muted = media.is_muted();
     media.muted.set(Some(is_muted));
+    show_state(cx, media);
     if was_muted != is_muted {
         volume_changed(cx, media);
     }

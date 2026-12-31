@@ -146,6 +146,12 @@ pub enum State {
     Modal,
     Fullscreen,
     Open,
+    Playing,
+    Paused,
+    Seeking,
+    Muted,
+    Buffering,
+    Stalled,
     /// The element that a query started from, or the root of an `@scope`.
     Scope,
 }

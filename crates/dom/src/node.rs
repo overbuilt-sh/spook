@@ -244,9 +244,23 @@ pub struct Extra {
     /// Whether this is a dialog that blocks the rest of the page.
     pub modal: bool,
     pub fullscreen: bool,
+    /// How a film or sound is, once that is not as at first.
+    pub media: Option<MediaState>,
     /// Whether this `<object>` shows a document in a window of its own, and
     /// not what is inside of it.
     pub holds_document: bool,
+}
+
+/// What selectors can ask about a film or sound:
+/// <https://html.spec.whatwg.org/multipage/semantics-other.html#selector-playing>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MediaState {
+    pub plays: bool,
+    pub is_seeking: bool,
+    pub is_muted: bool,
+    /// Whether it would play if more of it was there.
+    pub is_buffering: bool,
+    pub is_stalled: bool,
 }
 
 impl Element {
@@ -256,6 +270,12 @@ impl Element {
             element.extra_mut().is_value = Some(is);
         }
         element
+    }
+
+    /// How a film or sound is. It starts out paused, with or without sound.
+    pub fn media_state(&self) -> MediaState {
+        let known = self.extra.as_ref().and_then(|extra| extra.media);
+        known.unwrap_or_else(|| MediaState { is_muted: self.attr("muted").is_some(), ..Default::default() })
     }
 
     pub fn is_value(&self) -> Option<&str> {

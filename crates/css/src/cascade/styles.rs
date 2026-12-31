@@ -325,7 +325,7 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 21] = [
+const OWN_STATES: [State; 27] = [
     State::Checked,
     State::Default,
     State::Indeterminate,
@@ -347,6 +347,12 @@ const OWN_STATES: [State; 21] = [
     State::Modal,
     State::Fullscreen,
     State::Open,
+    State::Playing,
+    State::Paused,
+    State::Seeking,
+    State::Muted,
+    State::Buffering,
+    State::Stalled,
 ];
 
 /// States that elements have while the user does something with them.
