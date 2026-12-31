@@ -333,18 +333,32 @@ pub mod tests {
             "field.textContent = 'thirteenth'",
             "inner.remove()",
             // Icons that show something of others, which can be hidden.
-            "late.innerHTML = '<svg id=sprite style=display:none><symbol id=star viewBox=\"0 0 9 9\"><g id=group><path id=ray d=\"M1 1h7v7z\" /></g></symbol><linearGradient id=shade><stop id=stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></svg>'",
+            "late.innerHTML = '<svg id=sprite style=display:none><symbol id=star viewBox=\"0 0 9 9\"><g id=group><path id=ray d=\"M1 1h7v7z\" /></g></symbol><linearGradient id=shade><stop id=tone stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></svg>'",
             "for (const row of rows.querySelectorAll('p')) row.insertAdjacentHTML('beforeend', '<svg width=9 height=9><use href=#star /></svg><svg width=9 height=9 viewBox=\"0 0 9 9\"><rect width=9 height=9 fill=\"url(#shade)\" /></svg>')",
             "field.textContent = 'fourteenth'",
             "ray.setAttribute('d', 'M1 1h7v3z')",
             "group.style.fill = 'red'",
-            "stop.setAttribute('stop-color', 'green')",
+            "tone.setAttribute('stop-color', 'green')",
             "sprite.style.color = 'blue'; ray.style.fill = 'currentColor'",
             "rows.children[2].style.color = 'green'",
             "ray.setAttribute('class', 'mark')",
             "document.head.insertAdjacentHTML('beforeend', '<style>.mark { stroke: gold } </style>')",
             "document.documentElement.style.fontSize = '30px'; ray.style.strokeWidth = '.1rem'",
             "document.documentElement.style.fontSize = '10px'",
+            // What they show can show others in turn.
+            "group.insertAdjacentHTML('beforeend', '<text id=letter y=8>a</text>')",
+            "letter.firstChild.data = 'b'",
+            "sprite.insertAdjacentHTML('beforeend', '<linearGradient id=under><stop id=last stop-color=lime /></linearGradient><clipPath id=cut><rect id=hole width=5 height=5 /></clipPath><symbol id=both><use href=#star /></symbol>')",
+            "shade.innerHTML = ''; shade.setAttribute('href', '#under')",
+            "last.setAttribute('stop-color', 'navy')",
+            "for (const use of rows.querySelectorAll('use')) { use.setAttribute('clip-path', 'url(#cut)'); use.setAttribute('href', '#both') }",
+            "hole.setAttribute('width', 8)",
+            "ray.setAttribute('d', 'M1 1h5v7z')",
+            "ray.style.fill = 'var(--tint, red)'",
+            "rows.children[2].style.setProperty('--tint', 'teal')",
+            "rows.style.setProperty('--tint', 'purple')",
+            "sprite.remove(); document.body.append(sprite)",
+            "ray.setAttribute('d', 'M2 1h5v7z')",
             "late.insertAdjacentHTML('afterbegin', '<svg width=0 height=0><symbol id=star><circle r=5 /></symbol></svg>')",
             "late.firstChild.firstChild.id = 'other'",
             "star.remove()",
@@ -454,7 +468,7 @@ pub mod tests {
     fn icons_that_show_something_of_others_stay() {
         let sprite = "<svg id=sprite style=display:none><symbol id=star viewBox='0 0 9 9'><path id=ray d='M1 1h7v7z' /></symbol>
             <symbol id=moon viewBox='0 0 9 9'><path d='M1 1h7v3z' /></symbol></svg><svg style=display:none>
-            <linearGradient id=shade><stop id=stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></svg>";
+            <linearGradient id=shade><stop id=tone stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></svg>";
         let row = "<p><svg width=9 height=9><use href=#star /></svg> some <b>text</b> <i>and</i> <u>more</u> <b>of</b> it</p>";
         let other = "<p><svg width=9 height=9><rect width=9 height=9 fill='url(#shade)' /><text y=9>a</text></svg> \
             some <b>text</b> <i>and</i> <u>more</u> <b>of</b> it</p>";
@@ -474,7 +488,7 @@ pub mod tests {
             ("field.id = 'field2'", 0, 1),
             // Only those that show it.
             ("ray.setAttribute('d', 'M1 1h7v3z')", 20, 21),
-            ("stop.setAttribute('stop-color', 'green')", 20, 21),
+            ("tone.setAttribute('stop-color', 'green')", 20, 21),
             ("rows.children[3].querySelector('use').setAttribute('href', '#moon')", 1, 2),
             ("star.id = 'sun'", 19, 21),
             ("sun.id = 'star'", 19, 21),
