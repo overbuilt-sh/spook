@@ -774,7 +774,7 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
             request.policies = Some(cx.world.info(document).policies());
         }
         let is_allowed = spook_net::prepare(&mut request).map_err(|error| error.to_string());
-        kept = Some(is_allowed.and_then(|()| blob).map(BlobResponse::read));
+        kept = Some(is_allowed.and(blob).map(BlobResponse::read));
     }
     if cx.world.inside().is_some_and(|inside| inside.service.is_some()) {
         request.cache = service_workers::cache_mode(&cx.world);
