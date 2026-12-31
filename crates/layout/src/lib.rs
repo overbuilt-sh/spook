@@ -215,6 +215,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         retries: Default::default(),
         rough: Default::default(),
         follows: Default::default(),
+        unwidened: Default::default(),
         cutting: Default::default(),
         settling: Default::default(),
         added: Default::default(),

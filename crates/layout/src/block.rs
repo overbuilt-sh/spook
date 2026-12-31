@@ -2,7 +2,7 @@
 
 use crate::align::{block_space, clamp_baseline, legend_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
-use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
+use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, is_atomic, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, move_lines, room_for_repeats};
 use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
@@ -306,6 +306,9 @@ pub struct Layout<'a> {
     pub rough: Cell<bool>,
     /// Whether there is a grid to which that matters in what was laid out.
     pub follows: Cell<bool>,
+    /// Whether percentages in tables do not widen them, as in items and cells
+    /// that ask how wide their content is.
+    pub unwidened: Cell<bool>,
     /// Whether the content will be cut in pieces.
     pub cutting: Cell<bool>,
     pub settling: Cell<Settling>,
@@ -418,7 +421,11 @@ impl Layout<'_> {
 
     /// Lays out a box that establishes a formatting context.
     pub fn block(&self, node: &BoxNode, space: Space) -> LaidOut {
-        self.block_in(node, space, None)
+        // Only what asks for the width of content leaves out percentages.
+        let unwidened = self.unwidened.replace(false);
+        let laid = self.block_in(node, space, None);
+        self.unwidened.set(unwidened);
+        laid
     }
 
     /// `outer` has the floats around the box. It is at the parent's content
@@ -1743,6 +1750,15 @@ impl Layout<'_> {
 
     /// The natural width of a box's content.
     pub fn intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
+        if intrinsic == Intrinsic::Max
+            && self.unwidened.get()
+            && let BoxContent::Table(table) = &node.content
+            && !node.style.containment(false).width
+        {
+            // The table itself is still as wide as it likes in the room it gets, so
+            // this is not what it remembers.
+            return self.within(None, false, || self.table_intrinsic(table, intrinsic, &node.style, true));
+        }
         let cached = &node.cache.intrinsic[intrinsic as usize];
         let height = self.basis.get();
         if let Some(known) = cached.get()
@@ -1755,6 +1771,12 @@ impl Layout<'_> {
         let relied = self.relied.replace(false);
         // What is measured stays known.
         let (rough, follows) = (self.rough.replace(false), self.follows.get());
+        let style = &node.style;
+        let is_open =
+            style.float == Float::None && !style.position.leaves_flow() && !is_atomic(style.display);
+        let holds = style.is_item || style.display == Display::Cell;
+        let unwidened = self.unwidened.get();
+        self.unwidened.set(holds || unwidened && is_open);
         let widest = |boxes: &[Rc<BoxNode>]| {
             boxes
                 .iter()
@@ -1798,7 +1820,7 @@ impl Layout<'_> {
                 Intrinsic::Max => self.widest_with_floats(blocks),
             },
             (BoxContent::Table(table), _) => {
-                alone(&|| self.table_intrinsic(table, intrinsic, node.style.is_item))
+                alone(&|| self.table_intrinsic(table, intrinsic, &node.style, node.style.is_item))
             }
             (BoxContent::Captioned(parts), _) => alone(&|| self.captioned_intrinsic(parts, intrinsic)),
             (BoxContent::Turned(inner, _), _) => match is_turned {
@@ -1868,6 +1890,7 @@ impl Layout<'_> {
         self.relied.set(relied || self.relied.get());
         self.rough.set(rough);
         self.follows.set(follows);
+        self.unwidened.set(unwidened);
         width
     }
 

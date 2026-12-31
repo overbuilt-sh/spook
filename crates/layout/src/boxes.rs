@@ -1384,7 +1384,7 @@ fn default_summary(details: &Rc<ComputedStyle>, is_open: bool) -> Rc<ComputedSty
     style.into()
 }
 
-fn is_atomic(display: Display) -> bool {
+pub(crate) fn is_atomic(display: Display) -> bool {
     matches!(
         display,
         Display::InlineBlock

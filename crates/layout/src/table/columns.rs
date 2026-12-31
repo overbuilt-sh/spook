@@ -4,6 +4,9 @@ use super::structure::{Cell, Table};
 use crate::block::{Intrinsic, Layout, content_size, inset};
 use spook_css::{ComputedStyle, LengthPercentage, Size};
 
+/// The width of a table that is as wide as can be.
+const WIDEST: f32 = 1e6;
+
 /// What a column asks for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Track {
@@ -241,17 +244,27 @@ impl Layout<'_> {
         }
     }
 
-    /// The natural width of a table's content. Percentages do not widen one
-    /// that is an item of a flex or grid container.
-    pub fn table_intrinsic(&self, table: &Table, intrinsic: Intrinsic, is_item: bool) -> f32 {
+    /// The natural width of a table's content. Percentages of its columns do not
+    /// widen one in an item of a flex or grid container, or in a cell.
+    pub fn table_intrinsic(
+        &self,
+        table: &Table,
+        intrinsic: Intrinsic,
+        style: &ComputedStyle,
+        unwidened: bool,
+    ) -> f32 {
         let tracks = self.tracks(table);
         let spacing = table.all_spacing();
         let sum: f32 = tracks.iter().map(|track| if table.fixed { track.max } else { track.min }).sum();
+        if table.fixed && intrinsic == Intrinsic::Max && style.width.has_percentage() {
+            // This is for as much as there is, whatever is around it.
+            return WIDEST.max(sum + spacing);
+        }
         if intrinsic == Intrinsic::Min || table.fixed {
             return sum + spacing;
         }
         let mut widest: f32 = tracks.iter().map(|track| track.max).sum();
-        if is_item {
+        if unwidened {
             return widest.max(sum) + spacing;
         }
         // Wide enough for every percentage to fit its column.
@@ -267,9 +280,9 @@ impl Layout<'_> {
         }
         if others > 0.0 && rest < 100.0 {
             // As wide as can be, if nothing is left.
-            widest = widest.max(if rest > 0.01 { others * 100.0 / rest } else { 1e6 });
+            widest = widest.max(if rest > 0.01 { others * 100.0 / rest } else { WIDEST });
         }
-        widest.min(1e6).max(sum) + spacing
+        widest.min(WIDEST).max(sum) + spacing
     }
 
     /// The width of each column of a table with content this wide.

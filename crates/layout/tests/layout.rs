@@ -2929,6 +2929,34 @@ fn table_columns() {
 }
 
 #[test]
+fn percentages_of_columns_do_not_widen_items_and_cells_around_tables() {
+    let css = "table{border-spacing:0} td{padding:0} #f{display:flex;width:90px}";
+    let inner = "<table><tr><td style='width:100%'>aa<td>b</table>";
+    let width = |html: &str, id: &str| boxes(css, html, id)[0][2];
+    assert_eq!(width(&format!("<div id=f><div id=a style='flex:none'>{inner}</div></div>"), "a"), 30.0);
+    // Right in a block, there is as much room as the block has.
+    let html = format!("<div style='width:90px'><div id=a style='float:left'>{inner}</div></div>");
+    assert_eq!(width(&html, "a"), 90.0);
+
+    // The columns go by the content, and the table in there fills its cell.
+    let inner = "<div><table><tr><td id=c style='width:1%'>aa</table></div>";
+    let html = format!("<table style='width:90px'><tr><td id=a>{inner}<td id=b>b</table>");
+    assert_eq!(["a", "b", "c"].map(|id| width(&html, id)), [60.0, 30.0, 60.0]);
+}
+
+#[test]
+fn tables_with_fixed_columns_share_a_flex_container_if_they_follow_its_width() {
+    let css =
+        "table{border-spacing:0;table-layout:fixed;width:100%} td{padding:0} #f{display:flex;width:90px}";
+    let html =
+        "<div id=f><div id=a><table><tr><td>a</table></div><div id=b><table><tr><td>b</table></div></div>";
+    for id in ["a", "b"] {
+        let width = boxes(css, html, id)[0][2];
+        assert!((width - 45.0).abs() < 0.2, "{id}: {width}");
+    }
+}
+
+#[test]
 fn table_cell_intrinsic_width_constraints() {
     // The longest word needs 40px and the unwrapped line needs 140px.
     let width = |rule: &str| {
