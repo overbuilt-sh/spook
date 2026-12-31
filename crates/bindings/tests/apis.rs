@@ -2058,6 +2058,25 @@ fn details_that_the_page_has_open_say_so_and_only_one_with_a_name_stays_open() {
 }
 
 #[test]
+fn commands_stay_in_the_tree_of_what_they_are_for() {
+    let mut page = Page::new("<div id=outer></div>", &[]);
+    let log = page.run(
+        "const root = outer.attachShadow({ mode: 'open' }), host = document.createElement('div');
+         root.append(host);
+         const button = document.createElement('button');
+         host.attachShadow({ mode: 'open' }).append(button);
+         button.command = '--own'; button.commandForElement = host;
+         document.addEventListener('command', () => console.log('document'), true);
+         host.addEventListener('command', e => {
+             const path = e.composedPath();
+             console.log(e.composed, e.source === host, path.length, path[0] === host, path[1] === root);
+         });
+         button.click()",
+    );
+    assert_eq!(log, "false true 2 true true");
+}
+
+#[test]
 fn details_that_a_parser_opened_in_another_document_say_so() {
     let source = "const parsed = new DOMParser().parseFromString('<details open></details><details></details>', 'text/html');
         for (const details of parsed.querySelectorAll('details'))

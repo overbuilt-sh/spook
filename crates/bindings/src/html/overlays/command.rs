@@ -50,7 +50,7 @@ pub fn activate(cx: &mut Cx, node: NodeId, clicked: Option<NodeId>) {
         cx,
         "CommandEvent",
         "command",
-        [false, true, true],
+        [false, true, false],
         &[("command", name), ("source", source)],
     );
     if !events::dispatch(cx, object, event) || !cx.world.document.borrow().is_connected(target) {
