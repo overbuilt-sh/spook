@@ -571,6 +571,15 @@ impl Lowering<'_> {
                     self.define(|to| Op::GetElement { to, object, key });
                 }
             }
+            Op::ArgumentsLength(local) => {
+                let made = local as u16;
+                self.define(|to| Op::LoadArgumentsLength { to, made });
+            }
+            Op::GetArgument(local) => {
+                let (made, key) = (local as u16, self.operand(0));
+                self.drop_entries(1);
+                self.define(|to| Op::LoadArgument { to, key, made });
+            }
             Op::GetIndexMethod => {
                 let (object, key) = (self.operand(1), self.operand(0));
                 self.drop_entries(2);
@@ -770,7 +779,7 @@ fn effect(op: Op) -> Effect {
         | Op::IteratorCloseThrow(_)
         | Op::ReturnDerived => Ends,
 
-        Op::CallSpread | Op::SuperCall | Op::CallEvalSpread(_) => Leaves(-2),
+        Op::CallSpread | Op::SuperCall | Op::ApplyArguments(_) | Op::CallEvalSpread(_) => Leaves(-2),
         Op::NewSpread => Leaves(-1),
         Op::DefaultSuperCall | Op::Yield | Op::YieldResult => Leaves(1),
         Op::CallEval { count, .. } => Leaves(-(i32::from(count) + 1)),

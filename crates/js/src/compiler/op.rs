@@ -356,6 +356,13 @@ pub enum Op {
 
     CreateArguments,
     CreateRest(u32),
+    /// The length of the `arguments` of a function that has no object for them,
+    /// unless it had to be made after all, which is in the local: `-> number`
+    ArgumentsLength(u32),
+    /// One of them: `key -> value`
+    GetArgument(u32),
+    /// Calls `apply` with them: `apply function this -> value`
+    ApplyArguments(u32),
     TemplateObject(u32),
     RegExp(u32),
     /// `specifier options -> promise`
@@ -450,6 +457,16 @@ pub enum Op {
         to: u16,
         object: u16,
         key: u16,
+    },
+    /// `made` is the local for the object, see `ArgumentsLength`.
+    LoadArgumentsLength {
+        to: u16,
+        made: u16,
+    },
+    LoadArgument {
+        to: u16,
+        key: u16,
+        made: u16,
     },
     GetElementMethod {
         to: u16,
@@ -683,6 +700,8 @@ impl Op {
             | Self::GetNamed { to, .. }
             | Self::GetPosition { to, .. }
             | Self::GetElement { to, .. }
+            | Self::LoadArgumentsLength { to, .. }
+            | Self::LoadArgument { to, .. }
             | Self::GetPrivateTo { to, .. }
             | Self::NewObjectTo { to, .. }
             | Self::NewArrayTo { to, .. }

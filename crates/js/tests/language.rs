@@ -19,6 +19,161 @@ fn computed_reads_follow_property_changes() {
 }
 
 #[test]
+fn arguments_without_an_object() {
+    check(&[
+        (
+            "function f(a) { let s = arguments.length; for (let i = 0; i < arguments.length; i++) s += arguments[i]; return s } [f(), f(1), f(1, 2, 3)].join()",
+            "0,2,9",
+        ),
+        (
+            "function f(a) { return [arguments[0], arguments[1], arguments['0'], arguments[-0], arguments[1.5], arguments['length'], a].join() } f(5)",
+            "5,,5,5,,1,5",
+        ),
+        (
+            "function f() { return arguments['callee'] === f && arguments[Symbol.iterator] === [].values } f()",
+            "true",
+        ),
+        (
+            "function f() { 'use strict'; return arguments['callee'] } f()",
+            "throws TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed",
+        ),
+        // Parameters and elements are the same variables.
+        ("function f(a) { a = 2; return arguments[0] } f(1)", "2"),
+        ("function f(a) { a++; return arguments[0] } f(1)", "2"),
+        ("function f(a) { (() => { [a] = [7] })(); return arguments[0] } f(1)", "7"),
+        ("function f(a) { (a) = 3; return arguments[0] } f(1)", "3"),
+        ("function f(a) { for (a in { k: 1 }); return arguments[0] } f(1)", "k"),
+        ("function f(a) { function a() {} return typeof arguments[0] } f(1)", "function"),
+        ("function f(a) { eval('a = 4'); return arguments[0] } f(1)", "4"),
+        ("function f(a) { var a = 5; return arguments[0] } f(1)", "5"),
+        ("function f(a) { 'use strict'; a = 2; return arguments[0] } f(1)", "1"),
+        ("function f(a, b = 1) { a = 2; return arguments[0] + arguments.length } f(1)", "2"),
+        ("function f(a) { arguments[0] = 9; return a } f(1)", "9"),
+        ("function f(a) { arguments[0]++; return [a, arguments[0]].join() } f(1)", "2,2"),
+        ("function f(a) { [arguments[0]] = [6]; return a } f(1)", "6"),
+        (
+            "function f(a) { delete arguments[0]; return [arguments[0], arguments.length, a].join() } f(1)",
+            ",1,1",
+        ),
+        ("function f(a) { arguments.length = 0; return arguments.length } f(1)", "0"),
+        // What is called gets the object.
+        (
+            "function f() { return arguments[0]() } f(function () { return this.length + ',' + this[1] }, 'x')",
+            "2,x",
+        ),
+        ("function f() { return arguments[0]`x` } f(function () { return this.length })", "1"),
+        ("function f() { return new arguments[0]().x } f(function () { this.x = 3 })", "3"),
+        (
+            "function f() { return arguments[0].g(arguments.length) } f({ x: 1, g(n) { return this.x + n } })",
+            "2",
+        ),
+        ("function f() { return arguments?.[0] + arguments?.length } f(1)", "2"),
+        // Other variables of that name.
+        ("function f(arguments) { return arguments.length } f('four')", "4"),
+        ("function f() { var arguments = [1, 2]; return arguments.length } f()", "2"),
+        ("function f() { var arguments; return arguments.length } f(1, 2, 3)", "3"),
+        (
+            "function f() { { let arguments = 'ab'; if (arguments.length !== 2) return } return arguments.length } f(1)",
+            "1",
+        ),
+        ("function f() { function arguments() {} return arguments.length } f(1)", "0"),
+        ("function f() { with ({ arguments: 'abc' }) return arguments.length } f()", "3"),
+        // Arrow functions have those of the function around them.
+        ("function f() { return (() => arguments.length + arguments[0])() + arguments.length } f(1, 2)", "5"),
+        (
+            "function f() { return arguments.length + g(); function g() { return arguments.length } } f(1, 2)",
+            "2",
+        ),
+        ("function f(a = arguments.length) { return a } f(undefined, 1)", "2"),
+        ("function* g() { yield arguments.length; yield arguments[1] } [...g(1, 2)].join()", "2,2"),
+        (
+            "class A { constructor() { this.n = arguments.length } } class B extends A { constructor() { super(arguments[0], 1); this.m = arguments.length } } const b = new B(1); [b.n, b.m].join()",
+            "2,1",
+        ),
+        ("function f() { return f.arguments[0] + arguments.length } f(1)", "2"),
+        // Somebody gave all objects an element.
+        (
+            "Object.prototype[1] = 'all'; function f() { return arguments[1] } const s = f(0); delete Object.prototype[1]; s + f(0)",
+            "allundefined",
+        ),
+        (
+            "let seen = []; Object.defineProperty(Object.prototype, 1, { configurable: true, get() { seen.push(this); this.length = 7; return 0 } }); function f() { arguments[1]; arguments[1]; return arguments.length } const n = f(0); delete Object.prototype[1]; [n, seen[0] === seen[1]].join()",
+            "7,true",
+        ),
+    ]);
+}
+
+#[test]
+fn arguments_passed_on() {
+    check(&[
+        (
+            "function g(...a) { return [this.x, ...a].join() } function f() { return g.apply(this, arguments) } [f.call({ x: 1 }), f.call({ x: 1 }, 2, 3)].join(';')",
+            "1;1,2,3",
+        ),
+        ("function f() { return Math.max.apply(Math, arguments) } f(1, 5, 2)", "5"),
+        (
+            "function f() { return g.bind(1).apply(null, arguments) } function g(a, b) { return a + b } f(1, 2)",
+            "3",
+        ),
+        (
+            "const o = { apply(t, list) { return t + list.length + list[0] } }; function f() { return o.apply(1, arguments) } f(4, 5)",
+            "7",
+        ),
+        (
+            "function f() { return arguments[0].apply(null, arguments) } f(function () { return arguments.length }, 1)",
+            "2",
+        ),
+        ("function f() { try { (1).apply(null, arguments) } catch (e) { return e.name } } f()", "TypeError"),
+        // An `apply` that changes what it gets changes the parameters.
+        (
+            "const o = { apply(t, list) { list[0] = 5 } }; function f(a) { o.apply(0, arguments); return a } f(1)",
+            "5",
+        ),
+        (
+            "const o = { apply(t, list) { list[0] = 5; throw 0 } }; function f(a) { try { return o.apply(0, arguments) } catch { return a } } f(1)",
+            "5",
+        ),
+        (
+            "let g; const o = { apply(t, list) { list[0] = 5; return g() } }; function f(a) { g = () => a; return o.apply(0, arguments) } f(1)",
+            "5",
+        ),
+        (
+            "const o = { apply(t, list) { return list } }; function f(a) { return a ? o.apply(0, arguments) : a } f(1, 2)[1]",
+            "2",
+        ),
+        ("function f(g) { return g?.apply(null, arguments) } [f(), f(() => 1)].join()", ",1"),
+        ("function f(a) { a = 9; return g.apply(null, arguments) } function g(a) { return a } f(1)", "9"),
+        (
+            "'use strict'; function g(n) { return n ? f(n - 1) : 'end' } function f() { return g.apply(undefined, arguments) } f(30000)",
+            "end",
+        ),
+        (
+            "const p = new Proxy(function (a) { return a }, {}); function f() { return p.apply(null, arguments) } f(3)",
+            "3",
+        ),
+        // Lists that come last.
+        (
+            "function f(...a) { return a.join() } const l = [2, 3]; [f(...l), f(1, ...l), f(1, ...[]), f(...'ab'), f(...new Set([4])), f(...l, 1)].join(';')",
+            "2,3;1,2,3;1;a,b;4;2,3,1",
+        ),
+        ("function F(...a) { this.a = a } [new F(...[1, 2]).a, new F(0, ...[1]).a].join(';')", "1,2;0,1"),
+        ("new (1)(...[1])", "throws TypeError: 1 is not a constructor"),
+        ("const o = { x: 1, f(a, b) { return this.x + a + b } }; o.f(1, ...[2]) + o['f'](...[1, 1])", "7"),
+        (
+            "const seen = []; const it = { *[Symbol.iterator]() { seen.push('it'); yield 1 } }; try { (void 0)((seen.push('a'), 0), ...it) } catch (e) { seen.push(e.name) } seen.join()",
+            "a,it,TypeError",
+        ),
+        ("function f() { return arguments.length } const l = [1, , 3]; f(...l) + f(0, ...l)", "7"),
+        (
+            "function f(a) { return a } Array.prototype[Symbol.iterator] = function* () { yield 'own' }; f(...[1])",
+            "own",
+        ),
+        ("f(...Array(300000)); function f() {}", "throws RangeError: Too many arguments"),
+        ("'use strict'; function f(n, ...l) { return n ? f(n - 1, ...l) : l.join() } f(30000, 1, 2)", "1,2"),
+    ]);
+}
+
+#[test]
 fn bound_functions_put_their_arguments_first() {
     check(&[
         (

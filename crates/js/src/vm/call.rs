@@ -242,6 +242,47 @@ impl Vm {
         Some(count.saturating_sub(1))
     }
 
+    /// Turns a call of `apply` with the `arguments` of the running function, and
+    /// with nothing on the stack in their place, into one of the function it is to
+    /// call. Returns how many there are, or `None` if `apply` has to see an object.
+    pub(super) fn apply_own_arguments(&mut self) -> Option<usize> {
+        let at = self.stack.len() - 3;
+        let (apply, target) = (self.stack[at].as_object()?, self.stack[at + 1].as_object()?);
+        if !matches!(&self.heap[apply].kind, Kind::Native(native) if native.forwards == Forwards::Apply)
+            || !matches!(self.heap[target].kind, Kind::Closure { .. } | Kind::Method { .. } | Kind::Native(_))
+        {
+            return None;
+        }
+        self.stack.remove(at);
+        let arguments = &self.frames.last()?.arguments;
+        self.stack.extend_from_slice(arguments);
+        Some(arguments.len())
+    }
+
+    /// One of the `arguments` of the running function, or undefined if there is
+    /// none and nothing else can say what that is.
+    #[inline]
+    pub(super) fn own_argument(&self, key: Packed) -> Option<Packed> {
+        let index = key.as_index()?;
+        if let Some(argument) = self.frames.last()?.arguments.get(index as usize) {
+            return Some(*argument);
+        }
+        let prototype = &self.heap[self.intrinsics().object_prototype];
+        let is_plain = matches!(prototype.kind, Kind::Ordinary)
+            && prototype.elements.is_empty()
+            && self.heap.prototype(self.intrinsics().object_prototype).is_none();
+        is_plain.then_some(Packed::UNDEFINED)
+    }
+
+    /// The object for `arguments` of a function that usually needs none, which is
+    /// the same from then on.
+    pub(super) fn late_arguments(&mut self, local: usize) -> Value {
+        if self.stack[local].is_undefined() {
+            self.stack[local] = self.create_arguments().into();
+        }
+        self.stack[local].get()
+    }
+
     /// The kinds of functions that are called less often.
     #[inline(never)]
     fn begin_other_call(&mut self, mut count: usize, new_target: Packed) -> JsResult<Option<Packed>> {

@@ -168,6 +168,27 @@ impl Compiler<'_> {
                 self.expr(*no)?;
                 self.patch(end);
             }
+            Expr::Call { .. } | Expr::Member { .. } | Expr::Index { .. }
+                if let Some(local) = self.unit.late_arguments
+                    && let Some(what) = ast.arguments_use(&ast[id]) =>
+            {
+                let op = match what {
+                    ArgumentsUse::Length => Op::ArgumentsLength(local),
+                    ArgumentsUse::Element(index) => {
+                        self.expr(index)?;
+                        Op::GetArgument(local)
+                    }
+                    ArgumentsUse::Apply(this) => {
+                        if let Expr::Call { callee, .. } = ast[id] {
+                            self.callee(callee)?;
+                        }
+                        self.expr(this)?;
+                        Op::ApplyArguments(local)
+                    }
+                };
+                self.at(at);
+                self.emit(op);
+            }
             Expr::Call { callee, arguments, optional } => {
                 self.callee(*callee)?;
                 if *optional {

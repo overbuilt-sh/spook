@@ -128,6 +128,9 @@ struct Unit {
     /// Short circuits of the optional chains being compiled.
     chains: Vec<Vec<usize>>,
     mapped_params: Option<Vec<Option<u32>>>,
+    /// Where the object for `arguments` goes if it has to be made after all, in
+    /// a function that usually needs none.
+    late_arguments: Option<u32>,
     globals: GlobalDeclarations,
 }
 

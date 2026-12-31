@@ -15,12 +15,34 @@ type Result = std::result::Result<(), SyntaxError>;
 /// The function id of scopes that belong to the code around an `eval`.
 pub const OUTSIDE: FunctionId = FunctionId(u32::MAX);
 
+/// How the current function uses `arguments`, where that needs no object.
+#[derive(Default)]
+struct ArgumentsUses {
+    places: Vec<(ScopeId, u32)>,
+    /// Another variable in the function has the same name.
+    is_ambiguous: bool,
+    /// They are given to something called `apply`.
+    is_applied: bool,
+    /// The same, and the function goes on after it.
+    is_applied_midway: bool,
+    /// How many `try` statements are around the current place.
+    tries: usize,
+}
+
 /// Resolves `ast`. `outer` is the scope around a direct `eval`, if any.
 pub fn resolve(ast: &mut Ast, outer: Option<ScopeId>, stack: StackLimit) -> Result {
     let scopes = ast.take_scopes();
     let function_info = ast.functions().iter().map(|_| (false, None)).collect();
-    let mut resolver =
-        Resolver { ast, scopes, current: outer, function: FunctionId(0), function_info, stack };
+    let mut resolver = Resolver {
+        ast,
+        scopes,
+        current: outer,
+        function: FunctionId(0),
+        function_info,
+        arguments_uses: ArgumentsUses::default(),
+        returned: None,
+        stack,
+    };
     let result = resolver.function(FunctionId(0));
     resolver.number_captured();
     let Resolver { scopes, function_info, .. } = resolver;
@@ -52,6 +74,9 @@ struct Resolver<'a> {
     function: FunctionId,
     /// `is_hoisted` and `eval_vars` of each function.
     function_info: Vec<(bool, Option<ScopeId>)>,
+    arguments_uses: ArgumentsUses,
+    /// What the `return` that is being looked at returns.
+    returned: Option<ExprId>,
     stack: StackLimit,
 }
 
@@ -115,6 +140,15 @@ impl Resolver<'_> {
     // Uses of names.
 
     fn reference(&mut self, name: Name, at: u32) {
+        self.use_name(name, at, false);
+    }
+
+    /// A use that gives the variable a value.
+    fn assigned(&mut self, name: Name, at: u32) {
+        self.use_name(name, at, true);
+    }
+
+    fn use_name(&mut self, name: Name, at: u32, assigns: bool) {
         let mut next = self.current;
         let mut hoisted = false;
         while let Some(id) = next {
@@ -132,6 +166,7 @@ impl Resolver<'_> {
                 let same_function = scope.function == origin;
                 let binding = &mut scope.bindings[index];
                 binding.captured |= !same_function;
+                binding.assigned |= assigns;
                 binding.needs_check |= outside || hoisted || at < binding.declared_at;
                 return;
             }
@@ -164,6 +199,103 @@ impl Resolver<'_> {
         } else if function.binds_own_name && function.name == Some(name) {
             // The body's own declarations of that name hide it.
             self.scope(id).declare(name, BindingKind::FunctionName, 0);
+        }
+    }
+
+    /// Notes a use of `arguments` that needs no object. Says if it is another
+    /// variable, or if there is an object anyway.
+    fn use_arguments(&mut self, what: ArgumentsUse, id: ExprId) -> bool {
+        let mut next = self.current;
+        while let Some(id) = next {
+            let scope = &self.scopes[id.0 as usize];
+            if scope.function != self.function || scope.function == OUTSIDE || scope.kind == ScopeKind::With {
+                return false;
+            }
+            if scope.find(Name::ARGUMENTS).is_some() {
+                self.arguments_uses.is_ambiguous = true;
+                return false;
+            }
+            if scope.kind == ScopeKind::Function {
+                if !matches!(
+                    self.ast[scope.function].kind,
+                    FunctionKind::Normal
+                        | FunctionKind::Method
+                        | FunctionKind::Getter
+                        | FunctionKind::Setter
+                        | FunctionKind::Constructor
+                        | FunctionKind::DerivedConstructor
+                ) {
+                    return false;
+                }
+                let Some(current) = self.current else { return false };
+                let is_last =
+                    self.arguments_uses.tries == 0 && self.returned.is_some_and(|e| self.ends_with(e, id));
+                let uses = &mut self.arguments_uses;
+                uses.places.push((current, self.ast.expr_at(id)));
+                if let ArgumentsUse::Apply(_) = what {
+                    uses.is_applied = true;
+                    uses.is_applied_midway |= !is_last;
+                }
+                return true;
+            }
+            next = scope.parent;
+        }
+        false
+    }
+
+    /// Whether the value of an expression is that of a part of it, which is then
+    /// the last thing that it does.
+    fn ends_with(&self, whole: ExprId, part: ExprId) -> bool {
+        let mut whole = self.ast.unparenthesized(whole);
+        loop {
+            if whole == part {
+                return true;
+            }
+            whole = self.ast.unparenthesized(match &self.ast[whole] {
+                Expr::Conditional(_, yes, no) => {
+                    if self.ast.unparenthesized(*yes) == part {
+                        return true;
+                    }
+                    *no
+                }
+                Expr::Logical(_, _, right) => *right,
+                _ => return false,
+            });
+        }
+    }
+
+    /// Decides at the end of a function whether its `arguments` have to be an object.
+    fn settle_arguments(&mut self, id: FunctionId, uses: &ArgumentsUses) {
+        if uses.places.is_empty() {
+            return;
+        }
+        let ast = self.ast;
+        let function = &ast[id];
+        let scope = self.scope(function.scope);
+        let shares_params = !function.strict && function.has_simple_params(ast);
+        // An `apply` that is not the usual one can change the parameters, which
+        // matters if something reads them after that.
+        let is_kept = |param: &PatternElement| match ast[param.target] {
+            Pattern::Binding(name) => scope.get(name).is_some_and(|binding| {
+                binding.kind == BindingKind::Param
+                    && !binding.assigned
+                    && !uses.is_applied_midway
+                    && !(uses.is_applied && binding.captured)
+            }),
+            _ => false,
+        };
+        // Any other use has declared the variable by now.
+        if !uses.is_ambiguous
+            && scope.find(Name::ARGUMENTS).is_none()
+            && (!shares_params || function.params.iter().all(is_kept))
+        {
+            function.reads_arguments_only.set(true);
+            return;
+        }
+        for (scope, at) in &uses.places {
+            let current = self.current.replace(*scope);
+            self.reference(Name::ARGUMENTS, *at);
+            self.current = current;
         }
     }
 
@@ -257,9 +389,17 @@ impl Resolver<'_> {
         let function = &ast[id];
         self.check_depth(function.start)?;
         let outer = std::mem::replace(&mut self.function, id);
+        let outer_uses = std::mem::take(&mut self.arguments_uses);
+        let outer_returned = self.returned.take();
         self.enter(function.scope);
         for param in &function.params {
-            self.pattern_element(*param)?;
+            match ast[param.target] {
+                Pattern::Binding(name) => {
+                    self.reference(name, u32::MAX);
+                    param.default.map_or(Ok(()), |e| self.expr(e))?;
+                }
+                _ => self.pattern_element(*param)?,
+            }
         }
         if let Some(rest) = function.rest {
             self.pattern(rest)?;
@@ -310,6 +450,9 @@ impl Resolver<'_> {
                 }
             }
         }
+        let uses = std::mem::replace(&mut self.arguments_uses, outer_uses);
+        self.returned = outer_returned;
+        self.settle_arguments(id, &uses);
         if function.body_scope != function.scope {
             self.leave(function.body_scope);
         }
@@ -384,8 +527,8 @@ impl Resolver<'_> {
         self.check_depth(ast.pattern_at(id))?;
         match &ast[id] {
             // Declaring counts as a use at the binding's own position, after which it is valid.
-            Pattern::Binding(name) => self.reference(*name, u32::MAX),
-            Pattern::Target(e) => self.expr(*e)?,
+            Pattern::Binding(name) => self.assigned(*name, u32::MAX),
+            Pattern::Target(e) => self.place(*e)?,
             Pattern::Array { items, rest } => {
                 for item in items.iter().flatten() {
                     self.pattern_element(*item)?;
@@ -416,9 +559,11 @@ impl Resolver<'_> {
         self.check_depth(ast.stmt_at(id))?;
         match &ast[id] {
             Stmt::Empty | Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) => {}
-            Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::Throw(e) | Stmt::ExportDefault(e) => {
-                self.expr(*e)?
+            Stmt::Return(Some(e)) => {
+                self.returned = Some(*e);
+                self.expr(*e)?;
             }
+            Stmt::Expr(e) | Stmt::Throw(e) | Stmt::ExportDefault(e) => self.expr(*e)?,
             Stmt::Declare { declarations, .. } => {
                 for (pattern, value) in declarations {
                     self.pattern(*pattern)?;
@@ -430,7 +575,7 @@ impl Resolver<'_> {
             Stmt::Function { function, .. } => {
                 self.function_info[function.0 as usize].0 = true;
                 if let Some(name) = ast[*function].name {
-                    self.reference(name, u32::MAX);
+                    self.assigned(name, u32::MAX);
                 }
                 self.function(*function)?;
             }
@@ -481,6 +626,7 @@ impl Resolver<'_> {
                 self.stmt(*body)?;
             }
             Stmt::Try { block, catch, finalizer } => {
+                self.arguments_uses.tries += 1;
                 self.stmt(*block)?;
                 if let Some(catch) = catch {
                     self.enter(catch.scope);
@@ -493,6 +639,7 @@ impl Resolver<'_> {
                 if let Some(finalizer) = finalizer {
                     self.stmt(*finalizer)?;
                 }
+                self.arguments_uses.tries -= 1;
             }
             Stmt::Switch { scope, discriminant, cases } => {
                 self.expr(*discriminant)?;
@@ -528,12 +675,45 @@ impl Resolver<'_> {
         })
     }
 
-    fn expr(&mut self, mut id: ExprId) -> Result {
+    fn expr(&mut self, id: ExprId) -> Result {
+        self.walk(id, false)
+    }
+
+    /// Something to assign to.
+    fn place(&mut self, id: ExprId) -> Result {
+        if let Expr::Ident(name) = self.ast[self.ast.unparenthesized(id)] {
+            self.assigned(name, self.ast.expr_at(id));
+        }
+        self.walk(id, true)
+    }
+
+    /// Whether more is done with the value of the expression than to read it is
+    /// what `is_place` says: it is assigned to, deleted or called.
+    fn walk(&mut self, mut id: ExprId, mut is_place: bool) -> Result {
         let ast = self.ast;
         self.check_depth(ast.expr_at(id))?;
         // Long operator and call chains lean left; follow them without recursion.
         loop {
             let at = ast.expr_at(id);
+            let was_place = std::mem::take(&mut is_place);
+            if !was_place
+                && let Some(what) = ast.arguments_use(&ast[id])
+                && self.use_arguments(what, id)
+            {
+                match what {
+                    ArgumentsUse::Length => {}
+                    ArgumentsUse::Element(index) => self.expr(index)?,
+                    ArgumentsUse::Apply(this) => {
+                        self.expr(this)?;
+                        if let Expr::Call { callee, .. } = ast[id] {
+                            id = callee;
+                            is_place = true;
+                            continue;
+                        }
+                    }
+                }
+                return Ok(());
+            }
             match &ast[id] {
                 Expr::Ident(name) => self.reference(*name, at),
                 Expr::This => self.internal_reference(Name::THIS_BINDING),
@@ -550,6 +730,7 @@ impl Resolver<'_> {
                 Expr::TaggedTemplate(tag, parts) => {
                     parts.exprs.iter().try_for_each(|e| self.expr(*e))?;
                     id = *tag;
+                    is_place = true;
                     continue;
                 }
                 Expr::Array(elements) => self.elements(elements)?,
@@ -570,11 +751,19 @@ impl Resolver<'_> {
                 }
                 Expr::Function(function) => self.function(*function)?,
                 Expr::Class(class) => self.class(*class)?,
+                Expr::Unary(UnaryOp::Delete, e) => {
+                    id = *e;
+                    is_place = true;
+                    continue;
+                }
+                Expr::Update { target, .. } => self.place(*target)?,
+                Expr::OptionalChain(e) | Expr::Paren(e) => {
+                    id = *e;
+                    is_place = was_place;
+                    continue;
+                }
                 Expr::Unary(_, e)
-                | Expr::Update { target: e, .. }
                 | Expr::Await(e)
-                | Expr::OptionalChain(e)
-                | Expr::Paren(e)
                 | Expr::Yield { argument: Some(e), .. }
                 | Expr::Member { object: e, .. } => {
                     id = *e;
@@ -607,6 +796,7 @@ impl Resolver<'_> {
                         self.direct_eval();
                     }
                     id = *callee;
+                    is_place = true;
                     continue;
                 }
                 Expr::New { callee, arguments } => {

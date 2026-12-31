@@ -614,6 +614,7 @@ fn empty_function(kind: FunctionKind, start: u32) -> Function {
         end: start,
         is_hoisted: Cell::new(false),
         eval_vars: Cell::new(None),
+        reads_arguments_only: Cell::new(false),
         again: None,
     }
 }

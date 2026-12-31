@@ -192,6 +192,14 @@ impl Compiler<'_> {
         // The first locals are the arguments. A parameter that is just a name uses its own.
         let count = function.params.len() as u32;
         self.new_locals(count)?;
+        if function.reads_arguments_only.get() {
+            self.unit.late_arguments = Some(self.new_local()?);
+            if !function.strict && function.has_simple_params(ast) {
+                // The object is of the kind that shares parameters, but none of
+                // them changes.
+                self.unit.mapped_params = Some(Vec::new());
+            }
+        }
         let scope = &ast[function.scope];
         let mut direct = vec![false; function.params.len()];
         for (index, param) in function.params.iter().enumerate() {
@@ -332,10 +340,11 @@ impl Compiler<'_> {
         let ast = self.ast;
         let id = unit.id.unwrap_or(FunctionId(0));
         let function = &ast[id];
-        let uses_arguments = unit
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::CreateArguments | Op::CreateRest(_) | Op::DefaultSuperCall));
+        let uses_arguments = unit.late_arguments.is_some()
+            || unit
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::CreateArguments | Op::CreateRest(_) | Op::DefaultSuperCall));
         // For code that reads the `arguments` of the function itself.
         let arguments = self.atom(Name::ARGUMENTS);
         let reads_arguments = !function.strict && unit.sites.iter().any(|site| site.key == arguments);

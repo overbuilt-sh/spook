@@ -433,6 +433,27 @@ impl Vm {
                         };
                         set!(to, value);
                     }
+                    Op::LoadArgumentsLength { to, made } => {
+                        let made = self.stack[base + usize::from(made)];
+                        let value = if made.is_undefined() {
+                            Value::from(self.frames.last().map_or(0, |frame| frame.arguments.len()))
+                        } else {
+                            check!(self.get_value(made.get(), self.names.length))
+                        };
+                        set!(to, value.into());
+                    }
+                    Op::LoadArgument { to, key, made } => {
+                        let (at, key) = (base + usize::from(made), get!(key));
+                        let known = if self.stack[at].is_undefined() { self.own_argument(key) } else { None };
+                        let value = match known {
+                            Some(value) => value,
+                            None => {
+                                let object = self.late_arguments(at);
+                                check!(self.get_index(object, key.get())).into()
+                            }
+                        };
+                        set!(to, value);
+                    }
                     Op::GetElementMethod { to, object, key } => {
                         let (object, key) = (get!(object), get!(key));
                         let value = check!(self.get_index(object.get(), key.get()));
