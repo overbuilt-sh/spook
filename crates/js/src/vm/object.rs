@@ -129,6 +129,26 @@ impl Vm {
         Ok(self.ordinary_own_property(object, key))
     }
 
+    /// The same, for scripts that ask for the descriptor.
+    pub(crate) fn describe_property(
+        &mut self,
+        object: ObjectId,
+        key: PropertyKey,
+    ) -> JsResult<Option<Property>> {
+        if let Kind::Host(host) = &self.heap[object].kind
+            && let Some(class) = &host.class
+        {
+            let class = Rc::clone(class);
+            if class.stands_for(self, object).is_none()
+                && let Some([get, set]) = class.accessors(self, object, key)
+            {
+                let flags = Flags::CONFIGURABLE.with(Flags::ACCESSOR, true);
+                return Ok(Some(Property { slot: Slot::Accessor { get, set }, flags }));
+            }
+        }
+        self.get_own_property(object, key)
+    }
+
     /// Check for an expando without invoking the host's property hooks.
     pub fn has_ordinary_own_property(&mut self, object: ObjectId, key: PropertyKey) -> bool {
         self.ordinary_own_property(object, key).is_some()
@@ -284,6 +304,13 @@ impl Vm {
                     return self.define_own_property(target, key, descriptor);
                 }
                 if descriptor.is_accessor() {
+                    // No index of a list takes any.
+                    if class.only_indexes()
+                        && matches!(key, PropertyKey::Index(_))
+                        && let Some(done) = class.set(self, object, key, Value::Undefined)?
+                    {
+                        return Ok(done);
+                    }
                     if class.get(self, object, key)?.is_some() {
                         return Ok(false);
                     }
@@ -559,7 +586,7 @@ impl Vm {
             // Most properties are ordinary values, or not there.
             if let PropertyKey::Atom(atom) = key
                 && atom != self.names.length
-                && !self.heap[object].is_exotic()
+                && self.heap[object].has_only_usual_names()
             {
                 match self.heap.find_property(object, atom) {
                     Some((slot, flags)) => {

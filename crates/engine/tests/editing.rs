@@ -500,6 +500,20 @@ fn controls_have_the_accent_color_of_the_page() {
 }
 
 #[test]
+fn nothing_shines_through_the_accent_color() {
+    let mut page = load(
+        "<style>body{background:orange;margin:0}input{display:block;margin:0;width:20px;height:20px}</style>
+         <input type=checkbox checked style='color-scheme:light;accent-color:#0000ff80'>
+         <input type=checkbox checked style='color-scheme:dark;accent-color:#0000ff80'>
+         <input type=checkbox checked style='color-scheme:light;accent-color:#ff000000'>",
+    );
+    let image = drawn(&mut page);
+    let pixel =
+        |x: u32, y: u32| -> [u8; 3] { image[((y * WIDTH + x) * 4) as usize..][..3].try_into().unwrap() };
+    assert_eq!([pixel(10, 2), pixel(10, 22), pixel(10, 42)], [[127, 127, 255], [9, 9, 137], [255; 3]]);
+}
+
+#[test]
 fn progress_and_meter_show_their_value_and_follow_the_page() {
     let mut page = load(
         "<style>progress,meter{display:block;width:100px;height:20px}</style>

@@ -208,6 +208,9 @@ struct Shown {
     url: Option<Url>,
     /// Pages without scripts only get this once the user does something.
     scripts: Option<Scripts>,
+    /// What scripts can know of how it came here, until they start: who asked
+    /// for it, and when the server says that it changed.
+    came_from: (String, Option<String>),
     /// The version of the document that the title is from.
     titled: u64,
     title: String,
@@ -1024,7 +1027,18 @@ impl Page {
                 }
                 Wanted::SameDocument { entry: place, replace, previous_scroll, scrolls, text } => {
                     let fragment = place.url.fragment().map(str::to_owned);
+                    let view = &self.shown.view;
+                    let is_kept = view.fragment_kept.get() == Some(view.viewport_requests.get());
                     let goal = match text {
+                        // Another address or state for the same entry does not change
+                        // where the page was asked to go.
+                        None if replace && !scrolls && is_kept => match self.shown.goal.take() {
+                            Some(Goal::Text(named)) if named.again.is_none() => {
+                                view.fragment_pending.set(true);
+                                Some(Goal::Text(NamedText { fallback: fragment, ..named }))
+                            }
+                            _ => None,
+                        },
                         Some(text) => match (Search::directives(&text), fragment) {
                             (Some(text), fallback) => {
                                 Some(Goal::Text(NamedText { text, fallback, is_own: true, again: None }))
@@ -1065,6 +1079,10 @@ impl Page {
             entry.place.document == self.shown.id && view.is_current_entry(&entry.place.id)
         });
         if !is_here {
+            // The page may have replaced its entry just now.
+            if view.fragment_kept.get().is_some() {
+                self.shown.goal = Some(Goal::Text(named));
+            }
             return;
         }
         let (now, version) = (Instant::now(), view.document.borrow().version());
@@ -1483,7 +1501,7 @@ impl Page {
                 let view = View::new(setup, *document, sheets, url, network);
                 // Scripts can still come later, as from the console.
                 view.opens_windows.set(self.opens_windows);
-                Shown::new(id, view, goal, coming)
+                Shown { came_from: (referrer, last_modified), ..Shown::new(id, view, goal, coming) }
             }
             content @ (Content::Scripted(_) | Content::Arriving(_)) => {
                 let policies = network.policies.clone();
@@ -2546,6 +2564,7 @@ impl Shown {
             url: None,
             view: Rc::new(view),
             scripts: None,
+            came_from: Default::default(),
             titled: u64::MAX,
             title: String::new(),
             failure: None,
@@ -2579,7 +2598,9 @@ impl Shown {
     fn scripts(&mut self) -> &mut Scripts {
         if self.scripts.is_none() {
             let encoding = self.view.encoding.get();
-            let origin = Origin { encoding, ..origin(self.view.url.borrow().as_ref(), self.view.policies()) };
+            let (referrer, last_modified) = std::mem::take(&mut self.came_from);
+            let own = origin(self.view.url.borrow().as_ref(), self.view.policies());
+            let origin = Origin { encoding, referrer, last_modified, ..own };
             self.start_scripts(origin, Input::None);
         }
         match &mut self.scripts {

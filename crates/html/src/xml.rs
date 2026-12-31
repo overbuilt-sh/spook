@@ -17,7 +17,7 @@ const MAX_ENTITY_DEPTH: usize = 16;
 
 /// Public identifiers of DTDs that define the entities of HTML:
 /// <https://html.spec.whatwg.org/multipage/xhtml.html#parsing-xhtml-documents>
-const XHTML_DTDS: [&str; 9] = [
+const XHTML_DTDS: [&str; 11] = [
     "-//W3C//DTD XHTML 1.0 Transitional//EN",
     "-//W3C//DTD XHTML 1.1//EN",
     "-//W3C//DTD XHTML 1.0 Strict//EN",
@@ -27,6 +27,9 @@ const XHTML_DTDS: [&str; 9] = [
     "-//W3C//DTD XHTML 1.1 plus MathML 2.0 plus SVG 1.1//EN",
     "-//W3C//DTD MathML 2.0//EN",
     "-//WAPFORUM//DTD XHTML Mobile 1.0//EN",
+    // The standard leaves these out, but all browsers know them.
+    "-//WAPFORUM//DTD XHTML Mobile 1.1//EN",
+    "-//WAPFORUM//DTD XHTML Mobile 1.2//EN",
 ];
 
 /// What is wrong with a document.

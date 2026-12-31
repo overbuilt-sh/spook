@@ -995,7 +995,7 @@ impl Vm {
             }
             return Ok(());
         }
-        if !self.heap[object].is_exotic()
+        if self.heap[object].has_only_usual_names()
             && let Some((slot, flags)) = self.heap.find_property(object, site.key)
         {
             self.remember_store(object, site, before, slot, flags);

@@ -93,9 +93,20 @@ fn embeds_can_hold_documents() {
     assert_eq!(page.eval("one === frames[0] && one.frameElement === a && frames.length"), "5");
     // It is still the same window after it went elsewhere.
     assert_eq!(page.run("w = one; a.name = 'two'; a.src = 'child?x.html'"), "load a");
-    assert_eq!(page.eval("[w === two, w.document.title, w.name].join()"), "true,Other,two");
+    assert_eq!(page.eval("[w === one, w.document.title, w.name].join()"), "true,Other,one");
     page.run("a.removeAttribute('src')");
     assert_eq!(page.eval("[w.closed, frames.length].join()"), "true,4");
+}
+
+#[test]
+fn windows_in_elements_keep_their_first_name() {
+    let mut page = Page::new(
+        "<object id=a name=one data=child.html></object><iframe id=b name=two></iframe><iframe id=c></iframe>",
+        &[("child.html", "")],
+    );
+    page.run("a.name = c.name = 'three'; b.removeAttribute('name')");
+    assert_eq!(page.eval("[a, b, c].map(e => e.contentWindow.name).join()"), "one,two,");
+    assert_eq!(page.eval("[a.name, b.name, c.name].join()"), "three,,three");
 }
 
 #[test]
@@ -883,6 +894,26 @@ fn other_origins_are_closed_to_each_other() {
 }
 
 #[test]
+fn what_other_origins_let_scripts_read_comes_from_functions() {
+    let child = "<script>
+        const of = (object, key) => Object.getOwnPropertyDescriptor(object, key), log = [];
+        for (const key of ['window', 'self', 'location', 'closed', 'frames', 'length', 'top', 'opener', 'parent']) {
+            const one = of(parent, key), other = Reflect.getOwnPropertyDescriptor(parent, key);
+            if (one.get.name !== 'get ' + key || one.get.length || one.get !== other.get || one.enumerable ||
+                !one.configurable || !!one.set !== (key === 'location') || one.get.call(parent) !== parent[key])
+                log.push(key);
+        }
+        const { set } = of(parent, 'location'), href = of(parent.location, 'href');
+        log.push(set.name, set.length, href.get, href.set.name, href.set === of(parent.location, 'href').set,
+            typeof of(parent, 'close').value, of(parent, 'then').value, 'end');
+        parent.postMessage(log.join(), '*')</script>";
+    let mut page = Page::new(LOG, &[("child.html", child)]);
+    let source = "addEventListener('message', e => console.log(e.data));
+        const f = frame({ sandbox: 'allow-scripts', src: 'child.html' }, () => {})";
+    assert_eq!(page.run(source), "set location,1,,set href,true,function,,end");
+}
+
+#[test]
 fn handlers_of_the_body_need_no_script() {
     assert_eq!(output("<body onload='console.log(event.type)'><p>text", &[]), "load");
 }
@@ -928,7 +959,7 @@ fn links_choose_the_first_base_target_when_their_target_is_missing_or_empty() {
          a.href = 'child.html#empty-base';
          a.click();
          second.remove();
-         document.querySelector('iframe').name = 'renamed';
+         frames[0].name = 'renamed';
          first.target = 'renamed';
          a.href = 'child.html#renamed';
          a.click();",
@@ -949,7 +980,7 @@ fn markup_with_a_tab_or_newline_cannot_target_an_existing_frame() {
           navigation.onnavigate = e => e.preventDefault();
           frames[0].navigation.onnavigate = e => { seen.push(frame.name); e.preventDefault() };
           for (const name of ['x<', 'x\t', 'x\t<', 'x\n<', 'x\r<']) {
-              frame.name = name;
+              frames[0].name = frame.name = name;
               base.target = name;
               a.removeAttribute('target');
               a.click();
@@ -1389,6 +1420,59 @@ fn others_find_what_is_in_a_window() {
 }
 
 #[test]
+fn windows_have_their_frames_by_number() {
+    let markup = "<p id=0></p><p id=4></p><iframe name=3></iframe><iframe name=0></iframe>";
+    let mut page = Page::new(markup, &[("child.html", "<iframe></iframe>")]);
+    page.run(
+        "'use strict'; globalThis.all = document.querySelectorAll('iframe');
+         globalThis.fails = act => { try { act(); return 'none' } catch (error) { return error.name } };
+         all[1].src = 'child.html'",
+    );
+    for (source, expected) in [
+        ("[window[0] === all[0].contentWindow, window['1'] === all[1].contentWindow]", "true,true"),
+        // Names only count where no frame has that number.
+        ("[window[3] === window[0], window[4].id, 2 in window, 4294967294 in window]", "true,4,false,false"),
+        (
+            "[Window.prototype[4].id, Window.prototype[3] === window[0], 1 in Window.prototype]",
+            "4,true,false",
+        ),
+        (
+            "Object.entries(Object.getOwnPropertyDescriptor(window, 0)).slice(1)",
+            "writable,false,enumerable,true,configurable,true",
+        ),
+        ("[Object.getOwnPropertyDescriptor(window, 2), Object.keys(window).slice(0, 2)]", ",0,1"),
+        ("[0, 2, 4294967294].map(at => Reflect.set(window, at, 1))", "false,false,false"),
+        (
+            "[0, 2, 4294967294].map(at => Reflect.defineProperty(window, at, { value: 1 }))",
+            "false,false,false",
+        ),
+        (
+            "[0, 2, 4294967294].map(at => Reflect.defineProperty(window, at, { get() {} }))",
+            "false,false,false",
+        ),
+        ("[0, 2, 4294967294].map(at => Reflect.deleteProperty(window, at))", "false,true,true"),
+        ("[fails(() => { 'use strict'; window[2] = 1 }), window[2] = 1, window[2]]", "TypeError,1,"),
+        // These are no indexes.
+        (
+            "[window[4294967295] = 1, window[4294967295], delete window[4294967295], 4294967295 in window]",
+            "1,1,true,false",
+        ),
+        ("[window[-1] = 2, window[-1], delete window[-1]]", "2,2,true"),
+        // The same goes for the windows of frames.
+        (
+            "[frames[1][0] === frames[1].frames[0], frames[1].length, Reflect.set(frames[1], 0, 1), Reflect.set(frames[1], 1, 1), Object.keys(frames[1])[0]]",
+            "true,1,false,false,0",
+        ),
+        (
+            "[Reflect.deleteProperty(frames[1], 0), all[1].contentDocument.querySelector('iframe').remove(), Reflect.deleteProperty(frames[1], 0), 0 in frames[1]]",
+            "false,,true,false",
+        ),
+    ] {
+        assert_eq!(page.eval(source), expected, "{source}");
+    }
+}
+
+#[test]
 fn windows_have_what_is_in_them_by_name() {
     let markup = "<iframe name=one></iframe><iframe name=constructor></iframe><iframe name=addEventListener></iframe>
         <p id=7></p><p name=a></p><form name=a></form><img name=a><a name=a></a><b id=a></b><p id=toString></p>";
@@ -1640,7 +1724,7 @@ fn objects_can_show_empty_documents() {
          console.log(frames.length, o.contentWindow === frames[0])",
     );
     assert_eq!(log, "1 true\nload about:blank 1");
-    assert_eq!(page.eval("o.data = 'about:blank.png'; frames.length"), "0");
+    assert_eq!(page.eval("(o.data = 'about:blank.png', frames.length)"), "0");
 }
 
 #[test]

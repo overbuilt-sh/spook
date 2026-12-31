@@ -317,9 +317,10 @@ impl View {
         true
     }
 
-    /// Captures the old state for the document that comes next.
-    pub fn capture_for_next(&self) -> bool {
-        if !self.capture_transition() {
+    /// Captures the old state for the document that comes next, unless that took
+    /// too long already.
+    pub fn capture_for_next(&self, since: Instant) -> bool {
+        if since.elapsed() >= LONGEST_WAIT || !self.capture_transition() {
             return false;
         }
         let Some(mut transition) = self.transition.take() else { return false };
@@ -330,7 +331,7 @@ impl View {
                 captured.name = format!("-ua-old-element-{number}").into();
             }
         }
-        self.captured.set(Some(Captives { since: Instant::now(), transition }.into()));
+        self.captured.set(Some(Captives { since, transition }.into()));
         self.surface_changed();
         true
     }

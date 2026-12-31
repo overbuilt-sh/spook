@@ -1499,6 +1499,20 @@ fn layers_come_in_the_order_they_are_named() {
 }
 
 #[test]
+fn only_rules_that_end_by_themselves_keep_their_text() {
+    use spook_css::{rule_text, rule_texts};
+    let source = |css: &str| rule_text(css).unwrap().source;
+    for css in ["@import 'a.css';", "p { margin: calc(1px) }", "@media print { p { color: red } }"] {
+        assert_eq!(source(css), css);
+        assert_eq!(rule_texts(css)[0].source, css);
+    }
+    for css in ["@import 'a.css'", "@layer a", "p { color: red", "@media print { p { color: red }"] {
+        assert_eq!(source(css), "", "{css}");
+        assert_eq!(rule_texts(css)[0].source, "", "{css}");
+    }
+}
+
+#[test]
 fn imports_come_first() {
     let found =
         imports("@charset 'a'; @import 'a.css' layer(b) print; @import url(c.css); p{} @import 'd.css';");
@@ -2650,9 +2664,27 @@ fn other_selects_and_elements_look_as_ever() {
     for selector in ["::picker(foo)", "::picker()", "::picker", "::picker-icon::before", "::checkmark()"] {
         assert!(parse_selector_list(selector).is_none(), "{selector}");
     }
+    assert!(parse_selector_list("::picker(select):popover-open").is_none());
     for selector in ["::picker(select)", "::PICKER( Select )::before", "::picker-icon", "::checkmark"] {
         assert!(parse_selector_list(selector).is_some(), "{selector}");
     }
+}
+
+#[test]
+fn old_lists_marquees_and_searches_look_like_the_standard_says() {
+    let of = |html: &str| {
+        let style = style_of("", html);
+        ["display", "margin-top", "padding-left", "list-style-type"]
+            .map(|name| style.value_text(name).unwrap())
+    };
+    assert_eq!(of("<dir id=t>"), ["block", "16px", "40px", "disc"]);
+    assert_eq!(of("<ol><dir id=t>"), ["block", "0px", "40px", "circle"]);
+    assert_eq!(of("<dir><ol><menu id=t>"), ["block", "0px", "40px", "square"]);
+    assert_eq!(of("<dir><dl><ul id=t>"), ["block", "0px", "40px", "circle"]);
+    let marquee = style_of("", "<div align=right><marquee id=t>");
+    assert_eq!(marquee.value_text("text-align").as_deref(), Some("start"));
+    let search = style_of("", "<input type=search id=t>");
+    assert_eq!(search.value_text("box-sizing").as_deref(), Some("border-box"));
 }
 
 #[test]

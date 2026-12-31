@@ -166,10 +166,8 @@ pub fn rule_texts(css: &str) -> Vec<RuleText> {
     let mut cursor = Cursor::new(&tokens);
     let mut rules = Vec::new();
     let (mut around, mut is_early) = (Around::default(), true);
-    let place = |cursor: &Cursor| {
-        let index = tokens.len() - cursor.tokens().len();
-        starts.get(index).copied().unwrap_or(css.len())
-    };
+    let index = |cursor: &Cursor| tokens.len() - cursor.tokens().len();
+    let place = |cursor: &Cursor| starts.get(index(cursor)).copied().unwrap_or(css.len());
     loop {
         while matches!(cursor.peek(), Some(Token::Whitespace | Token::HtmlComment)) {
             cursor.next();
@@ -177,13 +175,16 @@ pub fn rule_texts(css: &str) -> Vec<RuleText> {
         if cursor.is_empty() {
             return rules;
         }
-        let start = place(&cursor);
+        let (start, first) = (place(&cursor), index(&cursor));
         if let Some(mut rule) = read_rule(&mut cursor, &around) {
             if rule.kind == RuleKind::Namespace && !is_early {
                 continue;
             }
             is_early &= around.declare(&rule);
-            rule.source = css.get(start..place(&cursor)).unwrap_or_default().to_owned();
+            // Only the last one can lack its end.
+            if !cursor.is_empty() || is_closed(&tokens[first..]) {
+                rule.source = css.get(start..place(&cursor)).unwrap_or_default().to_owned();
+            }
             rules.push(rule);
         }
     }
@@ -284,8 +285,22 @@ fn whole_rule(css: &str, around: &Around) -> Option<RuleText> {
     cursor.skip_whitespace();
     let mut rule = read_rule(&mut cursor, around)?;
     cursor.skip_whitespace();
-    css.trim().clone_into(&mut rule.source);
+    // Others can only follow the text if it does not end within something.
+    if is_closed(&tokens) {
+        css.trim().clone_into(&mut rule.source);
+    }
     cursor.is_empty().then_some(rule)
+}
+
+/// Whether a rule ends by itself, and not only because the text does.
+fn is_closed(tokens: &[Token]) -> bool {
+    let depth = tokens.iter().fold(0_i32, |depth, token| match token {
+        Token::OpenCurly | Token::OpenSquare | Token::OpenParen | Token::Function(_) => depth + 1,
+        Token::CloseCurly | Token::CloseSquare | Token::CloseParen => depth - 1,
+        _ => depth,
+    });
+    let last = tokens.iter().rev().find(|token| **token != Token::Whitespace);
+    depth == 0 && matches!(last, Some(Token::CloseCurly | Token::Semicolon))
 }
 
 /// The selectors of a style rule as scripts see them, or `None` if they are

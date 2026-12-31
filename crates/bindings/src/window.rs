@@ -670,6 +670,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         let key = vm.symbol_to_string_tag();
         vm.define_value(named, key, tag, Flags::CONFIGURABLE);
         vm.set_prototype(prototype, Some(named));
+        vm.set_global_class(Rc::new(Numbered(vm.current_realm())));
     }
     vm.set_prototype(global, Some(prototype));
     // <https://webidl.spec.whatwg.org/#platform-object-setprototypeof>
@@ -986,6 +987,46 @@ fn is_named(document: &Document, node: NodeId, name: &str) -> bool {
     })
 }
 
+/// `window[0]`, the frames in a window by number:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#windowproxy-getownproperty>
+struct Numbered(u32);
+
+impl Numbered {
+    fn frames(&self, vm: &mut Vm) -> Vec<Rc<Navigable>> {
+        // Scripts of other windows ask too.
+        let world = world_of(vm);
+        let found = world.and_then(|world| Some(world.children(&world.window_in(self.0)?.navigable)));
+        found.unwrap_or_default()
+    }
+}
+
+impl HostClass for Numbered {
+    fn only_indexes(&self) -> bool {
+        true
+    }
+
+    fn get(&self, vm: &mut Vm, _: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        let PropertyKey::Index(index) = key else { return Ok(None) };
+        let Some(child) = self.frames(vm).get(index as usize).cloned() else { return Ok(None) };
+        let Some(world) = world_of(vm) else { return Ok(None) };
+        let flags = Flags::ENUMERABLE.with(Flags::CONFIGURABLE, true);
+        Ok(Some((child.value(&Cx::new(vm, &world)), flags)))
+    }
+
+    fn set(&self, _: &mut Vm, _: ObjectId, key: PropertyKey, _: Value) -> JsResult<Option<bool>> {
+        Ok(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+
+    fn delete(&self, vm: &mut Vm, _: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        let PropertyKey::Index(index) = key else { return Ok(None) };
+        Ok(Some(index as usize >= self.frames(vm).len()))
+    }
+
+    fn keys(&self, vm: &mut Vm, _: ObjectId) -> JsResult<Vec<PropertyKey>> {
+        Ok((0..self.frames(vm).len() as u32).map(PropertyKey::Index).collect())
+    }
+}
+
 /// `window.name` for elements:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#named-access-on-the-window-object>
 struct Named(u32);
@@ -995,11 +1036,6 @@ impl HostClass for Named {
         let Some(world) = world_of(vm).filter(|_| !vm.is_symbol(key)) else { return Ok(None) };
         // Scripts of other windows ask too.
         let Some(window) = world.window_in(self.0) else { return Ok(None) };
-        if let PropertyKey::Index(index) = key
-            && let Some(child) = world.children(&window.navigable).get(index as usize).cloned()
-        {
-            return Ok(Some((child.value(&Cx::new(vm, &world)), Flags::HIDDEN)));
-        }
         let name = vm.key_name(key).to_string();
         let child = navigable::child(&Cx::new(vm, &world), &window.navigable, &name);
         let root = window.document.get();

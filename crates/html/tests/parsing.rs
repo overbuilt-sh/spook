@@ -45,6 +45,12 @@ fn xml_documents() {
     assert_eq!(xml("<x:a/>"), "");
     let entities = "<!DOCTYPE a [<!ENTITY b '1&#38;lt;<c/>'><!ENTITY d '&b;&b;'>]><a>&b;</a>";
     assert_eq!(xml(entities), r#"!a a("1<" c)"#);
+    // Documents of these kinds know the entities of HTML.
+    for version in ["1.0", "1.1", "1.2"] {
+        let mobile =
+            format!("<!DOCTYPE a PUBLIC '-//WAPFORUM//DTD XHTML Mobile {version}//EN' 'x'><a>&eacute;</a>");
+        assert!(xml(&mobile).ends_with("a(\"é\")"), "{version}");
+    }
 }
 
 #[test]

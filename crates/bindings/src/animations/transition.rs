@@ -10,6 +10,7 @@ use spook_js::{JsResult, Tracer, Value};
 use std::any::Any;
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 mod types;
 pub use types::TYPE_SET;
@@ -25,6 +26,7 @@ struct Transition {
     finished: Value,
     timeout: Cell<Option<u32>>,
     waiting: Cell<usize>,
+    started: Instant,
     /// Whether the new state is another document.
     is_outbound: bool,
 }
@@ -172,6 +174,7 @@ fn create(cx: &mut Cx, window: &Rc<Window>, root: NodeId, names: Vec<String>, is
         finished: new_promise(cx),
         timeout: Cell::default(),
         waiting: Cell::new(0),
+        started: Instant::now(),
         is_outbound,
     };
     let object = cx.create("ViewTransition", transition)?;
@@ -204,7 +207,10 @@ pub fn capture(cx: &mut Cx, window: &Rc<Window>, object: Value) {
     if active(window) != Some(object) {
         // Scripts skipped it.
         state.update(cx, object, Ok(Value::Undefined));
-    } else if window.is_closed.get() || window.view.is_hidden() || !window.view.capture_for_next() {
+    } else if window.is_closed.get()
+        || window.view.is_hidden()
+        || !window.view.capture_for_next(state.started)
+    {
         resolve(cx, state.updated, Value::Undefined);
         state.skip(cx, object, "InvalidStateError");
     }

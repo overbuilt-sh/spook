@@ -31,7 +31,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// A box in CSS pixels.
@@ -901,7 +901,8 @@ pub trait Embedder {
     }
 
     /// Captures the old state for the document that comes next. It is not shown.
-    fn capture_for_next(&self) -> bool {
+    /// That one has to be there soon after `since`, when this one was told.
+    fn capture_for_next(&self, _since: Instant) -> bool {
         false
     }
 

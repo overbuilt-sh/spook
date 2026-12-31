@@ -212,6 +212,12 @@ pub trait HostClass {
         Ok(None)
     }
 
+    /// The functions behind a property from `get`, if scripts that ask for its
+    /// descriptor are to see those instead of the value.
+    fn accessors(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey) -> Option<[Value; 2]> {
+        None
+    }
+
     /// Assigns or defines a property. Returns whether that worked, or `None` if
     /// the property is not the host's.
     fn set(

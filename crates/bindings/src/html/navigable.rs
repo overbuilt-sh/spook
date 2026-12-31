@@ -345,6 +345,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     if !holds_document {
         return loads::image_connected(cx, node);
     }
+    // It keeps that name when the attribute changes later.
     let name = mutation::attr(cx, node, "name").unwrap_or_default();
     let navigable = Navigable::new(cx.vm, Some(node), Some(parent.navigable.clone()), None, name);
     cx.world.navigables.borrow_mut().push(navigable.clone());

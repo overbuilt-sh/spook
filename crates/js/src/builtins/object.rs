@@ -282,7 +282,7 @@ fn group_by(vm: &mut Vm, call: &Call) -> JsResult {
 fn get_own_property_descriptor(vm: &mut Vm, call: &Call) -> JsResult {
     let object = vm.to_object(call.arg(vm, 0))?;
     let key = vm.to_property_key(call.arg(vm, 1))?;
-    Ok(match vm.get_own_property(object, key)? {
+    Ok(match vm.describe_property(object, key)? {
         Some(property) => vm.from_descriptor(property.into()),
         None => Value::Undefined,
     })
@@ -292,7 +292,7 @@ fn get_own_property_descriptors(vm: &mut Vm, call: &Call) -> JsResult {
     let object = vm.to_object(call.arg(vm, 0))?;
     let result = vm.new_object();
     for key in vm.own_keys(object)? {
-        if let Some(property) = vm.get_own_property(object, key)? {
+        if let Some(property) = vm.describe_property(object, key)? {
             let descriptor = vm.from_descriptor(property.into());
             vm.create_property_or_throw(result, key, descriptor)?;
         }
