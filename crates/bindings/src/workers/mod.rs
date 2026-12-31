@@ -103,7 +103,7 @@ struct Key {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.post.stop();
+        self.post.leave();
     }
 }
 
@@ -321,12 +321,14 @@ fn launch(cx: &mut Cx, plan: Plan) {
 
 /// Starts the thread, unless there are too many.
 fn spawn(plan: Plan) -> bool {
-    let commons = plan.commons.clone();
+    let (commons, post) = (plan.commons.clone(), plan.post.clone());
+    post.begin(&commons.leaving);
     let has_room = commons.workers.fetch_add(1, Ordering::Relaxed) < MAX_WORKERS;
     let name = if plan.worklet.is_some() { "worklet" } else { "worker" };
     let thread = std::thread::Builder::new().name(name.to_owned()).stack_size(STACK);
     let has_started = has_room && thread.spawn(move || scope::run(plan)).is_ok();
     if !has_started {
+        post.end();
         commons.workers.fetch_sub(1, Ordering::Relaxed);
     }
     has_started
