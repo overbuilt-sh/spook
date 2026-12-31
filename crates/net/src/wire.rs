@@ -146,11 +146,7 @@ pub mod names {
     use super::*;
 
     /// What asks for something, where an answer came from, and protocols.
-<<<<<<< HEAD
     const KNOWN: [&str; 27] = [
-=======
-    const KNOWN: [&str; 26] = [
->>>>>>> 4d6b29459 (Carry audio request and timing initiators over the existing service wire format)
         "",
         "audio",
         "beacon",
