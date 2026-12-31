@@ -2,8 +2,11 @@
 //! drawn behind it, and what it is when it is copied. The selection itself is
 //! that of the document, which scripts see as well.
 
+mod near;
+
+use self::near::{Choice, Way};
 use crate::geometry::{Around, invert};
-use crate::laid::{Laid, around};
+use crate::laid::{Laid, all_around, around};
 use crate::scroll::{Link, Tree};
 use crate::svg_selecting::text_around;
 use crate::view::View;
@@ -18,6 +21,7 @@ use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, Origin};
 use spook_svg::{Highlight, Highlights};
 use spook_text::{Fonts, ShapedText, TextShaper, words};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -259,16 +263,6 @@ pub struct Shown {
     pub custom: Option<u64>,
 }
 
-impl Shown {
-    /// The node that all of it is in, if there is only one.
-    fn only_node(&self) -> Option<NodeId> {
-        let ends = self.range.into_iter().chain(self.composing).flat_map(|(start, end)| [start, end]);
-        let mut nodes = ends.chain(self.caret).map(|(node, _)| node);
-        let first = nodes.next().filter(|_| self.custom.is_none())?;
-        nodes.all(|node| node == first).then_some(first)
-    }
-}
-
 impl Selected {
     /// All fragments that something in here is for.
     pub fn shown(&self) -> HashSet<*const Fragment> {
@@ -337,6 +331,14 @@ pub struct Texts {
     order: Vec<NodeId>,
     /// These still separate lines, but are not caret or pointer targets.
     hidden_breaks: HashSet<NodeId>,
+    /// Whether there may be more before and after these.
+    missing: [bool; 2],
+    /// Elements with text that was left out on one side of where lines were looked
+    /// for, and how far that went at least.
+    cut: HashMap<NodeId, [bool; 2]>,
+    reach: Option<f32>,
+    /// Whether an answer needs some of what is missing.
+    lacks: Cell<bool>,
 }
 
 impl Run {
@@ -657,42 +659,32 @@ impl Offsets {
 impl Texts {
     pub fn of(root: &Fragment, movers: &Tree) -> Self {
         let mut texts = Self::default();
-        texts.walk(root, movers, Around::default(), &|_| true);
+        texts.walk(root, movers, Around::default(), &Choice::All);
         texts
     }
 
     /// Only those in the boxes of these elements.
     pub fn among(root: &Fragment, movers: &Tree, elements: &HashSet<NodeId>) -> Self {
         let mut texts = Self::default();
-        let leads = |fragment: &Fragment| fragment.node.is_none_or(|node| elements.contains(&node));
-        texts.walk(root, movers, Around::default(), &leads);
+        texts.walk(root, movers, Around::default(), &Choice::Elements(elements));
         texts
     }
 
-    /// Whether some of a text or line break shows.
-    pub fn shows(&self, node: NodeId) -> bool {
-        self.of_node.contains_key(&node)
-    }
-
-    fn walk(
-        &mut self,
-        fragment: &Fragment,
-        movers: &Tree,
-        mut around: Around,
-        leads: &dyn Fn(&Fragment) -> bool,
-    ) {
+    /// Returns on which sides text was left out.
+    fn walk(&mut self, fragment: &Fragment, movers: &Tree, mut around: Around, choice: &Choice) -> [bool; 2] {
+        let mut cut = [false; 2];
         if movers.hides(fragment) {
-            return;
+            return cut;
         }
         let link = around.enter(movers, fragment);
         let first = self.runs.len();
         if let FragmentContent::Text { text, shaped, rtl, origin, .. } = &fragment.content {
-            let Some(origin) = *origin else { return };
+            let Some(origin) = *origin else { return cut };
             if !fragment.style.visible {
                 if fragment.node == Some(origin.node) {
                     self.hidden_breaks.insert(origin.node);
                 }
-                return;
+                return cut;
             }
             let known = self.of_node.entry(origin.node).or_insert_with(|| {
                 self.order.push(origin.node);
@@ -714,17 +706,30 @@ impl Texts {
                 around,
                 link,
             });
-            return;
+            return cut;
         }
         let inside = around.inside(movers, fragment, link);
-        for child in fragment.children.iter().filter(|child| leads(child)) {
-            self.walk(child, movers, inside(child), leads);
+        for child in fragment.children.iter() {
+            let around = inside(child);
+            match choice.way(child, around) {
+                Way::In => {
+                    let [before, after] = self.walk(child, movers, around, choice);
+                    cut = [cut[0] || before, cut[1] || after];
+                }
+                Way::Past => {}
+                Way::Beyond(side) => cut[side] = true,
+            }
+        }
+        if let Some(node) = fragment.node.filter(|_| cut != [false; 2]) {
+            let known = self.cut.entry(node).or_default();
+            *known = [known[0] || cut[0], known[1] || cut[1]];
         }
         if let Some(node) = fragment.node.filter(|_| self.runs.len() > first) {
             let own = first..self.runs.len();
             let span = self.spans.entry(node).or_insert_with(|| own.clone());
             *span = span.start.min(own.start)..span.end.max(own.end);
         }
+        cut
     }
 
     /// The run in some of them that is nearest to a point, and how far along
@@ -833,8 +838,9 @@ impl Texts {
                 text.ends_with('\n') && offset == units(text, text.len()) && self.keeps_lines(node)
             });
             let index = if is_after { self.order.iter().position(|own| *own == node) } else { None };
-            let next = index.and_then(|index| self.order.get(index + 1)).filter(|next| self.is_break(**next));
-            return Some(next.map_or((node, offset), |next| (*next, 0)));
+            let next = index.and_then(|index| self.node_at(Some(index + 1)));
+            let next = next.filter(|next| self.is_break(*next));
+            return Some(next.map_or((node, offset), |next| (next, 0)));
         }
         let end = |node: NodeId| (node, document.text(node).map_or(0, |text| units(text, text.len())));
         let shows = |node: &NodeId| self.of_node.contains_key(node);
@@ -860,11 +866,10 @@ impl Texts {
     /// Whether a line break has a line of its own, and does not end one with
     /// something else.
     fn has_own_line(&self, index: usize) -> bool {
-        let run_of = |index: usize| Some(&self.runs[*self.of_node.get(self.order.get(index)?)?.last()?]);
-        let Some(own) = run_of(index) else { return false };
-        let Some(before) = index.checked_sub(1).and_then(run_of).filter(|run| !run.is_break) else {
-            return true;
-        };
+        let run_of = |node: NodeId| Some(&self.runs[*self.of_node.get(&node)?.last()?]);
+        let Some(own) = self.node_at(Some(index)).and_then(run_of) else { return false };
+        let before = self.node_at(index.checked_sub(1)).and_then(run_of);
+        let Some(before) = before.filter(|run| !run.is_break) else { return true };
         let across = |run: &Run| {
             let rect = run.rect([0.0, run.sides()[0]]);
             match own.style.writing.is_vertical() {
@@ -1116,8 +1121,14 @@ impl View {
             return Some(place);
         }
         let laid = self.laid();
-        let texts = laid.texts();
         let document = &*self.document.borrow();
+        let near = hit.filter(|_| !laid.has_texts()).and_then(|node| {
+            let texts = near::beside(&laid, &near::subtrees(document, &[node])?, 0)?;
+            let span = texts.spans.get(&node)?.clone();
+            let is_enough = texts.nearest(span, [x, y], &|run| self.moved(&laid, run.link)).is_some();
+            is_enough.then_some(texts)
+        });
+        let texts = near.as_ref().unwrap_or_else(|| laid.texts());
         let around = hit.into_iter().flat_map(|node| document.flat_ancestors(node));
         let spans = around.filter_map(|node| texts.spans.get(&node).cloned());
         let moved = |run: &Run| self.moved(&laid, run.link);
@@ -1153,7 +1164,10 @@ impl View {
     pub fn unit_around(&self, at: Point, unit: TextUnit) -> Option<(Point, Point)> {
         let laid = self.laid();
         let document = &*self.document.borrow();
-        let paragraph = Paragraph::around(document, self, laid.texts(), at.0);
+        let near = Paragraph::block(document, self, at.0).filter(|_| !laid.has_texts());
+        let near = near.and_then(|block| near::beside(&laid, &near::subtrees(document, &[block])?, 0));
+        let texts = near.as_ref().unwrap_or_else(|| laid.texts());
+        let paragraph = Paragraph::around(document, self, texts, at.0);
         let place = paragraph.place(document, at)?;
         let range = match unit {
             TextUnit::Word => paragraph
@@ -1232,17 +1246,13 @@ impl View {
 
     /// Where a place in the text goes with a key.
     pub fn step_from(&self, from: Point, step: TextStep, forward: bool) -> Option<Point> {
+        let window = self.current_viewport();
         let laid = self.lay_out(true);
-        let document = &*self.document.borrow();
-        if matches!(step, TextStep::Letter | TextStep::Word) {
-            let block = Paragraph::block(document, self, from.0);
-            let near = laid.texts_near(document, from.0, block);
-            let near = near.map(|texts| Paragraph::around(document, self, &texts, from.0));
-            if let Some(to) = near.and_then(|near| self.step_in(&near, from, step, forward)) {
-                return Some(to);
-            }
+        if let Some(to) = self.step_near(&laid, from, step, forward, window) {
+            return to;
         }
         let texts = laid.texts();
+        let document = &*self.document.borrow();
         // Those next to nodes that are not text start from the text there.
         let from = texts.resolve(document, from).or_else(|| {
             let next = document.children(from.0).nth(from.1 as usize);
@@ -1250,17 +1260,42 @@ impl View {
             let mut after = std::iter::successors(next, |node| document.next_in_tree(*node));
             Some((after.find(|node| texts.of_node.contains_key(node))?, 0))
         })?;
-        let edge = |node, is_end| texts.edge(document, node, is_end);
+        self.step_among(&laid, texts, from, step, forward)
+    }
+
+    /// Where the box of a part of a run is in the window.
+    fn area_of(&self, laid: &Laid, run: &Run, part: [f32; 2]) -> [f32; 4] {
+        let rect = run.rect(part);
+        let [x, y] = self.moved(laid, run.link).map(f64::from);
+        [rect.x + x, rect.y + y, rect.width, rect.height].map(|side| side as f32)
+    }
+
+    /// The same for a place that shows, in some of the texts.
+    fn step_among(
+        &self,
+        laid: &Laid,
+        texts: &Texts,
+        from: Point,
+        step: TextStep,
+        forward: bool,
+    ) -> Option<Point> {
+        let document = &*self.document.borrow();
+        // Some may only have part of the next text.
+        let edge = |node, is_end| match texts.is_partial() {
+            true => near::only(laid, document, node)?.edge(document, node, is_end),
+            false => texts.edge(document, node, is_end),
+        };
         // The next text or empty line, that way.
         let beyond = |index: usize| {
             let step = |index: usize| if forward { index.checked_add(1) } else { index.checked_sub(1) };
-            let mut index = step(index)?;
+            let mut next = step(index);
             loop {
-                let node = *texts.order.get(index)?;
+                let node = texts.node_at(next)?;
+                let index = next?;
                 if !texts.is_break(node) || texts.has_own_line(index) {
                     return edge(node, !forward);
                 }
-                index = step(index)?;
+                next = step(index);
             }
         };
         match step {
@@ -1283,11 +1318,7 @@ impl View {
                 let (index, at) = texts.run_of(document, from)?;
                 let run = &texts.runs[index];
                 let is_vertical = run.style.writing.is_vertical();
-                let area = |run: &Run, part: [f32; 2]| {
-                    let rect = run.rect(part);
-                    let [x, y] = self.moved(&laid, run.link).map(f64::from);
-                    [rect.x + x, rect.y + y, rect.width, rect.height].map(|side| side as f32)
-                };
+                let area = |run: &Run, part: [f32; 2]| self.area_of(laid, run, part);
                 let along = run.extent(&self.fonts, at..at)[0];
                 let caret = area(run, [along, along]);
                 let (axis, size) = if is_vertical { (0, 2) } else { (1, 3) };
@@ -1300,15 +1331,28 @@ impl View {
                     let by = if forward { by } else { -by };
                     (by > caret[size] / 2.0 && other.is_selectable()).then_some(by)
                 };
-                let spans = document.flat_ancestors(from.0).filter_map(|node| texts.spans.get(&node));
-                let moved = |run: &Run| self.moved(&laid, run.link);
-                let found = spans.cloned().find_map(|span| {
+                let moved = |run: &Run| self.moved(laid, run.link);
+                let mut found = None;
+                for node in document.flat_ancestors(from.0) {
+                    let Some(span) = texts.spans.get(&node).cloned() else { continue };
                     let ways = texts.runs[span.clone()].iter().filter_map(distance);
-                    let by = ways.min_by(f32::total_cmp)?;
+                    let by = ways.min_by(f32::total_cmp);
+                    if texts.may_miss_line(node, forward, by) {
+                        texts.lacks.set(true);
+                        return None;
+                    }
+                    let Some(by) = by else { continue };
                     let mut point = middle(caret);
                     point[axis] += if forward { by } else { -by };
-                    texts.nearest(span, point, &moved)
-                });
+                    found = texts.nearest(span, point, &moved);
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if found.is_none() && texts.is_partial() {
+                    texts.lacks.set(true);
+                    return None;
+                }
                 let Some((run, along)) = found else {
                     // From the first or last line to its end.
                     let last = if forward { texts.order.last() } else { texts.order.first() };
@@ -1372,9 +1416,12 @@ impl View {
     /// Where a place in the text is in the window, and what moves it.
     pub fn text_rect(&self, laid: &Laid, at: Point) -> Option<(Rect, Link)> {
         let document = self.document.borrow();
-        let near = laid.texts_near(&document, at.0, None);
-        let texts = near.as_ref().unwrap_or_else(|| laid.texts());
-        let (index, at) = texts.run_of(&document, texts.resolve(&document, at)?)?;
+        let near = self.caret_texts(laid, &document, at);
+        let (texts, at) = match &near {
+            Some((texts, at)) => (texts, *at),
+            None => (laid.texts(), laid.texts().resolve(&document, at)?),
+        };
+        let (index, at) = texts.run_of(&document, at)?;
         let run = &texts.runs[index];
         let along = run.extent(&self.fonts, at..at)[0];
         let ([x, y], rect) = (self.moved(laid, run.link).map(f64::from), run.rect([along, along]));
@@ -1415,8 +1462,9 @@ impl View {
     /// between two letters has a box without a width.
     pub fn text_areas(&self, node: NodeId, part: Range<u32>) -> Vec<Rect> {
         let laid = self.laid_for(node);
-        let texts = laid.texts();
         let document = &*self.document.borrow();
+        let near = (!laid.has_texts()).then(|| near::only(&laid, document, node).unwrap_or_default());
+        let texts = near.as_ref().unwrap_or_else(|| laid.texts());
         let on_window = |run: &Run, extent: [f32; 2]| {
             let ([x, y], rect) = (self.moved(&laid, run.link).map(f64::from), run.rect(extent));
             Rect { x: rect.x + x, y: rect.y + y, ..rect }
@@ -1627,16 +1675,33 @@ impl View {
     pub fn selected(&self, laid: &Laid, shown: Shown) -> Selected {
         let mut selected = Selected::default();
         let document = &*self.document.borrow();
-        let near = shown.only_node().and_then(|node| laid.texts_near(document, node, None));
+        let caret = shown.caret.and_then(|at| {
+            let near = self.caret_texts(laid, document, at);
+            let (texts, at) = match &near {
+                Some((texts, at)) => (texts, *at),
+                None => (laid.texts(), laid.texts().resolve(document, at)?),
+            };
+            let (run, at) = texts.run_of(document, at)?;
+            let run = &texts.runs[run];
+            Some((run.address, run.extent(&self.fonts, at..at)[0]))
+        });
+        selected.caret = caret;
+        // Only the text that is part of it matters.
+        let near = (shown.custom.is_none() && !laid.has_texts()).then(|| {
+            let mut nodes = HashSet::new();
+            for (start, end) in shown.range.into_iter().chain(shown.composing) {
+                visit(document, start, end, &mut |visit| {
+                    if let Visit::Text(node, _) = visit {
+                        nodes.insert(node);
+                    }
+                });
+            }
+            near::beside(laid, &all_around(document, &nodes), 0).unwrap_or_default()
+        });
         let texts = near.as_ref().unwrap_or_else(|| laid.texts());
         if shown.custom.is_some() {
             self.custom_marks(document, texts, &mut selected);
         }
-        let caret = shown.caret.and_then(|at| texts.run_of(document, texts.resolve(document, at)?));
-        selected.caret = caret.map(|(run, at)| {
-            let run = &texts.runs[run];
-            (run.address, run.extent(&self.fonts, at..at)[0])
-        });
         if let Some((start, end)) = shown.composing {
             visit(document, start, end, &mut |visit| {
                 let Visit::Text(node, part) = visit else { return };
@@ -1959,8 +2024,7 @@ impl Paragraph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Key, Page};
-    use std::cell::Cell;
+    use crate::{Key, Modifiers, Page};
 
     thread_local! {
         /// How many pieces of text were gathered.
@@ -1987,9 +2051,65 @@ mod tests {
             assert_eq!(page.evaluate("q.children[1].textContent").unwrap(), "one two thcaree");
             FOUND.get() - before
         };
-        let few = found(4);
+        let few = found(20);
         assert!(few > 0);
-        assert_eq!(found(200), few);
+        assert_eq!(found(3000), few);
+    }
+
+    /// Does something in an editor with so many paragraphs, some of them empty, and
+    /// says how many pieces of text that gathered, and where the caret is then.
+    fn gathered(count: usize, act: &dyn Fn(&mut Page)) -> (u64, String) {
+        let mut page = Page::new(400.0, 300.0);
+        let lines = "<p>one <b>two</b> three</p><p><br></p><p style='white-space:pre-wrap'>four\n</p>";
+        let html = format!(
+            "<!doctype html><style>* {{ margin: 0; font: 20px/30px monospace }}</style>
+             <div contenteditable id=q>{}</div>",
+            lines.repeat(count)
+        );
+        page.load_html(&html, None);
+        page.wait();
+        page.evaluate("q.focus(); getSelection().collapse(q.children[60].firstChild, 2); 0").unwrap();
+        page.wait();
+        page.scene(1.0);
+        let before = FOUND.get();
+        act(&mut page);
+        page.wait();
+        page.scene(1.0);
+        let caret = "(s => { let n = s.focusNode, at = 0;
+            while (n.parentNode != q) { while (n.previousSibling) { n = n.previousSibling; at++ } n = n.parentNode }
+            return [[...q.children].indexOf(n), at, s.focusOffset, s.isCollapsed].join(' ') })(getSelection())";
+        let found = FOUND.get() - before;
+        (found, page.evaluate(caret).unwrap())
+    }
+
+    fn press(page: &mut Page, key: &str, modifiers: Modifiers) {
+        page.key_pressed(&Key { key: key.into(), modifiers, ..Key::default() });
+        page.wait();
+        page.scene(1.0);
+    }
+
+    #[test]
+    fn carets_move_without_all_text_of_the_page() {
+        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        // Which paragraph the caret is in then, and whether nothing is selected.
+        for (keys, modifiers, place, is_caret) in [
+            (&["ArrowDown"][..], Modifiers::default(), 61, true),
+            (&["ArrowDown"; 2], Modifiers::default(), 62, true),
+            (&["ArrowUp"; 2], Modifiers::default(), 58, true),
+            // Through the ends of paragraphs, also of one that ends with a line break.
+            (&["ArrowRight"; 13], Modifiers::default(), 62, true),
+            (&["ArrowRight"; 18], Modifiers::default(), 63, true),
+            (&["ArrowLeft"; 3], Modifiers::default(), 59, true),
+            // A selection over several paragraphs.
+            (&["ArrowDown", "ArrowDown", "ArrowRight"], shift, 62, false),
+        ] {
+            let act = |page: &mut Page| keys.iter().for_each(|key| press(page, key, modifiers));
+            let (few, end) = gathered(60, &act);
+            assert!(few > 0 && few < 100 * keys.len() as u64, "{keys:?} {few}");
+            assert_eq!(gathered(2000, &act), (few, end.clone()), "{keys:?}");
+            let ends = [format!("{place} "), format!(" {is_caret}")];
+            assert!(end.starts_with(&ends[0]) && end.ends_with(&ends[1]), "{keys:?} {end}");
+        }
     }
 
     #[test]
