@@ -1497,7 +1497,7 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
         page.host.under_mouse.set(None);
         input::mouse_moved(&mut page.vm, &world, at(1.0));
         page.run(&format!(
-            "b.append(c); c.addEventListener('{kind}', () => c.remove(), {{once: true}}); told()"
+            "b.append(kept[1]); c.addEventListener('{kind}', () => kept[1].remove(), {{once: true}}); told()"
         ));
         point(&page, "c");
         input::mouse_moved(&mut page.vm, &world, at(2.0));
@@ -1506,7 +1506,7 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
         assert!(!told.contains("pointermove"), "{told}");
         assert!(told.ends_with("mousemove:b"), "{told}");
     }
-    page.run("b.append(c)");
+    page.run("b.append(kept[1])");
     // It leaves what is around it even if it never comes back to it.
     page.run("a.remove()");
     page.host.under_mouse.set(None);
