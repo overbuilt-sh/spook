@@ -72,8 +72,8 @@ use spook_dom::{Alive, Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
-    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Pending, Picture,
-    Remembered, Scrolls, Sources, layout, layout_again,
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Origin, Pending,
+    Picture, Remembered, Scrolls, Sources, layout, layout_again,
 };
 use spook_media::Sound;
 use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
@@ -257,6 +257,9 @@ pub struct View {
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
     /// What only scrolled along with what is seen since they last heard.
     stayed: RefCell<Vec<Stayed>>,
+    /// The lines that were read when the window got another size, and where that
+    /// left what scrolls them.
+    read: RefCell<HashMap<Option<NodeId>, (Origin, [f32; 2])>>,
     snap_events: RefCell<crate::snaps::Events>,
     /// Scrollbars that show, if any ever do.
     pub shows_bars: Cell<bool>,
@@ -546,6 +549,7 @@ impl View {
             composing: RefCell::default(),
             scrolled: RefCell::default(),
             stayed: RefCell::default(),
+            read: RefCell::default(),
             snap_events: RefCell::default(),
             rests_at: Cell::default(),
             gesture_targets: RefCell::default(),
@@ -2561,7 +2565,7 @@ impl View {
         let document = self.document.borrow();
         let styles = self.styles.borrow();
         let style_of = |node: NodeId| styles.map().get(&node).cloned();
-        let Viewport { width, height, .. } = self.current_viewport();
+        let is_resized = old.movers.window() != new.movers.window();
         let mut targets = vec![(None, self.scroll.get())];
         targets.extend(self.offsets.borrow().iter().map(|(node, offset)| (Some(*node), *offset)));
         for (node, offset) in targets.into_iter().filter(|(_, offset)| *offset != [0.0; 2]) {
@@ -2578,14 +2582,18 @@ impl View {
             // Pages do that to what they place themselves once it is scrolled.
             let is_inside =
                 |id: &NodeId| node.is_none_or(|node| document.flat_ancestors(*id).any(|id| id == node));
-            if strayed.iter().any(is_inside) {
+            if !is_resized && strayed.iter().any(is_inside) {
                 continue;
             }
-            let Some(by) = anchor::moved([old, new], &document, node, offset, [width, height], &style_of)
-            else {
+            // Only what is still where the last size of the window left it.
+            let read = self.read.borrow_mut().remove(&node).filter(|(_, at)| *at == offset);
+            let read = read.map(|(line, _)| line);
+            let Some((by, line)) = anchor::moved([old, new], &document, node, offset, read, &style_of) else {
                 continue;
             };
-            let to = clamp([offset[0] + by[0], offset[1] + by[1]], range);
+            let is_same = by == [0.0; 2];
+            let to = if is_same { offset } else { clamp([offset[0] + by[0], offset[1] + by[1]], range) };
+            self.read.borrow_mut().extend(line.or(read).map(|line| (node, (line, to))));
             if to == offset {
                 continue;
             }

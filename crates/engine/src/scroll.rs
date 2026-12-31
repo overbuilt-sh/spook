@@ -428,6 +428,11 @@ impl Tree {
         tree
     }
 
+    /// The size of the window that this is for.
+    pub fn window(&self) -> [f32; 2] {
+        self.window
+    }
+
     /// Whether a box is next to something in an element, which then may not move
     /// without another layout.
     pub fn holds_anchors(&self, document: &Document, node: NodeId) -> bool {

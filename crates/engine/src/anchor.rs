@@ -6,7 +6,7 @@ use crate::laid::Laid;
 use crate::scroll::{Bounds, bounds};
 use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Position, WritingMode};
 use spook_dom::{Document, NodeId};
-use spook_layout::{Fragment, FragmentContent};
+use spook_layout::{Fragment, FragmentContent, Origin};
 use std::rc::Rc;
 
 /// What the user looks at, and all between that and the box that scrolls it,
@@ -15,14 +15,21 @@ type Path = Vec<(NodeId, Rc<ComputedStyle>)>;
 
 /// How far what one box scrolls has moved since the layout before, along its
 /// blocks. `None` stands for the page, and `offset` is where it is scrolled to.
+///
+/// If the window has another size, lines break elsewhere, and what counts is the
+/// line that was read and not where its text starts. This returns what that line
+/// started with. As it may be in the middle of a line then, the next size has to
+/// go on with it as `read`, or the page would creep back with each.
 pub fn moved(
     [old, new]: [&Laid; 2],
     document: &Document,
     node: Option<NodeId>,
     offset: [f32; 2],
-    window: [f32; 2],
+    read: Option<Origin>,
     style_of: &dyn Fn(NodeId) -> Option<Rc<ComputedStyle>>,
-) -> Option<[f32; 2]> {
+) -> Option<([f32; 2], Option<Origin>)> {
+    let window = new.movers.window();
+    let is_resized = old.movers.window() != window;
     let (scroller, port) = match node {
         Some(node) => {
             let (fragment, ..) = old.locate(document, node)?;
@@ -81,9 +88,9 @@ pub fn moved(
     let text = find(scroller, corner, seen, holds_absolute, &mut path, &excluded_parent, &scrolls)?;
     let own = node.and_then(style_of);
     let is_same = |(node, old): &(NodeId, Rc<ComputedStyle>)| {
-        style_of(*node).is_some_and(|new| Rc::ptr_eq(old, &new) || stays(old, &new))
+        style_of(*node).is_some_and(|new| Rc::ptr_eq(old, &new) || stays(old, &new, is_resized))
     };
-    if !path.iter().all(is_same) || own.is_some_and(|own| !stays(style, &own)) {
+    if !path.iter().all(is_same) || own.is_some_and(|own| !stays(style, &own, is_resized)) {
         return None;
     }
     let starts_right = matches!(style.writing, WritingMode::VerticalRl | WritingMode::SidewaysRl);
@@ -95,20 +102,29 @@ pub fn moved(
     let between = |[x, y]: [f32; 2], [to_x, to_y]: [f32; 2]| [to_x - x, to_y - y];
     let by =
         |node: NodeId| Some(between(start(old.locate(document, node)?), start(new.locate(document, node)?)));
-    let text = text.and_then(|text| {
-        Some(between(start(old.locate_text(document, text)?), start(new.locate_text(document, text)?)))
+    let read = if is_resized { read.or(text) } else { None };
+    let text = read.or(text).and_then(|Origin { node, at }| {
+        let at = is_resized.then_some(at);
+        Some(between(
+            start(old.locate_text(document, node, at)?),
+            start(new.locate_text(document, node, at)?),
+        ))
     });
     // If the text is gone, what it was in may still be there.
     let inside = text.or_else(|| by(path.last()?.0))?;
     let around = node.map_or(Some([0.0; 2]), by)?;
     let mut moved = [0.0; 2];
     moved[axis] = inside[axis] - around[axis];
-    (moved != [0.0; 2]).then_some(moved)
+    Some((moved, read))
 }
 
 /// Whether a new style can only move a box together with what is around it.
-/// Others are up to something, and get what they want.
-fn stays(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+/// Others are up to something, and get what they want. In a window with another
+/// size, boxes that are as high as that and rules for narrow ones are not.
+fn stays(old: &ComputedStyle, new: &ComputedStyle, is_resized: bool) -> bool {
+    if is_resized {
+        return old.position == new.position && old.scroll.can_anchor == new.scroll.can_anchor;
+    }
     let sizes = |style: &ComputedStyle| {
         [
             &style.width,
@@ -146,7 +162,7 @@ fn find(
     path: &mut Path,
     excluded_parent: &dyn Fn(NodeId, Option<NodeId>) -> bool,
     scrolls: &dyn Fn(NodeId) -> bool,
-) -> Option<Option<NodeId>> {
+) -> Option<Option<Origin>> {
     let holds_absolute = holds_absolute || outer.style.contains_absolute();
     outer.children.iter().find_map(|child| {
         let style = &child.style;
@@ -190,9 +206,7 @@ fn find(
         let Some(node) = child.node.filter(|_| can_anchor) else {
             // Lines and inline boxes are only as good as what is in them.
             return match &child.content {
-                FragmentContent::Text { origin, .. } => {
-                    origin.filter(|_| is_shown).map(|text| Some(text.node))
-                }
+                FragmentContent::Text { origin, .. } => origin.filter(|_| is_shown).map(Some),
                 _ => descend(path),
             };
         };
