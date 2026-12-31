@@ -2950,3 +2950,16 @@ fn weights_and_widths_of_fonts_can_have_fractions() {
         assert_eq!(style.value_text(name).as_deref(), Some(expected), "{value}");
     }
 }
+
+#[test]
+fn flexible_boxes_have_a_name_with_a_prefix() {
+    for (given, name, shown) in
+        [("-webkit-flex", "flex", Display::Flex), ("-WEBKIT-inline-flex", "inline-flex", Display::InlineFlex)]
+    {
+        assert_eq!(value_text("display", given).as_deref(), Some(name));
+        let style =
+            style_of(&format!("p {{ display: {given}; -webkit-flex-direction: column }}"), "<p id=t>");
+        assert_eq!(style.display, shown);
+        assert_eq!(style.value_text("display").as_deref(), Some(name));
+    }
+}

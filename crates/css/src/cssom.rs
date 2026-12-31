@@ -463,6 +463,8 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
         },
         "display" => match declarations.first()?.value {
             Value::Role(role, is_block) => Some(role_name(role, is_block)?.to_owned()),
+            // These have other names, but are the same.
+            Value::Display(value @ (Display::Flex | Display::InlineFlex)) => Some(display(value).to_owned()),
             _ => None,
         },
         "ruby-position" | "ruby-align" | "ruby-merge" | "ruby-overhang" => {
