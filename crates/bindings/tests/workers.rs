@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Page, STRESS, output};
+use spook_net::{Credentials, Mode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -69,6 +70,22 @@ fn workers_load_fonts() {
         output(page, &[("w.js", worker), ("broken.ttf", "no font")]),
         "true 0 true 2 unloaded error true NetworkError error true 1 A"
     );
+}
+
+#[test]
+fn classic_workers_import_modules_of_other_sites_and_have_no_say_about_credentials() {
+    let page = "<script>const w = new Worker('w.js', { credentials: 'omit' });
+        w.onmessage = e => console.log(e.data)</script>";
+    let worker =
+        "import('https://other.example/m.js').then(m => postMessage(m.default), e => postMessage(e.name))";
+    let page = Page::new(page, &[("w.js", worker), ("https://other.example/m.js", "export default 'came'")]);
+    assert_eq!(page.log(), "came");
+    let seen = page.host.seen.borrow();
+    let script = seen.iter().find(|request| request.url.path().ends_with("/w.js")).unwrap();
+    assert_eq!((script.mode, script.credentials), (Mode::SameOrigin, Credentials::SameOrigin));
+    let asked = page.host.resources.1.lock().unwrap();
+    let module = asked.iter().find(|request| request.url.path() == "/m.js").unwrap();
+    assert_eq!((module.mode, module.credentials), (Mode::Cors, Credentials::SameOrigin));
 }
 
 #[test]

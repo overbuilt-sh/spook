@@ -45,7 +45,7 @@ pub struct Inside {
     is_opaque: bool,
     /// The port to who started it, unless it is shared.
     port: Option<Rc<Port>>,
-    /// Whether its module was asked for.
+    /// Whether its script was asked for, so that modules are only what that imports.
     pub has_asked: Cell<bool>,
     /// Whether its script ran.
     is_ready: Cell<bool>,
@@ -201,7 +201,7 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
             permits: Cell::new(if is_opaque { Permits::NONE } else { permits }),
             is_opaque,
             port,
-            has_asked: Cell::new(false),
+            has_asked: Cell::new(!is_module),
             is_ready: Cell::new(false),
             early: RefCell::default(),
             service: plan.service.map(Made::settle),

@@ -222,7 +222,8 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         is_shared,
         url: url.clone(),
         source: None,
-        credentials: kind.credentials,
+        // Classic ones have no say in this.
+        credentials: if kind.is_module { kind.credentials } else { Credentials::SameOrigin },
         name,
         origin,
         client,
@@ -260,7 +261,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
     }
     let mut request = Request::get(url, own);
     request.mode = Mode::SameOrigin;
-    request.credentials = kind.credentials;
+    request.credentials = plan.credentials;
     request.destination = destination(is_shared);
     request.cause = policy::cause(cx, None);
     let reserved = service_workers::reserve(cx, None, None);
