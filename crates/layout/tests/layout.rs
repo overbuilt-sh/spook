@@ -2953,6 +2953,23 @@ fn first_lines_have_a_box_if_that_shows() {
 }
 
 #[test]
+fn markers_without_a_size_are_as_large_as_the_text() {
+    let size = |width, height, ratio| {
+        let natural = Natural { width, height, ratio }.or_square(20.0);
+        [natural.width, natural.height]
+    };
+    assert_eq!(size(None, None, None), [Some(20.0); 2]);
+    assert_eq!(size(Some(5.0), None, None), [Some(5.0), Some(20.0)]);
+    assert_eq!(size(None, None, Some(2.0)), [Some(20.0), Some(10.0)]);
+    assert_eq!(size(None, None, Some(0.5)), [Some(10.0), Some(20.0)]);
+    // The other side follows from the ratio later.
+    assert_eq!(size(Some(5.0), None, Some(2.0)), [Some(5.0), None]);
+    // A gradient has none either. The text comes after it and a space.
+    let css = "ul{list-style:inside linear-gradient(red,red)}";
+    assert_eq!(texts(css, "<ul><li>a").last().unwrap()[0], 30.0);
+}
+
+#[test]
 fn empty_list_items_have_a_line() {
     assert_eq!(boxes("", "<ul><li id=t>", "t"), [[0.0, 0.0, 200.0, 20.0]]);
     assert_eq!(

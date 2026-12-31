@@ -503,7 +503,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 _ => format!("{mark} {color}"),
             });
         }
-        "shape-outside"
+        "shape-outside" | "list-style-image"
             if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
         {
             return Some(layers::longhand("mask-image", &text).unwrap_or(text));
@@ -1550,14 +1550,7 @@ impl ComputedStyle {
             },
             "list-style-type" => generated::list_style(&self.list_style),
             "list-style-position" => on(self.list_inside, "inside", "outside"),
-            "list-style-image" => match self.list_image.as_deref() {
-                None => word("none"),
-                // Known gap: the others of a set are missing.
-                Some(address) => match link::density(address) {
-                    1.0 => url_text(address),
-                    density => format!("image-set({} {}dppx)", url_text(address), number(density)),
-                },
-            },
+            "list-style-image" => self.list_image.as_deref().map_or_else(|| word("none"), image),
             "border-collapse" => on(table.collapse, "collapse", "separate"),
             "border-spacing" => two(px(table.spacing[0]), px(table.spacing[1])),
             "caption-side" => on(table.caption_bottom, "bottom", "top"),

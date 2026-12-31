@@ -375,8 +375,6 @@ pub enum Value {
     ClipMargin(ClipMargin<Length>),
     WordBreak(WordBreak),
     ListStyle(ListStyle),
-    /// The address of a picture.
-    Url(Option<Rc<str>>),
     /// `None` for `normal` and `none`.
     Content(Option<Rc<Content>>),
     /// `None` for `auto`.
@@ -3078,18 +3076,7 @@ fn list_position(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn list_image(cursor: &mut Cursor) -> Option<Value> {
-    if let Some(value) = keyword(cursor, &[("none", Value::Url(None))]) {
-        return Some(value);
-    }
-    let mut ahead = *cursor;
-    let address = match image::image(&mut ahead)? {
-        Image::Url(address) => Some(address),
-        // Known gap: gradients in it do not show.
-        Image::Set(set) => set.address().cloned(),
-        Image::None | Image::Gradient(_) => return None,
-    };
-    *cursor = ahead;
-    Some(Value::Url(address))
+    image::image(cursor).map(Value::FlowPicture)
 }
 
 fn list_style_shorthand(mut cursor: Cursor) -> Parsed {

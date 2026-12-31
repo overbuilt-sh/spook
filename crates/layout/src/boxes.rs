@@ -1303,6 +1303,34 @@ impl Builder<'_> {
         Some(node)
     }
 
+    /// The box for `list-style-image`, which is as large as the text if the
+    /// picture has no size:
+    /// <https://drafts.csswg.org/css-lists/#image-markers>
+    fn marker_picture(
+        &self,
+        id: NodeId,
+        image: &Image<LengthPercentage>,
+        marker: &ComputedStyle,
+    ) -> Option<BoxNode> {
+        let side = marker.font_size;
+        match image.shown() {
+            Image::Url(address) => {
+                let mut node = self.picture(id, address, marker)?;
+                node.replaced = node.replaced.map(|natural| natural.or_square(side));
+                Some(node)
+            }
+            gradient @ Image::Gradient(_) => {
+                let mut style = ComputedStyle::inheriting(marker);
+                style.display = Display::InlineBlock;
+                style.width = Size::Fixed(LengthPercentage::Px(side));
+                style.height = style.width.clone();
+                Rc::make_mut(&mut style.background).images = vec![gradient.clone()];
+                Some(BoxNode::new(Some(id), style.into(), BoxContent::Blocks(Vec::new())))
+            }
+            _ => None,
+        }
+    }
+
     /// Makes the marker of a list item, or adds it to the item's content if it
     /// goes inside: <https://drafts.csswg.org/css-lists/#markers>
     #[inline(never)]
@@ -1325,7 +1353,7 @@ impl Builder<'_> {
             }
         });
         let style = Rc::new(style);
-        let picture = item.list_image.as_ref().and_then(|address| self.picture(id, address, &style));
+        let picture = item.list_image.as_ref().and_then(|image| self.marker_picture(id, image, &style));
         let mut content = Vec::new();
         // Neither kind of marker has the first letter of the item.
         let letter = self.letter.take();

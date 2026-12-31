@@ -1232,6 +1232,24 @@ fn local_backgrounds_scroll_with_the_content() {
 }
 
 #[test]
+fn lists_can_have_gradients_as_markers() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0} ul{margin:0;padding:0;font-size:20px;list-style:inside linear-gradient(red,red)}\
+                </style><ul id=a><li>a</ul>";
+    page.load_html(html, None);
+    // They are as wide as the text is high.
+    assert_eq!([2, 10, 18].map(|x| pixel(&mut page, x, 10)), [[255, 0, 0, 255]; 3]);
+    assert_eq!(pixel(&mut page, 21, 10), [255; 4]);
+    let script = "a.style.listStyleImage = 'radial-gradient(1em at 0px 0px, red, blue)';
+        [a.style.listStyleImage, getComputedStyle(a).listStyleImage].join()";
+    let wanted = "radial-gradient(1em at 0px 0px, red, blue),\
+                  radial-gradient(20px at 0px 0px, rgb(255, 0, 0), rgb(0, 0, 255))";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(wanted));
+    let script = "a.style.listStyle = 'none'; getComputedStyle(a).listStyleImage";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("none"));
+}
+
+#[test]
 fn fixed_backgrounds_scroll_with_boxes_that_have_a_transform() {
     let mut page = Page::new(200.0, 100.0);
     let html = "<style>body{margin:0} i{display:block;width:40px;height:40px;\
