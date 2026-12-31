@@ -2712,6 +2712,52 @@ fn pages_know_when_they_were_first_seen() {
 }
 
 #[test]
+fn drawings_are_content_too() {
+    const DRAWING: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'>\
+        <rect width='40' height='30' fill='red'/></svg>";
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><input value='  '><div id=a style='width: 40px; height: 30px'></div>
+        <script>all = []; const watch = new PerformanceObserver(list => all.push(...list.getEntries()));
+            watch.observe({ type: 'paint', buffered: true });
+            watch.observe({ type: 'largest-contentful-paint', buffered: true });</script>",
+        None,
+    );
+    let mut then = |script: &str| {
+        page.evaluate(script).unwrap();
+        for _ in 0..4 {
+            page.wait();
+            page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+        }
+        page.evaluate("all.splice(0).map(entry => entry.name || entry.id + entry.size).join()").unwrap()
+    };
+    assert_eq!(then(""), "first-paint");
+    // One that nobody can see does not count.
+    let hidden = format!("a.style.opacity = 0; a.style.backgroundImage = `url(\"{DRAWING}\")`");
+    assert_eq!(then(&hidden), "");
+    assert_eq!(then("a.style.opacity = 1"), "first-contentful-paint,a1200");
+    let larger = DRAWING.replace("40", "60");
+    let set = format!("a.style.width = '60px'; a.style.backgroundImage = `image-set(\"{larger}\" 1x)`");
+    assert_eq!(then(&set), "a1800");
+}
+
+#[test]
+fn entries_forget_the_elements_of_frames_that_are_gone() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><iframe id=f srcdoc=\"<p id=a>text<script>
+            new PerformanceObserver(list => parent.entry ??= list.getEntries()[0])
+                .observe({ type: 'largest-contentful-paint', buffered: true })</script>\"></iframe>",
+        None,
+    );
+    for _ in 0..4 {
+        page.wait();
+        page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+    }
+    assert_eq!(page.evaluate("[entry.element.id, (f.remove(), entry.element)].join()").unwrap(), "a,");
+}
+
+#[test]
 fn pages_know_how_long_they_took_to_answer() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(

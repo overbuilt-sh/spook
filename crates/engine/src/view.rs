@@ -1648,7 +1648,10 @@ impl View {
         if known[1].is_some() {
             return;
         }
-        let seen = painting.seen();
+        let mut seen = painting.seen();
+        if seen == Seen::Something && self.shows_drawing() {
+            seen = Seen::Content;
+        }
         let first = known[0].or(now.filter(|_| seen >= Seen::Something));
         let next = [first, now.filter(|_| seen == Seen::Content)];
         if next != known {
