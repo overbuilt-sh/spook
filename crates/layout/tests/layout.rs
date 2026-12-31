@@ -3891,7 +3891,9 @@ fn selects_that_pages_can_style_show_what_is_in_them() {
     assert!(boxes(css, "<select id=t><option id=a>abc</select>", "a").is_empty());
     assert_eq!(size(css, "<select id=t><option label=ab>abc</select>"), [42.0, 32.0]);
     let button = "<select id=t><button>ab<b>cde</b></button><option>abc</select>";
-    assert_eq!(size(css, button), [72.0, 32.0]);
+    // The button has no box, so the gap is between the text and element in it.
+    assert_eq!(size(css, button), [82.0, 32.0]);
+    assert_eq!(size(&format!("{css}select{{gap:0}}"), button), [72.0, 32.0]);
     // Only the first element can be the button.
     assert_eq!(size(css, "<select id=t><option>abc</option><button>abcde</button></select>"), [52.0, 32.0]);
     let more = "select::before{content:'xx'} select::after{content:'x'} select{gap:0}";
