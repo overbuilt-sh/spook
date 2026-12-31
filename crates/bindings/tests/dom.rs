@@ -416,8 +416,11 @@ fn observers_hear_each_step_of_joined_texts_and_of_children_that_replace_others(
          console.log(watch([e('i'), e('b')], div => div.replaceChild(e('u'), div.lastChild)))",
     );
     // The texts are shown as they are at the end.
-    assert_eq!(log, "--- after a\n=a,-b after abc,-- after abc,=ab,-c after abc\n-b after i,-i+b\n-b after i,+b after i\n-b+u after i"
-        .replacen("---", "--", 1));
+    assert_eq!(
+        log,
+        "-- after a\n=a,-b after abc,-- after abc,=ab,-c after abc\n-b after i,-i+b\n-b after i,+b after i\n\
+         -b+u after i"
+    );
 }
 
 #[test]
