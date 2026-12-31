@@ -1,13 +1,14 @@
 //! Choosing options of a `<select>` by keyboard, pointer or the host's menu.
 
 use super::activation::fire_input;
-use super::{custom_elements, forms, input, user_activation};
+use super::overlays::popover::picker;
+use super::{custom_elements, focus, forms, input, user_activation};
 use crate::dom::events;
 use crate::embedder::Embedder;
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_css::Display;
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, Element, NodeId};
 use spook_js::{JsResult, Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -86,10 +87,21 @@ impl State {
 
 /// Whether all options are seen without opening anything.
 fn is_list(document: &Document, select: NodeId) -> bool {
-    document.element(select).is_some_and(|e| {
-        let size = e.attr("size").and_then(|size| size.trim().parse::<u32>().ok());
-        e.attr("multiple").is_some() || size.is_some_and(|size| size > 1)
-    })
+    document.element(select).is_some_and(Element::is_list_box)
+}
+
+/// Whether the page shows the options once this is opened, and not the host. The
+/// `<select>` and its picker both have `appearance: base-select` then.
+pub(super) fn has_picker(cx: &Cx, select: NodeId) -> bool {
+    let style = cx.view_of(select).layout_style(select);
+    style.is_some_and(|style| style.is_base_select() && style.base_picker().is_some())
+}
+
+/// Nothing opens or closes a `<select>` that shows all options anyway.
+pub(super) fn attribute_changed(cx: &mut Cx, select: NodeId) {
+    if picker::is_open(cx, select) && is_list(&cx.world.document.borrow(), select) {
+        picker::hide(cx, select, true);
+    }
 }
 
 fn is_select(document: &Document, node: NodeId) -> bool {
@@ -130,15 +142,22 @@ pub fn show_picker(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-/// Has the host show the options. Returns whether this is something with a list
-/// to open.
+/// Shows the options, or has the host do it. Returns whether this is something
+/// with a list to open.
 pub fn open(cx: &mut Cx, select: NodeId) -> bool {
-    let choices = {
+    {
         let document = cx.world.document.borrow();
         if !is_select(&document, select) || is_list(&document, select) || document.is_disabled(select) {
             return false;
         }
         cx.world.input.choices.changed(&document, select);
+    }
+    if has_picker(cx, select) && picker::show(cx, select) {
+        shown(cx, select);
+        return true;
+    }
+    let choices = {
+        let document = cx.world.document.borrow();
         let view = cx.view_of(select);
         let chosen = document.selected_options(select).first().copied();
         let mut group = None;
@@ -168,6 +187,34 @@ pub fn open(cx: &mut Cx, select: NodeId) -> bool {
         cx.world.embedder.show_choices(ChoiceRequest { node: select, area, choices });
     }
     true
+}
+
+/// The page shows the options, and the chosen one or else the first gets the
+/// focus.
+fn shown(cx: &mut Cx, select: NodeId) {
+    if !picker::is_open(cx, select) {
+        return;
+    }
+    // The style of open ones may not opt in anymore.
+    if !has_picker(cx, select) {
+        return picker::hide(cx, select, true);
+    }
+    cx.world.input.choices.clear();
+    let option = {
+        let document = cx.world.document.borrow();
+        let view = cx.view_of(select);
+        let takes = |n: &NodeId| !document.is_disabled(*n) && visible(&document, &*view, select, *n);
+        let chosen = document.selected_options(select).into_iter().find(takes);
+        chosen.or_else(|| document.options(select).into_iter().find(takes))
+    };
+    focus_option(cx, select, option.unwrap_or(select));
+}
+
+fn focus_option(cx: &mut Cx, select: NodeId, option: NodeId) {
+    focus::run(cx, option);
+    if option != select && cx.world.document.borrow().interaction().focused == Some(option) {
+        cx.view_of(option).reveal(option);
+    }
 }
 
 /// Selects an option that the user chose from the list of the host.
@@ -203,8 +250,78 @@ pub(super) fn press_option(cx: &mut Cx, select: NodeId, option: NodeId) {
     choose(cx, select, option, Change::Toggle);
 }
 
+/// The mouse was pressed. Returns whether that was for a `<select>` with options
+/// that the page shows, and is done.
+pub(super) fn press_styled(
+    cx: &mut Cx,
+    target: NodeId,
+    is_outside: impl FnOnce(&Cx, NodeId) -> bool,
+) -> bool {
+    let (mut inside, select) = {
+        let document = cx.world.document.borrow();
+        let mut inside: Vec<NodeId> = document.flat_ancestors(target).collect();
+        let Some(at) = inside.iter().position(|n| is_select(&document, *n)) else { return false };
+        let select = inside[at];
+        inside.truncate(at);
+        (inside, select)
+    };
+    if !has_picker(cx, select) {
+        return false;
+    }
+    let is_in_picker = picker::is_open(cx, select)
+        && match inside.last() {
+            Some(child) => !cx.world.document.borrow().is_picker_button(*child),
+            None => is_outside(cx, select),
+        };
+    if is_in_picker {
+        // Something in it can have the focus, but otherwise that stays.
+        inside.retain(|n| focus::delegate(cx, *n).is_some());
+        return inside.is_empty();
+    }
+    // The focus goes to an option at once.
+    cx.world.input.focused_by_mouse.set(true);
+    cx.world.input.start.set(Some(select));
+    press(cx, select, select, false);
+    true
+}
+
+/// The mouse was let go over something after it was pressed, maybe elsewhere. An
+/// option can show where the button was pressed.
+pub(super) fn release(cx: &mut Cx, pressed: NodeId, target: NodeId, moved: bool) {
+    let found = {
+        let document = cx.world.document.borrow();
+        let is_option = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("option"));
+        let Some(option) = document.flat_ancestors(target).find(is_option) else { return };
+        let Some(select) = document.select_of(option) else { return };
+        let is_from = |inside: NodeId| document.is_shadow_including_ancestor(inside, pressed);
+        let is_button = document.children(select).any(|n| document.is_picker_button(n) && is_from(n));
+        let is_open = document.element(select).is_some_and(Element::is_picker_open);
+        let was_on_button = pressed == select || is_button;
+        (is_open && is_from(select) && (moved || !was_on_button)).then_some((select, option))
+    };
+    if let Some((select, option)) = found {
+        choose_shown(cx, select, option);
+    }
+}
+
+/// Chooses an option in an open picker, which closes unless that is disabled.
+fn choose_shown(cx: &mut Cx, select: NodeId, option: NodeId) {
+    let can = {
+        let document = cx.world.document.borrow();
+        !document.is_disabled(select)
+            && !document.is_disabled(option)
+            && available(cx, &document, select, option)
+    };
+    if can {
+        choose(cx, select, option, Change::Replace);
+    }
+}
+
 /// The mouse was pressed in a `<select>`.
 pub fn press(cx: &mut Cx, select: NodeId, target: NodeId, adds: bool) {
+    if picker::is_open(cx, select) {
+        return picker::hide(cx, select, true);
+    }
     if open(cx, select) {
         return;
     }
@@ -387,4 +504,5 @@ fn choose(cx: &mut Cx, select: NodeId, option: NodeId, change: Change) {
         fire_input(cx, select);
         events::fire_at(cx, select, "change", true, false);
     }
+    picker::hide(cx, select, true);
 }

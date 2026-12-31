@@ -6,7 +6,7 @@ use crate::embedder::{Alignment, Behavior, Rect, Scrolling};
 use crate::webidl::Member::{self, ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::scrolls_page;
-use spook_dom::{Namespace, NodeId};
+use spook_dom::{Element, Namespace, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::rc::Rc;
 
@@ -403,7 +403,10 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
     }
     // Only the window is around what is on top of the page, but what is fixed
     // can be in a box with a transform and the like.
-    let is_on_top = cx.world.document.borrow().top_layer().contains(&node);
+    let is_on_top = {
+        let document = cx.world.document.borrow();
+        document.top_layer().contains(&node) && !document.element(node).is_some_and(Element::is_picker_open)
+    };
     let is_fixed = is_on_top || style(cx, node, "position") == "fixed";
     let is_static = style(cx, node, "position") == "static";
     let ancestors: Vec<NodeId> = {

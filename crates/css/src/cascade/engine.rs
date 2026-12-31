@@ -879,7 +879,9 @@ impl StyleEngine {
         let strongest = key(Origin::UserAgent, true, 0, false, UNLAYERED, Specificity::default(), 0);
         let place = |hint: &Declaration| if hint.important { strongest } else { weakest };
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (place(d), d)).collect();
-        let is_on_top = document.top_layer().contains(&id);
+        // Of a `<select>` only the picker is there.
+        let is_picker_open = element.is_picker_open();
+        let is_on_top = !is_picker_open && document.top_layer().contains(&id);
         // The first element is what others are relative to.
         let animated = match context.instead {
             Some(instead) => instead.to_vec(),
@@ -912,7 +914,8 @@ impl StyleEngine {
             && hints.is_empty()
             && element.style_attribute().is_none()
             && root.is_some()
-            && !is_on_top;
+            && !is_on_top
+            && !is_picker_open;
         let source = (Rc::as_ptr(parent), matches.clone());
         if is_shared && let Some((_, style)) = shared.styles.borrow().get(&source) {
             return (style.clone(), None);
@@ -966,6 +969,9 @@ impl StyleEngine {
                 if part == PseudoElement::Picker {
                     style.in_base_list = is_base_picker.get();
                     style.appearance &= !style.in_base_list;
+                    if is_picker_open {
+                        style.lift();
+                    }
                 }
                 if part == PseudoElement::Backdrop {
                     style.lift();

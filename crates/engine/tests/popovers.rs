@@ -140,3 +140,141 @@ fn boxes_on_top_of_the_page_without_insets_stay_at_their_element() {
         }
     }
 }
+
+/// A `<select>` with options that the page shows, on a page with some others.
+fn page_with_picker(select: &str) -> Page {
+    let mut page = Page::new(400.0, 400.0);
+    let html = "<style>*{margin:0} select{display:block;width:100px;height:30px}
+         #s,#s::picker(select){appearance:base-select} #pop,#by{top:200px} .off::picker(select){appearance:auto!important}</style>
+         SELECT<p id=p style='margin-top:300px'>text</p>
+         <div id=pop popover>one</div><div id=by popover=manual>two</div>
+         <script>var log=[];for(const kind of ['input','change','focusin','click','toggle','beforetoggle'])
+         addEventListener(kind,e=>log.push(kind+' '+(e.target.id||e.target)+(s.matches(':open')?' open':'')),true);
+         const take=()=>log.splice(0).join();const state=()=>[s.matches(':open'),s.value].join()</script>";
+    page.load_html(&html.replace("SELECT", select), None);
+    page.wait();
+    page
+}
+
+const PICKER: &str = "<select id=s><option id=a>a</option><option id=b>b</option>\
+                      <option id=c disabled>c</option><span id=l>text</span></select>";
+
+/// The middle of an element.
+fn middle(page: &mut Page, id: &str) -> (f32, f32) {
+    let script = format!("(r=>[r.x+r.width/2,r.y+r.height/2].join())({id}.getBoundingClientRect())");
+    let place = page.evaluate(&script).unwrap();
+    let (x, y) = place.split_once(',').unwrap();
+    (x.parse().unwrap(), y.parse().unwrap())
+}
+
+fn click(page: &mut Page, id: &str) {
+    let (x, y) = middle(page, id);
+    page.mouse_moved(x, y, Modifiers::default());
+    page.mouse_pressed(x, y, 0, Modifiers::default());
+    page.mouse_released(x, y, 0, Modifiers::default());
+}
+
+fn is(page: &mut Page, script: &str, expected: &str) {
+    assert_eq!(page.evaluate(script).unwrap(), expected, "{script}");
+}
+
+#[test]
+fn a_select_that_pages_can_style_opens_on_the_page() {
+    let mut page = page_with_picker(PICKER);
+    is(&mut page, "state()+a.checkVisibility()", "false,afalse");
+    is(&mut page, "a.focus();document.activeElement===document.body", "true");
+    let before = page.evaluate("p.getBoundingClientRect().y").unwrap();
+    click(&mut page, "s");
+    assert!(page.choice_request().is_none());
+    is(&mut page, "take()", "focusin a open,click s open");
+    is(&mut page, "state()+a.checkVisibility()", "true,atrue");
+    // It is below the button and takes no place on the page.
+    is(&mut page, "a.getBoundingClientRect().y>=s.getBoundingClientRect().bottom", "true");
+    is(&mut page, "p.getBoundingClientRect().y", &before);
+    // Neither disabled options nor text choose anything or close it.
+    for id in ["c", "l"] {
+        click(&mut page, id);
+        is(&mut page, "state()+document.activeElement.id", "true,aa");
+    }
+    page.evaluate("take();addEventListener('mouseup',e=>e.preventDefault(),{once:true})").unwrap();
+    click(&mut page, "b");
+    is(&mut page, "take()+state()", "focusin b open,click b opentrue,a");
+    page.evaluate("b.click()").unwrap();
+    is(&mut page, "take()+state()", "click b opentrue,a");
+    click(&mut page, "b");
+    is(&mut page, "take()+state()", "input s open,change s open,focusin s,click bfalse,b");
+    // The same button closes it as well.
+    click(&mut page, "s");
+    click(&mut page, "s");
+    is(&mut page, "state()+document.activeElement.id", "false,bs");
+    // One movement can open it and choose.
+    let [from, to] = ["s", "a"].map(|id| middle_when_open(&mut page, id));
+    page.mouse_pressed(from.0, from.1, 0, Modifiers::default());
+    page.mouse_moved(to.0, to.1, Modifiers::default());
+    page.mouse_released(to.0, to.1, 0, Modifiers::default());
+    is(&mut page, "state()", "false,a");
+}
+
+fn middle_when_open(page: &mut Page, id: &str) -> (f32, f32) {
+    click(page, "s");
+    let place = middle(page, id);
+    click(page, "s");
+    place
+}
+
+#[test]
+fn open_pickers_close_like_popovers() {
+    let mut page = page_with_picker(PICKER);
+    let open = |page: &mut Page| {
+        click(page, "s");
+        is(page, "s.matches(':open')", "true");
+        page.evaluate("take()").unwrap();
+    };
+    open(&mut page);
+    page.evaluate("by.showPopover()").unwrap();
+    is(&mut page, "s.matches(':open')", "true");
+    page.evaluate("by.hidePopover();pop.showPopover()").unwrap();
+    is(&mut page, "[s.matches(':open'),pop.matches(':popover-open')].join()", "false,true");
+    // The one that opens later closes the other.
+    open(&mut page);
+    is(&mut page, "pop.matches(':popover-open')", "false");
+    click(&mut page, "p");
+    is(&mut page, "state()", "false,a");
+    is(&mut page, "log.filter(entry=>/toggle s/.test(entry)).length", "0");
+    open(&mut page);
+    page.key_pressed(&Key { key: "Escape".into(), ..Key::default() });
+    is(&mut page, "state()+document.activeElement.id", "false,as");
+    for change in ["s.size=2", "s.multiple=true", "s.remove()"] {
+        open(&mut page);
+        page.evaluate(change).unwrap();
+        is(&mut page, "s.matches(':open')", "false");
+        page.evaluate("s.removeAttribute('size');s.multiple=false;p.before(s);a.selected=true").unwrap();
+        is(&mut page, "s.matches(':open')", "false");
+    }
+    open(&mut page);
+    page.evaluate("s.size=1").unwrap();
+    is(&mut page, "s.matches(':open')", "true");
+    page.evaluate("s.className='off';requestAnimationFrame(()=>{})").unwrap();
+    page.wait();
+    is(&mut page, "s.matches(':open')", "false");
+    // What does not opt in with both parts is up to the system.
+    click(&mut page, "s");
+    assert!(page.choice_request().is_some());
+    is(&mut page, "s.matches(':open')", "false");
+}
+
+#[test]
+fn pickers_stay_open_with_popovers_around_and_in_them() {
+    let mut page = page_with_picker(
+        "<div id=out popover style='inset:0 auto auto 0'>
+         <select id=s><option id=a>a<option id=b>b<div id=in popover>x</div></option></select></div>",
+    );
+    page.evaluate("out.showPopover()").unwrap();
+    click(&mut page, "s");
+    let all = "[out.matches(':popover-open'),s.matches(':open'),document.getElementById('in').matches(':popover-open')].join()";
+    is(&mut page, all, "true,true,false");
+    page.evaluate("document.getElementById('in').showPopover()").unwrap();
+    is(&mut page, all, "true,true,true");
+    page.evaluate("out.hidePopover()").unwrap();
+    is(&mut page, all, "false,false,false");
+}

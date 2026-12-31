@@ -410,6 +410,8 @@ fn on_top<'a>(document: &Document, root: &'a Fragment, movers: &Tree) -> Vec<Pla
             continue;
         }
         if fragment.painted() == Painted::Layer
+            // Not the button of a `<select>` with its picker there.
+            && fragment.style.is_on_top
             && let Some(at) = top_layer.iter().position(|top| fragment.node == Some(*top))
             // Generated content belongs to the same element.
             && inside != Some(at)

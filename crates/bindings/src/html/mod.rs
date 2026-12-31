@@ -461,6 +461,7 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         ("canvas", "width" | "height") => canvas::resized(cx, node),
         ("details", "open") => elements::details_toggled(cx, node, old.is_some(), new.is_some()),
         ("details", "name") => elements::details_connected(cx, node),
+        ("select", "size" | "multiple") => choices::attribute_changed(cx, node),
         ("dialog", "open") => overlays::dialog::open_changed(cx, node, old.is_some(), new.is_some()),
         _ => {}
     }

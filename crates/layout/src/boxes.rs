@@ -1037,7 +1037,7 @@ impl Builder<'_> {
         if style.display == Display::None || !generates || self.counters.depth() > MAX_DEPTH {
             return;
         }
-        if element.is_some()
+        if element.is_some_and(|element| !element.is_picker_open())
             && let Some(backdrop) = style.parts.as_ref().and_then(|parts| parts.backdrop.as_ref())
             && backdrop.display != Display::None
             && self.document.top_layer().contains(&id)

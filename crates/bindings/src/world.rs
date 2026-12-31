@@ -1374,6 +1374,9 @@ impl World {
         if observing {
             self.task(vm, crate::cssom::observers::resize);
         }
+        if !self.document.borrow().top_layer().is_empty() {
+            self.task(vm, crate::html::overlays::popover::picker::fix);
+        }
         // Resize callbacks may make the focused control visible again, or
         // move focus to another control before this frame is painted.
         if self.document.borrow().interaction().focused.is_some() {

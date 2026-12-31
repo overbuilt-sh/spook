@@ -244,6 +244,8 @@ pub struct Extra {
     pub told_open: bool,
     /// Whether this shows as a popover.
     pub popover_open: bool,
+    /// Whether the page shows the options of this `<select>`.
+    pub picker_open: bool,
     /// Whether this is a dialog that blocks the rest of the page.
     pub modal: bool,
     pub fullscreen: bool,
@@ -534,6 +536,12 @@ impl Element {
 
     pub fn is_custom_control(&self) -> bool {
         self.extra.as_ref().is_some_and(|extra| extra.form_associated)
+    }
+
+    /// Whether the page shows the options of this `<select>` on top of itself.
+    /// The box of the `<select>` stays where it is.
+    pub fn is_picker_open(&self) -> bool {
+        self.extra.as_ref().is_some_and(|extra| extra.picker_open)
     }
 
     /// Whether this `<select>` shows all of its options without being opened.

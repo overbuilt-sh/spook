@@ -660,6 +660,9 @@ fn press(
     (count, keeps_selection): (u32, bool),
     offset: Option<u32>,
 ) {
+    if choices::press_styled(cx, target, |cx, select| is_outside(cx, select, mouse)) {
+        return;
+    }
     let around: Vec<NodeId> = {
         let document = cx.world.document.borrow();
         document.flat_ancestors(target).collect()
@@ -1125,8 +1128,11 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             if !input.is_handled.get()
                 && let Some(target) = still(cx, target)
                 && !is_blocked(cx, target)
+                && send(cx, target, "mouseup", mouse, &button)
+                && mouse.button == 0
+                && let Some(press) = press
             {
-                send(cx, target, "mouseup", mouse, &button);
+                choices::release(cx, press.target, target, !press.is_near(mouse));
             }
             if is_last && under != Some(target) {
                 let under = cx.world.embedder.target_at(mouse.x, mouse.y);
