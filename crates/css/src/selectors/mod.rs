@@ -290,7 +290,7 @@ pub enum Reach {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selector {
     pub subject: Compound,
-    /// The case-sensitive argument of `::highlight()`.
+    /// The case-sensitive argument of `::highlight()`, or `None` for all of them.
     pub highlight: Option<Rc<str>>,
     /// The rest of the selector, nearest compound first.
     pub ancestry: Vec<(Combinator, Compound)>,

@@ -1742,7 +1742,7 @@ impl StyleEngine {
         let is_about = |rule: &Match| {
             let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
             selector.subject.pseudo_element == Some(part)
-                && selector.highlight.as_deref() == name
+                && (selector.highlight.is_none() || selector.highlight.as_deref() == name)
                 && (containers.is_empty() || lookup.matches(containers))
         };
         let rules: Vec<Match> = matches.parts.iter().copied().filter(is_about).collect();
@@ -1753,9 +1753,14 @@ impl StyleEngine {
         }
         work::extra();
         let mut matched = Vec::new();
-        rules.iter().for_each(|rule| self.declarations(*rule, &mut matched));
+        // What all highlights with a name have in common is below what is about one.
+        let is_common = |rule: &&Match| self.rules[rule.0 as usize].selector.highlight.is_none();
+        rules.iter().filter(is_common).for_each(|rule| self.declarations(*rule, &mut matched));
+        let mut declarations = cascade(&mut matched);
+        let common = matched.len();
+        rules.iter().filter(|rule| !is_common(rule)).for_each(|rule| self.declarations(*rule, &mut matched));
+        declarations.extend(cascade(&mut matched[common..]));
         seen.push(rules);
-        let declarations = cascade(&mut matched);
         let last = |property: Longhand| declarations.iter().rev().find(|d| d.property == property);
         let inherits = |d: &Declaration| matches!(d.value, Value::Inherit | Value::Unset);
         let is_set = |property: Longhand| {

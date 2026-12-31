@@ -607,6 +607,10 @@ fn parse_pseudo_element(
                 }
                 "highlight" => {
                     body.trim();
+                    if matches!(body.tokens(), [Token::Delim('*')]) {
+                        *cursor = ahead;
+                        return Some(Some(PseudoElement::Highlight));
+                    }
                     let name = custom_ident(&mut body)?;
                     if !body.is_empty() || name.eq_ignore_ascii_case("revert-rule") {
                         return None;
@@ -727,6 +731,8 @@ pub fn pseudo_element_name(css: &str) -> Option<String> {
     match (highlight, ahead.next()?) {
         (Some(name), _) => Some(format!("highlight({name})")),
         (None, Token::Function(name)) if name.eq_ignore_ascii_case("picker") => Some("picker(select)".into()),
+        // All of them together are not one with a style.
+        (None, Token::Function(name)) if name.eq_ignore_ascii_case("highlight") => None,
         (None, Token::Ident(name) | Token::Function(name)) => Some(name.to_ascii_lowercase()),
         _ => None,
     }

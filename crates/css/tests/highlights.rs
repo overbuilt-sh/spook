@@ -14,7 +14,14 @@ fn highlight_requires_one_custom_ident_and_keeps_its_case() {
     assert_eq!(selector.subject.pseudo_element, Some(PseudoElement::Highlight));
     assert_eq!(selector.specificity, Specificity(0, 1, 2));
     assert!(supports("selector(::highlight(word))"));
-    for arg in ["", "1", "*", "'name'", "default", "Inherit", "revert-layer", "a b", "a,b"] {
+    for all in ["*", " * "] {
+        let list = parse_selector_list(&format!("p::highlight({all})")).unwrap();
+        assert_eq!(list.0[0].subject.pseudo_element, Some(PseudoElement::Highlight));
+        assert_eq!(list.0[0].highlight, None);
+    }
+    for arg in
+        ["", "1", "* a", "**", "a*", "*.a", "'name'", "default", "Inherit", "revert-layer", "a b", "a,b"]
+    {
         assert!(!supports(&format!("selector(::highlight({arg}))")), "{arg}");
     }
     for css in [":highlight(a)", "::highlight", "::highlight(a).x", "::highlight(a) p"] {
@@ -56,6 +63,45 @@ fn highlights_cascade_independently_of_the_element_and_selection() {
     assert_eq!(style.display, spook_css::Display::Inline);
     let selection = styles.selection(&document, node, &|font, _| font.size);
     assert_eq!(selection, Some([Color::rgb(255, 255, 0), Color::BLACK]));
+}
+
+#[test]
+fn all_highlights_have_the_same_below_their_own() {
+    let document = spook_html::parse("<!doctype html><div><p><span>text</span></p></div>");
+    let find = |name: &str| {
+        let is_it = |id: &_| document.element(*id).is_some_and(|e| e.is_html(name));
+        document.descendants(document.root()).find(is_it).unwrap()
+    };
+    let sheet = parse_stylesheet(
+        r"span::highlight(a) { color: blue }
+          span::highlight(\*) { color: lime }
+          html span::highlight(*) { color: red; background: yellow }
+          div::highlight(*) { color: blue; background: lime }
+          div::highlight(a) { color: yellow }
+          ::selection { color: lime }",
+    );
+    let engine = Rc::new(StyleEngine::new([sheet.into()]));
+    let mut styles = Styles::default();
+    styles.update(&StyleInput {
+        engine: &engine,
+        document: &document,
+        root: document.root(),
+        container: None,
+        viewport: Viewport::screen(800.0, 600.0),
+        units: &|font, _| font.size,
+        fonts: 0,
+    });
+    let highlight =
+        |tag: &str, name| styles.highlight(&document, find(tag), Some(name), &|font, _| font.size).unwrap();
+    let [red, lime, blue] =
+        [[255, 0, 0], [0, 255, 0], [0, 0, 255]].map(|[r, g, b]| Some(Color::rgb(r, g, b)));
+    let yellow = Some(Color::rgb(255, 255, 0));
+    assert_eq!(highlight("span", "a"), [yellow, blue]);
+    assert_eq!(highlight("span", "other"), [yellow, red]);
+    assert_eq!(highlight("span", "*"), [yellow, lime]);
+    assert_eq!(highlight("p", "a"), [lime, yellow]);
+    assert_eq!(highlight("p", "other"), [lime, blue]);
+    assert_eq!(styles.target_text_paint(&document, find("p"), &|font, _| font.size), None);
 }
 
 #[test]
