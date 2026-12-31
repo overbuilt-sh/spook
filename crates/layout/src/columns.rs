@@ -111,7 +111,7 @@ impl Lift {
             }
         });
         if first < self.out.len() {
-            fragment.rect.height = if is_fixed { from + rest - top } else { height + shift };
+            fragment.set_height(if is_fixed { from + rest - top } else { height + shift });
         }
         if let Some(breaking) = &mut fragment.breaking {
             if let Some(line) = breaking.lines.last() {
@@ -236,7 +236,7 @@ fn piece_baseline(piece: &Fragment, last: bool) -> Option<f32> {
         return None;
     }
     let original = breaking.baselines[usize::from(last)];
-    let at = if !breaking.stacks || breaking.has_rows || (piece.cut.is_none() && original.is_some()) {
+    let at = if !breaking.stacks || breaking.has_rows || (!piece.is_split() && original.is_some()) {
         original
     } else if !breaking.lines.is_empty() {
         let mut lines = breaking.lines.iter().filter_map(|line| Some(line.top + line.ascent?));
@@ -386,7 +386,7 @@ impl Layout<'_> {
         let strip = match &node.content {
             BoxContent::Inlines(items) => self.inline(items, columns.width, height, style, &mut flow),
             BoxContent::Blocks(blocks) => {
-                self.stack(blocks, style, (columns.width, height), false, None, &mut flow)
+                self.stack(blocks, style, (columns.width, height), [false; 2], None, &mut flow)
             }
             _ => Contents::default(),
         };

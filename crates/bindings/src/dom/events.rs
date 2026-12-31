@@ -116,6 +116,8 @@ pub struct Event {
     path: RefCell<Vec<Step>>,
     pub time: f64,
     pub fields: RefCell<Vec<(&'static str, Value)>>,
+    /// Where a message really came from. Those that scripts make have none.
+    pub sender: RefCell<Option<url::Origin>>,
 }
 
 impl State for Event {
@@ -154,6 +156,7 @@ impl Event {
             path: RefCell::default(),
             time,
             fields: RefCell::default(),
+            sender: RefCell::default(),
         }
     }
 
@@ -207,6 +210,11 @@ pub fn field(cx: &mut Cx, name: &'static str) -> JsResult {
     }
 }
 
+/// The events that a pointer event stands for, and those that may come next, are
+/// kept with its fields, each with one of these names.
+pub const COALESCED: &str = "coalescedEvent";
+pub const PREDICTED: &str = "predictedEvent";
+
 pub type Fields = Rc<[(&'static str, Field)]>;
 
 /// The fields of an interface and those it inherits, the oldest first.
@@ -248,6 +256,7 @@ fn default_field(cx: &mut Cx, field: Field) -> Value {
         Field::Double(n) => n.into(),
         Field::Str(text) => cx.vm.new_string(text),
         Field::OneOf(words) | Field::RequiredOneOf(words) => cx.vm.new_string(words[0]),
+        Field::Undefined => Value::Undefined,
         Field::Time | Field::Any | Field::Promise | Field::Object | Field::Required => Value::Null,
     }
 }
@@ -273,6 +282,17 @@ pub fn create(
     };
     event.fields = RefCell::new(fields.iter().map(value).collect());
     let object = cx.world.clone().create(cx.vm, id, None, Rc::new(event), None).into();
+    add_is_trusted(cx, object);
+    object
+}
+
+/// A pointer event for one of the moves that another one stands for.
+pub fn coalesced(cx: &mut Cx, event: &Event) -> Value {
+    let mut part = Event::new(event.kind.borrow().clone(), event.time);
+    part.trusted.set(true);
+    part.fields = RefCell::new(event.fields.borrow().clone());
+    let id = cx.world.interface_id("PointerEvent");
+    let object = cx.world.clone().create(cx.vm, id, None, Rc::new(part), None).into();
     add_is_trusted(cx, object);
     object
 }
@@ -308,8 +328,15 @@ pub fn construct(cx: &mut Cx) -> JsResult {
     event.composed.set(cx.member_bool(options, "composed")?);
     let fields = fields_of(cx, cx.constructed_interface());
     let mut values = Vec::with_capacity(fields.len());
+    let (mut has_tilt, mut has_angles) = (false, false);
     for (name, field) in fields.iter().copied() {
-        let value = match (cx.member(options, name)?, field) {
+        let given = cx.member(options, name)?;
+        match name {
+            "tiltX" | "tiltY" => has_tilt |= given.is_some(),
+            "altitudeAngle" | "azimuthAngle" => has_angles |= given.is_some(),
+            _ => {}
+        }
+        let value = match (given, field) {
             (None, Field::Required | Field::RequiredOneOf(_)) => {
                 return cx.type_error(&format!("The option {name} is missing"));
             }
@@ -328,8 +355,9 @@ pub fn construct(cx: &mut Cx) -> JsResult {
                 }
                 cx.vm.new_string(&word)
             }
-            (Some(value), Field::Any | Field::Promise) => value,
+            (Some(value), Field::Any | Field::Undefined | Field::Promise) => value,
             (Some(value), Field::Time) if value.is_nullish() => Value::Null,
+            (Some(value), Field::Time) if crate::cssom::typed::numeric_of(cx, value).is_some() => value,
             (Some(value), Field::Time) => cx.finite(value)?.into(),
             (Some(value), Field::Required) if name == "gamepad" && !cx.is(value, "Gamepad") => {
                 return cx.type_error("Expected a Gamepad");
@@ -364,6 +392,25 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             }
             Ok(("scriptTargetRange", range))
         })?);
+    }
+    if cx.constructed_interface() == cx.world.interface_id("PointerEvent") {
+        if has_tilt != has_angles {
+            super::ui_events::complete_angles(&mut values, has_tilt);
+        }
+        for (list, name) in [("coalescedEvents", COALESCED), ("predictedEvents", PREDICTED)] {
+            let Some(sequence) = cx.member(options, list)? else { continue };
+            if !sequence.is_object() {
+                return cx.type_error("Expected a sequence of PointerEvent objects");
+            }
+            let world = cx.world.clone();
+            let interface = world.interface_id("PointerEvent");
+            values.extend(cx.vm.convert_sequence(sequence, |vm, event| {
+                if !world.is_a(vm, event, interface) {
+                    return vm.throw_type("Expected a PointerEvent");
+                }
+                Ok((name, event))
+            })?);
+        }
     }
     event.fields = RefCell::new(values);
     let object = cx.construct(event)?;
@@ -654,6 +701,35 @@ fn dispatch_inner(
     !event.canceled.get()
 }
 
+/// Whether a turn of the wheel over a node reaches a listener that may cancel
+/// it. No event says that it can be canceled if nobody is there to do that:
+/// <https://w3c.github.io/uievents/#cancelability-of-wheel-events>
+pub fn may_stop_wheel(cx: &Cx, target: NodeId) -> bool {
+    let nodes = cx.world.wheel_blockers();
+    if nodes.is_empty() {
+        return false;
+    }
+    let may_stop = |listener: &Rc<Listener>| {
+        matches!(&*listener.kind, "wheel" | "mousewheel")
+            && listener.passive != Some(true)
+            && !listener.removed.get()
+    };
+    let window = cx.world.window_for(target);
+    if window.is_some_and(|window| window.platform.listeners.borrow().iter().any(may_stop)) {
+        return true;
+    }
+    let mut next = Some(target);
+    while let Some(node) = next {
+        if nodes.contains(&Some(node)) {
+            return true;
+        }
+        let slot = super::shadow::assigned_slot(cx, node, false);
+        let document = cx.world.document.borrow();
+        next = slot.or_else(|| document.parent(node)).or_else(|| document.host(node));
+    }
+    false
+}
+
 fn build_path(
     cx: &mut Cx,
     event: &Event,
@@ -763,6 +839,9 @@ fn invoke(cx: &mut Cx, event: &Event, object: Value, index: usize, capturing: bo
             "animationiteration" => "webkitAnimationIteration",
             "animationstart" => "webkitAnimationStart",
             "transitionend" => "webkitTransitionEnd",
+            // Not in the standard, but what many libraries for zooming and
+            // scrolling still listen for.
+            "wheel" => "mousewheel",
             _ => return,
         };
         legacy.clone_into(&mut event.kind.borrow_mut());

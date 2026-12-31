@@ -346,13 +346,30 @@ impl Rasterizer {
         transform: Transform,
         size: [f32; 2],
     ) -> Option<(Bitmap, [f32; 2])> {
+        self.small_piece(items, items, transform, size, f32::INFINITY)
+            .map(|(piece, at)| (Bitmap::of(piece), at))
+    }
+
+    /// The same as plain pixels, unless there would be more than `most`. Those are
+    /// only where `bounds` draw something.
+    pub(crate) fn small_piece(
+        &mut self,
+        items: &[DisplayItem],
+        bounds: &[DisplayItem],
+        transform: Transform,
+        size: [f32; 2],
+        most: f32,
+    ) -> Option<(Pixmap, [f32; 2])> {
         let mut nothing = Pixmap::new(1, 1)?;
         let mut canvas = Canvas::new(nothing.as_mut(), 1.0, [0.0; 2], self.moment.clone());
         canvas.transform = transform;
-        let [left, top, right, bottom] = canvas.reach_of(items, size)?;
+        let [left, top, right, bottom] = canvas.reach_of(bounds, size)?;
+        if (right - left) * (bottom - top) > most {
+            return None;
+        }
         let mut picture = Pixmap::new((right - left) as u32, (bottom - top) as u32)?;
         self.items(&mut canvas.apart(picture.as_mut(), [left, top]), items, &[]);
-        Some((Bitmap::of(picture), [left, top]))
+        Some((picture, [left, top]))
     }
 
     /// The parts of a line that are not in the way of letters.

@@ -2,8 +2,10 @@
 //! <https://html.spec.whatwg.org/multipage/images.html#srcset-attributes>
 
 use crate::cascade::Viewport;
+use crate::cssom::media_matches;
 use crate::syntax::{Cursor, MediaQueryList, Token, eat_word, tokenize};
 use crate::values::{Length, length_in};
+use spook_dom::{Document, Element, NodeId};
 
 /// What an address in a `srcset` says about its picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,6 +21,28 @@ enum Descriptor {
 pub struct SourceChoice {
     pub address: String,
     pub density: f64,
+}
+
+/// The kinds of pictures that we can show.
+const PICTURES: [&str; 10] =
+    ["png", "apng", "jpeg", "jpg", "gif", "webp", "svg+xml", "bmp", "x-icon", "vnd.microsoft.icon"];
+
+/// Whether a type of file is a picture that we can show.
+pub fn is_picture_type(kind: &str) -> bool {
+    let kind = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    kind.strip_prefix("image/").is_some_and(|kind| PICTURES.contains(&kind))
+}
+
+/// The `<source>` that an `<img>` takes its picture from, if it is not its own.
+pub(crate) fn source_of(document: &Document, image: NodeId, viewport: Viewport) -> Option<&Element> {
+    let is_picture = |id: &NodeId| document.element(*id).is_some_and(|e| e.is_html("picture"));
+    let picture = document.parent(image).filter(is_picture)?;
+    let before = document.children(picture).take_while(|id| *id != image);
+    before.filter_map(|id| document.element(id)).filter(|e| e.is_html("source")).find(|source| {
+        source.attr("srcset").is_some_and(|set| !parse(set).is_empty())
+            && source.attr("media").is_none_or(|media| media_matches(media, viewport))
+            && source.attr("type").is_none_or(|kind| kind.trim().is_empty() || is_picture_type(kind))
+    })
 }
 
 /// The best picture of a `srcset` and a `src` for a screen that has `ratio`

@@ -4149,6 +4149,7 @@ dependencies = [
  "spook-svg",
  "spook-text",
  "spook-wasm",
+ "spook-webaudio",
  "spook-webgl",
  "unicode-segmentation",
  "url",
@@ -4231,6 +4232,7 @@ name = "spook-css"
 version = "0.1.0"
 dependencies = [
  "spook-dom",
+ "spook-encoding",
  "spook-html",
 ]
 
@@ -4468,8 +4470,10 @@ dependencies = [
  "fontdb",
  "harfrust",
  "icu_properties",
+ "icu_segmenter",
  "skrifa 0.50.0",
  "spook-css",
+ "unicode-linebreak",
  "unicode-normalization",
 ]
 
@@ -4479,6 +4483,10 @@ version = "0.1.0"
 dependencies = [
  "wast",
 ]
+
+[[package]]
+name = "spook-webaudio"
+version = "0.1.0"
 
 [[package]]
 name = "spook-webgl"

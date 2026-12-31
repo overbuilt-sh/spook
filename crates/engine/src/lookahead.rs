@@ -2,14 +2,15 @@
 //! scripts still run or wait: <https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing>
 
 use crate::link_header;
-use crate::loader::resolve;
+use crate::loader::resolve_in;
 use crate::network::Network;
-use crate::responsive;
+use crate::responsive::{self, Screen};
 use crate::sheets;
 use spook_bindings::{
-    Connect, PictureSource, credentials, is_for_image, nonce_of, preload_request, read_meta,
+    Connect, PictureChoice, PictureSource, credentials, is_for_image, nonce_of, preload_request, read_meta,
 };
-use spook_dom::{Document, Element, NodeId};
+use spook_dom::{Document, Element, Namespace, NodeId};
+use spook_encoding::Encoding;
 use spook_html::{Options, Parser, Step};
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Credentials, Mode, Priority, Request, Response, Url};
@@ -17,6 +18,29 @@ use std::sync::Arc;
 
 /// Pictures that are asked for before a layout shows whether they are visible.
 const MAX_IMAGES: usize = 32;
+/// How much is asked for early at all, as each answer is kept until something
+/// uses it. The page asks for the rest itself.
+const MAX_REQUESTS: usize = 500;
+
+/// Whether the page has asked for a picture already.
+type IsKnown<'a> = &'a dyn Fn(&PictureSource) -> bool;
+
+/// How much was asked for early.
+#[derive(Clone, Copy, Default)]
+pub struct Spent {
+    images: usize,
+    requests: usize,
+}
+
+/// What the addresses in a document are relative to.
+#[derive(Clone)]
+pub struct Bases {
+    /// What counts without a `<base>`, and for the first one.
+    pub fallback: Option<Url>,
+    pub now: Option<Url>,
+    /// Whether there was a `<base>`. Others do not count then.
+    pub is_final: bool,
+}
 
 /// A document that is parsed without running anything. If there is nothing to
 /// run, it is the one to show.
@@ -25,20 +49,21 @@ pub struct Lookahead {
     /// Nothing for XML, which comes at once.
     parser: Option<Parser>,
     client: Option<Url>,
-    base: Option<Url>,
-    has_base: bool,
+    bases: Bases,
+    /// That of the document.
+    encoding: Encoding,
     /// What the document allows itself as far as it was read. The page finds
     /// out by itself, but what is not allowed should not be sent either.
     policies: Arc<Policies>,
     network: Network,
     /// See [`Document::created_since`].
     mark: usize,
-    images: usize,
+    spent: Spent,
     has_scripts: bool,
 }
 
 impl Lookahead {
-    pub fn new(client: Option<Url>, network: Network) -> Self {
+    pub fn new(client: Option<Url>, encoding: Encoding, network: Network) -> Self {
         let document = Document::new();
         // What is in a `<noscript>` is text, and not something to load.
         let options = Options { shadow_roots: true, scripting: true };
@@ -49,21 +74,49 @@ impl Lookahead {
         Self {
             document,
             parser: Some(parser),
-            base: client.clone(),
+            bases: Bases { fallback: client.clone(), now: client.clone(), is_final: false },
             client,
-            has_base: false,
+            encoding,
             policies,
             network,
             mark: 0,
-            images: 0,
+            spent: Spent::default(),
             has_scripts: false,
         }
     }
 
-    pub fn of_xml(document: Document, client: Option<Url>, network: Network) -> Self {
-        let mut ahead = Self { document, parser: None, ..Self::new(client, network) };
-        ahead.look();
+    pub fn of_xml(document: Document, client: Option<Url>, encoding: Encoding, network: Network) -> Self {
+        let mut ahead = Self { document, parser: None, ..Self::new(client, encoding, network) };
+        ahead.look(&|_| false);
         ahead
+    }
+
+    /// One for what comes after a script that the parser of a page waits for.
+    /// See [`spook_html::Ahead`].
+    pub fn behind(
+        (document, parser): (Document, Parser),
+        bases: Bases,
+        encoding: Encoding,
+        network: Network,
+    ) -> Self {
+        // The page itself sees to the elements that are open.
+        let (_, mark) = document.created_since(usize::MAX);
+        let parser = Some(parser);
+        Self { document, parser, bases, mark, ..Self::new(network.client(), encoding, network) }
+    }
+
+    /// Sets the encoding of a document that has only now told it.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.encoding = encoding;
+    }
+
+    /// Reads what there is and then more, without asking for much more than was
+    /// `spent` already.
+    pub fn go_on(&mut self, text: &str, screen: Option<Screen>, spent: &mut Spent, is_known: IsKnown) {
+        self.network.screen = screen;
+        self.spent = *spent;
+        self.read(text, is_known);
+        *spent = self.spent;
     }
 
     /// Looks at what a response names before its content does:
@@ -83,17 +136,21 @@ impl Lookahead {
 
     /// Reads more of the document.
     pub fn push(&mut self, text: &str) {
+        self.read(text, &|_| false);
+    }
+
+    fn read(&mut self, text: &str, is_known: IsKnown) {
         if let Some(parser) = &mut self.parser {
             parser.append(text);
         }
-        self.run();
+        self.run(is_known);
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, is_known: IsKnown) {
         if let Some(parser) = &mut self.parser {
             while let Step::Script(_) = parser.run(&mut self.document) {}
         }
-        self.look();
+        self.look(is_known);
     }
 
     /// Whether the page has to parse this itself, as scripts run in between or
@@ -108,51 +165,67 @@ impl Lookahead {
         if let Some(parser) = &mut self.parser {
             parser.close();
         }
-        self.run();
+        self.run(&|_| false);
         // The parser also changes what it made before, such as the body.
         let mut elements = self.document.descendants(self.document.root());
         let has_scripts = elements.any(|n| self.document.element(n).is_some_and(may_run));
         let needs_page = has_scripts || self.needs_page();
-        (self.document, self.base, self.policies, needs_page)
+        (self.document, self.bases.now, self.policies, needs_page)
     }
 
     /// Finds what is new.
-    fn look(&mut self) {
+    fn look(&mut self, is_known: IsKnown) {
         let document = std::mem::take(&mut self.document);
         let (created, mark) = document.created_since(self.mark);
         self.mark = mark;
         for node in created {
             let Some(element) = document.element(node) else { continue };
             let may_run = may_run(element);
-            let matters = matches!(element.name.as_str(), "base" | "meta" | "link" | "script" | "img");
-            // Templates have theirs elsewhere.
-            if (matters || may_run) && document.root_of(node) == document.root() {
+            let matters = matches!(
+                element.name.as_str(),
+                "base" | "meta" | "link" | "script" | "img" | "image" | "video"
+            );
+            // Templates have theirs elsewhere, unless that is a shadow root.
+            if (matters || may_run) && document.shadow_including_root(node) == document.root() {
                 self.has_scripts |= may_run;
-                self.found(&document, node, element);
+                self.found(&document, node, element, is_known);
             }
         }
         self.document = document;
     }
 
-    fn found(&mut self, document: &Document, node: NodeId, element: &Element) {
+    fn found(&mut self, document: &Document, node: NodeId, element: &Element, is_known: IsKnown) {
+        let (is_html, is_svg) = (element.namespace == Namespace::Html, element.namespace == Namespace::Svg);
+        // What is in a shadow tree says nothing about the document.
+        let is_in_tree = document.root_of(node) == document.root();
         match element.name.as_str() {
-            "base" if !self.has_base => {
+            "base" if is_html && is_in_tree && !self.bases.is_final => {
                 if let Some(href) = element.attr("href") {
-                    self.base = resolve(self.client.as_ref(), href).or(self.base.take());
-                    self.has_base = true;
+                    let is_allowed = |url: &Url| {
+                        !matches!(url.scheme(), "data" | "javascript") && self.policies.would_allow_base(url)
+                    };
+                    let fallback = self.bases.fallback.as_ref();
+                    let base = resolve_in(self.encoding, fallback, href).filter(is_allowed);
+                    self.bases.now = base.or(self.bases.fallback.clone());
+                    self.bases.is_final = true;
                 }
             }
-            "meta" => {
+            "meta" if is_html && is_in_tree => {
                 let blank = || Url::parse("about:blank").expect("this is a valid address");
                 let url = self.client.clone().unwrap_or_else(blank);
                 read_meta(document, node, &url, &self.policies);
             }
-            "link" => self.link(element),
+            "link" if is_html => self.link(element),
             "script" if is_script(element) => {
                 let is_module = element.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("module"));
-                self.script(element, "src", is_module);
+                let address = match element.namespace {
+                    Namespace::Html => element.attr("src"),
+                    Namespace::Svg => spook_svg::href(element),
+                    _ => None,
+                };
+                self.script(element, address, is_module);
             }
-            "img" => {
+            "img" if is_html => {
                 let is_lazy = responsive::is_lazy(element);
                 let has_choice = responsive::has_choice(document, node, element);
                 let choice = match self.network.screen {
@@ -162,15 +235,39 @@ impl Lookahead {
                     None if has_choice => None,
                     None => responsive::plain(element),
                 };
-                let Some(choice) = choice else { return };
-                let Some(url) = self.resolve(&choice.address) else { return };
-                self.images += 1;
-                if self.images <= MAX_IMAGES {
-                    let source = PictureSource::chosen(element, url.clone(), &choice);
-                    self.start(source.request(self.network.request(url)));
+                if let Some(choice) = choice {
+                    self.picture(element, &choice, is_known);
                 }
             }
+            "image" if is_svg => {
+                // Others are elements of the page.
+                let address = spook_svg::href(element).filter(|address| !address.trim().starts_with('#'));
+                self.only_picture(element, address, is_known);
+            }
+            "video" if is_html && !responsive::is_lazy(element) => {
+                self.only_picture(element, element.attr("poster"), is_known);
+            }
             _ => {}
+        }
+    }
+
+    /// A picture without any others to choose from.
+    fn only_picture(&mut self, element: &Element, address: Option<&str>, is_known: IsKnown) {
+        if let Some(address) = address {
+            let choice = PictureChoice { address: address.to_owned(), density: 1.0, is_from_set: false };
+            self.picture(element, &choice, is_known);
+        }
+    }
+
+    fn picture(&mut self, element: &Element, choice: &PictureChoice, is_known: IsKnown) {
+        if self.spent.images >= MAX_IMAGES {
+            return;
+        }
+        let Some(url) = self.resolve(&choice.address) else { return };
+        let source = PictureSource::chosen(element, url.clone(), choice);
+        // Nothing would use another answer.
+        if !is_known(&source) && self.start(source.request(self.network.request(url))) {
+            self.spent.images += 1;
         }
     }
 
@@ -191,7 +288,7 @@ impl Lookahead {
             let cors = element.attr("crossorigin").map(credentials);
             self.start(self.request(element, url, Destination::Style, cors));
         } else if has("modulepreload") {
-            self.script(element, "href", true);
+            self.script(element, element.attr("href"), true);
         } else if has("preload") {
             // Whether others apply is up to the page, which knows its size.
             if element.attr("media").is_none()
@@ -205,12 +302,12 @@ impl Lookahead {
         }
     }
 
-    fn script(&self, element: &Element, attribute: &str, is_module: bool) {
+    fn script(&mut self, element: &Element, address: Option<&str>, is_module: bool) {
         // Those that are only for old browsers are not run.
-        if attribute == "src" && !is_module && element.attr("nomodule").is_some() {
+        if !is_module && element.attr("nomodule").is_some() {
             return;
         }
-        let Some(url) = element.attr(attribute).and_then(|address| self.resolve(address)) else { return };
+        let Some(url) = address.and_then(|address| self.resolve(address)) else { return };
         let cors = element.attr("crossorigin").map(credentials);
         let cors = cors.or(is_module.then_some(Credentials::SameOrigin));
         let mut request = self.request(element, url, Destination::Script, cors);
@@ -245,14 +342,28 @@ impl Lookahead {
     }
 
     fn resolve(&self, address: &str) -> Option<Url> {
-        resolve(self.base.as_ref(), address).filter(|url| matches!(url.scheme(), "http" | "https"))
+        if address.trim().is_empty() {
+            return None;
+        }
+        resolve_in(self.encoding, self.bases.now.as_ref(), address)
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
     }
 
-    fn start(&self, request: Request) {
-        let request = Request { is_from_parser: true, policies: Some(self.policies.clone()), ..request };
-        if request.is_allowed() {
-            self.network.start_early(request);
+    /// Returns whether this is the first to ask for it.
+    fn start(&mut self, request: Request) -> bool {
+        if self.spent.requests >= MAX_REQUESTS {
+            return false;
         }
+        // Scripts may have added a policy to the page that is not in the markup.
+        let policies = Some(self.network.policies.clone());
+        let request = Request { is_from_parser: true, policies, ..request };
+        if !request.is_allowed() {
+            return false;
+        }
+        let request = Request { policies: Some(self.policies.clone()), ..request };
+        let is_new = request.is_allowed() && self.network.start_early(request);
+        self.spent.requests += usize::from(is_new);
+        is_new
     }
 }
 
@@ -264,6 +375,7 @@ fn may_run(element: &Element) -> bool {
         || element.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("speculationrules"));
     (element.name == "script" && (is_script(element) || has_rules()))
         || matches!(element.name.as_str(), "iframe" | "frame" | "audio" | "video")
+        || element.object_document().is_some()
         || element.attr("autofocus").is_some()
         || responsive::is_lazy(element)
         || element.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh"))

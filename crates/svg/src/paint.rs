@@ -14,6 +14,7 @@ use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
 use spook_css::{BorderStyle, Color, ComputedStyle, Display, Outline, Overflow, StyleMap};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, DisplayItem, LineCap, LineJoin, MaskLayer, Stroke, StrokeShape};
+use spook_layout::route::{self, Around, outline_of};
 use spook_text::OutlineCommand;
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -121,7 +122,7 @@ impl<'a> Scene<'a> {
     }
 
     fn own_transform(&self, node: NodeId, style: &ComputedStyle, view: View) -> Option<Matrix> {
-        let transform = style.transform.as_ref().filter(|transform| !transform.is_none())?;
+        let transform = style.transform.as_ref().filter(|_| style.is_transformed())?;
         let [width, height] = view.viewport;
         let area = match style.svg.word(P::TransformBox) {
             "fill-box" | "content-box" => self.bounds(node, view, false).unwrap_or_default(),
@@ -136,7 +137,16 @@ impl<'a> Scene<'a> {
             }
             _ => [0.0, 0.0, width, height],
         };
-        Some(transform.shape_matrix(area))
+        // Known gap: the boxes of the element itself, which some paths are in.
+        let placed = style.route().map(|(route, origins)| {
+            let mut around = Around::plain([0.0, 0.0, width, height]);
+            around.outline = route.url().and_then(|url| {
+                let path = self.with(node, url, None, |_, _, element| outline_of(element))?;
+                path.map(Into::into)
+            });
+            route::place(route, origins, &around, [area[2], area[3]])
+        });
+        Some(transform.shape_matrix(area, placed.as_ref()))
     }
 
     /// The child of a `<switch>` that shows.

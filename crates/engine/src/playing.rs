@@ -160,7 +160,7 @@ impl View {
             return None;
         }
         // What scrolls in there has to know where it is.
-        let turns = styles.iter().any(|style| style.transform != first.transform);
+        let turns = styles.iter().any(|style| !style.is_as_turned(first));
         if turns && (holds_movers(&document, movers, target) || movers.holds_anchors(&document, target.0)) {
             return None;
         }
@@ -452,5 +452,78 @@ mod tests {
         page.evaluate("scrollTo(0, 3000)").unwrap();
         let (scene, count) = show(&mut page, 1000);
         assert_eq!((scene.tracks.len(), count[Stage::Paint as usize]), (1, 0));
+    }
+
+    /// Only scrolling moves what follows it, so that nothing else has to look.
+    #[test]
+    fn what_follows_scrolling_lets_the_page_sleep() {
+        const RULE: &str =
+            "<style>#t { position: fixed; animation: paint linear; animation-timeline: scroll(root) }
+            </style><div id=t></div><div class=far></div>";
+        for before in ["", "<script></script>"] {
+            let mut page = open(&format!("{before}{RULE}"));
+            let (scene, count) = show(&mut page, 800);
+            let work = [Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]);
+            assert_eq!(work, [0; 2], "{before}");
+            assert!(page.next_step().is_none(), "{before}");
+            let first = draw(&mut page, &scene)[..4].to_vec();
+            assert!(page.scroll_to(3000.0));
+            let (scene, _) = show(&mut page, 400);
+            assert_ne!(draw(&mut page, &scene)[..4], first[..], "{before}");
+            assert!(page.next_step().is_none(), "{before}");
+        }
+    }
+
+    #[test]
+    fn timelines_that_go_nowhere_let_the_page_sleep() {
+        for html in [
+            // There is nothing to scroll, and nothing with that name.
+            "<style>#t { animation: paint linear; animation-timeline: scroll() }</style><div id=t></div>",
+            "<style>#t { animation: paint linear; animation-timeline: --none }</style><div id=t></div>",
+            "<script></script><style>#t { animation: paint linear; animation-timeline: view() }</style><div id=t></div>",
+            // Nothing follows this.
+            "<div class=far></div><script>line = new ScrollTimeline()</script>",
+        ] {
+            let mut page = open(html);
+            let (_, count) = show(&mut page, 800);
+            let work = [Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]);
+            assert_eq!(work, [0; 2], "{html}");
+            assert!(page.next_step().is_none(), "{html}");
+        }
+    }
+
+    /// Lets some frames pass, and then looks for what nobody needs.
+    fn tidy(page: &mut Page) {
+        let wait = "ready = false; requestAnimationFrame(() => requestAnimationFrame(() => ready = true)); 0";
+        page.evaluate(wait).unwrap();
+        let is_ready = &mut |page: &mut Page| page.evaluate("ready").unwrap() == "true";
+        page.run_until(Duration::from_secs(5), is_ready);
+        (0..3).for_each(|_| page.collect_garbage());
+    }
+
+    #[test]
+    fn removed_boxes_take_their_animations_along() {
+        let mut page = open(
+            "<script>
+            function make() {
+                const box = document.createElement('div'), inner = document.createElement('div');
+                box.style.cssText = 'overflow: scroll; height: 20px';
+                inner.style.height = '90px';
+                box.append(inner);
+                document.body.append(box);
+                const own = inner.animate({ opacity: [0, 1] }, { timeline: new ScrollTimeline({ source: box }) });
+                return [box, own].map(one => new WeakRef(one));
+            }
+            onload = () => { lost = make(); kept = make(); held = kept[0].deref() }
+            const left = all => all.map(one => !!one.deref()).join();
+            </script>",
+        );
+        tidy(&mut page);
+        assert_eq!(page.evaluate("left([...lost, ...kept])").unwrap(), "true,true,true,true");
+        page.evaluate("document.body.replaceChildren(); 0").unwrap();
+        tidy(&mut page);
+        tidy(&mut page);
+        // Whoever has the other box can put it back.
+        assert_eq!(page.evaluate("left([...lost, ...kept])").unwrap(), "false,false,true,true");
     }
 }

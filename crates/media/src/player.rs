@@ -1592,9 +1592,11 @@ impl Main {
             let first = lane.first().map(|[start, _]| start);
             let next = next.cloned();
             // At 8 kHz the resampler holds back 2 ms, more than ROUNDING.
-            // Only flush after the last WAV packet, never at a gap between ranges.
-            let wav_end = next.is_none()
-                && hearing.track.codec == crate::Codec::Wav
+            // Only flush after the last packet, never at a gap between ranges, and not
+            // if pictures go on after it.
+            let is_flushed = next.is_none()
+                && matches!(hearing.track.codec, crate::Codec::Wav | crate::Codec::Vorbis)
+                && state.pictures.is_none()
                 && state.is_complete
                 && lane.buffer.end() == lane.end()
                 && hearing.last.is_some_and(|(_, time)| time == lane.buffer.last());
@@ -1619,11 +1621,6 @@ impl Main {
                     hearing.be_silent(hearing.until + SECOND / 10, &mut out);
                 }
                 Some(frame) => hearing.decode(&frame, &mut out)?,
-                None if wav_end => {
-                    hearing.resampler.finish(&mut out);
-                    clock.add_sound(&out);
-                    return Ok(());
-                }
                 None if silence > hearing.until => {
                     hearing.be_silent(silence.min(hearing.until + SECOND / 10), &mut out);
                     if hearing.until >= silence && silence == first.unwrap_or(0) {
@@ -1631,8 +1628,14 @@ impl Main {
                         hearing.from = silence;
                     }
                 }
+                None if is_flushed => {
+                    hearing.resampler.finish(&mut out);
+                    clock.add_sound(&out);
+                    return Ok(());
+                }
                 None => return Ok(()),
             }
+            clock.set_mono(hearing.decoder.shape().1 == 1);
             clock.add_sound(&out);
         }
     }
@@ -2003,6 +2006,8 @@ mod tests {
         ("steady.mp3", include_bytes!("../tests/beep-steady.mp3")),
         ("uneven.mp3", include_bytes!("../tests/beep-uneven.mp3")),
         ("in.mp4", include_bytes!("../tests/beep-mp3.mp4")),
+        ("vorbis.ogg", crate::ogg::tests::VORBIS),
+        ("opus.ogg", crate::ogg::tests::OPUS),
     ];
 
     /// Plays from some time on, and tells when something is heard, and when it is
@@ -2062,6 +2067,36 @@ mod tests {
                 let off = heard.unwrap_or_else(|| panic!("{name}: silence")) - SECOND;
                 // Without a list of all frames, jumps are only about right.
                 assert!(off.abs() < SECOND / 4, "{name}: off by {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn ogg_plays_to_the_end_each_time() {
+        for bytes in [crate::ogg::tests::VORBIS, crate::ogg::tests::OPUS] {
+            for in_parts in [false, true] {
+                // What keeps the player, and loads for it.
+                let (whole, parts);
+                let (player, news) = if in_parts {
+                    parts = loader(bytes.to_vec(), SEEN, usize::MAX, false);
+                    (&*parts.player, &parts.news)
+                } else {
+                    whole = player(bytes);
+                    (&whole.0, &whole.1)
+                };
+                wait_for(news, &News::Ready(Ready::Enough));
+                // From the end back to the start, as `loop` does.
+                for (rate, from) in [(1.0, 0), (2.0, 0), (1.0, 7 * SECOND / 10)] {
+                    player.set_rate(rate);
+                    player.seek(from);
+                    wait_for(news, &News::Seeked);
+                    let (heard, _) = beeps(player, from);
+                    assert!((heard.expect("silence") - SECOND).abs() < SECOND / 50);
+                    assert!(lock(&player.shared.state).has_ended, "stopped at {}", player.position());
+                    assert!((player.position() - player.end()).abs() < ROUNDING);
+                    assert!((player.end() - 2 * SECOND).abs() < SECOND / 100);
+                    player.pause();
+                }
             }
         }
     }

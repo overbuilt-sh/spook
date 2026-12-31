@@ -7,6 +7,7 @@ use crate::cssom::geometry;
 use crate::webidl::Member::Method;
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::Color;
+use spook_css::color_space::AnyColor;
 use spook_graphics::surface::{Ink, Picture};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
@@ -26,10 +27,37 @@ pub struct Pattern {
 }
 impl State for Pattern {}
 
+/// A color that a script chose.
+#[derive(Clone, Copy)]
+pub struct Tint {
+    /// What it looks like on the canvas.
+    pub shown: Color,
+    written: AnyColor,
+}
+
+impl From<Color> for Tint {
+    fn from(color: Color) -> Self {
+        Self { shown: color, written: color.into() }
+    }
+}
+
+impl Tint {
+    /// Where the text says `currentcolor`, `current` is used.
+    pub fn from_css(text: &str, current: Color) -> Option<Self> {
+        let written = AnyColor::from_css(text, current)?;
+        Some(Self { shown: written.to_srgb(), written })
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/canvas.html#serialisation-of-a-color>
+    pub fn text(self) -> String {
+        if self.written.legacy { serialize(self.shown) } else { self.written.text() }
+    }
+}
+
 /// The value of `fillStyle` or `strokeStyle`.
 #[derive(Clone)]
 pub enum Style {
-    Color(Color),
+    Color(Tint),
     Gradient(Value, Rc<Gradient>),
     Pattern(Value, Rc<Pattern>),
 }
@@ -43,19 +71,19 @@ impl Style {
 
     pub fn value(&self, cx: &mut Cx) -> JsResult {
         match self {
-            Self::Color(color) => cx.new_string(&serialize(*color)),
+            Self::Color(color) => cx.new_string(&color.text()),
             Self::Gradient(object, _) | Self::Pattern(object, _) => Ok(*object),
         }
     }
 
     /// That of glyphs whose look depends on it. The others are drawn over.
     pub fn color(&self) -> Color {
-        if let Self::Color(color) = self { *color } else { Color::BLACK }
+        if let Self::Color(color) = self { color.shown } else { Color::BLACK }
     }
 
     pub fn ink(&self) -> Ink {
         match self {
-            Self::Color(color) => Ink::Color(*color),
+            Self::Color(color) => Ink::Color(color.shown),
             Self::Gradient(_, gradient) => gradient.0.borrow().clone(),
             Self::Pattern(_, pattern) => Ink::Pattern {
                 picture: pattern.picture.clone(),
@@ -70,8 +98,7 @@ impl Style {
     }
 }
 
-/// <https://html.spec.whatwg.org/multipage/canvas.html#serialisation-of-a-color>
-pub fn serialize(Color { r, g, b, a }: Color) -> String {
+fn serialize(Color { r, g, b, a }: Color) -> String {
     if a == 255 {
         return format!("#{r:02x}{g:02x}{b:02x}");
     }
@@ -108,7 +135,8 @@ pub const CANVAS_GRADIENT: Interface =
         if !(0.0..=1.0).contains(&at) {
             return cx.throw("IndexSizeError", "The offset is not between 0 and 1");
         }
-        let Some(color) = Color::from_css(&text) else {
+        // There is no element whose color this could be.
+        let Some(color) = Tint::from_css(&text, Color::BLACK) else {
             return cx.throw("SyntaxError", "That is not a color");
         };
         let gradient = cx.state::<Gradient>()?;
@@ -117,7 +145,7 @@ pub const CANVAS_GRADIENT: Interface =
             && stops.len() < MAX_STOPS
         {
             let place = stops.partition_point(|(known, _)| *known <= at as f32);
-            stops.insert(place, (at as f32, color));
+            stops.insert(place, (at as f32, color.shown));
         }
         Ok(Value::Undefined)
     })]);

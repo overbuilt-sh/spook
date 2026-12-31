@@ -229,3 +229,24 @@ fn descendants_stay_inside_the_scope() {
     assert_eq!(doc.descendants(a).collect::<Vec<_>>(), [b, c]);
     assert_eq!(doc.descendants(doc.root()).count(), 4);
 }
+
+#[test]
+fn languages_come_from_around_and_from_the_document() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let [html, host, inner] = ["html", "div", "p"].map(|n| doc.create_element(n, vec![]));
+    let foreign = doc.create_element("x", vec![spook_dom::Attribute::new("lang", "nl")]);
+    doc.element_mut(foreign).unwrap().namespace = spook_dom::Namespace::Other("urn:x".into());
+    doc.append(root, html);
+    doc.append(html, host);
+    doc.append(host, foreign);
+    doc.append(foreign, inner);
+    assert_eq!(doc.language(inner), None);
+    // Several languages say nothing.
+    doc.set_default_language(root, "de, fr");
+    assert_eq!(doc.language(inner), None);
+    doc.set_default_language(root, " de fr");
+    assert_eq!(doc.language(inner), Some("de"));
+    doc.element_mut(host).unwrap().attributes.push(spook_dom::Attribute::new("lang", "tr"));
+    assert_eq!(doc.language(foreign), Some("tr"));
+}

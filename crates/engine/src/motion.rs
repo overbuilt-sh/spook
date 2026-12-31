@@ -77,11 +77,16 @@ impl Motion {
         let is_none = |style: &ComputedStyle| style.display == Display::None;
         let is_turned = |(node, before): &(NodeId, Option<Rc<ComputedStyle>>)| {
             let now = styles.map().get(node).filter(|_| before.is_some());
-            now.is_some_and(|now| before.as_ref().is_some_and(|before| is_none(before) != is_none(now)))
+            let look = |style: &ComputedStyle| (is_none(style), style.is_folded());
+            now.is_some_and(|now| before.as_ref().is_some_and(|before| look(before) != look(now)))
         };
         let mut inside = Vec::new();
-        for (top, _) in changes.styles.iter().filter(|change| is_turned(change)) {
-            let mut open: Vec<NodeId> = document.flat_children(*top).collect();
+        for (top, before) in changes.styles.iter().filter(|change| is_turned(change)) {
+            let now = styles.map().get(top);
+            // The summary shows whether a `<details>` is open or not.
+            let is_same = now.zip(before.as_ref()).is_some_and(|(now, old)| is_none(now) == is_none(old));
+            let turns = |child: &NodeId| !is_same || !document.is_main_summary(*child);
+            let mut open: Vec<NodeId> = document.flat_children(*top).filter(turns).collect();
             while let Some(node) = open.pop() {
                 open.extend(document.flat_children(node));
                 let Some(style) = styles.map().get(&node) else { continue };
@@ -91,9 +96,12 @@ impl Motion {
             }
         }
         let is_hidden = |node: NodeId| {
-            let mut around =
-                std::iter::successors(document.flat_parent(node), |up| document.flat_parent(*up));
-            around.any(|node| styles.map().get(&node).is_some_and(|style| is_none(style)))
+            let mut inner = node;
+            std::iter::successors(document.flat_parent(node), |up| document.flat_parent(*up)).any(|node| {
+                let inner = std::mem::replace(&mut inner, node);
+                let hides = |style: &Rc<ComputedStyle>| is_none(style) || style.folds_away(document, inner);
+                styles.map().get(&node).is_some_and(hides)
+            })
         };
         let mut restyle = |node, before: Option<&Rc<ComputedStyle>>, after: &Rc<ComputedStyle>| {
             let find = |name: &str| input.engine.keyframes(document, node, name, input.viewport);

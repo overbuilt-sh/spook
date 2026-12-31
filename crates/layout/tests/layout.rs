@@ -69,12 +69,18 @@ fn paged(css: &str, body: &str, id: &str) -> Vec<Vec<[f32; 4]>> {
 }
 
 /// Absolute [x, y, width, height] of every fragment that `pick` accepts.
+/// The children of a fragment as they are painted.
+fn shown(fragment: &Fragment) -> &[Fragment] {
+    let short = fragment.scrolling.as_ref().and_then(|scrolling| scrolling.abbreviated.as_ref());
+    short.unwrap_or(&fragment.children)
+}
+
 fn collect(fragment: &Fragment, x: f32, y: f32, pick: &dyn Fn(&Fragment) -> bool, out: &mut Vec<[f32; 4]>) {
     let rect = fragment.rect.translate(x, y);
     if pick(fragment) {
         out.push([rect.x, rect.y, rect.width, rect.height].map(|n| (n * 100.0).round() / 100.0));
     }
-    for child in &fragment.children {
+    for child in shown(fragment) {
         collect(child, rect.x, rect.y, pick, out);
     }
 }
@@ -253,6 +259,30 @@ fn blocks_inside_inlines() {
 }
 
 #[test]
+fn inline_boxes_without_a_line_have_a_place_but_no_size() {
+    let at = |html: &str| boxes("", html, "t");
+    assert_eq!(at("<p>a</p><div>\n<span id=t></span>\n</div>"), [[0.0, 20.0, 0.0, 0.0]]);
+    let start = [0.0; 4];
+    // What starts before a block and ends after it is there too, but what is
+    // between two blocks is nothing.
+    let html = "<div>\n<span id=t>\n<div style=height:50px></div>\n</span>\n</div>";
+    assert_eq!(at(html), [start, [0.0, 0.0, 200.0, 50.0], [0.0, 50.0, 0.0, 0.0]]);
+    let html = "<span id=t><p>a</p> <p>b</p></span>";
+    let parts = [[0.0, 0.0, 200.0, 20.0], [0.0, 20.0, 200.0, 20.0]];
+    assert_eq!(at(html), [start, parts[0], parts[1], [0.0, 40.0, 0.0, 0.0]]);
+    // Margins still meet across it, and a box with nothing else has no height.
+    let html = "<p style=margin-bottom:10px>a</p><b></b><p id=t style=margin-top:30px>b</p>";
+    assert_eq!(at(html), [[0.0, 50.0, 200.0, 20.0]]);
+    assert_eq!(at("<div id=t><b></b></div>"), [[0.0, 0.0, 200.0, 0.0]]);
+    // It does not take the trimming from the first line.
+    let height = |html: &str| boxes("#t{line-height:3;text-box:trim-start}", html, "t")[0][3];
+    assert_eq!(
+        height("<div id=t><section><b></b><p>a</p></section></div>"),
+        height("<div id=t><section><p>a</p></section></div>")
+    );
+}
+
+#[test]
 fn inline_blocks_shrink_to_fit_and_share_the_baseline() {
     let css = "#t{display:inline-block;padding:10px}";
     assert_eq!(boxes(css, "<p>aa <span id=t>bb cc</span>", "t"), [[30.0, 0.0, 70.0, 40.0]]);
@@ -313,6 +343,61 @@ fn long_lines_end_in_an_ellipsis() {
     assert_eq!(texts(css, "<p>aaaa").len(), 1);
     // The first letter stays even if nothing fits.
     assert_eq!(texts(&format!("{css} p{{width:5px}}"), "<p>aaaa").len(), 2);
+}
+
+#[test]
+fn lines_in_both_directions_are_cut_off_where_they_are_seen_to_end() {
+    let css = "p{width:100px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
+               bdo{direction:rtl;unicode-bidi:bidi-override} .r{direction:rtl}";
+    // 123456 FE…
+    let html = "<p>123456 <bdo>ABCDEF</bdo>";
+    assert_eq!(shown_words(css, html), ["123456 ", "EF", "…"]);
+    assert_eq!(texts(css, html), [[0.0, 0.0, 70.0, 20.0], [70.0, 0.0, 20.0, 20.0], [90.0, 0.0, 10.0, 20.0]]);
+    // …56 FEDCBA
+    let html = "<p class=r><bdo>ABCDEF</bdo> 123456";
+    let (seen, places) = (shown_words(css, html), texts(css, html));
+    let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()];
+    assert_eq!(place("…"), [0.0, 0.0, 10.0, 20.0]);
+    assert_eq!(place("56"), [10.0, 0.0, 20.0, 20.0]);
+    assert_eq!(place("ABCDEF"), [40.0, 0.0, 60.0, 20.0]);
+    // The mark is not part of a box on the line that is higher than others.
+    let html = "<p>aaaa<b style=vertical-align:10px>bbbbbbbbbb</b>";
+    let places = texts(css, html);
+    assert_eq!(shown_words(css, html), ["aaaa", "bbbbb", "…"]);
+    assert_eq!((places[2][1], places[1][1]), (places[0][1], places[0][1] - 10.0));
+    // It has a direction of its own.
+    let css = format!("{css} p{{text-overflow:'\u{5d0}\u{5d1} 12'}}");
+    let html = "<p>aaaaaaaaaaaaa";
+    let (seen, places) = (shown_words(&css, html), texts(&css, html));
+    assert_eq!(seen[0], "aaaaa");
+    let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()][0];
+    // The space after the letters is to the left of them.
+    assert_eq!((place("12"), place("\u{5d0}\u{5d1} ")), (50.0, 70.0));
+}
+
+/// The text that shows, in the same order as [`texts`].
+fn shown_words(css: &str, body: &str) -> Vec<String> {
+    fn walk(fragment: &Fragment, out: &mut Vec<String>) {
+        if let FragmentContent::Text { text, .. } = &fragment.content
+            && fragment.rect.width > 0.0
+        {
+            out.push(text.to_string());
+        }
+        shown(fragment).iter().for_each(|child| walk(child, out));
+    }
+    let (_, tree) = run(css, body);
+    let mut out = Vec::new();
+    walk(tree.root.as_ref().unwrap(), &mut out);
+    out
+}
+
+#[test]
+fn a_body_without_a_box_does_not_scroll_the_window() {
+    use spook_css::Overflow::{Auto, Scroll};
+    let window = |css: &str| run(css, "<body><p>a").1.overflow;
+    assert_eq!(window("body{overflow:scroll}"), [Scroll; 2]);
+    assert_eq!(window("body{overflow:scroll;display:contents}"), [Auto; 2]);
+    assert_eq!(window("body{overflow:scroll;display:none}"), [Auto; 2]);
 }
 
 #[test]
@@ -499,12 +584,188 @@ fn text_box_trim_takes_away_what_is_around_lines() {
 }
 
 #[test]
+fn margin_trim_drops_margins_at_the_edges_of_a_box() {
+    let css = "body{margin:0} #t,.root{display:flow-root} .a{height:50px;margin:10px 0 20px} .e{margin:30px 0 40px}";
+    let get = |own: &str, html: &str, id: &str| {
+        let [_, y, _, height] = boxes(&format!("{css} #t{{{own}}}"), html, id)[0];
+        [y, height]
+    };
+    let two = "<div id=t><div class=a></div><div id=b class=a></div></div>";
+    assert_eq!(get("", two, "t"), [0.0, 150.0]);
+    assert_eq!(get("margin-trim:block-start", two, "t"), [0.0, 140.0]);
+    assert_eq!(get("margin-trim:block-end", two, "t"), [0.0, 130.0]);
+    assert_eq!(get("margin-trim:block;padding:5px 0", two, "t"), [0.0, 130.0]);
+    assert_eq!(get("margin-trim:block", two, "b"), [70.0, 50.0]);
+    // Empty blocks at the edges lose all of theirs.
+    let empty = "<div id=t><p class=e></p><div class=a></div><p class=e><p id=e class=e></div>";
+    assert_eq!(get("margin-trim:block-start", empty, "t"), [0.0, 90.0]);
+    assert_eq!(get("margin-trim:block", empty, "t"), [0.0, 50.0]);
+    assert_eq!(get("margin-trim:block", empty, "e"), [50.0, 0.0]);
+    // So do nested ones that touch the edge, but not those behind a border, a
+    // height or the edge of a formatting context.
+    let nested = |style: &str| {
+        format!("<div id=t><div style='{style}'><div class=a></div><p id=e class=e></div><p class=e></div>")
+    };
+    assert_eq!(get("margin-trim:block", &nested(""), "t"), [0.0, 50.0]);
+    assert_eq!(get("margin-trim:block", &nested(""), "e"), [50.0, 0.0]);
+    assert_eq!(get("margin-trim:block", &nested("border-bottom:1px solid"), "t"), [0.0, 91.0]);
+    assert_eq!(get("margin-trim:block", &nested("height:70px"), "t"), [0.0, 70.0]);
+    assert_eq!(get("margin-trim:block", &nested("display:flow-root"), "t"), [0.0, 100.0]);
+    // The margins of the box itself stay.
+    let around = |html: &str| format!("<div class=root><div id=t>{html}</div><div id=n class=a></div></div>");
+    let own = "display:block;margin:15px 0;margin-trim:block";
+    assert_eq!(get(own, &around("<div class=a></div>"), "t"), [15.0, 50.0]);
+    assert_eq!(get(own, &around("<div class=a></div>"), "n"), [80.0, 50.0]);
+    let own = "display:block;margin-trim:block-end";
+    assert_eq!(get(own, &around("<p class=e>"), "n"), [10.0, 50.0]);
+}
+
+#[test]
+fn text_box_trim_goes_by_the_last_line_that_line_clamp_shows() {
+    let height = |css: &str, html: &str| boxes(&format!("#t{{line-height:3}}{css}"), html, "t")[0][3];
+    let lines = "<div id=t>a<br>b<br>c<br>d<br>e</div>";
+    let blocks = "<div id=t>a<div>b<p>c<br>d</p></div>e</div>";
+    for html in [lines, blocks] {
+        assert_eq!(height("#t{line-clamp:3;text-box:trim-end}", html), 160.0);
+        // The last line only fits without what is below its text.
+        assert_eq!(height("#t{line-clamp:auto;max-height:165px}", html), 120.0);
+        assert_eq!(height("#t{line-clamp:auto;max-height:165px;text-box:trim-end}", html), 160.0);
+        assert_eq!(height("#t{line-clamp:auto;max-height:155px;text-box:trim-end}", html), 100.0);
+    }
+    // A block in it can ask for that too, and one with padding keeps it from others.
+    assert_eq!(height("#t{line-clamp:3} p{text-box:trim-end}", blocks), 160.0);
+    assert_eq!(height("#t{line-clamp:3;text-box:trim-end} p{padding-bottom:1px}", blocks), 181.0);
+    assert_eq!(height("#t{line-clamp:2} p{text-box:trim-end}", blocks), 120.0);
+}
+
+#[test]
 fn text_indent_and_justify() {
     let html = "<p>aaaa bbbb cccc dddd eeee ffff";
     assert_eq!(texts("p{text-indent:30px}", html)[0][0], 30.0);
     let words = texts("p{text-align:justify;width:190px}", "<p>aaaa bbbb cccc dddddddd eeee");
     assert_eq!(words[2], [150.0, 0.0, 40.0, 20.0]);
     assert_eq!(words[4][0], 90.0);
+}
+
+#[test]
+fn text_indent_can_be_for_other_lines() {
+    let lefts = |indent: &str, html: &str| {
+        let css = format!("#t{{width:80px;text-indent:{indent}}}");
+        texts(&css, html).iter().map(|text| text[0]).collect::<Vec<_>>()
+    };
+    // One line that wraps, and one after a forced break.
+    let html = "<p id=t>aaaa bbbb<br>cccc";
+    assert_eq!(lefts("30px", html), [30.0, 0.0, 0.0]);
+    assert_eq!(lefts("30px each-line", html), [30.0, 0.0, 30.0]);
+    assert_eq!(lefts("30px hanging", html), [0.0, 30.0, 30.0]);
+    assert_eq!(lefts("30px hanging each-line", html), [0.0, 30.0, 0.0]);
+    assert_eq!(lefts("30px hanging", "<p id=t dir=rtl>aaaa bbbb"), [40.0, 10.0]);
+    // Text after a block is not on the first line of the container.
+    let html = "<div id=t>aa<div>bb</div>cc</div>";
+    assert_eq!(lefts("30px", html), [30.0, 30.0, 0.0]);
+    assert_eq!(lefts("30px each-line", html), [30.0, 30.0, 30.0]);
+    assert_eq!(lefts("30px hanging", html), [0.0, 0.0, 30.0]);
+    assert_eq!(lefts("30px", "<div id=t><div>bb</div>cc</div>"), [30.0, 0.0]);
+    assert_eq!(lefts("30px", "<div id=t>aa<b><div>bb</div></b>cc</div>"), [30.0, 30.0, 0.0]);
+}
+
+#[test]
+fn overflow_clip_margins_move_where_content_is_cut_off() {
+    let clip = |css: &str| {
+        let css = format!("#t{{width:60px;height:40px;padding:10px;border:5px solid;{css}}}");
+        let (_, tree) = run(&css, "<div id=t></div>");
+        let mut found = Vec::new();
+        clips(tree.root.as_ref().unwrap(), &mut found);
+        found
+    };
+    assert_eq!(clip("overflow:clip"), [[5.0, 5.0, 80.0, 60.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:3px"), [[2.0, 2.0, 86.0, 66.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:border-box"), [[0.0, 0.0, 90.0, 70.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:content-box 1px"), [[14.0, 14.0, 62.0, 42.0]]);
+    assert_eq!(clip("overflow:clip;overflow-clip-margin:-50px"), [[55.0, 55.0, 0.0, 0.0]]);
+    assert_eq!(clip("contain:paint;overflow-clip-margin:3px"), [[2.0, 2.0, 86.0, 66.0]]);
+    // What scrolls is cut off where it does.
+    for overflow in ["hidden", "auto", "scroll"] {
+        let css = format!("overflow:{overflow};overflow-clip-margin:3px");
+        assert_eq!(clip(&css), clip(&format!("overflow:{overflow}")), "{overflow}");
+    }
+    assert!(clip("overflow-clip-margin:3px").is_empty());
+}
+
+fn clips(fragment: &Fragment, out: &mut Vec<[f32; 4]>) {
+    out.extend(fragment.clip().map(|clip| [clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height]));
+    fragment.children.iter().for_each(|child| clips(child, out));
+}
+
+#[test]
+fn lines_end_between_words_without_spaces() {
+    let lines =
+        [[0.0, 0.0, 40.0, 20.0], [40.0, 0.0, 30.0, 20.0], [70.0, 0.0, 40.0, 20.0], [0.0, 20.0, 30.0, 20.0]];
+    let words = "<p>ภาษาไทยภาษาไทย";
+    assert_eq!(texts("p{width:115px}", words), lines);
+    assert_eq!(texts("p{width:115px;word-break:keep-all}", words), lines);
+    // Elements in a word do not cut it.
+    let cut = texts("p{width:45px}", "<p>ภาษาไทยภา<b>ษา</b>ไทย");
+    assert_eq!(cut.iter().map(|text| text[1]).collect::<Vec<_>>(), [0.0, 20.0, 40.0, 40.0, 60.0]);
+    let nowrap = texts("p{width:45px;white-space:nowrap}", words);
+    assert!(nowrap.iter().all(|text| text[1] == 0.0));
+    let width = |css: &str| boxes(&format!("#t{{width:{css}}}"), "<p id=t>ภาษาไทยภาษาไทย", "t")[0][2];
+    assert_eq!([width("min-content"), width("max-content")], [40.0, 140.0]);
+    // A soft hyphen is only shown where the line ends at it.
+    let hyphen = |css: &str| texts(css, "<p>ภาษาไทยภาษาไทย&shy;XX")[3..].to_vec();
+    assert_eq!(hyphen("p{width:155px}"), [[110.0, 0.0, 40.0, 20.0], [0.0, 20.0, 20.0, 20.0]]);
+    assert_eq!(hyphen("p{width:145px}"), [[0.0, 20.0, 30.0, 20.0], [30.0, 20.0, 20.0, 20.0]]);
+}
+
+#[test]
+fn text_autospace_keeps_scripts_apart() {
+    let lefts = |css: &str, html: &str| {
+        texts(&format!("p{{{css}}}"), html).iter().map(|text| text[0]).collect::<Vec<_>>()
+    };
+    let normal = "text-autospace:normal";
+    // An eighth of the font size is 2.5.
+    assert_eq!(lefts("", "<p>国国XX国"), [0.0, 10.0, 20.0, 40.0]);
+    assert_eq!(lefts(normal, "<p>国国XX国"), [0.0, 10.0, 22.5, 45.0]);
+    assert_eq!(lefts(normal, "<p>国1国"), [0.0, 12.5, 25.0]);
+    assert_eq!(lefts("text-autospace:ideograph-alpha", "<p>国1"), [0.0, 10.0]);
+    assert_eq!(lefts("text-autospace:ideograph-numeric", "<p>国1"), [0.0, 12.5]);
+    assert_eq!(lefts("text-autospace:ideograph-numeric", "<p>国X"), [0.0, 10.0]);
+    assert_eq!(lefts("text-autospace:normal;white-space:nowrap", "<p>国X"), [0.0, 12.5]);
+    // Marks belong to the letter before them, and punctuation is no letter.
+    assert_eq!(lefts(normal, "<p>国\u{301}X"), [0.0, 22.5]);
+    assert_eq!(lefts(normal, "<p>国 X"), [0.0, 20.0]);
+    assert_eq!(lefts(normal, "<p dir=rtl>国X"), [177.5, 190.0]);
+    // The innermost element around both decides, and so do its edges.
+    assert_eq!(lefts(normal, "<p>国<b>X</b>"), [0.0, 12.5]);
+    assert_eq!(lefts("", "<p>国<b style='text-autospace:normal'>X</b>"), [0.0, 10.0]);
+    assert_eq!(lefts(normal, "<p>国<b style='margin-left:1px'>X</b>"), [0.0, 11.0]);
+}
+
+#[test]
+fn text_autospace_is_not_there_at_the_end_of_a_line() {
+    let css = "#t{text-autospace:normal;width:41px}";
+    let lines = texts(css, "<p id=t>国国国国X国");
+    assert_eq!(lines[3], [30.0, 0.0, 10.0, 20.0]);
+    assert_eq!([lines[4][0], lines[4][1], lines[5][0]], [0.0, 20.0, 12.5]);
+    let width =
+        |css: &str| boxes(&format!("#t{{text-autospace:normal;width:{css}}}"), "<p id=t>国X", "t")[0][2];
+    assert_eq!(width("max-content"), 22.5);
+    assert_eq!(width("min-content"), 10.0);
+    // It is not part of what is aligned either.
+    let right = texts("p{text-autospace:normal;text-align:right}", "<p>国<br>X");
+    assert_eq!(right[0], [190.0, 0.0, 10.0, 20.0]);
+}
+
+#[test]
+fn text_indent_counts_for_the_width_of_lines_that_have_it() {
+    let width = |css: &str, html: &str| boxes(&format!("#t{{{css}}}"), html, "t")[0][2];
+    let html = "<p id=t>aaaa<br>bb";
+    assert_eq!(width("width:max-content;text-indent:30px", html), 70.0);
+    assert_eq!(width("width:max-content;text-indent:30px hanging", html), 50.0);
+    assert_eq!(width("width:max-content;text-indent:90px each-line", "<p id=t>aaaa<br>"), 130.0);
+    assert_eq!(width("width:min-content;text-indent:30px hanging", "<p id=t>aaaa bbbb"), 70.0);
+    // No line has it.
+    assert_eq!(width("width:min-content;text-indent:90px hanging", "<p id=t>aaaa"), 40.0);
 }
 
 #[test]
@@ -1998,6 +2259,32 @@ fn generated_content_can_be_said_in_other_words() {
 }
 
 #[test]
+fn quotes_follow_the_language_around_them() {
+    let marks = |css: &str, html: &str| {
+        let doc = spook_html::parse(html);
+        let said = with(&doc, css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
+        let of = |id: &str, part: Part| {
+            let node = doc.element_by_id(doc.root(), id).unwrap();
+            said.get(&(node, part)).cloned().unwrap_or_default()
+        };
+        ["a", "b"].map(|id| of(id, Part::Before) + &of(id, Part::After))
+    };
+    let nested = "<q id=a>x <q id=b>y</q></q>";
+    assert_eq!(marks("", nested), ["“”", "‘’"]);
+    assert_eq!(marks("", &format!("<p lang=ja>{nested}")), ["「」", "『』"]);
+    assert_eq!(marks("", &format!("<p lang=zh-TW>{nested}")), ["「」", "『』"]);
+    assert_eq!(marks("", &format!("<p lang=FR-ch>{nested}")), ["«»", "‹›"]);
+    // What the quote itself is in does not matter, but it does for those in it.
+    let mixed = "<p lang=de><q id=a lang=en>x <q id=b lang=fr>y</q></q>";
+    assert_eq!(marks("", mixed), ["„“", "‘’"]);
+    assert_eq!(marks("q q{quotes:match-parent}", mixed), ["„“", "‚‘"]);
+    let own = "p{quotes:'<' '>' '[' ']'}";
+    assert_eq!(marks(own, mixed), ["<>", "[]"]);
+    assert_eq!(marks(&format!("{own} q{{quotes:auto}}"), mixed), ["„“", "‘’"]);
+    assert_eq!(marks("p{quotes:none}", mixed), ["", ""]);
+}
+
+#[test]
 fn counters_nest() {
     // The inner counter also covers the siblings after its element.
     let css = "div{counter-reset:c} p{counter-increment:c} p::before{content:counters(c,'.')}";
@@ -2202,6 +2489,55 @@ fn boxes_stretch_when_told_to() {
 }
 
 #[test]
+fn stretch_leaves_out_margins_that_touch_the_edge_of_the_parent() {
+    let height = |parent: &str, own: &str| {
+        let css = format!("#p{{height:50px;{parent}}} #t{{height:stretch;margin:5px 0 10px;{own}}}");
+        boxes(&css, "<div id=p><div id=t></div></div>", "t")[0][3]
+    };
+    assert_eq!(height("", ""), 50.0);
+    assert_eq!(height("", "display:flow-root;border:1px solid"), 50.0);
+    assert_eq!(height("border-top:1px solid", ""), 45.0);
+    assert_eq!(height("padding-bottom:1px", ""), 40.0);
+    assert_eq!(height("display:flow-root", ""), 35.0);
+    assert_eq!(height("", "height:0;min-height:stretch"), 50.0);
+    assert_eq!(height("", "height:90px;max-height:stretch"), 50.0);
+    assert_eq!(height("border-top:1px solid", "writing-mode:vertical-rl;width:20px"), 45.0);
+}
+
+#[test]
+fn stretch_takes_what_is_left_next_to_floats_and_from_static_places() {
+    let css = "b{float:left;width:150px;height:10px} #t{display:flow-root;height:10px}";
+    let own = |style: &str| boxes(css, &format!("<b></b><div id=t style='{style}'></div>"), "t")[0];
+    for style in ["width:stretch", "width:0;min-width:stretch", "width:999px;max-width:stretch"] {
+        assert_eq!(own(style), [150.0, 0.0, 50.0, 10.0], "{style}");
+    }
+    assert_eq!(own("width:60px;min-width:stretch"), [0.0, 10.0, 200.0, 10.0]);
+    let css = "#c{position:relative;height:80px} p{margin:30px 0 0 50px} \
+               #t{position:absolute;width:stretch;height:stretch;margin:0 4px 6px 0}";
+    let body = "<div id=c style='display:flow-root'><p><i id=t></i></p></div>";
+    assert_eq!(boxes(css, body, "t"), [[50.0, 30.0, 146.0, 44.0]]);
+    // Vertical text does not lose its margins twice.
+    let css = format!("{css} #t{{writing-mode:vertical-rl;inset:0 auto auto 0}}");
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 196.0, 74.0]]);
+}
+
+#[test]
+fn stretch_fills_the_line_of_a_flex_container() {
+    let css = "#f{display:flex;flex-wrap:wrap;align-content:start;width:100px} b{height:70px;width:10px}";
+    let html = "<div id=f><p id=t>a</p><b></b><p id=u style='width:80px'>b</p></div>";
+    let own = |style: &str, id: &str| {
+        let css = format!("{css} p{{width:60px;border:1px solid;margin-top:5px;{style}}}");
+        boxes(&css, html, id)[0][3]
+    };
+    assert_eq!((own("height:stretch", "t"), own("height:stretch", "u")), (65.0, 22.0));
+    assert_eq!(own("align-self:start;min-height:stretch", "t"), 65.0);
+    assert_eq!(own("height:90px;max-height:stretch", "t"), 92.0);
+    // Stretched items give what is in them a height.
+    let css = "#f{display:flex;height:80px} #t{height:stretch}";
+    assert_eq!(boxes(css, "<div id=f><div><div id=t></div></div></div>", "t")[0][3], 80.0);
+}
+
+#[test]
 fn contained_boxes_are_sized_as_if_empty() {
     let html = "<div id=t><p style=width:90px;height:70px></p></div>";
     let size = |css: &str| {
@@ -2252,6 +2588,98 @@ fn content_is_cut_off_after_some_lines() {
         height("#t{line-clamp:auto;max-height:35px} p{padding-bottom:8px}", "<p>a<br>b<br>c</p>"),
         28.0
     );
+    // Whichever is less counts.
+    assert_eq!(height("#t{line-clamp:2 auto;max-height:35px}", lines), 20.0);
+    assert_eq!(height("#t{line-clamp:4 auto;max-height:35px}", lines), 30.0);
+    assert_eq!(height("#t{line-clamp:4;max-height:35px}", lines), 35.0);
+    // Nothing shows if there is no room for even one line.
+    let css = "body{margin:0;font:10px/10px a} #t{line-clamp:auto;max-height:5px}";
+    assert_eq!(texts(css, &format!("<div id=t>{lines}</div>")).len(), 0);
+    assert_eq!(height("#t{line-clamp:auto;max-height:5px}", lines), 0.0);
+}
+
+#[test]
+fn floats_are_cut_off_where_clamped_content_ends() {
+    let css = |more: &str| {
+        format!(
+            "body{{margin:0;font:10px/10px a}} #t{{line-clamp:2;padding:4px}} p{{margin:0}}
+             #f{{float:left;width:20px;height:50px;{more}}}"
+        )
+    };
+    let clip = |css: &str, html: &str| {
+        let (doc, tree) = run(css, &format!("<div id=t>{html}</div>"));
+        let float = doc.element_by_id(doc.root(), "f");
+        let mut found = Vec::new();
+        clips_around(tree.root.as_ref().unwrap(), 0.0, float, &mut found);
+        (boxes(css, &format!("<div id=t>{html}</div>"), "t")[0][3], found)
+    };
+    let float = "<div id=f></div>";
+    let lines = format!("{float}a<br>b<br>c");
+    // The box is as high as its lines, and its padding is free of the float.
+    assert_eq!(clip(&css(""), &lines), (28.0, vec![24.0]));
+    assert_eq!(boxes(&css(""), &format!("<div id=t>{lines}</div>"), "f"), [[4.0, 4.0, 20.0, 50.0]]);
+    assert_eq!(clip(&css(""), &format!("<div>{lines}</div>")), (28.0, vec![24.0]));
+    // The same if all lines show.
+    assert_eq!(clip(&css(""), &format!("{float}a")), (18.0, vec![14.0]));
+    // It can move out of the box, but not further down.
+    assert_eq!(clip(&css("position:relative;top:9px"), &lines), (28.0, vec![24.0]));
+    // Floats that fit stay alone, also in a box with more room.
+    assert_eq!(clip(&css("height:15px"), &lines), (28.0, vec![]));
+    assert_eq!(clip(&(css("") + "#t{height:60px}"), &lines), (68.0, vec![]));
+    // Those of other formatting contexts belong to them.
+    assert_eq!(clip(&css(""), &format!("<div style=display:flow-root>{float}</div>a")), (68.0, vec![]));
+}
+
+#[test]
+fn positioned_boxes_in_hidden_content_go_by_their_containing_block() {
+    let css = "body{margin:0;font:10px/10px a} p{margin:0} #t{line-clamp:2;position:relative;padding:4px}
+               #a{position:absolute;left:0;top:0;width:9px;height:9px} i{position:relative}";
+    let place = |html: &str| boxes(css, &format!("<div id=t>{html}</div>"), "a");
+    let aside = "<b id=a></b>";
+    let shown = [[0.0, 0.0, 9.0, 9.0]];
+    // In a line, a block, a float and an atomic box that are hidden.
+    assert_eq!(place(&format!("a<br>b<br>{aside}c")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u>{aside}c</u>")), shown);
+    assert_eq!(place(&format!("<p>a<br>b</p><p>c<u>{aside}</u></p>")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u style=float:left>{aside}</u>c")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u style=display:inline-block>{aside}</u>c")), shown);
+    // It is hidden along with what it is placed relative to.
+    assert!(place(&format!("a<br>b<br><i>{aside}c</i>")).is_empty());
+    assert!(place(&format!("<p>a<br>b</p><p style=position:relative>c{aside}</p>")).is_empty());
+    let float = format!("a<br>b<br><i style=float:left>{aside}</i>c");
+    assert!(place(&float).is_empty());
+    // Unless it is relative to the window.
+    let fixed = format!("a<br>b<br><i>{}c</i>", aside.replace("id=a", "id=a style=position:fixed"));
+    assert_eq!(place(&fixed), shown);
+    // An inline box that shows in part still counts.
+    assert_eq!(place(&format!("a<br><i>b<br>{aside}c</i>")), [[4.0, 14.0, 9.0, 9.0]]);
+}
+
+#[test]
+fn empty_blocks_after_the_last_line_that_fits_show() {
+    let css = "body{margin:0;font:10px/10px a} p{margin:0} #t{line-clamp:auto;max-height:25px}
+               #a{position:absolute;width:9px;height:9px} i{display:block;position:relative}";
+    let count = |html: &str| texts(css, &format!("<div id=t>{html}</div>")).len();
+    // There is an ellipsis only right after a line.
+    assert_eq!(count("a<br>b<br>c"), 3);
+    assert_eq!(count("<p>a<br>b</p><p>c</p>"), 3);
+    assert_eq!(count("<p>a<br>b</p><p></p><p>c</p>"), 2);
+    let html = "<div id=t><p>a<br>b</p><i><b id=a></b></i><p>c</p></div>";
+    assert_eq!(boxes(css, html, "a"), [[0.0, 20.0, 9.0, 9.0]]);
+}
+
+/// Where the boxes around an element cut it off at the bottom.
+fn clips_around(fragment: &Fragment, y: f32, node: Option<NodeId>, found: &mut Vec<f32>) -> bool {
+    if fragment.node == node {
+        return true;
+    }
+    let y = y + fragment.rect.y;
+    let is_around = fragment.children.iter().any(|child| clips_around(child, y, node, found));
+    if is_around {
+        let end = |clip: spook_layout::Clip| y - fragment.rect.y + clip.rect.y + clip.rect.height;
+        found.extend(fragment.clip().map(end));
+    }
+    is_around
 }
 
 #[test]
@@ -2284,6 +2712,248 @@ fn controls_with_one_line_center_their_text() {
     assert_eq!(top("<input type=password placeholder=a>"), 10.0);
     assert_eq!(top("<select><option>a</select>"), 10.0);
     assert_eq!(top("<textarea>a</textarea>"), 0.0);
+}
+
+#[test]
+fn fieldsets_and_buttons_are_never_tables_or_list_items() {
+    let css = "body{margin:0} fieldset,button{margin:0;border:0;padding:0;min-height:0;font:20px/20px a}";
+    let width = |name: &str, display: &str| {
+        let body = format!("<{name} id=a style='display:{display}'>abc</{name}>");
+        let found = boxes(css, &body, "a");
+        assert_eq!(found.len(), 1, "{name} {display}");
+        found[0][2]
+    };
+    for display in ["block", "table", "table-row", "table-cell", "table-column", "list-item", "flow-root"] {
+        assert_eq!(width("fieldset", display), 200.0, "{display}");
+        // Buttons are only as wide as what is in them.
+        assert_eq!(width("button", display), 30.0, "{display}");
+    }
+    for display in ["inline", "inline-block", "inline-table", "inline-flex", "inline-grid"] {
+        assert_eq!(width("fieldset", display), 30.0, "{display}");
+        assert_eq!(width("button", display), 30.0, "{display}");
+    }
+    assert_eq!(width("fieldset", "flex"), 200.0);
+    assert_eq!(width("button", "flex"), 30.0);
+    // Margins stay inside of a fieldset.
+    let body = "<fieldset id=a><p style='margin:10px 0'>x</fieldset>";
+    assert_eq!(boxes(css, body, "a"), [[0.0, 0.0, 200.0, 40.0]]);
+}
+
+#[test]
+fn buttons_stretch_between_insets() {
+    let css = "body{margin:0} div{position:relative;height:100px}
+        button,input{position:absolute;inset:3px;margin:0;box-sizing:border-box;width:auto;height:auto}";
+    for button in ["<button id=a>x</button>", "<input id=a type=button value=x>", "<input id=a type=reset>"] {
+        let body = format!("<div>{button}</div>");
+        assert_eq!(boxes(css, &body, "a"), [[3.0, 3.0, 194.0, 94.0]], "{button}");
+    }
+    // With one of them, they are as wide as their text.
+    let css = "body{margin:0} button{position:absolute;left:3px;border:0;padding:0;font:20px/20px a}";
+    assert_eq!(boxes(css, "<button id=a>abc</button>", "a")[0][2], 30.0);
+}
+
+/// A fieldset and what is in it, without the default margins and padding.
+const FIELDSET: &str = "body{margin:0;font:20px/20px a} fieldset{margin:0;padding:0;border:10px solid}
+    legend{padding:0} c{display:block;height:10px}";
+
+#[test]
+fn legends_are_centered_over_the_border_of_their_fieldset() {
+    let place = |body: &str, id: &str| boxes(FIELDSET, body, id)[0];
+    let tall = "<fieldset id=f><legend id=l>abc</legend><c id=c></c></fieldset>";
+    assert_eq!(place(tall, "l"), [10.0, 0.0, 30.0, 20.0]);
+    assert_eq!(place(tall, "c"), [10.0, 20.0, 180.0, 10.0]);
+    assert_eq!(place(tall, "f"), [0.0, 0.0, 200.0, 40.0]);
+    // The border keeps its size, and starts further down.
+    let (_, tree) = run(FIELDSET, tall);
+    let mut borders = Vec::new();
+    whole_boxes(tree.root.as_ref().unwrap(), &mut borders);
+    assert_eq!(borders, [([0.0, -5.0], 35.0, 10.0)]);
+    // A smaller one is in the middle of the border.
+    let small = "<fieldset id=f><legend id=l style='height:4px'></legend><c id=c></c></fieldset>";
+    assert_eq!(place(small, "l")[1], 3.0);
+    assert_eq!(place(small, "c")[1], 10.0);
+    // Margins move it down, and what is below.
+    let far = "<fieldset id=f><legend id=l style='margin:5px 0 7px 9px'>a</legend><c id=c></c></fieldset>";
+    assert_eq!(place(far, "l"), [19.0, 5.0, 10.0, 20.0]);
+    assert_eq!(place(far, "c")[1], 32.0);
+}
+
+/// Where the boxes with the borders start, how high they are, and their upper border.
+fn whole_boxes(fragment: &Fragment, out: &mut Vec<([f32; 2], f32, f32)>) {
+    if let Some(cut) = &fragment.cut {
+        out.push((cut.at, cut.whole.rect.height, cut.whole.border.top));
+    }
+    fragment.children.iter().for_each(|child| whole_boxes(child, out));
+}
+
+#[test]
+fn legends_go_where_their_margins_and_alignment_say() {
+    let left = |fieldset: &str, legend: &str| {
+        let body = format!("<fieldset {fieldset}><legend id=l {legend}>abc</legend></fieldset>");
+        boxes(FIELDSET, &body, "l")[0][0]
+    };
+    // There are 180 pixels for one that is 30 wide.
+    assert_eq!(left("", ""), 10.0);
+    assert_eq!(left("", "align=center"), 85.0);
+    assert_eq!(left("", "align=right"), 160.0);
+    assert_eq!(left("dir=rtl", ""), 160.0);
+    assert_eq!(left("dir=rtl", "align=left"), 10.0);
+    assert_eq!(left("", "style='margin:0 auto'"), 85.0);
+    assert_eq!(left("", "style='margin:0 5px 0 auto'"), 155.0);
+    assert_eq!(left("style='padding:0 20px'", ""), 30.0);
+    // How text is aligned is not about it, nor what a flex container does.
+    assert_eq!(left("style='text-align:-webkit-center'", ""), 10.0);
+    assert_eq!(left("style='display:flex;justify-content:center'", ""), 10.0);
+}
+
+#[test]
+fn only_the_first_legend_in_the_flow_is_over_the_border() {
+    let top = |body: &str| boxes(FIELDSET, &format!("<fieldset>{body}</fieldset>"), "l")[0][1];
+    assert_eq!(top("x<legend id=l>a</legend>"), 0.0);
+    assert_eq!(top("<legend>a</legend><legend id=l>b</legend>"), 20.0);
+    assert_eq!(top("<legend style='float:left'>a</legend><legend id=l>b</legend>"), 0.0);
+    assert_eq!(top("<legend style='position:absolute'>a</legend><legend id=l>b</legend>"), 0.0);
+    assert_eq!(top("<legend style='display:none'>a</legend><legend id=l>b</legend>"), 0.0);
+    assert_eq!(top("<i style='display:contents'><legend id=l>a</legend></i>"), 0.0);
+    assert_eq!(top("<div><legend id=l>a</legend></div>"), 10.0);
+    // Items do not float, but still are not over the border if they should.
+    for display in ["flex", "grid"] {
+        let css = format!("{FIELDSET} fieldset{{display:{display}}}");
+        let body = "<fieldset><legend id=k style='float:left'>a</legend><legend id=l>b</legend></fieldset>";
+        assert_eq!(boxes(&css, body, "l")[0][1], 0.0, "{display}");
+        assert_eq!(boxes(&css, body, "k")[0][1], 20.0, "{display}");
+    }
+    for display in ["inline", "table", "flex", "table-cell", "list-item"] {
+        let body = format!("<legend id=l style='display:{display}'>abc</legend>");
+        let found = boxes(FIELDSET, &format!("<fieldset>{body}</fieldset>"), "l");
+        assert_eq!(found[0], [10.0, 0.0, 30.0, 20.0], "{display}");
+    }
+}
+
+#[test]
+fn legends_take_their_room_from_the_height_of_the_fieldset() {
+    let height = |own: &str| {
+        let body = format!(
+            "<fieldset id=f style='{own}'><legend id=l style='height:80%'></legend>
+            <div id=c style='height:100%'></div></fieldset>"
+        );
+        ["f", "l", "c"].map(|id| boxes(FIELDSET, &body, id)[0][3])
+    };
+    // The legend is 70 pixels higher than the border.
+    assert_eq!(height("height:100px"), [120.0, 80.0, 30.0]);
+    assert_eq!(height("height:120px;box-sizing:border-box"), [120.0, 80.0, 30.0]);
+    let least = "<fieldset id=f style='height:5px'><legend style='height:50px'></legend></fieldset>";
+    assert_eq!(boxes(FIELDSET, least, "f")[0][3], 60.0);
+    let most = "<fieldset id=f style='max-height:60px'><legend style='height:50px'></legend>
+        <c style='height:90px'></c></fieldset>";
+    assert_eq!(boxes(FIELDSET, most, "f")[0][3], 80.0);
+}
+
+#[test]
+fn legends_stay_where_they_are_in_contained_fieldsets() {
+    let place = |own: &str| {
+        let body = format!("<fieldset id=f style='{own}'><legend id=l>a</legend><c id=c></c></fieldset>");
+        ["f", "l", "c"].map(|id| boxes(FIELDSET, &body, id)[0]).map(|[_, y, _, height]| [y, height])
+    };
+    // The legend is 10 pixels higher than the border.
+    assert_eq!(place(""), [[0.0, 40.0], [0.0, 20.0], [20.0, 10.0]]);
+    assert_eq!(place("contain:size"), [[0.0, 20.0], [0.0, 20.0], [20.0, 10.0]]);
+    assert_eq!(place("contain:size;height:4px"), [[0.0, 24.0], [0.0, 20.0], [20.0, 10.0]]);
+    // With enough room, nothing is different.
+    assert_eq!(place("contain:size;height:30px"), place("height:30px"));
+    assert_eq!(place("contain:size;min-height:30px"), place("min-height:30px"));
+}
+
+#[test]
+fn fieldsets_are_as_wide_as_their_legend() {
+    let width = |own: &str, body: &str| {
+        boxes(FIELDSET, &format!("<fieldset id=f style='{own}'>{body}</fieldset>"), "f")[0][2]
+    };
+    assert_eq!(width("float:left", "<legend>abcd efgh</legend>x"), 110.0);
+    assert_eq!(width("width:min-content", "<legend>abcd efgh</legend>x"), 60.0);
+    assert_eq!(width("float:left", "<legend>x</legend>abcd efgh"), 110.0);
+}
+
+#[test]
+fn legends_are_beside_the_first_lines_of_vertical_text() {
+    let css = format!(
+        "{FIELDSET} div{{writing-mode:vertical-rl;width:200px;height:100px}} c{{width:10px;height:auto}}"
+    );
+    let body = "<div><fieldset id=f><legend id=l>abc</legend><c id=c></c></fieldset></div>";
+    let [fieldset, legend, content] = ["f", "l", "c"].map(|id| boxes(&css, body, id)[0]);
+    assert_eq!(fieldset, [160.0, 0.0, 40.0, 100.0]);
+    assert_eq!(legend, [180.0, 10.0, 20.0, 30.0]);
+    assert_eq!(content, [170.0, 10.0, 10.0, 80.0]);
+}
+
+#[test]
+fn legends_stay_in_the_first_column() {
+    let css = format!("{FIELDSET} #m{{columns:2;column-gap:0;column-fill:auto;height:50px}}");
+    let body = "<div id=m><fieldset id=f><legend id=l>abc</legend><c></c><c></c><c id=c></c><c></c>
+        <c id=d></c></fieldset></div>";
+    assert_eq!(boxes(&css, body, "l"), [[10.0, 0.0, 30.0, 20.0]]);
+    assert_eq!(boxes(&css, body, "c"), [[10.0, 40.0, 80.0, 10.0]]);
+    assert_eq!(boxes(&css, body, "d"), [[110.0, 10.0, 80.0, 10.0]]);
+    // One that is too high goes on in the next.
+    let tall = "<div id=m><fieldset style='border:0'><legend id=l style='height:80px'>abc</legend>
+        <c id=c></c></fieldset></div>";
+    assert_eq!(boxes(&css, tall, "l"), [[0.0, 0.0, 30.0, 50.0], [100.0, 0.0, 30.0, 30.0]]);
+    assert_eq!(boxes(&css, tall, "c"), [[100.0, 30.0, 100.0, 10.0]]);
+    // It is still there if nothing is cut.
+    let whole = "<div id=m><fieldset><legend id=l>abc</legend><c id=c></c></fieldset></div>";
+    assert_eq!(boxes(&css, whole, "c"), [[10.0, 20.0, 80.0, 10.0]]);
+    let (_, tree) = run(&css, whole);
+    let mut borders = Vec::new();
+    whole_boxes(tree.root.as_ref().unwrap(), &mut borders);
+    assert_eq!(borders, [([0.0, -5.0], 35.0, 10.0)]);
+}
+
+#[test]
+fn boxes_in_a_legend_are_positioned_in_the_whole_fieldset() {
+    let css = format!("{FIELDSET} fieldset{{position:relative}} i{{position:absolute;inset:0}}");
+    let body = "<fieldset style='height:50px'><legend style='height:40px'>a<i id=l></i></legend><i id=c></i>";
+    // The border is 15 pixels down, and the legend takes 30 from the content.
+    assert_eq!(boxes(&css, body, "l"), [[10.0, 10.0, 180.0, 50.0]]);
+    assert_eq!(boxes(&css, body, "c"), [[10.0, 40.0, 180.0, 20.0]]);
+}
+
+#[test]
+fn buttons_that_scroll_line_up_with_their_text() {
+    let css = "body{margin:0} button{border:0;padding:0;height:60px;font:20px/20px a}";
+    let top = |own: &str| {
+        let all = texts(css, &format!("<div>x<button style='{own}'>y</button></div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    assert_eq!(top(""), 20.0);
+    assert_eq!(top("overflow:auto"), 20.0);
+    assert_eq!(top("overflow:hidden"), 20.0);
+}
+
+#[test]
+fn baselines_do_not_come_from_what_a_text_area_does_not_show() {
+    let css = "textarea{border:0;padding:0;width:50px;height:40px;min-height:0;font:20px/20px a} b{display:inline-block}";
+    let top = |body: &str| {
+        let all = texts(css, &format!("<div>x{body}</div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    let area = |own: &str| format!("<textarea style='{own}'>a\nb\nc\nd\ne</textarea>");
+    let bottom = top(&area("overflow:scroll"));
+    assert_eq!(bottom, 25.0);
+    assert_eq!(top(&area("")), bottom);
+    assert_eq!(top(&format!("<b>{}</b>", area("display:block"))), bottom);
+    assert_eq!(top(&format!("<b>{}</b>", area("display:block;overflow:scroll"))), bottom);
+}
+
+#[test]
+fn baselines_do_not_come_from_outside_of_what_scrolls() {
+    let css = "b{display:inline-block} b div{height:10px}";
+    let top = |own: &str| {
+        let all = texts(css, &format!("<div>x<b><p>a</p><div style='{own}'>b</div></b></div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    // The baseline of the last line is 15 pixels into a box that is only 10 high.
+    assert_eq!(top(""), 20.0);
+    assert_eq!(top("overflow:hidden"), 15.0);
 }
 
 #[test]
@@ -2478,6 +3148,22 @@ fn boxes_in_svg() {
 }
 
 const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
+
+#[test]
+fn margins_of_first_children_stay_after_forced_breaks() {
+    let css = format!("{COLUMNS}p{{height:20px}}#a{{break-after:column}}#t{{margin-top:15px}}");
+    let place = |own: &str, body: &str| boxes(&format!("{css}{own}"), body, "t")[0][..2].to_vec();
+    let html = "<div id=m><p id=a></p><div><section><p id=t></p></section></div></div>";
+    assert_eq!(place("", html), [100.0, 15.0]);
+    assert_eq!(place("section{margin-top:9px}", html), [100.0, 15.0]);
+    assert_eq!(place("section{margin-top:19px}", html), [100.0, 19.0]);
+    assert_eq!(place("section{padding-top:1px}", html), [100.0, 16.0]);
+    assert_eq!(place("#a{break-after:auto}#t{break-before:column}", html), [100.0, 15.0]);
+    // Other breaks take the margin away.
+    assert_eq!(place("#a{break-after:auto;height:95px}", html), [100.0, 0.0]);
+    let html = "<div id=m><details open><summary id=a></summary><p id=t></p></details></div>";
+    assert_eq!(place("summary{display:block;height:20px}", html), [100.0, 15.0]);
+}
 
 #[test]
 fn column_lanes_keep_start_margins_only_after_forced_breaks() {
@@ -3367,7 +4053,9 @@ fn flexible_rows_settle_once_the_height_is_known() {
     let most = "grid-template-rows:minmax(10px,1fr) minmax(10px,4fr);row-gap:33px;max-height:70px";
     assert_eq!(rows(most, &[0.0]), [70.0, 43.0, 27.0]);
     assert_eq!(rows("grid-template-rows:60px 40px;max-height:70px", &[0.0]), [70.0, 60.0, 40.0]);
-    assert_eq!(rows("grid-template-rows:20px 50%;max-height:40px", &[0.0])[2], 20.0);
+    // Percentages go by the final height, whether or not the limit made it.
+    assert_eq!(rows("grid-template-rows:20px 50%;max-height:40px", &[0.0]), [20.0, 20.0, 10.0]);
+    assert_eq!(rows("grid-template-rows:60px 50%;max-height:40px", &[0.0]), [40.0, 60.0, 20.0]);
 }
 
 #[test]
@@ -3617,6 +4305,65 @@ fn blocks_are_aligned() {
     let image =
         boxes("#c{width:100px} #t{display:block;justify-self:stretch}", "<div id=c><img id=t></div>", "t");
     assert_eq!(image[0][2..], [100.0, 50.0]);
+}
+
+#[test]
+fn paths_place_boxes_in_their_containing_blocks() {
+    // Where the middle of the box goes, and which way its lines go.
+    let middle = |css: &str| {
+        let css = format!(
+            "#o {{ width: 80px; height: 60px; padding: 10px; border: 10px solid }}
+             #t {{ width: 20px; height: 20px; {css} }}"
+        );
+        let html = "<div id=o><div id=t></div></div><svg><path id=p d='M 5 5 V 45' /></svg>";
+        let (doc, tree) = run(&css, html);
+        let mut at = None;
+        fn find(
+            fragment: &Fragment,
+            [x, y]: [f32; 2],
+            is: &dyn Fn(NodeId) -> bool,
+            at: &mut Option<[f32; 4]>,
+        ) {
+            let corner = [x + fragment.rect.x, y + fragment.rect.y];
+            if fragment.node.is_some_and(is) {
+                let [a, b, c, d, e, f] = fragment.transform().unwrap();
+                *at = Some([corner[0] + a * 10.0 + c * 10.0 + e, corner[1] + b * 10.0 + d * 10.0 + f, a, b]);
+            }
+            fragment.children.iter().for_each(|child| find(child, corner, is, at));
+        }
+        let is = |node: NodeId| doc.element(node).is_some_and(|e| e.attr("id") == Some("t"));
+        find(tree.root.as_ref().unwrap(), [0.0; 2], &is, &mut at);
+        at.unwrap().map(|n| (n * 100.0).round() / 100.0 + 0.0)
+    };
+    assert_eq!(middle("offset-path: ray(90deg); offset-distance: 20px"), [80.0, 50.0, 1.0, 0.0]);
+    assert_eq!(middle("offset-path: ray(180deg) padding-box; offset-distance: 100%"), [60.0, 90.0, 0.0, 1.0]);
+    let rest = "offset-distance: 20px; offset-rotate: 0deg";
+    assert_eq!(
+        middle(&format!("offset-path: ray(90deg at 0 0) content-box; {rest}")),
+        [40.0, 20.0, 1.0, 0.0]
+    );
+    assert_eq!(
+        middle(&format!("offset-path: ray(90deg); offset-position: auto; {rest}")),
+        [40.0, 20.0, 1.0, 0.0]
+    );
+    // These start at the corner of the box itself.
+    assert_eq!(middle("offset-path: path('M 0 0 H 40'); offset-distance: 50%"), [40.0, 20.0, 1.0, 0.0]);
+    assert_eq!(middle("offset-path: url(#p); offset-distance: 10px"), [25.0, 35.0, 0.0, 1.0]);
+    assert_eq!(middle("offset-path: url(#nothing); offset-distance: 10px"), [20.0, 20.0, 1.0, 0.0]);
+    // Others are in the box around it.
+    assert_eq!(middle("offset-path: circle(30px); offset-distance: 25%"), [60.0, 80.0, -1.0, 0.0]);
+    assert_eq!(middle("offset-path: border-box; offset-distance: 130px"), [120.0, 10.0, 0.0, 1.0]);
+    assert_eq!(
+        middle("offset-path: border-box; position: absolute; offset-distance: 10px"),
+        [10.0, 0.0, 1.0, 0.0]
+    );
+    // An anchor goes there instead of the middle, and the list comes last.
+    let line = "offset-path: path('M 0 0 H 40'); offset-anchor: left top";
+    assert_eq!(middle(line), [30.0, 30.0, 1.0, 0.0]);
+    assert_eq!(
+        middle(&format!("{line}; transform: translateX(5px); translate: 0 7px")),
+        [35.0, 37.0, 1.0, 0.0]
+    );
 }
 
 #[test]

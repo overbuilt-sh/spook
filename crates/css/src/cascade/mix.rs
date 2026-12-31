@@ -12,11 +12,14 @@ use crate::values::font::{self, Setting};
 use crate::values::grid::{Breadth, Run, Section, Sections, Template, Track};
 use crate::values::inline::Shift;
 use crate::values::mix::{How, positive};
+use crate::values::route::Facing;
 use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
-use crate::values::text::TabSize;
+use crate::values::text::{TabSize, TextIndent};
 use crate::values::transform::{self, OffsetPosition, TransformStyle};
-use crate::values::{AspectRatio, Color, Display, FontStyle, LengthPercentage, LineHeight, Longhand, Size};
+use crate::values::{
+    AspectRatio, ClipMargin, Color, Display, FontStyle, LengthPercentage, LineHeight, Longhand, Size,
+};
 use std::rc::Rc;
 
 /// What came of mixing a property.
@@ -289,7 +292,15 @@ impl ComputedStyle {
             L::WordSpacing => {
                 put(&mut self.text.word_spacing, &a.text.word_spacing, &b.text.word_spacing, how, length)
             }
-            L::TextIndent => put(&mut self.text_indent, &a.text_indent, &b.text_indent, how, length),
+            L::OverflowClipMargin => {
+                put(&mut self.clip_margin, &a.clip_margin, &b.clip_margin, how, |a, b| {
+                    (a.area == b.area).then(|| ClipMargin { by: how.number(a.by, b.by), ..*b })
+                })
+            }
+            L::TextIndent => put(&mut self.text_indent, &a.text_indent, &b.text_indent, how, |a, b| {
+                let is_same = (a.hanging, a.each_line) == (b.hanging, b.each_line);
+                is_same.then(|| TextIndent { length: how.length(&a.length, &b.length), ..b.clone() })
+            }),
             L::TabSize => put(&mut self.text.tab_size, &a.text.tab_size, &b.text.tab_size, how, |a, b| {
                 Some(match (a, b) {
                     (TabSize::Px(a), TabSize::Px(b)) => TabSize::Px(how.number(*a, *b).max(0.0)),
@@ -367,8 +378,11 @@ impl ComputedStyle {
             L::AspectRatio => put(&mut self.aspect_ratio, &a.aspect_ratio, &b.aspect_ratio, how, |a, b| {
                 let (Some(first), Some(second)) = (a.ratio, b.ratio) else { return None };
                 let ratio = how.number(first.ln(), second.ln()).exp();
-                (a.auto == b.auto && ratio.is_finite() && ratio > 0.0)
-                    .then_some(AspectRatio { auto: a.auto, ratio: Some(ratio) })
+                (a.auto == b.auto && ratio.is_finite() && ratio > 0.0).then_some(AspectRatio {
+                    auto: a.auto,
+                    ratio: Some(ratio),
+                    written: Some([ratio, 1.0]),
+                })
             }),
             L::Clip => put(&mut self.clip, &a.clip, &b.clip, how, |a, b| {
                 let (a, b) = (a.as_ref()?, b.as_ref()?);
@@ -399,7 +413,13 @@ impl ComputedStyle {
                     Some(Some(how.lengths(a, b).into()))
                 })
             }
-            L::OffsetAnchor | L::OffsetPosition | L::OffsetDistance | L::PerspectiveOrigin => {
+            L::OffsetAnchor
+            | L::OffsetPosition
+            | L::OffsetDistance
+            | L::OffsetPath
+            | L::OffsetRotate
+            | L::PerspectiveOrigin
+            | L::Perspective => {
                 if a.origins.is_none() && b.origins.is_none() && matches!(how, How::Between(_)) {
                     self.copy(property, a);
                     return Mixed::Same;
@@ -415,6 +435,16 @@ impl ComputedStyle {
                     L::OffsetAnchor => put(&mut own.anchor, &a.anchor, &b.anchor, how, point),
                     L::OffsetPosition => put(&mut own.offset, &a.offset, &b.offset, how, point),
                     L::OffsetDistance => put(&mut own.distance, &a.distance, &b.distance, how, length),
+                    L::Perspective => put(&mut own.viewer, &a.viewer, &b.viewer, how, |a, b| {
+                        both(*a, *b, |a, b| how.number(a, b).max(0.0))
+                    }),
+                    L::OffsetPath => put(&mut own.route, &a.route, &b.route, how, |a, b| {
+                        Some(Some(a.as_ref()?.mix(b.as_ref()?, how)?))
+                    }),
+                    L::OffsetRotate => put(&mut own.facing, &a.facing, &b.facing, how, |a, b| {
+                        let angle = how.number(a.angle, b.angle);
+                        (a.follows == b.follows).then_some(Facing { angle, ..*a })
+                    }),
                     _ => put(&mut own.perspective, &a.perspective, &b.perspective, how, |a, b| {
                         Some(how.lengths(a, b))
                     }),
@@ -480,6 +510,11 @@ impl ComputedStyle {
             }
             L::ContainIntrinsicWidth | L::ContainIntrinsicHeight => {
                 let at = usize::from(property == L::ContainIntrinsicHeight);
+                if a.remembers[at] != b.remembers[at] {
+                    self.copy(property, how.either(a, b));
+                    return Mixed::Discrete;
+                }
+                self.remembers[at] = a.remembers[at];
                 let sizes = [a, b].map(|style| &style.contain_intrinsic[at]);
                 put(&mut self.contain_intrinsic[at], sizes[0], sizes[1], how, |a, b| {
                     both(*a, *b, |a, b| how.number(a, b).max(0.0))

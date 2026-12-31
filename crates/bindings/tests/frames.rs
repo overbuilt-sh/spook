@@ -44,6 +44,180 @@ fn frames_have_windows_of_their_own() {
 }
 
 #[test]
+fn objects_can_hold_documents() {
+    let mut page = Page::new(
+        "<script>const log = e => console.log(e.type, e.target.id);
+            document.addEventListener('load', log, true); document.addEventListener('error', log, true)</script>
+         <object id=a data=child.html><object id=inner type=text/html data=child.html></object></object>
+         <object id=b type=text/html data=missing><object id=instead data=child.html></object></object>
+         <object id=c data=child.html type=image/png></object>
+         <object id=d type=text/html data='javascript:console.log(1)'></object>",
+        &[("child.html", "<title>Child</title>")],
+    );
+    let mut log: Vec<_> = page.log().lines().map(str::to_owned).collect();
+    log.sort();
+    assert_eq!(log, ["error b", "error d", "load a", "load instead"]);
+    assert_eq!(
+        page.eval("[a, inner, b, instead, c, d].map(o => o.contentDocument?.title ?? 'none').join()"),
+        "Child,none,none,Child,none,none"
+    );
+    assert_eq!(page.eval("frames.length + ',' + (a.contentWindow === frames[0])"), "2,true");
+    // Another address is another try, and so is another type.
+    page.run("b.data = 'child.html'; a.type = 'image/png'");
+    assert_eq!(
+        page.eval("[a, b].map(o => o.contentDocument?.title ?? 'none') + ',' + frames.length"),
+        "none,Child,1"
+    );
+}
+
+#[test]
+fn nobody_can_replace_what_a_window_and_its_location_are() {
+    let mut page = Page::new("<iframe id=a></iframe>", &[]);
+    let log = page.run(
+        "const flags = (object, name) => {
+             const d = Object.getOwnPropertyDescriptor(object, name);
+             return d && [d.enumerable, d.configurable, !!d.writable].map(Number).join('');
+         };
+         const fails = f => { try { f(); return false } catch (e) { return e instanceof TypeError } };
+         console.log(['window', 'document', 'location', 'top', 'self'].map(n => flags(window, n)).join());
+         console.log(['href', 'hash', 'assign', 'toString', 'valueOf', Symbol.toPrimitive]
+             .map(n => flags(location, n)).join());
+         console.log(Object.getOwnPropertyNames(Location.prototype).join(), String(location) === location.href,
+             location.valueOf === Object.prototype.valueOf);
+         const other = new Document, get = o => Object.getOwnPropertyDescriptor(o, 'location').get;
+         console.log(flags(other, 'location'), get(other) === get(document), other.location);
+         console.log([() => Object.setPrototypeOf(location, {}), () => Object.preventExtensions(location),
+             () => Object.freeze(window), () => Object.defineProperty(location, 'href', {value: 1})].map(fails).join(),
+             Reflect.setPrototypeOf(location, Location.prototype), Object.isExtensible(window));
+         const inner = a.contentWindow, name = Object.getOwnPropertyDescriptor(window, 'name');
+         name.set.call(inner, 'theirs');
+         console.log(inner.name, window.name === 'theirs', name.get.call(inner));",
+    );
+    assert_eq!(
+        log,
+        "100,100,100,100,110\n100,100,100,100,000,000\nconstructor true true\n100 true null\n\
+         true,true,true,true true true\ntheirs false theirs"
+    );
+}
+
+#[test]
+fn windows_that_are_gone_go_nowhere() {
+    let mut page = Page::new("<iframe id=a name=one></iframe>", &[]);
+    let log = page.run(
+        "const w = a.contentWindow, l = w.location, before = l.ancestorOrigins, bar = w.menubar;
+         console.log(before.length, before[0] === origin, before === l.ancestorOrigins,
+             bar instanceof w.BarProp, bar === w.menubar, bar !== w.toolbar, bar.visible, w.top === window);
+         a.remove();
+         l.href = 'https://elsewhere.example/'; l.protocol = 'no scheme'; l.hash = 'x'; l.assign('http://['); l.reload();
+         w.name = 'two';
+         console.log(w.location === l, l.href, l.origin, l.ancestorOrigins.length,
+             l.ancestorOrigins === l.ancestorOrigins, before.length, bar.visible, w.top, w.opener, w.name === '');",
+    );
+    assert_eq!(
+        log,
+        "1 true true true true true true true\ntrue about:blank null 0 true 1 false null null true"
+    );
+}
+
+#[test]
+fn frames_hear_that_they_may_be_left() {
+    let mut page = Page::new(
+        "<iframe id=a src=a.html></iframe><iframe id=b></iframe>",
+        &[("a.html", "<title>a</title>"), ("b.html", "<title>b</title>"), ("c.html", "<title>c</title>")],
+    );
+    let log = page.run(
+        "const w = a.contentWindow, d = a.contentDocument, inner = d.body.appendChild(d.createElement('iframe'));
+         w.onbeforeunload = e => {
+             console.log('asked', e.cancelable, d.open() === d, d.title);
+             // Its own way is settled, but others can still go.
+             w.location = 'c.html';
+             b.contentWindow.location = 'c.html';
+             return 'nobody used this yet';
+         };
+         inner.contentWindow.onbeforeunload = () => console.log('inside');
+         a.onload = b.onload = e => console.log(e.target.id, e.target.contentDocument.title);
+         w.location = 'b.html';
+         console.log('goes');",
+    );
+    let mut lines: Vec<_> = log.lines().collect();
+    lines[3..].sort_unstable();
+    assert_eq!(lines, ["asked true true a", "inside", "goes", "a b", "b c"]);
+    let log = page.run(
+        "a.contentWindow.onbeforeunload = () => console.log('again');
+         a.contentWindow.location.hash = 'x';
+         a.remove()",
+    );
+    assert_eq!(log, "", "neither leaves a document that can go elsewhere");
+}
+
+#[test]
+fn documents_hear_what_takes_their_place_and_when_they_are_seen() {
+    let mut page = Page::new(
+        "<iframe id=a src=a.html></iframe>",
+        &[
+            (
+                "a.html",
+                "<script>const say = parent.console.log;
+                 onpagereveal = e => say(e instanceof PageRevealEvent, e.viewTransition);
+                 requestAnimationFrame(() => say('frame'));
+                 onpageswap = e => {
+                     const { activation: { from, entry, navigationType }, viewTransition } = e;
+                     say(e instanceof PageSwapEvent, from === navigation.currentEntry, entry.url.slice(-7),
+                         entry.sameDocument, entry.index, navigationType, viewTransition);
+                 };
+                 onpagehide = () => say('hidden')</script>",
+            ),
+            ("b.html", ""),
+        ],
+    );
+    assert_eq!(page.log(), "true null\nframe");
+    let log = page.run("a.contentWindow.location = 'b.html'");
+    assert_eq!(log, "true true /b.html false -1 push null\nhidden");
+    let log = page.run(
+        "const first = document.body.appendChild(document.createElement('iframe'));
+         for (const kind of ['pageswap', 'pagehide'])
+             first.contentWindow['on' + kind] = e => console.log(kind, e.activation);
+         first.srcdoc = 'text'",
+    );
+    assert_eq!(log, "pageswap null\npagehide undefined");
+    let log = page.run(
+        "onpagehide = onpageshow = e => console.log(e.type, e.bubbles, e.cancelable, e.persisted, e.target === document);
+         const again = document.body.appendChild(document.createElement('iframe'));
+         again.contentWindow.onpagehide = onpagehide;
+         again.remove()",
+    );
+    assert_eq!(log, "pagehide true true false false");
+}
+
+#[test]
+fn only_pages_of_servers_need_a_doctype() {
+    let mut page = Page::new(
+        "<iframe srcdoc='<p>a'></iframe><iframe src=a.txt></iframe><iframe src=a.html></iframe>",
+        &[("a.txt", "a"), ("a.html", "<p>a")],
+    );
+    let modes = page.eval("Array.from(frames, w => [w.document.compatMode, w.document.doctype].join(' '))");
+    assert_eq!(modes, "CSS1Compat ,CSS1Compat ,BackCompat ");
+}
+
+#[test]
+fn scripts_cannot_flood_the_history() {
+    let mut page = Page::new("<iframe id=a src=a.html></iframe>", &[("a.html", "")]);
+    let log = page.run(
+        "const count = (w, name) => {
+             for (let i = 0; i < 500; i++) {
+                 w.history[name](i, '', '#' + name + i);
+                 if (w.history.state !== i) return i;
+             }
+         };
+         const names = f => { try { f() } catch (e) { return e.name } };
+         console.log(count(window, 'pushState'), count(a.contentWindow, 'replaceState'),
+             location.hash, names(() => history.pushState(() => {}, '')),
+             names(() => history.pushState(1, '', 'https://elsewhere.example/')));",
+    );
+    assert_eq!(log, "200 200 #pushState199 DataCloneError SecurityError");
+}
+
+#[test]
 fn adopted_controls_keep_their_original_event_constructors() {
     let mut page = Page::new("<iframe id=a></iframe><iframe id=b></iframe>", &[]);
     let log = page.run(
@@ -289,9 +463,14 @@ fn documents_that_are_opened_take_the_address_of_who_did_it() {
         const w = f.contentWindow, own = w.document; own.open(); own.write('<p>text'); own.close();
         w.history.replaceState(null, '', '/other');
         const gone = document.body.appendChild(document.createElement('iframe')), old = gone.contentDocument;
-        gone.remove(); old.open(); document.open(); document.close();
-        console.log(own.URL, own.baseURI, w.location.pathname, old.URL, location.hash)";
-    assert_eq!(page.run(source), "https://example.org/other https://example.org/other /other about:blank #x");
+        gone.remove(); old.open();
+        console.log(own.URL, own.baseURI, w.location.pathname, old.URL);
+        // This takes the frame out, whose location then has no address anymore.
+        document.open(); document.close(); console.log(own.URL, w.location.href, location.hash)";
+    assert_eq!(
+        page.run(source),
+        "https://example.org/other https://example.org/other /other about:blank\nhttps://example.org/other about:blank #x"
+    );
 }
 
 #[test]
@@ -1039,8 +1218,9 @@ fn observers_stay_as_long_as_what_they_look_at() {
 #[test]
 fn elements_outlive_the_window_that_defined_them() {
     common::STRESS.set(200);
-    let child = "<script>customElements.define('x-a', class extends HTMLElement {
-            connectedCallback() { top.log.push('in') } disconnectedCallback() { top.log.push('out') } });
+    // `top` is null once the frame is gone, so the log is looked up before.
+    let child = "<script>const { log } = top; customElements.define('x-a', class extends HTMLElement {
+            connectedCallback() { log.push('in') } disconnectedCallback() { log.push('out') } });
         big = Array(1000).fill(0)</script><x-a></x-a>";
     let mut page = Page::new(LOG, &[("child.html", child)]);
     let source = "let n = 0, kept; const next = f => {
@@ -1085,6 +1265,48 @@ fn others_find_what_is_in_a_window() {
 }
 
 #[test]
+fn windows_have_what_is_in_them_by_name() {
+    let markup = "<iframe name=one></iframe><iframe name=constructor></iframe><iframe name=addEventListener></iframe>
+        <p id=7></p><p name=a></p><form name=a></form><img name=a><a name=a></a><b id=a></b><p id=toString></p>";
+    let mut page = Page::new(markup, &[]);
+    page.run(
+        "const names = Object.getPrototypeOf(Window.prototype), all = document.querySelectorAll('iframe');
+         const make = (space, tag, attribute, name, of = null) => {
+             const node = document.createElementNS(space, tag); node.setAttributeNS(of, attribute, name);
+             document.body.append(node); return node };
+         const html = 'http://www.w3.org/1999/xhtml', svg = 'http://www.w3.org/2000/svg';",
+    );
+    for (source, expected) in [
+        ("[one === frames[0], names.hasOwnProperty('one')]", "true,true"),
+        // These are what every window has.
+        ("[constructor === Window, names.hasOwnProperty('constructor')]", "true,false"),
+        (
+            "[typeof addEventListener, names.hasOwnProperty('addEventListener'), typeof toString]",
+            "function,false,function",
+        ),
+        // Numbers are names too where there is no frame.
+        ("[window[1] === frames[1], window[7].id, window[8]]", "true,7,"),
+        ("[a instanceof HTMLCollection, Array.from(a, node => node.localName)]", "true,form,img,b"),
+        (
+            "[make(svg, 'img', 'id', 'c') === window.c, make(svg, 'img', 'name', 'd') === window.d]",
+            "true,false",
+        ),
+        (
+            "(make(html, 'p', 'id', 'e', 'urn:x'), make(html, 'img', 'x:name', 'f', 'urn:x'), ['e' in window, 'f' in window])",
+            "false,false",
+        ),
+    ] {
+        assert_eq!(page.eval(source), expected, "{source}");
+    }
+    // Pages of another origin cannot take a name by calling themselves that.
+    page.run(
+        "all[0].srcdoc = `<script>name = 'own'<\\/script>`; all[2].sandbox = 'allow-scripts';
+         all[2].srcdoc = `<script>name = 'other'<\\/script>`",
+    );
+    assert_eq!(page.eval("[own === frames[0], typeof one, typeof other]"), "true,undefined,undefined");
+}
+
+#[test]
 fn windows_stop_going_elsewhere() {
     let markup = "<script>const add = () => { const f = document.createElement('iframe'); f.src = 'child.html';
             document.body.append(f); return f.contentWindow }; onload = () => {
@@ -1107,4 +1329,140 @@ fn frames_that_take_too_long_only_stop_themselves() {
     assert!(frame.is_stopped() && !page.world.is_stopped());
     assert_eq!(page.log().matches("took too long").count(), 2, "{}", page.log());
     assert_eq!(page.run("console.log(turns)"), "200");
+}
+
+#[test]
+fn documents_that_nobody_shows_can_be_written() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let log = page.run(
+        "const gone = f.contentDocument, w = f.contentWindow; f.remove();
+         w.addEventListener('x', () => console.log('never'));
+         for (const doc of [document.implementation.createHTMLDocument('old'), gone]) {
+             doc.write('<!doctype html><p>one<script>console.log(1)</' + 'script>');
+             doc.write('<p>two');
+             console.log(doc.readyState, doc.compatMode, doc.querySelectorAll('p').length, doc.title);
+             doc.close(); doc.open(); doc.close();
+             console.log(doc.readyState, doc.compatMode, doc.body.childNodes.length);
+         }
+         w.dispatchEvent(new Event('x'))",
+    );
+    let each = "loading CSS1Compat 2 \ncomplete BackCompat 0";
+    assert_eq!(log, format!("{each}\n{each}"));
+}
+
+#[test]
+fn opening_a_document_starts_without_quirks_and_ends_at_once() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let log = page.run(
+        "const doc = f.contentDocument, say = () => console.log(doc.compatMode, doc.readyState);
+         say(); doc.open(); say(); doc.write('text'); doc.close(); say()",
+    );
+    assert_eq!(log, "BackCompat complete\nCSS1Compat loading\nBackCompat interactive");
+}
+
+#[test]
+fn a_frame_that_is_opened_while_it_loads_does_not_load_again() {
+    let mut page = Page::new(LOG, &[]);
+    page.run(
+        "let count = 0;
+         frame({}, f => {
+             count++;
+             const doc = f.contentDocument;
+             doc.open(); doc.write('<body onload=\"parent.log.push(1)\">' + count); doc.close();
+         })",
+    );
+    page.settle();
+    assert_eq!(page.eval("[count, log.length, frames[0].document.body.textContent].join()"), "1,1,1");
+}
+
+#[test]
+fn opening_a_document_stops_the_script_address_it_waits_for() {
+    let mut page = Page::new(LOG, &[]);
+    page.run(
+        "const doc = frame({ src: `javascript:'old'` }).contentDocument;
+         doc.open(); doc.write('new'); doc.close()",
+    );
+    page.settle();
+    assert_eq!(page.eval("frames[0].document.body.textContent"), "new");
+}
+
+#[test]
+fn frames_made_with_a_script_address_load_once_it_ran() {
+    let addresses =
+        ["'text'", "''", "void parent.log.push('ran')", "1", "new String('x')", "{", "'a%2525' // # ? %0a"];
+    let mut markup = String::from(
+        "<script>var log = [], texts; const read = () => [...frames].map(w => w.document.body.textContent).join('|');
+         onload = () => { log.push('page'); texts = read() }</script>",
+    );
+    for (name, address) in addresses.iter().enumerate() {
+        markup += &format!(
+            "<iframe name=f{name} onload='log.push(this.name)' src=\"javascript:{address}\"></iframe>"
+        );
+    }
+    let mut page = Page::new(&markup, &[]);
+    assert_eq!(page.eval("[log.pop(), log.indexOf('ran') < log.indexOf('f2')].join()"), "page,true");
+    assert_eq!(page.eval("log.sort().join()"), "f0,f1,f2,f3,f4,f5,f6,ran");
+    assert_eq!(page.eval("texts"), "text||||||a%25");
+    // After that, only text is another document.
+    page.run(
+        "log = []; const all = document.querySelectorAll('iframe'); all[0].src = 'javascript:1';
+         all[1].src = `javascript:'new'`; frames[2].location = `javascript:''`",
+    );
+    assert_eq!(page.eval("log.sort().join()"), "f1,f2");
+    assert_eq!(page.eval("read()"), "text|new|||||a%25");
+}
+
+#[test]
+fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
+    for (policy, expected) in [
+        ("unsafe-url", "https://example.org/dir/page.html"),
+        ("origin", "https://example.org/"),
+        ("no-referrer", ""),
+    ] {
+        let markup = format!("<meta name=referrer content={policy}><iframe src=child.html></iframe>");
+        let mut page = Page::new(&markup, &[("child.html", "old")]);
+        page.run("history.replaceState(null, '', 'moved.html'); frames[0].location = `javascript:'new'`");
+        let state = "[frames[0].document.body.textContent, frames[0].document.referrer].join()";
+        assert_eq!(page.eval(state), format!("new,{expected}"), "{policy}");
+    }
+}
+
+#[test]
+fn documents_that_go_away_are_hidden() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let log = page.run(
+        "const w = f.contentWindow, doc = w.document;
+         const say = e => console.log(e.type, doc.visibilityState, doc.hidden);
+         w.onpagehide = w.onunload = doc.onvisibilitychange = say;
+         f.remove()",
+    );
+    assert_eq!(log, "pagehide visible false\nvisibilitychange hidden true\nunload hidden true");
+}
+
+#[test]
+fn opening_a_document_ends_its_requests_only_if_it_was_going_elsewhere() {
+    let resources = [("child.html", "<body>old"), ("other.html", "other"), ("data.txt", "data")];
+    // No script asked for the end, so `fetch` fails as without a network.
+    for (leaves, expected) in [
+        ("", "fetch 4,load,false"),
+        ("w.location = 'other.html';", "fetch TypeError,abort,false"),
+        (
+            "const a = d.createElement('a'); a.href = 'other.html'; d.body.append(a); a.click();",
+            "fetch TypeError,abort,false",
+        ),
+    ] {
+        let mut page = Page::new("<iframe src='child.html'></iframe>", &resources);
+        page.settle();
+        page.run(&format!(
+            "const log = [], w = frames[0], d = w.document, x = new w.XMLHttpRequest();
+             w.fetch('data.txt').then(r => r.text()).then(t => log.push('fetch ' + t.length), e => log.push('fetch ' + e.name));
+             x.open('GET', 'data.txt'); x.onload = x.onabort = e => log.push(e.type); x.send();
+             {leaves}
+             d.open(); d.write('new'); d.close()"
+        ));
+        page.settle();
+        let state = "[...log.sort((a, b) => b.startsWith('fetch') - a.startsWith('fetch')), d.URL.endsWith('other.html')].join()";
+        assert_eq!(page.eval(state), expected, "{leaves}");
+        assert_eq!(page.eval("frames[0].document.body.textContent"), "new", "{leaves}");
+    }
 }

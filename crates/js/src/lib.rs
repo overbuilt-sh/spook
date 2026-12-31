@@ -53,4 +53,4 @@ pub use host::{
 pub use string::{JsString, StringBuilder};
 pub use syntax::lexer::{is_id_continue, is_id_start};
 pub use value::Value;
-pub use vm::{Call, Error, JsResult, Limits, ModuleId, NativeFunction, Persistent, Shape, Vm};
+pub use vm::{Call, Error, JsResult, Limits, ModuleGraph, ModuleId, NativeFunction, Persistent, Shape, Vm};

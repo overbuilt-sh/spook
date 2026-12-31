@@ -8,6 +8,7 @@ use crate::values::background::{BackgroundSize, BackgroundStyle};
 use crate::values::decoration::Thickness;
 use crate::values::grid::GridStyle;
 use crate::values::inline::Shift;
+use crate::values::motion::MotionStyle;
 use crate::values::scroll::ScrollStyle;
 use crate::values::shape::FlowShape;
 use crate::values::text::TabSize;
@@ -95,7 +96,7 @@ impl ComputedStyle {
         if let LineHeight::Px(height) = &mut style.line_height {
             *height *= by;
         }
-        change(&mut style.text_indent);
+        change(&mut style.text_indent.length);
         style.table.spacing = style.table.spacing.map(|spacing| spacing * by);
         let text = &mut style.text;
         change(&mut text.letter_spacing);
@@ -130,13 +131,19 @@ impl ComputedStyle {
         if let Some(origins) = &mut style.origins {
             let origins = Rc::make_mut(origins);
             change(&mut origins.distance);
+            if let Some(route) = &mut origins.route {
+                *route = route.map(&length);
+                route.zoom_path(by);
+            }
             origins.perspective.iter_mut().for_each(change);
+            origins.viewer = origins.viewer.map(|distance| distance * by);
             for position in [&mut origins.anchor, &mut origins.offset] {
                 if let OffsetPosition::At(at) = position {
                     at.iter_mut().for_each(change);
                 }
             }
         }
+        style.clip_margin.by *= by;
         if style.outline.is_some() {
             let outline = style.outline_mut();
             outline.width *= by;
@@ -197,6 +204,9 @@ impl ComputedStyle {
             for track in grid.auto_columns.iter_mut().chain(&mut grid.auto_rows) {
                 *track = track.map(&length);
             }
+        }
+        if let Some(motion) = &mut style.motion {
+            MotionStyle::zoom(motion, by);
         }
         if *style.scroll != ScrollStyle::default() {
             let scroll = Rc::make_mut(&mut style.scroll);

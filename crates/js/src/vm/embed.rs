@@ -256,6 +256,10 @@ impl Vm {
         self.names.sym_is_concat_spreadable.into()
     }
 
+    pub fn symbol_to_primitive(&self) -> PropertyKey {
+        self.names.sym_to_primitive.into()
+    }
+
     pub fn symbol_unscopables(&self) -> PropertyKey {
         self.names.sym_unscopables.into()
     }
@@ -607,6 +611,12 @@ impl Vm {
         self.heap.put(global, key, object.into(), Flags::HIDDEN);
     }
 
+    /// Lets no script keep the global object from getting more properties, as
+    /// it is with windows.
+    pub fn keep_extensible(&mut self) {
+        self.realms[self.realm as usize].stays_extensible = true;
+    }
+
     // The host's own state.
 
     /// Has something decide what text may become code.
@@ -696,7 +706,20 @@ impl Vm {
     pub fn set_handled(&mut self, promise: ObjectId) {
         if let Some(state) = self.promise(promise) {
             state.is_handled = true;
-            self.rejections.retain(|rejected| *rejected != promise);
+            self.rejections.retain(|(rejected, _)| *rejected != promise);
+        }
+    }
+
+    /// Whether anything waits for a promise, or did.
+    pub fn is_handled(&mut self, promise: ObjectId) -> bool {
+        self.promise(promise).is_some_and(|promise| promise.is_handled)
+    }
+
+    /// Has the hooks hear of it when something handles a rejected promise that
+    /// the page was told about.
+    pub fn note_reported(&mut self, promise: ObjectId, realm: u32) {
+        if !self.is_handled(promise) {
+            self.reported.push((promise, realm));
         }
     }
 
@@ -717,7 +740,13 @@ impl Vm {
     /// The rejected promises that nothing has handled since the last call, and
     /// their reasons. Hosts report these after running jobs.
     pub fn take_unhandled_rejections(&mut self) -> Vec<(ObjectId, Value)> {
+        self.take_rejections_of_realms().into_iter().map(|(id, reason, _)| (id, reason)).collect()
+    }
+
+    /// The same with the realm that each promise was rejected in.
+    pub fn take_rejections_of_realms(&mut self) -> Vec<(ObjectId, Value, u32)> {
         let rejections = std::mem::take(&mut self.rejections);
-        rejections.into_iter().filter_map(|id| self.promise(id).map(|p| p.result).map(|r| (id, r))).collect()
+        let result = |(id, realm)| Some((id, self.promise(id)?.result, realm));
+        rejections.into_iter().filter_map(result).collect()
     }
 }

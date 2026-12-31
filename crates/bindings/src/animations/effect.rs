@@ -1,7 +1,7 @@
 //! What animations do: <https://drafts.csswg.org/web-animations/#the-animationeffect-interface>
 
 use super::player::{self, Player};
-use super::{home, keyframes, part, part_name, timing, with};
+use super::{home, keyframes, part, part_name, timeline, timing, with};
 use crate::webidl::Member::{Attr, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_animation::{Content, Handle, Target, Timing};
@@ -80,7 +80,7 @@ pub fn new(cx: &mut Cx, target: Value, frames: Value, options: Value) -> JsResul
         own_part = part(cx, name)?;
     } else {
         given.timing.duration = timing::positive(cx, options)?;
-        given.has_duration = true;
+        (given.timing.is_auto, given.has_duration) = (false, true);
     }
     let frames = keyframes::read(cx, frames)?;
     let content = Content::Keyframes {
@@ -211,7 +211,9 @@ pub const EFFECT: Interface = interface("AnimationEffect").members(&[
 /// <https://drafts.csswg.org/web-animations/#the-computedeffecttiming-dictionary>
 fn computed(cx: &mut Cx, effect: &Effect, object: ObjectId) -> JsResult<()> {
     let handle = effect.handle.borrow().clone();
-    let (target, timing) = (handle.borrow().target, handle.borrow().timing.clone());
+    let target = handle.borrow().target;
+    let is_percent = handle.borrow().line().is_some();
+    let used = handle.borrow().used_timing().into_owned();
     let time = if cx.is(effect.animation.get(), "Animation") {
         let window = home(cx, target);
         let now = with(cx, &window, |animations| animations.now())?;
@@ -221,10 +223,19 @@ fn computed(cx: &mut Cx, effect: &Effect, object: ObjectId) -> JsResult<()> {
     };
     let or_null = |value: Option<f64>| value.map_or(Value::Null, Value::from);
     // Nothing groups effects, so that all of them start with their animation.
-    cx.put(object, "startTime", 0.0.into());
-    cx.put(object, "endTime", timing.end().into());
-    cx.put(object, "activeDuration", timing.active_duration().into());
-    cx.put(object, "localTime", or_null(time.and_then(|(_, time)| time)));
+    let mut times = vec![
+        ("startTime", Some(0.0)),
+        ("endTime", Some(used.end())),
+        ("activeDuration", Some(used.active_duration())),
+        ("localTime", time.and_then(|(_, time)| time)),
+    ];
+    if is_percent {
+        times.push(("duration", Some(used.duration)));
+    }
+    for (name, time) in times {
+        let time = timeline::time(cx, time, is_percent)?;
+        cx.put(object, name, time);
+    }
     cx.put(object, "progress", or_null(time.and_then(|(moment, _)| moment.progress)));
     cx.put(object, "currentIteration", or_null(time.and_then(|(moment, _)| moment.iteration)));
     Ok(())

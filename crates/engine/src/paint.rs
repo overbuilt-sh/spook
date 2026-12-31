@@ -24,7 +24,8 @@ use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    BorderStyle, Color, ComputedStyle, PARTS, PointerEvents, Position, PseudoElement, Viewport, WritingMode,
+    BorderStyle, Color, ComputedStyle, Display, Gauge, PARTS, PointerEvents, Position, PseudoElement,
+    Viewport, WritingMode,
 };
 use spook_dom::{Document, NodeId};
 use spook_graphics::{
@@ -35,7 +36,7 @@ use spook_layout::{
     Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine, TextLines,
 };
 use spook_svg::Scene;
-use spook_text::{Fonts, takes_emphasis};
+use spook_text::{Clustered, Fonts, GlyphRun, ShapedText, takes_emphasis};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
@@ -59,7 +60,22 @@ pub struct Painting {
     /// What can look different without another list.
     pub groups: Groups,
     drawings: Vec<Drawing>,
+    named: Vec<Named>,
     parts: Parts,
+}
+
+/// Where an element with a name for view transitions is in the list. They come in
+/// painting order, so those inside of others are after them.
+pub struct Named {
+    pub node: NodeId,
+    /// The border box, where it would be without transforms.
+    pub rect: [f32; 4],
+    /// Whether it is fixed to the window.
+    pub is_pinned: bool,
+    items: Range<usize>,
+    /// What only says where it goes and what it does to the page behind it, from
+    /// the start of its items. Pictures of it do without.
+    left_out: Vec<usize>,
 }
 
 // Keep the containing frame's viewport for caption-only redraws.
@@ -82,6 +98,44 @@ fn blends(items: &[DisplayItem]) -> bool {
 }
 
 impl Painting {
+    pub fn named(&self) -> &[Named] {
+        &self.named
+    }
+
+    /// The items of one of these elements by itself, or of all the page, but
+    /// without those elements in there that `is_apart` is true for.
+    pub fn apart(&self, own: Option<usize>, is_apart: &dyn Fn(NodeId) -> bool) -> Vec<DisplayItem> {
+        let named = own.and_then(|own| self.named.get(own));
+        let all = named.map_or(0..self.list.items.len(), |named| named.items.clone());
+        let left_out: &[usize] = match named {
+            Some(named) => &named.left_out,
+            None => &[],
+        };
+        let first = own.map_or(0, |own| own + 1);
+        let mut inside = self.named[first..].iter().filter(|named| is_apart(named.node)).peekable();
+        let (mut items, mut open) = (Vec::new(), Vec::new());
+        let mut next = all.start;
+        while next < all.end {
+            while inside.next_if(|named| named.items.start < next || named.items.is_empty()).is_some() {}
+            if let Some(other) = inside.next_if(|named| named.items.start == next) {
+                next = other.items.end;
+                continue;
+            }
+            let item = &self.list.items[next];
+            let is_out = left_out.contains(&(next - all.start));
+            let shows = match item {
+                DisplayItem::Pop => open.pop().unwrap_or(true),
+                _ => !is_out,
+            };
+            if item.is_push() {
+                open.push(shows);
+            }
+            items.extend(shows.then(|| item.clone()));
+            next += 1;
+        }
+        items
+    }
+
     /// What a user sees of this.
     pub fn seen(&self) -> Seen {
         let drawings: Vec<_> = self.drawings.iter().map(|drawing| drawing.items.clone()).collect();
@@ -129,7 +183,13 @@ impl Painting {
             if blends(&items) != blends(&list.items[old.clone()]) {
                 return false;
             }
-            moved += items.len() as isize - old.len() as isize;
+            let grown = items.len() as isize - old.len() as isize;
+            for named in &mut self.named {
+                let Range { start, end } = named.items;
+                let follow = |at: usize| if at >= old.end { at.wrapping_add_signed(grown) } else { at };
+                named.items = follow(start)..follow(end);
+            }
+            moved += grown;
             is_moved |= items.len() != old.len();
             drawing.items = old.start..old.start + items.len();
             list.items.splice(old, items);
@@ -200,6 +260,7 @@ pub fn paint(
             hits: Arc::default(),
             groups: Groups::default(),
             drawings: Vec::new(),
+            named: Vec::new(),
             parts: Parts::default(),
         };
     };
@@ -278,11 +339,13 @@ pub fn paint(
         outlines: Vec::new(),
         piece: None,
         drawings: Vec::new(),
+        named: Vec::new(),
         decks,
         fonts,
         editing,
         root,
         tops: tops.iter().map(|top| std::ptr::from_ref(top.fragment)).collect(),
+        gap: None,
     };
     if root.style.is_transformed() {
         // Transforms do not move the background of the page.
@@ -292,7 +355,7 @@ pub fn paint(
     for top in tops {
         painter.stacking_context(top, &[]);
     }
-    let Painter { mut list, mut hits, mut parts, groups, page_color, drawings, filled, .. } = painter;
+    let Painter { mut list, mut hits, mut parts, groups, page_color, drawings, named, filled, .. } = painter;
     list.finish();
     hits.finish();
     parts.finish();
@@ -305,6 +368,7 @@ pub fn paint(
         hits: hits.into(),
         groups,
         drawings,
+        named,
         parts,
     }
 }
@@ -364,6 +428,20 @@ struct Around {
     fixed: Option<u32>,
     /// Whether something other than the window contains fixed boxes.
     holds_fixed: bool,
+}
+
+impl Around {
+    /// The same for what a box contains, if the clips and shifts in `flow` are
+    /// those of its content.
+    fn held_by(mut self, fragment: &Fragment) -> Self {
+        if fragment.is_box() && fragment.style.contains_absolute() {
+            self.absolute = self.flow;
+            if fragment.style.contains_fixed() {
+                (self.fixed, self.holds_fixed) = (self.flow, true);
+            }
+        }
+        self
+    }
 }
 
 /// The link of what is in a box, and the least and greatest offsets that it
@@ -449,11 +527,15 @@ struct Painter<'a, 's> {
     /// The box that was cut last, and the piece of it that is painted.
     piece: Option<(*const Fragment, Placed<'a>)>,
     drawings: Vec<Drawing>,
+    /// Elements that view transitions can take a picture of.
+    named: Vec<Named>,
     decks: &'a Decks,
     fonts: &'a Fonts,
     editing: Option<Editing>,
     /// These are painted on their own, after the page.
     tops: Vec<*const Fragment>,
+    /// Where the border of the next box does not show, as its legend is there.
+    gap: Option<Rect>,
 }
 
 /// The box that clips and masks are placed in, when this is a part of it. Clips
@@ -517,17 +599,33 @@ impl<'a> Painter<'a, '_> {
                 .movers
                 .scroller(fragment)
                 .is_none_or(|index| self.movers.movers[index as usize].shift.get()[0] == 0.0);
-            if at_start && fragment.node != self.document.interaction().focused {
+            // Other elements that have the focus look the same.
+            let is_edited = fragment.node.is_some_and(|node| {
+                self.document.interaction().focused == Some(node)
+                    && self.document.element(node).is_some_and(|element| {
+                        let editable = element.attr("contenteditable");
+                        element.is_text_control()
+                            || editable.is_some_and(|value| !value.eq_ignore_ascii_case("false"))
+                    })
+            });
+            if at_start && !is_edited {
                 children = short;
             }
         }
-        children.iter().map(move |child| Placed { fragment: child, x, y, around })
+        // A fieldset neither clips nor scrolls its legend.
+        let outer = parent.around.held_by(fragment);
+        children.iter().map(move |child| {
+            let around = if fragment.is_legend(child) { outer } else { around };
+            Placed { fragment: child, x, y, around }
+        })
     }
 
     /// Where the children of a fragment are placed from, and what applies to them.
     fn inside(&mut self, parent: Placed<'a>) -> ([f32; 2], Around) {
         let Placed { fragment, x, y, mut around } = parent;
-        if let Some(clip) = fragment.clip() {
+        if !fragment.is_picture()
+            && let Some(clip) = fragment.clip()
+        {
             let rect = controls::text_clip(self.document, fragment, clip.rect);
             around.flow =
                 Some(self.clip(fragment, Part::Content, around.flow, rect.translate(x, y), clip.radii));
@@ -538,14 +636,8 @@ impl<'a> Painter<'a, '_> {
         {
             around.flow = Some(self.shift(fragment, Part::Scrolled, around.flow, scroller));
         }
-        if fragment.is_box() && fragment.style.contains_absolute() {
-            around.absolute = around.flow;
-            if fragment.style.contains_fixed() {
-                (around.fixed, around.holds_fixed) = (around.flow, true);
-            }
-        }
         let Rect { x, y, .. } = fragment.rect.translate(x, y);
-        ([x, y], around)
+        ([x, y], around.held_by(fragment))
     }
 
     /// Notes that something was painted that depends on more than its fragment,
@@ -560,7 +652,10 @@ impl<'a> Painter<'a, '_> {
         let children = &parent.fragment.children;
         let address = children.address().filter(|_| {
             // Then all that is inside has the same links.
-            self.parts.setting.is_some() && children.summary().is_simple && !parent.fragment.is_replaced()
+            self.parts.setting.is_some()
+                && children.summary().is_simple
+                && !parent.fragment.is_replaced()
+                && parent.fragment.legend().is_none()
         });
         let Some(address) = address else { return run(self) };
         let (at, Around { flow: link, .. }) = self.inside(parent);
@@ -704,22 +799,28 @@ impl<'a> Painter<'a, '_> {
         let start = self.list.items.len();
         let space = self.space;
         let mut backdrop = None;
+        let first_named = self.named.len();
+        let named = self.name(&placed, start, is_pinned);
+        let mut left_out = Vec::new();
         if is_pinned {
             self.enter(SpaceKind::Fixed, outer);
             self.list.items.push(DisplayItem::PushFixed);
             // That undoes all that is around it.
             self.use_link(placed.around.flow);
+            left_out.extend(0..self.list.items.len() - start);
         }
         // This one is part of the group around it.
         if style.blend_mode != BlendMode::Normal {
             self.blends = true;
+            left_out.push(self.list.items.len() - start);
             self.list.items.push(DisplayItem::PushBlend(style.blend_mode));
         }
         let rect = placed.fragment.rect.translate(placed.x, placed.y);
         let transform = self.movers.transform(placed.fragment);
         let live = self.live(placed.fragment, rect, transform);
         // It may well be turned later without another list.
-        let transform = transform.filter(|_| style.is_transformed() || live.is_some());
+        let transform = transform
+            .filter(|_| style.is_transformed() || live.is_some() || placed.fragment.depth().is_some());
         if let Some(live) = &live {
             self.list.items.push(DisplayItem::PushLive(LookPart::Opacity, live.clone()));
         } else if style.opacity < 1.0 {
@@ -728,6 +829,7 @@ impl<'a> Painter<'a, '_> {
         if let Some(transform) = transform {
             let transform = on_page(transform, [rect.x, rect.y]);
             let around = self.space;
+            left_out.push(self.list.items.len() - start);
             if let Some(live) = &live {
                 self.enter(SpaceKind::Live { around, live: live.clone() }, placed.around.flow);
                 self.list.items.push(DisplayItem::PushLive(LookPart::Transform, live.clone()));
@@ -737,6 +839,7 @@ impl<'a> Painter<'a, '_> {
             } else {
                 self.list.items.truncate(start);
                 self.drawings.retain(|drawing| drawing.items.end <= start);
+                self.named.truncate(first_named + usize::from(named.is_some()));
                 self.space = space;
                 self.pushed.truncate(pushed);
                 self.used = outer;
@@ -799,6 +902,9 @@ impl<'a> Painter<'a, '_> {
             let rect = sides(placed.fragment.rect.translate(placed.x, placed.y));
             spook_svg::push_filters(self.scene, origin, filters, style.color, rect, &mut self.list.items)
         });
+        if backdrop.is_some() {
+            left_out.push(self.list.items.len() - start);
+        }
         self.list.items.extend(backdrop);
         let groups = groups + filtered;
         let inside = self.list.items.len();
@@ -821,13 +927,29 @@ impl<'a> Painter<'a, '_> {
         let z = |placed: &Placed| placed.fragment.style.z_index.unwrap_or(0);
         // The sort is stable, so equals stay in tree order.
         layers.sort_by_key(z);
-        let below = layers.partition_point(|layer| z(layer) < 0);
-        self.decorate(placed);
+        let is_away = placed.fragment.is_away();
+        let mut behind = 0;
+        if style.keeps_depth() {
+            // How close something is comes first. Tiny differences are errors.
+            let steps = |depth: f32| (depth * 64.0).round() as i64;
+            let own = placed.fragment.depth().map_or(0, steps);
+            let of = |layer: &Placed| layer.fragment.depth().map_or(own, steps);
+            layers.sort_by_key(of);
+            behind = layers.partition_point(|layer| of(layer) < own);
+            self.paint_layers(&layers[..behind]);
+        }
+        let layers = &layers[behind..];
+        let below = layers.iter().take_while(|layer| z(layer) < 0).count();
+        if !is_away {
+            self.decorate(placed);
+        }
         self.paint_layers(&layers[..below]);
-        self.blocks(placed);
-        self.floats(placed);
-        self.inlines(placed);
-        self.paint_outlines();
+        if !is_away {
+            self.blocks(placed);
+            self.floats(placed);
+            self.inlines(placed);
+            self.paint_outlines();
+        }
         self.paint_layers(&layers[below..]);
         self.outlines = outlines;
 
@@ -854,10 +976,28 @@ impl<'a> Painter<'a, '_> {
             {
                 *items = items.start + added..items.end + added;
             }
+            for Named { items, .. } in &mut self.named[first_named + usize::from(named.is_some())..] {
+                *items = items.start + added..items.end + added;
+            }
             self.list.items.push(DisplayItem::Pop);
         }
         self.space = space;
         self.list.items.extend((0..groups).map(|_| DisplayItem::Pop));
+        if let Some(named) = named.and_then(|index| self.named.get_mut(index)) {
+            (named.items, named.left_out) = (start..self.list.items.len(), left_out);
+        }
+    }
+
+    /// Notes an element that view transitions can take a picture of, before any
+    /// that are inside of it. Returns which one it is.
+    fn name(&mut self, placed: &Placed<'a>, start: usize, is_pinned: bool) -> Option<usize> {
+        let Placed { fragment, x, y, .. } = placed;
+        let style = &fragment.style;
+        // Generated content belongs to the same element.
+        let node = fragment.node.filter(|_| style.generated.view_name.is_some() && !style.is_part)?;
+        let rect = sides(fragment.rect.translate(*x, *y));
+        self.named.push(Named { node, rect, is_pinned, items: start..start, left_out: Vec::new() });
+        Some(self.named.len() - 1)
     }
 
     /// The look of a box, if that changes often.
@@ -1175,7 +1315,7 @@ impl<'a> Painter<'a, '_> {
             // the full inset from the outer contour, as for a thicker border.
             let corners = match border {
                 Some(widths) if shadow.spread > 0.0 => radii.inset(widths.map(|w| w + shadow.spread)),
-                _ => grow_radii(edge_radii, [rect[2], rect[3]], spread),
+                _ => edge_radii.grown([spread; 4], [rect[2], rect[3]]),
             };
             let shape = ([x + shadow.offset[0], y + shadow.offset[1], width, height], corners);
             let (color, blur) = (shadow.color.unwrap_or(current), shadow.blur);
@@ -1232,7 +1372,7 @@ impl<'a> Painter<'a, '_> {
     /// Draws what an element shows in place of its children.
     fn picture(&mut self, placed: Placed<'a>, content: Rect, address: Option<&str>) {
         let Placed { fragment, around, .. } = placed;
-        let Some(node) = fragment.node.filter(|_| !fragment.style.skips_content()) else { return };
+        let Some(node) = fragment.node.filter(|_| !fragment.style.skips_picture()) else { return };
         if address.is_none() {
             match self.document.element(node) {
                 Some(element) if element.is_html("img") => {
@@ -1254,13 +1394,25 @@ impl<'a> Painter<'a, '_> {
                 let natural = image.natural_size().zoomed(fragment.style.scale);
                 backgrounds::object_area(&fragment.style, natural, content)
             };
-            let inside = object.x >= content.x
-                && object.y >= content.y
-                && object.x + object.width <= content.x + content.width
-                && object.y + object.height <= content.y + content.height;
-            let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
-                .radii(BoxArea::Content);
-            let inside = inside && radii == Radii::default();
+            // Others that can be pictures only have an `overflow` for when they are not.
+            let is_free = address.is_none()
+                && !self.document.element(node).is_some_and(|e| e.is_html("object") || e.is_html("embed"));
+            let clip = match is_free {
+                true => {
+                    fragment.clip().map(|clip| (sides(clip.rect.translate(placed.x, placed.y)), clip.radii))
+                }
+                false => {
+                    let areas = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) };
+                    Some((area, areas.radii(BoxArea::Content)))
+                }
+            };
+            let clip = clip.filter(|([x, y, width, height], radii)| {
+                let is_inside = object.x >= x - 0.01
+                    && object.y >= y - 0.01
+                    && object.x + object.width <= x + width + 0.01
+                    && object.y + object.height <= y + height + 0.01;
+                !is_inside || *radii != Radii::default()
+            });
             if matches!(image, Image::Film(..)) {
                 let picture = match fragment.style.object_fit {
                     // The rest of one that only shows in part is around that.
@@ -1268,24 +1420,30 @@ impl<'a> Painter<'a, '_> {
                     spook_css::image::ObjectFit::Contain => sides(object),
                     _ => area,
                 };
+                let radii = clip.map_or_else(Radii::default, |(_, radii)| radii);
                 film = Some(crate::deck::Film { picture, radii, viewport: self.viewport });
             }
-            if !inside {
-                items.push(DisplayItem::PushClip { rect: area, radii });
-            }
+            items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             image.draw_zoomed(sides(object), fragment.style.scale, items);
-            items.extend((!inside).then_some(DisplayItem::Pop));
-        } else if self.document.element(node).is_some_and(|e| e.is_html("iframe") || e.is_html("frame")) {
+            items.extend(clip.map(|_| DisplayItem::Pop));
+        } else if self
+            .document
+            .element(node)
+            .is_some_and(|e| e.is_html("iframe") || e.is_html("frame") || e.holds_document())
+        {
             let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
                 .radii(BoxArea::Content);
             let clip = DisplayItem::PushClip { rect: area, radii };
             items.extend([clip, DisplayItem::Embedded(node.to_bits(), area), DisplayItem::Pop]);
         } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
             // Nothing shows around one that is a whole document.
-            let clips = usize::from(self.scene.is_whole(node) || fragment.clip().is_some());
-            if clips > 0 {
-                items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
-            }
+            let clip = match self.scene.is_whole(node) {
+                true => Some((area, Radii::default())),
+                false => {
+                    fragment.clip().map(|clip| (sides(clip.rect.translate(placed.x, placed.y)), clip.radii))
+                }
+            };
+            items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             let start = items.len();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
             // Blending reaches out of this unless it is a group by itself.
@@ -1297,7 +1455,7 @@ impl<'a> Painter<'a, '_> {
                 self.strangers(placed, start);
             }
             let items = &mut self.list.items;
-            items.extend((0..clips).map(|_| DisplayItem::Pop));
+            items.extend(clip.map(|_| DisplayItem::Pop));
         }
         if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
             let items = &mut self.list.items;
@@ -1368,10 +1526,31 @@ impl<'a> Painter<'a, '_> {
                 self.list.items.push(DisplayItem::Rect { rect, radii, color });
             }
         }
-        if fragment.style.appearance {
+        if fragment.style.appearance || fragment.style.gauge != Gauge::None {
             self.note_odd();
             self.use_link(around.flow);
             controls::draw(self.document, node, rect, fragment, &mut self.list.items);
+        }
+    }
+
+    /// Draws all items from `start` on only around the legend of a fieldset.
+    fn leave_out(&mut self, gap: Rect, start: usize) {
+        let drawn = self.list.items.split_off(start);
+        if drawn.is_empty() {
+            return;
+        }
+        // On whole pixels, so that the parts fit together.
+        let [left, top] = [gap.x.round(), gap.y.round()];
+        let [right, bottom] = [(gap.x + gap.width).round(), (gap.y + gap.height).round()];
+        for rect in [
+            [-FAR, -FAR, left + FAR, 2.0 * FAR],
+            [right, -FAR, FAR - right, 2.0 * FAR],
+            [left, -FAR, right - left, top + FAR],
+            [left, bottom, right - left, FAR - bottom],
+        ] {
+            self.list.items.push(DisplayItem::PushClip { rect, radii: Radii::default() });
+            self.list.items.extend_from_slice(&drawn);
+            self.list.items.push(DisplayItem::Pop);
         }
     }
 
@@ -1399,13 +1578,17 @@ impl<'a> Painter<'a, '_> {
         // What is in an SVG element decides for itself.
         let is_svg = |node: &NodeId| fragment.is_replaced() && self.scene.svg(*node).is_some();
         let can_hit = |node: &NodeId| {
-            !style.is_inert() && (style.pointer_events != PointerEvents::None || is_svg(node))
+            // Between the cells of a table is only the table.
+            let is_row = style.display == Display::Row || style.display.is_row_group();
+            !style.is_inert() && !is_row && (style.pointer_events != PointerEvents::None || is_svg(node))
         };
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();
             use crate::hits::MarkerHit;
             let marker = if style.generated.is_marker_group {
                 Some(MarkerHit::Group(node))
+            } else if style.generated.is_default_summary {
+                Some(MarkerHit::Summary)
             } else {
                 style
                     .generated
@@ -1435,12 +1618,10 @@ impl<'a> Painter<'a, '_> {
                     rect.height + beyond.top + beyond.bottom,
                 ];
                 self.list.items.push(DisplayItem::PushClip { rect: clip, radii: Radii::default() });
-                self.decorate(Placed {
-                    fragment: whole,
-                    x: rect.x - cut.at[0],
-                    y: rect.y - cut.at[1],
-                    around,
-                });
+                let (x, y) = (rect.x - cut.at[0], rect.y - cut.at[1]);
+                self.gap = cut.legend.map(|legend| legend.gap.translate(x, y));
+                self.decorate(Placed { fragment: whole, x, y, around });
+                self.gap = None;
                 self.list.items.push(DisplayItem::Pop);
             }
             FragmentContent::Box | FragmentContent::Replaced { .. } => {
@@ -1450,7 +1631,12 @@ impl<'a> Painter<'a, '_> {
                         || canvas.cut.as_ref().is_some_and(|cut| std::ptr::eq(&*cut.whole, fragment))
                 };
                 let shown = !self.canvas.is_some_and(is_own);
-                let shadows = style.shadows.as_deref().unwrap_or_default();
+                // A part of a line without a height, which nobody sees.
+                let is_nothing = style.display == Display::Inline
+                    && !style.is_item
+                    && rect.width <= 0.0
+                    && rect.height <= 0.0;
+                let shadows = style.shadows.as_deref().filter(|_| !is_nothing).unwrap_or_default();
                 let areas = Areas { fragment, border_box: rect };
                 if !shadows.is_empty() {
                     self.use_link(around.flow);
@@ -1465,6 +1651,11 @@ impl<'a> Painter<'a, '_> {
                     self.use_link(around.flow);
                     self.shadows(&areas, radii, shadows, Some(widths));
                 }
+                let gap = self.gap.take().filter(|gap| gap.width > 0.0);
+                if gap.is_some() {
+                    self.use_link(around.flow);
+                }
+                let border = self.list.items.len();
                 let mut has_picture = false;
                 if let Some(image) = &style.border_image
                     && image.source != image::Image::None
@@ -1474,7 +1665,7 @@ impl<'a> Painter<'a, '_> {
                     let image = (&**image, style.turns_pictures());
                     has_picture = border_images::draw(image, style.scale, rect, widths, self.pictures, items);
                 }
-                if !has_picture && widths.iter().any(|w| *w > 0.0) {
+                if !has_picture && !is_nothing && widths.iter().any(|w| *w > 0.0) {
                     self.use_link(around.flow);
                     self.list.items.push(DisplayItem::Border {
                         rect: area,
@@ -1484,13 +1675,18 @@ impl<'a> Painter<'a, '_> {
                         styles: [styles.top, styles.right, styles.bottom, styles.left],
                     });
                 }
+                if let Some(gap) = gap {
+                    self.leave_out(gap, border);
+                }
                 self.control(placed, rect);
-                if let Some(outline) = style.outline.as_deref().filter(|o| o.style != BorderStyle::None) {
+                if let Some(outline) =
+                    style.outline.as_deref().filter(|o| o.style != BorderStyle::None && !is_nothing)
+                {
                     // In each direction, not further in than the middle.
                     let [x, y] =
                         [rect.width, rect.height].map(|size| outline.offset.max(-size / 2.0) + outline.width);
                     // The inner edge goes along the corners of the box.
-                    let inner = grow_radii(radii, [rect.width, rect.height], outline.offset);
+                    let inner = radii.grown([outline.offset; 4], [rect.width, rect.height]);
                     let radii = inner.inset([-outline.width; 4]);
                     let item = DisplayItem::Border {
                         rect: [area[0] - x, area[1] - y, area[2] + 2.0 * x, area[3] + 2.0 * y],
@@ -1529,27 +1725,38 @@ impl<'a> Painter<'a, '_> {
                 let centers = mark
                     .map(|_| emphasis_centers(self.fonts, style, text, *rtl, rect.width))
                     .unwrap_or_default();
-                let draw_marks = |items: &mut Vec<DisplayItem>, shadow: Option<&Shadow>| {
+                let draw_marks = |items: &mut Vec<DisplayItem>,
+                                  shadow: Option<&Shadow>,
+                                  inks: &[InkPart],
+                                  [from, to]: [f32; 2]| {
                     let Some(mark) = mark else { return };
                     let [dx, dy] = shadow.map_or([0.0; 2], |shadow| shadow.offset);
                     let color = match shadow {
                         Some(shadow) => shadow.color,
                         None => style.text.emphasis_color,
                     };
-                    items.extend(centers.iter().map(|center| DisplayItem::Text {
+                    // A mark belongs to one letter, so it has one color.
+                    let ink = |center: f32| {
+                        inks.iter()
+                            .find(|(from, to, _)| (*from..*to).contains(&center))
+                            .and_then(|part| part.2)
+                    };
+                    let centers = centers.iter().filter(|center| (from..to).contains(*center));
+                    items.extend(centers.map(|center| DisplayItem::Text {
                         shaped: mark.shaped.clone(),
                         origin: [rect.x + center - mark.shaped.width / 2.0 + dx, baseline + mark.y + dy],
                         size: mark.size,
-                        color: color.unwrap_or(style.color),
+                        color: ink(*center).or(color).unwrap_or(style.color),
                         blur: shadow.map(|shadow| shadow.blur),
                     }));
                 };
+                let everywhere = [f32::NEG_INFINITY, f32::INFINITY];
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
                     let shadow = &seen_from(style.writing, *shadow);
                     self.text_lines(below, across, &run, Some(shadow));
                     self.text_lines(overlines, across, &run, Some(shadow));
                     self.text_lines(above, across, &run, Some(shadow));
-                    draw_marks(&mut self.list.items, Some(shadow));
+                    draw_marks(&mut self.list.items, Some(shadow), &[], everywhere);
                     self.list.items.push(DisplayItem::Text {
                         shaped: shaped.clone(),
                         origin: [rect.x + shadow.offset[0], baseline + shadow.offset[1]],
@@ -1565,9 +1772,68 @@ impl<'a> Painter<'a, '_> {
                     [rect.x + mark.from, top, mark.to - mark.from, height]
                 };
                 let custom = self.selected.map_or(&[][..], |selected| selected.custom(fragment));
-                for mark in custom.iter().filter(|mark| mark.background.a != 0) {
-                    let rect = area(mark);
-                    self.list.items.push(DisplayItem::Rect { rect, radii, color: mark.background });
+                let selected = self.selected.and_then(|selected| selected.mark(fragment));
+                // Selection is the topmost of the layers.
+                let layers: Vec<Mark> = custom.iter().copied().chain(selected).collect();
+                let colors = colors_below(&layers);
+                let backdrop = |items: &mut Vec<DisplayItem>, index: usize| {
+                    let mark = &layers[index];
+                    let parts = colors.get(index).filter(|_| mark.background_follows);
+                    let Some(parts) = parts.filter(|parts| !parts.is_empty()) else {
+                        items.push(DisplayItem::Rect { rect: area(mark), radii, color: mark.background });
+                        return;
+                    };
+                    items.extend(parts.iter().map(|&(from, to, ink)| DisplayItem::Rect {
+                        rect: area(&Mark { from, to, ..*mark }),
+                        radii,
+                        color: ink.unwrap_or(mark.background),
+                    }));
+                };
+                let decorations = self.selected.map_or(&[][..], |s| s.decorations.as_slice());
+                let shadows = self.selected.map_or(&[][..], |s| s.shadows.as_slice());
+                // The shadows of one layer fall from its letters and all lines
+                // on them, as they do for an element. The next layer covers them.
+                let cast = |painter: &mut Self, marks: Range<usize>| {
+                    let Some((list, ink)) = layers[marks.start].shadow.map(|id| &shadows[id]) else { return };
+                    for shadow in list.iter().rev() {
+                        let shadow = seen_from(style.writing, *shadow);
+                        for index in marks.clone() {
+                            let mark = &layers[index];
+                            let whole = [(mark.from, mark.to, None)];
+                            let follows = mark.shadow_follows && shadow.color.is_none();
+                            let parts = colors.get(index).filter(|parts| follows && !parts.is_empty());
+                            for &(from, to, below_it) in parts.map_or(&whole[..], Vec::as_slice) {
+                                let color = shadow.color.or(below_it).unwrap_or(*ink);
+                                let shadow = Shadow { color: Some(color), ..shadow };
+                                let span = [rect.x + from, to - from];
+                                for lines in [below, overlines, above] {
+                                    painter.text_lines(lines, span, &run, Some(&shadow));
+                                }
+                                if let Some(id) = mark.decoration {
+                                    let TextLines { below, overlines, above, .. } = &decorations[id];
+                                    for lines in [below, overlines, above] {
+                                        painter.text_lines(lines, span, &run, Some(&shadow));
+                                    }
+                                }
+                                let items = &mut painter.list.items;
+                                draw_marks(items, Some(&shadow), &[], [from, to]);
+                                let covers_all = from <= 0.0 && to >= rect.width;
+                                let clusters = (!covers_all)
+                                    .then(|| painter.fonts.clusters(&style.font(), text, Some(*rtl)));
+                                letters_shadow(items, &run, clusters.as_deref(), [from, to], &shadow, color);
+                            }
+                        }
+                    }
+                };
+                let mut first = 0;
+                for layer in custom.chunk_by(|a, b| a.shadow.is_some() && a.shadow == b.shadow) {
+                    for (index, mark) in (first..).zip(layer) {
+                        if mark.background.a != 0 || mark.background_follows {
+                            backdrop(&mut self.list.items, index);
+                        }
+                    }
+                    cast(self, first..first + layer.len());
+                    first += layer.len();
                 }
                 let marked =
                     |mark: &find::Mark| [rect.x + mark.from, rect.y, mark.to - mark.from, rect.height];
@@ -1576,18 +1842,11 @@ impl<'a> Painter<'a, '_> {
                     radii,
                     color: if mark.is_active { find::ACTIVE } else { find::MARK },
                 }));
-                let selected = self.selected.and_then(|selected| selected.mark(fragment));
+                if selected.is_some() {
+                    backdrop(&mut self.list.items, custom.len());
+                    cast(self, custom.len()..layers.len());
+                }
                 let selected = selected.map(|mark| (area(&mark), mark));
-                self.list.items.extend(selected.map(|(rect, mark)| DisplayItem::Rect {
-                    rect,
-                    radii,
-                    color: mark.background,
-                }));
-                let decorations = self.selected.map_or(&[][..], |s| s.decorations.as_slice());
-                // Selection is the topmost of the layers.
-                let layers: Vec<Mark> =
-                    custom.iter().copied().chain(selected.map(|(_, mark)| mark)).collect();
-                let colors = decoration_colors(&layers);
                 let recolored = own_line_colors(&layers, rect.width);
                 // The lines of the text itself have the ink of the top layer.
                 let own_lines = |painter: &mut Self, lines: &[TextLine]| {
@@ -1611,7 +1870,9 @@ impl<'a> Painter<'a, '_> {
                         let Some(id) = mark.decoration else { continue };
                         let span = [rect.x + mark.from, mark.to - mark.from];
                         let lines = group(&decorations[id]);
-                        let Some(parts) = colors.get(index).filter(|parts| !parts.is_empty()) else {
+                        let Some(parts) =
+                            colors.get(index).filter(|parts| mark.follows_ink && !parts.is_empty())
+                        else {
                             painter.text_lines(lines, span, &run, None);
                             continue;
                         };
@@ -1687,7 +1948,7 @@ impl<'a> Painter<'a, '_> {
                         DisplayItem::Pop,
                     ]);
                 }
-                draw_marks(&mut self.list.items, None);
+                draw_marks(&mut self.list.items, None, &recolored, everywhere);
                 own_lines(self, above);
                 decorate(self, |lines| &lines.above);
                 self.list.items.extend(turn.map(|_| DisplayItem::Pop));
@@ -1699,7 +1960,7 @@ impl<'a> Painter<'a, '_> {
                 }
                 self.use_link(around.flow);
                 let (radii, color) = (Radii::default(), style.background_paint());
-                let areas = whole_box(placed, &[], false);
+                let areas = whole_box(&placed, &[], false);
                 for cell in cells.iter() {
                     let cell = sides(cell.translate(rect.x, rect.y));
                     self.list.items.push(DisplayItem::Rect { rect: cell, radii, color });
@@ -1809,25 +2070,26 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
 
 /// A highlight's currentColor sees only ink below that layer. For each layer
 /// that follows it, the parts of its span with the ink there, if any. Nothing
-/// for the others, whose lines have one color.
-fn decoration_colors(custom: &[Mark]) -> Vec<Vec<(f32, f32, Option<Color>)>> {
-    if !custom.iter().any(|mark| mark.follows_ink) || !custom.iter().any(|mark| mark.ink.is_some()) {
+/// for the others, whose background, lines and shadows have one color each.
+fn colors_below(custom: &[Mark]) -> Vec<Vec<InkPart>> {
+    let follows = |mark: &Mark| mark.follows_ink || mark.background_follows || mark.shadow_follows;
+    if !custom.iter().any(follows) || !custom.iter().any(|mark| mark.ink.is_some()) {
         return Vec::new();
     }
     let mut colors = vec![Vec::new(); custom.len()];
     let mut edges = Vec::new();
     for (index, mark) in custom.iter().enumerate() {
-        if mark.from < mark.to && (mark.ink.is_some() || mark.follows_ink) {
+        if mark.from < mark.to && (mark.ink.is_some() || follows(mark)) {
             edges.extend([(mark.from, index, true), (mark.to, index, false)]);
         }
     }
     edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut inks = BTreeSet::<usize>::new();
-    let mut lines = BTreeSet::<usize>::new();
+    let mut followers = BTreeSet::<usize>::new();
     let mut from = 0.0;
     for (at, index, starts) in edges {
         if at > from {
-            for &layer in &lines {
+            for &layer in &followers {
                 let ink = inks.range(..layer).next_back().and_then(|&lower| custom[lower].ink);
                 let parts = &mut colors[layer];
                 match parts.last_mut() {
@@ -1840,21 +2102,25 @@ fn decoration_colors(custom: &[Mark]) -> Vec<Vec<(f32, f32, Option<Color>)>> {
             if custom[index].ink.is_some() {
                 inks.insert(index);
             }
-            if custom[index].follows_ink {
-                lines.insert(index);
+            if follows(&custom[index]) {
+                followers.insert(index);
             }
         } else {
             inks.remove(&index);
-            lines.remove(&index);
+            followers.remove(&index);
         }
         from = at;
     }
     colors
 }
 
-/// The parts of a text whose own lines have the ink of a highlight, and those
-/// between them, where the lines keep their colors. Nothing if all do.
-fn own_line_colors(layers: &[Mark], width: f32) -> Vec<(f32, f32, Option<Color>)> {
+/// From where to where along a text a highlight gives it an ink, if one does.
+type InkPart = (f32, f32, Option<Color>);
+
+/// The parts of a text whose own lines and emphasis marks have the ink of a
+/// highlight, and those between them, where they keep their colors. Nothing
+/// if all do.
+fn own_line_colors(layers: &[Mark], width: f32) -> Vec<InkPart> {
     if !layers.iter().any(|mark| matches!(mark.own_lines, OwnLines::Ink(_)) && mark.from < mark.to) {
         return Vec::new();
     }
@@ -1954,6 +2220,71 @@ fn text_fill(
     span(from, rect.width, color);
 }
 
+/// The shadow of the letters between two places along a text, or of all without
+/// `clusters`. Only their own glyphs are blurred, so that the soft edges are
+/// whole and nothing comes from the letters around them.
+fn letters_shadow(
+    items: &mut Vec<DisplayItem>,
+    run: &TextRun,
+    clusters: Option<&Clustered>,
+    [from, to]: [f32; 2],
+    shadow: &Shadow,
+    color: Color,
+) {
+    let [dx, dy] = shadow.offset;
+    let text = |shaped| DisplayItem::Text {
+        shaped,
+        origin: [run.origin[0] + dx, run.origin[1] + dy],
+        size: run.size,
+        color,
+        blur: Some(shadow.blur),
+    };
+    let Some((shaped, clusters)) = clusters else {
+        items.push(text(run.shaped.clone()));
+        return;
+    };
+    // Places come from sums that can differ in the last bits.
+    const NEAR: f32 = 0.01;
+    let first = clusters.partition_point(|own| own.right <= from + NEAR);
+    let last = clusters.partition_point(|own| own.left < to - NEAR);
+    let (Some(start), Some(end)) = (clusters.get(first), clusters[..last].last()) else { return };
+    // There is a cluster for each glyph, in the same order.
+    let mut index = 0;
+    let runs = shaped.runs.iter().filter_map(|run| {
+        let begin = index;
+        index += run.glyphs.len();
+        let range = first.clamp(begin, index) - begin..last.clamp(begin, index) - begin;
+        let glyphs = run.glyphs.get(range)?.to_vec();
+        (!glyphs.is_empty()).then_some(GlyphRun { glyphs, ..*run })
+    });
+    let runs: Vec<_> = runs.collect();
+    if runs.is_empty() {
+        return;
+    }
+    let part = ShapedText {
+        text: shaped.text.clone(),
+        is_thin: shaped.is_thin,
+        width: shaped.width,
+        fallback: shaped.fallback,
+        tall: shaped.tall,
+        runs,
+        ..ShapedText::default()
+    };
+    // Only a part of a ligature has to be cut out.
+    let (cuts_start, cuts_end) = (start.left < from - NEAR, end.right > to + NEAR);
+    let is_cut = cuts_start || cuts_end;
+    if is_cut {
+        let reach = shaped.tall.max(2.0 * run.size) + 2.0 * shadow.blur;
+        let left = if cuts_start { from } else { from - reach };
+        let right = if cuts_end { to } else { to + reach };
+        let [x, y] = [run.origin[0] + dx, run.origin[1] + dy];
+        let rect = [x + left, y - reach, right - left, 2.0 * reach];
+        items.push(DisplayItem::PushClip { rect, radii: Radii::default() });
+    }
+    items.push(text(Arc::new(part)));
+    items.extend(is_cut.then_some(DisplayItem::Pop));
+}
+
 /// The way from a line to the page, if it is vertical. The rectangle is that of
 /// some text on it.
 fn text_turn(writing: WritingMode, rect: Rect) -> Option<[f32; 6]> {
@@ -2020,24 +2351,4 @@ fn sides(rect: Rect) -> [f32; 4] {
 
 fn grow([x, y, width, height]: [f32; 4], by: f32) -> [f32; 4] {
     [x - by, y - by, (width + 2.0 * by).max(0.0), (height + 2.0 * by).max(0.0)]
-}
-
-/// Corners of something `by` further out. Sharp ones stay sharp, and nearly
-/// sharp ones change little: <https://drafts.csswg.org/css-backgrounds/#shadow-shape>
-fn grow_radii(radii: Radii, size: [f32; 2], by: f32) -> Radii {
-    let lengths = radii.lengths.map(|[x, y]| {
-        if x <= 0.0 || y <= 0.0 {
-            return [0.0; 2];
-        }
-        // How much of the box is part of the corners.
-        let coverage = 2.0 * (x / size[0]).min(y / size[1]);
-        [x, y].map(|radius| {
-            if by <= 0.0 || radius > by || coverage > 1.0 {
-                return (radius + by).max(0.0);
-            }
-            let sharpness = (1.0 - radius / by).powi(3) * (1.0 - coverage.powi(3));
-            radius + by * (1.0 - sharpness)
-        })
-    });
-    Radii { lengths, ..radii }
 }

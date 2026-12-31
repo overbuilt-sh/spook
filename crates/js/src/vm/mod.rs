@@ -37,7 +37,7 @@ pub(crate) use error::{ErrorKind, with_title};
 pub(crate) use eval::DynamicFunction;
 pub(crate) use iterator::IteratorRecord;
 pub(crate) use jobs::Job;
-pub use module::ModuleId;
+pub use module::{ModuleGraph, ModuleId};
 pub(crate) use names::Names;
 pub(crate) use object::{Descriptor, PreferredType};
 pub(crate) use operator::{power, wrap_bigint};
@@ -180,7 +180,9 @@ pub struct Vm {
     /// That exception, only to compare it, as nothing keeps it.
     pub(crate) last_thrown: Option<Value>,
     /// Rejected promises that nobody handles, until reported.
-    pub(crate) rejections: Vec<ObjectId>,
+    pub(crate) rejections: Vec<(ObjectId, u32)>,
+    /// Those that were reported, which this does not keep.
+    pub(crate) reported: Vec<(ObjectId, u32)>,
     pub(crate) hooks: Box<dyn Hooks>,
     /// Whatever the host wants its native functions to reach.
     pub(crate) host_data: Option<Box<dyn Any>>,
@@ -236,6 +238,7 @@ impl Vm {
             thrown_at: None,
             last_thrown: None,
             rejections: Vec::new(),
+            reported: Vec::new(),
             hooks,
             host_data: None,
             code_guard: None,
@@ -478,7 +481,7 @@ impl Vm {
             });
             job_contexts.iter().flatten().for_each(|id| m.object(*id));
             persistent.iter().flatten().for_each(|v| m.value(*v));
-            rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
+            rejections.iter().map(|(p, _)| p).chain(joining.iter()).for_each(|p| m.object(*p));
             waiters.iter().for_each(|w| m.object(w.promise));
             hooks.trace_roots(&mut crate::host::Tracer(m));
             new_code.iter().for_each(|code| m.code(code));
@@ -486,6 +489,7 @@ impl Vm {
         new_code.clear();
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
+        self.reported.retain(|(promise, _)| objects.contains(*promise));
         // Large things that change all the time must not be looked at too often.
         self.collect_at = YOUNG.max(looked_at / 2);
     }
@@ -527,7 +531,7 @@ impl Vm {
             });
             job_contexts.iter().flatten().for_each(|id| m.object(*id));
             persistent.iter().flatten().for_each(|v| m.value(*v));
-            rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
+            rejections.iter().map(|(p, _)| p).chain(joining.iter()).for_each(|p| m.object(*p));
             waiters.iter().for_each(|w| m.object(w.promise));
             names.all().into_iter().for_each(|n| m.atom(n));
             hooks.trace_roots(&mut crate::host::Tracer(m));
@@ -554,6 +558,7 @@ impl Vm {
         self.stores.clear();
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
+        self.reported.retain(|(promise, _)| objects.contains(*promise));
         self.collect_at = YOUNG;
         self.collect_fully_at = self.heap.live + MIN_COLLECT.max(self.heap.live / 2);
         for registry in registries {

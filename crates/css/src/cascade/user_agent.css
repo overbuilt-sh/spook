@@ -7,7 +7,7 @@ html, body, address, article, aside, blockquote, center, details, dialog, dd, di
 fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend,
 main, menu, nav, ol, p, pre, listing, plaintext, xmp, search, section, summary, ul, optgroup, option { display: block }
 
-table { display: table; box-sizing: border-box; border-spacing: 2px; text-indent: 0 }
+table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: 0 }
 caption { display: table-caption }
 thead { display: table-header-group; vertical-align: middle; border-color: inherit }
 tbody { display: table-row-group; vertical-align: middle; border-color: inherit }
@@ -19,9 +19,11 @@ colgroup { display: table-column-group }
 col { display: table-column }
 
 
-area, base, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
 source, track, audio:not([controls]),
-[hidden], input[type="hidden" i] { display: none }
+[hidden]:not([hidden="until-found" i]) { display: none }
+input[type="hidden" i] { display: none !important }
+[hidden="until-found" i] { content-visibility: hidden }
 /* Some pages have it cover everything, as it only shows without scripts. */
 noscript { display: none !important }
 
@@ -31,7 +33,7 @@ blockquote, figure { margin-inline: 40px }
 dd { margin-inline-start: 40px }
 ul, ol, menu { padding-inline-start: 40px }
 ul ul, ul ol, ol ul, ol ol { margin-block: 0 }
-li { display: list-item }
+li { display: list-item; text-align: match-parent }
 li::marker { unicode-bidi: isolate; font-variant-numeric: tabular-nums; text-transform: none }
 ul, menu { list-style-type: disc }
 ol { list-style-type: decimal }
@@ -44,14 +46,17 @@ h3 { font-size: 1.17em; margin-block: 1em }
 h4 { margin-block: 1.33em }
 h5 { font-size: .83em; margin-block: 1.67em }
 h6 { font-size: .67em; margin-block: 2.33em }
-h1, h2, h3, h4, h5, h6, b, strong, th { font-weight: bold }
+h1, h2, h3, h4, h5, h6, th { font-weight: bold }
+b, strong { font-weight: bolder }
 
 i, em, cite, var, dfn, address { font-style: italic }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 abbr[title], acronym[title] { text-decoration: dotted underline }
 a:link { color: LinkText; text-decoration: underline }
-code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
+a:link:active { color: ActiveText }
+a:link, area:link { cursor: pointer }
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace; text-autospace: no-autospace }
 pre, listing, plaintext, xmp { white-space: pre }
 small { font-size: smaller }
 big { font-size: larger }
@@ -62,7 +67,8 @@ q::before { content: open-quote }
 q::after { content: close-quote }
 mark { background-color: yellow; color: black }
 center { text-align: -webkit-center }
-caption, th { text-align: center }
+caption { text-align: center }
+th { text-align: -internal-center }
 
 [dir]:dir(ltr), bdi:dir(ltr), input[type="tel" i]:dir(ltr) { direction: ltr }
 [dir]:dir(rtl), bdi:dir(rtl) { direction: rtl }
@@ -76,36 +82,54 @@ bdo, bdo[dir="ltr" i], bdo[dir="rtl" i] { unicode-bidi: isolate-override }
 input[dir="auto" i], textarea[dir="auto" i], pre[dir="auto" i] { unicode-bidi: plaintext }
 img, iframe, object, embed, video, canvas { display: inline-block }
 iframe { border: 2px inset }
-video { overflow: hidden }
+img, iframe, video, canvas { overflow: clip; overflow-clip-margin: content-box }
+progress, meter {
+  display: inline-block; box-sizing: border-box; inline-size: 10em; block-size: 1em; vertical-align: -.2em
+}
+meter { inline-size: 5em }
 nobr { white-space: nowrap }
-hr { border: 1px solid gray; margin-block: .5em; color: gray }
+hr { border: 1px inset; margin-block: .5em; margin-inline: auto; color: gray; overflow: hidden }
+fieldset {
+  margin-inline: 2px; border: groove 2px ThreeDFace; padding-block: .35em .625em; padding-inline: .75em;
+  min-inline-size: min-content
+}
+legend { padding-inline: 2px }
+legend[align="left" i] { justify-self: left }
+legend[align="center" i] { justify-self: center }
+legend[align="right" i] { justify-self: right }
 
 button, input, select, textarea {
   display: inline-block; font-size: 13.333px; font-family: system-ui; font-weight: 400;
   font-style: normal; line-height: normal; letter-spacing: normal; word-spacing: normal;
   text-transform: none; text-indent: 0; text-shadow: none; color: FieldText; cursor: default;
-  border: 1px solid ButtonBorder; border-radius: 4px; padding: 2px 6px; background-color: Field;
-  text-align: start; min-height: 1.3em; overflow: clip
+  border: 1px solid ButtonBorder; border-radius: 4px; padding-block: 2px; padding-inline: 6px;
+  background-color: Field; text-align: start; min-block-size: 1.3em; overflow: clip
 }
 input { white-space: pre; cursor: text }
-textarea { white-space: pre-wrap; font-family: monospace; height: 2lh; cursor: text }
-select { box-sizing: border-box; padding-right: 20px; white-space: pre }
+textarea { white-space: pre-wrap; font-family: monospace; block-size: 2lh; cursor: text }
+select { box-sizing: border-box; padding-inline-end: 20px; white-space: pre }
+select selectedcontent > option:not(:checked) { display: none }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #a0a0a0) }
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
   background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default
 }
 button, input, select, textarea, meter, progress { appearance: auto }
 button { overflow: visible }
-input[type="color" i] { width: 130px }
+input[type="color" i] {
+  box-sizing: border-box; inline-size: 50px; block-size: 27px; padding: 3px; background-color: ButtonFace;
+  cursor: default
+}
 input[type="range" i] {
-  min-height: 0; padding: 0; margin: 2px; border: none;
+  min-block-size: 0; padding: 0; margin: 2px; border: none;
   border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default;
   overflow: visible
 }
-input[type="file" i] { border: none; padding: 0; cursor: default }
-input[type="image" i] { border: none; padding: 0 }
+input[type="file" i] {
+  inline-size: 253px; border: none; padding: 0; cursor: default; text-overflow: ellipsis
+}
+input[type="image" i] { border: none; padding: 0; overflow-clip-margin: content-box }
 input[type="checkbox" i], input[type="radio" i] {
-  min-height: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;
+  width: 13px; height: 13px; min-block-size: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;
   border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default
 }
 input[type="radio" i] { margin: 3px 3px 0 5px }
@@ -130,8 +154,13 @@ table[rules="rows" i] > tfoot > tr { border-block: 1px solid }
 
 fieldset, input, select, textarea { line-clamp: none !important }
 
-/* Pages that style the contents do not open it. */
-details:not([open]) > :not(summary:first-of-type) { display: none !important }
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-details-and-summary-elements */
+details > summary:first-of-type {
+  display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside
+}
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
+details::details-content { display: block; content-visibility: hidden }
+details[open]::details-content { content-visibility: visible }
 dialog:not([open]) { display: none }
 
 dialog {

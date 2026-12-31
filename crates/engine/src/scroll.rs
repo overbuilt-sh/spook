@@ -96,13 +96,28 @@ impl Links {
         if let Some(scroller) = tree.scroller(fragment) {
             links.flow.mover = Some(scroller);
         }
+        links.held_by(fragment)
+    }
+
+    /// The same for one child, given what is `around` the box. The legend of a
+    /// fieldset does not scroll with the others.
+    pub fn of_child(self, around: Self, fragment: &Fragment, own: Link, child: &Fragment) -> Self {
+        if !fragment.is_legend(child) {
+            return self;
+        }
+        let around = if fragment.style.is_on_top { Self::default() } else { around };
+        Self { flow: own, ..around }.held_by(fragment)
+    }
+
+    /// Whatever moves the content of a box also moves what is positioned in it.
+    fn held_by(mut self, fragment: &Fragment) -> Self {
         if fragment.is_box() && fragment.style.contains_absolute() {
-            links.absolute = links.flow;
+            self.absolute = self.flow;
             if fragment.style.contains_fixed() {
-                links.fixed = links.flow;
+                self.fixed = self.flow;
             }
         }
-        links
+        self
     }
 }
 
@@ -188,6 +203,7 @@ pub enum Kind {
 pub struct Scroller {
     /// The padding box. This and other places are as if nothing had a transform.
     pub port: Rect,
+    padding: Edges<f32>,
     /// The least and greatest offsets, across and down.
     pub range: [[f32; 2]; 2],
     pub overflow: [Overflow; 2],
@@ -222,6 +238,10 @@ pub struct Sticky {
     table_start: Option<u32>,
     /// How far from the edges it wants to be at least.
     insets: Edges<Option<f32>>,
+    /// Where it wants to be: what scrolls without its padding.
+    port: Rect,
+    /// Whether the right edge matters more if there is no room for both.
+    rtl: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -315,6 +335,7 @@ struct Around {
     /// The table grid and the first mover belonging to its contents.
     table: Option<(Rect, u32)>,
     linear: [f32; 4],
+    rtl: bool,
 }
 
 impl Tree {
@@ -330,7 +351,7 @@ impl Tree {
         let mut tree = Self { window: [width, height], anchors, ..Self::default() };
         let Some(root) = &layout.root else { return tree };
         let content = Rect { x: 0.0, y: 0.0, width, height: layout.height };
-        let around = Around { content, fills: None, table: None, linear: [1.0, 0.0, 0.0, 1.0] };
+        let around = Around { content, fills: None, table: None, linear: [1.0, 0.0, 0.0, 1.0], rtl: false };
         let reach = tree.walk(document, root, [0.0; 2], Links::default(), around);
         let [flow, absolute, _] = reach.snaps;
         let [left, _, right, _] = join(join(reach.flow, reach.absolute), tree.top.unwrap_or(NOTHING));
@@ -424,7 +445,9 @@ impl Tree {
             self.scrollers.insert(address(fragment), index);
             let overflow = [style.overflow_x, style.overflow_y];
             let overscroll = style.scroll.overscroll;
-            let scroller = Scroller { port, range: [[0.0; 2]; 2], overflow, overscroll, snaps: None };
+            let padding = style.padding.map(|length| length.resolve(around.content.width));
+            let range = [[0.0; 2]; 2];
+            let scroller = Scroller { port, padding, range, overflow, overscroll, snaps: None };
             self.add(fragment, own, around.linear, Kind::Scroller(scroller));
             index
         });
@@ -434,6 +457,7 @@ impl Tree {
             let padding = |length: &LengthPercentage| length.resolve(around.content.width);
             let Edges { top, right, bottom, left } = style.padding.map(padding);
             around.fills = scroller;
+            around.rtl = style.rtl;
             around.content = Rect {
                 x: port.x + left,
                 y: port.y + top,
@@ -446,7 +470,7 @@ impl Tree {
         }
 
         let inside = links.inside(self, fragment, own);
-        let mut content = NOTHING;
+        let (mut content, mut legend) = (NOTHING, NOTHING);
         let mut reach = Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING, snaps: Default::default() };
         let mut areas = Vec::new();
         let (absolute, fixed) = (style.contains_absolute(), style.contains_fixed());
@@ -461,7 +485,7 @@ impl Tree {
             };
             if ends.is_some_and(is_beyond) { NOTHING } else { shown }
         };
-        let is_simple = fragment.children.summary().is_simple;
+        let is_simple = fragment.children.summary().is_simple && fragment.legend().is_none();
         if is_simple {
             let [left, top, right, bottom] = fragment.children.summary().reach;
             content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
@@ -470,8 +494,13 @@ impl Tree {
             }
         }
         for child in fragment.children.iter().filter(|_| !is_simple) {
-            let inner = self.walk(document, child, [rect.x, rect.y], inside, around);
-            content = join(content, reachable(inner.flow));
+            let own_links = inside.of_child(links, fragment, own, child);
+            let inner = self.walk(document, child, [rect.x, rect.y], own_links, around);
+            if fragment.is_legend(child) {
+                legend = inner.flow;
+            } else {
+                content = join(content, reachable(inner.flow));
+            }
             let [flow, absolutes, fixeds] = inner.snaps;
             areas.extend(flow);
             if is_box && absolute { &mut areas } else { &mut reach.snaps[1] }.extend(absolutes);
@@ -507,6 +536,9 @@ impl Tree {
             }
         } else if !style.is_layout_contained() {
             shown = join(shown, content);
+        }
+        if !style.is_layout_contained() {
+            shown = join(shown, legend);
         }
         areas.extend(Area::new(fragment.node, &style.scroll, bounds(rect)));
         if let Some([a, b, c, d, e, f]) = transform {
@@ -563,7 +595,13 @@ impl Tree {
 
     fn new_sticky(&self, fragment: &Fragment, rect: Rect, link: Link, around: Around) -> Sticky {
         let style = &fragment.style;
-        let port = self.port(self.scroller_around(link.mover));
+        let scroller = self.scroller_around(link.mover);
+        let mut port = self.port(scroller);
+        if let Some(Scroller { padding, .. }) = scroller.and_then(|index| self.scroller_at(index)) {
+            (port.x, port.y) = (port.x + padding.left, port.y + padding.top);
+            port.width = (port.width - padding.left - padding.right).max(0.0);
+            port.height = (port.height - padding.top - padding.bottom).max(0.0);
+        }
         let width = around.content.width;
         // Margins do not apply to internal table boxes (CSS 2 §8.3).
         let margin = if style.display.is_table_part() && style.display != Display::Caption {
@@ -580,13 +618,11 @@ impl Tree {
         };
         let (mut inside, mut fills) = (around.content, around.fills);
         let mut table_start = None;
-        if let Some(area) = fragment.scrolling.as_ref().and_then(|scrolling| scrolling.area) {
-            (inside, fills) = (area.translate(rect.x, rect.y), None);
-        } else if let Some((table, first)) = around.table.filter(|_| style.display.is_table_part()) {
+        if let Some((table, first)) = around.table.filter(|_| style.display.is_table_part()) {
             (inside, fills) = (table, None);
             table_start = Some(first);
         }
-        Sticky { rect, margin, inside, fills, table_start, insets }
+        Sticky { rect, margin, inside, fills, table_start, insets, port, rtl: around.rtl }
     }
 
     /// The box that scrolls the content of a mover, itself included.
@@ -602,7 +638,7 @@ impl Tree {
     }
 
     /// Where a box shows its content, or the window for the page.
-    fn port(&self, scroller: Option<u32>) -> Rect {
+    pub fn port(&self, scroller: Option<u32>) -> Rect {
         match scroller.map(|index| &self.movers[index as usize].kind) {
             Some(Kind::Scroller(scroller)) => scroller.port,
             _ => Rect { x: 0.0, y: 0.0, width: self.window[0], height: self.window[1] },
@@ -850,7 +886,6 @@ impl Tree {
     /// `shifts` has at least those of everything around it.
     fn stuck(&self, sticky: &Sticky, link: Link, page: [f32; 2], shifts: &[[f32; 2]]) -> [f32; 2] {
         let scroller = self.scroller_around(link.mover);
-        let port = self.port(scroller);
         let scrolled = match scroller {
             Some(index) => shifts[index as usize].map(|along| -along),
             None if link.is_pinned => [0.0; 2],
@@ -870,24 +905,28 @@ impl Tree {
             }
             next = self.movers[index as usize].around.mover;
         }
-        let Sticky { rect, margin, inside, insets, .. } = sticky;
+        let Sticky { rect, margin, inside, insets, port, .. } = sticky;
         // Rows, row groups and cells share the table's containing block.
         // Account for movement already supplied by enclosing tracks when
         // limiting the extra shift. Movement of the table itself cancels out.
         let inside = inside.translate(-within_table[0], -within_table[1]);
-        let axis = |start: f32, size: f32, area: [f32; 2], view: [f32; 2], margins: [f32; 2], wanted| {
-            let [before, after]: [Option<f32>; 2] = wanted;
-            let least = (area[0] - (start - margins[0])).min(0.0);
-            let most = (area[1] - (start + size + margins[1])).max(0.0);
-            let mut by = 0.0f32;
-            if let Some(after) = after {
-                by = (view[1] - after - start - size).min(0.0).max(least);
-            }
-            if let Some(before) = before {
-                by = by.max((view[0] + before - start).min(most));
-            }
-            by
-        };
+        let axis =
+            |start: f32, size: f32, area: [f32; 2], view: [f32; 2], margins: [f32; 2], wanted, rtl: bool| {
+                let [before, after]: [Option<f32>; 2] = wanted;
+                let least = (area[0] - (start - margins[0])).min(0.0);
+                let most = (area[1] - (start + size + margins[1])).max(0.0);
+                let mut by = 0.0f32;
+                if let Some(after) = after {
+                    by = (view[1] - after - start - size).min(0.0).max(least);
+                }
+                if let Some(before) = before {
+                    by = by.max((view[0] + before - start).min(most));
+                }
+                if let Some(after) = after.filter(|_| rtl) {
+                    by = by.min((view[1] - after - start - size).max(least));
+                }
+                by
+            };
         let view = |axis: usize, start: f32, size: f32| {
             let start = start + scrolled[axis] - moved[axis];
             [start, start + size]
@@ -900,6 +939,7 @@ impl Tree {
                 view(0, port.x, port.width),
                 [margin.left, margin.right],
                 [insets.left, insets.right],
+                sticky.rtl,
             ),
             axis(
                 rect.y,
@@ -908,6 +948,7 @@ impl Tree {
                 view(1, port.y, port.height),
                 [margin.top, margin.bottom],
                 [insets.top, insets.bottom],
+                false,
             ),
         ]
     }
@@ -982,7 +1023,7 @@ fn is_scroller(document: &Document, fragment: &Fragment) -> bool {
 }
 
 /// Whether scrolling starts at the right, and at the bottom.
-fn ends(style: &ComputedStyle) -> [bool; 2] {
+pub fn ends(style: &ComputedStyle) -> [bool; 2] {
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
     let is_reversed = is_flex && style.flex.reverse;
     let is_wrapped = is_flex && style.flex.wrap == FlexWrap::WrapReverse;
@@ -1007,7 +1048,7 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
     for child in &fragment.children {
         let style = &child.style;
         let is_text = matches!(child.content, FragmentContent::Text { .. });
-        if is_text || style.position.leaves_flow() {
+        if is_text || style.position.leaves_flow() || fragment.is_legend(child) {
             continue;
         }
         // There is still a margin and the padding after what is in the flow.

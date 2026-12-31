@@ -2,7 +2,7 @@
 
 use super::navigable::Trip;
 use super::navigation::Cause;
-use super::{custom_elements, files, form_data, navigable, reflect};
+use super::{custom_elements, files, form_data, navigable, reflect, selectedcontent};
 use crate::dom::collection;
 use crate::dom::text::{byte, length, replace};
 use crate::dom::{events, mutation, range};
@@ -398,6 +398,9 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                         }
                     }
                     spook_dom::forms::select::reconcile(&mut document, node);
+                    spook_dom::forms::select::note_change(&mut document, node);
+                    drop(document);
+                    selectedcontent::settle(cx);
                 }
                 "input" | "textarea" => {
                     let file = element.is_html("input") && element.input_type() == "file";
@@ -1410,6 +1413,7 @@ pub fn option_value(document: &Document, option: NodeId) -> String {
 /// Selects one option of a list and no other, or changes one of several.
 pub fn set_selected(cx: &mut Cx, option: NodeId, selected: bool) {
     spook_dom::forms::select::set_selected(&mut cx.world.document.borrow_mut(), option, selected);
+    selectedcontent::settle(cx);
 }
 
 pub fn options(cx: &mut Cx) -> JsResult {
@@ -1548,6 +1552,8 @@ fn choose_index(cx: &mut Cx, select: NodeId, index: i32) -> JsResult {
     cx.world.input.choices.changed(&document, select);
     let option = usize::try_from(index).ok().and_then(|i| document.options(select).get(i).copied());
     spook_dom::forms::select::choose(&mut document, select, option);
+    drop(document);
+    selectedcontent::settle(cx);
     Ok(Value::Undefined)
 }
 
@@ -1581,6 +1587,8 @@ pub fn set_select_value(cx: &mut Cx) -> JsResult {
     cx.world.input.choices.changed(&document, select);
     let option = document.options(select).into_iter().find(|n| option_value(&document, *n) == value);
     spook_dom::forms::select::choose(&mut document, select, option);
+    drop(document);
+    selectedcontent::settle(cx);
     Ok(Value::Undefined)
 }
 

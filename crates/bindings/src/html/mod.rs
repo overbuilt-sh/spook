@@ -43,6 +43,7 @@ pub mod navigable;
 pub mod navigation;
 pub mod navigator;
 pub mod notifications;
+pub mod origin;
 pub mod overlays;
 pub mod parsing;
 pub mod permission_status;
@@ -54,8 +55,10 @@ pub mod reflect;
 pub mod refresh;
 pub mod rendering;
 pub mod reporting;
+pub mod reveal;
 pub mod scheduler;
 pub mod script;
+pub mod selectedcontent;
 pub mod session;
 pub mod speculation;
 pub mod storage;
@@ -187,6 +190,7 @@ pub fn all_connected(cx: &mut Cx, nodes: Vec<NodeId>) {
         if takes_part(cx, node) {
             connected(cx, node);
         }
+        selectedcontent::connected(cx, node);
     }
     rendering::look(cx);
 }
@@ -197,7 +201,7 @@ fn connected(cx: &mut Cx, node: NodeId) {
     sheet_instruction(cx, node);
     autofocus::connected(cx, node);
     match shared_name(cx, node).as_str() {
-        "" | "input" if is_image(cx, node) => loads::image_changed(cx, node),
+        "" | "input" if is_image(cx, node) => loads::image_connected(cx, node),
         "" if cx.world.document.borrow().element(node).is_some_and(loads::uses_document) => {
             loads::image_changed(cx, node)
         }
@@ -205,7 +209,8 @@ fn connected(cx: &mut Cx, node: NodeId) {
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
         "img" => loads::image_connected(cx, node),
-        "iframe" | "frame" => navigable::connected(cx, node),
+        "iframe" | "frame" | "object" => navigable::connected(cx, node),
+        "body" | "frameset" => handlers::body_connected(cx, node),
         "dialog" => overlays::dialog::connected(cx, node),
         "details" => elements::details_connected(cx, node),
         name @ ("audio" | "video") => {
@@ -257,7 +262,7 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
     sheet_instruction(cx, node);
     match shared_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
-        "iframe" | "frame" => navigable::disconnected(cx, node),
+        "iframe" | "frame" | "object" => navigable::disconnected(cx, node),
         "dialog" => overlays::dialog::removed(cx, node),
         "audio" | "video" => media::disconnected(cx, node),
         _ => {}
@@ -442,6 +447,7 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         }
         ("img" | "iframe", "loading") => loads::hurry(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
+        ("object", "data" | "type") => navigable::object_changed(cx, node),
         ("iframe" | "frame", "name") => {
             if let Some(navigable) = cx.world.navigable_in(node) {
                 new.unwrap_or("").clone_into(&mut navigable.name.borrow_mut());

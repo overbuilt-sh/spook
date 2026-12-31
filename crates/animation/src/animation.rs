@@ -1,10 +1,13 @@
 //! Animations that play: <https://drafts.csswg.org/web-animations/#animations>
 
+use crate::line::Line;
 use crate::timing::{Moment, Phase, Timing};
 use spook_css::easing::Easing;
 use spook_css::motion::{Composite, Fill};
+use spook_css::timeline::{RangeEdge, Timeline};
 use spook_css::{ComputedStyle, Effect, Keyframe, Longhand, PseudoElement};
 use spook_dom::NodeId;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -64,15 +67,18 @@ pub struct Set {
     pub fill: bool,
     pub frames: bool,
     pub composite: bool,
+    /// The start and the end of the part of its timeline that it takes.
+    pub range: [bool; 2],
 }
 
 impl Set {
     /// It has an effect that its style knows nothing about.
     pub fn take_effect(&mut self) {
-        let Self { playing, timeline, .. } = *self;
+        let Self { playing, timeline, range, .. } = *self;
         *self = Self {
             playing,
             timeline,
+            range,
             duration: true,
             delay: true,
             iterations: true,
@@ -131,6 +137,19 @@ pub enum Fault {
 
 pub type Handle = Rc<RefCell<Animation>>;
 
+/// What tells an animation the time.
+#[derive(Clone, Debug)]
+pub enum Clock {
+    Nothing,
+    /// The document, from some time on.
+    Document(f64),
+    Line(Rc<Line>),
+}
+
+/// Percentages that are closer than this are the same, as each is worked out in
+/// another way.
+const NEAR: f64 = 1e-9;
+
 #[derive(Clone, Debug)]
 pub struct Animation {
     pub id: u64,
@@ -146,6 +165,12 @@ pub struct Animation {
     pub(crate) has_timeline: bool,
     /// When that starts.
     origin: f64,
+    /// What it follows instead of time. All of its times are in percent then.
+    line: Option<Rc<Line>>,
+    /// Whether it starts where its part of the line does, wherever that is.
+    aligns: bool,
+    /// The part of the line that it takes.
+    range: [RangeEdge; 2],
     start: Option<f64>,
     hold: Option<f64>,
     rate: f64,
@@ -162,8 +187,8 @@ pub struct Animation {
     pub is_owned: bool,
     /// Whether its style wanted it to be paused.
     pub(crate) was_paused: bool,
-    /// Whether its style wanted it to have a timeline.
-    pub(crate) had_timeline: bool,
+    /// The timeline that its style wants.
+    pub(crate) wanted: Timeline,
     /// The time that it had when it was canceled.
     pub(crate) canceled_at: Option<f64>,
     /// How long it had played when events were looked for.
@@ -188,6 +213,9 @@ impl Animation {
             index: 0,
             has_timeline: true,
             origin: 0.0,
+            line: None,
+            aligns: false,
+            range: [None, None],
             start: None,
             hold: None,
             rate: 1.0,
@@ -200,7 +228,7 @@ impl Animation {
             set_by_script: Set::default(),
             is_owned: is_styled,
             was_paused: false,
-            had_timeline: true,
+            wanted: Timeline::Auto,
             canceled_at: None,
             played: 0.0,
             shown: (None, None),
@@ -227,6 +255,15 @@ impl Animation {
         self.has_timeline
     }
 
+    /// What it follows instead of time.
+    pub fn line(&self) -> Option<&Rc<Line>> {
+        self.line.as_ref()
+    }
+
+    pub fn range(&self) -> &[RangeEdge; 2] {
+        &self.range
+    }
+
     pub fn is_removed(&self) -> bool {
         self.is_removed
     }
@@ -251,6 +288,8 @@ impl Animation {
             && !self.is_removed
             && !self.is_owned
             && self.has_timeline
+            // Scrolling back can always bring it back.
+            && self.line.is_none()
             && self.is_in_effect(now)
             && self.target.is_some()
     }
@@ -320,22 +359,28 @@ impl Animation {
         !matches!(self.source, Source::Script) && self.told.0 != self.moment(now).phase
     }
 
-    /// When it is at some time of its own.
+    /// When it is at some time of its own. Nobody knows when something will be
+    /// scrolled.
     pub fn time_of(&self, own: f64) -> Option<f64> {
-        let start = self.start?;
+        let start = self.start.filter(|_| self.line.is_none())?;
         Some(self.origin + if self.rate == 0.0 { start } else { start + own / self.rate })
     }
 
     /// Whether time changes anything about it.
     pub(crate) fn goes(&self) -> bool {
-        self.has_timeline && self.start.is_some() && self.hold.is_none() && self.rate != 0.0
+        self.has_timeline
+            && self.line.is_none()
+            && self.start.is_some()
+            && self.hold.is_none()
+            && self.rate != 0.0
     }
 
     /// Whether another one has the same times.
     pub(crate) fn goes_like(&self, other: &Self) -> bool {
         let times = |one: &Self| (one.has_timeline, one.origin, one.start, one.hold, one.rate);
         let is_pending = self.is_pending() || other.is_pending();
-        !is_pending && times(self) == times(other) && self.timing == other.timing
+        let is_timed = self.line.is_none() && other.line.is_none();
+        is_timed && !is_pending && times(self) == times(other) && self.timing == other.timing
     }
 
     /// When one that is on its way ends, or starts over if that matters.
@@ -354,12 +399,51 @@ impl Animation {
         end.min(self.time_of(own).unwrap_or(f64::INFINITY).max(now + 1.0))
     }
 
-    fn time(&self, now: f64) -> Option<f64> {
-        self.has_timeline.then_some(now - self.origin)
+    /// The time of its timeline.
+    pub fn time(&self, now: f64) -> Option<f64> {
+        match &self.line {
+            None => self.has_timeline.then_some(now - self.origin),
+            Some(line) => line.time(),
+        }
+    }
+
+    /// How far it is if it started at some time and nothing holds it.
+    fn passed(&self, time: f64, start: f64) -> f64 {
+        let passed = (time - start) * self.rate + 0.0;
+        if self.line.is_none() {
+            return passed;
+        }
+        let ends = [0.0, self.end()];
+        ends.into_iter().find(|end| (passed - end).abs() < NEAR).unwrap_or(passed)
+    }
+
+    /// How it plays, in percent if it follows a line.
+    pub fn used_timing(&self) -> Cow<'_, Timing> {
+        match &self.line {
+            None => Cow::Borrowed(&self.timing),
+            Some(line) => {
+                let [start, end] = line.range(&self.range);
+                Cow::Owned(self.timing.fit((end - start).max(0.0)))
+            }
+        }
     }
 
     pub fn end(&self) -> f64 {
-        if matches!(self.content, Content::None) { 0.0 } else { self.timing.end() }
+        match &self.line {
+            _ if matches!(self.content, Content::None) => 0.0,
+            None => self.timing.end(),
+            Some(_) => self.used_timing().end(),
+        }
+    }
+
+    /// What events say about how long it played, in milliseconds.
+    pub(crate) fn played_at(&self, current: f64) -> f64 {
+        if self.line.is_none() {
+            return current - self.timing.delay;
+        }
+        let (end, whole) = (self.end(), self.timing.end());
+        let share = if end > 0.0 && whole.is_finite() { current / end * whole } else { 0.0 };
+        share - self.timing.delay
     }
 
     pub fn start_time(&self) -> Option<f64> {
@@ -380,7 +464,7 @@ impl Animation {
     }
 
     pub fn current_time(&self, now: f64) -> Option<f64> {
-        self.hold.or_else(|| Some((self.time(now)? - self.start?) * self.rate + 0.0))
+        self.hold.or_else(|| Some(self.passed(self.time(now)?, self.start?)))
     }
 
     pub fn play_state(&self, now: f64) -> PlayState {
@@ -404,7 +488,17 @@ impl Animation {
     }
 
     pub fn moment(&self, now: f64) -> Moment {
-        self.timing.at(self.current_time(now), self.rate < 0.0)
+        self.moment_of(&self.used_timing(), now)
+    }
+
+    fn moment_of(&self, timing: &Timing, now: f64) -> Moment {
+        let (mut current, is_backwards) = (self.current_time(now), self.rate < 0.0);
+        let Some(line) = &self.line else { return timing.at(current, is_backwards) };
+        if let Some(current) = &mut current {
+            let bounds = timing.bounds();
+            *current = bounds.into_iter().find(|bound| (*current - bound).abs() < NEAR).unwrap_or(*current);
+        }
+        timing.at_edge(current, is_backwards, line.is_at_edge())
     }
 
     /// Whether this can still do something, now or by itself later.
@@ -419,6 +513,12 @@ impl Animation {
     pub fn is_alive(&self, now: f64) -> bool {
         self.is_relevant(now)
             || !self.is_removed && self.has_timeline && self.play_state(now) == PlayState::Running
+            || !self.is_removed && self.may_return(now)
+    }
+
+    /// Whether it follows something that can go back, so that it is never over.
+    fn may_return(&self, now: f64) -> bool {
+        self.line.is_some() && self.play_state(now) != PlayState::Idle
     }
 
     pub fn is_in_effect(&self, now: f64) -> bool {
@@ -428,6 +528,9 @@ impl Animation {
     /// Whether it is on its way or will be:
     /// <https://drafts.csswg.org/web-animations/#current>
     pub fn is_current(&self, now: f64) -> bool {
+        if self.may_return(now) {
+            return true;
+        }
         match self.moment(now).phase {
             Phase::Active => true,
             Phase::Before => self.effective_rate() > 0.0 || self.is_pending() || self.rate > 0.0,
@@ -444,8 +547,8 @@ impl Animation {
     /// What is kept of it: as if it filled both ways, and even if others hide
     /// it for good.
     pub(crate) fn effect_to_commit(&self, now: f64) -> Option<Effect> {
-        let timing = Timing { fill: Fill::Both, ..self.timing.clone() };
-        self.effect_at(timing.at(self.current_time(now), self.rate < 0.0))
+        let timing = Timing { fill: Fill::Both, ..self.used_timing().into_owned() };
+        self.effect_at(self.moment_of(&timing, now))
     }
 
     fn effect_at(&self, moment: Moment) -> Option<Effect> {
@@ -472,6 +575,7 @@ impl Animation {
     // <https://drafts.csswg.org/web-animations/#setting-the-current-time-of-an-animation>
 
     fn silently_seek(&mut self, to: f64, now: f64) {
+        self.aligns = false;
         let time = self.time(now);
         if self.hold.is_some() || self.start.is_none() || time.is_none() || self.rate == 0.0 {
             self.hold = Some(to);
@@ -501,6 +605,7 @@ impl Animation {
     }
 
     pub fn set_start_time(&mut self, to: Option<f64>, now: f64) {
+        self.aligns = false;
         let time = self.time(now);
         if time.is_none() && to.is_some() {
             self.hold = None;
@@ -534,7 +639,12 @@ impl Animation {
         let rate = self.effective_rate();
         let current = self.current_time(now);
         let mut seek = None;
-        if rewinds {
+        let is_aligned = rewinds && self.line.is_some();
+        if is_aligned {
+            // Only the next frame knows where it starts.
+            self.aligns = true;
+            self.hold = current;
+        } else if rewinds {
             let end = self.end();
             let is_out = |least: f64, most: f64| current.is_none_or(|now| now < least || now > most);
             if rate >= 0.0 && (is_out(0.0, f64::INFINITY) || current.is_some_and(|now| now >= end)) {
@@ -546,7 +656,7 @@ impl Animation {
                 seek = Some(end);
             }
         }
-        if seek.is_none() && self.start.is_none() && current.is_none() {
+        if self.line.is_none() && seek.is_none() && self.start.is_none() && current.is_none() {
             seek = Some(0.0);
         }
         if let Some(seek) = seek {
@@ -556,7 +666,7 @@ impl Animation {
             self.start = None;
         }
         let had_task = self.pending.take().is_some();
-        if self.hold.is_none() && seek.is_none() && !was_pausing && !had_rate {
+        if self.hold.is_none() && seek.is_none() && !was_pausing && !had_rate && !is_aligned {
             return Ok(());
         }
         if !had_task {
@@ -573,7 +683,9 @@ impl Animation {
             return Ok(());
         }
         if self.current_time(now).is_none() {
-            if self.effective_rate() >= 0.0 {
+            if self.line.is_some() {
+                self.aligns = true;
+            } else if self.effective_rate() >= 0.0 {
                 self.hold = Some(0.0);
             } else {
                 if self.end().is_infinite() {
@@ -592,6 +704,9 @@ impl Animation {
     /// Does what waited for a frame.
     pub fn settle(&mut self, now: f64) {
         let Some(ready) = self.time(now) else { return };
+        if self.line.is_some() && self.start.is_none() && self.hold.is_none() {
+            return;
+        }
         match self.pending {
             None => return,
             Some(Pending::Play) => {
@@ -604,7 +719,7 @@ impl Animation {
                 } else if let Some(start) = self.start
                     && self.pending_rate.is_some()
                 {
-                    let current = (ready - start) * self.rate;
+                    let current = self.passed(ready, start);
                     self.take_rate();
                     if self.rate == 0.0 {
                         (self.hold, self.start) = (Some(current), Some(ready));
@@ -617,7 +732,7 @@ impl Animation {
                 if let Some(start) = self.start
                     && self.hold.is_none()
                 {
-                    self.hold = Some((ready - start) * self.rate);
+                    self.hold = Some(self.passed(ready, start));
                 }
                 self.take_rate();
                 self.start = None;
@@ -662,7 +777,7 @@ impl Animation {
             let time = self.current_time(now);
             let was_pending = self.pending.take().is_some();
             self.take_rate();
-            self.canceled_at = time.map(|time| time - self.timing.delay);
+            self.canceled_at = time.map(|time| self.played_at(time));
             self.news.push(News::Canceled { was_pending });
         }
         (self.hold, self.start, self.is_done) = (None, None, false);
@@ -670,7 +785,7 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations/#reversing-an-animation-section>
     pub fn reverse(&mut self, now: f64) -> Result<(), Fault> {
-        if !self.has_timeline {
+        if self.time(now).is_none() {
             return Err(Fault::Inactive);
         }
         let before = self.pending_rate;
@@ -685,8 +800,15 @@ impl Animation {
     pub fn set_rate(&mut self, rate: f64, now: f64) {
         self.pending_rate = None;
         let before = self.current_time(now);
+        let is_turned = (self.rate < 0.0) != (rate < 0.0);
         self.rate = rate;
-        if let Some(before) = before {
+        if self.line.is_some() {
+            // It stays with what is scrolled, but goes the other way.
+            if let Some(start) = self.start.filter(|_| is_turned) {
+                self.start = Some(self.end() - start);
+            }
+            self.update_finished(false, false, now);
+        } else if let Some(before) = before {
             _ = self.set_current_time(Some(before), now);
         }
     }
@@ -714,16 +836,89 @@ impl Animation {
         }
     }
 
-    /// Gives it another timeline, or none.
-    pub fn set_timeline(&mut self, origin: Option<f64>, now: f64) {
-        if (self.has_timeline, self.origin) == (origin.is_some(), origin.unwrap_or(0.0)) {
+    /// Gives it another timeline, or none:
+    /// <https://drafts.csswg.org/web-animations-2/#setting-the-timeline>
+    pub fn set_timeline(&mut self, clock: Clock, now: f64) {
+        let origin = match &clock {
+            Clock::Nothing => None,
+            Clock::Document(origin) => Some(*origin),
+            Clock::Line(_) => Some(0.0),
+        };
+        let line = if let Clock::Line(line) = clock { Some(line) } else { None };
+        let is_same = match (&self.line, &line) {
+            (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+            (None, None) => (self.has_timeline, self.origin) == (origin.is_some(), origin.unwrap_or(0.0)),
+            _ => false,
+        };
+        if is_same {
             return;
         }
+        let (state, end) = (self.play_state(now), self.end());
+        // How much of it is over, as times mean something else after this.
+        let share = self.current_time(now).map(|time| if end == 0.0 { 0.0 } else { time / end });
+        let was_line = std::mem::replace(&mut self.line, line).is_some();
         (self.has_timeline, self.origin) = (origin.is_some(), origin.unwrap_or(0.0));
+        if self.line.is_some() {
+            self.take_rate();
+            (self.aligns, self.start, self.hold, self.previous) = (true, None, None, None);
+            match state {
+                PlayState::Running | PlayState::Finished => self.wait_for(Pending::Play),
+                PlayState::Paused => self.hold = share.map(|share| share * self.end()),
+                PlayState::Idle => {}
+            }
+        } else if was_line && let Some(share) = share {
+            _ = self.set_current_time(Some(share * self.end()), now);
+        } else if was_line && state != PlayState::Idle {
+            // It never got anywhere, so that it starts over.
+            let end = Some(self.end()).filter(|end| self.effective_rate() < 0.0 && end.is_finite());
+            (self.start, self.hold) = (None, Some(end.unwrap_or(0.0)));
+            self.wait_for(if state == PlayState::Paused { Pending::Pause } else { Pending::Play });
+        }
         if self.start.is_some() {
             self.hold = None;
         }
         self.update_finished(false, false, now);
+    }
+
+    fn wait_for(&mut self, pending: Pending) {
+        if self.pending.replace(pending).is_none() {
+            self.news.push(News::Waits);
+        }
+    }
+
+    /// Has it take another part of its line, from one end or the other on.
+    pub fn set_range(&mut self, range: [RangeEdge; 2], now: f64) {
+        if self.range == range {
+            return;
+        }
+        self.range = range;
+        if self.line.is_some() && self.pending.is_none() {
+            self.align(now);
+            self.update_finished(false, false, now);
+        }
+    }
+
+    /// <https://drafts.csswg.org/web-animations-2/#auto-aligning-start-time>
+    fn align(&mut self, now: f64) {
+        let Some(line) = self.line.clone().filter(|line| self.aligns && line.time().is_some()) else {
+            return;
+        };
+        match self.play_state(now) {
+            PlayState::Idle => return,
+            PlayState::Paused if self.hold.is_some() => return,
+            _ => {}
+        }
+        let [start, end] = line.range(&self.range);
+        self.take_rate();
+        (self.start, self.hold) = (Some(if self.rate < 0.0 { end } else { start }), None);
+    }
+
+    /// Follows its line to where that is by now.
+    pub(crate) fn catch_up(&mut self, now: f64) {
+        self.align(now);
+        if self.start.is_some() {
+            self.update_finished(false, false, now);
+        }
     }
 
     /// The timing or what it does is another one.
@@ -734,7 +929,7 @@ impl Animation {
     /// <https://drafts.csswg.org/web-animations/#updating-the-finished-state>
     fn update_finished(&mut self, did_seek: bool, at_once: bool, now: f64) {
         let unbound = match (did_seek, self.time(now), self.start) {
-            (false, Some(time), Some(start)) => Some((time - start) * self.rate + 0.0),
+            (false, Some(time), Some(start)) => Some(self.passed(time, start)),
             (false, ..) => self.hold,
             (true, ..) => self.current_time(now),
         };
@@ -776,6 +971,11 @@ impl Animation {
 
     /// Moves on with the time.
     pub(crate) fn advance(&mut self, now: f64) {
+        if self.line.is_some() {
+            self.align(now);
+            self.settle(now);
+            return self.catch_up(now);
+        }
         self.settle(now);
         if self.start.is_some() && !self.is_done {
             self.update_finished(false, false, now);
@@ -797,6 +997,11 @@ impl Animation {
 
     /// When something about it changes next: at once if it always does.
     pub(crate) fn next_change(&self, now: f64) -> Option<f64> {
+        if self.line.is_some() {
+            // Only scrolling moves it, and that comes with a frame anyway.
+            let can_start = self.aligns || self.start.is_some() || self.hold.is_some();
+            return (self.pending.is_some() && self.time(now).is_some() && can_start).then_some(now);
+        }
         if self.pending.is_some() && self.has_timeline {
             return Some(now);
         }

@@ -4,6 +4,7 @@
 //! tests can use fixed metrics and give the same answer on every machine.
 
 mod baselines;
+pub mod bidi;
 mod color;
 mod database;
 mod emoji;
@@ -17,6 +18,7 @@ mod math;
 mod runs;
 mod web;
 mod woff;
+pub mod words;
 
 pub use baselines::Baselines;
 pub use color::{Coat, ColorGlyph, CompositeMode, Extend, Layer, Shape, Step, Tint};

@@ -1,11 +1,15 @@
 use crate::boxes::BoxNode;
 use crate::breaks::Breaking;
 use crate::grid::{GridLines, Stretch, stretch_sizes};
+use crate::route::{Around, place};
 use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
 use spook_css::svg::SvgProperty;
-use spook_css::{Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Radii, WritingMode};
+use spook_css::transform::{Matrix, Placed, TransformStyle};
+use spook_css::{
+    ClipMargin, Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Radii, WritingMode,
+};
 use spook_dom::NodeId;
 use spook_text::ShapedText;
 use std::rc::Rc;
@@ -185,6 +189,10 @@ pub struct Summary {
     pub has_layers: bool,
     /// Whether any box inside has lines that are not horizontal.
     pub(crate) has_turned: bool,
+    /// Whether any box inside goes along a path.
+    pub(crate) has_routes: bool,
+    /// Whether any has its children somewhere in 3D.
+    pub(crate) has_spaces: bool,
 }
 
 static NOTHING: Summary = Summary {
@@ -196,6 +204,8 @@ static NOTHING: Summary = Summary {
     has_floats: false,
     has_layers: false,
     has_turned: false,
+    has_routes: false,
+    has_spaces: false,
 };
 
 impl Fragments {
@@ -278,6 +288,8 @@ impl Summary {
             all.has_floats |= inside.has_floats || painted == Painted::Float;
             all.has_layers |= inside.has_layers || painted == Painted::Layer;
             all.has_turned |= inside.has_turned || child.is_turned();
+            all.has_routes |= inside.has_routes || child.style.route().is_some();
+            all.has_spaces |= inside.has_spaces || child.style.holds_space();
             let [left, top, right, bottom] = inside.reach;
             all.reach = [
                 all.reach[0].min(rect.x + left.min(0.0)),
@@ -349,19 +361,33 @@ pub struct Scrolling {
     /// Column box relative to this child, and number of siblings in the piece
     /// (including this one). Recorded on the first child of each column.
     pub column: Option<(Rect, usize)>,
-    /// Alternate display for an idle text control. Its actual children
-    /// always retain the full value for scrolling and caret positioning.
+    /// What shows of lines that end in an ellipsis, unless they are scrolled or
+    /// edited. The actual children always have all of the text, for scrolling,
+    /// caret positions and the size of the boxes.
     pub abbreviated: Option<Fragments>,
     /// A point where the content ends that is in the flow, with margins and
     /// padding, from the corner of the box.
     pub end: [f32; 2],
-    /// The grid area that a `sticky` box stays in, from its own corner.
-    pub area: Option<Rect>,
     /// The length that percentages in its margins and padding refer to, for
     /// one that has any and is in a grid area.
     pub basis: Option<f32>,
     /// Set for boxes that are placed next to another one.
     pub anchored: Option<Anchored>,
+    /// What the path is in that the box goes along.
+    pub(crate) route: Option<Box<Around>>,
+    /// Where the box is if others share a 3D space with it.
+    pub(crate) in_space: Option<InSpace>,
+}
+
+/// A box in a 3D space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InSpace {
+    /// What the transform comes to as seen from the front, if it has one.
+    pub flat: Option<[f32; 6]>,
+    /// How close to the viewer the middle of it is.
+    pub depth: f32,
+    /// Whether only what is inside shows, as this one is seen from behind.
+    pub is_away: bool,
 }
 
 /// How a box was placed next to another one.
@@ -391,6 +417,18 @@ pub struct Cut {
     pub whole: Rc<Fragment>,
     /// Where this piece starts in it.
     pub at: [f32; 2],
+    /// Set for a fieldset with a legend over its border. That has more room than
+    /// the box with the border, and starts further up.
+    pub legend: Option<OverBorder>,
+}
+
+/// The legend over the border of a fieldset.
+#[derive(Clone, Copy, Debug)]
+pub struct OverBorder {
+    pub node: Option<NodeId>,
+    /// Where the border does not show behind it, from the corner of the whole
+    /// box.
+    pub gap: Rect,
 }
 
 impl Fragment {
@@ -420,7 +458,41 @@ impl Fragment {
     pub fn shell(&self) -> Self {
         let mut shell = Self { content: self.content.clone(), ..Self::plain(self.style.clone(), self.rect) };
         (shell.node, shell.border, shell.ends) = (self.node, self.border, self.ends);
+        if let Some(route) = self.scrolling.as_ref().and_then(|scrolling| scrolling.route.clone()) {
+            shell.scrolling.get_or_insert_default().route = Some(route);
+        }
+        if let Some(in_space) = self.in_space() {
+            shell.scrolling.get_or_insert_default().in_space = Some(in_space);
+        }
         shell
+    }
+
+    /// The legend that this shows over its border, if this is a fieldset with one.
+    pub fn legend(&self) -> Option<&OverBorder> {
+        self.cut.as_deref()?.legend.as_ref()
+    }
+
+    /// Whether a child is that legend. It is outside of what this clips and
+    /// scrolls.
+    pub fn is_legend(&self, child: &Self) -> bool {
+        child.node.is_some() && self.legend().is_some_and(|legend| legend.node == child.node)
+    }
+
+    /// Whether other pieces of the box are somewhere else, as layout sees it.
+    pub(crate) fn is_split(&self) -> bool {
+        self.cut.as_deref().is_some_and(|Cut { whole, at: [_, y], legend }| {
+            legend.is_none() || *y > 0.0 || y + self.rect.height < whole.rect.height - 0.01
+        })
+    }
+
+    /// Changes how high this is, along with the box that has the border of a
+    /// fieldset.
+    pub(crate) fn set_height(&mut self, height: f32) {
+        let more = height - self.rect.height;
+        self.rect.height = height;
+        if let Some(cut) = self.cut.as_deref_mut().filter(|cut| cut.legend.is_some() && more != 0.0) {
+            Rc::make_mut(&mut cut.whole).rect.height += more;
+        }
     }
 
     pub(crate) fn shift(&mut self, [x, y]: [f32; 2]) {
@@ -443,12 +515,12 @@ impl Fragment {
 
     /// Whether its content is where it seems, and it goes along with what is
     /// around it.
-    fn is_simple(&self) -> bool {
+    pub(crate) fn is_simple(&self) -> bool {
         let style = &self.style;
         !style.position.leaves_flow()
             && style.position != Position::Sticky
             && style.transform.is_none()
-            && !style.clips_overflow()
+            && (!style.clips_overflow() || self.is_picture())
             && !style.containment(self.is_replaced()).paint
             && !style.is_layout_contained()
             && style.scroll.snap_align == [None; 2]
@@ -490,6 +562,11 @@ impl Fragment {
         matches!(self.content, FragmentContent::Replaced { .. })
     }
 
+    /// Whether this is replaced and has no boxes in it.
+    pub fn is_picture(&self) -> bool {
+        self.is_replaced() && self.children.is_empty()
+    }
+
     /// Whether this is painted as a unit, with its own order of layers.
     pub fn is_stacking_context(&self) -> bool {
         self.style.is_stacking_context() || (self.is_replaced() && self.style.is_transformed())
@@ -497,16 +574,52 @@ impl Fragment {
 
     /// The transform of the box and what is in it, around its top left corner.
     pub fn transform(&self) -> Option<[f32; 6]> {
+        if let Some(flat) = self.in_space().and_then(|own| own.flat) {
+            return Some(flat);
+        }
+        let (transform, area, placed) = self.own_transform()?;
+        Some(transform.matrix_along(area, placed.as_ref()))
+    }
+
+    /// The same with its depth, and without what a 3D space around it does.
+    pub(crate) fn deep_transform(&self) -> Option<Matrix> {
+        let (transform, area, placed) = self.own_transform()?;
+        Some(transform.deep_along(area, placed.as_ref()))
+    }
+
+    fn in_space(&self) -> Option<InSpace> {
+        self.scrolling.as_ref()?.in_space
+    }
+
+    /// How close to the viewer the box is, if others share a 3D space with it.
+    pub fn depth(&self) -> Option<f32> {
+        self.in_space().map(|own| own.depth)
+    }
+
+    /// Whether only the boxes inside show that are in the same 3D space.
+    pub fn is_away(&self) -> bool {
+        self.in_space().is_some_and(|own| own.is_away)
+    }
+
+    /// The transform with the area that it goes by, and the place on a path.
+    fn own_transform(&self) -> Option<(&TransformStyle, [f32; 4], Option<Placed>)> {
         let transform = self.style.transform.as_ref()?;
         let is_box = self.is_box() && self.style.display != Display::Inline;
         if !is_box && !self.is_replaced() {
             return None;
         }
         let Rect { width, height, .. } = self.rect;
-        Some(match self.style.svg.word(SvgProperty::TransformBox) {
-            "content-box" | "fill-box" => transform.matrix_in(self.content_area()),
-            _ => transform.matrix(width, height),
-        })
+        let around = self.scrolling.as_ref().and_then(|scrolling| scrolling.route.as_deref());
+        let placed = self
+            .style
+            .route()
+            .zip(around)
+            .map(|((route, origins), around)| place(route, origins, around, [width, height]));
+        let area = match self.style.svg.word(SvgProperty::TransformBox) {
+            "content-box" | "fill-box" => self.content_area(),
+            _ => [0.0, 0.0, width, height],
+        };
+        Some((transform, area, placed))
     }
 
     /// The content box, `[x, y, width, height]`, from the corner of this one.
@@ -528,7 +641,7 @@ impl Fragment {
         if self.style.writing.is_vertical() {
             sides = turn(sides, self.style.writing, WritingMode::HorizontalTb);
         }
-        if let Some(Cut { whole, at: [x, y] }) = self.cut.as_deref() {
+        if let Some(Cut { whole, at: [x, y], .. }) = self.cut.as_deref() {
             sides.left &= *x <= 0.0;
             sides.top &= *y <= 0.0;
             sides.right &= x + self.rect.width >= whole.rect.width - 0.01;
@@ -549,21 +662,43 @@ impl Fragment {
     pub fn clip(&self) -> Option<Clip> {
         let style = &self.style;
         let is_box = matches!(self.content, FragmentContent::Box | FragmentContent::Replaced { .. })
-            && style.display != Display::Inline;
+            && (style.display != Display::Inline || self.is_replaced());
         let all = style.containment(self.is_replaced()).paint;
         if !is_box || !(all || style.clips_overflow()) {
             return None;
         }
-        let Edges { top, right, bottom, left } = self.border;
+        let mut edge = self.border;
+        if style.clip_margin != ClipMargin::default() {
+            let insets = style.clip_insets(edge, self.rect.width, self.is_replaced());
+            // The rest of the box goes on beyond where it is cut.
+            let own = self.own_sides();
+            let pick = |own, inset, border| if own { inset } else { border };
+            edge = Edges {
+                top: pick(own.top, insets.top, edge.top),
+                right: pick(own.right, insets.right, edge.right),
+                bottom: pick(own.bottom, insets.bottom, edge.bottom),
+                left: pick(own.left, insets.left, edge.left),
+            };
+        }
+        let Edges { top, right, bottom, left } = edge;
         let mut rect = Rect {
             x: self.rect.x + left,
             y: self.rect.y + top,
             width: (self.rect.width - left - right).max(0.0),
             height: (self.rect.height - top - bottom).max(0.0),
         };
-        let mut radii = self.corner_radii().inset([top, right, bottom, left]);
+        let sides = [top, right, bottom, left];
+        let mut radii = match sides.iter().all(|side| *side >= 0.0) {
+            true => self.corner_radii().inset(sides),
+            false => self.corner_radii().grown(sides.map(|side| -side), [self.rect.width, self.rect.height]),
+        };
         // `clip` can leave the other axis open.
         const FAR: f32 = 1e6;
+        if self.is_piece() {
+            // This is where a clamped box ends, see `crate::clamp`. The lower edge
+            // stays exact if the upper one is not too far away.
+            (rect.y, rect.height) = (rect.y - 1e4, rect.height + 1e4);
+        }
         if style.overflow_x == Overflow::Visible && !all {
             (rect.x, rect.width, radii) = (rect.x - FAR, rect.width + 2.0 * FAR, Default::default());
         }

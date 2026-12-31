@@ -30,13 +30,13 @@ use crate::html::timers::Timers;
 use crate::post::{self, Commons, Post, Rest};
 use crate::svg::smil::Smil;
 use crate::wasm::{self, Machine};
-use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
+use crate::webidl::{self, Cx, Interface, Listener, Member, Platform, State, WORKLET, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use crate::workers::{Inside, Running};
 use crate::wrappers::Wrappers;
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
-use spook_js::{Error, FastMap, HostClass, JsResult, Limits, ObjectId, Tracer, Value, Vm};
+use spook_js::{Error, FastMap, HostClass, JsResult, Limits, ModuleSource, ObjectId, Tracer, Value, Vm};
 use spook_net::Load;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -101,6 +101,15 @@ fn is_there(listener: &Weak<Listener>) -> bool {
     listener.upgrade().is_some_and(|listener| !listener.removed.get())
 }
 
+/// An address in a document of some encoding, which its query is in:
+/// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#encoding-parsing-a-url>
+pub fn resolve_in(encoding: Encoding, base: Option<&Url>, address: &str) -> Option<Url> {
+    let encode: &dyn Fn(&str) -> Cow<'_, [u8]> =
+        &|query| spook_encoding::encode_query(encoding, query).into();
+    let encode = (encoding.for_output() != Encoding::Utf8).then_some(encode);
+    Url::options().base_url(base).encoding_override(encode).parse(address).ok()
+}
+
 pub struct World {
     pub document: Rc<RefCell<Document>>,
     pub embedder: Rc<dyn Embedder>,
@@ -112,6 +121,8 @@ pub struct World {
     tables: &'static Tables,
     /// How objects of each interface behave, its own way or that of its parent.
     classes: Vec<Option<Rc<dyn HostClass>>>,
+    /// The interface whose unforgeable members its objects have, if any.
+    unforgeable: Vec<Option<u16>>,
     /// The state of objects that have none, which are most nodes.
     nothing: Rc<dyn State>,
     /// By their realms.
@@ -121,6 +132,9 @@ pub struct World {
     /// What stands for pages in other tabs.
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<FastMap<NodeId, Rc<DocumentInfo>>>,
+    /// Selects with a microtask that updates their `<selectedcontent>`, unless
+    /// something else does so before.
+    pub(crate) stale_selects: RefCell<HashSet<NodeId>>,
     pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
     /// Weak references: a live list holds its form, never the reverse.
     pub(crate) form_lists: RefCell<HashMap<(NodeId, bool, String), ObjectId>>,
@@ -143,6 +157,8 @@ pub struct World {
     pub requests: Requests,
     pub notices: Notices,
     pub statuses: Statuses,
+    /// How often scripts or users copied something here.
+    pub clips: Cell<u64>,
     pub frames: RefCell<Vec<(u32, Value)>>,
     /// Callbacks of the frame that is being made, the last first.
     pub running_frames: RefCell<Vec<(u32, Value)>>,
@@ -171,6 +187,8 @@ pub struct World {
     wheel_blockers: RefCell<Vec<(Option<NodeId>, Weak<Listener>)>>,
     /// Whether anything listens for events of animations from styles.
     pub hears_styles: Cell<bool>,
+    /// Whether anything listens for `pointerrawupdate`.
+    pub hears_raw_moves: Cell<bool>,
     pub(crate) view_names: RefCell<crate::animations::ViewNames>,
     /// The time of the last frame, which all in it agree on.
     frame_time: Cell<Instant>,
@@ -195,6 +213,7 @@ pub struct World {
     pub sockets: crate::html::websocket::Sockets,
     pub sources: crate::html::event_source::Sources,
     pub players: crate::html::media::Players,
+    pub audio: crate::webaudio::Contexts,
     pub jobs: crate::jobs::Jobs,
     pub locks: crate::html::locks::Locks,
     /// Objects that have to stay although no script can reach them.
@@ -206,12 +225,18 @@ pub struct World {
     pub commons: Arc<Commons>,
     /// Set if this is a worker.
     inside: OnceCell<Inside>,
+    /// Set if this is a worklet.
+    worklet: OnceCell<crate::webaudio::Scope>,
     pub workers: RefCell<Vec<Running>>,
     pub ports: RefCell<HashMap<u64, Known>>,
     pub channels: RefCell<HashMap<u64, Listening>>,
+    /// Whether the documents of an origin share their agents with no other one.
+    pub keyed: RefCell<HashMap<url::Origin, bool>>,
 
     // Collection.
     visited: RefCell<HashSet<NodeId>>,
+    /// Animations that this collection only keeps along with an element.
+    loose_animations: RefCell<crate::animations::Loose>,
     /// Trees that nothing could reach the last time.
     doomed: RefCell<HashSet<NodeId>>,
     /// Nodes that running algorithms need.
@@ -235,11 +260,36 @@ impl spook_js::Hooks for Hooks {
     }
 
     fn resolve_module(&mut self, realm: u32, specifier: &str, referrer: &str) -> Result<String, String> {
-        self.0.window_of(realm).scripts.resolve(specifier, referrer)
+        let window = self.0.window_of(realm);
+        // Handlers and the like are not from an address of their own.
+        if Url::parse(referrer).is_ok_and(|url| url.scheme() != "javascript") {
+            window.scripts.resolve(specifier, referrer)
+        } else {
+            window.scripts.find(specifier, self.0.base_url(window.document.get()).as_str())
+        }
     }
 
-    fn load_module(&mut self, realm: u32, address: &str, kind: Option<&str>) -> spook_js::ModuleSource {
-        self.0.window_of(realm).scripts.load(address, kind)
+    fn load_module(&mut self, realm: u32, address: &str, kind: Option<&str>) -> ModuleSource {
+        if kind == Some("css") && self.0.is_worker() {
+            return ModuleSource::Invalid("TypeError", "Workers have no style sheets".to_owned());
+        }
+        let window = self.0.window_of(realm);
+        let source = window.scripts.load(address, kind);
+        if matches!(source, ModuleSource::Pending)
+            && let Ok(url) = Url::parse(address)
+            && url.scheme() == "blob"
+        {
+            let blob = self.0.open_blob(Some(&window), Request::get(url, None));
+            window.scripts.hold_blob(address, blob);
+        }
+        source
+    }
+
+    fn handled_late(&mut self, promise: ObjectId, reason: Value, realm: u32) {
+        let Some(window) = self.0.window_in(realm) else { return };
+        self.0.queue_for(Some(&window), vec![promise.into(), reason], |cx, values| {
+            crate::html::error::tell_of_rejection(cx, "rejectionhandled", values);
+        });
     }
 
     fn trace_roots(&self, tracer: &mut Tracer) {
@@ -285,7 +335,12 @@ impl World {
     ) -> (Vm, Rc<Self>) {
         let interfaces: &'static [&'static Interface] = &crate::INTERFACES;
         let mut classes: Vec<Option<Rc<dyn HostClass>>> = Vec::with_capacity(interfaces.len());
+        let mut unforgeable: Vec<Option<u16>> = Vec::with_capacity(interfaces.len());
         for (interface, parent) in interfaces.iter().zip(&TABLES.parents) {
+            let has_own = interface.members.iter().any(|member| matches!(member, Member::Unforgeable(_)));
+            let inherited = || unforgeable.get(usize::from((*parent)?)).copied().flatten();
+            let from = if has_own { Some(unforgeable.len() as u16) } else { inherited() };
+            unforgeable.push(from);
             let inherited = || classes.get(usize::from((*parent)?)).cloned().flatten();
             let class = interface.class.map(|class| class()).or_else(inherited);
             classes.push(class);
@@ -299,9 +354,11 @@ impl World {
             interfaces,
             tables: &TABLES,
             classes,
+            unforgeable,
             nothing: Rc::new(()),
             windows: RefCell::default(),
             documents: RefCell::default(),
+            stale_selects: RefCell::default(),
             form_past_names: RefCell::default(),
             form_lists: RefCell::default(),
             wrappers: RefCell::default(),
@@ -316,6 +373,7 @@ impl World {
             requests: Requests::default(),
             notices: Notices::default(),
             statuses: Statuses::default(),
+            clips: Cell::new(0),
             next_timer: Cell::new(1),
             timer_nesting: Cell::new(0),
             running_timer: Cell::new(0),
@@ -333,6 +391,7 @@ impl World {
             patience: Cell::default(),
             wheel_blockers: RefCell::default(),
             hears_styles: Cell::new(false),
+            hears_raw_moves: Cell::new(false),
             view_names: RefCell::default(),
             frame_time: Cell::new(Instant::now()),
             observers: Observers::default(),
@@ -356,16 +415,20 @@ impl World {
             sockets: crate::html::websocket::Sockets::default(),
             sources: crate::html::event_source::Sources::default(),
             players: crate::html::media::Players::default(),
+            audio: crate::webaudio::Contexts::default(),
             jobs: crate::jobs::Jobs::default(),
             locks: crate::html::locks::Locks::default(),
             kept: RefCell::default(),
             post,
             commons,
             inside: OnceCell::new(),
+            worklet: OnceCell::new(),
             workers: RefCell::default(),
             ports: RefCell::default(),
             channels: RefCell::default(),
+            keyed: RefCell::default(),
             visited: RefCell::default(),
+            loose_animations: RefCell::default(),
             doomed: RefCell::default(),
             held: RefCell::default(),
         });
@@ -391,6 +454,7 @@ impl World {
         self.sockets.close(|_| true);
         self.sources.close(|_| true);
         self.players.close(|_| true);
+        self.audio.close(None);
         self.jobs.close(None);
         self.locks.close(None);
         self.ports.take();
@@ -430,6 +494,19 @@ impl World {
 
     pub fn set_inside(&self, inside: Inside) {
         _ = self.inside.set(inside);
+    }
+
+    /// Whether this is the world of a worklet, which is like that of a worker.
+    pub fn is_worklet(&self) -> bool {
+        self.scope == WORKLET
+    }
+
+    pub fn worklet(&self) -> Option<&crate::webaudio::Scope> {
+        self.worklet.get()
+    }
+
+    pub fn set_worklet(&self, scope: crate::webaudio::Scope) {
+        _ = self.worklet.set(scope);
     }
 
     /// Whether this is a worker that wants to end.
@@ -543,6 +620,7 @@ impl World {
         });
         self.streams.close(|of| of.upgrade().is_none_or(|of| Rc::ptr_eq(&of, window)));
         self.jobs.close(Some(window));
+        self.audio.close(Some(window));
         if let Some(client) = window.services.client.get() {
             window.view.service_workers().leave(client);
         }
@@ -633,17 +711,7 @@ impl World {
     }
 
     pub(crate) fn resolve_against(&self, node: NodeId, base: &Url, address: &str) -> Option<Url> {
-        let encoding = self.info(node).encoding.get().for_output();
-        if encoding != Encoding::Utf8 {
-            let encode: &dyn Fn(&str) -> Cow<'_, [u8]> = &|query| {
-                let replace = &mut |c: char, out: &mut Vec<u8>| {
-                    out.extend(format!("%26%23{}%3B", u32::from(c)).bytes());
-                };
-                Cow::Owned(spook_encoding::encode(encoding, query, replace))
-            };
-            return Url::options().base_url(Some(base)).encoding_override(Some(encode)).parse(address).ok();
-        }
-        base.join(address).ok()
+        resolve_in(self.info(node).encoding.get(), Some(base), address)
     }
 
     /// An address for an interface that does not care about the document's
@@ -676,7 +744,11 @@ impl World {
             state,
         };
         let class = self.classes[interface as usize].clone();
-        vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype))
+        let object = vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype));
+        if let Some(from) = self.unforgeable[interface as usize] {
+            webidl::add_unforgeable(vm, self, object, from, realm);
+        }
+        object
     }
 
     /// The object for a node. It lives at least as long as the node can be
@@ -729,12 +801,21 @@ impl World {
         } else {
             self.visited.borrow_mut().clear();
             self.watchers.start_tracing();
+            let mut loose = self.loose_animations.borrow_mut();
+            loose.clear();
+            let document = self.document.try_borrow().ok();
+            for window in self.windows.borrow().iter().flatten() {
+                window.animations.sort_out(document.as_deref(), &mut loose);
+            }
         }
         for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
         }
         if let Some(service) = self.inside.get().and_then(|inside| inside.service.as_ref()) {
             service.trace(tracer);
+        }
+        if let Some(scope) = self.worklet() {
+            scope.trace(tracer);
         }
         self.navigables.borrow().iter().for_each(|n| tracer.object(n.proxy));
         self.tabs.borrow().iter().for_each(|n| tracer.object(n.proxy));
@@ -762,6 +843,7 @@ impl World {
         self.sockets.trace(tracer);
         self.sources.trace(tracer);
         self.players.trace(tracer);
+        self.audio.trace(tracer);
         self.jobs.trace(tracer);
         self.locks.trace(tracer);
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
@@ -795,12 +877,16 @@ impl World {
                 roots.push(inert);
             }
             let wrappers = self.wrappers.borrow();
+            let loose = self.loose_animations.borrow();
             let mut bytes = 0;
             for id in std::iter::once(root).chain(document.descendants(root)) {
                 if let Some(object) = wrappers.get(id) {
                     tracer.object(object);
                     self.reactions.trace_node(id, tracer);
                     self.players.trace_node(id, tracer);
+                }
+                if !loose.is_empty() {
+                    loose.get(&id).into_iter().flatten().for_each(|object| tracer.value(*object));
                 }
                 self.observers.trace_node(id, tracer);
                 self.watchers.trace_node(id, tracer);
@@ -827,6 +913,10 @@ impl World {
         self.sockets.collected(is_live);
         self.sources.collected(is_live);
         self.players.collected(is_live);
+        for window in self.windows.borrow().iter().flatten() {
+            window.animations.collected(is_live);
+        }
+        self.audio.collected(is_live);
         for window in self.windows.borrow_mut().iter_mut() {
             if window.as_ref().is_some_and(|w| w.is_closed.get() && !is_live(w.global)) {
                 *window = None;
@@ -855,6 +945,7 @@ impl World {
         }
         *doomed = unused;
         self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
+        self.stale_selects.borrow_mut().retain(|select| document.contains(*select));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);
@@ -991,10 +1082,17 @@ impl World {
         if let Some(window) = window {
             window.sign(&mut request);
         }
-        let (window, load) = (window.map(Rc::downgrade), Load::start(&request));
-        let pending = Pending { done: Box::new(done), values, blocks_load, window, load };
+        let (of, load) = (window.map(Rc::downgrade), Load::start(&request));
+        let pending = Pending { done: Box::new(done), values, blocks_load, window: of, load };
         self.pending.borrow_mut().insert(id, pending);
-        self.embedder.request(id, request);
+        // Frames look ahead for themselves.
+        let request = match window {
+            Some(window) => window.view.request_early(id, request),
+            None => Some(request),
+        };
+        if let Some(request) = request {
+            self.embedder.request(id, request);
+        }
         id
     }
 
@@ -1196,6 +1294,11 @@ impl World {
         if windows.is_empty() {
             return;
         }
+        for window in &windows {
+            if window.rendering.reveal() && !self.is_worker() {
+                crate::window::reveal(vm, self, window);
+            }
+        }
         for window in windows.iter().filter(|window| window.autofocus.is_waiting()) {
             self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
         }
@@ -1233,12 +1336,23 @@ impl World {
         if self.players.may_have_to_pause(self) {
             self.task(vm, crate::html::media::pause_hidden);
         }
+        if self.audio.may_be_hidden(self) {
+            self.task(vm, crate::webaudio::look_at_frames);
+        }
         for window in &windows {
             if window.loads.has_lazy() {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::loads::look_around);
             }
         }
         self.embedder.settle_places();
+        for window in &windows {
+            let changes = window.view.take_near_changes();
+            if !changes.is_empty() {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], |cx| {
+                    crate::cssom::view::nearness_changed(cx, changes);
+                });
+            }
+        }
         let observing = self.watchers.has_observers();
         if observing {
             self.task(vm, crate::cssom::observers::resize);
@@ -1287,6 +1401,9 @@ impl World {
         if crate::animations::is_about_styles(kind) {
             self.hears_styles.set(true);
         }
+        if kind == "pointerrawupdate" {
+            self.hears_raw_moves.set(true);
+        }
     }
 
     /// The nodes where scripts may keep the wheel from scrolling, so that it has
@@ -1309,8 +1426,8 @@ impl World {
         let (mut has_new, mut has_any) = (false, false);
         for window in self.open_windows() {
             let has_begun = window.rendering.has_begun();
-            has_new |= !has_begun && !rendering::is_blocked(self, &window);
-            has_any |= has_begun;
+            has_new |= !has_begun && !rendering::is_blocked(self, &window) || window.rendering.wants_reveal();
+            has_any |= window.rendering.has_frames();
         }
         has_new
             || has_any && (!self.frames.borrow().is_empty() || self.wants_video_frame())

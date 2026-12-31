@@ -109,12 +109,15 @@ fn contains_rounded([x, y, width, height]: Rect, radii: &Radii, point: [f32; 2])
 pub enum MarkerHit {
     Group(NodeId),
     Marker(NodeId, Option<usize>),
+    /// The summary that a `<details>` without one has.
+    Summary,
 }
 
 impl MarkerHit {
-    pub fn host(self) -> NodeId {
+    pub fn host(self) -> Option<NodeId> {
         match self {
-            Self::Group(host) | Self::Marker(host, _) => host,
+            Self::Group(host) | Self::Marker(host, _) => Some(host),
+            Self::Summary => None,
         }
     }
 }

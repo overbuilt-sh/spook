@@ -72,7 +72,9 @@ impl Painter<'_, '_> {
                         None => self.scene.with(from, address, Some("filter"), |scene, node, element| {
                             let view =
                                 View { matrix: view.matrix, viewport: view.viewport, styles: scene.styles };
-                            Painter::new(scene).steps(node, element, area, view, from_link)
+                            let steps = Painter::new(scene).steps(node, element, area, view, from_link);
+                            // It can be from another site.
+                            Effects { is_private: true, ..steps }
                         })?,
                     };
                     DisplayItem::PushEffects(steps.into())
@@ -98,7 +100,8 @@ impl Painter<'_, '_> {
         view: View,
         is_tainted: bool,
     ) -> Effects {
-        let mut effects = Effects { origin: [0.0; 2], region: [0.0; 4], steps: Vec::new() };
+        let mut effects =
+            Effects { origin: [0.0; 2], region: [0.0; 4], steps: Vec::new(), is_private: false };
         let Some(style) = self.scene.styles.get(&node) else { return effects };
         let boxed = by_box(filter, "filterUnits", true);
         let Some(bounds) = area.or((!boxed).then_some([0.0; 4])) else { return effects };
@@ -165,7 +168,9 @@ impl Painter<'_, '_> {
                 Input::Step(index) => tainted[*index],
                 _ => is_tainted,
             };
-            let is_tainted = inputs.iter().any(from_link) || uses_color(&effect, style);
+            let uses_color = uses_color(&effect, style);
+            effects.is_private |= uses_color || matches!(effect, Effect::Image(_));
+            let is_tainted = inputs.iter().any(from_link) || uses_color;
             if let Effect::Displace { scale, .. } = &mut effect
                 && inputs.get(1).is_some_and(from_link)
             {

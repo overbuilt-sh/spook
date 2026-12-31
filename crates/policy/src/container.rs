@@ -1,7 +1,9 @@
 //! <https://html.spec.whatwg.org/multipage/browsers.html#policy-containers>
 
+use crate::base64;
 use crate::csp::{Cause, Policy};
-use crate::integrity::IntegrityPolicy;
+use crate::fields::Item;
+use crate::integrity::{Algorithm, IntegrityPolicy};
 use crate::isolation::{self, Embedder, Opener, Resource};
 use crate::permissions::{Container, Feature, Permissions};
 use crate::{
@@ -33,6 +35,9 @@ pub(crate) struct State {
     /// What it would like to be told about.
     embedder_reported: Asked,
     opener: Opener,
+    /// Whether it asks not to share anything with others of its site.
+    #[serde(skip)]
+    is_apart: bool,
     /// These only count where the document is, and do not go elsewhere.
     #[serde(skip)]
     permissions: Permissions,
@@ -109,6 +114,7 @@ impl State {
         let asked = embedder("cross-origin-embedder-policy");
         let permissions = |name| Permissions::from_header(one(headers, name).as_deref(), url.origin());
         let opener = one(headers, "cross-origin-opener-policy").filter(|_| trusted);
+        let apart = one(headers, "origin-agent-cluster").and_then(|value| crate::fields::item(&value));
         let endpoints =
             one(headers, "reporting-endpoints").and_then(|value| crate::fields::dictionary(&value));
         let endpoints = endpoints.unwrap_or_default().into_iter();
@@ -119,6 +125,7 @@ impl State {
                 .unwrap_or_default(),
             opener: isolation::opener(opener.as_deref(), asked.0),
             embedder: asked,
+            is_apart: apart.is_some_and(|field| matches!(field.item, Item::Boolean(true))),
             embedder_reported: embedder("cross-origin-embedder-policy-report-only"),
             permissions: permissions("permissions-policy"),
             permissions_reported: permissions("permissions-policy-report-only"),
@@ -235,6 +242,11 @@ impl Policies {
 
     pub fn embedder(&self) -> Embedder {
         self.state().embedder.0
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/browsers.html#origin-keyed-agent-clusters>
+    pub fn wants_own_agents(&self) -> bool {
+        self.state().is_apart
     }
 
     pub fn opener(&self) -> Opener {
@@ -421,6 +433,28 @@ impl Policies {
         std::mem::take(&mut *lock(&self.reports))
     }
 
+    /// What to tell servers that want to know the scripts of the document. The
+    /// content is only given if the document could read it.
+    pub fn script_hashes(&self, url: &Url, content: Option<&[u8]>) -> Vec<Report> {
+        let wanted: Vec<_> = {
+            let state = self.state();
+            let wanted = state.csp.iter().filter_map(Policy::wanted_hashes);
+            wanted.filter(|(_, name)| state.endpoints.iter().any(|(known, _)| known == name)).collect()
+        };
+        let report = |(algorithm, endpoint): (Algorithm, String)| {
+            let hash = |data| format!("{}-{}", algorithm.name(), base64::encode(&algorithm.hash(data)));
+            let entries = vec![
+                ("documentURL", Entry::Document),
+                ("subresourceURL", Entry::Text(crate::reported(url))),
+                ("hash", Entry::Text(content.map(hash).unwrap_or_default())),
+                ("type", Entry::Text("subresource".to_owned())),
+                ("destination", Entry::Text(Destination::Script.name().to_owned())),
+            ];
+            Report::new("csp-hash", vec![endpoint], entries)
+        };
+        wanted.into_iter().map(report).collect()
+    }
+
     /// Whether something may be loaded even if it is not what it should be:
     /// <https://w3c.github.io/webappsec-subresource-integrity/#should-request-be-blocked-by-integrity-policy>
     pub fn allows_unchecked(&self, url: &Url, destination: Destination) -> bool {
@@ -591,6 +625,76 @@ mod tests {
     fn policies(url: &str, headers: &[(&str, &str)]) -> Policies {
         let headers: Vec<_> = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
         Policies::from_response(&Url::parse(url).unwrap(), 200, &headers)
+    }
+
+    #[test]
+    fn hashes_of_scripts_go_to_those_who_ask() {
+        let url = Url::parse("https://a.example/a.js?q#f").unwrap();
+        let told = |header: &str, policy: &str, content: Option<&[u8]>| {
+            let headers = [("Reporting-Endpoints", "e=\"/e\""), (header, policy)];
+            let reports = policies("https://own.example/", &headers).script_hashes(&url, content);
+            let text = |report: &Report, key: &str| {
+                let entry =
+                    report.entries.iter().find(|(name, _)| name == key).map(|(_, entry)| entry.clone());
+                if let Some(Entry::Text(text)) = entry { text } else { panic!("no {key}") }
+            };
+            let line = |r: &Report| format!("{} {} {}", r.kind, text(r, "subresourceURL"), text(r, "hash"));
+            reports.iter().map(line).collect::<Vec<_>>()
+        };
+        let (enforced, reported) = ("Content-Security-Policy", "Content-Security-Policy-Report-Only");
+        let known = "csp-hash https://a.example/a.js?q sha256-ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs=";
+        for header in [enforced, reported] {
+            for name in ["default-src", "script-src", "script-src-elem"] {
+                let policy = format!("{name} 'self' 'Report-SHA256'; report-to e");
+                assert_eq!(told(header, &policy, Some(b"a")), [known], "{header}: {policy}");
+            }
+        }
+        // Nothing tells what is in a script that the page cannot read.
+        let policy = "script-src 'report-sha256'; report-to e";
+        assert_eq!(told(enforced, policy, None), ["csp-hash https://a.example/a.js?q "]);
+        let strongest = told(enforced, "script-src 'report-sha256' 'report-sha512'; report-to e", Some(b"a"));
+        assert!(strongest.len() == 1 && strongest[0].contains(" sha512-"), "{strongest:?}");
+        let both = "script-src 'report-sha256'; report-to e, script-src 'report-sha384'; report-to e";
+        assert_eq!(told(enforced, both, Some(b"a")).len(), 2);
+        for policy in [
+            "script-src 'self'; report-to e",
+            "script-src 'report-sha256'",
+            "script-src 'report-sha256'; report-to other",
+            "script-src 'report-sha256'; script-src-elem 'self'; report-to e",
+            "style-src 'report-sha256'; report-to e",
+        ] {
+            assert!(told(enforced, policy, Some(b"a")).is_empty(), "{policy}");
+        }
+    }
+
+    #[test]
+    fn asking_for_hashes_allows_nothing() {
+        let headers = [("Content-Security-Policy", "script-src 'report-sha256'; report-to e")];
+        let policies = policies("https://own.example/", &headers);
+        let url = Url::parse("https://own.example/a.js").unwrap();
+        let load = Load {
+            url: &url,
+            first_url: &url,
+            was_redirected: false,
+            destination: Destination::Script,
+            nonce: "",
+            integrity: "",
+            is_from_parser: false,
+            is_prefetch: false,
+            cause: None,
+        };
+        assert!(!policies.allows_load(&load));
+        assert!(!policies.would_allow_inline(Inline::Script, "", "a"));
+    }
+
+    #[test]
+    fn documents_can_ask_for_their_own_agents() {
+        for (value, expected) in
+            [("?1", true), ("?1;x=1", true), ("?0", false), ("1", false), ("?1, ?1", false)]
+        {
+            let policies = policies("https://own.example/", &[("Origin-Agent-Cluster", value)]);
+            assert_eq!(policies.wants_own_agents(), expected, "{value}");
+        }
     }
 
     #[test]

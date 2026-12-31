@@ -83,8 +83,14 @@ impl Page {
             let active = to.filter(|(own, _)| *own == at).map(|(_, index)| index);
             view.set_search(view.search().map(|search| Search { active, ..search }));
         }
-        if let Some((at, index)) = to {
-            views[at].show_find(index);
+        let Some((at, index)) = to else { return };
+        let hidden = views[at].hidden_find(index);
+        if let Some(node) = hidden {
+            self.shown.reveal(node);
+        }
+        views[at].show_find(index);
+        if hidden.is_some() {
+            self.after_scripts();
         }
     }
 

@@ -8,8 +8,9 @@
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item};
-use crate::replaced::Proportion;
+use crate::replaced::{Proportion, stretched};
 use crate::{Cut, Fragment, FragmentContent, Origin, Rect, Segment};
+use spook_css::text::TextIndent;
 use spook_css::transform::TransformStyle;
 use spook_css::writing::Combine;
 use spook_css::{
@@ -219,7 +220,8 @@ impl Layout<'_> {
         let style = &node.style;
         let edges = inset(style, basis.0);
         let mut space = Space::new(basis.0, basis.1, sizing, true);
-        space.available = Some(available + edges.left + edges.right);
+        let margins = [&style.margin.left, &style.margin.right].map(|m| m.resolve(basis.0).unwrap_or(0.0));
+        space.available = Some(available + edges.left + edges.right + margins[0] + margins[1]);
         let width = self.turned_space(node, inner, space).exact_width.unwrap_or(0.0);
         (width - edges.left - edges.right).max(0.0)
     }
@@ -273,7 +275,9 @@ impl Layout<'_> {
             Size::MinContent => Some(length(Intrinsic::Min)),
             Size::MaxContent => Some(length(Intrinsic::Max)),
             Size::FitContent => Some(fitting()),
-            Size::Stretch => space.height.map(|_| room),
+            Size::Stretch => {
+                space.height.map(|height| stretched(style, space.width, height, &edges, space.open))
+            }
             size => content_size(size, basis, vertical, style),
         };
         let height = match space.exact_height {
@@ -389,7 +393,7 @@ fn letter(
     style.writing = WritingMode::HorizontalTb;
     style.line_height = LineHeight::Px(size);
     style.text.letter_spacing = LengthPercentage::ZERO;
-    style.text_indent = LengthPercentage::ZERO;
+    style.text_indent = TextIndent::default();
     style.text_align = TextAlign::Center;
     style.text.align_last = None;
     style.white_space.wraps = false;
@@ -451,17 +455,19 @@ pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
         }
         _ => {}
     }
-    if let Some(Cut { whole, at: [x, y] }) = fragment.cut.as_deref_mut() {
+    if let Some(Cut { whole, at: [x, y], legend }) = fragment.cut.as_deref_mut() {
         let all = [whole.rect.width, whole.rect.height];
         let piece = Rect { x: *x, y: *y, width: own[0], height: own[1] }.turned(all, writing, page);
         [*x, *y] = [piece.x, piece.y];
+        if let Some(legend) = legend {
+            legend.gap = legend.gap.turned(all, writing, page);
+        }
         upright(Rc::make_mut(whole), writing, all);
     }
     if let Some(scrolling) = &mut fragment.scrolling {
         let [x, y] = scrolling.end;
         let end = Rect { x, y, width: 0.0, height: 0.0 }.turned(own, writing, page);
         scrolling.end = [end.x, end.y];
-        scrolling.area = scrolling.area.map(|area| area.turned(own, writing, page));
         if let Some((column, _)) = &mut scrolling.column {
             *column = column.turned(own, writing, page);
         }

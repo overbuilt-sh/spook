@@ -98,6 +98,21 @@ enum Object {
     Open,
 }
 
+impl Object {
+    /// Whether worklets do not know its interface.
+    fn is_for_windows_and_workers(&self) -> bool {
+        matches!(
+            self,
+            Self::Blob(_)
+                | Self::Key(_)
+                | Self::File(_)
+                | Self::Image(..)
+                | Self::Bitmap(_)
+                | Self::Geometry(_)
+        )
+    }
+}
+
 /// A copy of values that does not depend on a runtime.
 #[derive(Clone, Debug)]
 pub struct Stored {
@@ -127,7 +142,7 @@ fn cluster(cx: &Cx) -> String {
     let origin = &cx.window().origin;
     let site = url::Url::parse(&origin.ascii_serialization()).ok().and_then(|url| spook_net::site(&url));
     let site = match site {
-        Some(_) if crate::window::is_isolated(cx) => origin.ascii_serialization(),
+        Some(_) if crate::window::is_keyed(cx) => origin.ascii_serialization(),
         Some(site) => site,
         None => format!("{origin:?}"),
     };
@@ -369,7 +384,11 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
         let constructor = cx.vm.builtin(name)?;
         cx.vm.construct_object(constructor, arguments)
     };
+    let is_worklet = cx.world.is_worklet();
     for object in &stored.objects {
+        if is_worklet && object.is_for_windows_and_workers() {
+            return cx.throw("DataCloneError", "Worklets do not have this kind of object");
+        }
         let value = match object {
             Object::Plain(_) => cx.vm.new_object().into(),
             Object::Array(length, _) => {

@@ -616,6 +616,123 @@ fn old_encodings() {
     assert_eq!(load(url.join("plain").unwrap()).evaluate("document.charset").as_deref(), Ok("windows-1252"));
 }
 
+#[test]
+fn a_long_head_can_still_tell_its_encoding() {
+    let head = format!("<script>'<meta charset=big5>'</script>{}", " ".repeat(3000));
+    let page = |rest: &str| &*Box::leak(format!("{head}{rest}<body><a href='?\u{e9}'>").into_boxed_str());
+    let url = serve(Box::leak(Box::new([
+        ("/", "text/html", page("<meta charset=koi8-r>")),
+        ("/late", "text/html", page("</head><meta charset=koi8-r>")),
+    ])));
+    let mut found = load(url.clone());
+    assert_eq!(found.evaluate("document.characterSet").as_deref(), Ok("KOI8-R"));
+    let mut late = load(url.join("late").unwrap());
+    assert_eq!(late.evaluate("document.characterSet").as_deref(), Ok("windows-1252"));
+    // Without a page around, nothing else tells it but the default.
+    found
+        .evaluate(
+            "seen = [];
+             for (const path of ['/', '/late']) {
+                 const request = new XMLHttpRequest();
+                 request.open('GET', path);
+                 request.responseType = 'document';
+                 request.onload = () => seen.push(path + request.response.characterSet);
+                 request.send();
+             } 0",
+        )
+        .unwrap();
+    found.wait();
+    assert_eq!(found.evaluate("seen.sort().join()").as_deref(), Ok("/KOI8-R,/lateUTF-8"));
+}
+
+#[test]
+fn addresses_in_attributes_are_in_the_encoding_of_the_document() {
+    let url = serve(&[
+        (
+            "/",
+            "text/html; charset=windows-1252",
+            "<link rel=stylesheet href='style?&#xFF;'><body><b>text</b><table><tr background='?&#xFF;'>",
+        ),
+        ("/style?%FF", "text/css", "b { color: rgb(1, 2, 3); background: url('?\\ff') }"),
+    ]);
+    let mut page = load(url);
+    let color = page.evaluate("getComputedStyle(document.querySelector('b')).color");
+    assert_eq!(color.as_deref(), Ok("rgb(1, 2, 3)"));
+    // Only what is in the style sheet itself is in UTF-8.
+    for (name, end) in [("b", "?%C3%BF\")"), ("tr", "?%FF\")")] {
+        let script = format!("getComputedStyle(document.querySelector('{name}')).backgroundImage");
+        let image = page.evaluate(&script).unwrap();
+        assert!(image.ends_with(end), "{image}");
+    }
+}
+
+#[test]
+fn event_sources_are_in_the_encoding_of_the_document() {
+    let mut page = load(serve(&[("/", "text/html; charset=windows-1252", "<body>")]));
+    let script = "source = new EventSource('?\\xFF'); source.close(); new URL(source.url).search";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("?%FF"));
+}
+
+#[test]
+fn servers_hear_of_followed_links() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        const PAGE: &str = "<body><a href='#to' ping='/a?&#xFF; mailto:b\n/c'>link</a>";
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let lines: Vec<String> =
+                reader.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+            let header = |name: &str| {
+                let found = lines
+                    .iter()
+                    .find_map(|line| line.split_once(": ").filter(|(own, _)| own.eq_ignore_ascii_case(name)));
+                found.map_or("none", |(_, value)| value).to_owned()
+            };
+            let mut sent = String::new();
+            let length = header("content-length").parse().unwrap_or(0);
+            let _ = reader.by_ref().take(length).read_to_string(&mut sent);
+            if lines.first().is_some_and(|line| line.starts_with("POST ")) {
+                let [kind, to, from, referrer] =
+                    ["content-type", "ping-to", "ping-from", "referer"].map(header);
+                let _ = tell.send(format!("{} {kind} {to} {from} {referrer} {sent}", lines[0]));
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=windows-1252\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                PAGE.len()
+            );
+        }
+    });
+    let mut page = load(url.clone());
+    page.evaluate("document.querySelector('a').click()").unwrap();
+    page.wait();
+    let mut heard = [(); 2].map(|()| told.recv_timeout(Duration::from_secs(10)).unwrap());
+    heard.sort();
+    let expected = |path: &str| format!("POST {path} HTTP/1.1 text/ping {url}#to {url} none PING");
+    assert_eq!(heard, ["/a?%FF", "/c"].map(expected));
+    assert_eq!(page.evaluate("location.hash").as_deref(), Ok("#to"));
+}
+
+#[test]
+fn processing_instructions_have_their_style_sheets() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            "application/xhtml+xml",
+            "<?xml-stylesheet href='style.css'?><?other href='style.css'?>\
+             <html xmlns='http://www.w3.org/1999/xhtml'><body/></html>",
+        ),
+        ("/style.css", "text/css", "body { color: red } p { color: lime }"),
+    ]));
+    let script = "const [first, second] = document.childNodes;
+        [first.sheet.cssRules.length, first.sheet.ownerNode === first,
+         first.sheet === document.styleSheets[0], second.sheet].map(String).join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("2,true,true,null"));
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]
@@ -971,6 +1088,77 @@ fn windows_do_not_know_pages_that_want_to_be_alone() {
     });
     let found = page.evaluate("log.sort().concat(windows.map(w => w.closed)).join()").unwrap();
     assert_eq!(found, "/alone false ,/open true two,true,false");
+}
+
+#[test]
+fn styles_of_modules_apply_from_where_they_are() {
+    let source = "<p id=p>text<script type=module>
+        import sheet from '/sub/a.css' with { type: 'css' }; document.adoptedStyleSheets = [sheet];
+        const { color, backgroundImage } = getComputedStyle(p);
+        document.title = color + backgroundImage.replace(location.origin, '')</script>";
+    let style = "@import 'x.css'; p { color: rgb(1, 2, 3); background: url(i.png) }";
+    let page = load(serve(Box::leak(Box::new([("/", HTML, source), ("/sub/a.css", "text/css", style)]))));
+    assert_eq!(page.title(), "rgb(1, 2, 3)url(\"/sub/i.png\")");
+}
+
+#[test]
+fn canvases_keep_the_direction_of_the_element_that_gave_them_away() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<canvas id=a dir=rtl></canvas><canvas id=b></canvas>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    // Text that starts on the right is on the left of where it was put.
+    let source = "[a, b].map(canvas => { const x = canvas.transferControlToOffscreen().getContext('2d');
+        canvas.dir = canvas.dir ? '' : 'rtl'; const is = [];
+        for (const direction of ['inherit', 'ltr', 'rtl', 'inherit']) {
+            x.direction = direction; const { actualBoundingBoxLeft: left, width } = x.measureText('abc');
+            is.push(left > width / 2) } return is.join() }).join(' ')";
+    assert_eq!(run(source), "true,false,true,true false,false,true,false");
+}
+
+#[test]
+fn canvases_know_the_color_of_their_text() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<canvas id=c width=100 height=100 style='color: magenta'></canvas>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    run("var g = c.getContext('2d'); var set = color => (g.fillStyle = color, g.fillStyle)");
+    for (written, expected) in [
+        ("color-mix(in srgb, black, currentcolor)", "color(srgb 0.5 0 0.5)"),
+        ("rgb(from currentcolor g r b)", "color(srgb 0 1 1)"),
+        ("CurrentColor", "#ff00ff"),
+    ] {
+        assert_eq!(run(&format!("set('{written}')")), expected, "{written}");
+    }
+    // Shadows of filters have it if they name no other.
+    run("g.fillStyle = 'black'; g.filter = 'drop-shadow(40px 0)'; g.fillRect(-25, 10, 20, 20)");
+    assert_eq!(run("[...g.getImageData(25, 20, 1, 1).data].join()"), "255,0,255,255");
+}
+
+#[test]
+fn windows_look_like_scripts_ask_for() {
+    let mut page = Page::new(300.0, 200.0);
+    page.set_opens_windows(true);
+    page.load_html("<iframe name=inside></iframe>", None);
+    // Pages with frames are only parsed once the page gets to run.
+    page.wait();
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    let popups = "'popup', 'popup=0', 'left=1', 'location,menubar,status,scrollbars',
+        'location,menubar,status,scrollbars,resizable=no', 'split,width=300', 'split=0', ' , '";
+    let bars =
+        "features => { const w = open('', '', features), is = w.menubar.visible; w.close(); return is }";
+    assert_eq!(run(&format!("[{popups}].map({bars}).join()")), "false,true,false,true,false,true,false,true");
+    let shape = "[w.screenX, w.screenTop, w.innerWidth, w.innerHeight, screenX].join()";
+    assert_eq!(
+        run(&format!("var w = open('', '', 'screenX=5,top=-3,innerWidth=250,height=9'); {shape}")),
+        "5,0,250,100,0"
+    );
+    // These are known here, whatever the features say.
+    assert_eq!(run("String(open('', '_self', 'noopener') === window)"), "true");
+    assert_eq!(
+        run("[inside.opener, open('', 'inside') === inside, inside.opener === window].join()"),
+        ",true,true"
+    );
+    // Nobody finds a window by its name that was opened alone.
+    assert_eq!(run("open('', 'alone', 'noopener'); String(open('', 'alone').opener === window)"), "true");
 }
 
 #[test]
@@ -1615,6 +1803,30 @@ fn overflow_controls_keep_their_full_value() {
         );
         assert_eq!(page.evaluate(&check).unwrap(), "true", "{tag}");
     }
+}
+
+#[test]
+fn overflow_is_known_from_its_parts() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let script = "const s=g.style, seen=[]; s.overflowX='auto'; seen.push(s.overflow);
+        s.overflowY='auto'; seen.push(s.overflow); s.overflowY='hidden'; seen.push(s.overflow);
+        s.overflowX=s.overflowY=''; seen.push(s.overflow);
+        s.overflow='scroll scroll'; seen.push(s.overflow, s.overflowX, s.overflowY); seen.join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "|auto|auto hidden||scroll|scroll|scroll");
+}
+
+#[test]
+fn text_that_ends_in_an_ellipsis_keeps_its_size() {
+    const PAGE: &str = "<style>div{width:60px;white-space:nowrap;overflow:hidden}</style>
+        <div id=a><span>This is a long text</span></div>
+        <div id=b style='text-overflow:ellipsis'><span>This is a long text</span></div>
+        <div id=c style='text-overflow:ellipsis'><span>a</span></div>";
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
+    let read = "[a.scrollWidth>60, a.scrollWidth===b.scrollWidth, c.scrollWidth,
+                 a.firstChild.offsetWidth===b.firstChild.offsetWidth].join()";
+    assert_eq!(page.evaluate(read).unwrap(), "true,true,60,true");
+    let scrolled = "b.scrollLeft=1000;Math.abs(b.scrollLeft-b.scrollWidth+60)<=1";
+    assert_eq!(page.evaluate(scrolled).unwrap(), "true");
 }
 
 #[test]

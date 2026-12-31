@@ -2,7 +2,7 @@
 
 use crate::dom::range::{LiveRange, Point};
 use crate::html::choices::ChoiceRequest;
-use crate::html::clipboard::Tell;
+use crate::html::clipboard::{Tell, TellItem};
 use crate::html::files::FileRequest;
 use crate::html::geolocation::{NoPlace, Seeker};
 use crate::html::notifications::Notice;
@@ -12,9 +12,10 @@ use crate::html::tabs::Tab;
 use crate::post::Post;
 use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
-use spook_animation::{Animations, Handle, Target};
+use spook_animation::{Animations, Handle, Line, Target};
+use spook_css::filter::Filter;
 use spook_css::font::FontFace;
-use spook_css::{ComputedStyle, CueClasses, Declaration};
+use spook_css::{Color, ComputedStyle, CueClasses, Declaration, Longhand};
 use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
@@ -88,6 +89,15 @@ impl From<String> for Clip {
     fn from(text: String) -> Self {
         Self { text, html: None }
     }
+}
+
+/// All that pages can write to the clipboard at once, or get from it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipItem {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    /// The file of a picture.
+    pub png: Option<Vec<u8>>,
 }
 
 /// Values that a script stored with a history entry.
@@ -241,6 +251,15 @@ pub struct NewTab {
     pub is_wanted: bool,
     /// Where it goes, as far as that is known.
     pub url: Option<Url>,
+}
+
+/// How a document has the text that an address names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sight {
+    Missing,
+    /// This has it, but something around that hides it until it is looked for.
+    Hidden(NodeId),
+    Shown,
 }
 
 /// Answers requests for `blob:` addresses.
@@ -497,6 +516,12 @@ pub trait Embedder {
     /// Starts to load something. The answer goes to `World::respond`.
     fn request(&self, id: u64, request: Request);
 
+    /// The same if `preload` or `look_ahead` has started this here already.
+    /// Gives the request back otherwise.
+    fn request_early(&self, _id: u64, request: Request) -> Option<Request> {
+        Some(request)
+    }
+
     /// A streaming equivalent of `request` for child document navigations.
     /// Embedders with a separate request path keep delivering whole answers.
     fn frame_loader(&self) -> Option<Arc<dyn Loader>> {
@@ -515,6 +540,14 @@ pub trait Embedder {
 
     /// Starts to load something that will be asked for in the same way later.
     fn preload(&self, _request: Request) {}
+
+    /// Starts to load what markup asks for that the parser cannot get to yet, as
+    /// it waits for a script. `None` says that the parser is done.
+    fn look_ahead(&self, _ahead: Option<spook_html::Ahead>) {}
+
+    /// The head of the document named another encoding than its start seemed to
+    /// have.
+    fn set_encoding(&self, _encoding: spook_encoding::Encoding) {}
 
     /// Whether that worked, or `None` while it is on its way.
     fn preload_state(&self, _request: &Request) -> Option<bool> {
@@ -585,6 +618,21 @@ pub trait Embedder {
 
     /// Tells what is in the clipboard, or nothing if the user minds that.
     fn read_clipboard(&self, tell: Tell) {
+        tell(None);
+    }
+
+    /// Whether [`Embedder::copy_item`] and [`Embedder::read_clip_item`] know of
+    /// more than text.
+    fn has_clip_items(&self) -> bool {
+        false
+    }
+
+    /// Puts something with a picture into the clipboard of the system, in place
+    /// of all that is there. This is only used if there are items.
+    fn copy_item(&self, _item: ClipItem) {}
+
+    /// Tells all that is in the clipboard, or nothing if the user minds that.
+    fn read_clip_item(&self, tell: TellItem) {
         tell(None);
     }
 
@@ -682,6 +730,9 @@ pub trait Embedder {
     /// Loads a font, or takes it from `data`.
     fn load_font(&self, _face: &std::rc::Rc<FontFace>, _data: Option<Vec<u8>>) {}
 
+    /// Lets a font of a worker be what was found for it, or nothing.
+    fn finish_font(&self, _face: &std::rc::Rc<FontFace>, _data: Option<spook_text::FontData>) {}
+
     fn font_state(&self, _face: &std::rc::Rc<FontFace>) -> FontState {
         FontState::Unloaded
     }
@@ -746,17 +797,23 @@ pub trait Embedder {
     /// Brings styles up to date, along with the animations that they ask for.
     fn settle_styles(&self) {}
 
-    /// Captures the old viewport before the update callback runs.
+    /// Captures the old state before the update callback runs.
     fn capture_transition(&self) -> bool {
         false
     }
 
-    fn activate_transition(&self) -> bool {
+    /// Shows the new state of all elements with a name. `index` numbers those.
+    fn activate_transition(&self, _index: &mut dyn FnMut(&str) -> Option<u16>) -> bool {
         false
     }
 
     fn transition_running(&self) -> bool {
         false
+    }
+
+    /// Whether the window and the new elements still are what a transition needs.
+    fn transition_holds(&self) -> bool {
+        true
     }
 
     fn end_transition(&self) {}
@@ -776,8 +833,26 @@ pub trait Embedder {
         None
     }
 
+    /// Whether a rule in a style sheet of the page sets a property of an element.
+    fn is_set_by_page(&self, _node: NodeId, _property: Longhand) -> bool {
+        false
+    }
+
     /// The style of an element with an animation and those that it is on top of.
     fn style_up_to(&self, _node: NodeId, _animation: &Handle) -> Option<Rc<ComputedStyle>> {
+        None
+    }
+
+    /// Finds out what the styles of animations have them follow, though not yet
+    /// how far that is.
+    fn settle_timelines(&self) {}
+
+    /// Finds out how far something is that a script wants to follow, now and
+    /// with each frame.
+    fn add_timeline(&self, _line: &Rc<Line>) {}
+
+    /// The element that is scrolled for a timeline, or `Some(None)` for the page.
+    fn timeline_source(&self, _line: &Line) -> Option<Option<NodeId>> {
         None
     }
 
@@ -790,6 +865,9 @@ pub trait Embedder {
 
     /// The viewport's size.
     fn viewport(&self) -> [f64; 2];
+
+    /// Changes the size of a window that a script opened.
+    fn resize(&self, _size: [f64; 2]) {}
 
     fn device_pixel_ratio(&self) -> f64;
 
@@ -819,6 +897,12 @@ pub trait Embedder {
         None
     }
 
+    /// Whether something does not show because an element around it skips what
+    /// is in it, or is a closed `<details>`.
+    fn is_skipped(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// The outermost part of the flat tree hiding an editing position,
     /// including the node itself. A visible child can override visibility.
     fn hidden_ancestor(&self, _node: NodeId) -> Option<NodeId> {
@@ -827,6 +911,11 @@ pub trait Embedder {
 
     /// Whether absolutely positioned boxes in an element are placed in it.
     fn holds_absolute(&self, _node: NodeId) -> bool {
+        false
+    }
+
+    /// The same for boxes with `position: fixed`.
+    fn holds_fixed(&self, _node: NodeId) -> bool {
         false
     }
 
@@ -984,6 +1073,18 @@ pub trait Embedder {
 
     fn restore_traversal_scroll(&self, _id: &str) {}
 
+    /// Shows the text that the directives of an address name, unless something
+    /// has scrolled before.
+    fn go_to_text(&self, _directives: &str) -> Sight {
+        Sight::Missing
+    }
+
+    /// Whether nothing else has scrolled since the document was to go to a
+    /// fragment.
+    fn awaits_fragment(&self) -> bool {
+        true
+    }
+
     /// Finish a same-document fragment after popstate. A handler may already
     /// have selected a different scroll position or focus target.
     fn finish_fragment(&self, fragment: &str) -> bool {
@@ -1017,6 +1118,12 @@ pub trait Embedder {
         Default::default()
     }
 
+    /// The elements with `content-visibility: auto` that came near or went away
+    /// since the last call, and whether they are away.
+    fn take_near_changes(&self) -> Vec<(NodeId, bool)> {
+        Vec::new()
+    }
+
     /// Snapshot predicted and settled snap targets before dispatching any events.
     fn take_snap_changes(&self, _moved: &[Option<NodeId>], _ended: &[Option<NodeId>]) -> Vec<SnapChange> {
         Vec::new()
@@ -1025,7 +1132,12 @@ pub trait Embedder {
     /// The topmost element at a point of the viewport.
     fn element_at(&self, x: f64, y: f64) -> Option<NodeId>;
 
-    /// The same, but looks into the documents inside too.
+    /// All elements at a point of the viewport, from the top down.
+    fn elements_at(&self, x: f64, y: f64) -> Vec<NodeId> {
+        self.element_at(x, y).into_iter().collect()
+    }
+
+    /// The topmost one, but this looks into the documents inside too.
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
         self.element_at(x, y)
     }
@@ -1033,6 +1145,11 @@ pub trait Embedder {
     /// Scroller that owns a marker hit on this originating element.
     fn marker_owner_at(&self, _target: NodeId, _x: f64, _y: f64) -> Option<(NodeId, Option<usize>)> {
         None
+    }
+
+    /// Whether a point is on the summary that a `<details>` without one shows.
+    fn is_on_default_summary(&self, _details: NodeId, _x: f64, _y: f64) -> bool {
+        false
     }
 
     fn current_marker(&self, _targets: &[NodeId]) -> Option<NodeId> {
@@ -1167,6 +1284,18 @@ pub trait Embedder {
         _source: &PictureSource,
         _scale: &dyn Fn([f64; 2]) -> f64,
     ) -> Option<Pixels> {
+        None
+    }
+
+    /// The groups that change what is drawn on a canvas of this size, for filters of which some are elements.
+    /// `None` if one of them is not there.
+    fn canvas_filter(
+        &self,
+        _canvas: NodeId,
+        _filters: &Arc<[Filter<f32>]>,
+        _color: Color,
+        _size: [f32; 2],
+    ) -> Option<Vec<spook_graphics::DisplayItem>> {
         None
     }
 

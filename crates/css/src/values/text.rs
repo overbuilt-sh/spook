@@ -1,6 +1,6 @@
 //! How text is written and wrapped: <https://drafts.csswg.org/css-text/>
 
-use super::decoration::UnderlinePosition;
+use super::decoration::{UnderlinePosition, UnderlineSide};
 use super::emphasis;
 use super::inline::TextEdge;
 use super::writing::{Combine, Orientation};
@@ -21,19 +21,22 @@ pub struct TextStyle {
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub line_break: LineBreak,
-    /// Whether soft hyphens allow breaks.
-    pub hyphens: bool,
+    pub autospace: TextAutospace,
+    /// Whether words may be cut with a hyphen.
+    pub hyphens: Hyphens,
     /// What shows where a word is broken, if not a hyphen.
     pub hyphen: Option<Rc<str>>,
     /// `None` is `auto`.
     pub align_last: Option<TextAlign>,
-    /// Whether `text-align: justify` may stretch lines.
-    pub justifies: bool,
+    /// Where `text-align: justify` stretches lines, if it may.
+    pub justifies: Justify,
     /// How lines are chosen: `auto`, `balance` and the rest.
     pub wrap_style: TextWrapStyle,
     /// How far underlines are below the baseline. `None` is `auto`.
     pub underline_offset: Option<LengthPercentage>,
     pub underline_position: UnderlinePosition,
+    /// The side of vertical text that underlines are asked for.
+    pub underline_side: Option<UnderlineSide>,
     /// Whether underlines stop around letters that they would cross.
     pub skips_ink: bool,
     pub emphasis_style: emphasis::Style,
@@ -58,13 +61,15 @@ impl Default for TextStyle {
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             line_break: LineBreak::Auto,
-            hyphens: true,
+            autospace: TextAutospace::NONE,
+            hyphens: Hyphens::Manual,
             hyphen: None,
             align_last: None,
-            justifies: true,
+            justifies: Justify::Auto,
             wrap_style: TextWrapStyle::Auto,
             underline_offset: None,
             underline_position: UnderlinePosition::Auto,
+            underline_side: None,
             skips_ink: true,
             emphasis_style: emphasis::Style::None,
             emphasis_color: None,
@@ -73,6 +78,50 @@ impl Default for TextStyle {
             combines: Combine::None,
             box_edges: None,
         }
+    }
+}
+
+/// <https://drafts.csswg.org/css-text/#hyphens-property>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hyphens {
+    /// Soft hyphens do not count either.
+    None,
+    /// Only soft hyphens allow breaks.
+    Manual,
+    /// The same, as nothing here knows where else words can be cut.
+    Auto,
+}
+
+impl Hyphens {
+    pub(crate) const NAMES: [(&'static str, Self); 3] =
+        [("none", Self::None), ("manual", Self::Manual), ("auto", Self::Auto)];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::NAMES[self as usize].0
+    }
+}
+
+/// <https://drafts.csswg.org/css-text/#text-justify-property>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Justify {
+    Auto,
+    None,
+    InterWord,
+    InterCharacter,
+}
+
+impl Justify {
+    pub(crate) const NAMES: [(&'static str, Self); 5] = [
+        ("auto", Self::Auto),
+        ("none", Self::None),
+        ("inter-word", Self::InterWord),
+        ("inter-character", Self::InterCharacter),
+        // An old name of the one before.
+        ("distribute", Self::InterCharacter),
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::NAMES[self as usize].0
     }
 }
 
@@ -203,6 +252,88 @@ impl TextWrapStyle {
             Self::Pretty => "pretty",
             Self::AvoidShortLastLine => "avoid-short-last-line",
         }
+    }
+}
+
+/// Space before lines: <https://drafts.csswg.org/css-text/#text-indent-property>
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextIndent<L = LengthPercentage> {
+    pub length: L,
+    /// Whether it goes before all the other lines instead.
+    pub hanging: bool,
+    /// Whether lines after a forced break count as first lines too.
+    pub each_line: bool,
+    /// Whether this is for text that follows other blocks of the same
+    /// container, so that the first line of that is elsewhere. Not a property.
+    pub continues: bool,
+}
+
+impl Default for TextIndent {
+    fn default() -> Self {
+        Self { length: LengthPercentage::ZERO, hanging: false, each_line: false, continues: false }
+    }
+}
+
+impl TextIndent {
+    /// The space before the first line, before lines after a forced break, and
+    /// before all others, for a block of some width.
+    pub fn starts(&self, width: f32) -> [f32; 3] {
+        let length = self.length.resolve(width);
+        [!self.continues || self.each_line, self.each_line, false]
+            .map(|is_first| if is_first != self.hanging { length } else { 0.0 })
+    }
+}
+
+/// Where a little space is added between scripts:
+/// <https://drafts.csswg.org/css-text-4/#text-autospace-property>
+///
+/// Bits are in the order the keywords are written. Nothing is added at first, as
+/// in other browsers, although the specification starts with `normal`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextAutospace(u8);
+
+impl TextAutospace {
+    pub const NONE: Self = Self(0);
+    pub const ALPHA: Self = Self(1);
+    pub const NUMERIC: Self = Self(2);
+    pub const PUNCTUATION: Self = Self(4);
+    pub const INSERT: Self = Self(8);
+    pub const REPLACE: Self = Self(16);
+    pub const NORMAL: Self = Self(32);
+    pub const AUTO: Self = Self(64);
+
+    /// Between ideographs and letters of other scripts.
+    pub fn spaces_letters(self) -> bool {
+        self.0 & (Self::ALPHA.0 | Self::NORMAL.0 | Self::AUTO.0) != 0
+    }
+
+    /// Between ideographs and digits.
+    pub fn spaces_digits(self) -> bool {
+        self.0 & (Self::NUMERIC.0 | Self::NORMAL.0 | Self::AUTO.0) != 0
+    }
+
+    /// Adds a keyword, unless it does not go with those before.
+    pub fn insert(&mut self, part: Self) -> bool {
+        let modes = Self::INSERT.0 | Self::REPLACE.0;
+        let is_free = self.0 & part.0 == 0 && (part.0 & modes == 0 || self.0 & modes == 0);
+        self.0 |= part.0;
+        is_free
+    }
+
+    /// The keywords, in canonical order.
+    pub fn text(self) -> String {
+        let words = [
+            (Self::ALPHA, "ideograph-alpha"),
+            (Self::NUMERIC, "ideograph-numeric"),
+            (Self::PUNCTUATION, "punctuation"),
+            (Self::INSERT, "insert"),
+            (Self::REPLACE, "replace"),
+            (Self::NORMAL, "normal"),
+            (Self::AUTO, "auto"),
+        ];
+        let words = words.into_iter().filter(|(part, _)| self.0 & part.0 != 0);
+        let words: Vec<&str> = words.map(|(_, name)| name).collect();
+        if words.is_empty() { "no-autospace".to_owned() } else { words.join(" ") }
     }
 }
 

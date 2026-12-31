@@ -185,3 +185,25 @@ fn values_are_mixed() {
     assert_eq!(changes(false), ["--a", "--c"]);
     assert_eq!(changes(true), ["--a", "--b", "--c"]);
 }
+
+#[test]
+fn touch_actions_have_one_order() {
+    let cases = [
+        ("auto", Some("auto")),
+        ("NONE", Some("none")),
+        ("manipulation", Some("manipulation")),
+        ("pan-y pan-x", Some("pan-x pan-y")),
+        ("pinch-zoom pan-y", Some("pan-y pinch-zoom")),
+        ("pinch-zoom pan-x pan-y", Some("pan-x pan-y pinch-zoom")),
+        ("pan-x none", None),
+        ("auto pan-y", None),
+        ("pan-x pan-x", None),
+        ("1", None),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(value_text("touch-action", value).as_deref(), expected, "{value}");
+        let text = texts(&format!("#t {{ touch-action: {value} }}"), "touch-action");
+        assert_eq!(text, expected.unwrap_or("auto"), "{value}");
+    }
+    assert_eq!(texts("#p { touch-action: none }", "touch-action"), "auto");
+}

@@ -14,6 +14,32 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn origins_can_be_compared() {
+    let mut page = Page::new(
+        "<a id=a href='https://a.example.com/x'></a><a id=b></a><iframe id=f sandbox=allow-scripts></iframe>",
+        &[],
+    );
+    let log = page.run(
+        "const fails = value => {
+             try { Origin.from(value); return false } catch (e) { return e instanceof TypeError }
+         };
+         const wrong = [null, undefined, 1, {}, 'relative', '', location, b, f.contentWindow, Origin,
+             new MessageEvent('message', { origin })];
+         console.log(wrong.every(fails));
+         const own = Origin.from(origin), one = new Origin, two = Origin.from('data:,');
+         const same = [self, new URL('/x', location), own, 'blob:' + origin + '/1'];
+         console.log(same.every(value => own.isSameOrigin(Origin.from(value))), own.opaque);
+         console.log(one.opaque, one.isSameOrigin(one), one.isSameSite(two), Origin.from(two).isSameOrigin(two));
+         const link = Origin.from(a), other = Origin.from('https://b.example.com:8443');
+         console.log(link.isSameOrigin(other), link.isSameSite(other),
+             link.isSameSite(Origin.from('http://a.example.com')));
+         onmessage = e => console.log(e.origin === origin, Origin.from(e).isSameOrigin(own), originAgentCluster);
+         postMessage(1)",
+    );
+    assert_eq!(log, "true\ntrue false\ntrue true false true\nfalse true false\ntrue true false");
+}
+
+#[test]
 fn autocorrect_follows_form_ownership_and_input_type() {
     let mut page = Page::new(
         "<form id=f autocorrect=OFF><div id=d></div><textarea id=t></textarea></form>
@@ -1314,6 +1340,11 @@ fn intersection_margins_accept_absolute_lengths_and_percentages() {
     check(&[
         ("new IntersectionObserver(() => {}).scrollMargin", "0px 0px 0px 0px"),
         (
+            "(() => { const { thresholds } = new IntersectionObserver(() => {}, { threshold: [0.5, 0] });
+                return [Object.isFrozen(thresholds), ...thresholds].join() })()",
+            "true,0,0.5",
+        ),
+        (
             "new IntersectionObserver(() => {}, {scrollMargin: '1PC /* right */ -2.5% 1in'}).scrollMargin",
             "16px -2.5% 96px -2.5%",
         ),
@@ -1421,6 +1452,148 @@ fn elements_capture_the_mouse() {
 }
 
 #[test]
+fn the_mouse_is_in_what_was_around_a_removed_element() {
+    let mut page = Page::new("<body><div id=a><div id=b><p id=c>x</p></div></div>", &[]);
+    page.run(
+        "for (const type of ['down', 'move', 'up', 'over', 'out', 'enter', 'leave']
+                .flatMap(k => ['pointer' + k, 'mouse' + k]))
+            for (const node of [a, b, c]) node.addEventListener(type, e => {
+                if (e.target === node) log.push(type + ':' + node.id)
+            });
+        const log = [], told = () => log.splice(0).join(' '), kept = [b, c]",
+    );
+    let world = page.world.clone();
+    let point = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        page.host.under_mouse.set(document.element_by_id(document.root(), id));
+    };
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    point(&page, "c");
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    page.eval("told()");
+    // The mouse events go to what is left, which was entered before.
+    page.run("c.onpointerdown = () => c.remove()");
+    input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+    assert_eq!(page.eval("told()"), "pointerdown:c mousedown:b");
+    point(&page, "b");
+    input::mouse_released(&mut page.vm, &world, at(1.0));
+    assert_eq!(page.eval("told()"), "pointerover:b mouseover:b pointerup:b mouseup:b");
+    // This goes on if that is removed as well.
+    page.run("b.remove()");
+    point(&page, "a");
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    assert_eq!(page.eval("told()"), "pointerover:a mouseover:a");
+    // Their names went from the window along with them.
+    page.run("a.append(...kept)");
+    point(&page, "c");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(
+        page.eval("told()"),
+        "pointerout:a pointerover:c pointerenter:c mouseout:a mouseover:c mouseenter:c pointermove:c mousemove:c"
+    );
+    // It leaves what is around it even if it never comes back to it.
+    page.run("a.remove()");
+    page.host.under_mouse.set(None);
+    input::mouse_moved(&mut page.vm, &world, at(3.0));
+    assert_eq!(page.eval("told()"), "");
+}
+
+#[test]
+fn pointer_events_tell_all_about_the_pointer() {
+    let mut page = Page::new("<body><p id=a>x</p>", &[]);
+    page.run(
+        "const angles = o => { const e = new PointerEvent('x', o);
+            return [e.tiltX, e.tiltY, e.azimuthAngle / Math.PI, e.altitudeAngle / Math.PI].join() };
+        const name = f => { try { f(); return 'none' } catch (e) { return e.name } };",
+    );
+    let cases = [
+        ("{}", "0,0,0,0.5"),
+        // Either of them gives the other.
+        ("{ tiltX: 45 }", "45,0,0,0.25"),
+        ("{ tiltX: -45 }", "-45,0,1,0.25"),
+        ("{ tiltY: -90 }", "0,-90,1.5,0"),
+        ("{ tiltX: 90, tiltY: 90 }", "90,90,0,0"),
+        ("{ altitudeAngle: 0, azimuthAngle: Math.PI / 2 }", "0,90,0.5,0"),
+        ("{ altitudeAngle: Math.PI / 4, azimuthAngle: Math.PI }", "-45,0,1,0.25"),
+        // Both of them are what the script says.
+        ("{ tiltX: 45, azimuthAngle: Math.PI }", "45,0,1,0.5"),
+    ];
+    for (options, expected) in cases {
+        assert_eq!(page.eval(&format!("angles({options})")), expected, "{options}");
+    }
+    page.run(
+        "const [p, q] = [1, 2].map(clientX => new PointerEvent('pointermove', { clientX }));
+        const e = new PointerEvent('pointermove', { coalescedEvents: [p, q], predictedEvents: new Set([q]) })",
+    );
+    assert_eq!(
+        page.eval("e.getCoalescedEvents()[1] === q && e.getPredictedEvents()[0] === q && e.coalescedEvents"),
+        "undefined"
+    );
+    assert_eq!(page.eval("e.getCoalescedEvents().length + '' + p.getCoalescedEvents().length"), "20");
+    assert_eq!(
+        page.eval("name(() => new PointerEvent('x', { coalescedEvents: [new Event('x')] }))"),
+        "TypeError"
+    );
+
+    page.run(
+        "const log = [], told = () => log.splice(0).join(' ');
+        for (const type of ['over', 'enter', 'rawupdate', 'move', 'down', 'up'])
+            a.addEventListener('pointer' + type, e => {
+                const [part, ...others] = e.getCoalescedEvents();
+                log.push([type, e.button, e.cancelable, part && [part !== e, part.type, part.target === a, part.bubbles,
+                    part.isTrusted, part.clientX, part.getCoalescedEvents().length, others.length]].join())
+            })",
+    );
+    let world = page.world.clone();
+    let node = page.world.document.borrow().element_by_id(page.world.document.borrow().root(), "a");
+    page.host.under_mouse.set(node);
+    let at = Mouse { x: 3.0, ..Mouse::default() };
+    input::mouse_moved(&mut page.vm, &world, at);
+    input::mouse_pressed(&mut page.vm, &world, at, None);
+    input::mouse_released(&mut page.vm, &world, at);
+    assert_eq!(
+        page.eval("told()"),
+        "over,-1,true, enter,-1,false, \
+         rawupdate,-1,false,true,pointerrawupdate,true,false,true,3,0,0 \
+         move,-1,true,true,pointermove,true,false,true,3,0,0 down,0,true, up,0,true,"
+    );
+}
+
+#[test]
+fn the_mouse_enters_what_captures_it() {
+    let mut page = Page::new("<body><p id=a>x</p><p id=b>y</p>", &[]);
+    page.run(
+        "const log = [], told = () => log.splice(0).join(' '), all = ['gotpointercapture', 'lostpointercapture'];
+        for (const type of [...all, 'pointerover', 'pointerout', 'pointermove', 'pointerup'])
+            document.addEventListener(type, e => log.push(type.slice(0, 11) + ':' + (e.target.id || 'document')));
+        a.onpointerdown = e => b.setPointerCapture(e.pointerId)",
+    );
+    let world = page.world.clone();
+    let node = page.world.document.borrow().element_by_id(page.world.document.borrow().root(), "a");
+    page.host.under_mouse.set(node);
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+    page.eval("told()");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "pointerout:a pointerover:b gotpointerc:b pointermove:b");
+    // What wants it again once it is lost has to wait for the next press.
+    page.run("b.releasePointerCapture(1); b.onlostpointercapture = () => b.setPointerCapture(1)");
+    input::mouse_released(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "lostpointer:b pointerout:b pointerover:a pointerup:a");
+    assert_eq!(page.eval("b.hasPointerCapture(1)"), "false");
+
+    // One that goes as soon as it has the mouse loses it before anything else.
+    page.run("b.ongotpointercapture = () => b.remove()");
+    input::mouse_pressed(&mut page.vm, &world, at(2.0), None);
+    input::mouse_moved(&mut page.vm, &world, at(3.0));
+    assert_eq!(
+        page.eval("told()"),
+        "pointerout:a pointerover:b gotpointerc:b lostpointer:document pointerover:a pointermove:a"
+    );
+}
+
+#[test]
 fn files_are_read() {
     let source =
         "const said = [], blob = new Blob(['h\\u00e9'], { type: 'text/plain' }), r = new FileReader();
@@ -1518,6 +1691,14 @@ fn popovers_and_dialogs() {
 }
 
 #[test]
+fn details_that_a_parser_opened_in_another_document_say_so() {
+    let source = "const parsed = new DOMParser().parseFromString('<details open></details><details></details>', 'text/html');
+        for (const details of parsed.querySelectorAll('details'))
+            details.ontoggle = e => console.log(e.oldState, e.newState, e.target.open)";
+    assert_eq!(Page::new("", &[]).run(source), "closed open true");
+}
+
+#[test]
 fn media_keep_what_is_set() {
     let source = "const v = document.createElement('video');
         v.addEventListener('volumechange', () => console.log('volume', v.volume, v.muted));
@@ -1533,6 +1714,17 @@ fn media_keep_what_is_set() {
         Page::new("", &[]).run(source),
         "1 undefined showing 0 IndexSizeError\nvolume 0.5 false\ntrack a true"
     );
+}
+
+#[test]
+fn only_the_muted_property_tells_of_a_change() {
+    let source = "const v = document.createElement('video'), seen = [v.muted];
+        v.addEventListener('volumechange', () => console.log('volume', v.muted));
+        v.setAttribute('muted', ''); seen.push(v.muted);
+        v.removeAttribute('muted'); seen.push(v.muted);
+        console.log(seen.join());
+        setTimeout(() => { console.log('property'); v.muted = true }, 0)";
+    assert_eq!(Page::new("", &[]).run(source), "false,true,false\nproperty\nvolume true");
 }
 
 #[test]
@@ -1571,6 +1763,51 @@ fn documents_can_ask_for_their_cookies() {
         Page::new("", &[]).run(source),
         "true\nundefined\ngranted\nNotAllowedError\nInvalidStateError"
     );
+}
+
+#[test]
+fn canvases_space_and_order_text() {
+    let mut page = Page::new("<canvas id=c width=60 height=60></canvas>", &[]);
+    page.run(
+        "const x = document.getElementById('c').getContext('2d');
+         const width = text => x.measureText(text).width, near = (a, b) => Math.abs(a - b) < 0.1;",
+    );
+    // Only lengths are taken, in the unit that they have.
+    let source = "const said = [x.letterSpacing, x.wordSpacing];
+        for (const value of ['3PX', '-0.5em', 'normal', '5%', 'inherit', '1s', NaN, 7]) {
+            x.letterSpacing = x.wordSpacing = value; said.push(x.letterSpacing) }
+        console.log(said.join(' '), x.wordSpacing)";
+    assert_eq!(page.run(source), "0px 0px 3px -0.5em -0.5em -0.5em -0.5em -0.5em -0.5em -0.5em -0.5em");
+    // They grow with the font, and do not outlive the state.
+    let source = "x.reset(); const plain = width('ab cd'); x.letterSpacing = '1em'; const wide = width('ab cd');
+        x.font = '20px sans-serif'; const large = width('ab cd'); x.letterSpacing = '0px';
+        x.save(); x.wordSpacing = '4px'; const words = width('ab cd'); x.restore();
+        console.log(near(wide, plain + 50), near(large, width('ab cd') + 100), near(words, width('ab cd') + 4))";
+    assert_eq!(page.run(source), "true true true");
+    let source = "x.reset(); const values = { fontKerning: 'none', fontStretch: 'condensed', fontVariantCaps: 'unicase',
+            textRendering: 'optimizeSpeed', lang: 'tr' };
+        for (const name in values) { const old = x[name]; x[name] = values[name]; const now = x[name];
+            x[name] = values[name].toUpperCase() + '!'; console.log(name, old, now, x[name]) }
+        x.font = 'small-caps italic 400 12px/2 Some Font, sans-serif'; console.log(x.font.startsWith('italic small-caps 12px '));";
+    assert_eq!(
+        page.run(source),
+        "fontKerning auto none none\nfontStretch normal condensed condensed\nfontVariantCaps normal unicase unicase\n\
+         textRendering auto optimizeSpeed optimizeSpeed\nlang inherit tr TR!\ntrue"
+    );
+    // Another font comes with its own capitals, but nothing else is reset.
+    let source = "x.reset(); x.font = '20px sans-serif'; const small = width('abc');
+        x.fontVariantCaps = 'small-caps'; x.fontKerning = 'none'; x.font = 'nothing'; const kept = x.fontVariantCaps;
+        x.font = '20px sans-serif'; console.log(kept, x.fontVariantCaps, x.fontKerning, near(width('abc'), small))";
+    assert_eq!(page.run(source), "small-caps normal none true");
+    // The same letters are as wide in any order, and start at the other end.
+    let source = "x.reset(); const { actualBoundingBoxLeft: left, width: all } = x.measureText('abc!');
+        x.direction = 'rtl'; const other = x.measureText('abc!');
+        console.log(near(other.width, all), other.actualBoundingBoxLeft > left + all / 2);
+        const mixed = 'ab \u{5d0}\u{5d1} cd'; x.direction = 'ltr';
+        console.log(near(width(mixed), width('ab ') + width('\u{5d0}\u{5d1}') + width(' cd')));
+        const m = x.measureText('a'); console.log(near(m.emHeightAscent + m.emHeightDescent, 10),
+            Math.abs(m.alphabeticBaseline), m.hangingBaseline > 0)";
+    assert_eq!(page.run(source), "true true\ntrue\ntrue 0 true");
 }
 
 #[test]

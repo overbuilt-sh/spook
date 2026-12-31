@@ -139,10 +139,13 @@ impl<'a> Tree<'a> {
         marked.add(parent, marks | reach);
     }
 
-    /// For looking up elements from a node.
+    /// For looking up elements from a node. In a shadow tree, `:host` stands
+    /// for what that belongs to.
     pub fn scoped(document: &'a Document, node: NodeId) -> Self {
         let scope = Cell::new(document.element(node).map(|_| node));
-        Self { scope, ..Self::new(document) }
+        let root = document.has_shadow_trees().then(|| document.root_of(node));
+        let host = Cell::new(root.and_then(|root| document.host(root)));
+        Self { scope, host, ..Self::new(document) }
     }
 
     /// The same if there is nothing around an element.
@@ -375,7 +378,10 @@ fn matches_compound(compound: &Compound, document: &Tree, id: NodeId) -> bool {
         return document.scope.get() == Some(id) && is_only_scope(compound, document, id);
     };
     // The numbers are the same for names that only differ in case.
-    let is_tag = || compound.tag.as_ref().is_none_or(|tag| *named(tag, element) == element.name);
+    let is_tag = || {
+        compound.tag.as_ref().is_none_or(|tag| *named(tag, element) == element.name)
+            && (!compound.no_namespace || element.namespace == Namespace::None)
+    };
     let has_names = match (&compound.names, document.facts(id)) {
         (Some(names), Some(facts)) => names.iter().all(|name| facts.names.contains(name)),
         _ => {
@@ -413,6 +419,7 @@ fn is_only_scope(compound: &Compound, document: &Tree, id: NodeId) -> bool {
 
 fn has_no_features(compound: &Compound) -> bool {
     compound.tag.is_none()
+        && !compound.no_namespace
         && compound.ids.is_empty()
         && compound.classes.is_empty()
         && compound.attributes.is_empty()
@@ -442,7 +449,17 @@ fn matches_host(compound: &Compound, document: &Tree, id: NodeId) -> bool {
 }
 
 pub(super) fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
-    let Some(actual) = element.attr(&named(&selector.name, element)) else { return false };
+    let name = named(&selector.name, element);
+    element.attributes.iter().any(|attribute| {
+        let is_named = match (selector.any_namespace, &attribute.namespace) {
+            (_, None) => attribute.name == *name,
+            (any, Some(_)) => any && attribute.local_name() == name,
+        };
+        is_named && matches_value(selector, &attribute.value)
+    })
+}
+
+fn matches_value(selector: &AttributeSelector, actual: &str) -> bool {
     let lower = |text: &str| text.to_ascii_lowercase();
     let (lower_actual, lower_expected);
     let (mut actual, mut expected) = (actual, selector.value.as_str());
@@ -484,7 +501,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
             document.facts(id).map_or_else(|| document.is_rtl(id), |facts| facts.rtl) == *rtl
         }
         PseudoClass::Lang(ranges) => {
-            let language = language(document, id).unwrap_or_default().to_ascii_lowercase();
+            let language = document.language(id).unwrap_or_default().to_ascii_lowercase();
             ranges.iter().any(|range| speaks(&language, range))
         }
         PseudoClass::Root => is_root(document, id) && document.alone != Some(id),
@@ -607,7 +624,7 @@ pub fn having_state(document: &Document, state: State) -> Option<Vec<NodeId>> {
                 Vec::new()
             }
         }
-        State::Target => now.target.into_iter().collect(),
+        State::Target => document.target().into_iter().collect(),
         _ => return None,
     })
 }
@@ -638,7 +655,7 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Focus => is_focused(),
         State::FocusVisible => is_focused() && now.focus_visible,
         State::FocusWithin => around(now.focused),
-        State::Target => now.target == Some(id),
+        State::Target => document.target() == Some(id),
         State::Checked => {
             ((is_button("checkbox") || is_button("radio")) && element.is_checked())
                 || (is_one(&["option"]) && document.is_selected(id))
@@ -716,13 +733,6 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Open => is_one(&["details", "dialog"]) && element.attr("open").is_some(),
         State::Scope => document.scope.get().map_or_else(|| is_root(document, id), |scope| scope == id),
     }
-}
-
-/// The language of an element's text, which is that of the nearest element
-/// that says so: <https://html.spec.whatwg.org/multipage/dom.html#language>
-pub fn language(document: &Document, id: NodeId) -> Option<&str> {
-    let declared = |id: NodeId| document.element(id)?.declared_language();
-    std::iter::once(id).chain(document.ancestors(id)).find_map(declared)
 }
 
 #[test]

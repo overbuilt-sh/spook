@@ -4,6 +4,7 @@ use crate::{Document, Element, Namespace, NodeId};
 
 pub mod date;
 pub mod email;
+pub mod gauge;
 pub mod number;
 pub mod radio;
 pub mod range;
@@ -43,6 +44,7 @@ pub fn pressed_control(document: &Document, target: NodeId) -> Option<NodeId> {
             "audio" | "video" => element.attr("controls").is_some(),
             "img" => element.attr("usemap").is_some(),
             "details" | "embed" | "iframe" => true,
+            "object" => element.holds_document(),
             _ => false,
         };
         if interactive {

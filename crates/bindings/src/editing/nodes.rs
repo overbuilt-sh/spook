@@ -535,6 +535,22 @@ impl Editor<'_, '_> {
         self.is(node, HEADINGS) || self.is(node, &["address", "div", "listing", "p", "pre", "xmp"])
     }
 
+    /// Whether this is a locked element in what can be edited, such as a mention.
+    /// It is deleted as a whole, like an image. Items and cells are not, as
+    /// their lists and tables have rules of their own.
+    pub fn is_island(&self, node: NodeId) -> bool {
+        let tree = self.tree();
+        self.islands.as_ref().is_none_or(|known| known.contains(&node))
+            && is_locked(&tree, node)
+            && !tree.is_inert(node)
+            && tree.parent(node).is_some_and(|parent| host_of(&tree, parent).is_some())
+            && !self.is(node, &["li", "dt", "dd", "thead", "tbody", "tfoot", "tr", "th", "td", "caption"])
+    }
+
+    pub fn is_in_island(&self, node: NodeId) -> bool {
+        !self.tree().is_inert(node) && self.inclusive_ancestors(node).into_iter().any(|n| self.is_island(n))
+    }
+
     // What is in a range.
 
     pub fn contained(&self, start: Point, end: Point) -> Vec<NodeId> {
@@ -613,6 +629,11 @@ impl Editor<'_, '_> {
 }
 
 /// <https://w3c.github.io/editing/docs/execCommand/#editable>
+pub fn is_locked(document: &Document, node: NodeId) -> bool {
+    let value = document.element(node).and_then(|element| element.attr("contenteditable"));
+    value.is_some_and(|value| value.eq_ignore_ascii_case("false"))
+}
+
 fn is_editable(document: &Document, node: NodeId) -> bool {
     !document.is_editing_host(node) && host_of(document, node).is_some()
 }

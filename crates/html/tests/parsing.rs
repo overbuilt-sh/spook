@@ -602,6 +602,53 @@ fn the_last_script_can_finish_a_tag_and_a_reference_in_later_writes() {
 }
 
 #[test]
+fn what_scripts_wrote_is_looked_at_once() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let options = Options { scripting: true, ..Options::default() };
+    let mut parser = Parser::new("<div><script>a</script><p>rest", root, options);
+    parser.set_known();
+    assert!(matches!(parser.run(&mut doc), Step::Script(_)));
+    assert!(parser.look_ahead(&doc).is_none());
+    parser.enter_script();
+    parser.write("<b>1</b>");
+    parser.write("<i>2</i>");
+    parser.leave_script();
+    let ahead = parser.look_ahead(&doc).expect("something was written");
+    assert!(ahead.all.is_none() && ahead.more.is_empty());
+    let (mut copy, mut other) = ahead.written.expect("something was written");
+    assert_eq!(other.run(&mut copy), Step::Starved);
+    let inner = copy.descendants(copy.root()).find(|id| copy.element(*id).is_some_and(|e| e.name == "div"));
+    assert_eq!(dump(&copy, inner.expect("the open element")), r#"div(b("1") i("2"))"#);
+    assert!(parser.look_ahead(&doc).is_none());
+    // The document itself goes on as if nobody had looked.
+    assert_eq!(parser.run(&mut doc), Step::Done);
+    let expected = r#"html(head body(div(script("a") b("1") i("2") p("rest"))))"#;
+    assert_eq!(dump(&doc, root), expected);
+}
+
+#[test]
+fn looking_ahead_goes_on_inside_of_what_is_open() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let options = Options { shadow_roots: true, scripting: true };
+    let mut parser = Parser::new("<div><template shadowrootmode=open>", root, options);
+    parser.keep_open();
+    assert_eq!(parser.run(&mut doc), Step::Starved);
+    parser.append("<b>1</b></template>");
+    let (mut copy, mut other) = parser.look_ahead(&doc).and_then(|ahead| ahead.all).expect("there is text");
+    assert_eq!(other.run(&mut copy), Step::Starved);
+    parser.append("<i>2</i>");
+    let more = parser.look_ahead(&doc).expect("there is more").more;
+    assert_eq!(more, "<i>2</i>");
+    other.append(&more);
+    assert_eq!(other.run(&mut copy), Step::Starved);
+    let host = copy.descendants(copy.root()).find(|id| copy.shadow_root(*id).is_some()).expect("a host");
+    assert_eq!(dump(&copy, host), r#"div(i("2"))"#);
+    assert_eq!(dump(&copy, copy.shadow_root(host).expect("a shadow root")), r#"b("1")"#);
+}
+
+#[test]
 fn shadow_trees_outlive_their_templates() {
     let html = "<div><template shadowrootmode=open><b>x</b></template></div>";
     let mut document = Document::new();

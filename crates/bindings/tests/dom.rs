@@ -35,6 +35,20 @@ fn interactive_label_descendants_do_not_click_the_first_control() {
 }
 
 #[test]
+fn buttons_open_popovers_that_they_are_or_whose_label_they_show() {
+    let mut page = page(
+        "<button popovertarget=p><label id=l>text</label></button><div id=p popover></div>
+         <button id=own popover popovertarget=own style='display:inline'>own</button>",
+    );
+    let log = page.run(
+        "const is = e => e.matches(':popover-open');
+         l.click(); console.log(is(p)); l.click(); console.log(is(p));
+         own.click(); console.log(is(own)); own.click(); console.log(is(own));",
+    );
+    assert_eq!(log, "true\nfalse\ntrue\nfalse");
+}
+
+#[test]
 fn label_click_uses_the_original_path_and_the_current_association() {
     let mut page = page("<div id=host></div>");
     let log = page.run(
@@ -321,6 +335,96 @@ fn move_before_preserves_focus_and_dispatches_move_reactions() {
          console.log(events.join());",
     );
     assert_eq!(log, "move,left,joined,true");
+}
+
+#[test]
+fn text_events_are_made_the_old_way() {
+    let mut page = page("");
+    let log = page.run(
+        "const text = document.createEvent('TextEvent');
+         text.initTextEvent('foo');
+         console.log(text.type, text.bubbles, text.cancelable, text.view, text.data);
+         text.initTextEvent('bar', true, true, window, 'x');
+         console.log(text.type, text.bubbles, text.cancelable, text.view === window, text.data);
+         const composition = document.createEvent('CompositionEvent');
+         composition.initCompositionEvent('foo');
+         console.log(composition.data === '');",
+    );
+    assert_eq!(log, "foo false false null undefined\nbar true true true x\ntrue");
+}
+
+#[test]
+fn selectors_know_namespaces_and_the_host_of_a_shadow_tree() {
+    let mut page = page("<svg id=pic xlink:href=a title=b></svg><div id=box><p></p></div>");
+    let log = page.run(
+        "const ids = text => [...document.querySelectorAll(text)].map(e => e.id).join('+');
+         const error = text => { try { document.querySelector(text) } catch (e) { return e.name } };
+         console.log(ids('[*|href]'), ids('[*|href=a]'), ids('[href]') === '', ids('[*|title]'), ids('*|svg'));
+         const own = document.createElementNS('urn:a', 'x:item'), none = document.createElementNS(null, 'item');
+         box.append(own, none);
+         // Without a default namespace, a name alone is for elements in any.
+         own.setAttributeNS('urn:b', 'y:lang', 'en');
+         console.log(box.querySelectorAll('item').length, box.querySelectorAll('*|item').length,
+             box.querySelector('|item') === none, own.matches('[lang]'), own.matches('[*|lang|=en]'));
+         console.log(['x|item', '[y|lang]', ':not(x|item)', '#1', '#-1', '*|'].map(error).join(),
+             document.querySelector(':is(x|item)'), error('#\\\\31 '));
+         const root = box.attachShadow({ mode: 'open' });
+         root.innerHTML = '<b><i></i></b>';
+         const [b, i] = root.querySelectorAll('*');
+         console.log(root.querySelector(':host > b') === b, root.querySelector(':host > i'),
+             root.querySelector(':host(#box) i') === i, i.matches(':host(p) i'), b.querySelector(':host i') === i,
+             box.matches(':host'), document.querySelector(':host'));",
+    );
+    assert_eq!(
+        log,
+        "pic pic true pic pic\n2 2 true false true\n\
+         SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError null undefined\n\
+         true null true false true false null"
+    );
+}
+
+#[test]
+fn slots_that_scripts_fill_hear_of_all_that_comes_and_goes() {
+    let mut page = page("<div id=one></div><div id=two></div>");
+    let log = page.run(
+        "const slots = [one, two].map((host, index) => {
+             const root = host.attachShadow({ mode: 'open', slotAssignment: 'manual' });
+             const slot = root.appendChild(document.createElement('slot'));
+             slot.id = 'slot' + index;
+             return slot;
+         });
+         const [first, second] = slots, loose = document.createElement('slot'), root = one.shadowRoot;
+         loose.id = 'loose';
+         const log = [];
+         for (const slot of [...slots, loose]) slot.addEventListener('slotchange', () => log.push(slot.id));
+         const part = one.appendChild(document.createElement('p')), text = one.appendChild(new Text('a'));
+         const step = async (name, run) => {
+             run();
+             await new Promise(done => setTimeout(done));
+             console.log(name, log.splice(0).join('+'), first.assignedNodes().length);
+         };
+         (async () => {
+             await step('assign', () => first.assign(part, text, part));
+             await step('same', () => first.assign(part, text));
+             await step('node leaves', () => part.remove());
+             await step('node returns', () => one.append(part));
+             await step('slot leaves', () => first.remove());
+             await step('slot returns', () => root.append(first));
+             await step('slot wraps', () => root.appendChild(document.createElement('b')).append(first));
+             await step('to a loose slot', () => loose.assign(part));
+             await step('to another tree', () => second.assign(text));
+             const wrong = [new Comment(''), document.createDocumentFragment(), [part]].map(node => {
+                 try { first.assign(node) } catch (e) { return e.name }
+             });
+             console.log(wrong.join());
+         })()",
+    );
+    assert_eq!(
+        log,
+        "assign slot0 2\nsame  2\nnode leaves slot0 1\nnode returns  2\nslot leaves slot0 0\n\
+         slot returns slot0 2\nslot wraps slot0 2\nto a loose slot slot0 1\nto another tree slot0 0\n\
+         TypeError,TypeError,TypeError"
+    );
 }
 
 #[test]
@@ -2164,6 +2268,170 @@ fn option_placeholder_can_be_wrapped_but_not_grouped() {
 }
 
 #[test]
+fn selectedcontent_follows_each_option_that_the_parser_finishes() {
+    let markup = "<!doctype html><script>
+            const log = [], text = nodes => [...nodes].map(n => n.textContent).join('');
+            new MutationObserver(records => {
+                for (const r of records)
+                    if (r.target.localName === 'selectedcontent' && r.target.closest('#a'))
+                        log.push(text(r.removedNodes) + '>' + text(r.addedNodes));
+            }).observe(document, {childList: true, subtree: true});
+            const shown = id => document.querySelector('#' + id + ' selectedcontent').innerHTML;
+        </script>
+        <select id=a><button><selectedcontent></selectedcontent></button>
+            <option><b>one</b><option>two<option selected>three</select>
+        <select id=b><button><selectedcontent></selectedcontent></button><b><option>X<div>Y</b>Z</select>
+        <select id=c><option>first</option><button><selectedcontent></selectedcontent></button></select>
+        <select id=d multiple><button><selectedcontent></selectedcontent></button>
+            <option selected>p</option><option>q<script>console.log(shown('d') || 'empty')</script></option>
+        </select>
+        <script>
+            console.log(log.join('|'));
+            console.log(shown('a'), shown('b'), shown('c'), shown('d'));
+        </script>";
+    // An option without an end tag is copied before the next one is there,
+    // and the adoption agency moves the block only after that.
+    assert_eq!(
+        common::output(markup, &[]),
+        "empty\n>one|one>|>three\n\
+         three X<div>Y</div> first <option selected=\"\">p</option><option>q</option>"
+    );
+}
+
+#[test]
+fn selectedcontent_shows_an_option_that_the_input_ends_in() {
+    let show = "<button><selectedcontent id=c></selectedcontent></button>";
+    for (markup, shown) in [
+        (format!("<select>{show}<option>x"), "x"),
+        (format!("<select>{show}<option>x<script>1"), "x"),
+        (format!("<select multiple>{show}<option>x"), "<option>x</option>"),
+    ] {
+        assert_eq!(page(&markup).eval("c.innerHTML"), shown);
+    }
+}
+
+#[test]
+fn selectedcontent_updates_at_once_for_choices_and_later_for_removals_and_moves() {
+    let mut page = page(
+        "<form id=f><select id=s><button><selectedcontent id=c></selectedcontent></button>
+         <option>one</option><option>two</option><option>three</option></select></form>
+         <select id=t><button id=other></button><option>elsewhere</option></select>",
+    );
+    let result = page.run(
+        "const seen = [], say = () => seen.push(c.innerHTML || '-');
+         const [one, two, three] = s.options;
+         say(); two.setAttribute('selected', ''); say();
+         s.value = 'three'; say(); s.selectedIndex = 0; say(); three.selected = true; say();
+         f.reset(); say(); s.selectedIndex = -1; say(); s.append(new Option('four')); say();
+         // An update that is already queued takes later changes along, so that
+         // the observer can hear of them before the promise does.
+         let told = 0;
+         const watch = new MutationObserver(records => told += records.length);
+         const count = () => { seen.push(told + watch.takeRecords().length); told = 0; };
+         watch.observe(c, {childList: true});
+         s.append(new Option('five')); count();
+         s.append(new Option('six'), new Option('seven', '7', true, true)); say(); count();
+         s.options[s.length - 1].remove(); one.remove(); say();
+         Promise.resolve().then(() => {
+             say(); count();
+             other.moveBefore(c, null); say();
+             return Promise.resolve();
+         }).then(() => { say(); console.log(seen.join()) });",
+    );
+    assert_eq!(result, "one,two,three,one,three,two,-,one,0,seven,1,seven,two,1,two,elsewhere");
+}
+
+#[test]
+fn selectedcontent_of_several_choices_keeps_its_copies_until_the_options_change() {
+    let mut page = page(
+        "<select id=s multiple><button><selectedcontent id=c></selectedcontent></button>
+         <option>a<i>b</i></option><option selected>c</option></select>",
+    );
+    let result = page.run(
+        "const mark = o => o.textContent + (o.matches(':checked') ? '*' : '');
+         const text = () => [...c.children].map(mark).join('');
+         const seen = [text()], copies = [...c.children];
+         s.options[0].selected = true;
+         seen.push(text(), copies.every((copy, i) => copy === c.children[i]), s.options.length);
+         copies[1].selected = false;
+         seen.push(text(), s.selectedOptions.length);
+         s.append(new Option('d')); seen.push(text());
+         Promise.resolve().then(() => {
+             seen.push(text());
+             s.options[1].selected = false; s.multiple = false; seen.push(c.innerHTML);
+             s.multiple = true; seen.push(text());
+             console.log(seen.join(' '));
+         });",
+    );
+    assert_eq!(result, "abc* ab*c* true 2 ab*c 2 ab*c ab*c*d a<i>b</i> ab*cd");
+}
+
+#[test]
+fn selectedcontent_runs_component_reactions_before_the_choice_returns_and_copies_no_scripts() {
+    let mut page = page("<div id=host></div>");
+    let result = page.run(
+        "const log = [];
+         customElements.define('e-l', class extends HTMLElement {
+             connectedCallback() {
+                 log.push('+' + this.textContent + (this.closest('selectedcontent') ? 'c' : ''));
+             }
+             disconnectedCallback() { log.push('-' + this.textContent) }
+         });
+         host.innerHTML = `<select><button><selectedcontent></selectedcontent></button>
+             <option><e-l>0</e-l></option><option><e-l>1</e-l><script>log.push('ran')<\\/script></option></select>`;
+         const select = host.firstChild;
+         log.length = 0;
+         select.selectedIndex = 1;
+         log.push(select.querySelector('selectedcontent').innerHTML);
+         select.options[1].remove();
+         log.push('removed');
+         Promise.resolve().then(() => console.log(log.join()));",
+    );
+    assert_eq!(result, "+1c,-0,<e-l>1</e-l>,-1,removed,+0c,-1");
+}
+
+#[test]
+fn selectedcontent_waits_for_a_document_and_ignores_nested_lists() {
+    let mut page = page("<div id=host></div>");
+    let result = page.run(
+        "const make = markup => {
+             const div = document.createElement('div');
+             div.innerHTML = `<select>${markup}</select>`;
+             return div.firstChild;
+         };
+         const show = '<button><selectedcontent></selectedcontent></button>';
+         const shown = select => select.querySelector('selectedcontent').innerHTML || '-';
+         const late = make('<option>a</option>' + show), early = make(show + '<option>a<option selected>b');
+         console.log(shown(late), shown(early));
+         host.append(late); console.log(shown(late));
+         const inner = make(show + '<option>x<option>y');
+         late.append(inner); inner.value = 'y';
+         console.log(shown(inner), late.length);
+         inner.remove(); inner.value = 'y'; console.log(shown(inner));
+         const option = new Option('own', '', true, true);
+         late.querySelector('selectedcontent').append(option);
+         console.log(late.length, late.value, late.querySelector('selectedcontent').constructor.name);",
+    );
+    assert_eq!(result, "- b\na\nx 1\ny\n1 a HTMLSelectedContentElement");
+}
+
+#[test]
+fn selectedcontent_is_up_to_date_when_the_page_hears_of_a_pick() {
+    let mut page = page(
+        "<select id=s><button><selectedcontent id=c></selectedcontent></button>
+         <option>one</option><option id=o>two</option></select>",
+    );
+    page.run("var heard = []; s.oninput = s.onchange = e => heard.push(e.type + c.innerHTML)");
+    let [select, option] = ["s", "o"].map(|id| {
+        let document = page.world.document.borrow();
+        document.element_by_id(document.root(), id).unwrap()
+    });
+    let world = page.world.clone();
+    spook_bindings::pick_choice(&mut page.vm, &world, select, option);
+    assert_eq!(page.eval("heard.join()"), "inputtwo,changetwo");
+}
+
+#[test]
 fn option_history_restores_changes_without_recording_automatic_defaults() {
     let markup = "<form id=f><select id=one name=dest><option>A<option>B</select>
                   <select id=many multiple><option>X<option>Y</select></form>";
@@ -2294,4 +2562,27 @@ fn document_all_acts_as_if_it_were_undefined() {
         console.log(typeof all, !all, all == null, all === undefined, (all ?? 1) === all, all.a.id, all('b').length,
             all('none'), all[0].localName, all instanceof HTMLAllCollection)";
     assert_eq!(page.run(source), "undefined true true false true a 2 null html true");
+}
+
+#[test]
+fn directions_and_languages_cross_shadow_trees() {
+    let mut page = Page::new(
+        "<!doctype html><meta http-equiv=content-language content=nl><body>
+         <div id=host><span id=text>\u{5d0}</span></div>",
+        &[],
+    );
+    let result = page.run(
+        "const root = host.attachShadow({mode: 'open'}), log = [];
+         root.innerHTML = '<slot id=slot dir=auto>a</slot><p dir=auto><slot name=x>\u{5d0}</slot></p><b></b>';
+         const slot = root.querySelector('slot'), p = root.querySelector('p'), b = root.querySelector('b');
+         const rtl = (...all) => log.push(all.map(e => +e.matches(':dir(rtl)')).join(''));
+         rtl(slot, p, b, text);
+         text.textContent = 'a'; rtl(slot, p, b, text);
+         host.dir = 'rtl'; rtl(slot, p, b, text);
+         text.remove(); rtl(slot, p, b);
+         log.push(b.matches(':lang(nl)'));
+         host.lang = 'tr'; log.push(b.matches(':lang(tr)'), document.body.matches(':lang(nl)'));
+         console.log(log.join())",
+    );
+    assert_eq!(result, "1000,0000,0111,011,true,true,true");
 }

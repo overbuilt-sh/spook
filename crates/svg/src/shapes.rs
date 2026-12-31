@@ -1,10 +1,10 @@
 //! The outlines of basic shapes: <https://svgwg.org/svg2-draft/shapes.html>
 
 use crate::measure::Area;
-use crate::path::{ellipse, parse_path, rounded};
+use crate::path::{ellipse, parse_path, points, rounded};
 use crate::scene::{Scene, diagonal};
 use spook_css::ComputedStyle;
-use spook_css::svg::{SvgProperty as P, SvgValue, leading_number};
+use spook_css::svg::{SvgProperty as P, SvgValue};
 use spook_dom::Element;
 use spook_text::OutlineCommand;
 
@@ -55,7 +55,7 @@ pub fn outline(
                 OutlineCommand::Line([length("x2", width), length("y2", height)]),
             ]
         }
-        name @ ("polyline" | "polygon") => polygon(element.shown_attr("points")?, name == "polygon"),
+        name @ ("polyline" | "polygon") => points(element.shown_attr("points")?, name == "polygon"),
         _ => return None,
     };
     (!path.is_empty()).then_some(path)
@@ -93,26 +93,6 @@ pub fn empty_bounds(element: &Element, style: &ComputedStyle, viewport: [f32; 2]
         "ellipse" => Some(round(radii(style, viewport))),
         _ => None,
     }
-}
-
-/// Points up to the first mistake, without one that is not complete.
-fn polygon(points: &str, close: bool) -> Vec<OutlineCommand> {
-    let mut path = Vec::new();
-    let mut rest = points.trim_ascii_start();
-    let mut first = None;
-    while let Some((number, after)) = leading_number(rest) {
-        rest = after.trim_ascii_start();
-        rest = rest.strip_prefix(',').unwrap_or(rest).trim_ascii_start();
-        match first.take() {
-            None => first = Some(number),
-            Some(x) if path.is_empty() => path.push(OutlineCommand::Move([x, number])),
-            Some(x) => path.push(OutlineCommand::Line([x, number])),
-        }
-    }
-    if close && !path.is_empty() {
-        path.push(OutlineCommand::Close);
-    }
-    path
 }
 
 impl Scene<'_> {

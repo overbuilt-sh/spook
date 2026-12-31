@@ -21,6 +21,7 @@ use inline::{Look, Override};
 use spook_dom::NodeId;
 use spook_js::Tracer;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use undo::{Change, History};
 
@@ -112,6 +113,9 @@ pub struct Editor<'a, 'b> {
     changes: Vec<Change>,
     /// Whether the user does this, and not a script.
     is_typed: bool,
+    /// The locked elements that were there when the page heard of this. Those
+    /// that a listener locked are not deleted. `None` if there was no event.
+    islands: Option<HashSet<NodeId>>,
 }
 
 /// Follows a place in the document while that changes.
@@ -136,8 +140,17 @@ impl<'a, 'b> Editor<'a, 'b> {
         let backwards = range::compare(&cx.world.document.borrow(), before.0, before.1).is_gt();
         let ordered = if backwards { (before.1, before.0) } else { before };
         let range = follow(cx, ordered);
-        let mut editor =
-            Self { cx, document, state, range, before, backwards, changes: Vec::new(), is_typed: false };
+        let mut editor = Self {
+            cx,
+            document,
+            state,
+            range,
+            before,
+            backwards,
+            changes: Vec::new(),
+            is_typed: false,
+            islands: None,
+        };
         // Nothing can be in some elements, though the caret can.
         let outside = |editor: &Self, point: Point| match editor.around(point.0) {
             Some([before, _]) if editor.is(point.0, VOID) => before,

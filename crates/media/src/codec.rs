@@ -545,7 +545,11 @@ impl Bits<'_> {
 /// few bytes can ask for gigabytes, and `lewton` would take them.
 /// <https://xiph.org/vorbis/doc/Vorbis_I_spec.html#x1-470003>
 fn has_sane_books(setup: &[u8]) -> Option<bool> {
-    let mut bits = Bits { bytes: setup.get(7..)?, at: 0 };
+    pass_books(&mut Bits { bytes: setup.get(7..)?, at: 0 })
+}
+
+/// Reads up to the end of the code books, or until they are too large.
+fn pass_books(bits: &mut Bits) -> Option<bool> {
     let mut all = 0;
     for _ in 0..=bits.read(8)? {
         if bits.read(24)? != 0x56_4342 {
@@ -595,6 +599,78 @@ fn has_sane_books(setup: &[u8]) -> Option<bool> {
         bits.at += count * length as usize;
     }
     Some(true)
+}
+
+/// Whether each mode of a setup header has long blocks, which tells how long a
+/// packet is without decoding it. `None` if the header is broken.
+/// <https://xiph.org/vorbis/doc/Vorbis_I_spec.html#x1-650004.2.4>
+pub(crate) fn vorbis_modes(setup: &[u8], channels: u8) -> Option<Vec<bool>> {
+    let mut bits = Bits { bytes: setup.get(7..)?, at: 0 };
+    if !pass_books(&mut bits)? {
+        return None;
+    }
+    // Times, which are always zero.
+    for _ in 0..=bits.read(6)? {
+        (bits.read(16)? == 0).then_some(())?;
+    }
+    // Floors.
+    for _ in 0..=bits.read(6)? {
+        match bits.read(16)? {
+            0 => {
+                bits.at += 8 + 16 + 16 + 6 + 8;
+                bits.at += 8 * (bits.read(4)? as usize + 1);
+            }
+            1 => {
+                let mut classes = Vec::new();
+                for _ in 0..bits.read(5)? {
+                    classes.push(bits.read(4)? as usize);
+                }
+                let mut sizes = Vec::new();
+                for _ in 0..classes.iter().max().map_or(0, |last| last + 1) {
+                    sizes.push(bits.read(3)? as usize + 1);
+                    let books = bits.read(2)?;
+                    bits.at += if books > 0 { 8 } else { 0 };
+                    bits.at += 8 * (1 << books);
+                }
+                bits.at += 2;
+                let width = bits.read(4)? as usize;
+                bits.at += width * classes.iter().map(|class| sizes[*class]).sum::<usize>();
+            }
+            _ => return None,
+        }
+    }
+    // Residues.
+    for _ in 0..=bits.read(6)? {
+        bits.at += 16 + 3 * 24;
+        let count = bits.read(6)?;
+        bits.at += 8;
+        let mut books = 0;
+        for _ in 0..=count {
+            books += bits.read(3)?.count_ones();
+            if bits.read(1)? == 1 {
+                books += bits.read(5)?.count_ones();
+            }
+        }
+        bits.at += 8 * books as usize;
+    }
+    // Mappings.
+    let width = u8::BITS - channels.checked_sub(1)?.leading_zeros();
+    for _ in 0..=bits.read(6)? {
+        (bits.read(16)? == 0).then_some(())?;
+        let parts = if bits.read(1)? == 1 { bits.read(4)? as usize + 1 } else { 1 };
+        if bits.read(1)? == 1 {
+            bits.at += (bits.read(8)? as usize + 1) * 2 * width as usize;
+        }
+        (bits.read(2)? == 0).then_some(())?;
+        bits.at += if parts > 1 { 4 * usize::from(channels) } else { 0 } + 24 * parts;
+    }
+    let mut modes = Vec::new();
+    for _ in 0..=bits.read(6)? {
+        modes.push(bits.read(1)? == 1);
+        (bits.read(32)? == 0).then_some(())?;
+        bits.at += 8;
+    }
+    (bits.read(1)? == 1).then_some(modes)
 }
 
 impl Vorbis {

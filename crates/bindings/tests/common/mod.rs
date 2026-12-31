@@ -73,6 +73,8 @@ pub struct Host {
     pub under_mouse: Cell<Option<NodeId>>,
     /// What the user says to anything that pages want.
     pub permit: Cell<Permit>,
+    /// Whether sound has to wait until the user does something.
+    pub is_quiet: Cell<bool>,
     /// The notifications that are shown, and the numbers of those that were closed.
     pub notices: RefCell<Vec<Notice>>,
     pub closed_notices: RefCell<Vec<u64>>,
@@ -85,6 +87,9 @@ pub struct Host {
 impl Embedder for Host {
     fn permit(&self, _: Permission) -> Permit {
         self.permit.get()
+    }
+    fn may_start_sound(&self) -> bool {
+        !self.is_quiet.get()
     }
     fn notify(&self, notice: Notice) {
         self.notices.borrow_mut().push(notice);
@@ -299,6 +304,7 @@ impl Page {
             encoding: spook_encoding::Encoding::Utf8,
             last_modified: None,
             refresh: None,
+            language: None,
             serial: spook_bindings::next_serial(),
             coming: spook_bindings::Coming::default(),
             client: None,

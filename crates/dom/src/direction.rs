@@ -36,14 +36,34 @@ impl Element {
     }
 }
 
+/// Whether the text in an element says nothing about what is around it.
+fn decides_itself(element: &Element) -> bool {
+    let is_dir = |dir: &str| ["ltr", "rtl", "auto"].iter().any(|word| dir.eq_ignore_ascii_case(word));
+    element.namespace == crate::Namespace::Html
+        && (matches!(element.name.as_str(), "bdi" | "script" | "style" | "textarea")
+            || element.attr("dir").is_some_and(is_dir))
+}
+
 impl Document {
     /// Whether the text of an element runs from right to left.
     pub fn is_rtl(&self, id: NodeId) -> bool {
-        let around = std::iter::once(id).chain(self.ancestors(id));
-        around
+        let around = |id: &NodeId| self.host(*id).or_else(|| self.parent(*id));
+        std::iter::successors(Some(id), around)
             .filter_map(|id| Some((id, self.element(id)?)))
             .find_map(|(id, e)| self.own_direction(id, e))
             .unwrap_or(false)
+    }
+
+    /// Whether an element runs like the first text in it.
+    pub fn follows_text(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|element| {
+            element.namespace == crate::Namespace::Html
+                && match element.attr("dir").map(str::to_ascii_lowercase).as_deref() {
+                    Some("auto") => true,
+                    Some("ltr" | "rtl") => false,
+                    _ => element.name == "bdi",
+                }
+        })
     }
 
     /// The direction of an element that does not follow its parent.
@@ -63,21 +83,38 @@ impl Document {
         if element.is_auto_directionality_control() {
             return first_strong(self.control_value(id).chars()).unwrap_or(false);
         }
+        let slotted = if element.is_html("slot") { self.slotted(id) } else { Vec::new() };
+        if slotted.is_empty() {
+            return self.contained_text_is_rtl(id).unwrap_or(false);
+        }
+        let found = slotted.into_iter().find_map(|node| match self.element(node) {
+            Some(element) if decides_itself(element) => None,
+            Some(_) => self.contained_text_is_rtl(node),
+            None => self.text(node).and_then(|text| first_strong(text.chars())),
+        });
+        found.unwrap_or(false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/dom.html#contained-text-auto-directionality>
+    fn contained_text_is_rtl(&self, id: NodeId) -> Option<bool> {
         let (mut next, end) = (self.first_child(id), self.next_outside(id));
         while let Some(node) = next.filter(|_| next != end) {
-            // Some elements decide for themselves, and some show no text.
-            let is_skipped = self.element(node).is_some_and(|e| {
-                ["bdi", "script", "style", "textarea"].iter().any(|name| e.is_html(name))
-                    || matches!(
-                        e.attr("dir").map(str::to_ascii_lowercase).as_deref(),
-                        Some("ltr" | "rtl" | "auto")
-                    )
-            });
-            if let Some(rtl) = self.text(node).and_then(|text| first_strong(text.chars())) {
-                return rtl;
+            let element = self.element(node);
+            if element.is_some_and(decides_itself) {
+                next = self.next_outside(node);
+                continue;
             }
-            next = if is_skipped { self.next_outside(node) } else { self.next_in_tree(node) };
+            // What is in a slot runs like the host, not like what is in there.
+            if element.is_some_and(|element| element.is_html("slot"))
+                && let Some(host) = self.host(self.root_of(node))
+            {
+                return Some(self.is_rtl(host));
+            }
+            if let Some(rtl) = self.text(node).and_then(|text| first_strong(text.chars())) {
+                return Some(rtl);
+            }
+            next = self.next_in_tree(node);
         }
-        false
+        None
     }
 }

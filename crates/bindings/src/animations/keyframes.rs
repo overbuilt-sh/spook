@@ -35,7 +35,8 @@ fn is_fixed(name: &str) -> bool {
         "writing-mode",
         "container-type",
     ];
-    name.starts_with("animation") || name.starts_with("transition") || FIXED.contains(&name)
+    let starts = ["animation", "transition", "scroll-timeline", "view-timeline", "timeline-scope"];
+    starts.iter().any(|start| name.starts_with(start)) || FIXED.contains(&name)
 }
 
 /// The property for the name of an attribute, if it can be animated.

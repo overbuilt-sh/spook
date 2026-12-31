@@ -119,7 +119,7 @@ fn stays(old: &ComputedStyle, new: &ComputedStyle) -> bool {
         && old.inset == new.inset
         && old.margin == new.margin
         && old.padding == new.padding
-        && old.transform == new.transform
+        && old.is_as_turned(new)
         && old.scroll.can_anchor == new.scroll.can_anchor
         && sizes(old) == sizes(new)
 }
@@ -157,14 +157,22 @@ fn find(
             && (!child.children.summary().is_simple
                 || is_seen([rect.x + inside[0], rect.y + inside[1], rect.x + inside[2], rect.y + inside[3]]));
         let is_shown = is_seen([left, top, right, bottom]);
-        if !is_shown && !reaches {
+        // What a box cuts off is not seen, however far it reaches. That is most
+        // of the content of one that is sized as if it was empty.
+        let cuts = child.is_box() && style.containment(false).paint;
+        if !is_shown && (cuts || !reaches) {
             return None;
         }
         if child.node.is_some_and(|id| excluded_parent(id, outer.node)) {
             return None;
         }
+        let inner = if cuts {
+            [seen[0].max(left), seen[1].max(top), seen[2].min(right), seen[3].min(bottom)]
+        } else {
+            seen
+        };
         let descend = |path: &mut Path| {
-            find(child, [rect.x, rect.y], seen, holds_absolute, path, excluded_parent).is_some()
+            find(child, [rect.x, rect.y], inner, holds_absolute, path, excluded_parent).is_some()
         };
         // Replaced elements have their own geometry even when inline. Falling
         // back to the enclosing feed would miss growth above a visible image.

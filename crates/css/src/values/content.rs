@@ -52,7 +52,19 @@ pub struct Content {
 pub type CounterChanges = Rc<[(Rc<str>, i32)]>;
 
 /// Opening and closing marks for each level of quotes.
-pub type Quotes = Rc<[[Rc<str>; 2]]>;
+pub type Pairs = Rc<[[Rc<str>; 2]]>;
+
+/// <https://drafts.csswg.org/css-content/#quotes>
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Quotes {
+    /// Those of the language around the element.
+    #[default]
+    Auto,
+    /// Those that the parent uses, whatever the language.
+    MatchParent,
+    /// There are no pairs if it is `none`.
+    Pairs(Pairs),
+}
 
 /// Properties of generated content that few elements have.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,6 +75,8 @@ pub struct GeneratedStyle {
     /// scroller separately from the originating element of the hit.
     pub marker_owner: Option<spook_dom::NodeId>,
     pub marker_column: Option<usize>,
+    /// Set on the summary that a `<details>` without one has, for hits.
+    pub is_default_summary: bool,
     pub view_name: Option<Rc<str>>,
     pub view_classes: Option<Rc<[Rc<str>]>>,
     /// `None` is `normal` or `none`.
@@ -78,6 +92,9 @@ pub fn view_names(mut cursor: Cursor, multiple: bool) -> Option<Rc<[Rc<str>]>> {
         return Some(Rc::from([]));
     }
     let mut names = vec![custom_ident(&mut cursor)?];
+    if !multiple && ["auto", "match-element"].iter().any(|word| names[0].eq_ignore_ascii_case(word)) {
+        names[0] = names[0].to_ascii_lowercase().into();
+    }
     while multiple && cursor.skip_whitespace() {
         names.push(custom_ident(&mut cursor)?);
     }
@@ -261,15 +278,15 @@ pub fn counter_changes(mut cursor: Cursor, default: i32) -> Option<CounterChange
     (!changes.is_empty()).then(|| changes.into())
 }
 
-/// Pairs of strings. `None` inside is `auto`.
-pub fn quotes(mut cursor: Cursor) -> Option<Option<Quotes>> {
+pub fn quotes(mut cursor: Cursor) -> Option<Quotes> {
     if let Some(Token::Ident(word)) = cursor.peek() {
         cursor.next();
         cursor.skip_whitespace();
         return match word.to_ascii_lowercase().as_str() {
             _ if !cursor.is_empty() => None,
-            "auto" => Some(None),
-            "none" => Some(Some(Vec::new().into())),
+            "auto" => Some(Quotes::Auto),
+            "match-parent" => Some(Quotes::MatchParent),
+            "none" => Some(Quotes::Pairs(Vec::new().into())),
             _ => None,
         };
     }
@@ -280,5 +297,5 @@ pub fn quotes(mut cursor: Cursor) -> Option<Option<Quotes>> {
         cursor.skip_whitespace();
     }
     let (pairs, rest) = marks.as_chunks::<2>();
-    (!pairs.is_empty() && rest.is_empty()).then(|| Some(pairs.to_vec().into()))
+    (!pairs.is_empty() && rest.is_empty()).then(|| Quotes::Pairs(pairs.to_vec().into()))
 }

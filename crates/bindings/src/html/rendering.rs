@@ -34,6 +34,11 @@ pub struct Rendering {
     begun: Cell<Option<Instant>>,
     /// When it waits no longer.
     end: Cell<Option<Instant>>,
+    /// Whether a view transition shows its old state until scripts are done:
+    /// <https://drafts.csswg.org/css-view-transitions-1/#document-rendering-suppression-for-view-transitions>
+    pub is_held: Cell<bool>,
+    /// Whether scripts heard that it is seen, since it came or came back.
+    is_revealed: Cell<bool>,
 }
 
 impl Rendering {
@@ -43,6 +48,26 @@ impl Rendering {
 
     pub fn has_begun(&self) -> bool {
         self.begun.get().is_some()
+    }
+
+    /// Whether scripts have frames now.
+    pub fn has_frames(&self) -> bool {
+        self.has_begun() && !self.is_held.get()
+    }
+
+    /// Whether a document that came back waits to be seen.
+    pub fn wants_reveal(&self) -> bool {
+        self.has_frames() && !self.is_revealed.get()
+    }
+
+    /// Returns whether that is new.
+    pub fn reveal(&self) -> bool {
+        !self.is_revealed.replace(true)
+    }
+
+    /// It came back, and is about to be seen again.
+    pub fn returned(&self) {
+        self.is_revealed.set(false);
     }
 
     pub fn begin(&self) {
@@ -248,7 +273,8 @@ pub fn is_blocked(world: &World, window: &Window) -> bool {
 
 /// The windows that take part in a frame.
 pub fn begin(world: &World, windows: Vec<Rc<Window>>) -> Vec<Rc<Window>> {
-    let windows: Vec<_> = windows.into_iter().filter(|window| !is_blocked(world, window)).collect();
+    let is_due = |window: &Rc<Window>| !window.rendering.is_held.get() && !is_blocked(world, window);
+    let windows: Vec<_> = windows.into_iter().filter(is_due).collect();
     windows.iter().for_each(|window| window.rendering.begin());
     windows
 }

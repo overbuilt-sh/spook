@@ -19,21 +19,22 @@ mod values;
 pub use cascade::{
     AnchorUse, Changes, ComputedStyle, CounterStyles, CueClasses, CueStyle, Edges, Effect, Effects,
     FontRequest, FontUnits, HighlightPaint, Keyframe, Mixed, Moving, Needs, Outline, Owned, PARTS, PageStyle,
-    Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle, ViewGroup, Viewport, tree_at,
+    Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle, ViewBox, ViewGroup, Viewport, tree_at,
 };
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
     DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, container_text, current_name,
     declaration_texts, declarations_for, easing_text, feature_families_text, find_sided, font_style,
-    import_text, inner_rule_text, is_property, join_sides, keyframe_selector_text, lone_style, media_matches,
-    media_text, page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text,
-    selector_text, share, side_names, unquoted, value_text, write_declarations, write_rule,
+    font_style_with, import_text, inner_rule_text, is_canvas_filter, is_property, join_sides,
+    keyframe_selector_text, lone_style, media_matches, media_text, page_selector_text, part_names,
+    remove_declaration, rule_text, rule_texts, scope_text, selector_text, share, side_names, unquoted,
+    value_text, write_declarations, write_rule,
 };
 pub use selectors::{
     PseudoElement, SelectorList, Specificity, Tree as SelectorTree, named_view_pseudo, parse_selector_list,
     valid_view_type,
 };
-pub use source_set::{SourceChoice, choose_source, choose_source_with_width};
+pub use source_set::{SourceChoice, choose_source, choose_source_with_width, is_picture_type};
 pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
 };
@@ -43,11 +44,12 @@ pub use typed::{
     split_value_list, valid_unit,
 };
 pub use values::{
-    Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,
-    Float, FontFamily, FontStyle, FontUnit, Language, LengthPercentage, LineHeight, ListStyle, Longhand,
-    MarkerMode, MouseCursor, Overflow, PointerEvents, Position, ReadingFlow, ScrollMarkerGroup, Size,
-    TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign, WhiteSpace, WritingMode, align, anchor,
-    background, border_image, clamp, color_space, columns, container, content, decoration, easing, emphasis,
-    filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page, path, position_try,
-    registered, scheme, scroll, shape, svg, text, transform, writing,
+    Align, AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, Distribute, FlexStyle,
+    FlexWrap, Float, FontFamily, FontStyle, FontUnit, Gauge, Language, LengthPercentage, LineHeight,
+    ListStyle, Longhand, MarkerMode, MouseCursor, Overflow, PointerEvents, Position, ReadingFlow,
+    ScrollMarkerGroup, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign, WhiteSpace,
+    WritingMode, align, anchor, background, border_image, clamp, color_space, columns, container, content,
+    decoration, easing, emphasis, filter, font, grid, image, inline, link, longhands, math, mix, motion,
+    names, page, path, position_try, registered, route, scheme, scroll, shape, svg, text, timeline,
+    transform, writing,
 };

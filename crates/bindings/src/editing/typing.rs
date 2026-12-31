@@ -12,6 +12,7 @@ use crate::webidl::Cx;
 use spook_css::{Display, WhiteSpace};
 use spook_dom::{Element, NodeId};
 use spook_js::Value;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// What the user is about to do, as events tell it.
@@ -57,6 +58,16 @@ pub fn send(cx: &mut Cx, host: NodeId, name: &str, input: &Input) -> bool {
     })
 }
 
+/// Sends `textInput`. Returns whether nothing canceled it.
+fn send_text(cx: &mut Cx, host: NodeId, text: &str) -> bool {
+    let Some(window) = cx.world.window_for(host) else { return true };
+    cx.in_realm(window.realm, |cx| {
+        let Ok(target) = cx.wrap(host) else { return true };
+        cx.hold(&[target]);
+        input::text_event(cx, target, text)
+    })
+}
+
 /// Puts the caret at the start of an element that is edited from now on, unless
 /// something is selected in there.
 pub fn enter(cx: &mut Cx, host: NodeId) {
@@ -92,7 +103,9 @@ fn initial_caret(cx: &Cx, host: NodeId) -> Option<Point> {
     let mut next = tree.first_child(host);
     while let Some(node) = next.filter(|node| Some(*node) != end) {
         let parent = tree.parent(node)?;
-        if tree.has_shadow_trees() && tree.flat_parent(node).is_none() {
+        let is_folded = tree.element(parent).is_some_and(|e| e.is_html("details"))
+            && view.layout_style(parent).is_some_and(|style| style.folds_away(&tree, node));
+        if is_folded || tree.has_shadow_trees() && tree.flat_parent(node).is_none() {
             next = tree.next_outside(node);
             continue;
         }
@@ -368,12 +381,29 @@ fn edit(
     let reported =
         if insert || kind.starts_with("delete") { paragraph_edges(cx, reported) } else { reported };
     let input = Input { kind, range: Some(reported), ..input };
+    // Listeners can lock more, which then has to stay.
+    let islands: HashSet<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let is_locked = |node: &NodeId| super::nodes::is_locked(&tree, *node);
+        range::contained(&tree, &LiveRange::new(target.0, target.1)).filter(is_locked).collect()
+    };
     // A nested undo can restore a different selection in the same editor.
     // Selection-only changes can still redirect the shortcut.
     let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
     let check_history = formatting || clipboard || (kind.starts_with("delete") && !input.is_composing);
     let revision = if check_history { history(cx) } else { None };
     if !send(cx, host, "beforeinput", &input) && !input.is_composing {
+        return false;
+    }
+    let typed = match kind {
+        "insertText" => input.data,
+        "insertParagraph" | "insertLineBreak" => Some("\n"),
+        _ => None,
+    };
+    if let Some(text) = typed
+        && host_in_use(cx) == Some(host)
+        && !send_text(cx, host, text)
+    {
         return false;
     }
     // Scripts may have changed anything.
@@ -403,6 +433,7 @@ fn edit(
     }
     let Some(mut editor) = Editor::new(cx, document) else { return false };
     editor.is_typed = true;
+    editor.islands = Some(islands);
     if !input.is_composing {
         let selection = editor.ends();
         if kind == "deleteByCut" && selection.0 == selection.1 {
@@ -411,7 +442,11 @@ fn edit(
         let reset_inert = redirected && selection == ends;
         let Some(range) = edit_range(editor.cx, host, selection, insert, reset_inert) else { return false };
         let (start, end) = input::visible_selection(editor.cx, range);
-        if kind == "insertText" && only_locked(editor.cx, start, end) {
+        let is_replaced = |editor: &Editor| {
+            let is_element = |node: &NodeId| editor.tree().element(*node).is_some();
+            editor.contained(start, end).into_iter().filter(is_element).all(|node| editor.is_in_island(node))
+        };
+        if kind == "insertText" && only_locked(editor.cx, start, end) && !is_replaced(&editor) {
             return false;
         }
         if (start, end) != selection {
@@ -467,6 +502,7 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
         (_, false) => "deleteContentBackward",
     };
     let mut range = (start, end);
+    let mut island = None;
     if is_caret {
         let to = cx.view_of(start.0).text_step(start, step, forward);
         let mut to = to.filter(|to| is_within(cx, host, (*to, *to))).unwrap_or(start);
@@ -481,18 +517,25 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
             to.1 = super::delete::backspace(value, start.1, true);
         }
         range = if forward { (start, to) } else { (to, start) };
+        // The step went into a locked element, where the caret cannot be.
+        if (step == TextStep::Letter || range.0 == range.1) && !is_plain(cx, host) {
+            island = Editor::new(cx, document).and_then(|editor| editor.island_beside(start, forward));
+            range = island.unwrap_or(range);
+        }
     }
     let is_letter = matches!(step, TextStep::Letter) || range.0 == range.1;
     let uses_lists = !is_caret || matches!(step, TextStep::Letter);
     let planned = if uses_lists && !is_plain(cx, host) {
         Editor::new(cx, document).and_then(|mut editor| {
+            editor.is_typed = true;
             editor.place(start, end);
             editor.plan_in_lists(forward)?.reported
         })
     } else {
         None
     };
-    let input = Input { range: planned.or(Some(range)), is_exact: planned.is_some(), ..Input::default() };
+    let is_exact = planned.or(island).is_some();
+    let input = Input { range: planned.or(Some(range)), is_exact, ..Input::default() };
     edit(cx, host, kind, input, |editor| {
         // A listener may have changed the list or the selection.
         if uses_lists
@@ -809,7 +852,9 @@ impl Editor<'_, '_> {
     /// Each line of a text gets its own, as if it was typed.
     fn paste_text(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let is_plain = self.is_plain_text(self.ends().0.0);
+        let ((node, _), _) = self.ends();
+        // Pages with such styles read the lines from one text.
+        let is_plain = self.is_plain_text(node) || self.breaks_in_text(node);
         for (index, line) in text.split('\n').enumerate() {
             if index > 0 {
                 if is_plain { self.insert_line_break() } else { self.insert_paragraph() }

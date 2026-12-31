@@ -1,5 +1,6 @@
 //! Markup that arrives while the page already shows what came before.
 
+use spook_encoding::Encoding;
 use spook_net::Loading;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -30,6 +31,7 @@ impl std::fmt::Debug for Feed {
 struct Text {
     text: String,
     is_complete: bool,
+    encoding: Option<Encoding>,
 }
 
 impl Feed {
@@ -43,6 +45,16 @@ impl Feed {
 
     pub fn push(&self, text: &str) {
         self.lock().text += text;
+    }
+
+    /// Says that the document has another encoding than it seemed to.
+    pub fn set_encoding(&self, encoding: Encoding) {
+        self.lock().encoding = Some(encoding);
+    }
+
+    /// That encoding, once.
+    pub fn take_encoding(&self) -> Option<Encoding> {
+        self.lock().encoding.take()
     }
 
     /// Says that nothing more comes.

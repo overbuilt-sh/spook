@@ -169,6 +169,50 @@ fn positions_alone_do_not_transform_a_box() {
 }
 
 #[test]
+fn paths_transform_a_box() {
+    let html = "<div id=t></div>";
+    let still = style_of("#t { offset-path: path('M 0 0 H 9') }", html);
+    let moved = style_of("#t { offset-path: path('M 0 0 H 9'); offset-distance: 10% }", html);
+    let other = style_of("#t { offset-path: url(#a) }", html);
+    let none = style_of("#t { offset-distance: 10% }", html);
+    assert!(still.is_transformed() && still.contains_fixed() && still.is_stacking_context());
+    assert!(!none.is_transformed());
+    assert!(!still.takes_same_room(&moved) && !still.is_as_turned(&moved));
+    assert_eq!(still.turned_parts(&moved), Some(vec![None]));
+    assert!(still.turned_parts(&other).is_none() && none.turned_parts(&still).is_none());
+    assert_eq!(still.value_text("transform").as_deref(), Some("none"));
+}
+
+#[test]
+fn offset_sets_all_of_a_path() {
+    let is = |css: &str, expected: Option<&str>| {
+        assert_eq!(value_text("offset", css).as_deref(), expected, "{css}");
+    };
+    is("100px none auto 90deg", Some("100px center none auto 90deg"));
+    is("none calc(20% + 10px) auto", Some("none calc(20% + 10px)"));
+    is("path('m 20 0 h 100') -7rad 8px / auto", Some("path(\"m 20 0 h 100\") 8px -7rad"));
+    is("ray(farthest-corner 90deg) 1%", Some("ray(90deg farthest-corner) 1%"));
+    is("center top circle(3px) content-box / left", Some("center top circle(3px) content-box / left center"));
+    is("auto", Some("auto"));
+    is("none", Some("none"));
+    for wrong in ["100px 0deg", "none /", "/ left", "none 1px 2px", "ray(0)", "ray(sides)", "ray(1deg 2deg)"]
+    {
+        is(wrong, None);
+    }
+    let css = "#t { offset: left bottom ray(0rad closest-corner) 10px reverse 30deg / right bottom }";
+    let style = style_of(css, "<div id=t></div>");
+    for (name, value) in [
+        ("offset-position", "0% 100%"),
+        ("offset-path", "ray(0deg closest-corner)"),
+        ("offset-distance", "10px"),
+        ("offset-rotate", "auto 210deg"),
+        ("offset-anchor", "100% 100%"),
+    ] {
+        assert_eq!(style.value_text(name).as_deref(), Some(value));
+    }
+}
+
+#[test]
 fn explicit_and_animated_initial_positions_compare_equal() {
     let style = |css: &str| style_of(&format!("#t {{ {css} }}"), "<div id=t></div>");
     let initial = style("");
@@ -190,6 +234,182 @@ fn explicit_and_animated_initial_positions_compare_equal() {
     assert_eq!(reset.value_text("offset-distance").as_deref(), Some("10px"));
     reset.copy(Longhand::OffsetDistance, &initial);
     assert!(reset.agrees(&initial, Longhand::OffsetDistance));
+}
+
+#[test]
+fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
+    let radius = |css: &str, html: &str| {
+        style_of(&format!("#t {{ {css} }}"), html).value_text("border-top-left-radius").unwrap()
+    };
+    for html in
+        ["<textarea id=t></textarea>", "<input id=t>", "<button id=t></button>", "<select id=t></select>"]
+    {
+        assert_eq!(radius("", html), "4px", "{html}");
+        assert_eq!(radius("color: red; padding: 0", html), "4px", "{html}");
+        assert_eq!(radius("background: revert", html), "4px", "{html}");
+        assert_eq!(radius("border: none", html), "0px", "{html}");
+        assert_eq!(radius("background: red", html), "0px", "{html}");
+        assert_eq!(radius("border-color: red !important", html), "0px", "{html}");
+        assert_eq!(radius("background: red; border-radius: 6px", html), "6px", "{html}");
+        // What is taken back again does not count.
+        assert_eq!(radius("background: red; border-color: red; all: revert", html), "4px", "{html}");
+        assert_eq!(radius("background: red; } #t#t { background: revert", html), "4px", "{html}");
+        assert_eq!(radius("background: red; } #t#t { background: revert-rule", html), "0px", "{html}");
+        assert_eq!(radius("all: revert; background: red", html), "0px", "{html}");
+        // Neither does what has nothing to do with the look.
+        assert_eq!(radius("background-repeat: no-repeat", html), "4px", "{html}");
+        assert_eq!(radius("background-blend-mode: normal", html), "4px", "{html}");
+    }
+    let inline = "<textarea id=t style='background-color: red'></textarea>";
+    assert_eq!(radius("", inline), "0px");
+}
+
+#[test]
+fn fieldsets_and_legends_have_a_default_style() {
+    let value = |html: &str, name: &str| style_of("", html).value_text(name).unwrap();
+    let fieldset = "<fieldset id=t style='font-size: 20px'></fieldset>";
+    for (name, expected) in [
+        ("margin-left", "2px"),
+        ("margin-top", "0px"),
+        ("border-top-style", "groove"),
+        ("border-top-width", "2px"),
+        ("padding-top", "7px"),
+        ("padding-right", "15px"),
+        ("padding-bottom", "12.5px"),
+        ("min-width", "min-content"),
+    ] {
+        assert_eq!(value(fieldset, name), expected, "{name}");
+    }
+    let turned = "<fieldset id=t style='writing-mode: vertical-rl'></fieldset>";
+    assert_eq!(value(turned, "min-height"), "min-content");
+    assert_eq!(value("<legend id=t></legend>", "padding-left"), "2px");
+    for (align, expected) in [("lEfT", "left"), ("center", "center"), ("right", "right"), ("justify", "auto")]
+    {
+        let legend = format!("<legend id=t align={align}></legend>");
+        assert_eq!(value(&legend, "justify-self"), expected, "{align}");
+        assert_eq!(value(&legend, "text-align"), "start", "{align}");
+    }
+}
+
+#[test]
+fn text_indent_takes_keywords_in_any_order() {
+    for (given, written) in [
+        ("10px", "10px"),
+        ("HANGING 20%", "20% hanging"),
+        ("each-line 0", "0px each-line"),
+        ("each-line hanging calc(50% + 60px)", "calc(50% + 60px) hanging each-line"),
+    ] {
+        assert_eq!(value_text("text-indent", given).as_deref(), Some(written), "{given}");
+        let style = style_of(&format!("#t {{ text-indent: {given} }}"), "<p id=t>");
+        assert_eq!(style.value_text("text-indent").as_deref(), Some(written), "{given}");
+    }
+    for bad in ["hanging", "each-line", "10px hanging 20px", "hanging 1px hanging", "each-line each-line"] {
+        assert_eq!(value_text("text-indent", bad), None, "{bad}");
+    }
+    let style = style_of("div { font-size: 10px; text-indent: 2em hanging }", "<div><p id=t></div>");
+    assert_eq!(style.value_text("text-indent").as_deref(), Some("20px hanging"));
+    // Only the length is one for a registered property.
+    let css = "@property --a { syntax: '<length-percentage>'; inherits: false; initial-value: 1px }";
+    let style = style_of(&format!("{css} #t {{ --a: 5px hanging }}"), "<p id=t>");
+    assert_eq!(style.value_text("--a").as_deref(), Some("1px"));
+}
+
+#[test]
+fn overflow_clip_margin_grammar_and_cssom() {
+    for (given, specified, computed) in [
+        ("0", "0px", "0px"),
+        ("-10px", "-10px", "-10px"),
+        ("padding-box", "0px", "0px"),
+        ("10px Padding-Box", "10px", "10px"),
+        ("content-box", "content-box", "content-box"),
+        ("0px border-box", "border-box", "border-box"),
+        ("-10px content-box", "content-box -10px", "content-box -10px"),
+        ("border-box 1em", "border-box 1em", "border-box 16px"),
+    ] {
+        assert_eq!(value_text("overflow-clip-margin", given).as_deref(), Some(specified), "{given}");
+        let style = style_of(&format!("p {{ overflow-clip-margin: {given} }}"), "<p id=t>");
+        assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some(computed), "{given}");
+    }
+    for bad in ["", "10%", "calc(100% - 1px)", "margin-box", "1px 2px", "content-box border-box", "1px 1"] {
+        assert_eq!(value_text("overflow-clip-margin", bad), None, "{bad}");
+    }
+    let style = style_of("", "<img id=t>");
+    assert_eq!(style.value_text("overflow").as_deref(), Some("clip"));
+    assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some("content-box"));
+    // It is not inherited.
+    let style = style_of("div { overflow-clip-margin: 5px }", "<div><p id=t></div>");
+    assert_eq!(style.value_text("overflow-clip-margin").as_deref(), Some("0px"));
+}
+
+#[test]
+fn line_clamp_grammar_and_cssom() {
+    for (name, given, text) in [
+        ("line-clamp", "none", "none"),
+        ("line-clamp", "6", "6"),
+        ("line-clamp", "ellipsis", "auto"),
+        ("line-clamp", "no-ellipsis 10", "10 no-ellipsis"),
+        ("line-clamp", "ellipsis auto 3", "3 auto"),
+        ("line-clamp", "' etc. ' 12", "12 \" etc. \""),
+        ("line-clamp", "3 auto -webkit-legacy", "3 auto -webkit-legacy"),
+        ("-webkit-line-clamp", "none", "none"),
+        ("-webkit-line-clamp", "2", "2"),
+        ("max-lines", "auto 8", "8 auto"),
+        ("max-lines", "auto", "auto"),
+        ("block-ellipsis", "no-ellipsis", "no-ellipsis"),
+        ("continue", "normal", "normal"),
+        ("continue", "discard", "discard"),
+        ("overflow", "visible visible", "visible"),
+        ("scrollbar-gutter", "both-edges stable", "stable both-edges"),
+    ] {
+        assert_eq!(value_text(name, given).as_deref(), Some(text), "{name}: {given}");
+        let style = style_of(&format!("p {{ {name}: {given} }}"), "<p id=t>");
+        assert_eq!(style.value_text(name).as_deref(), Some(text), "{name}: {given}");
+    }
+    for (name, bad) in [
+        ("line-clamp", "0"),
+        ("line-clamp", "3 none"),
+        ("line-clamp", "-webkit-legacy"),
+        ("line-clamp", "-webkit-legacy 3"),
+        ("-webkit-line-clamp", "auto"),
+        ("max-lines", "none"),
+        ("max-lines", "auto auto"),
+        ("max-lines", "3 4"),
+        ("block-ellipsis", "auto"),
+        ("block-ellipsis", "none"),
+        ("continue", "auto"),
+    ] {
+        assert_eq!(value_text(name, bad), None, "{name}: {bad}");
+    }
+    // The values stay, even on a box that is not of the old kind.
+    let style = style_of("p { -webkit-line-clamp: 2 }", "<p id=t>");
+    assert!(style.clamp.is_none());
+    assert_eq!(style.value_text("max-lines").as_deref(), Some("2"));
+}
+
+#[test]
+fn text_autospace_grammar_and_cssom() {
+    for (given, written) in [
+        ("normal", "normal"),
+        ("AUTO", "auto"),
+        ("no-autospace", "no-autospace"),
+        ("punctuation ideograph-alpha", "ideograph-alpha punctuation"),
+        ("replace ideograph-numeric ideograph-alpha", "ideograph-alpha ideograph-numeric replace"),
+        ("insert punctuation", "punctuation insert"),
+    ] {
+        assert_eq!(value_text("text-autospace", given).as_deref(), Some(written), "{given}");
+        // It is inherited.
+        let style = style_of(&format!("div {{ text-autospace: {given} }}"), "<div><p id=t></div>");
+        assert_eq!(style.value_text("text-autospace").as_deref(), Some(written), "{given}");
+    }
+    for bad in ["normal insert", "auto punctuation", "insert replace", "punctuation punctuation", "none", "1"]
+    {
+        assert_eq!(value_text("text-autospace", bad), None, "{bad}");
+    }
+    let value =
+        |html: &str| style_of("div { text-autospace: normal }", html).value_text("text-autospace").unwrap();
+    assert_eq!(value("<p id=t>"), "no-autospace");
+    assert_eq!(value("<div><pre id=t></pre></div>"), "no-autospace");
+    assert_eq!(value("<div><code id=t></code></div>"), "no-autospace");
 }
 
 #[test]
@@ -525,6 +745,13 @@ fn selectors() {
         "li:not(:has(*))",
         "ul:only-of-type li",
         "li:not(:heading)",
+        "*|li",
+        "*|*",
+        ":not(|li)",
+        "[|class=item]",
+        "[*|class|=item]",
+        ":is(x|li, li)",
+        "#\\74",
     ] {
         assert!(hit(selector), "{selector} should match");
     }
@@ -556,6 +783,13 @@ fn selectors() {
         "ul:has() li",
         "ul:has(:bogus, li) li",
         "body:has(ul:has(li)) li",
+        "|li",
+        "|*",
+        "x|li, li",
+        ":not(x|p)",
+        "li, [x|class]",
+        "li, #1",
+        "li, #-1",
     ] {
         assert!(!hit(selector), "{selector} should not match");
     }
@@ -1063,7 +1297,60 @@ fn margins_of_a_page_from_attributes() {
     let page = "<body id=t topmargin=1 marginwidth=2 leftmargin=3 bottommargin=x>";
     let margin = &style_of("", page).margin;
     let sides = [&margin.top, &margin.right, &margin.bottom, &margin.left].map(|side| side.resolve(0.0));
-    assert_eq!(sides, [Some(1.0), Some(2.0), Some(8.0), Some(2.0)]);
+    assert_eq!(sides, [Some(1.0), Some(2.0), Some(1.0), Some(2.0)]);
+}
+
+#[test]
+fn old_attributes_have_a_style() {
+    let value = |html: &str, name: &str| style_of("", html).value_text(name).unwrap();
+    for (html, name, expected) in [
+        // Lengths start with a digit, and some may be parts.
+        ("<img id=t width=' 0200.25in'>", "width", "200.25px"),
+        ("<img id=t width=20.%>", "width", "20%"),
+        ("<img id=t width=.5>", "width", "auto"),
+        ("<img id=t width=+5>", "width", "auto"),
+        ("<img id=t border=+7.9%>", "border-top-width", "7px"),
+        ("<table id=t width=0>", "width", "auto"),
+        ("<table id=t height=0>", "height", "0px"),
+        ("<table><td id=t height=0%>", "height", "auto"),
+        ("<img id=t width=10 height=20>", "aspect-ratio", "auto 10 / 20"),
+        ("<img id=t width=0 height=1>", "aspect-ratio", "auto 0 / 1"),
+        ("<img id=t width=10% height=1>", "aspect-ratio", "auto"),
+        ("<canvas id=t width=10.5 height=20%>", "aspect-ratio", "auto 10 / 20"),
+        ("<iframe id=t frameborder=no></iframe>", "border-top-width", "0px"),
+        ("<iframe id=t frameborder=1></iframe>", "border-top-width", "2px"),
+        ("<iframe id=t hspace=9></iframe>", "margin-left", "0px"),
+        ("<hr id=t>", "border-top-style", "inset"),
+        ("<hr id=t size=5>", "height", "3px"),
+        ("<hr id=t size=1>", "border-bottom-width", "0px"),
+        ("<hr id=t size=5 noshade>", "border-left-width", "2.5px"),
+        ("<hr id=t color=transparent>", "color", "rgb(128, 128, 128)"),
+        ("<hr id=t color=transparent>", "border-top-style", "solid"),
+        // Nearly any text is a color.
+        ("<font id=t color='#abc'>", "color", "rgb(170, 187, 204)"),
+        ("<font id=t color=abc>", "color", "rgb(10, 11, 12)"),
+        ("<font id=t color=chucknorris>", "color", "rgb(192, 0, 0)"),
+        ("<font id=t color=ReD>", "color", "rgb(255, 0, 0)"),
+        ("<font id=t color=' '>", "color", "rgb(0, 0, 0)"),
+        ("<img id=t align=AbsBottom>", "vertical-align", "bottom"),
+        ("<img id=t align=bottom>", "vertical-align", "baseline"),
+        ("<img id=t align=middle>", "vertical-align", "-webkit-baseline-middle"),
+        ("<i id=t align=center>", "text-align", "start"),
+        // Headings are in the center if nothing else is said.
+        ("<table><th id=t>", "text-align", "center"),
+        ("<table><tr align=right><th id=t>", "text-align", "-webkit-right"),
+        ("<table bordercolor=red><td id=t>", "border-top-color", "rgb(255, 0, 0)"),
+        ("<ul dir=rtl><li id=t dir=ltr>", "text-align", "right"),
+        ("<b><b id=t>", "font-weight", "900"),
+        ("<table><form id=t style='display:block!important'></form></table>", "display", "none"),
+        ("<input id=t type=hidden style='display:block'>", "display", "none"),
+    ] {
+        assert_eq!(value(html, name), expected, "{html}");
+    }
+    // A picture is as large as the source that it comes from says.
+    let picture = "<picture><source srcset=a media='(max-width: 1px)' width=1><source srcset=b width=7 height=9>\
+        <img id=t width=3></picture>";
+    assert_eq!([value(picture, "width"), value(picture, "height")], ["7px", "9px"]);
 }
 
 #[test]
@@ -1155,6 +1442,16 @@ fn elements_are_light_or_dark() {
         assert_eq!(look(&css, false), (light, color(light)), "{scheme}");
         assert_eq!(look(&css, true), (dark, color(dark)), "{scheme}");
     }
+    // A page says what `normal` means everywhere in it.
+    let markup = "<meta name=color-scheme content=dark><div style='color-scheme: light'><p id=t>";
+    let of_page =
+        |css: &str| (style_of(css, markup).dark, style_of(css, markup).value_text("color-scheme").unwrap());
+    assert_eq!(of_page("#t { color-scheme: normal }"), (true, "normal".into()));
+    assert_eq!(
+        of_page("#t { color-scheme: initial } :root { color-scheme: only light }"),
+        (true, "normal".into())
+    );
+    assert_eq!(of_page("#t { color: red }"), (false, "light".into()));
     // Colors know where they are, also in other values and through variables.
     let sides = "#t { color-scheme: dark; --c: light-dark(red, green); color: var(--c);
         background: linear-gradient(light-dark(red, green), Canvas); box-shadow: 0 0 1px light-dark(red, green) }";
@@ -1249,4 +1546,144 @@ fn zoom() {
     is(b, "line-height", "15px");
     is(b, "border-top-width", "3px");
     is(c, "transform", "matrix(1, 0, 0, 1, 5, 0)");
+}
+
+#[test]
+fn all_but_the_first_summary_inherits_from_the_details_content() {
+    let css = "details { color: red } details::details-content { color: green }
+               div::details-content { color: green }";
+    let html = |t: &str| t.replace("T", "id=t");
+    for (body, expected) in [
+        ("<details><summary T>a</summary><p>b</p></details>", RED),
+        ("<details><summary>a</summary><p T>b</p></details>", GREEN),
+        ("<details><p T>b</p><summary>a</summary></details>", GREEN),
+        ("<details><summary>a</summary><summary T>b</summary></details>", GREEN),
+        ("<details><div><summary T>b</summary></div></details>", GREEN),
+    ] {
+        assert_eq!(style_of(css, &html(body)).color, expected, "{body}");
+    }
+    assert!(style_of(css, "<div id=t></div>").details_content().is_none());
+
+    let content = |html: &str, css: &str| style_of(css, html).details_content().unwrap().clone();
+    assert!(content("<details id=t>a</details>", "").skips_content());
+    assert!(!content("<details id=t open>a</details>", "").skips_content());
+    let shown = "::details-content { content-visibility: visible }";
+    assert!(!content("<details id=t>a</details>", shown).skips_content());
+
+    // It can have pseudo-elements of its own.
+    let css = "::details-content { color: green } ::details-content::before { content: 'x' }
+               ::details-content::after { color: red }";
+    let content = content("<details id=t>a</details>", css);
+    let parts = content.parts.clone().unwrap();
+    assert_eq!(parts.before.as_ref().map(|before| before.color), Some(GREEN));
+    assert!(parts.after.is_none());
+    for selector in ["::before::before", "::details-content::details-content", "::before::details-content"] {
+        assert!(parse_selector_list(selector).is_none(), "{selector}");
+    }
+}
+
+#[test]
+fn only_html_elements_are_hidden_by_an_attribute() {
+    let look = |html: &str| {
+        let style = style_of("", html);
+        (style.display, style.skips_content())
+    };
+    assert_eq!(look("<div id=t hidden>"), (Display::None, false));
+    assert_eq!(look("<div id=t hidden=no>"), (Display::None, false));
+    assert_eq!(look("<div id=t hidden=Until-Found>"), (Display::Block, true));
+    assert_ne!(look("<svg><rect id=t hidden></rect></svg>").0, Display::None);
+}
+
+#[test]
+fn containment_is_written_out() {
+    for (contain, specified, computed) in [
+        ("none", "none", "none"),
+        ("content", "content", "content"),
+        ("paint layout style", "layout style paint", "content"),
+        ("paint size layout style", "size layout style paint", "strict"),
+        ("layout inline-size", "inline-size layout", "inline-size layout"),
+    ] {
+        assert_eq!(value_text("contain", contain).as_deref(), Some(specified));
+        let style = style_of(&format!("p{{contain:{contain};content-visibility:auto}}"), "<p id=t>x</p>");
+        assert_eq!(style.value_text("contain").as_deref(), Some(computed));
+        assert_eq!(style.value_text("content-visibility").as_deref(), Some("auto"));
+    }
+    for (sizes, expected) in [
+        ("5px 5px", Some("5px")),
+        ("auto 1px auto 1px", Some("auto 1px")),
+        ("1px auto 1px", Some("1px auto 1px")),
+        ("auto none", Some("auto none")),
+        ("auto", None),
+        ("1px 1%", None),
+        ("none auto", None),
+    ] {
+        assert_eq!(value_text("contain-intrinsic-size", sizes).as_deref(), expected);
+        let style = style_of(&format!("p{{contain-intrinsic-size:{sizes}}}"), "<p id=t>x</p>");
+        let computed = style.value_text("contain-intrinsic-size");
+        assert_eq!(computed.as_deref(), expected.or(Some("none")));
+    }
+}
+
+#[test]
+fn computed_text_says_what_was_declared() {
+    let html = "<div id=t></div>";
+    for (name, declared, computed) in [
+        ("mix-blend-mode", "color-dodge", "color-dodge"),
+        ("will-change", "Scroll-Position, transform, --Own", "Scroll-Position, transform, --Own"),
+        ("will-change", "AUTO", "auto"),
+        ("hyphens", "auto", "auto"),
+        ("hyphens", "none", "none"),
+        ("hyphenate-character", "'/'", "\"/\""),
+        ("text-justify", "inter-word", "inter-word"),
+        ("text-justify", "distribute", "inter-character"),
+        ("text-decoration-skip-ink", "none", "none"),
+        ("text-underline-position", "left under", "under left"),
+        ("text-underline-position", "right", "right"),
+        ("outline-style", "auto", "auto"),
+        ("outline-style", "dashed", "dashed"),
+        ("font-kerning", "none", "none"),
+        ("font-feature-settings", "'tnum', 'dlig' 3, 'tnum' off", "\"dlig\" 3, \"tnum\" 0"),
+        ("font-synthesis", "small-caps weight", "weight small-caps"),
+        ("font-synthesis-style", "none", "none"),
+        ("quotes", "Match-Parent", "match-parent"),
+        ("quotes", "'a' ''", "\"a\" \"\""),
+        ("quotes", "none", "none"),
+    ] {
+        let style = style_of(&format!("#t {{ {name}: {declared} }}"), html);
+        assert_eq!(style.value_text(name).as_deref(), Some(computed), "{name}: {declared}");
+    }
+    let initial = style_of("", html);
+    for (name, value) in [
+        ("mix-blend-mode", "normal"),
+        ("will-change", "auto"),
+        ("hyphens", "manual"),
+        ("hyphenate-character", "auto"),
+        ("text-justify", "auto"),
+        ("text-decoration-skip-ink", "auto"),
+        ("text-underline-position", "auto"),
+        ("outline-style", "none"),
+        ("font-kerning", "auto"),
+        ("font-feature-settings", "normal"),
+        ("font-synthesis", "weight style small-caps"),
+        ("font-synthesis-weight", "auto"),
+    ] {
+        assert_eq!(initial.value_text(name).as_deref(), Some(value), "{name}");
+    }
+    assert_eq!(value_text("text-underline-position", "auto left"), None);
+}
+
+#[test]
+fn calculations_below_zero_are_clamped_where_literals_are_invalid() {
+    for (name, literal, computed) in [
+        ("flex-grow", "-2", "0"),
+        ("line-height", "-1.5", "0px"),
+        ("tab-size", "-3", "0"),
+        ("stroke-miterlimit", "-3", "0"),
+        ("animation-iteration-count", "-1", "0"),
+        ("transition-duration", "-2s", "0s"),
+    ] {
+        assert_eq!(value_text(name, literal), None, "{name}");
+        let style = style_of(&format!("#t {{ {name}: calc({literal}) }}"), "<div id=t></div>");
+        assert_eq!(style.value_text(name).as_deref(), Some(computed), "{name}");
+    }
 }

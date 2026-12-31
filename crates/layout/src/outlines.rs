@@ -3,6 +3,7 @@
 use spook_css::LengthPercentage;
 use spook_css::path::{Pen, Segment, segments};
 use spook_css::shape::{BasicShape, path_data, round_corners};
+use spook_css::svg::leading_number;
 use spook_text::OutlineCommand;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -46,6 +47,26 @@ pub fn parse_path(data: &str) -> Vec<OutlineCommand> {
     let mut commands = Vec::new();
     outline(segments(data), &mut commands, |_| {});
     commands
+}
+
+/// Points up to the first mistake, without one that is not complete.
+pub fn points(points: &str, close: bool) -> Vec<OutlineCommand> {
+    let mut path = Vec::new();
+    let mut rest = points.trim_ascii_start();
+    let mut first = None;
+    while let Some((number, after)) = leading_number(rest) {
+        rest = after.trim_ascii_start();
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_ascii_start();
+        match first.take() {
+            None => first = Some(number),
+            Some(x) if path.is_empty() => path.push(OutlineCommand::Move([x, number])),
+            Some(x) => path.push(OutlineCommand::Line([x, number])),
+        }
+    }
+    if close && !path.is_empty() {
+        path.push(OutlineCommand::Close);
+    }
+    path
 }
 
 /// Adds the outline of path data, and calls `after` with its length after each

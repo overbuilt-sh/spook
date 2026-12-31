@@ -17,12 +17,16 @@ pub struct Placed {
     /// The corner of the border box without any transforms.
     pub corner: [f32; 2],
     pub border: Edges<f32>,
+    /// How much of the borders is really room for the legend of a fieldset.
+    pub title: [f32; 2],
     /// The size of the border box before any transform.
     pub size: [f32; 2],
     /// The width of the box around it, which percentages refer to.
     pub around: f32,
     /// What moves it.
     pub link: Link,
+    /// Whether this is only a part of a line, which has no width of its own.
+    pub is_inline: bool,
 }
 
 pub type Places = HashMap<NodeId, Vec<Placed>>;
@@ -79,9 +83,16 @@ impl Around {
         self.links.of(movers, fragment)
     }
 
-    /// Goes on to what is in a box that this has entered. `link` moves the box.
-    pub fn go_inside(&mut self, movers: &Tree, fragment: &Fragment, link: Link) {
-        self.links = self.links.inside(movers, fragment, link);
+    /// The same for the children of a box that this has entered. `link` moves the
+    /// box.
+    pub fn inside<'a>(
+        self,
+        movers: &Tree,
+        fragment: &'a Fragment,
+        link: Link,
+    ) -> impl Fn(&Fragment) -> Self + use<'a> {
+        let links = self.links.inside(movers, fragment, link);
+        move |child| Self { links: links.of_child(self.links, fragment, link, child), ..self }
     }
 
     /// Where the corner of what this has entered is on the page.
@@ -105,6 +116,8 @@ impl Around {
             around: self.width,
             link,
             fallback: None,
+            is_inline: true,
+            title: [0.0; 2],
         }
     }
 
@@ -125,9 +138,26 @@ impl Around {
     }
 }
 
-/// Whether a fragment is part of the box of its element.
+/// How much wider the borders of a fieldset are because of its legend.
+fn title(fragment: &Fragment) -> [f32; 2] {
+    let Some(cut) = fragment.cut.as_deref().filter(|cut| cut.legend.is_some()) else { return [0.0; 2] };
+    let around = |border: &Edges<f32>| [border.left + border.right, border.top + border.bottom];
+    let (used, own) = (around(&fragment.border), around(&cut.whole.border));
+    [0, 1].map(|axis| (used[axis] - own[axis]).max(0.0))
+}
+
+/// Whether a fragment is part of the box of its element. A `<br>` is one as
+/// tall as its text, but the break in an empty block that the user can write
+/// in, which has the style of the block, is none.
 fn is_own_box(fragment: &Fragment) -> bool {
-    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_part
+    let is_box = match &fragment.content {
+        FragmentContent::Text { origin, .. } => {
+            fragment.style.display == Display::Inline
+                && origin.as_ref().is_some_and(|origin| fragment.node == Some(origin.node))
+        }
+        _ => true,
+    };
+    is_box && !fragment.style.is_part
 }
 
 /// How the box of an element or of a part of it was placed next to another.
@@ -220,10 +250,13 @@ fn walk(
             size: [rect.width, rect.height],
             around: width,
             link,
+            is_inline: fragment.style.display == Display::Inline && !fragment.style.is_item,
+            title: title(fragment),
         };
         found(node, place);
     }
-    around.links = around.links.inside(movers, fragment, link);
+    let outer = around.links;
+    let inside = outer.inside(movers, fragment, link);
     if fragment.is_box() {
         // Percentages refer to how long the lines in a box can be.
         let (style, border) = (&fragment.style, fragment.border);
@@ -244,6 +277,7 @@ fn walk(
         }
     }
     for child in fragment.children.iter().filter(|child| leads(child)) {
+        around.links = inside.of_child(outer, fragment, link, child);
         walk(child, movers, around, leads, found);
     }
 }
@@ -282,10 +316,13 @@ pub fn path<'a>(
         if fragment.node == Some(node) && is_own_box(fragment) {
             return true;
         }
-        around.links = around.links.inside(movers, fragment, link);
-        let mut children = fragment.children.iter().filter(|child| leads(child, ancestors));
-        if children.any(|child| search(child, movers, ancestors, node, around, path)) {
-            return true;
+        let outer = around.links;
+        let inside = outer.inside(movers, fragment, link);
+        for child in fragment.children.iter().filter(|child| leads(child, ancestors)) {
+            around.links = inside.of_child(outer, fragment, link, child);
+            if search(child, movers, ancestors, node, around, path) {
+                return true;
+            }
         }
         path.pop();
         false
@@ -329,7 +366,7 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
     let border = fragment.border;
     let mut size =
         [fragment.rect.width - border.left - border.right, fragment.rect.height - border.top - border.bottom];
-    for child in &fragment.children {
+    for child in fragment.children.iter().filter(|child| !fragment.is_legend(child)) {
         reach(child, -border.left, -border.top, &mut size);
         let is_text = matches!(child.content, FragmentContent::Text { .. });
         if !is_text && !child.is_piece() && !child.style.position.leaves_flow() {
@@ -356,7 +393,15 @@ fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
         size[0] = size[0].max(x + fragment.rect.width);
         size[1] = size[1].max(y + fragment.rect.height);
     }
-    if fragment.clip().is_some() {
+    if let Some(clip) = fragment.clip() {
+        // What shows in the margin around the box counts.
+        let (left, top) = (x - fragment.rect.x, y - fragment.rect.y);
+        let ends = [left + clip.rect.x + clip.rect.width, top + clip.rect.y + clip.rect.height];
+        if ends[0] > x + fragment.rect.width || ends[1] > y + fragment.rect.height {
+            let mut inside = [f32::NEG_INFINITY; 2];
+            fragment.children.iter().for_each(|child| reach(child, x, y, &mut inside));
+            *size = [0, 1].map(|axis| size[axis].max(inside[axis].min(ends[axis])));
+        }
         return;
     }
     if fragment.children.summary().is_simple {

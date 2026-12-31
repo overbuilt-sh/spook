@@ -34,6 +34,7 @@ struct Inner {
     is_running: bool,
     sound: Option<Queue>,
     volume: f32,
+    is_mono: bool,
 }
 
 /// Sound that waits to be heard.
@@ -57,6 +58,7 @@ impl Default for Inner {
             is_running: false,
             sound: None,
             volume: 1.0,
+            is_mono: false,
         }
     }
 }
@@ -166,6 +168,10 @@ impl Clock {
         lock(&self.0).volume = volume;
     }
 
+    pub fn set_mono(&self, is_mono: bool) {
+        lock(&self.0).is_mono = is_mono;
+    }
+
     /// Starts to wait for sound from some time on. Until some is heard, a clock
     /// that runs goes on by itself.
     pub fn use_sound(&self, from: Nanos) {
@@ -231,6 +237,10 @@ impl Source for Clock {
             inner.floor = inner.floor.max(inner.now(Instant::now()));
         }
         (inner.at, inner.since, inner.limit) = (at, Some(heard), end);
+    }
+
+    fn is_mono(&self) -> bool {
+        lock(&self.0).is_mono
     }
 }
 

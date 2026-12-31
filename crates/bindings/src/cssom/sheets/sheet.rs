@@ -258,6 +258,16 @@ fn replace(cx: &mut Cx, state: &SheetObject, text: &str) {
     state.changed(cx);
 }
 
+/// The style sheet that a module exports, whose text came from `address`.
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#creating-a-css-module-script>
+pub fn of_module(cx: &mut Cx, text: &str, address: &str) -> JsResult {
+    let document = cx.window().document.get();
+    let base = url::Url::parse(address).unwrap_or_else(|_| cx.world.base_url(document));
+    let sheet = ScriptSheet::constructed(document, base, String::new(), false);
+    sheet.replace(text);
+    cx.create("CSSStyleSheet", SheetObject::new(sheet, Value::Null))
+}
+
 pub const STYLE_SHEET: Interface = interface("StyleSheet").members(&[
     Get("type", |cx| cx.new_string("text/css")),
     Get("href", |cx| {

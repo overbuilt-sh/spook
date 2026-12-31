@@ -122,6 +122,28 @@ impl Tokenizer {
         self.position
     }
 
+    /// Where all input so far ends.
+    pub fn end(&self) -> usize {
+        self.input.len()
+    }
+
+    /// Part of the input, or nothing if it is not there.
+    pub fn between(&self, start: usize, end: usize) -> &str {
+        self.input.get(start..end).unwrap_or_default()
+    }
+
+    /// Another one that reads on from here up to about `end`, and then waits
+    /// for more.
+    pub fn branch(&self, end: usize) -> Self {
+        let end = self.input.floor_char_boundary(end);
+        Self {
+            content_model: self.content_model.clone(),
+            in_foreign_content: self.in_foreign_content,
+            open: true,
+            ..Self::new(self.between(self.position, end))
+        }
+    }
+
     /// How many lines, and characters in the last of them, were read.
     fn place(&mut self) -> (u32, u32) {
         let (from, mut lines, mut line_start) = self.counted;

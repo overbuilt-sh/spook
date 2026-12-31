@@ -60,6 +60,7 @@ fn is_control(document: &Document, node: NodeId) -> bool {
         "input" => element.input_type() != "hidden",
         "button" | "select" | "textarea" | "iframe" => true,
         "audio" | "video" => element.attr("controls").is_some(),
+        "object" => element.holds_document(),
         "summary" => is_details_summary(document, node),
         _ => element.attr("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),
     }
@@ -144,6 +145,7 @@ pub fn is_visible(cx: &Cx, node: NodeId) -> bool {
             cx.view_of(*n).computed_value(*n, None, "display").is_some_and(|display| display != "none")
         })
         && cx.view_of(node).computed_value(node, None, "visibility").is_some_and(|v| v == "visible")
+        && !cx.view_of(node).is_skipped(node)
 }
 
 /// The element that gets the focus if this one is asked to: itself, or one in
@@ -570,6 +572,7 @@ fn contains_focus(cx: &Cx, outer: NodeId, mut inner: NodeId) -> bool {
 
 /// An element that is removed loses the focus without anyone being told.
 pub fn removing(cx: &mut Cx, node: NodeId) {
+    super::input::removing(cx, node);
     let now = cx.world.document.borrow().interaction();
     let start = &cx.world.input.start;
     let focused = now.focused.filter(|n| !contains_focus(cx, node, *n));
@@ -587,7 +590,6 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
         hovered: is_gone(now.hovered),
         active: is_gone(now.active),
         keyboard_active: now.keyboard_active.filter(|&id| Some(id) == focused),
-        target: is_gone(now.target),
         ..now
     };
     cx.world.document.borrow_mut().set_interaction(next);
@@ -602,6 +604,10 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
 /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation>
 pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     let now = cx.world.document.borrow().interaction();
+    let target = {
+        let document = cx.world.document.borrow();
+        document.target().filter(|target| document.is_connected(*target))
+    };
     // A click can give a panel the focus without moving the user's place to
     // its beginning. A later focus change or move out of the panel supersedes it.
     let inside = |outer, node| cx.world.document.borrow().flat_ancestors(node).any(|n| n == outer);
@@ -613,7 +619,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         .get()
         .filter(|at| now.focused.is_none_or(|n| inside(n, at.node())))
         .or(now.focused.map(Position::At))
-        .or(now.target.map(Position::At));
+        .or(target.map(Position::At));
     let mut order = Order {
         cx,
         invoked: overlays::popover::invoked(cx),
@@ -630,7 +636,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     order.add_scope(cx.window().document.get(), false, 0);
     let fragment = match start {
         Some(Position::At(node))
-            if now.target == Some(node)
+            if target == Some(node)
                 && now.focused.is_none_or(|focused| focused == node)
                 && !order.eligible(node) =>
         {
@@ -866,7 +872,7 @@ impl Order<'_, '_> {
             }
             let document = self.cx.world.document.borrow();
             if let Some(element) = document.element(node) {
-                let frame = element.is_html("iframe") || element.is_html("frame");
+                let frame = element.is_html("iframe") || element.is_html("frame") || element.holds_document();
                 items.push((index_of(&document, node).unwrap_or(0), Some(node), frame));
                 if frame {
                     continue;

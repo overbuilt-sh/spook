@@ -72,6 +72,40 @@ fn number_arrows_paint_on_the_hit_tested_side() {
 }
 
 #[test]
+fn content_in_an_overflow_clip_margin_is_hit_and_scrolled_to() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:0}#o{width:100px}#c{width:50px;height:50px;border:2px solid;
+         overflow:clip;overflow-clip-margin:20px}#i{width:200px;height:20px}</style>
+         <div id=o><div id=c><div id=i></div></div></div>",
+        None,
+    );
+    let hits = "[60, 71, 80].map(x => document.elementFromPoint(x, 10).id).join()";
+    assert_eq!(page.evaluate(hits).unwrap(), "i,i,o");
+    // Up to 72 pixels, and only if that is more than the box has.
+    assert_eq!(page.evaluate("o.style.width = '30px'; o.scrollWidth").unwrap(), "72");
+    assert_eq!(page.evaluate("c.style.overflowClipMargin = '1px'; o.scrollWidth").unwrap(), "54");
+    assert_eq!(page.evaluate("document.elementFromPoint(60, 10).id").unwrap(), "");
+}
+
+#[test]
+fn ranges_and_carets_follow_the_space_between_scripts() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:0;font:20px/30px monospace}</style><p id=p style='margin:0'>国X</p>
+         <script>function left(){const r=new Range();r.setStart(p.firstChild,1);r.setEnd(p.firstChild,2);
+           return r.getBoundingClientRect().left}
+         const before=left();p.style.textAutospace='normal';const after=left()</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("Math.round((after-before)*100)/100").unwrap(), "2.5");
+    // A click just after the space is before the letter.
+    let at = "document.caretPositionFromPoint(after+1,15).offset";
+    assert_eq!(page.evaluate(at).unwrap(), "1");
+}
+
+#[test]
 fn custom_state_updates_restyle_the_host_its_siblings_and_ancestors() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
@@ -452,6 +486,40 @@ fn clips_overflow() {
     page.load_html(&format!("{CLIP}<div style='overflow-x:clip'><a href=x>"), None);
     assert_eq!(pixel(&mut page, 20, 60), [255, 0, 0, 255]);
     assert_eq!(pixel(&mut page, 60, 20), [255; 4]);
+}
+
+#[test]
+fn pictures_stick_out_if_their_overflow_lets_them() {
+    let red = [255, 0, 0, 255];
+    let look = "position:absolute;left:0;top:0;width:20px;height:20px;padding:5px;";
+    for (style, inside, padding, right, below) in [
+        ("", true, false, false, false),
+        ("display:inline", true, false, false, false),
+        ("overflow:visible", true, true, true, true),
+        ("overflow:visible;border-radius:15px", true, true, true, true),
+        ("overflow:hidden", true, false, false, false),
+        ("overflow-clip-margin:padding-box", true, true, false, false),
+        ("overflow:clip visible", true, false, false, true),
+    ] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!(
+                "<body style='margin:0'><canvas id=c width=50 height=50
+                 style='{look}object-fit:none;object-position:0 0;{style}'></canvas>
+                 <svg style='{look}left:100px;{style}'><rect width=50 height=50 fill=red /></svg>
+                 <script>g=c.getContext('2d');g.fillStyle='red';g.fillRect(0,0,50,50)</script>"
+            ),
+            None,
+        );
+        page.wait();
+        for left in [0, 100] {
+            for (at, shows) in [([15, 15], inside), ([27, 15], padding), ([40, 15], right), ([15, 40], below)]
+            {
+                let expected = if shows { red } else { [255; 4] };
+                assert_eq!(pixel(&mut page, left + at[0], at[1]), expected, "{style} {left} {at:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -845,6 +913,46 @@ fn draws_pictures_as_borders() {
     assert_eq!(pixel(&mut page, 22, 60), [0, 255, 0, 255]);
 }
 
+/// A page with a fieldset that has a legend over its red border.
+fn with_legend(fieldset: &str, height: u32) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<!doctype html><style>body,fieldset{{margin:0;padding:0}} fieldset{{border:20px solid red;{fieldset}}}
+         legend{{padding:0;width:40px;height:{height}px}} p{{margin:0;height:200px;background:blue}}</style>
+         <fieldset id=f><legend id=l></legend><p id=p></p></fieldset>"
+    );
+    page.load_html(&html, None);
+    page.wait();
+    page
+}
+
+#[test]
+fn borders_leave_room_for_a_legend() {
+    let mut page = with_legend("", 20);
+    assert_eq!(pixel(&mut page, 40, 10), [255; 4]);
+    for x in [10, 70, 190] {
+        assert_eq!(pixel(&mut page, x, 10), [255, 0, 0, 255], "{x}");
+    }
+    assert_eq!(pixel(&mut page, 40, 30), [0, 0, 255, 255]);
+    // The border goes through the middle of a higher one.
+    let mut page = with_legend("", 40);
+    assert_eq!(pixel(&mut page, 100, 5), [255; 4]);
+    assert_eq!(pixel(&mut page, 100, 15), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 40, 15), [255; 4]);
+    assert_eq!(pixel(&mut page, 100, 35), [255; 4]);
+    assert_eq!(pixel(&mut page, 40, 45), [0, 0, 255, 255]);
+}
+
+#[test]
+fn legends_stay_where_they_are_when_their_fieldset_scrolls() {
+    let mut page = with_legend("overflow:scroll;height:50px", 40);
+    page.evaluate("l.style.background = 'lime'; f.scrollTop = 30").unwrap();
+    assert_eq!(pixel(&mut page, 40, 10), [0, 255, 0, 255]);
+    let tops = "[f.scrollTop, l.getBoundingClientRect().top, p.getBoundingClientRect().top].join()";
+    assert_eq!(page.evaluate(tops).unwrap(), "30,0,10");
+    assert_eq!(page.evaluate("[f.scrollHeight, getComputedStyle(f).height].join()").unwrap(), "200,50px");
+}
+
 #[test]
 fn draws_shadows() {
     let mut page = styled("box-shadow:10px 10px red,inset 0 0 0 5px blue");
@@ -1193,6 +1301,47 @@ fn canvases_show_what_scripts_draw() {
     assert_eq!(pixel(&mut page, 10, 10), [255; 4]);
 }
 
+#[test]
+fn pages_say_whether_they_can_be_dark() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<body><p id=p style='color-scheme: light'><script>
+        const meta = document.createElement('meta'), box = document.createElement('div');
+        meta.name = 'color-scheme'; meta.content = 'dark'; box.append(meta);
+        const look = () => [document.documentElement, p].map(e => getComputedStyle(e).colorScheme + getComputedStyle(e).color);
+        const looks = [];
+        const see = () => looks.push(look().join().replaceAll('rgb(255, 255, 255)', ' dark').replaceAll('rgb(0, 0, 0)', ' light'));
+        see(); document.body.append(box); see(); meta.content = 'dark; color: red'; see(); meta.content = 'dark';
+        see(); box.remove(); see(); document.title = looks.join('|');
+        </script>",
+        None,
+    );
+    page.wait();
+    // The color of `p` is inherited from the root element.
+    let (light, dark) = ("normal light,light light", "normal dark,light dark");
+    assert_eq!(page.title(), format!("{light}|{dark}|{light}|{dark}|{light}"));
+}
+
+#[test]
+fn canvas_filters_can_be_elements() {
+    let html = "<body><a href=''><svg width=0 height=0>\
+        <filter id=green color-interpolation-filters=sRGB>\
+        <feColorMatrix values='0 0 0 0 0  0 0 0 0 1  0 0 0 0 0  0 0 0 0 1'/></filter>\
+        <filter id=link><feFlood flood-color='color-mix(in srgb, currentColor 99%, transparent)'/></filter>\
+        </svg></a><script>\
+        const fill = filter => {\
+            const g = document.createElement('canvas').getContext('2d');\
+            g.filter = filter; g.fillStyle = 'red'; g.fillRect(0, 0, 50, 50);\
+            try { return [...g.getImageData(25, 25, 1, 1).data].join() } catch (e) { return e.name }\
+        };\
+        document.title = ['url(#green)', 'brightness(1.8) url(#green)', 'url(#link)', 'url(#none)'].map(fill).join(' ')\
+        </script>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    page.wait();
+    assert_eq!(page.title(), "0,255,0,255 0,255,0,255 SecurityError 255,0,0,255");
+}
+
 fn drawn(page: &mut Page, width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0; (width * height * 4) as usize];
     assert!(page.render(&mut pixels, width, height, 1.0));
@@ -1371,15 +1520,15 @@ fn text_emphasis_stays_centered_while_highlight_and_selection_change_the_ink() {
          CSS.highlights.set('note',new Highlight(r))",
     )
     .unwrap();
-    for (action, ink) in [
-        ("", [0, 255, 0, 255]),
-        ("getSelection().addRange(r)", [0, 0, 0, 255]),
-        ("getSelection().removeAllRanges()", [0, 255, 0, 255]),
-        ("CSS.highlights.clear()", [0, 0, 255, 255]),
+    for (action, ink, mark) in [
+        ("", [0, 255, 0, 255], [0, 255, 0, 255]),
+        ("getSelection().addRange(r)", [0, 0, 0, 255], [0, 0, 0, 255]),
+        ("getSelection().removeAllRanges()", [0, 255, 0, 255], [0, 255, 0, 255]),
+        ("CSS.highlights.clear()", [0, 0, 255, 255], [255, 0, 0, 255]),
     ] {
         page.evaluate(action).unwrap();
         assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
-        assert_eq!(pixel(&mut page, 80, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(&mut page, 80, 10), mark, "{action}");
         // The test font's wide zero has an advance but no ink.
         assert_eq!(pixel(&mut page, 30, 30), [255; 4]);
         assert_eq!(pixel(&mut page, 80, 30), ink, "{action}");
@@ -1928,6 +2077,41 @@ fn sticky_boxes_stay_in_view() {
     // It never leaves the box around it.
     page.scroll_to(345.0);
     assert_eq!(top(&mut page), "-15");
+}
+
+#[test]
+fn sticky_boxes_go_by_the_padding_and_the_grid_around_them() {
+    let mut page = Page::new(300.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #port { width: 100px; height: 100px; overflow: auto;
+         scrollbar-width: none; position: relative } .row { height: 100px } #bar { position: sticky;
+         width: 20px; height: 20px }</style><div id=port></div>",
+        None,
+    );
+    let mut check = |html: &str, css: &str, script: &str, expected: &str| {
+        let script = format!(
+            "port.style.cssText = `{css}`; port.innerHTML = `{html}`; {script};
+             [bar.offsetLeft, bar.offsetTop].join()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), expected, "{css} {html}");
+    };
+    let plain = "<div class=row></div><div id=bar style='top: 5px'></div><div style='height: 500px'></div>";
+    check(plain, "padding: 10px 0", "port.scrollTop = 50", "0,110");
+    check(plain, "padding: 10px 0", "port.scrollTop = 200", "0,215");
+    // It may leave its row, but not the grid.
+    let grid = "<div style='display: grid; grid-template: 40px 60px 100px / 100%'>
+        <div id=bar style='top: 0; grid-row: 1'></div></div><div style='height: 500px'></div>";
+    check(grid, "", "port.scrollTop = 90", "0,90");
+    check(grid, "", "port.scrollTop = 300", "0,180");
+    // Too wide for both edges.
+    let wide = "<div style='display: flex; direction: DIR; width: 600px'><div style='flex: 0 0 200px'></div>
+        <div id=bar style='left: 0; right: 0; flex: 0 0 200px'></div></div>";
+    for (scrolled, direction, expected) in
+        [(0, "ltr", "0,0"), (180, "ltr", "180,0"), (0, "rtl", "0,0"), (180, "rtl", "80,0")]
+    {
+        let html = wide.replace("DIR", direction);
+        check(&html, "", &format!("port.scrollLeft = {scrolled}"), expected);
+    }
 }
 
 #[test]
@@ -4045,6 +4229,48 @@ fn what_may_stop_the_wheel_is_not_scrolled_ahead() {
 }
 
 #[test]
+fn wheel_events_can_be_canceled_only_where_a_listener_may() {
+    let mut page = Page::new(200.0, 200.0);
+    let mut turn = |script: &str| {
+        let html = format!(
+            "<body style='margin: 0; height: 900px'><div id=box style='height: 100px'></div>
+             <script>const seen = [], note = e => seen.push(e.type, e.cancelable), stop = e => {{
+                 note(e); e.preventDefault() }}; {script}</script>"
+        );
+        page.load_html(&html, None);
+        page.wait();
+        let scrolled = wheel(&mut page, 50.0, 50.0, 20.0);
+        (page.evaluate("seen.join()").unwrap(), scrolled)
+    };
+    let mut check = |script: &str, seen: &str, scrolled: bool| {
+        assert_eq!(turn(script), (seen.to_owned(), scrolled), "{script}");
+    };
+    for kind in ["wheel", "mousewheel"] {
+        let [free, held] = [false, true].map(|can| format!("{kind},{can}"));
+        // Those of the whole page are passive by themselves.
+        for target in ["window", "document", "document.body"] {
+            check(&format!("{target}.addEventListener('{kind}', stop)"), &free, true);
+            let active = format!("{target}.addEventListener('{kind}', stop, {{ passive: false }})");
+            check(&active, &held, false);
+        }
+        check(&format!("box.addEventListener('{kind}', stop, {{ passive: true }})"), &free, true);
+        check(&format!("box.addEventListener('{kind}', stop)"), &held, false);
+        let removed = format!(
+            "box.addEventListener('{kind}', stop); box.removeEventListener('{kind}', stop);
+             addEventListener('{kind}', note)"
+        );
+        check(&removed, &free, true);
+    }
+    // One listener for each name on the same target hears of a turn once.
+    let both = "for (const kind of ['wheel', 'mousewheel']) box.addEventListener(kind, note)";
+    check(both, "wheel,true", true);
+    // What scripts send themselves has no other name.
+    let own = "box.addEventListener('mousewheel', note); box.dispatchEvent(new WheelEvent('wheel'));
+               seen.push('sent')";
+    check(own, "sent,mousewheel,true", true);
+}
+
+#[test]
 fn frames_scroll_on_their_own() {
     let mut page = Page::new(200.0, 200.0);
     let html = "<body style='margin: 0; height: 900px'><iframe srcdoc='<p style=height:900px>'
@@ -4560,6 +4786,59 @@ fn printed_pages_change_like_others() {
         seen
     };
     assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn line_breaks_have_a_box_where_their_line_goes_on() {
+    let mut page = Page::new(400.0, 400.0);
+    let modes = ["horizontal-tb", "vertical-rl", "vertical-lr"];
+    let boxes = modes.iter().flat_map(|mode| {
+        ["ltr", "rtl"].map(|direction| {
+            format!("<div style='writing-mode:{mode};direction:{direction}'>\n<br class=b>\n</div>")
+        })
+    });
+    page.load_html(
+        &format!(
+            "<!doctype html><style>div{{position:absolute;top:0;left:0;width:200px;height:100px;
+             font:20px/20px monospace}}</style>{}<p id=host contenteditable></p>",
+            boxes.collect::<String>()
+        ),
+        None,
+    );
+    page.wait();
+    // Where it is along the line, whether it has no length there, and whether
+    // it is on the first line.
+    let places = "[...document.querySelectorAll('.b')].map((b, i) => {
+        const all = b.getClientRects(), r = all[0];
+        const first = i < 2 ? r.top < 20 : i < 4 ? r.left > 150 && r.left < 200 : r.left < 20;
+        return [all.length, i < 2 ? r.left : r.top, i < 2 ? r.width : r.height, first].join();
+    }).join(' ')";
+    assert_eq!(
+        page.evaluate(places).unwrap(),
+        "1,0,0,true 1,200,0,true 1,0,0,true 1,100,0,true 1,0,0,true 1,100,0,true"
+    );
+    assert_eq!(page.evaluate("host.getClientRects().length").unwrap(), "1");
+}
+
+#[test]
+fn links_around_blocks_are_where_the_block_is() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:20px}
+         a{outline:4px solid red;box-shadow:0 0 0 8px red;border-bottom:2px solid red}</style>
+         <section><a id=link><div style='height:50px'></div></a></section><b id=empty></b>",
+        None,
+    );
+    page.wait();
+    let rects = "[...link.getClientRects()].map(r => [r.x, r.y, r.width, r.height].join()).join(' ')";
+    assert_eq!(page.evaluate(rects).unwrap(), "20,20,0,0 20,20,160,50 20,70,0,0");
+    let state = "[link.offsetTop, link.offsetWidth, link.offsetHeight, empty.getClientRects().length,
+        empty.offsetTop, empty.offsetParent === document.body].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "20,160,50,1,70,true");
+    // Nothing is painted around what has no size.
+    for y in [17, 72] {
+        assert_eq!(pixel(&mut page, 17, y), pixel(&mut page, 199, 99), "{y}");
+    }
 }
 
 /// Cards are often links that cover all of it with their `::after`.
@@ -6434,4 +6713,97 @@ fn blocks_in_inline_boxes_fill_the_line() {
     for script in ["t.offsetWidth + ''", "around.style.color = 'red'; t.offsetWidth + ''"] {
         assert_eq!(page.evaluate(script).as_deref(), Ok("200"), "{script}");
     }
+}
+
+#[test]
+fn details_have_a_box_around_all_but_their_summary() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0;font-size:10px;line-height:20px} ::details-content{background:#0f0}\
+                #a::details-content::before{content:'x';display:block;height:10px;background:#00f}</style>\
+                <details id=a open>text<summary id=s>a</summary><p id=p style='margin:0'>b</p></details>\
+                <details id=b><summary>a</summary><p id=q>b</p></details>";
+    page.load_html(html, None);
+    // The summary comes first, wherever it is.
+    assert_eq!(page.evaluate("s.getBoundingClientRect().top").as_deref(), Ok("0"));
+    assert_eq!(pixel(&mut page, 150, 10), [255, 255, 255, 255]);
+    assert_eq!(pixel(&mut page, 150, 25), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 150, 40), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("[p.offsetTop, a.offsetHeight].join()").as_deref(), Ok("50,70"));
+    // A closed one has no room for the rest.
+    assert_eq!(page.evaluate("[b.offsetHeight, q.offsetHeight].join()").as_deref(), Ok("20,0"));
+    let look = "[a, b].map(d => getComputedStyle(d, '::details-content').contentVisibility).join()";
+    assert_eq!(page.evaluate(look).as_deref(), Ok("visible,hidden"));
+    page.evaluate("b.open = true").unwrap();
+    assert_eq!(page.evaluate("q.offsetHeight").as_deref(), Ok("20"));
+    let changes = "const old = s; old.remove(); a.append(old); a.prepend(document.createElement('summary'));\
+                   getComputedStyle(old).display";
+    assert_eq!(page.evaluate(changes).as_deref(), Ok("block"));
+}
+
+#[test]
+fn details_without_a_summary_open_from_the_one_they_show() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0;font-size:10px;line-height:20px}</style>\
+                <details id=a><p id=p style='margin:0'>b</p></details>";
+    page.load_html(html, None);
+    let state = "[a.open, a.offsetHeight].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,20"));
+    page.click(3.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    // Only what stands in for the summary is one.
+    page.click(100.0, 30.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    page.evaluate("a.onclick = event => event.preventDefault()").unwrap();
+    page.click(100.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,40"));
+    page.evaluate("a.onclick = null").unwrap();
+    page.click(100.0, 10.0);
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,20"));
+}
+
+#[test]
+fn what_closed_details_and_until_found_elements_hide_is_not_there() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<!doctype html><details id=d><summary id=s>one</summary>two <button id=a>three</button></details>\
+                <div hidden=until-found><button id=b>four</button></div><button id=c>five</button>";
+    page.load_html(html, None);
+    let state = "[a, b, c].map(e => { document.activeElement.blur(); e.focus();\
+                 return [e.checkVisibility(), document.activeElement === e].join() }).join(' ')";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,false false,false true,true"));
+    assert_eq!(page.evaluate("d.innerText").as_deref(), Ok("one"));
+    assert_eq!(page.evaluate("s.checkVisibility()").as_deref(), Ok("true"));
+    page.evaluate("d.open = true; b.parentNode.hidden = false").unwrap();
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,true true,true true,true"));
+    assert_eq!(page.evaluate("d.innerText").as_deref(), Ok("one\ntwo three"));
+}
+
+#[test]
+fn offset_parents_are_what_boxes_are_placed_in() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } .f { position: fixed; top: 5px; left: 6px }
+         .o { margin: 10px; border: 2px solid }</style>
+         <div class=o><i class=f></i></div>
+         <div class=o id=moved style='transform: translateX(10px)'><p><i class=f></i></p></div>
+         <div class=o id=faded style='filter: opacity(25%)'><p><i class=f></i></p></div>
+         <div class=o id=kept style='contain: paint'><p><i class=f></i></p></div>
+         <div class=o style='position: relative'><i class=f></i></div>",
+        None,
+    );
+    page.wait();
+    assert_eq!(
+        page.evaluate(
+            "[...document.querySelectorAll('i')]
+                .map(i => [i.offsetParent?.id, i.offsetTop, i.offsetLeft].join()).join('|')"
+        )
+        .unwrap(),
+        ",5,6|moved,5,6|faded,5,6|kept,5,6|,5,6"
+    );
+    // Only the root element has none for being `<html>`.
+    let html = "document.documentElement.style.position = 'relative';
+        const html = document.createElement('html'), body = document.createElement('body');
+        html.append(body); document.documentElement.append(html);
+        [document.documentElement.offsetParent === null, html.offsetParent === document.documentElement,
+            document.body.offsetParent === null, body.offsetParent === null].join()";
+    assert_eq!(page.evaluate(html).unwrap(), "true,true,true,true");
 }

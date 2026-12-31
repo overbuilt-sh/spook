@@ -13,7 +13,9 @@ use crate::embedder::{Destination, Mode, Request, credentials};
 use crate::html::{loads, policy};
 use crate::post::{Rest, lock};
 use crate::streams::{new_promise, queue_microtask, reject, resolve};
+use crate::webaudio::Route;
 use crate::webidl::Cx;
+use crate::window::Window;
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
@@ -131,6 +133,10 @@ pub struct Media {
     /// What `srcObject` is.
     pub given: Cell<Option<Value>>,
     is_clean: Cell<bool>,
+    /// The opposite of that, which the network tells other threads at once.
+    is_foreign: RefCell<Arc<AtomicBool>>,
+    /// Where the sound goes instead of the mixer.
+    route: RefCell<Option<Route>>,
     /// Whether it shows pictures at all.
     is_seen: Cell<bool>,
 }
@@ -201,6 +207,7 @@ impl Players {
             // that acquired a new callback since the last full collection.
             if tracer.is_partial() {
                 media.trace_callbacks(tracer);
+                media.trace_route(tracer);
             }
         }
         self.1.borrow().values().for_each(|(source, _)| tracer.value(*source));
@@ -211,6 +218,7 @@ impl Players {
     pub fn trace_node(&self, node: NodeId, tracer: &mut Tracer) {
         if let Some(media) = self.0.borrow().get(&node) {
             media.trace_callbacks(tracer);
+            media.trace_route(tracer);
         }
     }
 
@@ -363,7 +371,7 @@ pub fn run_video_frames(cx: &mut Cx) {
         if window.is_closed.get()
             || window.is_stopped()
             || window.view.is_hidden()
-            || !window.rendering.has_begun()
+            || !window.rendering.has_frames()
         {
             continue;
         }
@@ -431,6 +439,13 @@ impl Media {
     fn trace_callbacks(&self, tracer: &mut Tracer) {
         for &(_, callback) in self.callbacks.borrow().iter() {
             tracer.value(callback);
+        }
+    }
+
+    /// The graph that the sound goes to stays with the element.
+    fn trace_route(&self, tracer: &mut Tracer) {
+        if let Some(route) = &*self.route.borrow() {
+            route.trace(tracer);
         }
     }
 
@@ -534,6 +549,29 @@ impl Media {
         }
     }
 
+    pub fn has_route(&self) -> bool {
+        self.route.borrow().is_some()
+    }
+
+    /// Gives a graph the sound, if it plays. While the graph does not go on,
+    /// this plays without any sound.
+    pub fn follow_route(&self) {
+        let route = self.route.borrow();
+        let Some(route) = &*route else { return };
+        let wants_sound = !self.is_paused.get() && !self.is_silent() && route.is_running();
+        let sound = self.with(Player::sound).filter(|_| wants_sound);
+        let is_heard = sound.is_some();
+        route.play(sound.map(|sound| (sound, self.is_foreign.borrow().clone())));
+        self.with(|player| player.set_audible(is_heard));
+    }
+
+    /// There is no player any more.
+    fn rest_route(&self) {
+        if let Some(route) = &*self.route.borrow() {
+            route.play(None);
+        }
+    }
+
     fn is_silent(&self) -> bool {
         self.is_muted() || self.volume.get() == 0.0 || self.has_sound.get() == Some(false)
     }
@@ -605,6 +643,8 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         found: Cell::new(None),
         given: Cell::new(None),
         is_clean: Cell::new(true),
+        is_foreign: RefCell::default(),
+        route: RefCell::default(),
         is_seen: Cell::new(false),
     });
     cx.world.players.0.borrow_mut().insert(node, media.clone());
@@ -704,9 +744,10 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
                 let was_muted = media.is_muted();
                 media.starts_muted.set(new.is_some());
                 // The content attribute is only the default. An explicit
-                // muted property (including false) takes precedence.
+                // muted property (including false) takes precedence. No event
+                // tells of the default.
                 if was_muted != media.is_muted() {
-                    volume_changed(cx, &media);
+                    follow_volume(cx, &media);
                 }
             }
         }
@@ -846,6 +887,7 @@ pub fn load(cx: &mut Cx, media: &Rc<Media>) {
         source::closed(cx, source);
     }
     let had_player = media.player.take().is_some();
+    media.rest_route();
     if had_player {
         cx.view_of(media.node).show_film(media.node, None);
     }
@@ -1093,6 +1135,7 @@ fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
     media.last_frame.set(0);
     media.player.replace(Some(player.into()));
     media.is_clean.set(true);
+    media.is_foreign.take();
     true
 }
 
@@ -1202,6 +1245,7 @@ fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64
     file.count += 1;
     file.last_data = Arc::new(Mutex::new(Some(Instant::now())));
     let last_data = file.last_data.clone();
+    let is_foreign = media.is_foreign.borrow().clone();
     let turn = file.count;
     let (post, run, count) = (cx.world.post.clone(), media.run.get(), file.size.clone());
     let told = move |news: Progress| {
@@ -1243,6 +1287,9 @@ fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64
         Event::Start(response) if response.status >= 400 => told(Progress::Start(response)),
         Event::Start(response) => match parts::check(&mut lock(&known), &response, size) {
             Ok(answer) => {
+                if response.kind == ResponseKind::Opaque {
+                    is_foreign.store(true, Ordering::Release);
+                }
                 is_right = true;
                 (skip, left) = (answer.skip, answer.count);
                 if let Some(length) = answer.length {
@@ -1345,6 +1392,7 @@ fn unplayable(cx: &mut Cx, media: &Rc<Media>, why: &'static str) {
         return;
     }
     media.player.take();
+    media.rest_route();
     media.file.take();
     // Nothing that it still has to say matters.
     media.run.set(media.run.get() + 1);
@@ -1398,6 +1446,7 @@ fn fail(cx: &mut Cx, media: &Rc<Media>, code: u8, why: &'static str) {
 pub fn source_broke(cx: &mut Cx, media: &Rc<Media>, is_broken: bool, why: &'static str) {
     if media.ready.get() == Ready::Nothing {
         media.player.take();
+        media.rest_route();
         media.run.set(media.run.get() + 1);
         if let Some((source, _)) = media.source.take() {
             source::closed(cx, source);
@@ -1653,18 +1702,27 @@ fn hide_poster(cx: &Cx, media: &Media) {
 /// Whether its document lets it play while the frame around that is hidden:
 /// <https://wicg.github.io/iframe-media-pausing/>
 fn plays_hidden(world: &World, media: &Media) -> bool {
-    world.info(media.node).policies().permits(Feature::HIDDEN_MEDIA, None)
+    may_play_hidden(world, media.node)
+}
+
+/// The same for whatever belongs to a document.
+pub fn may_play_hidden(world: &World, node: NodeId) -> bool {
+    world.info(node).policies().permits(Feature::HIDDEN_MEDIA, None)
 }
 
 /// Whether a frame that it is in shows nothing, at any depth. Being scrolled
 /// away does not count.
 fn is_frame_hidden(cx: &Cx, media: &Media) -> bool {
-    let Some(window) = cx.world.window_for(media.node) else { return false };
+    cx.world.window_for(media.node).is_some_and(|window| is_in_hidden_frame(&cx.world, &window))
+}
+
+pub fn is_in_hidden_frame(world: &World, window: &Window) -> bool {
+    let view_of = |node| world.window_for(node).map(|window| window.view.clone());
     let frames = std::iter::once(window.navigable.clone()).chain(window.navigable.around());
     frames.filter_map(|frame| Some((frame.container?, frame.window()?))).any(|(container, window)| {
         // Without a box, there is no room inside either.
         window.view.viewport().iter().any(|side| *side <= 0.0)
-            || cx.view_of(container).hidden_ancestor(container).is_some()
+            || view_of(container).is_some_and(|view| view.hidden_ancestor(container).is_some())
     })
 }
 
@@ -1908,6 +1966,10 @@ pub fn set_muted(cx: &mut Cx, media: &Rc<Media>, is_muted: bool) {
 
 pub fn volume_changed(cx: &mut Cx, media: &Rc<Media>) {
     fire_soon(cx, media, "volumechange");
+    follow_volume(cx, media);
+}
+
+fn follow_volume(cx: &mut Cx, media: &Rc<Media>) {
     media.with(|player| player.set_volume(media.volume.get() as f32));
     // Whoever starts without sound cannot turn it on later.
     if !media.is_paused.get() && refusal(cx, media).is_some() {
@@ -1923,8 +1985,20 @@ pub fn rate_changed(cx: &mut Cx, media: &Rc<Media>) {
     media.with(|player| player.set_rate(media.rate.get()));
 }
 
+/// Has the sound go to a graph from now on.
+pub fn set_route(cx: &Cx, media: &Media, route: Route) {
+    if let Some(sound) = media.with(Player::sound) {
+        cx.view_of(media.node).play_sound(&sound, false);
+    }
+    media.route.replace(Some(route));
+    media.follow_route();
+}
+
 /// Has the sound heard, or not.
 fn hear_it(cx: &Cx, media: &Media) {
+    if media.has_route() {
+        return media.follow_route();
+    }
     let wants_sound = !media.is_paused.get() && !media.is_silent();
     let Some(sound) = media.with(Player::sound) else { return };
     let is_heard = cx.view_of(media.node).play_sound(&sound, wants_sound);

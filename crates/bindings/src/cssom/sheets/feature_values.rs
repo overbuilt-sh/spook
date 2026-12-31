@@ -6,7 +6,6 @@ use crate::webidl::Member::{Attr, Get, Method, OrderedMap};
 use crate::webidl::{Cx, Interface, Op, State, interface};
 use spook_css::{DeclarationText, RuleKind, RuleText, feature_families_text};
 use spook_js::{JsResult, Tracer, Value};
-use std::rc::Rc;
 
 /// What the names of one kind of features stand for in a rule.
 struct FeatureValuesMap {

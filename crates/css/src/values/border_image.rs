@@ -2,7 +2,7 @@
 //! <https://drafts.csswg.org/css-backgrounds/#border-images>
 
 use super::image::{Image, image};
-use super::property::{Longhand, Value, keyword, non_negative_length, number};
+use super::property::{Longhand, Value, keyword, non_negative_length, non_negative_number};
 use super::{Color, Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -161,12 +161,7 @@ fn sides(
 }
 
 fn positive_number(cursor: &mut Cursor) -> Option<EdgeSize<Length>> {
-    let mut ahead = *cursor;
-    let is_calc = matches!(ahead.peek(), Some(Token::Function(_)));
-    let found = number(&mut ahead)?;
-    let found = if is_calc { found.max(0.0) } else { found };
-    *cursor = ahead;
-    (found >= 0.0).then_some(EdgeSize::Number(found))
+    non_negative_number(cursor).map(EdgeSize::Number)
 }
 
 fn slice(cursor: &mut Cursor) -> Option<BorderImageValue> {

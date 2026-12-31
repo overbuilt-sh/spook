@@ -85,7 +85,7 @@ fn rounded(n: f32) -> f32 {
     (n * 1e4).round() / 1e4
 }
 
-fn degrees(angle: f32) -> String {
+pub(super) fn degrees(angle: f32) -> String {
     format!("{}deg", number(rounded(angle.to_degrees())))
 }
 

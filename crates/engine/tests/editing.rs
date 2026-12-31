@@ -460,6 +460,46 @@ fn range_slider_stretches_to_grid_tracks_including_zero() {
 }
 
 #[test]
+fn progress_and_meter_show_their_value_and_follow_the_page() {
+    let mut page = load(
+        "<style>progress,meter{display:block;width:100px;height:20px}</style>
+         <progress id=p value=.5>half</progress><meter id=m value=.25>a quarter</meter>",
+    );
+    assert_eq!(page.element_rect("p"), Some([0.0, 0.0, 100.0, 20.0]));
+    let pixel = |image: &[u8], x: u32, y: u32| -> [u8; 3] {
+        image[((y * WIDTH + x) * 4) as usize..][..3].try_into().unwrap()
+    };
+    let first = drawn(&mut page);
+    let (accent, rail) = (pixel(&first, 20, 10), pixel(&first, 80, 10));
+    assert!(accent[2] > accent[0] && rail != [255; 3] && rail != accent);
+    // Native bars are thinner than their box.
+    assert_eq!(pixel(&first, 20, 2), [255; 3]);
+    assert!(pixel(&first, 15, 30)[1] > 100 && pixel(&first, 15, 30)[0] < 50);
+    assert_eq!(pixel(&first, 40, 30), rail);
+    run(&mut page, "p.value=1; m.setAttribute('value', '.5')");
+    let moved = drawn(&mut page);
+    assert_eq!((pixel(&moved, 80, 10), pixel(&moved, 40, 30)), (accent, pixel(&first, 15, 30)));
+    run(&mut page, "p.value=.5; p.dir='rtl'");
+    let turned = drawn(&mut page);
+    assert_eq!((pixel(&turned, 20, 10), pixel(&turned, 80, 10)), (rail, accent));
+    // Any background or border of the page takes the native look away.
+    run(&mut page, "p.dir='ltr'; p.style.backgroundColor=getComputedStyle(p).backgroundColor");
+    let plain = drawn(&mut page);
+    assert_eq!((pixel(&plain, 20, 2), pixel(&plain, 80, 2)), (accent, rail));
+    assert_eq!(run(&mut page, "getComputedStyle(p).appearance"), "auto");
+    run(&mut page, "p.removeAttribute('style'); p.style.appearance='none'");
+    assert_eq!(drawn(&mut page), plain);
+    run(&mut page, "p.style.backgroundColor='#334455'");
+    assert_eq!(pixel(&drawn(&mut page), 80, 10), [51, 68, 85]);
+    // The usual size, also of lines that run down.
+    let mut page = load(
+        "<style>body{font-size:20px}</style><progress id=p style='writing-mode:vertical-rl'></progress><meter id=m></meter>",
+    );
+    let size = "[p.offsetWidth,p.offsetHeight,m.offsetWidth,m.offsetHeight].join()";
+    assert_eq!(run(&mut page, size), "20,200,100,20");
+}
+
+#[test]
 fn range_slider_native_paint_moves_with_the_value_and_respects_appearance() {
     let mut page = load("<input type=range id=q style='display:block'>");
     assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 130.0, 16.0]));
@@ -1693,6 +1733,107 @@ fn composition_clipboard_and_menu_edits_end_the_previous_click_sequence() {
 }
 
 #[test]
+fn old_listeners_hear_of_what_is_typed() {
+    for control in ["<textarea id=q></textarea>", "<div id=q contenteditable></div>"] {
+        let mut page = load(control);
+        run(
+            &mut page,
+            "seen = []; blocks = false;
+             for (const type of ['beforeinput', 'textInput', 'input']) q.addEventListener(type, e => {
+                 const isText = e instanceof TextEvent && e.view === window && e.bubbles && e.cancelable;
+                 seen.push(type + (isText ? JSON.stringify(e.data) : ''));
+                 if (blocks && type === 'textInput') e.preventDefault();
+             });
+             text = () => q.value ?? q.textContent; q.focus()",
+        );
+        press(&mut page, "a", Modifiers::default());
+        assert_eq!(run(&mut page, "seen.splice(0).join()"), "beforeinput,textInput\"a\",input", "{control}");
+        press(&mut page, "Enter", Modifiers::default());
+        assert_eq!(
+            run(&mut page, "seen.splice(0).join()"),
+            "beforeinput,textInput\"\\n\",input",
+            "{control}"
+        );
+        let before = run(&mut page, "blocks = true; text()");
+        press(&mut page, "b", Modifiers::default());
+        assert_eq!(run(&mut page, "seen.splice(0).join()"), "beforeinput,textInput\"b\"", "{control}");
+        assert_eq!(run(&mut page, "text()"), before, "{control}");
+        // Deleting and pasting are no typing.
+        press(&mut page, "Backspace", Modifiers::default());
+        page.paste(&Clip::from("c".to_owned()));
+        assert_eq!(
+            run(&mut page, "seen.splice(0).join()"),
+            "beforeinput,input,beforeinput,input",
+            "{control}"
+        );
+    }
+    // Enter in an input only submits.
+    let mut page = load("<input id=q>");
+    run(&mut page, "seen = 0; q.addEventListener('textInput', () => seen++); q.focus()");
+    press(&mut page, "Enter", Modifiers::default());
+    assert_eq!(run(&mut page, "seen"), "0");
+}
+
+/// Presses and releases a button.
+fn press_button(page: &mut Page, [x, y]: [f32; 2], button: u8, modifiers: Modifiers) {
+    page.mouse_pressed(x, y, button, modifiers);
+    page.mouse_released(x, y, button, modifiers);
+}
+
+#[test]
+fn other_buttons_move_the_caret_in_editors() {
+    const STATE: &str = "s = getSelection();
+        [document.activeElement.id, s.anchorNode?.data, s.anchorOffset, s.focusNode?.data, s.focusOffset].join()";
+    let none = Modifiers::default();
+    for button in [1, 2] {
+        let mut page =
+            load("<div id=q contenteditable><p>one two</p><p>three</p><p><a href=#>link</a></p></div>");
+        // Links would open in a tab.
+        run(&mut page, "q.onauxclick = e => e.preventDefault()");
+        press_button(&mut page, [25.0, 15.0], button, none);
+        assert_eq!(run(&mut page, STATE), "q,one two,2,one two,2", "{button}");
+        // Moving selects nothing.
+        page.mouse_pressed(25.0, 45.0, button, none);
+        page.mouse_moved(49.0, 45.0, none);
+        page.mouse_released(49.0, 45.0, button, none);
+        assert_eq!(run(&mut page, STATE), "q,three,2,three,2", "{button}");
+        press_button(&mut page, [25.0, 15.0], button, SHIFT);
+        assert_eq!(run(&mut page, STATE), "q,three,2,one two,2", "{button}");
+        // What is selected stays, unless the button is pressed somewhere else.
+        press_button(&mut page, [49.0, 15.0], button, none);
+        assert_eq!(run(&mut page, STATE), "q,three,2,one two,2", "{button}");
+        press_button(&mut page, [1.0, 15.0], button, none);
+        assert_eq!(run(&mut page, STATE), "q,one two,0,one two,0", "{button}");
+        press_button(&mut page, [25.0, 75.0], button, SHIFT);
+        assert_eq!(run(&mut page, STATE), "q,link,2,link,2", "{button}");
+        run(&mut page, "q.onmousedown = e => e.preventDefault()");
+        press_button(&mut page, [25.0, 15.0], button, none);
+        assert_eq!(run(&mut page, STATE), "q,link,2,link,2", "{button}");
+    }
+}
+
+#[test]
+fn a_menu_is_for_the_field_under_the_mouse() {
+    const STATE: &str = "[document.activeElement.id, b.selectionStart, b.selectionEnd].join()";
+    let none = Modifiers::default();
+    let mut page = load(
+        "<style>input { border: 0; font: inherit; height: 30px; display: block }</style>
+         <input id=a value=first><input id=b value=second><p>text</p>",
+    );
+    run(&mut page, "a.focus()");
+    press_button(&mut page, [25.0, 45.0], 2, none);
+    assert_eq!(run(&mut page, STATE), "b,2,2");
+    page.paste(&Clip::from("X".to_owned()));
+    assert_eq!(run(&mut page, "[a.value, b.value].join()"), "first,seXcond");
+    run(&mut page, "b.select(); b.blur(); a.focus()");
+    press_button(&mut page, [25.0, 45.0], 2, none);
+    assert_eq!(run(&mut page, STATE), "b,0,7");
+    // Elsewhere, the field keeps the focus.
+    press_button(&mut page, [25.0, 75.0], 2, none);
+    assert_eq!(run(&mut page, STATE), "b,0,7");
+}
+
+#[test]
 fn click_counts_belong_to_the_pressed_target_and_button() {
     let mut page = load("<div id=a>First</div><div id=b>Second</div>");
     run(
@@ -2820,19 +2961,94 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
 }
 
 #[test]
-fn typing_does_not_insert_beside_an_unreplaceable_selection() {
-    let mut page = load("<p id=q contenteditable>abc<span id=locked contenteditable=false>def</span>ghi</p>");
-    run(
-        &mut page,
-        "q.focus();const s=getSelection(),a=q.firstChild,b=q.lastChild;
-        let edits=0,before=0;q.oninput=()=>edits++;q.onbeforeinput=()=>before++;
-        s.setBaseAndExtent(a,3,b,0)",
-    );
-    keys(&mut page, "a");
-    assert_eq!(run(&mut page, "[q.textContent,before,edits].join()"), "abcdefghi,1,0");
+fn typing_replaces_a_selected_mention_unless_it_was_locked_meanwhile() {
+    let load = |locked: &str| {
+        let mut page = load(&format!("<p id=q contenteditable>abc<span id=m {locked}>def</span>ghi</p>"));
+        run(
+            &mut page,
+            "q.focus();const s=getSelection(),a=q.firstChild,b=q.lastChild,original=q.innerHTML;
+            let edits=0,before=0;q.oninput=()=>edits++;q.onbeforeinput=()=>before++;
+            s.setBaseAndExtent(a,3,b,0)",
+        );
+        page
+    };
+    let mut page = load("contenteditable=false");
+    keys(&mut page, "x");
+    assert_eq!(run(&mut page, "[q.textContent,before,edits].join()"), "abcxghi,1,1");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.textContent"), "abcxghi");
+    for key in ["x", "Backspace", "Delete"] {
+        let mut page = load("");
+        run(&mut page, "q.onbeforeinput=()=>{ before++; m.contentEditable='false' }");
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "[q.textContent,before].join()"), "abcdefghi,1", "{key}");
+    }
+    let mut page = load("contenteditable=false");
     run(&mut page, "s.setBaseAndExtent(q,2,q,1);q.onbeforeinput=()=>s.setBaseAndExtent(a,1,a,2)");
     keys(&mut page, "x");
     assert_eq!(run(&mut page, "[q.textContent,edits].join()"), "axcdefghi,1");
+}
+
+#[test]
+fn a_caret_deletion_tells_the_page_of_the_mention_that_it_takes() {
+    let chip = "<span contenteditable=\"false\">@<b>x</b></span>";
+    for (key, html, reported) in [
+        ("Backspace", format!("<p>a{chip}[]b</p>"), "P1 P2"),
+        ("Delete", format!("<p>a[]{chip}b</p>"), "P1 P2"),
+        ("Backspace", format!("<p>a<i>{chip}</i>[]b</p>"), "I0 I1"),
+        ("Delete", format!("<p><i>a[]</i>{chip}b</p>"), "P1 P2"),
+    ] {
+        for locks in [false, true] {
+            let mut page = list_editor(&html);
+            run(
+                &mut page,
+                &format!(
+                    "let told;const chip=q.querySelector('span');if({locks})chip.removeAttribute('contenteditable');
+                    q.onbeforeinput=e=>{{const [r]=e.getTargetRanges();if({locks})chip.contentEditable='false';
+                    told=r.startContainer.nodeName+r.startOffset+' '+r.endContainer.nodeName+r.endOffset}}"
+                ),
+            );
+            keys(&mut page, key);
+            if locks {
+                assert_eq!(run(&mut page, "q.textContent"), "a@xb", "{key}: {html}");
+            } else {
+                assert_eq!(
+                    run(&mut page, "[told,q.textContent].join()"),
+                    format!("{reported},ab"),
+                    "{key}: {html}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn deleting_a_selection_takes_the_mentions_in_it() {
+    let chip = "<span contenteditable=\"false\">@<b>x</b></span>";
+    for key in ["Backspace", "Delete"] {
+        for (html, expected) in [
+            (format!("<p>a[b{chip}c]d</p>"), "ad"),
+            (format!("<p>a[b</p><p>c{chip}</p><p>d]e</p>"), "ae"),
+            (format!("<p>a[b</p><p>c{chip}d]e</p>"), "ae"),
+            (format!("{{<p>{chip}</p><p>b</p>}}"), ""),
+            // What only moves up could not be deleted by the user.
+            (format!("<p>a[b</p><p>c]d{chip}</p>"), "abcd@x"),
+        ] {
+            let mut page = list_editor(&html);
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.textContent"), expected, "{key}: {html}");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}: {html}");
+        }
+        let mut page = list_editor(&format!("<p>{chip}a</p><p>b{chip}[]</p>"));
+        press(&mut page, "a", COMMAND);
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "q.textContent"), "", "{key}");
+        write(&mut page, "n");
+        assert_eq!(run(&mut page, "q.textContent"), "n", "{key}");
+    }
 }
 
 #[test]
@@ -3866,6 +4082,29 @@ fn inner_text_has_the_case_that_shows() {
 }
 
 #[test]
+fn inner_text_leaves_out_white_space_that_does_not_show() {
+    let mut page = load("<div id=e></div>");
+    for (space, markup, expected) in [
+        ("normal", " \t a \n b <br> c <div></div> d ", "a b/c/d"),
+        ("pre", " a <br> b <hr> c ", " a / b / c "),
+        ("pre", "a\n<hr>\n<hr>b", "a////b"),
+        ("break-spaces", "a  ", "a  "),
+        ("pre-line", " \n\t a \n b  c\t \n ", "/a/b c/"),
+        ("pre-line", "a <b>\n b</b>", "a/b"),
+        ("normal", "a <img> b", "a  b"),
+        ("normal", "<img> a", " a"),
+        ("normal", "a <img>", "a "),
+        ("normal", "a<i style='display:inline-block'> b </i>c", "abc"),
+        ("normal", "a <i style='white-space:pre'>  b  </i> c", "a   b   c"),
+        ("normal", "<table><tr><td> a </td> <td> b </td></tr> <tr><td>c</table>", "a\tb/c"),
+    ] {
+        run(&mut page, &format!("e.style.whiteSpace = {space:?}; e.innerHTML = {markup:?}"));
+        let found = run(&mut page, "e.innerText.replaceAll('\\n', '/')");
+        assert_eq!(found, expected, "{space} {markup}");
+    }
+}
+
+#[test]
 fn an_empty_host_has_a_line_to_write_on() {
     let mut page = load("<div id=e contenteditable></div><p>after");
     assert_eq!(run(&mut page, "e.offsetHeight"), "30");
@@ -4027,6 +4266,15 @@ fn outdent_preserves_the_order_of_unselected_following_items() {
         run(&mut page, "q.innerHTML"),
         "<ul><li>A</li><li>B</li><li>C<ol><li>D</li></ol></li><li>E</li></ul>"
     );
+}
+
+#[test]
+fn outdent_keeps_the_text_after_a_nested_list_behind_its_items() {
+    let mut page = list_editor("<ol><li>foo<ol><li>[bar]</li></ol>baz</li></ol>");
+    assert_eq!(run(&mut page, "document.execCommand('outdent')"), "true");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<ol><li>foo</li><li>bar</li><li>baz</li></ol>");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
 }
 
 #[test]
@@ -4462,6 +4710,35 @@ fn deleting_selected_items_keeps_the_others_and_never_an_empty_list() {
 }
 
 #[test]
+fn redo_deletes_a_locked_part_again_unless_more_was_locked_since() {
+    let redo = Modifiers { shift: true, ..COMMAND };
+    let chip = "<span contenteditable=\"false\">@x</span>";
+    for (key, html) in [("Backspace", format!("<p>a{chip}[]b</p>")), ("Delete", format!("<p>a[]{chip}b</p>"))]
+    {
+        let mut page = list_editor(&html);
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "q.textContent"), "ab", "{key}");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}");
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.textContent"), "ab", "{key}");
+    }
+    for key in ["Backspace", "Delete"] {
+        let html = "{<ul><li>a</li><li contenteditable=\"false\">b</li><li><i>c</i></li></ul>}";
+        let mut page = list_editor(html);
+        keys(&mut page, key);
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}");
+        run(&mut page, "const i=q.querySelector('i'); i.contentEditable='false'; 0");
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.textContent"), "abc", "{key}");
+        run(&mut page, "i.removeAttribute('contenteditable'); 0");
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), "<ul><li><br></li></ul>", "{key}");
+    }
+}
+
+#[test]
 fn deleting_in_the_only_empty_item_reports_and_removes_the_list() {
     for key in ["Backspace", "Delete"] {
         for tag in ["ul", "ol"] {
@@ -4516,6 +4793,30 @@ fn scripted_deletion_keeps_the_lines_of_joined_items() {
     let mut page = list_editor("<ul><li>a</li><li>[]b</li></ul>");
     run(&mut page, "document.execCommand('delete')");
     assert_eq!(run(&mut page, "q.innerHTML"), "<ul><li>a<br>b</li></ul>");
+}
+
+#[test]
+fn scripts_join_lines_along_with_the_mentions_in_them() {
+    let chip = "<b contenteditable=\"false\">@<i>x</i></b>";
+    for (command, html, expected) in [
+        ("delete", format!("<p>A</p><p>[]B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("forwarddelete", format!("<p>A[]</p><p>B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("delete", format!("<p>A[b</p><p>c]B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("insertParagraph", format!("<p>A[]B {chip}</p>"), format!("<p>A</p><p>B {chip}</p>")),
+    ] {
+        let mut page = list_editor(&html);
+        assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true", "{html}");
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{html}");
+        assert_eq!(
+            run(&mut page, "document.execCommand('undo')+q.innerHTML"),
+            format!("true{}", html.replace(['[', ']'], ""))
+        );
+        assert_eq!(run(&mut page, "document.execCommand('redo')+q.innerHTML"), format!("true{expected}"));
+        assert_eq!(run(&mut page, "document.execCommand('redo')"), "false", "{html}");
+        // What the page locks later stays where it is.
+        run(&mut page, "q.querySelector('i').parentNode.parentNode.contentEditable='false'");
+        assert_eq!(run(&mut page, "document.execCommand('undo')"), "false", "{html}");
+    }
 }
 
 #[test]
@@ -6098,6 +6399,44 @@ fn paste_requires_rich_editing_throughout_dispatch() {
 }
 
 #[test]
+fn pasting_with_shift_only_takes_the_text() {
+    let plain = Modifiers { shift: true, ..COMMAND };
+    let key = |modifiers| Key { key: "v".into(), modifiers, ..Key::default() };
+    for (space, expected) in [
+        ("pre", "<p>abc\ndef\n\nghi</p>"),
+        ("pre-line", "<p>abc\ndef\n\nghi</p>"),
+        ("pre-wrap", "<p>abc\ndef\n\nghi</p>"),
+        ("normal", "<p>abc</p><p>def</p><p><br></p><p>ghi</p>"),
+    ] {
+        let mut page = load(&format!(
+            "<pre id=src>abc\ndef\n\nghi</pre><div id=q contenteditable style='white-space:{space}'><p><br></p></div>"
+        ));
+        run(
+            &mut page,
+            "const s=getSelection(), original=q.innerHTML, types=[];
+             q.onpaste=e=>types.push(e.clipboardData.types.join('+')); s.selectAllChildren(src)",
+        );
+        let clip = page.copy(false).unwrap();
+        run(&mut page, "q.focus(); s.collapse(q.firstChild,0)");
+        assert!(page.key_pressed(&key(plain)));
+        page.paste(&clip);
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{space}");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{space}");
+        // The next one has the markup again, with its key and from a menu.
+        for with_key in [true, false] {
+            run(&mut page, "q.innerHTML=original; s.collapse(q.firstChild,0)");
+            if with_key {
+                assert!(page.key_pressed(&key(COMMAND)));
+            }
+            page.paste(&clip);
+            assert_eq!(run(&mut page, "q.innerHTML"), "<pre>abc\ndef\n\nghi</pre>", "{space}");
+        }
+        assert_eq!(run(&mut page, "types.join()"), "text/plain,text/plain+text/html,text/plain+text/html");
+    }
+}
+
+#[test]
 fn text_and_markup_are_pasted() {
     let mut page = load(&format!("<div id=e contenteditable>ab</div>{SCRIPT}"));
     page.click(13.0, 15.0);
@@ -7202,6 +7541,35 @@ fn lines_that_are_joined_keep_their_spaces() {
 }
 
 #[test]
+fn lines_that_are_joined_keep_the_spaces_that_rules_give_them() {
+    let kept = "style=\"white-space: pre;\"";
+    let cases = [
+        // What a class says is also said where the line goes.
+        (
+            ".k { white-space: pre }",
+            "<p>a</p><span id=o class=k>b</span>",
+            format!("<p>a<span id=\"o\" class=\"k\" {kept}>b</span></p>"),
+        ),
+        // Unless the line that it joins does the same.
+        (
+            ".k, p { white-space: pre }",
+            "<p>a</p><span id=o class=k>b</span>",
+            "<p>a<span id=\"o\" class=\"k\">b</span></p>".to_owned(),
+        ),
+        // `<pre>` only counts if the page itself says something about it.
+        ("", "<p>a</p><pre id=o>b</pre>", "<p>ab</p>".to_owned()),
+        ("pre { white-space: pre }", "<p>a</p><pre id=o>b</pre>", format!("<p>a<span {kept}>b</span></p>")),
+        ("pre { color: red }", "<p>a</p><pre id=o>b</pre>", "<p>ab</p>".to_owned()),
+    ];
+    for (rules, before, after) in cases {
+        let mut page = load(&format!("<style>{rules}</style><div id=e contenteditable>{before}</div>"));
+        run(&mut page, "getSelection().collapse(o.firstChild, 0)");
+        keys(&mut page, "Backspace");
+        assert_eq!(run(&mut page, "e.innerHTML"), after, "{rules} {before}");
+    }
+}
+
+#[test]
 fn enter_splits_what_looks_like_a_block() {
     let cases = [
         ("<span style='display: block'>a|b</span>", "<span>a</span><span>b</span>"),
@@ -7248,6 +7616,26 @@ fn markup_brings_its_own_look() {
         run(&mut page, "getSelection().collapse(document.createTreeWalker(e, 4).nextNode(), 1)");
         run(&mut page, "document.execCommand('insertHTML', false, '<i>x</i>')");
         assert_eq!(run(&mut page, "e.innerHTML"), after, "{before}");
+    }
+}
+
+#[test]
+fn the_caret_is_in_the_look_of_markup_from_scripts() {
+    let cases = [
+        ("<i>x</i>", "italic", "I #text 1 true"),
+        ("<u><i>x</i></u>", "underline", "I #text 1 true"),
+        // What means something is left as it is.
+        ("<i class=c>x</i>", "italic", "e DIV 2 false"),
+        ("<a href=z>x</a>", "underline", "e DIV 2 false"),
+    ];
+    for (markup, look, expected) in cases {
+        let mut page = load("<div><div id=e contenteditable><b>ab</b></div></div>");
+        run(&mut page, "getSelection().collapse(document.createTreeWalker(e, 4).nextNode(), 1)");
+        run(&mut page, &format!("document.execCommand('insertHTML', false, '{markup}')"));
+        let caret = "(({ anchorNode: node, anchorOffset: offset }) =>\
+            [node.id || node.parentNode.nodeName, node.nodeName, offset].join(' '))(getSelection())";
+        let state = format!("{caret} + ' ' + document.queryCommandState('{look}')");
+        assert_eq!(run(&mut page, &state), expected, "{markup}");
     }
 }
 
@@ -7459,4 +7847,84 @@ fn text_from_markup_has_the_lines_of_pre() {
     let markup = "<pre>a\\nb</pre><noscript>c</noscript><span>d  e</span>";
     run(&mut page, &format!("document.execCommand('insertHTML', false, '{markup}')"));
     assert_eq!(run(&mut page, "e.innerHTML"), "a<br>bd e");
+}
+
+#[test]
+fn controls_have_the_same_proportions_in_vertical_text() {
+    let controls = [
+        "<input>",
+        "<input type=password>",
+        "<input type=color>",
+        "<input type=file>",
+        "<textarea rows=4 cols=9></textarea>",
+        "<textarea></textarea>",
+        "<select multiple size=3><option>one<option>two<option>three<option>four<option>five</select>",
+        "<select><option>one<option>two</select>",
+        "<button></button>",
+    ];
+    for control in controls {
+        for writing in ["vertical-rl", "vertical-lr", "sideways-lr"] {
+            let mut page = Page::new(400.0, 600.0);
+            let turned = control.replacen('>', &format!(" style='writing-mode:{writing}'>"), 1);
+            page.load_html(&format!("<!doctype html>{control}{turned}"), None);
+            page.wait();
+            let script = "const [a, b] = Array.from(document.body.children, e => e.getBoundingClientRect());
+                [Math.abs(a.width - b.height) < 1, Math.abs(a.height - b.width) < 1, a.width > 0].join()";
+            assert_eq!(run(&mut page, script), "true,true,true", "{control} {writing}");
+        }
+    }
+}
+
+#[test]
+fn list_boxes_show_as_many_rows_as_they_say_and_scroll() {
+    let options = "<option>1<option>2<option>3<option>4<option>5<option>6<option>7<option>8";
+    let mut page = load(&format!(
+        "<select id=a size=3>{options}</select><select id=b multiple>{options}</select>
+         <select id=c size=3 style='height:120px'>{options}</select>
+         <select id=d size=3 style='field-sizing:content'>{options}</select>"
+    ));
+    let rows = "[a,b].map(s => Math.round(s.clientHeight / s.options[0].offsetHeight)).join()";
+    assert_eq!(run(&mut page, rows), "3,4");
+    assert_eq!(
+        run(&mut page, "a.size = 5; [a.scrollHeight > a.clientHeight, c.offsetHeight].join()"),
+        "true,120"
+    );
+    assert_eq!(run(&mut page, rows), "5,4");
+    assert_eq!(run(&mut page, "d.scrollHeight <= d.clientHeight"), "true");
+    for (writing, next, previous, side) in [
+        ("horizontal-tb", "ArrowDown", "ArrowUp", "scrollTop > 0"),
+        ("vertical-lr", "ArrowRight", "ArrowLeft", "scrollLeft > 0"),
+        ("vertical-rl", "ArrowLeft", "ArrowRight", "scrollLeft < 0"),
+    ] {
+        run(
+            &mut page,
+            &format!("b.style.writingMode='{writing}'; b.selectedIndex=0; b.focus(); b.scrollTo(0,0)"),
+        );
+        keys(&mut page, previous);
+        assert_eq!(run(&mut page, "b.value"), "1", "{writing}");
+        keys(&mut page, &[next; 6].join(" "));
+        assert_eq!(run(&mut page, &format!("b.value + (b.{side})")), "7true", "{writing}");
+        keys(&mut page, previous);
+        assert_eq!(run(&mut page, "b.value"), "6", "{writing}");
+    }
+}
+
+#[test]
+fn colors_and_plain_sliders_are_drawn() {
+    let mut page = load(
+        "<style>input{display:block}</style><input type=color id=c value='#12ab34'>
+         <input type=range id=r style='appearance:none;width:200px;height:20px;margin:0'>",
+    );
+    let pixel = |image: &[u8], x: u32, y: u32| -> [u8; 3] {
+        image[((y * WIDTH + x) * 4) as usize..][..3].try_into().unwrap()
+    };
+    assert_eq!(page.element_rect("c"), Some([0.0, 0.0, 50.0, 27.0]));
+    let image = drawn(&mut page);
+    assert_eq!(pixel(&image, 25, 13), [0x12, 0xab, 0x34]);
+    // The thumb is in the middle, with nothing next to it.
+    assert_ne!(pixel(&image, 100, 37), [255; 3]);
+    assert_eq!(pixel(&image, 30, 37), [255; 3]);
+    run(&mut page, "c.style.appearance = 'none'; c.value = '#ff0000'");
+    assert_eq!(pixel(&drawn(&mut page), 25, 13), [255, 0, 0]);
+    assert_eq!(run(&mut page, "getComputedStyle(c).borderTopLeftRadius"), "0px");
 }

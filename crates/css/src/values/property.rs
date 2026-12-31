@@ -4,7 +4,7 @@
 use super::MouseCursor;
 use super::align::{Alignment, Kind, Place};
 use super::anchor::{self, AnchorPart, AnchorValue};
-use super::background::{self, LayerPart, LayerValues, ShadowValue};
+use super::background::{self, BoxArea, LayerPart, LayerValues, ShadowValue};
 use super::border_image::{self, BorderImagePart, BorderImageValue};
 use super::calc;
 use super::clamp::{self, Continue};
@@ -13,7 +13,7 @@ use super::contain::{self, Containment, ContentVisibility};
 use super::container::{self, ContainerNames, ContainerType};
 use super::content::{self, Content, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
-use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
+use super::decoration::{self, LineStyle, Lines, UnderlinePosition, UnderlineSide};
 use super::emphasis;
 use super::filter::{self, BlendMode, Filter};
 use super::font::{self, Alternate, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
@@ -24,22 +24,25 @@ use super::link::{self, LinkParameter};
 use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
 use super::position_try;
+use super::route::{self, Facing, Route};
 use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{
-    Case, LineBreak, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak,
+    Case, Hyphens, Justify, LineBreak, OverflowWrap, Spaces, TextAutospace, TextIndent, TextTransform,
+    TextWrapStyle, WhiteSpaceTrim, WordBreak,
 };
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
-    AspectRatio, BorderStyle, Clear, Color, ContainerUnit, Display, FlexWrap, Float, FontFamily, FontStyle,
-    FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi,
-    UserSelect, WhiteSpace,
+    AspectRatio, BorderStyle, Clear, ClipMargin, Color, ContainerUnit, Display, FlexWrap, Float, FontFamily,
+    FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign,
+    UnicodeBidi, UserSelect, WhiteSpace,
 };
 use crate::cascade::{is_valid, waits, with_counts};
 use crate::corners;
+use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token};
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -59,8 +62,12 @@ pub enum Longhand {
     ObjectViewBox,
     OffsetAnchor,
     OffsetDistance,
+    OffsetPath,
     OffsetPosition,
+    OffsetRotate,
     PerspectiveOrigin,
+    Perspective,
+    TransformStyle,
     FontSize,
     FontWeight,
     FontStyle,
@@ -90,6 +97,7 @@ pub enum Longhand {
     BaselineShift,
     TextBoxTrim,
     TextBoxEdge,
+    MarginTrim,
     WhiteSpaceCollapse,
     WhiteSpaceTrim,
     TextWrapMode,
@@ -104,6 +112,7 @@ pub enum Longhand {
     OverflowWrap,
     WordBreak,
     LineBreak,
+    TextAutospace,
     Hyphens,
     HyphenateCharacter,
     TextJustify,
@@ -135,6 +144,7 @@ pub enum Longhand {
     BorderImage(BorderImagePart),
     Anchor(AnchorPart),
     OverflowX,
+    OverflowClipMargin,
     OverflowY,
     TextOverflow,
     LinkParameters,
@@ -239,6 +249,7 @@ pub enum Longhand {
     ContainIntrinsicHeight,
     WillChange,
     PointerEvents,
+    TouchAction,
     Interactivity,
     UserSelect,
     Appearance,
@@ -326,6 +337,8 @@ pub enum Value {
     FontLanguage(Option<[u8; 4]>),
     FontSmoothing(Smoothing),
     Bolder,
+    /// What the parent has, as a side that does not depend on the direction.
+    MatchParent,
     Lighter,
     Smaller,
     Larger,
@@ -338,7 +351,9 @@ pub enum Value {
     UnicodeBidi(UnicodeBidi),
     DecorationLines(Lines),
     DecorationStyle(LineStyle),
-    UnderlinePosition(UnderlinePosition),
+    UnderlinePosition(UnderlinePosition, Option<UnderlineSide>),
+    Hyphens(Hyphens),
+    Justify(Justify),
     EmphasisStyle(emphasis::Style),
     EmphasisPosition(emphasis::Position),
     FromFont,
@@ -346,13 +361,18 @@ pub enum Value {
     Baseline(Baseline),
     BaselineShift(Shift<Length>),
     TextBoxTrim([bool; 2]),
+    MarginTrim([bool; 2]),
     TextBoxEdge(Option<[TextEdge; 2]>),
     WhiteSpace(WhiteSpace),
     WhiteSpaceTrim(WhiteSpaceTrim),
     LineBreak(LineBreak),
+    TextAutospace(TextAutospace),
+    /// Only with keywords. Otherwise it is a length.
+    TextIndent(TextIndent<Length>),
     TextTransform(TextTransform),
     TextWrapStyle(TextWrapStyle),
     OverflowWrap(OverflowWrap),
+    ClipMargin(ClipMargin<Length>),
     WordBreak(WordBreak),
     ListStyle(ListStyle),
     /// The address of a picture.
@@ -360,7 +380,7 @@ pub enum Value {
     /// `None` for `normal` and `none`.
     Content(Option<Rc<Content>>),
     /// `None` for `auto`.
-    Quotes(Option<Quotes>),
+    Quotes(Quotes),
     Counters(CounterChanges),
     CounterResets(CounterResets),
     ViewNames(Rc<[Rc<str>]>),
@@ -408,11 +428,14 @@ pub enum Value {
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
     LinkParameters(Option<Rc<[LinkParameter]>>),
+    /// The same for `offset-path`.
+    Route(Option<Rc<Route<Length>>>),
+    Facing(Facing),
     /// A picture that text flows around.
     FlowPicture(Image<Length>),
     Filters(Rc<[Filter<Length>]>),
     BlendMode(BlendMode),
-    MaxLines(Option<u32>),
+    MaxLines(Option<u32>, bool),
     BlockEllipsis(Option<Rc<str>>),
     /// What `page` says, unless that is `auto`.
     PageName(Option<Rc<str>>),
@@ -429,7 +452,8 @@ pub enum Value {
     PointerEvents(PointerEvents),
     UserSelect(UserSelect),
     ColorScheme(ColorScheme),
-    ContainIntrinsic(Option<Length>),
+    /// Whether it remembers an earlier size, and the size until then.
+    ContainIntrinsic(bool, Option<Length>),
     Svg(SvgValue<Length>),
     Scroll(ScrollValue),
     /// What announced changes do already.
@@ -438,6 +462,8 @@ pub enum Value {
         contains: bool,
         z_index: bool,
         isolates: bool,
+        /// All that was announced, which only scripts ask for.
+        text: Rc<str>,
     },
 }
 
@@ -661,6 +687,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
         "position-try" => position_try::shorthand(cursor, &targets),
+        "offset" => route::shorthand(cursor),
         "container" => {
             container::container(cursor).map(|values| targets.iter().copied().zip(values).collect())
         }
@@ -714,6 +741,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "mask" => background::mask(cursor),
         "animation" => motion::animation(cursor),
         "transition" => motion::transition(cursor),
+        "animation-range" => motion::animation_range(cursor),
+        "scroll-timeline" => motion::scroll_timeline(cursor),
+        "view-timeline" => motion::view_timeline(cursor),
         "outline" => border(cursor, &targets),
         "rule-break" | "rule-visibility-items" => {
             single(cursor, targets[0]).map(|v| targets.iter().map(|&t| (t, v.clone())).collect())
@@ -907,8 +937,19 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "object-view-box" => vec![Longhand::ObjectViewBox],
         "offset-anchor" => vec![Longhand::OffsetAnchor],
         "offset-distance" => vec![Longhand::OffsetDistance],
+        "offset-path" => vec![Longhand::OffsetPath],
         "offset-position" => vec![Longhand::OffsetPosition],
+        "offset-rotate" => vec![Longhand::OffsetRotate],
+        "offset" => vec![
+            Longhand::OffsetPosition,
+            Longhand::OffsetPath,
+            Longhand::OffsetDistance,
+            Longhand::OffsetRotate,
+            Longhand::OffsetAnchor,
+        ],
         "perspective-origin" => vec![Longhand::PerspectiveOrigin],
+        "perspective" => vec![Longhand::Perspective],
+        "transform-style" => vec![Longhand::TransformStyle],
         "background" => {
             let layers = LayerPart::BACKGROUND.map(Longhand::Background);
             std::iter::once(Longhand::BackgroundColor).chain(layers).collect()
@@ -988,6 +1029,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-box" => vec![Longhand::TextBoxTrim, Longhand::TextBoxEdge],
         "text-box-trim" => vec![Longhand::TextBoxTrim],
         "text-box-edge" => vec![Longhand::TextBoxEdge],
+        "margin-trim" => vec![Longhand::MarginTrim],
         "white-space" => vec![Longhand::WhiteSpaceCollapse, Longhand::TextWrapMode, Longhand::WhiteSpaceTrim],
         "white-space-collapse" => vec![Longhand::WhiteSpaceCollapse],
         "white-space-trim" => vec![Longhand::WhiteSpaceTrim],
@@ -1004,6 +1046,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "overflow-wrap" | "word-wrap" => vec![Longhand::OverflowWrap],
         "word-break" => vec![Longhand::WordBreak],
         "line-break" => vec![Longhand::LineBreak],
+        "text-autospace" => vec![Longhand::TextAutospace],
         // The old name of this is one of the things by which Tailwind tells that a
         // browser does not know `@property`, and then sets all on each element.
         "hyphens" => vec![Longhand::Hyphens],
@@ -1063,6 +1106,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             }
         }
         "overflow" => vec![Longhand::OverflowX, Longhand::OverflowY],
+        "overflow-clip-margin" => vec![Longhand::OverflowClipMargin],
         "overflow-x" | "overflow-inline" => vec![Longhand::OverflowX],
         "overflow-y" | "overflow-block" => vec![Longhand::OverflowY],
         "text-overflow" => vec![Longhand::TextOverflow],
@@ -1204,8 +1248,12 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "will-change" => vec![Longhand::WillChange],
         "animation" => MotionPart::ANIMATION.map(Longhand::Motion).to_vec(),
         "transition" => MotionPart::TRANSITION.map(Longhand::Motion).to_vec(),
+        "animation-range" => MotionPart::RANGE.map(Longhand::Motion).to_vec(),
+        "scroll-timeline" => MotionPart::SCROLL_TIMELINE.map(Longhand::Motion).to_vec(),
+        "view-timeline" => MotionPart::VIEW_TIMELINE.map(Longhand::Motion).to_vec(),
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
+        "touch-action" => vec![Longhand::TouchAction],
         "interactivity" => vec![Longhand::Interactivity],
         "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
@@ -1344,6 +1392,8 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 .or_else(|| image::position(&mut cursor).map(|at| Value::Point(at.into())))?
         }
         Longhand::OffsetDistance => Value::Length(length(&mut cursor)?),
+        Longhand::OffsetPath => Value::Route(route::route(&mut cursor)?.map(Rc::new)),
+        Longhand::OffsetRotate => Value::Facing(route::facing(&mut cursor)?),
         Longhand::BoxShadow => return background::shadows(cursor, false).map(Value::Shadows),
         Longhand::TextShadow => return background::shadows(cursor, true).map(Value::Shadows),
         Longhand::OutlineColor => {
@@ -1391,6 +1441,16 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::Rotate => return transform::rotate(cursor).map(|t| Value::Transform(t.map(Rc::new))),
         Longhand::Scale => return transform::scale(cursor).map(|t| Value::Transform(t.map(Rc::new))),
+        Longhand::Perspective => {
+            let none = keyword(&mut cursor, &[("none", Value::Auto)]);
+            let length = |cursor: &mut Cursor| {
+                non_negative_length(cursor).filter(|length| !scroll::has_percentage(length))
+            };
+            none.or_else(|| length(&mut cursor).map(Value::Length))?
+        }
+        Longhand::TransformStyle => {
+            keyword(&mut cursor, &[("flat", Value::Flag(false)), ("preserve-3d", Value::Flag(true))])?
+        }
         Longhand::BackfaceVisibility => {
             keyword(&mut cursor, &[("visible", Value::Flag(true)), ("hidden", Value::Flag(false))])?
         }
@@ -1455,6 +1515,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             keyword(&mut cursor, &values)?
         }
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
+        Longhand::TouchAction => Value::RuleKeyword(touch_action(&mut cursor)?),
         Longhand::Interactivity => Value::Flag(keyword(&mut cursor, &[("auto", false), ("inert", true)])?),
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
         // Only whether controls look like the system's.
@@ -1475,7 +1536,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             ],
         )?,
         Longhand::Clear => clear(&mut cursor)?,
-        Longhand::TextIndent => Value::Length(length(&mut cursor)?),
+        Longhand::TextIndent => text_indent(&mut cursor)?,
         Longhand::Padding(_) => non_negative(&mut cursor)?,
         Longhand::BorderRadius(_) => {
             let horizontal = radius(&mut cursor)?;
@@ -1484,6 +1545,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Value::Radius(horizontal, vertical)
         }
         Longhand::CornerShape(_) => corner_shape(&mut cursor)?,
+        Longhand::OverflowClipMargin => clip_margin(&mut cursor)?,
         Longhand::OverflowX | Longhand::OverflowY => overflow(&mut cursor)?,
         Longhand::LinkParameters => return link::link_parameters(cursor).map(Value::LinkParameters),
         Longhand::TextOverflow => {
@@ -1543,8 +1605,8 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         },
         Longhand::AspectRatio => return aspect_ratio(cursor),
         Longhand::TextTransform => return text_transform(cursor),
-        Longhand::TabSize => match number(&mut cursor) {
-            Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
+        Longhand::TabSize => match non_negative_number(&mut cursor) {
+            Some(number) => Value::Number(number),
             None => Value::Length(non_negative_from(&mut cursor, Length::without_percentages)?),
         },
         Longhand::OverflowWrap => {
@@ -1580,27 +1642,16 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("strict", Value::LineBreak(LineBreak::Strict)),
             ],
         )?,
+        Longhand::TextAutospace => text_autospace(&mut cursor)?,
         Longhand::HyphenateCharacter => match cursor.next()? {
             Token::String(text) => Value::ListStyle(ListStyle::Text(text.as_str().into())),
             Token::Ident(word) if word.eq_ignore_ascii_case("auto") => Value::Auto,
             _ => return None,
         },
-        Longhand::TextJustify => keyword(
-            &mut cursor,
-            &[
-                ("auto", Value::Flag(true)),
-                ("inter-word", Value::Flag(true)),
-                ("inter-character", Value::Flag(true)),
-                ("distribute", Value::Flag(true)),
-                ("none", Value::Flag(false)),
-            ],
-        )?,
+        Longhand::TextJustify => keyword(&mut cursor, &Justify::NAMES).map(Value::Justify)?,
         // Words are only broken where the page has soft hyphens, which is what
         // `auto` comes to without a dictionary.
-        Longhand::Hyphens => keyword(
-            &mut cursor,
-            &[("manual", Value::Flag(true)), ("auto", Value::Flag(true)), ("none", Value::Flag(false))],
-        )?,
+        Longhand::Hyphens => keyword(&mut cursor, &Hyphens::NAMES).map(Value::Hyphens)?,
         Longhand::Direction => {
             keyword(&mut cursor, &[("ltr", Value::Flag(false)), ("rtl", Value::Flag(true))])?
         }
@@ -1671,7 +1722,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("start", Value::TextAlign(TextAlign::Start)),
                 ("justify", Value::TextAlign(TextAlign::Justify)),
                 ("justify-all", Value::TextAlign(TextAlign::JustifyAll)),
-                ("match-parent", Value::Inherit),
+                ("match-parent", Value::MatchParent),
+                // For headings of tables: the center, unless something around them says otherwise.
+                ("-internal-center", Value::Auto),
                 ("center", Value::TextAlign(TextAlign::Center)),
                 ("-webkit-left", Value::TextAlign(TextAlign::BlocksLeft)),
                 ("-webkit-center", Value::TextAlign(TextAlign::BlocksCenter)),
@@ -1684,7 +1737,8 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::AlignmentBaseline
         | Longhand::BaselineShift
         | Longhand::TextBoxTrim
-        | Longhand::TextBoxEdge => inline::parse(&mut cursor, property)?,
+        | Longhand::TextBoxEdge
+        | Longhand::MarginTrim => inline::parse(&mut cursor, property)?,
         Longhand::ListStyle => Value::ListStyle(list_style(&mut cursor)?),
         Longhand::ListInside => list_position(&mut cursor)?,
         Longhand::BorderCollapse => flag(&mut cursor, "collapse", "separate")?,
@@ -1701,7 +1755,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         )?,
         Longhand::FlexDirection => flex_direction(&mut cursor)?,
         Longhand::FlexWrap => flex_wrap(&mut cursor)?,
-        Longhand::FlexGrow | Longhand::FlexShrink => Value::Number(flex_factor(&mut cursor)?),
+        Longhand::FlexGrow | Longhand::FlexShrink => non_negative_number(&mut cursor).map(Value::Number)?,
         Longhand::Order | Longhand::ReadingOrder => integer(&mut cursor)?,
         Longhand::ReadingFlow => Value::ReadingFlow(keyword(&mut cursor, super::ReadingFlow::NAMES)?),
         Longhand::ScrollMarkerGroup => {
@@ -2047,6 +2101,39 @@ fn corner_shape(cursor: &mut Cursor) -> Option<Value> {
     body.is_empty().then_some(Value::Number(k))
 }
 
+/// <https://drafts.csswg.org/css-overflow/#overflow-clip-margin>
+fn clip_margin(cursor: &mut Cursor) -> Option<Value> {
+    let boxes = [
+        ("content-box", BoxArea::Content),
+        ("padding-box", BoxArea::Padding),
+        ("border-box", BoxArea::Border),
+    ];
+    let mut area = keyword(cursor, &boxes);
+    cursor.skip_whitespace();
+    let by = match cursor.is_empty() {
+        true => None,
+        false => Some(fixed_length(cursor)?),
+    };
+    cursor.skip_whitespace();
+    if area.is_none() && !cursor.is_empty() {
+        area = Some(keyword(cursor, &boxes)?);
+    }
+    if area.is_none() && by.is_none() {
+        return None;
+    }
+    let by = by.unwrap_or(Length::Px(0.0));
+    Some(Value::ClipMargin(ClipMargin { area: area.unwrap_or(BoxArea::Padding), by }))
+}
+
+/// A length that depends on no other size.
+fn fixed_length(cursor: &mut Cursor) -> Option<Length> {
+    length(cursor).filter(|length| match length {
+        Length::Percent(_) => false,
+        Length::Calc(calc) => !calc.has_percentage(),
+        _ => true,
+    })
+}
+
 fn overflow(cursor: &mut Cursor) -> Option<Value> {
     let overflow = Value::Overflow;
     keyword(
@@ -2084,6 +2171,19 @@ pub(crate) fn number(cursor: &mut Cursor) -> Option<f32> {
         return Some(*n);
     }
     calc::parse_number(cursor)
+}
+
+/// A number that cannot be negative: literals must not be, and the results of
+/// math functions are clamped.
+pub(super) fn non_negative_number(cursor: &mut Cursor) -> Option<f32> {
+    let mut ahead = *cursor;
+    let is_plain = matches!(ahead.peek(), Some(Token::Number(_)));
+    let n = number(&mut ahead)?;
+    if is_plain && n < 0.0 {
+        return None;
+    }
+    *cursor = ahead;
+    Some(n.max(0.0))
 }
 
 /// <https://drafts.csswg.org/css-viewport/#zoom-property>
@@ -2160,15 +2260,6 @@ fn flex_basis(cursor: &mut Cursor) -> Option<Value> {
     })
 }
 
-/// A number that is not negative. Calculations are never too small.
-fn flex_factor(cursor: &mut Cursor) -> Option<f32> {
-    let mut ahead = *cursor;
-    let is_plain = matches!(ahead.peek(), Some(Token::Number(_)));
-    let n = number(&mut ahead).filter(|n| !is_plain || *n >= 0.0)?;
-    *cursor = ahead;
-    Some(n.max(0.0))
-}
-
 /// <https://drafts.csswg.org/css-flexbox/#flex-property>
 fn flex(mut cursor: Cursor) -> Parsed {
     let expand = |grow, shrink, basis| {
@@ -2186,10 +2277,10 @@ fn flex(mut cursor: Cursor) -> Parsed {
     while !cursor.is_empty() {
         // A bare zero is only a basis after both factors.
         if factors.is_none()
-            && let Some(grow) = flex_factor(&mut cursor)
+            && let Some(grow) = non_negative_number(&mut cursor)
         {
             cursor.skip_whitespace();
-            factors = Some((grow, flex_factor(&mut cursor).unwrap_or(1.0)));
+            factors = Some((grow, non_negative_number(&mut cursor).unwrap_or(1.0)));
         } else if basis.is_none()
             && let Some(value) = flex_basis(&mut cursor)
         {
@@ -2211,7 +2302,7 @@ fn gap_length(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
-    let mut value = AspectRatio { auto: false, ratio: None };
+    let mut value = AspectRatio { auto: false, ratio: None, written: None };
     let mut count = 0;
     cursor.skip_whitespace();
     while !cursor.is_empty() {
@@ -2221,7 +2312,7 @@ fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
                 return None;
             }
         } else {
-            let width = number(&mut cursor).filter(|n| *n >= 0.0 && value.ratio.is_none() && count < 3)?;
+            let width = number(&mut cursor).filter(|n| *n >= 0.0 && value.written.is_none() && count < 3)?;
             cursor.skip_whitespace();
             let mut height = 1.0;
             if matches!(cursor.peek(), Some(Token::Delim('/'))) {
@@ -2229,14 +2320,11 @@ fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
                 cursor.skip_whitespace();
                 height = number(&mut cursor).filter(|n| *n >= 0.0)?;
             }
-            value.ratio = Some(width / height);
+            // A ratio with a zero in it is none.
+            value.ratio = Some(width / height).filter(|ratio| ratio.is_finite() && *ratio > 0.0);
+            value.written = Some([width, height]);
         }
         cursor.skip_whitespace();
-    }
-    // A ratio with a zero in it is none.
-    let is_real = |ratio: &f32| ratio.is_finite() && *ratio > 0.0;
-    if value.ratio.is_some_and(|ratio| !is_real(&ratio)) {
-        value = AspectRatio::AUTO;
     }
     (count > 0).then_some(Value::AspectRatio(value))
 }
@@ -2283,6 +2371,38 @@ fn ident_words(cursor: Cursor) -> Option<Vec<String>> {
     Some(words)
 }
 
+/// What fingers do on something without scripts, which only pages hear of here:
+/// <https://w3c.github.io/pointerevents/#the-touch-action-css-property>
+fn touch_action(cursor: &mut Cursor) -> Option<&'static str> {
+    const PARTS: [&str; 3] = ["pan-x", "pan-y", "pinch-zoom"];
+    let words = ident_words(*cursor)?;
+    *cursor = Cursor::new(&[]);
+    if let [word] = words.as_slice()
+        && let Some(alone) = ["auto", "none", "manipulation"].into_iter().find(|known| known == word)
+    {
+        return Some(alone);
+    }
+    let mut found = 0;
+    for word in &words {
+        let part = 1 << PARTS.iter().position(|known| known == word)?;
+        if found & part != 0 {
+            return None;
+        }
+        found |= part;
+    }
+    // In canonical order, by what is in them.
+    let all = [
+        "pan-x",
+        "pan-y",
+        "pan-x pan-y",
+        "pinch-zoom",
+        "pan-x pinch-zoom",
+        "pan-y pinch-zoom",
+        "pan-x pan-y pinch-zoom",
+    ];
+    all.get(usize::checked_sub(found, 1)?).copied()
+}
+
 /// <https://drafts.csswg.org/css-text-4/#white-space-trim>
 fn white_space_trim(cursor: &mut Cursor) -> Option<Value> {
     let mut words = Vec::new();
@@ -2312,6 +2432,63 @@ fn white_space_trim(cursor: &mut Cursor) -> Option<Value> {
         }
     }
     Some(Value::WhiteSpaceTrim(trim))
+}
+
+/// <https://drafts.csswg.org/css-text-4/#propdef-text-autospace>
+fn text_autospace(cursor: &mut Cursor) -> Option<Value> {
+    let words = ident_words(*cursor)?;
+    *cursor = Cursor::new(&[]);
+    let space = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => return None,
+        ["no-autospace"] => TextAutospace::NONE,
+        ["normal"] => TextAutospace::NORMAL,
+        ["auto"] => TextAutospace::AUTO,
+        ref words => {
+            let mut space = TextAutospace::NONE;
+            for word in words {
+                let part = match *word {
+                    "ideograph-alpha" => TextAutospace::ALPHA,
+                    "ideograph-numeric" => TextAutospace::NUMERIC,
+                    "punctuation" => TextAutospace::PUNCTUATION,
+                    "insert" => TextAutospace::INSERT,
+                    "replace" => TextAutospace::REPLACE,
+                    _ => return None,
+                };
+                if !space.insert(part) {
+                    return None;
+                }
+            }
+            space
+        }
+    };
+    Some(Value::TextAutospace(space))
+}
+
+/// <https://drafts.csswg.org/css-text/#propdef-text-indent>
+fn text_indent(cursor: &mut Cursor) -> Option<Value> {
+    let (mut indent, mut hanging, mut each_line) = (None, false, false);
+    while !cursor.is_empty() {
+        let slot = match cursor.peek()? {
+            Token::Ident(word) if word.eq_ignore_ascii_case("hanging") => &mut hanging,
+            Token::Ident(word) if word.eq_ignore_ascii_case("each-line") => &mut each_line,
+            _ if indent.is_some() => return None,
+            _ => {
+                indent = Some(length(cursor)?);
+                cursor.skip_whitespace();
+                continue;
+            }
+        };
+        if std::mem::replace(slot, true) {
+            return None;
+        }
+        cursor.next();
+        cursor.skip_whitespace();
+    }
+    let length = indent?;
+    Some(match hanging || each_line {
+        true => Value::TextIndent(TextIndent { length, hanging, each_line, continues: false }),
+        false => Value::Length(length),
+    })
 }
 
 /// <https://drafts.csswg.org/css-text-4/#propdef-white-space>
@@ -2609,26 +2786,29 @@ const APPEARANCES: [&str; 13] = [
 ];
 
 fn outline_style(cursor: &mut Cursor) -> Option<Value> {
-    keyword(cursor, &[("auto", Value::BorderStyle(BorderStyle::Solid))])
+    keyword(cursor, &[("auto", Value::Auto)])
         .or_else(|| border_style(cursor).filter(|style| *style != Value::BorderStyle(BorderStyle::Hidden)))
 }
 
 /// <https://drafts.csswg.org/css-will-change/>
 fn will_change(cursor: Cursor) -> Option<Value> {
     let (mut stacks, mut contains, mut z_index, mut isolates) = (false, false, false, false);
+    let mut names = Vec::new();
     for mut part in cursor.split_commas() {
         part.trim();
         let Some(Token::Ident(word)) = part.next() else { return None };
         if !part.is_empty() {
             return None;
         }
+        names.push(write_tokens(&[Token::Ident(word.clone())]));
         let word = word.to_ascii_lowercase();
         isolates |= matches!(
             &*word,
             "filter" | "backdrop-filter" | "opacity" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image"
         );
         match &*word {
-            "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective" => {
+            "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective"
+            | "transform-style" | "offset-path" | "offset" => {
                 (stacks, contains) = (true, true);
             }
             "z-index" => z_index = true,
@@ -2640,7 +2820,11 @@ fn will_change(cursor: Cursor) -> Option<Value> {
             _ => {}
         }
     }
-    Some(Value::WillChange { stacks, contains, z_index, isolates })
+    let text: Rc<str> = match &names[..] {
+        [auto] if auto.eq_ignore_ascii_case("auto") => "auto".into(),
+        names => names.join(", ").into(),
+    };
+    Some(Value::WillChange { stacks, contains, z_index, isolates, text })
 }
 
 /// `border` and its per-side forms: a width, style and color in any order.
@@ -2825,12 +3009,7 @@ fn font_style(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn line_height(cursor: &mut Cursor) -> Option<Value> {
-    let mut ahead = *cursor;
-    if let Some(n) = number(&mut ahead) {
-        if n < 0.0 {
-            return None;
-        }
-        *cursor = ahead;
+    if let Some(n) = non_negative_number(cursor) {
         return Some(Value::LineHeight(LineHeight::Number(n)));
     }
     non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::LineHeight(LineHeight::Normal))]))

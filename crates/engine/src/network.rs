@@ -505,8 +505,9 @@ impl Network {
         })
     }
 
-    /// Starts to load something that the page will ask for soon.
-    pub fn start_early(&self, mut request: Request) {
+    /// Starts to load something that the page will ask for soon. Returns whether
+    /// nothing had done so before.
+    pub fn start_early(&self, mut request: Request) -> bool {
         let is_prefetch = request.is_prefetch();
         let own = request.policies.as_ref().unwrap_or(&self.policies);
         // Nobody asks for these again who could hear about violations.
@@ -515,7 +516,7 @@ impl Network {
         let key = self.key(&request);
         let mut early = lock(&self.early);
         if early.contains_key(&key) {
-            return;
+            return false;
         }
         // A transport may report the prefix or complete synchronously.
         // Reserve the key before starting it and never hold the map lock
@@ -579,6 +580,19 @@ impl Network {
         if let Some(Early { state: EarlyState::Loading(_, handle), .. }) = early.get_mut(&key) {
             *handle = Some(loading);
         }
+        true
+    }
+
+    /// Whether [`Self::load`] would answer this with something that started
+    /// early and that nobody has taken yet.
+    pub fn has_early(&self, request: &Request) -> bool {
+        let is_plain = request.method == "GET" && request.headers.is_empty();
+        is_plain
+            && request.cache == CacheMode::Default
+            && matches!(
+                lock(&self.early).get(&self.key(request)).map(|early| &early.state),
+                Some(EarlyState::Loading(None, _) | EarlyState::Ready(_))
+            )
     }
 
     /// Whether something that started early arrived, or `None` if it is on its

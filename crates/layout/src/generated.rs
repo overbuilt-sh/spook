@@ -360,7 +360,13 @@ impl<'a> Counters<'a> {
             return Walk::Stop;
         }
         let document = self.document;
+        let content = style.details_content();
+        let is_apart = content
+            .is_some_and(|content| content.display == Display::None || content.containment(false).style);
         for child in document.flat_children(node) {
+            if is_apart && !document.is_main_summary(child) {
+                continue;
+            }
             match self.add_all(total, child) {
                 Walk::On => {}
                 Walk::Leave => return Walk::On,
@@ -412,15 +418,15 @@ impl<'a> Counters<'a> {
                 values.map(|value| names.write(style, value)).collect::<Vec<_>>().join(between)
             }
             ContentItem::Quote { open, visible } => {
-                let mark = self.quote(*open, style.quotes.as_ref());
+                let mark = self.quote(*open, node, &style.quotes);
                 if *visible { mark.to_string() } else { String::new() }
             }
             ContentItem::Image(_) | ContentItem::Set(_) => String::new(),
         }
     }
 
-    /// Opens or closes a quote, and returns the mark for it.
-    pub fn quote(&mut self, open: bool, quotes: Option<&Quotes>) -> Rc<str> {
+    /// Opens or closes a quote of an element, and returns the mark for it.
+    fn quote(&mut self, open: bool, mut node: NodeId, quotes: &Quotes) -> Rc<str> {
         self.note_quotes();
         let level = if open {
             self.quotes += 1;
@@ -431,14 +437,23 @@ impl<'a> Counters<'a> {
             level
         };
         let side = usize::from(!open);
-        match quotes {
-            Some(quotes) => {
-                let pair = quotes.get(level.min(quotes.len().saturating_sub(1)));
-                pair.map_or_else(|| "".into(), |pair| pair[side].clone())
-            }
-            None if level == 0 => ["“", "”"][side].into(),
-            None => ["‘", "’"][side].into(),
+        let around = |node: NodeId| {
+            let parent = self.document.flat_parent(node)?;
+            Some((parent, self.styles.get(&parent)?))
+        };
+        let mut quotes = quotes;
+        while *quotes == Quotes::MatchParent
+            && let Some((parent, style)) = around(node)
+        {
+            (node, quotes) = (parent, &style.quotes);
         }
+        if let Quotes::Pairs(pairs) = quotes {
+            let pair = pairs.get(level.min(pairs.len().saturating_sub(1)));
+            return pair.map_or_else(|| "".into(), |pair| pair[side].clone());
+        }
+        // The language of the element is that of what it quotes.
+        let language = around(node).map_or_else(Default::default, |(_, style)| style.text.language);
+        crate::quotes::marks(language)[level.min(1)][side].into()
     }
 }
 
@@ -484,8 +499,18 @@ impl Speaker<'_> {
         if let Some(before) = parts.and_then(|parts| parts.before.as_deref()) {
             self.part(node, Part::Before, before);
         }
-        for child in self.counters.document.flat_children(node) {
-            self.element(child);
+        let document = self.counters.document;
+        if let Some(content) = style.details_content() {
+            document.main_summary(node).into_iter().for_each(|summary| self.element(summary));
+            if content.display != Display::None && !content.skips_content() {
+                self.counters.enter(None, content);
+                let around = self.counters.descend(content.containment(false).style);
+                let rest = document.flat_children(node).filter(|child| !document.is_main_summary(*child));
+                rest.for_each(|child| self.element(child));
+                self.counters.ascend(around);
+            }
+        } else {
+            document.flat_children(node).for_each(|child| self.element(child));
         }
         if let Some(after) = parts.and_then(|parts| parts.after.as_deref()) {
             self.part(node, Part::After, after);
@@ -494,6 +519,10 @@ impl Speaker<'_> {
     }
 
     fn marker(&mut self, node: NodeId, item: &ComputedStyle) {
+        // Whether a `<details>` is open is told in another way.
+        if self.counters.document.is_main_summary(node) {
+            return;
+        }
         let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
         if let Some(own) = own.filter(|own| own.generated.content.is_some()) {
             self.content(node, Part::Marker, own);

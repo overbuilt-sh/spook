@@ -1,6 +1,6 @@
 //! Filters made of several steps: <https://drafts.fxtf.org/filter-effects/>
 
-mod blend;
+pub(crate) mod blend;
 mod color;
 mod light;
 mod noise;
@@ -26,6 +26,8 @@ pub struct Effects {
     /// Nothing outside of this, `[x, y, width, height]`, shows.
     pub region: [f32; 4],
     pub steps: Vec<Step>,
+    /// Whether this may show what scripts must not know, such as the color of a link.
+    pub is_private: bool,
 }
 
 pub struct Step {
@@ -255,7 +257,7 @@ mod tests {
                     tiny_skia::PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
             }
         }
-        let effects = Effects { origin: [0.0; 2], region: [0.0, 0.0, 20.0, 20.0], steps };
+        let effects = Effects { origin: [0.0; 2], region: [0.0, 0.0, 20.0, 20.0], steps, is_private: false };
         effects.apply(&source, Transform::identity(), |_| None).unwrap()
     }
 

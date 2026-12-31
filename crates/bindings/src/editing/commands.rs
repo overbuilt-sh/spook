@@ -402,7 +402,11 @@ impl Editor<'_, '_> {
         if self.is_plain_text(self.ends().0.0) {
             return self.insert_text_of(fragment);
         }
+        let last = self.children(fragment).last().copied();
         self.insert_fragment(fragment, false);
+        if let Some(last) = last {
+            self.caret_into_look(last);
+        }
     }
 
     /// Markup from somewhere else, without what could run here.

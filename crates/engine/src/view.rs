@@ -1,7 +1,9 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+mod following;
 mod markers;
+mod nearness;
 mod nested;
 mod print;
 mod transition;
@@ -21,6 +23,7 @@ use crate::glide::{Glide, STEP};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::laid::Laid;
 use crate::loader;
+use crate::lookahead::{Bases, Lookahead, Spent};
 use crate::motion::Motion;
 use crate::network::{Network, Session, Signal};
 use crate::page::NoticeOrder;
@@ -39,22 +42,23 @@ use crate::turning::{Group, Turning};
 use crate::unseen::Unseen;
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
-use spook_animation::{Animations, Handle, Target};
+use spook_animation::{Animations, Handle, Line, Target};
 use spook_bindings::media_controls::{Act, Look};
 use spook_bindings::{
-    Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit,
-    Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request,
-    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea,
-    SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
+    Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, ClipItem, Connect, Dialog, Embedder, FileRequest,
+    FontState, HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission,
+    Permit, Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region,
+    Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side,
+    Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace, TextStep, TextUnit,
 };
+use spook_css::filter::Filter;
 use spook_css::font::FontFace;
 use spook_css::link;
 use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    Changes, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
+    Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
     join_sides, media_matches, side_names,
 };
@@ -172,7 +176,7 @@ pub struct View {
     pub signal: Arc<Signal>,
     network: Network,
     pub url: RefCell<Option<Url>>,
-    pub encoding: Encoding,
+    pub encoding: Cell<Encoding>,
 
     pub viewport: Cell<Viewport>,
     /// The size of the window while this is printed, so that scripts do not see
@@ -255,10 +259,18 @@ pub struct View {
     /// Which layout has the sizes of containers that styles know, and which of
     /// them that were.
     contained: Cell<(u64, u64)>,
+    /// When it was last seen which boxes are near.
+    looked_near: Cell<Option<nearness::Look>>,
+    /// What something was scrolled to, until it is there.
+    sought: Cell<Option<NodeId>>,
+    /// The last layout whose sizes boxes remember.
+    sized: Cell<u64>,
     marker_stamp: Cell<Option<(u64, u64, u64)>>,
     marker_targets: RefCell<HashMap<NodeId, (markers::Marker, [f32; 2])>>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
+    /// The styles and the document that the names of timelines were looked up in.
+    followed: Cell<Option<[u64; 2]>>,
     /// What screen readers know of the document, once there are any.
     pub accessible: RefCell<spook_accessibility::Tree>,
     /// What that was made from.
@@ -288,10 +300,14 @@ pub struct View {
     answers: Receiver<Answer>,
     navigations: RefCell<Vec<Navigation>>,
     pub prefetched: RefCell<Prefetched>,
+    /// Looks at what the parser cannot get to yet, and how much that asked for.
+    lookahead: RefCell<(Option<Lookahead>, Spent)>,
     messages: RefCell<Vec<Message>>,
     /// When there is something to do again.
     due: Cell<Option<Instant>>,
     pub wants_frame: Cell<bool>,
+    /// Whether there are frames for scripts. Pages start without.
+    pub has_scripts: Cell<bool>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
     nested: RefCell<nested::History>,
@@ -343,6 +359,8 @@ type Drawing = (Box<[Source]>, Arc<DisplayList>);
 
 /// Where a selection starts and ends.
 type Selection = (Point, Point);
+/// An element at a point, where that is in its box, and what a marker is for.
+type Hit = (NodeId, [f32; 2], Option<crate::hits::MarkerHit>);
 
 pub struct Frame {
     pub laid: Rc<Laid>,
@@ -426,7 +444,7 @@ impl View {
             signal,
             network,
             url: RefCell::new(url),
-            encoding,
+            encoding: Cell::new(encoding),
             viewport: Cell::new(viewport),
             window: Cell::default(),
             scale: Cell::new(scale),
@@ -466,10 +484,14 @@ impl View {
             unit_changes: Cell::new(0),
             container_changes: Cell::new(0),
             contained: Cell::default(),
+            looked_near: Cell::default(),
+            sought: Cell::default(),
+            sized: Cell::default(),
             marker_stamp: Cell::default(),
             marker_targets: RefCell::default(),
             counter_styles: RefCell::default(),
             motion: Motion::default(),
+            followed: Cell::default(),
             accessible: RefCell::default(),
             read_from: RefCell::default(),
             restyled: Cell::new(0),
@@ -490,9 +512,11 @@ impl View {
             answers,
             navigations: RefCell::default(),
             prefetched: RefCell::default(),
+            lookahead: RefCell::default(),
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
+            has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
         }
@@ -647,7 +671,7 @@ impl View {
             return drawing.clone();
         }
         let mut drawing = DisplayList::default();
-        self.draw(None, &mut drawing.items, &mut Vec::new());
+        self.draw_list(&self.shown().0, None, &mut drawing.items, &mut Vec::new());
         drawing.finish();
         let drawing = Arc::new(drawing);
         *last = Some((sources.into_boxed_slice(), drawing.clone()));
@@ -658,21 +682,16 @@ impl View {
     fn sources(&self, sources: &mut Vec<Source>) {
         // This one decides how large those inside are.
         if self.around.is_none() {
-            sources.push((self.frame().painting.list.clone(), [0.0; 2]));
+            sources.push((self.shown().0, [0.0; 2]));
         }
         for child in self.children() {
-            sources.push((child.frame().painting.list.clone(), child.scroll.get()));
+            sources.push((child.shown().0, child.scroll.get()));
             child.sources(sources);
         }
     }
 
-    /// `scroll` is that of a document inside of another, and `open` are the
-    /// pushes around what follows.
-    fn draw(&self, scroll: Option<[f32; 2]>, items: &mut Vec<DisplayItem>, open: &mut Vec<DisplayItem>) {
-        self.draw_list(&self.frame().painting.list, scroll, items, open);
-    }
-
-    /// The same for something else than what the window shows.
+    /// Draws what the window shows, or something else. `scroll` is that of a
+    /// document inside of another, and `open` are the pushes around what follows.
     fn draw_list(
         &self,
         list: &DisplayList,
@@ -722,7 +741,8 @@ impl View {
         // Filters could mislead about what other sites show, or measure it, so
         // these are drawn in between two filtered parts.
         let is_filter = |item: &DisplayItem| matches!(item, DisplayItem::PushEffects(_));
-        let first = open.iter().position(is_filter).filter(|_| self.is_foreign(node, child));
+        let is_foreign = self.is_foreign(node, child) || child.keeps_foreign();
+        let first = open.iter().position(is_filter).filter(|_| is_foreign);
         let filtered = first.map(|first| open.split_off(first));
         if let Some(filtered) = &filtered {
             items.extend(filtered.iter().map(|_| DisplayItem::Pop));
@@ -731,8 +751,9 @@ impl View {
         }
         let frame = child.frame();
         let scroll = child.scroll.get();
+        let (list, color) = child.shown();
         if !frame.painting.is_clear {
-            let (rect, color) = ([x, y, width, height], frame.painting.background);
+            let rect = [x, y, width, height];
             items.push(DisplayItem::Rect { rect, radii: Default::default(), color });
         }
         let zoom = self.zoom_of(node);
@@ -740,7 +761,7 @@ impl View {
         let moved = DisplayItem::PushTransform([zoom, 0.0, 0.0, zoom, corner[0], corner[1]]);
         open.push(moved.clone());
         items.push(moved);
-        child.draw(Some(scroll), items, open);
+        child.draw_list(&list, Some(scroll), items, open);
         items.push(DisplayItem::Pop);
         open.pop();
         if let (Some(filtered), Some(first)) = (filtered, first) {
@@ -748,7 +769,7 @@ impl View {
             items.extend_from_slice(&filtered);
             open.extend(filtered);
         }
-        if width > 0.0 && height > 0.0 && self.is_foreign(node, child) {
+        if width > 0.0 && height > 0.0 && is_foreign {
             items.push(DisplayItem::Embedded(node.to_bits(), [x, y, width, height]));
         }
     }
@@ -773,7 +794,7 @@ impl View {
         let document = self.document.borrow();
         document
             .base(self.root)
-            .and_then(|href| loader::resolve(fallback.as_ref(), href))
+            .and_then(|href| loader::resolve_in(self.encoding.get(), fallback.as_ref(), href))
             .filter(|url| {
                 !matches!(url.scheme(), "data" | "javascript") && self.network.policies.would_allow_base(url)
             })
@@ -793,9 +814,12 @@ impl View {
 
     /// The next answer to a request of a script.
     pub fn answer(&self) -> Option<Answer> {
-        let answer = self.answers.try_recv().ok()?;
-        self.requests.borrow_mut().remove(&answer.0);
-        Some(answer)
+        if let Ok(answer) = self.answers.try_recv() {
+            self.requests.borrow_mut().remove(&answer.0);
+            return Some(answer);
+        }
+        // Frames answer what they asked for early.
+        self.children().iter().find_map(|child| child.answer())
     }
 
     pub fn navigations(&self) -> Vec<Navigation> {
@@ -857,7 +881,7 @@ impl View {
         let is_new = self.is_parsing.get() && self.sheets_seen.get() != document.version();
         if self.sheets_changed.take() || is_new {
             self.sheets_seen.set(document.version());
-            let base = loader::base(&document, self.root, self.url.borrow().as_ref());
+            let base = loader::base(&document, self.root, self.url.borrow().as_ref(), self.encoding.get());
             let viewport = || self.current_viewport();
             self.sheets.borrow_mut().update(&document, self.root, base.as_ref(), viewport);
         }
@@ -1192,15 +1216,20 @@ impl View {
 
     /// Moves what is animated in a page without scripts.
     pub fn play_alone(&self) {
-        if self.next_step().is_some_and(|next| next <= Instant::now()) {
+        // Nobody else looks at what is scrolled here.
+        let has_moved = self.sample(false);
+        if has_moved || self.next_step().is_some_and(|next| next <= Instant::now()) {
             self.motion.advance_alone();
+            self.sample(true);
         }
         self.children().iter().for_each(|child| child.play_alone());
     }
 
     /// The same whether it is time for that or not.
     pub fn advance_alone(&self) {
+        self.sample(false);
         self.motion.advance_alone();
+        self.sample(true);
         self.children().iter().for_each(|child| child.advance_alone());
     }
 
@@ -1447,7 +1476,21 @@ impl View {
 
     /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
+        let had_changes = self.styles.borrow().has_near_changes();
+        self.look_near();
+        if !had_changes && self.styles.borrow().has_near_changes() {
+            // Scripts hear of it.
+            self.wake_for_frame();
+        }
+        if !self.styles.borrow().has_near_changes() {
+            self.stop_seeking();
+        }
         let mut laid = self.lay_out(true);
+        // Other pages do this in their frames, when observers would hear of a
+        // size. Documents inside of others only exist where there are scripts.
+        if self.around.is_none() && !self.has_scripts.get() {
+            self.remember_sizes();
+        }
         self.remembered.borrow_mut().values_mut().for_each(Known::show);
         let (focused, animated) = {
             let document = self.document.borrow();
@@ -1557,10 +1600,22 @@ impl View {
     /// What is searched for, and where that is.
     fn finds(&self, tree: &LayoutTree, movers: &Tree) -> (Option<Search>, Option<Finds>) {
         let search = self.search.borrow().clone();
-        let root = tree.root.as_ref().filter(|_| search.is_some());
-        let finds =
-            search.as_ref().zip(root).map(|(search, root)| find::find(root, movers, &self.fonts, search));
+        let finds = search.as_ref().and_then(|search| self.find_in(tree, movers, search));
         (search, finds)
+    }
+
+    fn find_in(&self, tree: &LayoutTree, movers: &Tree, search: &Search) -> Option<Finds> {
+        let (document, styles) = (self.document.borrow(), self.styles.borrow());
+        let root = tree.root.as_ref()?;
+        let place = find::Place { document: &document, styles: styles.map(), root, movers };
+        Some(find::find(&place, &self.fonts, search))
+    }
+
+    /// The text of a find that has to be revealed before the user can see it.
+    pub fn hidden_find(&self, index: usize) -> Option<NodeId> {
+        let frame = self.frame();
+        let finds = frame.finds.as_ref()?;
+        finds.hidden.get(&index).copied()
     }
 
     /// Where the selection starts and ends, even if nothing is in it.
@@ -1608,7 +1663,7 @@ impl View {
             // A change of selector can also affect only highlight rules.
             let document = self.document.borrow();
             let mut hash = DefaultHasher::new();
-            let Interaction { hovered, active, keyboard_active, focused, focus_visible, target } =
+            let Interaction { hovered, active, keyboard_active, focused, focus_visible, target, .. } =
                 document.interaction();
             (stamp, document.version(), hovered, active, keyboard_active, focused, focus_visible, target)
                 .hash(&mut hash);
@@ -1672,11 +1727,17 @@ impl View {
     }
 
     /// Search just this document without changing the user's find session.
-    pub fn show_text(&self, search: &Search) -> bool {
+    pub fn show_text(&self, search: &Search) -> Sight {
         let frame = self.frame();
-        let Some(root) = frame.laid.tree.root.as_ref() else { return false };
-        let found = find::find(root, &frame.laid.movers, &self.fonts, search);
-        let Some(place) = found.places.first() else { return false };
+        let found = self.find_in(&frame.laid.tree, &frame.laid.movers, search).unwrap_or_default();
+        let Some(place) = found.places.first() else { return Sight::Missing };
+        if let Some(node) = found.hidden.get(&0) {
+            return Sight::Hidden(*node);
+        }
+        if found.holders.first().copied().flatten().is_some_and(|holder| self.bring_near(holder)) {
+            // Now nothing around it is in the way of the next look.
+            return self.show_text(search);
+        }
         if let Some(article) = Article::capture(&self.document.borrow(), &frame.laid, &found) {
             self.article.replace(Some(article));
             self.frame.take();
@@ -1685,7 +1746,7 @@ impl View {
         let rect = || frame.laid.on_window(place, self.scroll.get());
         let placement = Placement::Physical([Alignment::Center; 2]);
         self.bring(place.link, None, &rect, Edges::all(0.0), placement, Behavior::Instant);
-        true
+        Sight::Shown
     }
 
     pub fn clear_article(&self) {
@@ -1697,7 +1758,11 @@ impl View {
 
     /// Scrolls until a find is seen, in all documents around this one too.
     pub fn show_find(&self, index: usize) {
-        let frame = self.frame();
+        let mut frame = self.frame();
+        let holder = frame.finds.as_ref().and_then(|finds| finds.holders.get(index).copied().flatten());
+        if holder.is_some_and(|holder| self.bring_near(holder)) {
+            frame = self.frame();
+        }
         let Some(place) = frame.finds.as_ref().and_then(|finds| finds.places.get(index)) else { return };
         let rect = || frame.laid.on_window(place, self.scroll.get());
         // In the middle, unless it is seen already.
@@ -1730,7 +1795,7 @@ impl View {
         detached: Option<&StyleMap>,
         run: impl FnOnce(&Scene, paint::Pictures) -> T,
     ) -> T {
-        let base = loader::base(document, self.root, self.url.borrow().as_ref());
+        let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, picture, element| {
             let (address, is_shared, is_document) = match picture {
@@ -1750,7 +1815,10 @@ impl View {
             if plain.is_empty() && element.is_none() {
                 return None;
             }
-            let url = loader::resolve(base.as_ref(), plain)?;
+            let url = match element {
+                Some(_) => loader::resolve_in(self.encoding.get(), base.as_ref(), plain)?,
+                None => loader::resolve(base.as_ref(), plain)?,
+            };
             let mut source = match (element, &choice) {
                 (Some((_, element)), Some(choice)) => PictureSource::chosen(element, url, choice),
                 (Some((_, element)), None) => PictureSource::of(element, url),
@@ -1852,7 +1920,7 @@ impl View {
         images: &mut Images,
     ) -> Option<PictureChoice> {
         let source = |choice: &PictureChoice| {
-            let url = loader::resolve(base, link::split(&choice.address).0)?;
+            let url = loader::resolve_in(self.encoding.get(), base, link::split(&choice.address).0)?;
             Some(PictureSource::chosen(document.element(node)?, url, choice))
         };
         self.choices.borrow_mut().of(document, node, self.screen(), images, source)
@@ -1880,11 +1948,31 @@ impl View {
         self.hit_detail(x, y).map(|(node, point, _)| (node, point))
     }
 
-    pub(crate) fn hit_detail(
-        &self,
-        x: f32,
-        y: f32,
-    ) -> Option<(NodeId, [f32; 2], Option<crate::hits::MarkerHit>)> {
+    pub(crate) fn hit_detail(&self, x: f32, y: f32) -> Option<Hit> {
+        self.find_at(x, y, Some)
+    }
+
+    /// Everything at a point, from the top down. What is there with several
+    /// boxes in a row, like those of its text, counts once for these.
+    fn hit_all(&self, x: f32, y: f32) -> Vec<NodeId> {
+        let all = RefCell::new(Vec::new());
+        self.find_at(x, y, |(node, ..)| {
+            let mut all = all.borrow_mut();
+            if all.last() != Some(&node) {
+                all.push(node);
+            }
+            None::<()>
+        });
+        all.into_inner()
+    }
+
+    /// Goes through what is at a point, from the top down, until something is
+    /// made of it.
+    fn find_at<T>(&self, x: f32, y: f32, make: impl Fn(Hit) -> Option<T>) -> Option<T> {
+        if let Some(root) = self.transition_hit([x, y]) {
+            return make((root, [x, y], None));
+        }
+        let above = self.shown_above();
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
@@ -1894,26 +1982,40 @@ impl View {
             then.unwrap_or_else(|| live.get().transform)
         };
         frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
-            if document.is_inert(node) || marker.is_some_and(|hit| document.is_inert(hit.host())) {
+            if document.is_inert(node)
+                || marker.and_then(|hit| hit.host()).is_some_and(|host| document.is_inert(host))
+            {
+                return None;
+            }
+            if above.contains(&node)
+                || !above.is_empty() && document.ancestors(node).any(|id| above.contains(&id))
+            {
                 return None;
             }
             if marker.is_some()
                 || document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg)
             {
-                return Some((node, point, marker));
+                return make((node, point, marker));
             }
             let fragment = frame.laid.find(&document, node)?;
-            let inside = match &fragment.content {
-                FragmentContent::Replaced { area, .. } => {
-                    let area = [area.x, area.y, area.width, area.height];
-                    self.with_scene(&document, |scene, _| {
-                        spook_svg::hit(scene, node, area, spook_svg::IDENTITY, point)
-                    })
+            if let FragmentContent::Replaced { area, .. } = &fragment.content {
+                let area = [area.x, area.y, area.width, area.height];
+                let made = Cell::new(None);
+                let take = |inside: NodeId| {
+                    let new = make((inside, point, marker));
+                    let is_enough = new.is_some();
+                    made.set(new);
+                    is_enough
+                };
+                self.with_scene(&document, |scene, _| {
+                    spook_svg::hit(scene, node, area, spook_svg::IDENTITY, point, &take)
+                });
+                if let Some(made) = made.into_inner() {
+                    return Some(made);
                 }
-                _ => None,
-            };
+            }
             let is_hit = fragment.style.pointer_events != PointerEvents::None;
-            inside.or(is_hit.then_some(node)).map(|node| (node, point, marker))
+            if is_hit { make((node, point, marker)) } else { None }
         })
     }
 
@@ -2130,7 +2232,7 @@ impl View {
     }
 
     fn snap_rank(document: &Document) -> impl Fn(NodeId) -> u8 + '_ {
-        let Interaction { focused, target, .. } = document.interaction();
+        let (focused, target) = (document.interaction().focused, document.target());
         let holds = move |node: NodeId, inner: Option<NodeId>| {
             inner.is_some_and(|inner| document.is_inclusive_descendant(inner, node))
         };
@@ -2660,6 +2762,7 @@ impl View {
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
     fn bring_into_view(&self, node: NodeId, placement: Placement, behavior: Behavior, frames: &[NodeId]) {
+        self.bring_near(node);
         let style = self.style_of(node);
         let snaps = style.as_ref().is_some_and(|style| style.scroll.snap_align != [None; 2]);
         // A transform may have moved the snap area since the last layout.
@@ -2693,6 +2796,7 @@ impl View {
                 return;
             }
             let Some(parent) = parent.upgrade() else { return };
+            parent.bring_near(frame);
             let laid = parent.laid();
             let Some(place) = laid.place(&parent.document.borrow(), frame) else { return };
             let Some(style) = parent.style_of(frame) else { return };
@@ -2902,7 +3006,11 @@ impl View {
                     let mut document = self.document.borrow_mut();
                     let interaction = document.interaction();
                     if interaction.target != Some(node) {
-                        document.set_interaction(Interaction { target: Some(node), ..interaction });
+                        document.set_interaction(Interaction {
+                            target: Some(node),
+                            target_in: Some(self.root),
+                            ..interaction
+                        });
                     }
                 }
                 self.scroll_into_view(node, [Alignment::Nearest, Alignment::Start], behavior);
@@ -2949,16 +3057,17 @@ impl View {
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
         let value = match property {
-            "width" | "height" if style.display == Display::Inline => return None,
+            // Buttons and the like are never just a part of a line.
+            "width" | "height" if style.display == Display::Inline && place.is_inline => return None,
             "width" if style.border_box => place.size[0],
             "height" if style.border_box => place.size[1],
             "width" => {
                 let around = resolve(&padding.left) + resolve(&padding.right);
-                place.size[0] - place.border.left - place.border.right - around
+                place.size[0] - place.border.left - place.border.right + place.title[0] - around
             }
             "height" => {
                 let around = resolve(&padding.top) + resolve(&padding.bottom);
-                place.size[1] - place.border.top - place.border.bottom - around
+                place.size[1] - place.border.top - place.border.bottom + place.title[1] - around
             }
             "padding-top" => resolve(&padding.top),
             "padding-right" => resolve(&padding.right),
@@ -3141,7 +3250,8 @@ impl View {
     /// The same value with addresses that make sense everywhere. Those that are
     /// only a fragment always mean the page itself.
     fn with_whole_addresses(&self, value: &str) -> String {
-        let base = loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref());
+        let base =
+            loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref(), self.encoding.get());
         let mut out = String::new();
         let mut rest = value;
         while let Some((before, after)) = rest.split_once("url(\"") {
@@ -3286,8 +3396,48 @@ impl Embedder for View {
         }
     }
 
+    fn request_early(&self, id: u64, request: Request) -> Option<Request> {
+        if !self.network.has_early(&request) {
+            return Some(request);
+        }
+        self.request(id, request);
+        None
+    }
+
     fn preload(&self, request: Request) {
         self.network.start_early(request);
+    }
+
+    fn look_ahead(&self, ahead: Option<spook_html::Ahead>) {
+        let Some(spook_html::Ahead { written, all, more, has_sets }) = ahead else {
+            self.lookahead.borrow_mut().0 = None;
+            return;
+        };
+        // Finding out how large a frame is can take a layout.
+        let screen = has_sets.then(|| self.screen());
+        let bases = Bases {
+            fallback: self.url.borrow().clone(),
+            now: self.base(),
+            is_final: self.document.borrow().base(self.root).is_some(),
+        };
+        let start =
+            |parts| Lookahead::behind(parts, bases.clone(), self.encoding.get(), self.network.clone());
+        let is_known = |source: &PictureSource| self.images.borrow().known(source).is_some();
+        let (stream, spent) = &mut *self.lookahead.borrow_mut();
+        if let Some(parts) = written {
+            start(parts).go_on("", screen, spent, &is_known);
+        }
+        if let Some(parts) = all {
+            *stream = Some(start(parts));
+        }
+        if let Some(stream) = stream {
+            stream.go_on(&more, screen, spent, &is_known);
+        }
+    }
+
+    fn set_encoding(&self, encoding: Encoding) {
+        self.encoding.set(encoding);
+        self.sheets.borrow_mut().set_encoding(encoding);
     }
 
     fn preload_state(&self, request: &Request) -> Option<bool> {
@@ -3451,6 +3601,15 @@ impl Embedder for View {
         self.show_fragment(fragment, Behavior::Auto);
     }
 
+    fn go_to_text(&self, directives: &str) -> Sight {
+        let search = Search::directives(directives).filter(|_| self.scrolls.get() == 0);
+        search.map_or(Sight::Missing, |search| self.show_text(&search))
+    }
+
+    fn awaits_fragment(&self) -> bool {
+        self.fragment_pending.get()
+    }
+
     fn finish_fragment(&self, fragment: &str) -> bool {
         if !self.fragment_pending.get() {
             return false;
@@ -3480,8 +3639,30 @@ impl Embedder for View {
     }
 
     fn copy(&self, clip: Clip) {
+        self.tabs.asks.copied_item.take();
         self.tabs.asks.copied.replace(Some(clip));
         self.signal.wake();
+    }
+
+    fn has_clip_items(&self) -> bool {
+        self.tabs.asks.has_clip_items.get()
+    }
+
+    fn copy_item(&self, item: ClipItem) {
+        self.tabs.asks.copied.take();
+        self.tabs.asks.copied_item.replace(Some(item));
+        self.signal.wake();
+    }
+
+    fn read_clip_item(&self, tell: TellItem) {
+        if self.has_clip_items() {
+            self.tabs.asks.item_pastes.borrow_mut().push(tell);
+            self.signal.wake();
+        } else {
+            self.read_clipboard(Box::new(|text| {
+                tell(text.map(|text| ClipItem { text: Some(text), ..ClipItem::default() }));
+            }));
+        }
     }
 
     fn read_clipboard(&self, tell: Tell) {
@@ -3681,6 +3862,11 @@ impl Embedder for View {
         }
         let Viewport { width, height, .. } = self.current_viewport();
         [width.into(), height.into()]
+    }
+
+    fn resize(&self, [width, height]: [f64; 2]) {
+        let size = Viewport { width: width as f32, height: height as f32, ..self.viewport.get() };
+        self.viewport.set(size);
     }
 
     fn device_pixel_ratio(&self) -> f64 {
@@ -3904,6 +4090,7 @@ impl Embedder for View {
     }
 
     fn reveal_text(&self, at: Point) {
+        self.bring_near(at.0);
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
             let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
@@ -4054,6 +4241,15 @@ impl Embedder for View {
         [std::mem::take(scrolled), ended]
     }
 
+    fn take_near_changes(&self) -> Vec<(NodeId, bool)> {
+        self.stop_seeking();
+        if self.styles.borrow().has_near_changes() {
+            self.styles.borrow_mut().take_near_changes()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn take_snap_changes(
         &self,
         moved: &[Option<NodeId>],
@@ -4095,6 +4291,12 @@ impl Embedder for View {
         })
     }
 
+    fn elements_at(&self, x: f64, y: f64) -> Vec<NodeId> {
+        let [width, height] = Embedder::viewport(self);
+        let is_inside = x >= 0.0 && y >= 0.0 && x < width && y < height;
+        if is_inside { self.hit_all(x as f32, y as f32) } else { Vec::new() }
+    }
+
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
         let inside = self.element_at(x, y)?;
         let Some((child, [x, y])) = self.child_at(x as f32, y as f32) else { return Some(inside) };
@@ -4108,6 +4310,11 @@ impl Embedder for View {
         let (node, _, owner) = self.hit_detail(x as f32, y as f32)?;
         let crate::hits::MarkerHit::Marker(host, column) = owner? else { return None };
         (node == target).then_some((host, column))
+    }
+
+    fn is_on_default_summary(&self, details: NodeId, x: f64, y: f64) -> bool {
+        let hit = self.hit_detail(x as f32, y as f32);
+        hit.is_some_and(|(node, _, part)| node == details && part == Some(crate::hits::MarkerHit::Summary))
     }
 
     fn current_marker(&self, targets: &[NodeId]) -> Option<NodeId> {
@@ -4158,7 +4365,7 @@ impl Embedder for View {
                 let [background, ink] = colors.unwrap_or_default();
                 let color = match property {
                     "color" => ink.unwrap_or(style.color),
-                    _ => background.unwrap_or(spook_css::Color::TRANSPARENT),
+                    _ => background.unwrap_or(Color::TRANSPARENT),
                 };
                 return Some(spook_css::color_text(color));
             }
@@ -4171,6 +4378,7 @@ impl Embedder for View {
                 "scroll-marker-group" => parts.and_then(|p| p.scroll_marker_group.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
+                "details-content" => parts.and_then(|p| p.details_content.clone()),
                 name if name.starts_with("view-transition") => {
                     let part = self.transition_style(node, name);
                     if property == "transform"
@@ -4221,6 +4429,11 @@ impl Embedder for View {
         {
             return Some(text);
         }
+        if property == "line-height"
+            && let Some(text) = style.typed_line_height()
+        {
+            return Some(text);
+        }
         if property == "transform-origin" {
             let document = self.document.borrow();
             let shape =
@@ -4237,18 +4450,27 @@ impl Embedder for View {
 
     fn settle_styles(&self) {
         self.update_styles();
+        self.follow_transition();
     }
 
     fn settle_places(&self) {
+        self.look_near();
+        self.remember_sizes();
         if !self.remembered.borrow().is_empty() {
             self.laid();
             self.remembered.borrow_mut().values_mut().for_each(Known::show);
         }
+        self.sample(true);
         self.children().iter().for_each(|child| child.settle_places());
     }
 
     fn layout_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
         self.style_of(node)
+    }
+
+    fn is_skipped(&self, node: NodeId) -> bool {
+        self.update_styles();
+        self.styles.borrow().map().is_skipped(&self.document.borrow(), node)
     }
 
     fn hidden_ancestor(&self, node: NodeId) -> Option<NodeId> {
@@ -4261,11 +4483,13 @@ impl Embedder for View {
         let mut visible = false;
         let mut root = node;
         for outer in document.flat_ancestors(node) {
-            root = outer;
+            let inner = std::mem::replace(&mut root, outer);
             let Some(style) = styles.map().get(&outer) else { continue };
             visible |= style.visible;
             if !visible || style.display == Display::None || style.skips_content() {
                 hidden = Some(outer);
+            } else if inner != outer && style.folds_away(&document, inner) {
+                hidden = Some(inner);
             }
         }
         // An unassigned child or superseded slot fallback has a DOM
@@ -4275,6 +4499,10 @@ impl Embedder for View {
 
     fn holds_absolute(&self, node: NodeId) -> bool {
         self.style_of(node).is_some_and(|style| style.contains_absolute())
+    }
+
+    fn holds_fixed(&self, node: NodeId) -> bool {
+        self.style_of(node).is_some_and(|style| style.contains_fixed())
     }
 
     fn animations(&self) -> Option<&RefCell<Animations>> {
@@ -4289,6 +4517,11 @@ impl Embedder for View {
             .with_declarations(&self.document.borrow(), target, more, &units)
             .as_ref()
             .map(ComputedStyle::without_zoom)
+    }
+
+    fn is_set_by_page(&self, node: NodeId, property: spook_css::Longhand) -> bool {
+        self.update_styles();
+        self.styles.borrow().is_set_by_page(node, property)
     }
 
     fn style_up_to(&self, node: NodeId, animation: &Handle) -> Option<Rc<ComputedStyle>> {
@@ -4306,19 +4539,37 @@ impl Embedder for View {
         View::capture_transition(self)
     }
 
-    fn activate_transition(&self) -> bool {
-        View::activate_transition(self)
+    fn activate_transition(&self, index: &mut dyn FnMut(&str) -> Option<u16>) -> bool {
+        self.show_transition(index)
     }
 
     fn transition_running(&self) -> bool {
         View::transition_running(self)
     }
 
+    fn transition_holds(&self) -> bool {
+        View::transition_holds(self)
+    }
+
     fn end_transition(&self) {
         View::end_transition(self);
     }
 
+    fn settle_timelines(&self) {
+        self.update_styles();
+        self.follow_names();
+    }
+
+    fn add_timeline(&self, line: &Rc<Line>) {
+        self.sample_line(line);
+    }
+
+    fn timeline_source(&self, line: &Line) -> Option<Option<NodeId>> {
+        self.source_of(&self.laid(), line)
+    }
+
     fn animate(&self, now: f64) -> Vec<spook_animation::Event> {
+        self.sample(false);
         let events = self.motion.advance(now);
         if let Some(next) = self.next_step() {
             self.wake_at(next);
@@ -4349,7 +4600,7 @@ impl Embedder for View {
 
     fn picture_choice(&self, node: NodeId) -> Option<PictureChoice> {
         let document = self.document.borrow();
-        let base = loader::base(&document, self.root, self.url.borrow().as_ref());
+        let base = loader::base(&document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         self.choice(&document, base.as_ref(), node, &mut self.images.borrow_mut())
     }
 
@@ -4450,9 +4701,30 @@ impl Embedder for View {
                 (picture, size)
             }
             Image::Vector(vector) => vector.pixels(scale)?,
-            Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited(_) => return None,
+            Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited(_) | Image::Held(..) => {
+                return None;
+            }
         };
         Some(Pixels { picture, size, is_shared })
+    }
+
+    fn canvas_filter(
+        &self,
+        canvas: NodeId,
+        filters: &Arc<[Filter<f32>]>,
+        color: Color,
+        [width, height]: [f32; 2],
+    ) -> Option<Vec<DisplayItem>> {
+        self.update_styles();
+        let document = self.document.borrow();
+        // One that is not in the document still finds what is.
+        let from = if document.is_connected(canvas) { canvas } else { self.root };
+        let mut groups = Vec::new();
+        let area = [0.0, 0.0, width, height];
+        let count = self.with_scene(&document, |scene, _| {
+            spook_svg::push_filters(scene, from, filters, color, area, &mut groups)
+        });
+        (count > 0).then_some(groups)
     }
 
     fn show_surface(&self, node: NodeId, surface: &SharedSurface) {

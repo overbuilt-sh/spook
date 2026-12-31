@@ -20,6 +20,8 @@ pub enum ModuleSource {
     Invalid(&'static str, String),
     /// A module in another language, and the address it came from.
     Host(Rc<dyn HostModule>, String),
+    /// The object that it exports, such as a style sheet.
+    Value(Value),
     Failed(String),
     /// The host will call `Vm::provide_module` later.
     Pending,
@@ -115,6 +117,10 @@ pub trait Hooks {
     /// Called after a collection, to forget objects that are gone. Their
     /// handles must not be used again.
     fn collected(&mut self, _is_live: &dyn Fn(ObjectId) -> bool) {}
+
+    /// Something handles a rejected promise after [`Vm::note_reported`]:
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#the-hostpromiserejectiontracker-implementation>
+    fn handled_late(&mut self, _promise: ObjectId, _reason: Value, _realm: u32) {}
 
     /// Milliseconds since the Unix epoch.
     fn now(&mut self) -> f64 {

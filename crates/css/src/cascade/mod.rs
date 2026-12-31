@@ -13,6 +13,7 @@ mod functions;
 mod hints;
 mod mathml;
 mod mix;
+mod nearness;
 mod pages;
 mod presentation;
 mod registry;
@@ -28,7 +29,7 @@ pub use computed::{
 pub use counters::CounterStyles;
 pub(crate) use custom::Substitutions;
 pub use effects::{Effect, Effects, Keyframe};
-pub use engine::{Needs, Owned, PARTS, StyleEngine, ViewGroup, Viewport, tree_at};
+pub use engine::{Needs, Owned, PARTS, StyleEngine, ViewBox, ViewGroup, Viewport, tree_at};
 pub(crate) use functions::{MAX_TOKENS, has_counts, waits, with_counts};
 pub use functions::{has_references, is_valid};
 pub use mix::Mixed;

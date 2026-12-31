@@ -7,9 +7,10 @@ use super::view::{style, union, unzoomed};
 use crate::embedder::Rect;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Platform, State, interface};
+use crate::window::Window;
 use crate::world::World;
 use spook_css::scroll::ObserverMargin;
-use spook_css::{Display, Overflow, Position};
+use spook_css::{Display, Edges, Overflow, Position};
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use std::any::Any;
@@ -372,12 +373,16 @@ fn resize_entry(cx: &mut Cx, node: NodeId) -> JsResult {
 
 struct IntersectionTarget {
     node: NodeId,
-    /// The threshold it was at, and whether it was inside. `None` at first.
-    last: Option<(usize, bool)>,
-    seen: Option<Seen>,
+    /// How many thresholds it had reached, which is none if it was outside.
+    /// `None` at first.
+    last: Option<usize>,
+    /// The layouts and scroll positions of its window and of all around that.
+    seen: Vec<[u64; 2]>,
 }
 
 struct Intersection {
+    /// The window that made this. Times are counted from its start.
+    realm: u32,
     callback: Value,
     root: Value,
     root_margin: ObserverMargin,
@@ -445,8 +450,9 @@ pub const INTERSECTION_OBSERVER: Interface = interface("IntersectionObserver")
             thresholds.push(0.0);
         }
         thresholds.sort_by(f64::total_cmp);
-        let (targets, entries) = (RefCell::default(), RefCell::default());
+        let (targets, entries, realm) = (RefCell::default(), RefCell::default(), cx.window().realm);
         let observer = cx.construct(Intersection {
+            realm,
             callback,
             root,
             root_margin,
@@ -471,14 +477,17 @@ pub const INTERSECTION_OBSERVER: Interface = interface("IntersectionObserver")
         Get("thresholds", |cx| {
             cx.cached("thresholds", |cx| {
                 let list = cx.state::<Intersection>()?.thresholds.iter().map(|t| (*t).into()).collect();
-                Ok(cx.vm.new_array(list).into())
+                let list = cx.vm.new_array(list);
+                cx.hold(&[list.into()]);
+                cx.freeze(list)?;
+                Ok(list.into())
             })
         }),
         Method("observe", 1, |cx| {
             let (node, state) = (element_argument(cx)?, cx.state::<Intersection>()?);
             let mut targets = state.targets.borrow_mut();
             if !targets.iter().any(|t| t.node == node) {
-                targets.push(IntersectionTarget { node, last: None, seen: None });
+                targets.push(IntersectionTarget { node, last: None, seen: Vec::new() });
                 cx.world.embedder.wake_for_frame();
             }
             Ok(Value::Undefined)
@@ -526,6 +535,16 @@ fn padding_box(cx: &Cx, node: NodeId) -> Rect {
     }
 }
 
+/// Where the content of a box is cut off if its `overflow` is not `visible`.
+fn clip_box(cx: &Cx, node: NodeId) -> Rect {
+    let view = cx.view_of(node);
+    let outer = union(&view.boxes(node));
+    let Some(style) = view.layout_style(node) else { return padding_box(cx, node) };
+    let [top, right, bottom, left] = view.borders(node).map(|side| side as f32);
+    let edge = style.clip_insets(Edges { top, right, bottom, left }, outer.width as f32, false);
+    expanded(outer, [edge.top, edge.right, edge.bottom, edge.left].map(|side| -f64::from(side)))
+}
+
 fn expanded(rect: Rect, [top, right, bottom, left]: [f64; 4]) -> Rect {
     Rect {
         x: rect.x - left,
@@ -560,7 +579,7 @@ pub fn is_near(cx: &Cx, node: NodeId, margin: f64) -> bool {
         if crate::window::scrolls_page(cx, around) || matches!(overflow.as_str(), "visible" | "") {
             continue;
         }
-        let area = padding_box(cx, around);
+        let area = clip_box(cx, around);
         // What is cut off for good cannot come closer.
         let scrolls = matches!(overflow.as_str(), "auto" | "scroll" | "hidden");
         seen = shared(rect, if scrolls { wider(area) } else { area });
@@ -630,7 +649,7 @@ fn clip_to_ancestors(
         {
             continue;
         }
-        let mut clip = padding_box(cx, around);
+        let mut clip = clip_box(cx, around);
         if let Some(margin) = margin
             && (style.overflow_x.scrolls() || style.overflow_y.scrolls())
         {
@@ -647,64 +666,198 @@ fn clip_to_ancestors(
     root.is_none().then_some(rect)
 }
 
+/// The window that an element is in and those around it, up to the page's own.
+fn windows_around(cx: &Cx, node: NodeId) -> Vec<Rc<Window>> {
+    let around = |window: &Rc<Window>| cx.world.window_for(window.navigable.container?);
+    std::iter::successors(cx.world.window_for(node), around).collect()
+}
+
+fn viewport_of(window: &Window) -> Rect {
+    let [width, height] = window.view.viewport();
+    Rect { x: 0.0, y: 0.0, width, height }
+}
+
+/// How the content of a frame is scaled and moved in the window around it. Of
+/// transforms that turn it, this only knows the bounds.
+fn frame_place(cx: &Cx, container: NodeId, inside: &Window) -> Option<([f64; 2], [f64; 2])> {
+    let view = cx.view_of(container);
+    let boxes = if crate::html::is_shown(cx, container) { view.boxes(container) } else { Vec::new() };
+    if boxes.is_empty() {
+        return None;
+    }
+    let (outer, zoom, content) = (union(&boxes), view.zoom(container), viewport_of(inside));
+    let borders = view.borders(container);
+    let names = ["padding-top", "padding-right", "padding-bottom", "padding-left"];
+    let mut around = [0.0; 4];
+    for ((side, border), name) in around.iter_mut().zip(borders).zip(names) {
+        let padding = style(cx, container, name).trim_end_matches("px").parse::<f64>().unwrap_or(0.0);
+        *side = border + padding * zoom;
+    }
+    let [top, right, bottom, left] = around;
+    let scale = |shown: f64, size: f64| match shown / size {
+        // Where boxes were rounded, nothing was scaled.
+        _ if (shown - size).abs() < 1.0 && shown > 0.0 => Some(1.0),
+        by => (by.is_finite() && by > 0.0).then_some(by),
+    };
+    let across = scale(outer.width, content.width * zoom + left + right)?;
+    let down = scale(outer.height, content.height * zoom + top + bottom)?;
+    Some(([across * zoom, down * zoom], [outer.x + left * across, outer.y + top * down]))
+}
+
+impl Intersection {
+    /// What a user can see of a box through all the frames that it is in, in
+    /// the coordinates of its own window. `bounds` are those of the page.
+    fn seen_in_page(
+        &self,
+        cx: &Cx,
+        node: NodeId,
+        target: Rect,
+        windows: &[Rc<Window>],
+        bounds: Rect,
+    ) -> Option<Rect> {
+        let origin = &windows.first()?.origin;
+        // The same box in the window that it was followed to, and the way there.
+        let (mut seen, mut rect, mut around) = (target, target, node);
+        let (mut scale, mut offset) = ([1.0; 2], [0.0; 2]);
+        // Margins end where another origin begins, as they could tell what is there.
+        let mut margin = Some(&self.scroll_margin);
+        for window in windows {
+            margin = margin.filter(|_| window.origin == *origin);
+            let container = window.navigable.container;
+            let area = if container.is_some() {
+                let port = viewport_of(window);
+                margin.map_or(port, |margin| expanded(port, margin.resolve([port.width; 2], 1.0)))
+            } else {
+                bounds
+            };
+            let clipped = shared(clip_to_ancestors(cx, around, None, rect, margin)?, area)?;
+            // Sides that nothing cut off stay as exact as they were.
+            let back = |own: f64, before: f64, after: f64, axis: usize| {
+                if before == after { own } else { (after - offset[axis]) / scale[axis] }
+            };
+            let (x, y) = (back(seen.x, rect.x, clipped.x, 0), back(seen.y, rect.y, clipped.y, 1));
+            let right = back(seen.x + seen.width, rect.x + rect.width, clipped.x + clipped.width, 0);
+            let bottom = back(seen.y + seen.height, rect.y + rect.height, clipped.y + clipped.height, 1);
+            seen = Rect { x, y, width: (right - x).max(0.0), height: (bottom - y).max(0.0) };
+            let Some(container) = container else { return Some(seen) };
+            let (by, to) = frame_place(cx, container, window)?;
+            rect = Rect {
+                x: clipped.x * by[0] + to[0],
+                y: clipped.y * by[1] + to[1],
+                width: clipped.width * by[0],
+                height: clipped.height * by[1],
+            };
+            for axis in 0..2 {
+                scale[axis] *= by[axis];
+                offset[axis] = offset[axis] * by[axis] + to[axis];
+            }
+            around = container;
+        }
+        // The frame is not in the page anymore.
+        None
+    }
+
+    /// The bounds of the root, those of a target, and what of it is seen. There
+    /// are none of the root if a script must not know them.
+    fn look(&self, cx: &Cx, node: NodeId) -> (Option<Rect>, Rect, Option<Rect>) {
+        let windows = windows_around(cx, node);
+        let root = cx.node_of(self.root);
+        let is_document = root.is_some() && cx.is(self.root, "Document");
+        let top = windows.last();
+        let may_know =
+            root.is_some() || top.zip(windows.first()).is_some_and(|(top, own)| top.origin == own.origin);
+        let is_below = root.is_none_or(|root| {
+            let document = cx.world.document.borrow();
+            if is_document {
+                document.owner(node) == root
+            } else {
+                document.flat_ancestors(node).any(|n| n == root)
+            }
+        });
+        let is_shown = is_below && crate::html::is_shown(cx, node);
+        let boxes = if is_shown { cx.view_of(node).boxes(node) } else { Vec::new() };
+        let (Some(own), Some(top), false) = (windows.first(), top, boxes.is_empty()) else {
+            return (may_know.then(Rect::default), Rect::default(), None);
+        };
+        let target = union(&boxes);
+        let margin = Some(&self.scroll_margin);
+        let (bounds, seen) = match root {
+            Some(root) if !is_document => {
+                let bounds = self.element_bounds(cx, root);
+                (bounds, clip_to_ancestors(cx, node, Some(root), target, margin))
+            }
+            Some(_) => {
+                let bounds = self.root_bounds(viewport_of(own), 1.0, true);
+                (bounds, clip_to_ancestors(cx, node, None, target, margin))
+            }
+            None => {
+                let is_own = windows.iter().all(|window| window.origin == own.origin);
+                let port = viewport_of(top);
+                let bounds = if may_know { self.root_bounds(port, 1.0, is_own) } else { port };
+                (bounds, self.seen_in_page(cx, node, target, &windows, bounds))
+            }
+        };
+        let seen = seen.filter(|_| root.is_some()).map_or(seen, |rect| shared(rect, bounds));
+        (may_know.then_some(bounds), target, seen)
+    }
+}
+
+/// How much of a box is seen. Layout rounds, so that boxes can end a little
+/// outside of what they fill.
+fn ratio_of(target: Rect, seen: Rect) -> f64 {
+    const ROUNDING: f64 = 1.0 / 64.0;
+    let area = target.width * target.height;
+    let is_whole = seen.width + ROUNDING >= target.width && seen.height + ROUNDING >= target.height;
+    let shown = seen.width * seen.height;
+    if area <= 0.0 || is_whole && shown > 0.0 { 1.0 } else { (shown / area).min(1.0) }
+}
+
 /// <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
 fn intersect(cx: &mut Cx, observer: Value) {
     let Some(state) = cx.state_of::<Intersection>(observer) else { return };
+    let Some(maker) = cx.world.window_in(state.realm) else { return };
     let mut nodes = Vec::new();
     state.targets.borrow_mut().retain_mut(|target| {
-        let is_there = cx.world.document.borrow().contains(target.node);
-        let now = Some(seen_now(cx, target.node));
-        if is_there && target.seen != now {
+        if !cx.world.document.borrow().contains(target.node) {
+            return false;
+        }
+        let windows = windows_around(cx, target.node);
+        // Documents that are not shown have no page to be seen in.
+        if windows.is_empty() && state.root == Value::Null {
+            return true;
+        }
+        let ratio = cx.view().device_pixel_ratio().to_bits();
+        // Whether it is in its document can change without another layout.
+        let mut now = vec![[ratio, crate::html::is_shown(cx, target.node).into()]];
+        now.extend(windows.iter().map(|window| window.view.layout_number()));
+        if target.seen != now {
             target.seen = now;
             nodes.push(target.node);
         }
-        is_there
+        true
     });
-    if nodes.is_empty() {
-        return;
-    }
-    let root = cx.node_of(state.root).filter(|_| cx.is(state.root, "Element"));
-    let element_bounds = root.map(|root| state.element_bounds(cx, root));
     for node in nodes {
-        let same_origin = state.root != Value::Null
-            || cx.world.window_for(node).is_some_and(|window| {
-                window.navigable.top().window().is_some_and(|top| top.origin == window.origin)
-            });
-        let bounds = element_bounds.unwrap_or_else(|| {
-            let [width, height] = cx.view_of(node).viewport();
-            let viewport = Rect { x: 0.0, y: 0.0, width, height };
-            if same_origin { state.root_bounds(viewport, 1.0, true) } else { viewport }
-        });
-        let boxes = if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() };
-        let target = union(&boxes);
-        let scroll_margin = same_origin.then_some(&state.scroll_margin);
-        let seen = (!boxes.is_empty())
-            .then_some(target)
-            .and_then(|rect| clip_to_ancestors(cx, node, root, rect, scroll_margin))
-            .and_then(|rect| shared(rect, bounds));
-        let is_inside = seen.is_some();
-        let seen = seen.unwrap_or_default();
-        let area = target.width * target.height;
-        let ratio = match is_inside {
-            true if area > 0.0 => (seen.width * seen.height / area).min(1.0),
-            inside => f64::from(inside),
-        };
-        let at = if is_inside {
-            state.thresholds.iter().position(|t| *t > ratio).unwrap_or(state.thresholds.len())
-        } else {
-            0
-        };
+        let (bounds, target, seen) = state.look(cx, node);
+        let ratio = seen.map_or(0.0, |seen| ratio_of(target, seen));
+        let reached = |_| state.thresholds.iter().position(|t| *t > ratio).unwrap_or(state.thresholds.len());
+        let at = seen.map_or(0, reached);
+        // What is seen of it does not count before it reaches the first one.
+        let is_inside = at > 0;
         let last = {
             let mut targets = state.targets.borrow_mut();
             let Some(known) = targets.iter_mut().find(|t| t.node == node) else { continue };
-            known.last.replace((at, is_inside))
+            known.last.replace(at)
         };
-        if last == Some((at, is_inside)) {
+        if last == Some(at) {
             continue;
         }
-        let time = cx.window().now();
+        let time = maker.now();
         let made = (|| {
-            let rects = [new_rect(cx, bounds)?, new_rect(cx, target)?, new_rect(cx, seen)?];
+            let bounds = match bounds {
+                Some(bounds) => new_rect(cx, bounds)?,
+                None => Value::Null,
+            };
+            let rects = [bounds, new_rect(cx, target)?, new_rect(cx, seen.unwrap_or_default())?];
             let target = cx.wrap(node)?;
             cx.create(
                 "IntersectionObserverEntry",

@@ -49,7 +49,10 @@ pub enum AttributeMatch {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttributeSelector {
+    /// The local name.
     pub name: String,
+    /// Whether it may be in any namespace, as `*|` says. Others are in none.
+    pub any_namespace: bool,
     pub operator: AttributeMatch,
     pub value: String,
     pub ignore_case: bool,
@@ -162,6 +165,9 @@ pub enum PseudoElement {
     ColumnMarker,
     CurrentColumnMarker,
     Cue,
+    /// All in a `<details>` but its summary:
+    /// <https://drafts.csswg.org/css-pseudo-4/#details-content-pseudo>
+    DetailsContent,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     /// Named by `Selector::highlight`, styled only when painting text.
@@ -191,6 +197,8 @@ pub struct Compound {
     /// The most selective comes first.
     pub names: Option<Box<[names::Name]>>,
     pub tag: Option<String>,
+    /// Whether `|` stands before the tag, for elements in no namespace.
+    pub no_namespace: bool,
     pub ids: Vec<String>,
     pub classes: Vec<String>,
     pub attributes: Vec<AttributeSelector>,
@@ -198,6 +206,8 @@ pub struct Compound {
     /// Only in the subject of a selector.
     pub reach: Option<Box<Reach>>,
     pub pseudo_element: Option<PseudoElement>,
+    /// A pseudo-element of that one, which only `::details-content` has.
+    pub nested: Option<PseudoElement>,
     /// State of the generated marker, independent of its originating element.
     pub current_marker: bool,
     /// Matched against WebVTT nodes, independently of the video element.
@@ -288,6 +298,7 @@ impl SelectorList {
     pub fn plain(&self) -> Option<Plain<'_>> {
         let [Selector { subject, ancestry, .. }] = self.0.as_slice() else { return None };
         let is_plain = ancestry.is_empty()
+            && !subject.no_namespace
             && subject.ids.is_empty()
             && subject.attributes.is_empty()
             && subject.pseudo_classes.is_empty()
@@ -324,6 +335,7 @@ impl Compound {
             (self.classes.len() + self.attributes.len()) as u32 + u32::from(self.current_marker) + cue_class,
             u32::from(self.tag.is_some())
                 + u32::from(self.pseudo_element.is_some())
+                + u32::from(self.nested.is_some())
                 + cue_type
                 + u32::from(self.pseudo_element == Some(PseudoElement::ColumnMarker)),
         );

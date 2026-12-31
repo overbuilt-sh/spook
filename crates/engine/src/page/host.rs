@@ -176,7 +176,7 @@ impl Page {
             responsive::plain(element).filter(|_| !responsive::has_choice(&document, node, element))
         };
         let choice = plain.or_else(|| view.picture_choice(node))?;
-        loader::resolve(view.base().as_ref(), &choice.address)
+        loader::resolve_in(view.encoding.get(), view.base().as_ref(), &choice.address)
     }
 
     /// Why there is an error instead of the page.
@@ -276,7 +276,7 @@ impl Page {
         let Some(url) = self.shown.url.as_ref().filter(|_| self.shown.failure.is_none()) else {
             return Vec::new();
         };
-        let base = self.shown.view.base();
+        let (base, encoding) = (self.shown.view.base(), self.shown.view.encoding.get());
         let document = self.shown.view.document.borrow();
         let mut icons: Vec<(u32, Url)> = Vec::new();
         for element in document.descendants(document.root()).filter_map(|n| document.element(n)) {
@@ -285,7 +285,8 @@ impl Page {
             if !(has("icon") || has("apple-touch-icon")) {
                 continue;
             }
-            let Some(url) = element.attr("href").and_then(|href| loader::resolve(base.as_ref(), href)) else {
+            let href = element.attr("href");
+            let Some(url) = href.and_then(|href| loader::resolve_in(encoding, base.as_ref(), href)) else {
                 continue;
             };
             let is_vector =

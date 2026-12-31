@@ -7,11 +7,12 @@ use super::navigation::Cause;
 use super::overlays::{command, popover};
 use super::{files, focus, forms, html_name, navigable, navigation};
 use crate::dom::{events, mutation};
-use crate::embedder::{ReferrerPolicy, Request};
+use crate::embedder::{Credentials, ReferrerPolicy, Request};
 use crate::webidl::Cx;
 use spook_dom::NodeId;
 use spook_js::Value;
 use spook_net::policies::Sandbox;
+use url::Url;
 
 /// A listener can change any input into a checkbox before canceling the click.
 pub struct Undo {
@@ -100,7 +101,19 @@ fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, source: Sourc
 /// The label's control, in contrast, is resolved after listeners have run.
 /// <https://html.spec.whatwg.org/multipage/forms.html#the-label-element>
 pub fn click_target(cx: &Cx, path: &[(NodeId, bool)], bubbles: bool) -> Option<NodeId> {
-    let at = path.iter().position(|&(node, target)| (bubbles || target) && has_behavior(cx, node))?;
+    let mut found = (0..path.len()).filter(|&at| (bubbles || path[at].1) && has_behavior(cx, path[at].0));
+    let mut at = found.next()?;
+    // A label in a button is only its text, if it is not for anything.
+    let is_idle = |node| {
+        let document = cx.world.document.borrow();
+        document.element(node).is_some_and(|e| e.is_html("label"))
+            && forms::labeled(&document, node).is_none()
+    };
+    if is_idle(path[at].0)
+        && let Some(button) = found.find(|&at| html_name(cx, path[at].0) == "button")
+    {
+        at = button;
+    }
     let node = path[at].0;
     let document = cx.world.document.borrow();
     if document.element(node)?.is_html("label") {
@@ -112,6 +125,7 @@ pub fn click_target(cx: &Cx, path: &[(NodeId, bool)], bubbles: bool) -> Option<N
                 && match element.name.as_str() {
                     "details" | "embed" | "iframe" | "select" | "textarea" => true,
                     "img" => element.attr("usemap").is_some(),
+                    "object" => element.holds_document(),
                     _ => false,
                 }
             {
@@ -301,14 +315,19 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 document.parent(node)
             };
             if let Some(details) = details {
-                if mutation::attr(cx, details, "open").is_some() {
-                    mutation::remove_attr(cx, details, "open");
-                } else {
-                    mutation::set_attr(cx, details, "open", "");
-                }
+                toggle_details(cx, details);
             }
         }
         _ => {}
+    }
+}
+
+/// Opens a `<details>` or closes it, as a click on its summary does.
+pub fn toggle_details(cx: &mut Cx, details: NodeId) {
+    if mutation::attr(cx, details, "open").is_some() {
+        mutation::remove_attr(cx, details, "open");
+    } else {
+        mutation::set_attr(cx, details, "open", "");
     }
 }
 
@@ -342,7 +361,14 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
         let has_opener = !is_apart && (has("opener") || !target.eq_ignore_ascii_case("_blank"));
         let download = mutation::attr(cx, node, "download");
         let reason = Cause { is_by_user: cx.world.input.is_by_user.get(), element: Some(node) };
+        let pings = match html_name(cx, node).as_str() {
+            "a" | "area" => mutation::attr(cx, node, "ping").unwrap_or_default(),
+            _ => String::new(),
+        };
+        let pings: Vec<Url> =
+            pings.split_ascii_whitespace().filter_map(|ping| cx.world.resolve(node, ping)).collect();
         cx.in_realm(realm, |cx| {
+            pings.into_iter().for_each(|ping| tell(cx, ping, &url));
             if let Some(is_in_front) = beside
                 && navigable::open_beside(cx, url.clone(), is_in_front, policy)
             {
@@ -363,12 +389,40 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
                     return;
                 }
             }
-            if let Some((navigable, _)) = navigable::choose(cx, &target, has_opener, Some(&url)) {
-                let trip = Trip { referrer_policy: policy, reason, ..Trip::default() };
+            let is_active = cx.window().user.is_active();
+            if let Some((navigable, is_new)) = navigable::choose(cx, &target, has_opener, Some(&url)) {
+                let finds_text = is_new && is_active && !has_opener;
+                let trip = Trip { referrer_policy: policy, reason, finds_text, ..Trip::default() };
                 navigable::navigate_with(cx, &navigable, url, trip);
             }
         });
     }
+}
+
+/// Tells a server that the user followed a link of this window:
+/// <https://html.spec.whatwg.org/multipage/links.html#hyperlink-auditing>
+fn tell(cx: &Cx, ping: Url, target: &Url) {
+    if !matches!(ping.scheme(), "http" | "https") {
+        return;
+    }
+    let info = cx.world.info(cx.window().document.get());
+    let from = info.url.borrow().clone();
+    let is_told = from.origin() == ping.origin() || from.scheme() != "https";
+    let mut request = Request::get(ping, info.client());
+    request.method = "POST".to_owned();
+    request.body = Some(b"PING".to_vec());
+    request.headers = vec![
+        ("Content-Type".to_owned(), "text/ping".to_owned()),
+        ("Ping-To".to_owned(), target.as_str().to_owned()),
+    ];
+    if is_told {
+        request.headers.push(("Ping-From".to_owned(), from.into()));
+    }
+    request.credentials = Credentials::Include;
+    request.referrer = None;
+    request.initiator = "ping";
+    request.keepalive = true;
+    cx.request(request, Vec::new(), false, |_, _, _| {});
 }
 
 /// The name of the window that a link or form is for:

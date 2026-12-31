@@ -1,22 +1,25 @@
 //! Transforms: <https://drafts.csswg.org/css-transforms/>
 //!
-//! Known gap: elements that share a 3D space. What is turned into depth is
-//! looked at from straight ahead.
+//! Known gap: everything is drawn as a parallelogram, even if one side of it is
+//! further away.
 
 mod decomposed;
+mod space;
 
 pub use decomposed::is_flat;
+pub use space::{depth, flattened, is_from_behind, moved, multiply, viewed};
 
 use super::image::{angle, fraction, position};
 use super::mix::How;
 use super::property::{Longhand, keyword, length, number};
+use super::route::{Facing, Route};
 use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 
 /// In columns, as `matrix3d()` has it.
 pub type Matrix = [[f32; 4]; 4];
 
-const IDENTITY: Matrix =
+pub const IDENTITY: Matrix =
     [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 /// One transform function.
@@ -252,34 +255,56 @@ pub fn mix_single(
 /// The starting point and anchor of a motion path. Neither keyword is a
 /// coordinate until the path and reference box are known.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum OffsetPosition {
+pub enum OffsetPosition {
     Normal,
     Auto,
     At([LengthPercentage; 2]),
 }
 
-/// These positions alone do not cause a transform or establish a containing
-/// block. Keep them separate from the transforms used during layout.
+/// These alone do not cause a transform or establish a containing block, unless
+/// there is a path. Keep them separate from the transforms used during layout.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Origins {
+pub struct Origins {
+    /// The path that the box is placed along.
+    pub route: Option<Route<LengthPercentage>>,
+    pub facing: Facing,
     pub anchor: OffsetPosition,
     pub offset: OffsetPosition,
     pub distance: LengthPercentage,
     pub perspective: [LengthPercentage; 2],
+    /// How far away the viewer of the children is, if they are seen like that.
+    pub viewer: Option<f32>,
+    /// Whether children share a 3D space with this.
+    pub keeps_depth: bool,
 }
 
 impl Default for Origins {
     fn default() -> Self {
         Self {
+            route: None,
+            facing: Facing::default(),
             anchor: OffsetPosition::Auto,
             offset: OffsetPosition::Normal,
             distance: LengthPercentage::ZERO,
             perspective: [const { LengthPercentage::Percent(50.0) }; 2],
+            viewer: None,
+            keeps_depth: false,
         }
     }
 }
 
-/// Everything that transforms an element.
+/// Where a path puts a box: <https://drafts.fxtf.org/motion-1/#calculating-path-transform>
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    /// The point of the path, from the corner that transforms are around.
+    pub at: [f32; 2],
+    /// How far the box is turned there, in radians.
+    pub angle: f32,
+    /// The point of the box that is put there, if that is not its origin.
+    pub anchor: Option<[LengthPercentage; 2]>,
+}
+
+/// Everything that transforms an element, except for a path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransformStyle {
     pub translate: Option<Transform<LengthPercentage>>,
@@ -296,16 +321,6 @@ impl Default for TransformStyle {
     fn default() -> Self {
         Self { translate: None, rotate: None, scale: None, list: Vec::new(), origin: None, backface: true }
     }
-}
-
-fn multiply(outer: &Matrix, inner: &Matrix) -> Matrix {
-    let mut out = [[0.0; 4]; 4];
-    for (column, from) in out.iter_mut().zip(inner) {
-        for (row, value) in column.iter_mut().enumerate() {
-            *value = (0..4).map(|k| outer[k][row] * from[k]).sum();
-        }
-    }
-    out
 }
 
 fn translation([x, y, z]: [f32; 3]) -> Matrix {
@@ -351,13 +366,18 @@ impl TransformStyle {
     /// The same with an area of the box, `[x, y, width, height]`, that
     /// percentages and the origin go by.
     pub fn matrix_in(&self, area: [f32; 4]) -> [f32; 6] {
-        self.around([area[2] / 2.0, area[3] / 2.0], area)
+        self.around([area[2] / 2.0, area[3] / 2.0], area, None)
+    }
+
+    /// The same for a box that a path puts somewhere.
+    pub fn matrix_along(&self, area: [f32; 4], placed: Option<&Placed>) -> [f32; 6] {
+        self.around([area[2] / 2.0, area[3] / 2.0], area, placed)
     }
 
     /// The transform of a shape in SVG. Its reference box, `[x, y, width,
     /// height]`, is what percentages and the origin go by.
-    pub fn shape_matrix(&self, area: [f32; 4]) -> [f32; 6] {
-        self.around([0.0; 2], area)
+    pub fn shape_matrix(&self, area: [f32; 4], placed: Option<&Placed>) -> [f32; 6] {
+        self.around([0.0; 2], area, placed)
     }
 
     /// What the list comes to in a box of this size, for scripts.
@@ -366,7 +386,23 @@ impl TransformStyle {
     }
 
     /// `usual` is the origin if none is set, from the corner of the area.
-    fn around(&self, usual: [f32; 2], [x, y, width, height]: [f32; 4]) -> [f32; 6] {
+    fn around(&self, usual: [f32; 2], area: [f32; 4], placed: Option<&Placed>) -> [f32; 6] {
+        let m = self.deep(usual, area, placed);
+        let turned = m[0][0] * m[1][1] - m[0][1] * m[1][0] < 0.0 && m[2][2] < 0.0;
+        if turned && !self.backface || space::is_lost(&m) {
+            return [0.0; 6];
+        }
+        let w = if m[3][3] == 0.0 { 1.0 } else { m[3][3] };
+        let flat = [m[0][0], m[0][1], m[1][0], m[1][1], m[3][0], m[3][1]].map(|n| n / w);
+        if flat.iter().all(|n| n.is_finite()) { flat } else { [0.0; 6] }
+    }
+
+    /// The same as [`Self::matrix_along`] with the depth.
+    pub fn deep_along(&self, area: [f32; 4], placed: Option<&Placed>) -> Matrix {
+        self.deep([area[2] / 2.0, area[3] / 2.0], area, placed)
+    }
+
+    fn deep(&self, usual: [f32; 2], [x, y, width, height]: [f32; 4], placed: Option<&Placed>) -> Matrix {
         let vector =
             |[x, y, z]: &[LengthPercentage; 3]| [x.resolve(width), y.resolve(height), z.resolve(0.0)];
         let mut origin = self.origin.as_ref().map_or([usual[0], usual[1], 0.0], vector);
@@ -374,17 +410,25 @@ impl TransformStyle {
         origin[1] += y;
         let mut matrix = translation(origin);
         let single = [&self.translate, &self.rotate, &self.scale];
-        for transform in single.into_iter().flatten().chain(&self.list) {
+        for transform in single.into_iter().flatten() {
             matrix = multiply(&matrix, &transform.matrix([width, height]));
         }
-        let m = multiply(&matrix, &translation(origin.map(|n| -n)));
-        let turned = m[0][0] * m[1][1] - m[0][1] * m[1][0] < 0.0 && m[2][2] < 0.0;
-        if turned && !self.backface {
-            return [0.0; 6];
+        if let Some(Placed { at, angle, anchor }) = placed {
+            let anchor = match anchor {
+                Some([across, down]) => [x + across.resolve(width), y + down.resolve(height)],
+                None => [origin[0], origin[1]],
+            };
+            let steps = [
+                translation([at[0] - origin[0], at[1] - origin[1], 0.0]),
+                rotation(Z, *angle),
+                translation([origin[0] - anchor[0], origin[1] - anchor[1], 0.0]),
+            ];
+            matrix = steps.iter().fold(matrix, |all, step| multiply(&all, step));
         }
-        let w = if m[3][3] == 0.0 { 1.0 } else { m[3][3] };
-        let flat = [m[0][0], m[0][1], m[1][0], m[1][1], m[3][0], m[3][1]].map(|n| n / w);
-        if flat.iter().all(|n| n.is_finite()) { flat } else { [0.0; 6] }
+        for transform in &self.list {
+            matrix = multiply(&matrix, &transform.matrix([width, height]));
+        }
+        multiply(&matrix, &translation(origin.map(|n| -n)))
     }
 }
 

@@ -53,6 +53,25 @@ fn scopes_have_the_right_interfaces() {
 }
 
 #[test]
+fn workers_load_fonts() {
+    let page = "<script>new Worker('w.js').onmessage = e => console.log(e.data)</script>";
+    let worker = "const said = [fonts === self.fonts, fonts.size, fonts instanceof FontFaceSet];
+        const missing = new FontFace('A', 'url(missing.ttf), url(broken.ttf)'), given = new FontFace('B', new Uint8Array(9));
+        fonts.add(missing); fonts.add(given); said.push(fonts.size, missing.status, given.status);
+        fonts.onloadingerror = e => { said.push(e.fontfaces.length, e.fontfaces[0].family);
+            postMessage(said.join(' ')) };
+        const context = new OffscreenCanvas(9, 9).getContext('2d'); context.font = '10px A, sans-serif';
+        // Text asks for the font on its own.
+        said.push(context.measureText('abc').width > 0);
+        missing.loaded.catch(e => said.push(e.name, missing.status));
+        fonts.ready.then(all => said.push(all === fonts))";
+    assert_eq!(
+        output(page, &[("w.js", worker), ("broken.ttf", "no font")]),
+        "true 0 true 2 unloaded error true NetworkError error true 1 A"
+    );
+}
+
+#[test]
 fn errors_reach_the_page() {
     let source = "const w = inside(() => { onmessage = () => { throw new TypeError('bad') } });
         w.onerror = e => { console.log(e.constructor.name, e.message, e.lineno, e.error); e.preventDefault() };

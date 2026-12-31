@@ -11,7 +11,7 @@ use crate::html::{navigator, policy, timers};
 use crate::post::{Commons, Post, Rest};
 use crate::service_workers::{self, Made, Service};
 use crate::webidl::Member::{Attr, Get, Handler, Method};
-use crate::webidl::{Cx, Interface, interface, world_of};
+use crate::webidl::{Cx, Interface, WORKLET, interface, world_of};
 use crate::window::{self, SHARED};
 use crate::world::World;
 use spook_js::{Error, JsResult, Place, Value, Vm};
@@ -93,7 +93,10 @@ pub fn run(mut plan: Plan) {
     let is_service = service.is_some();
     let services = plan.services.clone();
     let host = Host::new(plan.loader.clone(), ends, region, place, stores, services, service);
-    let scope = if is_service {
+    let worklet = plan.worklet.take();
+    let scope = if worklet.is_some() {
+        WORKLET
+    } else if is_service {
         "ServiceWorkerGlobalScope"
     } else if plan.is_shared {
         "SharedWorkerGlobalScope"
@@ -106,7 +109,10 @@ pub fn run(mut plan: Plan) {
     let is_module = source.is_none();
     let address = plan.url.to_string();
     open(&mut vm, &world, plan, is_module);
-    world.task(&mut vm, |cx| begin(cx, source, &address));
+    world.task(&mut vm, |cx| match worklet {
+        Some(run) => run(cx),
+        None => begin(cx, source, &address),
+    });
     let mut frame = Instant::now();
     while !post.is_stopped() {
         // Service workers end if nobody needs them.
@@ -147,14 +153,28 @@ pub fn run(mut plan: Plan) {
 
 fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
     let Plan {
-        is_shared, url, name, origin, client, is_secure, is_isolated, end, parent, credentials, ..
+        is_shared,
+        url,
+        name,
+        origin,
+        client,
+        is_secure,
+        is_isolated,
+        is_keyed,
+        end,
+        parent,
+        credentials,
+        ..
     } = plan;
     let address = url.to_string();
     let (creator, creator_policies, policies) = (plan.creator, plan.creator_policies, plan.policies);
     vm.task(|vm| {
         let mut cx = Cx::new(vm, world);
-        let standing = window::Standing { origin, is_secure, is_isolated, reserved: plan.reserved };
+        let standing = window::Standing { origin, is_secure, is_isolated, is_keyed, reserved: plan.reserved };
         let window = window::open_for_worker(&mut cx, name, url, client, policies, standing);
+        if world.is_worklet() {
+            return window::hide_memory(&mut cx);
+        }
         let port = end.map(|end| Rc::new(Port::new(world, end)));
         if let Some(port) = &port {
             port.settle(&cx, window.global);
@@ -333,6 +353,7 @@ pub const WORKER_SCOPE: Interface = interface("WorkerGlobalScope")
         Get("self", this_scope),
         Get("location", |cx| cx.cached("location", |cx| cx.create("WorkerLocation", ()))),
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("WorkerNavigator", ()))),
+        Get("fonts", crate::cssom::fonts::of_document),
         Method("importScripts", 0, import_scripts),
         Handler("onerror"),
         Handler("onlanguagechange"),

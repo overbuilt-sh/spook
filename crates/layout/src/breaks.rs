@@ -45,6 +45,8 @@ pub struct Breaking {
     pub limit: Option<f32>,
     /// Whether this is never cut.
     pub solid: bool,
+    /// Whether this is the legend over the border of a fieldset.
+    pub is_title: bool,
     /// Whether every piece has borders and padding of its own.
     pub clones: bool,
     /// The border and padding above and below the content.
@@ -115,7 +117,7 @@ pub fn moved_edge(rows: &[MovedRow], y: f32, is_end: bool) -> f32 {
 
 /// Takes note of a height that the container of a box decided on.
 pub fn stretch(fragment: &mut Fragment, height: f32) {
-    fragment.rect.height = height;
+    fragment.set_height(height);
     if let Some(breaking) = &mut fragment.breaking {
         breaking.given = true;
     }
@@ -561,10 +563,27 @@ struct Before {
 fn is_aside(fragment: &Fragment) -> bool {
     matches!(fragment.content, FragmentContent::OutOfFlow(_) | FragmentContent::Lines(_))
         || fragment.style.position.leaves_flow()
+        || fragment.breaking.as_ref().is_some_and(|breaking| breaking.is_title)
         // The marker of a list item.
         || (fragment.breaking.is_none()
             && fragment.node.is_none()
             && matches!(fragment.content, FragmentContent::Box))
+}
+
+/// The margin above a box in one of this width, with those that collapse with it.
+fn margin_above(mut fragment: &Fragment, mut width: f32) -> f32 {
+    let mut margin = 0.0_f32;
+    loop {
+        margin = margin.max(fragment.style.margin.top.resolve(width).unwrap_or(0.0));
+        width = fragment.rect.width;
+        let stacks = fragment.breaking.as_ref().is_some_and(|breaking| breaking.stacks);
+        let is_in_flow = |child: &&Fragment| !is_aside(child) && child.style.float == Float::None;
+        // Margins that do not collapse are above the box in there instead.
+        match fragment.children.iter().find(is_in_flow) {
+            Some(first) if stacks && first.is_box() && first.rect.y.abs() <= SLACK => fragment = first,
+            _ => return margin,
+        }
+    }
 }
 
 pub fn is_solid(fragment: &Fragment) -> bool {
@@ -745,6 +764,7 @@ impl<'a> Planner<'a> {
         let is_new = self.is_start(before.bottom) && !first.iter().any(is_asked);
         let y = if is_new { before.bottom } else { self.after(before) };
         self.forced += 1;
+        let mut index = self.index(y);
         let Some(pages) = &mut self.pages else { return y };
         let starts_left = pages.starts_left;
         let side = |found: &dyn Fn(fn(Break) -> bool) -> bool| {
@@ -757,7 +777,6 @@ impl<'a> Planner<'a> {
         // The last one in the document counts.
         let side = side(&|is| second.iter().any(|next| before_any(next, is)))
             .or_else(|| side(&|is| first.iter().any(|last| after_any(last, is))));
-        let mut index = self.index(y);
         let is_blank = side.is_some_and(|is_left| is_left != pages.facts(index).is_left());
         if is_blank {
             pages.blanks.insert(index);
@@ -1707,7 +1726,9 @@ impl<'a> Planner<'a> {
                 continue;
             }
             if let (Some(before), Some(last)) = (before, forcing) {
-                let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                // A negative margin still takes from what collapses with it.
+                let own = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                let margin = margin_above(child, fragment.rect.width) + own.min(0.0);
                 let start = self.turn_over(before, &[last], &[child]);
                 self.floor = self.floor.max(self.column(start)[0]);
                 let margin = if self.pages.is_some() { margin.max(0.0) } else { margin };
@@ -2223,9 +2244,10 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
 /// Whether a box has a place of its own, which does not depend on the flow.
 pub fn is_placed(fragment: &Fragment) -> bool {
     let inset = &fragment.style.inset;
-    fragment.style.position.leaves_flow()
-        && !matches!(fragment.content, FragmentContent::OutOfFlow(_))
-        && (inset.top != Size::Auto || inset.bottom != Size::Auto)
+    fragment.breaking.as_ref().is_some_and(|breaking| breaking.is_title)
+        || fragment.style.position.leaves_flow()
+            && !matches!(fragment.content, FragmentContent::OutOfFlow(_))
+            && (inset.top != Size::Auto || inset.bottom != Size::Auto)
 }
 
 fn lines_together(style: &ComputedStyle) -> [usize; 2] {
@@ -2365,7 +2387,7 @@ fn move_borders(table: &mut Fragment, moves: &[(f32, Option<Plan>)]) {
 /// Moves everything to where the plan says.
 pub fn apply(fragment: &mut Fragment, plan: Plan) {
     let growth = plan.growth;
-    fragment.rect.height = (fragment.rect.height + growth).max(0.0);
+    fragment.set_height((fragment.rect.height + growth).max(0.0));
     if let Some(breaking) = &mut fragment.breaking {
         breaking.over = plan.over;
         breaking.ended = plan.ended;

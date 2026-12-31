@@ -182,6 +182,9 @@ pub struct Extra {
     /// Whether a checkbox or radio button is checked, or an option selected,
     /// once that was changed.
     pub checked: Option<bool>,
+    /// The option that this is a copy of, in the `<selectedcontent>` of a list
+    /// that allows several choices. Its selectedness follows that option.
+    pub source_option: Option<NodeId>,
     /// Whether a control stopped following its checked or selected attribute.
     pub dirty_checked: bool,
     pub indeterminate: bool,
@@ -241,6 +244,9 @@ pub struct Extra {
     /// Whether this is a dialog that blocks the rest of the page.
     pub modal: bool,
     pub fullscreen: bool,
+    /// Whether this `<object>` shows a document in a window of its own, and
+    /// not what is inside of it.
+    pub holds_document: bool,
 }
 
 impl Element {
@@ -279,7 +285,9 @@ impl Element {
         for attribute in &self.attributes {
             match attribute.namespace.as_deref() {
                 Some(Namespace::XML) if attribute.local_name() == "lang" => return Some(&attribute.value),
-                None if attribute.name == "lang" => {
+                None if attribute.name == "lang"
+                    && matches!(self.namespace, Namespace::Html | Namespace::Svg) =>
+                {
                     html = Some(attribute.value.as_str());
                 }
                 _ => {}
@@ -396,6 +404,32 @@ impl Element {
         self.access_key().map(|letter| format!("{held}{}", letter.to_uppercase())).unwrap_or_default()
     }
 
+    /// Whether this is an `<object>` that shows a document now.
+    pub fn holds_document(&self) -> bool {
+        self.extra.as_ref().is_some_and(|extra| extra.holds_document)
+    }
+
+    /// The address of what an `<object>` shows if that is to be a document,
+    /// going by the type it has or else by the address. Others may be pictures:
+    /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>
+    pub fn object_document(&self) -> Option<&str> {
+        let address = self.attr("data").filter(|_| self.is_html("object"))?.trim();
+        let first = |text: &str, ends: &[char]| {
+            text.split(ends).next().unwrap_or_default().trim().to_ascii_lowercase()
+        };
+        let is_document = |kind: &str| matches!(kind, "text/html" | "application/xhtml+xml");
+        let kind = first(self.attr("type").unwrap_or_default(), &[';']);
+        let is_wanted = if !kind.is_empty() {
+            is_document(&kind)
+        } else if address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+            is_document(&first(&address[5..], &[';', ',']))
+        } else {
+            let path = first(address, &['?', '#']);
+            [".html", ".htm", ".xhtml", ".xht"].iter().any(|ending| path.ends_with(ending))
+        };
+        (is_wanted && !address.is_empty()).then_some(address)
+    }
+
     /// The kind of an `<input>`, in lower case, or "text" if there is no such kind:
     /// <https://html.spec.whatwg.org/multipage/input.html#attr-input-type>
     pub fn input_type(&self) -> &'static str {
@@ -457,6 +491,13 @@ impl Element {
                         | "reset"
                         | "button"
                 ))
+    }
+
+    /// Whether this hides what is in it, but only until somebody looks for that:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#attr-hidden-until-found>
+    pub fn is_until_found(&self) -> bool {
+        self.namespace == Namespace::Html
+            && self.attr("hidden").is_some_and(|value| value.eq_ignore_ascii_case("until-found"))
     }
 
     /// Whether a checkbox or radio button is checked.

@@ -29,17 +29,20 @@ use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::corners;
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::anchor;
-use crate::values::background::{BackgroundStyle, Shadow};
+use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
+use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
+use crate::values::contain;
 use crate::values::container::ContainerType;
-use crate::values::decoration::{LineStyle, Thickness};
+use crate::values::decoration::{self, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
-use crate::values::font::{Alternate, FeatureGroup, Smoothing};
+use crate::values::font::{Alternate, FeatureGroup, Smoothing, Synthesis};
 use crate::values::grid::GridLine;
 use crate::values::image::{Image, ImageSet, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
 use crate::values::position_try;
+use crate::values::route;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
@@ -47,10 +50,11 @@ use crate::values::transform::{OffsetPosition, Transform, TransformStyle, is_onl
 use crate::values::typed::resolved;
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
-    BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WIDE_KEYWORDS,
-    WritingMode, longhands, parse_property, placed,
+    BorderStyle, ClipMargin, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle,
+    LengthPercentage, LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value,
+    WIDE_KEYWORDS, WritingMode, longhands, parse_property, placed,
 };
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -162,18 +166,30 @@ pub fn declarations_for(name: &str, value: &str) -> Vec<Declaration> {
 /// The style of text that a `font` value asks for, or `None` if it is not
 /// valid: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>
 pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
+    font_style_with(font, "", 10.0, units)
+}
+
+/// The same with other declarations after the font, and in an element whose own font has a size.
+pub fn font_style_with(font: &str, others: &str, size: f32, units: FontUnits) -> Option<ComputedStyle> {
     value_text("font", font)?;
     let is_keyword = WIDE_KEYWORDS.contains(&font.trim());
     if is_keyword || crate::cascade::has_references(&tokenize(font)) {
         return None;
     }
-    let declarations = parse_declarations(&format!("font: {font}"));
+    let declarations = parse_declarations(&format!("font: {font};{others}"));
     let mut parent = ComputedStyle::default();
-    parent.font_size = 10.0;
+    parent.font_size = size;
     let viewport = Viewport::screen(0.0, 0.0);
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
     Some(ComputedStyle::compute(all[..].into(), &parent, Some(&parent), viewport, &none, units, None))
+}
+
+/// Whether a canvas can have a filter: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-filter>
+pub fn is_canvas_filter(text: &str) -> bool {
+    value_text("filter", text).is_some()
+        && !WIDE_KEYWORDS.iter().any(|word| text.trim().eq_ignore_ascii_case(word))
+        && !crate::cascade::has_references(&tokenize(text))
 }
 
 /// What declarations make of an element that is nowhere.
@@ -302,6 +318,14 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
             }
             _ => None,
         },
+        "touch-action" => match &declarations.first()?.value {
+            Value::RuleKeyword(action) => Some((*action).to_owned()),
+            _ => None,
+        },
+        "text-autospace" => match &declarations.first()?.value {
+            Value::TextAutospace(space) => Some(space.text()),
+            _ => None,
+        },
         "text-emphasis-style" => match &declarations.first()?.value {
             Value::EmphasisStyle(mark) => Some(emphasis_style(mark)),
             _ => None,
@@ -374,11 +398,21 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     // Names that authors make up keep their capitals.
-    let has_names =
-        ["font", "content", "counter", "grid", "list-style", "animation", "transition", "container"]
-            .iter()
-            .any(|part| name.contains(part))
-            || name == "page";
+    let has_names = [
+        "font",
+        "content",
+        "counter",
+        "grid",
+        "list-style",
+        "animation",
+        "transition",
+        "container",
+        "timeline",
+        "will-change",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
+        || name == "page";
     let lower = |token: &Token| match token {
         Token::Ident(word) if !has_names && !word.starts_with("--") => {
             Token::Ident(word.to_ascii_lowercase())
@@ -443,12 +477,80 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         {
             return Some(layers::longhand("mask-image", &text).unwrap_or(text));
         }
-        "clip-path" | "shape-outside" | "object-view-box" => {
+        "offset-rotate" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            let mut words = parts::words(&text);
+            words.sort_by_key(|word| !matches!(*word, "auto" | "reverse"));
+            return Some(words.join(" "));
+        }
+        "offset" => {
+            return Some(parts::offset(&text).map_or(text, |values| parts::join_offset(&values)));
+        }
+        "clip-path" | "shape-outside" | "offset-path" | "object-view-box" => {
             shapes::with_units(&mut tokens);
             let usual = if own == "shape-outside" { "margin-box" } else { "border-box" };
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
+        "max-lines" => {
+            if let Some(&Value::MaxLines(lines, fits)) = declarations.first().map(|d| &d.value) {
+                return Some(LineClamp { lines, fits, ..LineClamp::default() }.lines_text());
+            }
+        }
+        "line-clamp" => {
+            if let [lines, ellipsis, mode] = &declarations[..]
+                && let Value::MaxLines(lines, fits) = lines.value
+                && let Value::BlockEllipsis(ellipsis) = &ellipsis.value
+                && let Value::Continue(mode) = mode.value
+            {
+                let clamp = LineClamp { lines, fits, ellipsis: ellipsis.clone(), mode };
+                return Some(clamp.text(name != own));
+            }
+        }
+        "overflow" if !has_references => {
+            if let [first, second] = parts::words(&text)[..]
+                && first == second
+            {
+                return Some(first.to_owned());
+            }
+        }
+        "contain" if !matches!(text.as_str(), "strict" | "content") => {
+            if let Some(Value::Contain(contain)) = declarations.first().map(|d| &d.value) {
+                return Some(contain.words());
+            }
+        }
+        "contain-intrinsic-size" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            let words = parts::words(&text);
+            let first = if words[0] == "auto" { 2 } else { 1 };
+            if first < words.len() {
+                return Some(contain::join_sizes(&words[..first].join(" "), &words[first..].join(" ")));
+            }
+        }
+        "scrollbar-gutter" if text == "both-edges stable" => return Some("stable both-edges".to_owned()),
+        "overflow-clip-margin"
+            if matches!(declarations.first(), Some(Declaration { value: Value::ClipMargin(_), .. })) =>
+        {
+            let Some(Value::ClipMargin(margin)) = declarations.first().map(|d| &d.value) else {
+                return None;
+            };
+            let words = parts::words(&text);
+            let by = words.into_iter().find(|word| !word.to_ascii_lowercase().ends_with("-box"));
+            return Some(clip_margin(
+                margin.area,
+                by.filter(|by| !matches!(*by, "0" | "0px")).map(str::to_owned),
+            ));
+        }
+        "text-indent" if matches!(declarations.first().map(|d| &d.value), Some(Value::TextIndent(_))) => {
+            let mut words = parts::words(&text);
+            words.sort_by_key(|word| match *word {
+                "hanging" => 1,
+                "each-line" => 2,
+                _ => 0,
+            });
+            if let Some(zero) = words.first_mut().filter(|word| **word == "0") {
+                *zero = "0px";
+            }
+            return Some(words.join(" "));
+        }
         "position-area" => return Some(anchor::area_text(&text).unwrap_or(text)),
         "position-try" | "position-try-fallbacks" | "position-try-order" | "position-visibility" => {
             return Some(position_try::specified(own, &text).unwrap_or(text));
@@ -479,7 +581,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
         _ => {}
     }
-    if own.starts_with("animation") || own.starts_with("transition") {
+    if motion::has(own) {
         return Some(motion::specified(own, text, &declarations));
     }
     let text = layers::longhand(name, &text).unwrap_or(text);
@@ -488,6 +590,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(inline::text_box(*trims, *edges));
         }
         [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
+        [Value::MarginTrim(trims)] => return Some(inline::margin_trim(*trims).to_owned()),
         _ if name == "vertical-align" => {
             let [source, line, shift] = inline::vertical_align_parts(&parts::words(&text));
             return Some(inline::vertical_align(source, line, shift));
@@ -637,7 +740,7 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
                 out.push('@');
                 write_ident(name, &mut out);
             }
-            Token::Hash(name) => _ = write!(out, "#{name}"),
+            Token::Hash(name, _) => _ = write!(out, "#{name}"),
             Token::String(text) => write_string(text, &mut out),
             Token::Url(address) => {
                 out.push_str("url(");
@@ -675,7 +778,7 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
 }
 
 /// At most six digits after the point, and no more than needed.
-fn number(n: f32) -> String {
+pub(crate) fn number(n: f32) -> String {
     // Most are whole, and writing all digits of the others takes long.
     if n.fract() == 0.0 && n.abs() < 1e6 {
         return (n as i32).to_string();
@@ -703,6 +806,24 @@ pub fn color_text(Color { r, g, b, a }: Color) -> String {
     format!("rgba({r}, {g}, {b}, {})", number(alpha))
 }
 
+impl crate::color_space::AnyColor {
+    /// The color as a function of its own space:
+    /// <https://drafts.csswg.org/css-color/#serializing-color-function-values>
+    pub fn text(self) -> String {
+        use crate::color_space::Space;
+        let color =
+            if matches!(self.space, Space::Hsl | Space::Hwb) { self.convert(Space::Srgb) } else { self };
+        let part = |value: f64| if value.is_nan() { "none".to_owned() } else { number(value as f32) };
+        let [a, b, c] = color.values.map(part);
+        let alpha = if color.alpha == 1.0 { String::new() } else { format!(" / {}", part(color.alpha)) };
+        let name = color.space.name();
+        if matches!(color.space, Space::Lab | Space::Lch | Space::Oklab | Space::Oklch) {
+            return format!("{name}({a} {b} {c}{alpha})");
+        }
+        format!("color({name} {a} {b} {c}{alpha})")
+    }
+}
+
 fn px(n: f32) -> String {
     format!("{}px", number(n))
 }
@@ -728,9 +849,29 @@ fn function_name(name: &str) -> &str {
     AXES.into_iter().find(|known| known.eq_ignore_ascii_case(name)).unwrap_or(name)
 }
 
+/// Only what is needed of an `overflow-clip-margin`.
+fn clip_margin(area: BoxArea, by: Option<String>) -> String {
+    let area = match area {
+        BoxArea::Border => "border-box",
+        BoxArea::Content => "content-box",
+        _ => return by.unwrap_or_else(|| "0px".to_owned()),
+    };
+    by.map_or_else(|| area.to_owned(), |by| format!("{area} {by}"))
+}
+
 /// A length in a computed value.
 pub(crate) fn length_text(value: &LengthPercentage) -> String {
     length(value)
+}
+
+/// The same for one that can have more in it than a sum.
+pub(crate) fn length_percentage_text(value: &LengthPercentage) -> String {
+    sums::coordinates([[value]]).unwrap_or_else(|| length(value))
+}
+
+/// A length as it was written, with math in as few terms as possible.
+pub(crate) fn write_calculated(tokens: &[Token]) -> String {
+    write_tokens(&sums::simplify(tokens))
 }
 
 fn length(length: &LengthPercentage) -> String {
@@ -783,7 +924,7 @@ fn list<T>(items: impl IntoIterator<Item = T>, write: impl Fn(T) -> String) -> S
     if items.is_empty() { "none".to_owned() } else { items.join(", ") }
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::new();
     write_string(text, &mut out);
     out
@@ -1082,6 +1223,10 @@ impl ComputedStyle {
         }
     }
 
+    fn declared_clamp(&self) -> LineClamp {
+        self.declared_clamp.as_deref().cloned().unwrap_or_default()
+    }
+
     /// The computed value of a property as text. Where the used value counts,
     /// layout has to tell. `None` for properties that do not exist.
     pub fn value_text(&self, name: &str) -> Option<String> {
@@ -1140,7 +1285,7 @@ impl ComputedStyle {
                 };
             }
             _ if let own = name.trim_start_matches("-webkit-")
-                && (own.starts_with("animation") || own.starts_with("transition")) =>
+                && motion::has(own) =>
             {
                 return motion::computed(&self.motion.as_deref().cloned().unwrap_or_default(), own);
             }
@@ -1180,6 +1325,12 @@ impl ComputedStyle {
                     OffsetPosition::Normal => word("normal"),
                     OffsetPosition::At(at) => sums::coordinates([at.each_ref()])?,
                 }
+            }
+            "offset-path" => self.route().map_or_else(|| word("none"), |(route, _)| shapes::route(route)),
+            "offset-rotate" => shapes::facing(self.origins().facing),
+            "offset" => {
+                let values = route::PARTS.iter().map(|name| self.value_text(name));
+                parts::join_offset(&values.collect::<Option<Vec<_>>>()?)
             }
             "offset-distance" => sums::coordinates([[&self.origins().distance]])?,
             "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,
@@ -1272,6 +1423,7 @@ impl ComputedStyle {
             "text-box" => inline::text_box(self.text_box_trim, self.text.box_edges),
             "text-box-trim" => word(inline::trim(self.text_box_trim)),
             "text-box-edge" => inline::edges(self.text.box_edges),
+            "margin-trim" => word(inline::margin_trim(self.margin_trim)),
             "white-space" => {
                 white_space_value(self.white_space.spaces, self.white_space.wraps, self.white_space_trim)
             }
@@ -1346,9 +1498,18 @@ impl ComputedStyle {
                 WordBreak::BreakWord => "break-word",
             }),
             "line-break" => word(text.line_break.name()),
-            "hyphens" => on(text.hyphens, "manual", "none"),
-            "text-justify" => on(text.justifies, "auto", "none"),
-            "text-indent" => length(&self.text_indent),
+            "text-autospace" => text.autospace.text(),
+            "hyphens" => word(text.hyphens.name()),
+            "hyphenate-character" | "-webkit-hyphenate-character" => {
+                text.hyphen.as_ref().map_or_else(|| word("auto"), |own| quoted(own))
+            }
+            "text-justify" => word(text.justifies.name()),
+            "text-indent" => {
+                let indent = &self.text_indent;
+                let words = [(indent.hanging, " hanging"), (indent.each_line, " each-line")];
+                let words = words.into_iter().filter(|(is_set, _)| *is_set).map(|(_, word)| word);
+                std::iter::once(length(&indent.length).as_str()).chain(words).collect()
+            }
             "text-shadow" => shadows(self.text_shadows.as_deref(), self.color, true),
             "link-parameters" => link::text(self.link_parameters.as_deref()),
             "text-overflow" => match &self.overflow_marker {
@@ -1373,6 +1534,7 @@ impl ComputedStyle {
             "visibility" if table.collapsed => word("collapse"),
             "visibility" => on(self.visible, "visible", "hidden"),
             "pointer-events" => word(self.pointer_events.name()),
+            "touch-action" => word(self.touch_action),
             "interactivity" => word(if self.is_inert() { "inert" } else { "auto" }),
             "user-select" | "-webkit-user-select" => word(self.user_select.name()),
             "color-scheme" => self.color_scheme.text().to_owned(),
@@ -1392,8 +1554,21 @@ impl ComputedStyle {
             "interpolate-size" => on(self.interpolate_size, "allow-keywords", "numeric-only"),
             "cursor" => word(self.cursor.name()),
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
-            "overflow-x" => word(overflow(self.overflow_x)),
-            "overflow-y" => word(overflow(self.overflow_y)),
+            "overflow-clip-margin" => {
+                let ClipMargin { area, by } = self.clip_margin;
+                clip_margin(area, (by != 0.0).then(|| px(by)))
+            }
+            "max-lines" => self.declared_clamp().lines_text(),
+            "block-ellipsis" => self.declared_clamp().ellipsis_text(),
+            "continue" => word(match self.declared_clamp().mode {
+                Continue::Normal => "normal",
+                Continue::Collapse => "collapse",
+                Continue::Discard => "discard",
+                Continue::Legacy => "-webkit-legacy",
+            }),
+            "line-clamp" | "-webkit-line-clamp" => self.declared_clamp().text(name != "line-clamp"),
+            "overflow-x" | "overflow-inline" => word(overflow(self.overflow_x)),
+            "overflow-y" | "overflow-block" => word(overflow(self.overflow_y)),
             "width" => size(&self.width, "auto"),
             "height" => size(&self.height, "auto"),
             "min-width" => limit(&self.min_width, if self.is_item { "auto" } else { "0px" }),
@@ -1401,10 +1576,12 @@ impl ComputedStyle {
             "max-width" => limit(&self.max_width, "none"),
             "max-height" => limit(&self.max_height, "none"),
             "box-sizing" => on(self.border_box, "border-box", "content-box"),
-            "aspect-ratio" => match (self.aspect_ratio.auto, self.aspect_ratio.ratio) {
-                (_, None) => word("auto"),
-                (true, Some(ratio)) => format!("auto {} / 1", number(ratio)),
-                (false, Some(ratio)) => format!("{} / 1", number(ratio)),
+            "aspect-ratio" => match self.aspect_ratio.written {
+                None => word("auto"),
+                Some([width, height]) => {
+                    let auto = if self.aspect_ratio.auto { "auto " } else { "" };
+                    format!("{auto}{} / {}", number(width), number(height))
+                }
             },
             "position" => word(match self.position {
                 Position::Static => "static",
@@ -1525,6 +1702,7 @@ impl ComputedStyle {
                 [part("width")?, part("style")?, part("color")?].join(" ")
             }
             "outline-width" => px(self.outline.as_ref().map_or(3.0, |o| o.width)),
+            "outline-style" if self.outline.as_ref().is_some_and(|o| o.is_auto) => word("auto"),
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
             "outline-offset" => px(self.outline.as_ref().map_or(0.0, |o| o.offset)),
@@ -1538,6 +1716,29 @@ impl ComputedStyle {
                 let words: Vec<String> = words.into_iter().filter(|word| word != "normal").collect();
                 if words.is_empty() { word("normal") } else { words.join(" ") }
             }
+            "font-kerning" => self.features_text(FeatureGroup::Kerning),
+            "font-feature-settings" => {
+                let own = self.font_options.as_ref();
+                let settings = own.map(|options| &options.features[FeatureGroup::Settings as usize]);
+                // In the order of the tags, and the last of each wins.
+                let settings: BTreeMap<_, _> = settings.into_iter().flatten().copied().collect();
+                if settings.is_empty() {
+                    return Some(word("normal"));
+                }
+                list(settings, |(tag, value)| {
+                    let tag = quoted(&String::from_utf8_lossy(&tag));
+                    if value == 1 { tag } else { format!("{tag} {value}") }
+                })
+            }
+            "font-synthesis" => {
+                let off = self.font_options.as_ref().map(|options| options.plain).unwrap_or_default();
+                let kinds = ["weight", "style", "small-caps"].into_iter().zip(off);
+                let kinds: Vec<&str> = kinds.filter(|(_, is_off)| !is_off).map(|(kind, _)| kind).collect();
+                if kinds.is_empty() { word("none") } else { kinds.join(" ") }
+            }
+            "font-synthesis-weight" => self.synthesis_text(Synthesis::Weight),
+            "font-synthesis-style" => self.synthesis_text(Synthesis::Style),
+            "font-synthesis-small-caps" => self.synthesis_text(Synthesis::SmallCaps),
             "font-variant-ligatures" => self.features_text(FeatureGroup::Ligatures),
             "font-variant-caps" => self.features_text(FeatureGroup::Caps),
             "font-variant-alternates" => self.features_text(FeatureGroup::Alternates),
@@ -1553,9 +1754,17 @@ impl ComputedStyle {
                 });
                 single.map_or_else(|| word("none"), transforms::single)
             }
+            "perspective" => self.viewer().map_or_else(|| word("none"), px),
+            "transform-style" => on(self.origins().keeps_depth, "preserve-3d", "flat"),
             "backface-visibility" => {
                 on(self.transform.as_ref().is_none_or(|transform| transform.backface), "visible", "hidden")
             }
+            "text-underline-position" => {
+                decoration::underline_position_text(text.underline_position, text.underline_side)
+            }
+            "text-decoration-skip-ink" => on(text.skips_ink, "auto", "none"),
+            "mix-blend-mode" => word(self.blend_mode.name()),
+            "will-change" => word(self.will_change_text.as_deref().unwrap_or("auto")),
             "text-underline-offset" => text.underline_offset.as_ref().map_or_else(|| word("auto"), length),
             "text-decoration-thickness" => match self.decoration.as_ref().map(|own| &own.thickness) {
                 Some(Thickness::Length(thickness)) => length(thickness),
@@ -1587,10 +1796,17 @@ impl ComputedStyle {
                     kind => format!("{name} / {}", kind.word()),
                 }
             }
+            "contain" => self.own_containment().text(),
+            "content-visibility" => word(self.content_visibility.name()),
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
-                let size = self.contain_intrinsic[usize::from(name.ends_with("height"))];
-                size.map_or_else(|| word("none"), px)
+                let axis = usize::from(name.ends_with("height"));
+                let size = self.contain_intrinsic[axis].map_or_else(|| word("none"), px);
+                if self.remembers[axis] { format!("auto {size}") } else { size }
             }
+            "contain-intrinsic-size" => contain::join_sizes(
+                &self.value_text("contain-intrinsic-width")?,
+                &self.value_text("contain-intrinsic-height")?,
+            ),
             "isolation" => on(self.isolated, "isolate", "auto"),
             "flex-direction" => word(match (flex.column, flex.reverse) {
                 (false, false) => "row",
@@ -1620,7 +1836,7 @@ impl ComputedStyle {
                 crate::ReadingFlow::NAMES.iter().find(|(_, flow)| *flow == flex.reading_flow)?.0.to_owned()
             }
             "content" => generated::content(self.generated.content.as_deref()),
-            "quotes" => generated::quotes(self.quotes.as_deref()),
+            "quotes" => generated::quotes(&self.quotes),
             "counter-reset" => generated::resets(self.generated.reset.as_deref()),
             "view-transition-name" | "view-transition-class" => {
                 let names = if name == "view-transition-name" {
@@ -1783,14 +1999,17 @@ impl ComputedStyle {
         crate::values::font::features_text(group, features.unwrap_or_default())
     }
 
+    fn synthesis_text(&self, kind: Synthesis) -> String {
+        let is_off = self.font_options.as_ref().is_some_and(|options| options.plain[kind as usize]);
+        (if is_off { "none" } else { "auto" }).to_owned()
+    }
+
     /// Properties that are parsed or known but have no effect, so far.
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "perspective" | "resize" | "contain" | "float-reference" => "none",
-                "mix-blend-mode" => "normal",
-                "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
-                | "column-count" | "column-width" => "auto",
+                "resize" | "float-reference" => "none",
+                "caret-color" | "accent-color" | "columns" | "column-count" | "column-width" => "auto",
                 _ => return None,
             }
             .to_owned(),

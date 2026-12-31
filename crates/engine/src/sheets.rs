@@ -1,6 +1,6 @@
 //! The style sheets of a document: finding, loading and parsing them.
 
-use crate::loader::resolve;
+use crate::loader::{resolve, resolve_in};
 use crate::network::{Network, Signal};
 use crate::parsed::ParsedSheets;
 use spook_bindings::ScriptSheet;
@@ -155,22 +155,22 @@ impl Source {
 }
 
 /// The style sheets a document asks for, in order.
-fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, Source)> {
+fn find(document: &Document, root: NodeId, base: Option<&Url>, encoding: Encoding) -> Vec<(NodeId, Source)> {
     let mut found = Vec::new();
     let is_lax = document.kind(root).mode == spook_dom::Mode::Quirks;
     let nodes: Vec<NodeId> = match document.has_shadow_trees() {
         true => document.shadow_including_descendants(root),
         false => document.descendants(root).collect(),
     };
-    let before = document.children(root).filter_map(|node| Some((node, instruction(document, node, base)?)));
-    found.extend(before);
+    let instruction = |node| Some((node, instruction(document, node, base, encoding)?));
+    found.extend(document.children(root).filter_map(instruction));
     for node in nodes {
         let Some(element) = document.element(node) else { continue };
         let is_style = matches!(element.namespace, Namespace::Html | Namespace::Svg) && is_css(element);
         let content = match element.name.as_str() {
             "style" if is_style => Some(Content::Inline(document.text_content(node))),
             "link" if is_external(element) => {
-                element.attr("href").and_then(|href| resolve(base, href)).map(Content::External)
+                element.attr("href").and_then(|href| resolve_in(encoding, base, href)).map(Content::External)
             }
             _ => None,
         };
@@ -199,7 +199,7 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
 }
 
 /// What an `<?xml-stylesheet?>` asks for: <https://www.w3.org/TR/xml-stylesheet/>
-fn instruction(document: &Document, node: NodeId, base: Option<&Url>) -> Option<Source> {
+fn instruction(document: &Document, node: NodeId, base: Option<&Url>, encoding: Encoding) -> Option<Source> {
     let Some(NodeData::ProcessingInstruction { target, data }) = document.data(node) else { return None };
     if target != "xml-stylesheet" {
         return None;
@@ -212,7 +212,7 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>) -> Option<
     }
     let href = element.attr("href").filter(|href| !href.starts_with('#'))?;
     Some(Source {
-        content: Content::External(resolve(base, href)?),
+        content: Content::External(resolve_in(encoding, base, href)?),
         href: href.to_owned(),
         media: element.attr("media").unwrap_or("").to_owned(),
         base: base.cloned(),
@@ -226,13 +226,14 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>) -> Option<
 
 /// The style sheets that are part of a document itself.
 pub fn inline(document: &Document) -> Vec<Rc<Stylesheet>> {
-    let texts = find(document, document.root(), None).into_iter().filter_map(|(_, source)| {
-        let Content::Inline(css) = source.content else { return None };
-        Some(wrap(
-            vec![StyleText { css, base: None, referrer: None, is_readable: true }],
-            &[media_rule(&source.media)],
-        ))
-    });
+    let texts =
+        find(document, document.root(), None, Encoding::Utf8).into_iter().filter_map(|(_, source)| {
+            let Content::Inline(css) = source.content else { return None };
+            Some(wrap(
+                vec![StyleText { css, base: None, referrer: None, is_readable: true }],
+                &[media_rule(&source.media)],
+            ))
+        });
     texts.flatten().map(|text| parse_stylesheet(&text.css).into()).collect()
 }
 
@@ -245,7 +246,7 @@ pub fn gather(
 ) -> Vec<LoadedSheet> {
     let loading =
         Loading { network: network.clone(), encoding, is_lax: false, blocks_for: None, budget: budget() };
-    let sources = find(document, document.root(), base);
+    let sources = find(document, document.root(), base, encoding);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
             .into_iter()
@@ -360,6 +361,13 @@ impl Sheets {
         }
     }
 
+    /// The document has another encoding than it seemed to.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.loading.encoding = encoding;
+        self.engine = None;
+        self.is_current = false;
+    }
+
     /// Finds out what the document asks for now, and starts to load what is new.
     pub fn update(
         &mut self,
@@ -370,7 +378,7 @@ impl Sheets {
     ) {
         let mut old = std::mem::take(&mut self.sheets);
         let mut changed = false;
-        for (node, source) in find(document, root, base) {
+        for (node, source) in find(document, root, base, self.loading.encoding) {
             let shadow = shadow_of(document, node);
             let is_still = |sheet: &Sheet| {
                 (sheet.node, sheet.shadow) == (node, shadow) && sheet.source.is_still(&source)
@@ -601,6 +609,7 @@ impl Sheets {
             return own.clone();
         }
         let mut engine = StyleEngine::with_shadows(page, shadows);
+        engine.set_encoding(self.loading.encoding);
         engine.register(&self.registrations);
         let engine = Rc::new(engine);
         self.engine = Some(engine.clone());

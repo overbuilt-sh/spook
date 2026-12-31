@@ -302,6 +302,9 @@ impl Reader<'_> {
             self.add_part(node, Part::Before, &mut text);
         }
         for child in self.children(node) {
+            if self.folds_away(node, child) && !walk.sees_hidden {
+                continue;
+            }
             if self.element(child).is_none() {
                 if whole {
                     text.push_str(&self.written(child, node));

@@ -34,7 +34,7 @@ pub(crate) fn collect(handle: &Handle, now: f64, events: &mut Vec<Event>) {
     };
     let moment = animation.moment(now);
     if let Some(current) = animation.current_time(now) {
-        animation.played = current - animation.timing.delay;
+        animation.played = animation.played_at(current);
     }
     let iteration = moment.iteration.unwrap_or(0.0);
     let (before, last) = std::mem::replace(&mut animation.told, (moment.phase, iteration));

@@ -387,7 +387,7 @@ fn shape_in_box(mut cursor: Cursor, boxes: &[(&str, ShapeBox)], usual: ShapeBox)
     })
 }
 
-fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
+pub(super) fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
     let Token::Function(name) = cursor.next()? else { return None };
     let mut body = cursor.block(&Token::CloseParen);
     body.trim();

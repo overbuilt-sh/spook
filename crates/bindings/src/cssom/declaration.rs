@@ -92,6 +92,9 @@ const COMPUTED: &[&str] = &[
     "animation-iteration-count",
     "animation-name",
     "animation-play-state",
+    "animation-range-end",
+    "animation-range-start",
+    "animation-timeline",
     "animation-timing-function",
     "appearance",
     "aspect-ratio",
@@ -208,6 +211,7 @@ const COMPUTED: &[&str] = &[
     "margin-left",
     "margin-right",
     "margin-top",
+    "margin-trim",
     "math-depth",
     "math-shift",
     "math-style",
@@ -220,7 +224,9 @@ const COMPUTED: &[&str] = &[
     "object-view-box",
     "offset-anchor",
     "offset-distance",
+    "offset-path",
     "offset-position",
+    "offset-rotate",
     "opacity",
     "order",
     "orphans",
@@ -228,6 +234,7 @@ const COMPUTED: &[&str] = &[
     "outline-offset",
     "outline-style",
     "outline-width",
+    "overflow-clip-margin",
     "overflow-wrap",
     "overflow-x",
     "overflow-y",
@@ -256,12 +263,15 @@ const COMPUTED: &[&str] = &[
     "row-rule-visibility-items",
     "row-rule-width",
     "rule-overlap",
+    "scroll-timeline-axis",
+    "scroll-timeline-name",
     "shape-margin",
     "shape-outside",
     "tab-size",
     "table-layout",
     "text-align",
     "text-align-last",
+    "text-autospace",
     "text-box-edge",
     "text-box-trim",
     "text-combine-upright",
@@ -278,6 +288,7 @@ const COMPUTED: &[&str] = &[
     "text-wrap",
     "text-wrap-mode",
     "text-wrap-style",
+    "timeline-scope",
     "top",
     "transform",
     "transition-delay",
@@ -286,6 +297,9 @@ const COMPUTED: &[&str] = &[
     "transition-timing-function",
     "user-select",
     "vertical-align",
+    "view-timeline-axis",
+    "view-timeline-inset",
+    "view-timeline-name",
     "view-transition-class",
     "view-transition-name",
     "visibility",
@@ -344,6 +358,14 @@ fn find(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
             let is_color = value_text("background-color", &known.value).is_some();
             let value = if is_color { known.value.clone() } else { "initial".to_owned() };
             return Some(DeclarationText { value, ..known.clone() });
+        }
+        "overflow" if list.iter().all(|d| d.name != name) => {
+            let [x, y] = ["overflow-x", "overflow-y"].map(|part| list.iter().find(|d| d.name == part));
+            let (x, y) = x.zip(y).filter(|(x, y)| x.important == y.important)?;
+            // One value for both has to be all there is for some.
+            let value = value_text(name, &format!("{} {}", x.value, y.value));
+            let value = value.or_else(|| (x.value == y.value).then(|| x.value.clone()))?;
+            return Some(DeclarationText { name: name.to_owned(), value, important: x.important });
         }
         _ => return None,
     };

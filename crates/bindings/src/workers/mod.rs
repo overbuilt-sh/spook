@@ -3,6 +3,7 @@
 //! Every worker has a runtime and a world that nothing else can touch. What goes
 //! in and out are copies, by way of its post box.
 
+mod fonts;
 mod host;
 mod scope;
 
@@ -39,6 +40,8 @@ const STACK: usize = 8 << 20;
 /// How much of that nested calls between scripts and what is built in may use.
 const FOR_SCRIPTS: usize = 1 << 20;
 
+type Begin = Box<dyn FnOnce(&mut Cx) + Send>;
+
 /// Everything a worker is started with.
 struct Plan {
     is_shared: bool,
@@ -56,6 +59,7 @@ struct Plan {
     creator_policies: Arc<Policies>,
     is_secure: bool,
     is_isolated: bool,
+    is_keyed: bool,
     place: Place,
     stores: Arc<Stores>,
     services: Arc<ServiceWorkers>,
@@ -65,6 +69,8 @@ struct Plan {
     reserved: Option<Arc<Reserved>>,
     /// The port to who started it, unless it is shared.
     end: Option<End>,
+    /// Set if this is a worklet, which runs nothing but this at first.
+    worklet: Option<Begin>,
     post: Arc<Post>,
     parent: Arc<Post>,
     commons: Arc<Commons>,
@@ -227,12 +233,14 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         creator_policies,
         is_secure: window.is_secure,
         is_isolated: !is_shared && url.scheme() != "data" && window::is_isolated(cx),
+        is_keyed: !is_shared && window::is_keyed(cx),
         place: window.view.place(),
         stores: window.view.stores(),
         services: window.view.service_workers(),
         service: None,
         reserved: None,
         end,
+        worklet: None,
         post: post.clone(),
         parent: world.post.clone(),
         commons: world.commons.clone(),
@@ -301,13 +309,77 @@ fn read(result: Result<Response, String>, is_strict: bool) -> Option<(Url, Strin
 
 fn launch(cx: &mut Cx, plan: Plan) {
     let post = plan.post.clone();
-    let commons = plan.commons.clone();
-    let has_room = commons.workers.fetch_add(1, Ordering::Relaxed) < MAX_WORKERS;
-    let thread = std::thread::Builder::new().name("worker".to_owned()).stack_size(STACK);
-    if !has_room || thread.spawn(move || scope::run(plan)).is_err() {
-        commons.workers.fetch_sub(1, Ordering::Relaxed);
+    if !spawn(plan) {
         fail(cx, &post);
     }
+}
+
+/// Starts the thread, unless there are too many.
+fn spawn(plan: Plan) -> bool {
+    let commons = plan.commons.clone();
+    let has_room = commons.workers.fetch_add(1, Ordering::Relaxed) < MAX_WORKERS;
+    let name = if plan.worklet.is_some() { "worklet" } else { "worker" };
+    let thread = std::thread::Builder::new().name(name.to_owned()).stack_size(STACK);
+    let has_started = has_room && thread.spawn(move || scope::run(plan)).is_ok();
+    if !has_started {
+        commons.workers.fetch_sub(1, Ordering::Relaxed);
+    }
+    has_started
+}
+
+/// Starts the thread of a worklet for a window, where `begin` runs first. Ends
+/// with the window, or once its post box is stopped. Returns nothing if there
+/// are too many threads.
+pub fn launch_worklet(
+    cx: &Cx,
+    window: &Rc<Window>,
+    begin: impl FnOnce(&mut Cx) + Send + 'static,
+) -> Option<Arc<Post>> {
+    let world = &cx.world;
+    let info = world.info(window.document.get());
+    let (client, policies) = (info.client(), info.policies());
+    let credentials = Credentials::SameOrigin;
+    let post = Post::new(None);
+    let plan = Plan {
+        is_shared: false,
+        url: client.clone(),
+        source: None,
+        credentials,
+        name: String::new(),
+        origin: window.origin.clone(),
+        client: client.clone(),
+        policies: policies.clone(),
+        creator: client,
+        creator_policies: policies,
+        is_secure: window.is_secure,
+        // Worklets cannot share memory yet.
+        is_isolated: false,
+        is_keyed: window.is_keyed,
+        place: window.view.place(),
+        stores: window.view.stores(),
+        services: window.view.service_workers(),
+        service: None,
+        reserved: None,
+        end: None,
+        worklet: Some(Box::new(begin)),
+        post: post.clone(),
+        parent: world.post.clone(),
+        commons: world.commons.clone(),
+        loader: window.view.loader(),
+        region: window.view.region(),
+        limits: Limits { can_block: false, native_stack_bytes: FOR_SCRIPTS, ..world.limits },
+    };
+    if !spawn(plan) {
+        return None;
+    }
+    world.workers.borrow_mut().push(Running {
+        post: post.clone(),
+        windows: vec![Rc::downgrade(window)],
+        objects: Vec::new(),
+        key: None,
+        kind: Kind { is_module: true, credentials, is_extended: false },
+    });
+    Some(post)
 }
 
 /// Starts the thread of a service worker, which is a module if there is no
@@ -338,12 +410,14 @@ pub fn launch_service(
         policies,
         is_secure: true,
         is_isolated: false,
+        is_keyed: false,
         place: setting.place,
         stores: setting.home.stores,
         services: service.all(),
         service: Some(service),
         reserved: None,
         end: None,
+        worklet: None,
         post: post.clone(),
         parent,
         commons: setting.commons,

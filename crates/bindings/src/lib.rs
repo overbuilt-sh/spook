@@ -26,6 +26,7 @@ mod svg;
 mod url_api;
 mod url_pattern;
 mod wasm;
+mod webaudio;
 mod webidl;
 mod window;
 mod workers;
@@ -43,12 +44,12 @@ pub use embedder::{
     Past, Picture, PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response,
     ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
-pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
-pub use embedder::{FontState, SnapChange};
+pub use embedder::{Clip, ClipItem, Dialog, NewTab, TextPlace, TextStep, TextUnit};
+pub use embedder::{FontState, Sight, SnapChange};
 pub use html::assist::{Assist, assist};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
-pub use html::clipboard::Tell;
+pub use html::clipboard::{Tell, TellItem};
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
 pub use html::filled::{Filled, Spot, fill_in, filled, has_custom_state, history_document, restore_custom};
@@ -60,7 +61,7 @@ pub use html::geolocation::{NoPlace, Place, Seeker};
 pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::loads::allows_auto_sizes;
 pub use html::location::{FragmentTarget, fragment_target};
-pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
+pub use html::markup::{Decoding, Markup, encoding_so_far, escape, read as read_markup};
 pub use html::media::controls as media_controls;
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
@@ -68,6 +69,7 @@ pub use html::policy::{nonce_of, read_meta};
 pub use html::reflect::linked as linked_elements;
 pub use html::rendering::blocks as blocks_rendering;
 pub use html::reporting::test as report_test;
+pub use html::reveal::{is_covered, show as reveal};
 pub use html::script::ReadyState;
 pub use html::session::{Coming, MAX_STEPS, next_serial};
 pub use html::storage::{SessionAreas, StorageArea};
@@ -78,10 +80,10 @@ pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
 pub use webidl::Cx;
 pub use window::{
-    Origin, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds, shown,
+    Origin, left, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds,
     traversed,
 };
-pub use world::World;
+pub use world::{World, resolve_in};
 
 use std::sync::LazyLock;
 use webidl::Interface;
@@ -112,6 +114,8 @@ const MAIN: &[&Interface] = &[
     &dom::ui_events::HASH_CHANGE_EVENT,
     &dom::ui_events::POP_STATE_EVENT,
     &dom::ui_events::PAGE_TRANSITION_EVENT,
+    &dom::ui_events::PAGE_SWAP_EVENT,
+    &dom::ui_events::PAGE_REVEAL_EVENT,
     &dom::ui_events::SECURITY_POLICY_VIOLATION_EVENT,
     &html::trusted_types::HTML,
     &html::trusted_types::SCRIPT,
@@ -124,6 +128,7 @@ const MAIN: &[&Interface] = &[
     &dom::ui_events::FORM_DATA_EVENT,
     &dom::ui_events::TOGGLE_EVENT,
     &dom::ui_events::SNAP_EVENT,
+    &dom::ui_events::VISIBILITY_STATE_EVENT,
     &dom::ui_events::COMMAND_EVENT,
     &dom::ui_events::STORAGE_EVENT,
     &html::cookies::CHANGE_EVENT,
@@ -228,6 +233,7 @@ const MAIN: &[&Interface] = &[
     &html::gamepad::EVENT,
     &html::idle::IDLE_DEADLINE,
     &html::clipboard::CLIPBOARD,
+    &html::clipboard::item::CLIPBOARD_ITEM,
     &html::geolocation::GEOLOCATION,
     &html::geolocation::POSITION,
     &html::geolocation::COORDINATES,
@@ -275,6 +281,7 @@ const MAIN: &[&Interface] = &[
     &html::elements::QUOTE,
     &html::elements::SCRIPT,
     &html::elements::SELECT,
+    &html::elements::SELECTED_CONTENT,
     &html::elements::SLOT,
     &html::elements::SOURCE,
     &html::elements::SPAN,
@@ -339,6 +346,7 @@ const MAIN: &[&Interface] = &[
     &html::plugins::PLUGIN_ARRAY,
     &html::plugins::MIME_TYPE_ARRAY,
     &html::navigator::SCREEN,
+    &window::BAR,
     &cssom::visual_viewport::VISUAL_VIEWPORT,
     &caches::CACHE,
     &caches::CACHE_STORAGE,
@@ -404,10 +412,12 @@ const MAIN: &[&Interface] = &[
     &cssom::typed::STYLE_PROPERTY_MAP_READ_ONLY,
     &cssom::typed::STYLE_PROPERTY_MAP,
     &cssom::typed::CSSTRANSFORM_VALUE,
-    &animations::TIMELINE,
+    &animations::timeline::TIMELINE,
     &animations::transition::VIEW_TRANSITION,
     &animations::transition::TYPE_SET,
-    &animations::DOCUMENT_TIMELINE,
+    &animations::timeline::DOCUMENT_TIMELINE,
+    &animations::timeline::SCROLL_TIMELINE,
+    &animations::timeline::VIEW_TIMELINE,
     &animations::effect::EFFECT,
     &animations::effect::KEYFRAME_EFFECT,
     &animations::player::ANIMATION,
@@ -478,6 +488,7 @@ const MAIN: &[&Interface] = &[
     &fetch::xhr::XHR_UPLOAD,
     &fetch::xhr::XHR,
     &url_api::URL,
+    &html::origin::ORIGIN,
     &url_api::SEARCH_PARAMS,
     &url_pattern::URL_PATTERN,
     &html::encoding::TEXT_ENCODER,
@@ -539,5 +550,41 @@ const MAIN: &[&Interface] = &[
     &wasm::TAG,
     &wasm::EXCEPTION,
     &wasm::SUSPENDING,
+    &webaudio::BASE_CONTEXT,
+    &webaudio::AUDIO_CONTEXT,
+    &webaudio::OFFLINE_CONTEXT,
+    &webaudio::AUDIO_NODE,
+    &webaudio::SCHEDULED_SOURCE,
+    &webaudio::DESTINATION,
+    &webaudio::AUDIO_PARAM,
+    &webaudio::AUDIO_BUFFER,
+    &webaudio::PERIODIC_WAVE,
+    &webaudio::LISTENER,
+    &webaudio::GAIN,
+    &webaudio::CONSTANT_SOURCE,
+    &webaudio::BUFFER_SOURCE,
+    &webaudio::ELEMENT_SOURCE,
+    &webaudio::OSCILLATOR,
+    &webaudio::CHANNEL_SPLITTER,
+    &webaudio::CHANNEL_MERGER,
+    &webaudio::DELAY,
+    &webaudio::BIQUAD_FILTER,
+    &webaudio::IIR_FILTER,
+    &webaudio::WAVE_SHAPER,
+    &webaudio::STEREO_PANNER,
+    &webaudio::PANNER,
+    &webaudio::ANALYSER,
+    &webaudio::CONVOLVER,
+    &webaudio::DYNAMICS_COMPRESSOR,
+    &webaudio::SCRIPT_PROCESSOR,
+    &webaudio::WORKLET,
+    &webaudio::AUDIO_WORKLET,
+    &webaudio::WORKLET_NODE,
+    &webaudio::PARAM_MAP,
+    &webaudio::WORKLET_SCOPE,
+    &webaudio::WORKLET_GLOBAL,
+    &webaudio::PROCESSOR,
+    &webaudio::COMPLETION_EVENT,
+    &webaudio::PROCESSING_EVENT,
     &window::WINDOW,
 ];

@@ -1,15 +1,15 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
-use crate::align::{block_space, static_part};
+use crate::align::{block_space, clamp_baseline, legend_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, move_lines, room_for_repeats};
-use crate::clamp::Clamp;
+use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
 use crate::flex::is_collapsed;
 use crate::flex_lines::balanced;
 use crate::floats::{Flow, Seen};
-use crate::fragment::Scrolling;
+use crate::fragment::{Cut, OverBorder, Scrolling};
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
 use crate::position::{placeholder, relative_offset};
@@ -19,7 +19,7 @@ use crate::{Drawing, Foreign, Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
 use spook_css::{
-    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Size, StyleMap,
+    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Overflow, Size, StyleMap,
     TextAlign, transform,
 };
 use spook_dom::Document;
@@ -80,6 +80,10 @@ pub struct Space {
     /// Whether the box establishes a new formatting context, which keeps its
     /// children's margins inside it.
     pub isolated: bool,
+    /// Whether nothing separates the margins above and below the box from the
+    /// edges of what is around it. `stretch` does not count those:
+    /// <https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing>
+    pub open: [bool; 2],
     /// Border box sizes that override the box's own properties.
     pub exact_width: Option<f32>,
     pub exact_height: Option<f32>,
@@ -110,6 +114,7 @@ impl Space {
             is_borrowed: false,
             sizing,
             isolated,
+            open: [false; 2],
             exact_width: None,
             exact_height: None,
             available: None,
@@ -184,7 +189,7 @@ struct Kept {
     space: Space,
     room: f32,
     retries: u32,
-    trims: [bool; 2],
+    trims: [bool; 3],
     /// How far up it looked for floats, from the top of the box.
     asked: f64,
     /// Those that it found there, and its own.
@@ -204,6 +209,17 @@ pub struct LaidOut {
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
     pub formula: Metrics,
+}
+
+/// The legend of a fieldset, and what that does to the border behind it.
+struct Titled {
+    fragment: Fragment,
+    /// How far down the border starts.
+    above: f32,
+    /// How much more room the two take than the border alone.
+    spill: f32,
+    /// Where the border does not show.
+    gap: Rect,
 }
 
 /// Which boxes stay placeholders in columns.
@@ -248,8 +264,11 @@ pub struct Layout<'a> {
     /// Whether only the size of a formula matters.
     pub measuring: Cell<bool>,
     /// Whether to leave out what is above the text of the first line in the box
-    /// that is laid out next, and below that of the last one.
-    pub trims: Cell<[bool; 2]>,
+    /// that is laid out next, and below that of the last one. The third is
+    /// whether the margins that touch its bottom go away.
+    pub trims: Cell<[bool; 3]>,
+    /// Whether the next lines stay whole in spite of `text-overflow`.
+    pub keeps_long_lines: Cell<bool>,
     /// While natural widths are measured: the height that percentages refer to,
     /// if it is known, and whether anything asked for it.
     pub basis: Cell<Option<f32>>,
@@ -346,7 +365,7 @@ impl Layout<'_> {
 
     /// Which of the kept layouts of a box would be the same now.
     #[inline(never)]
-    fn kept(&self, node: &BoxNode, space: &Space, trims: [bool; 2], flow: Option<&Flow>) -> Option<usize> {
+    fn kept(&self, node: &BoxNode, space: &Space, trims: [bool; 3], flow: Option<&Flow>) -> Option<usize> {
         let (room, retries) = (self.room.get(), self.retries.get());
         let kept = node.cache.laid.borrow();
         kept.iter().position(|kept| {
@@ -364,7 +383,7 @@ impl Layout<'_> {
         &self,
         node: &BoxNode,
         space: &Space,
-        trims: [bool; 2],
+        trims: [bool; 3],
         (asked, floats): (f64, Option<Box<Seen>>),
         laid: &LaidOut,
     ) {
@@ -383,7 +402,7 @@ impl Layout<'_> {
         &self,
         node: &BoxNode,
         space: Space,
-        trims: [bool; 2],
+        trims: [bool; 3],
         outer: Option<&mut Flow>,
     ) -> LaidOut {
         if space.turned.is_none() && node.across().is_some() {
@@ -433,7 +452,9 @@ impl Layout<'_> {
         let vertical = inset.top + inset.bottom;
         let specified = |size: &Size| match (size, own_basis) {
             (Size::Stretch, _) if space.is_borrowed => None,
-            (Size::Stretch, Some(height)) => Some(stretched(style, containing_width, height, &inset)),
+            (Size::Stretch, Some(height)) => {
+                Some(stretched(style, containing_width, height, &inset, space.open))
+            }
             _ => content_size(size, own_basis, vertical, style),
         };
         let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
@@ -474,6 +495,18 @@ impl Layout<'_> {
         let shrinks = is_limited(&style.max_height);
         let emptied = self.emptied_height(node, width, (min_height, max_height));
         let fixed_height = fixed_height.or(emptied);
+        // What the legend of a fieldset takes besides the border is no longer there
+        // for the content, and like a wider border for all that follows.
+        let title = node.legend.as_deref();
+        let title = title.map(|legend| self.title(node, legend, (width, fixed_height), &inset));
+        let spill = title.as_ref().map_or(0.0, |title| title.spill);
+        // Without its content, the legend is not there for the height of the box.
+        let over = emptied.and(fixed_height).map_or(0.0, |height| (spill - height).max(0.0));
+        let less = |height: f32| (height - spill).max(0.0);
+        let inset = Edges { top: inset.top + spill, ..inset };
+        let vertical = vertical + spill;
+        let (fixed_height, natural_height) = (fixed_height.map(less), natural_height.map(less));
+        let (min_height, max_height) = (less(min_height), less(max_height));
         // The same for contents that only take a definite height or limits.
         let (item_height, limits) = match fixed_height {
             Some(height) if grows => (None, (height, max_height)),
@@ -489,11 +522,14 @@ impl Layout<'_> {
             Some(clamp) if isolated => {
                 let limit = fixed_height.unwrap_or(max_height.max(min_height));
                 flow.clamp = self.clamp(node, clamp, (width, fixed_height), limit);
+                if let Some(clamp) = &mut flow.clamp {
+                    clamp.trims = style.text_box_trim[1];
+                }
                 false
             }
             _ => {
                 let limits = fixed_height.map_or([min_height, max_height], |height| [height; 2]);
-                flow.enter_clamped(limits, inset.bottom, margin.bottom)
+                flow.enter_clamped(limits, inset.bottom, margin.bottom, style.text_box_trim[1])
             }
         };
         let mut bottom = MarginStrut::new(margin.bottom);
@@ -510,6 +546,7 @@ impl Layout<'_> {
         self.trims.set([
             own_trims[0] || (trims[0] && inset.top == 0.0),
             own_trims[1] || (trims[1] && inset.bottom == 0.0),
+            trims[2] && !isolated && inset.bottom == 0.0 && fixed_height.is_none(),
         ]);
         let mut abbreviated = None;
         let mut contents = match &node.content {
@@ -517,20 +554,25 @@ impl Layout<'_> {
                 let limit = fixed_height.unwrap_or(max_height);
                 self.columns(node, own, (width, height_basis), limit)
             }
-            BoxContent::Inlines(items)
-                if style.ellipsis
-                    && node
-                        .node
-                        .and_then(|id| self.document.element(id))
-                        .is_some_and(|e| e.is_text_control()) =>
-            {
-                let mut full = (**style).clone();
-                full.ellipsis = false;
-                let all = self.inline(items, width, height_basis, &Rc::new(full), flow);
-                if all.fragments.iter().any(|f| f.rect.x < 0.0 || f.rect.x + f.rect.width > width) {
-                    abbreviated = Some(self.inline(items, width, height_basis, style, &mut Flow::default()));
+            BoxContent::Inlines(items) if style.ellipsis && self.keeps_all(node, items, flow) => {
+                let (trims, borrows) = (self.trims.get(), self.borrows.get());
+                let again = |flow: &mut Flow| {
+                    self.trims.set(trims);
+                    self.borrows.set(borrows);
+                    self.inline(items, width, height_basis, style, flow)
+                };
+                self.keeps_long_lines.set(true);
+                let all = self.inline(items, width, height_basis, style, flow);
+                let is_long = |f: &Fragment| f.rect.x < -0.01 || f.rect.x + f.rect.width > width + 0.01;
+                match all.fragments.iter().any(is_long) {
+                    // Positioned boxes would be in there twice.
+                    true if all.fragments.iter().any(|f| f.children.summary().is_open) => again(flow),
+                    true => {
+                        abbreviated = Some(again(&mut Flow::default()));
+                        all
+                    }
+                    false => all,
                 }
-                all
             }
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
@@ -541,10 +583,9 @@ impl Layout<'_> {
                 self.formula(node, formula, (!is_formula).then_some(width), around)
             }
             BoxContent::Blocks(blocks) => {
-                let open_top = !isolated && inset.top == 0.0;
-                let open_bottom = !isolated && inset.bottom == 0.0 && fixed_height.is_none();
-                let bottom = open_bottom.then_some(&mut bottom);
-                self.stack(blocks, style, (width, height_basis), open_top, bottom, flow)
+                let open = [inset.top, inset.bottom].map(|inset| !isolated && inset == 0.0);
+                let bottom = (open[1] && fixed_height.is_none()).then_some(&mut bottom);
+                self.stack(blocks, style, (width, height_basis), open, bottom, flow)
             }
             _ => self.table_contents(node, &space, width, fixed_height.unwrap_or(min_height)),
         };
@@ -577,7 +618,7 @@ impl Layout<'_> {
         if let Size::Interpolated(mix) = &style.height
             && space.exact_height.is_none()
             && !space.ignore_height
-            && let Some(fixed) = specified(&mix.1)
+            && let Some(fixed) = specified(&mix.1).map(less)
         {
             let natural = natural_height.unwrap_or(contents.height);
             height = (natural + (fixed - natural) * mix.2).min(max_height).max(min_height);
@@ -603,6 +644,10 @@ impl Layout<'_> {
         }
         if let Some((_, [x, y])) = &mut contents.grid_lines {
             (*x, *y) = (*x + inset.left, *y + inset.top);
+        }
+        let is_upright = style.upright.is_none() && !style.writing.is_vertical();
+        if style.clamp.is_some() && isolated && !flow.is_empty() && is_upright && !self.cutting.get() {
+            clip_floats(&mut contents.fragments, inset.top + height, style);
         }
         let mut scrolling = self.scrolling(style, width + horizontal, &inset, &border, &contents);
         if let Some(mut short) = abbreviated {
@@ -646,6 +691,7 @@ impl Layout<'_> {
                 _ => None,
             },
             clones: style.breaks.clones
+                && node.legend.is_none()
                 && matches!(
                     node.content,
                     BoxContent::Blocks(_)
@@ -661,14 +707,16 @@ impl Layout<'_> {
             }),
             ..Breaking::default()
         });
+        let size = [width + horizontal, height + vertical - over];
+        let cut = title.map(|title| self.put_title(*title, style, size, &mut contents));
         LaidOut {
             fragment: Fragment {
                 node: node.node,
                 style: style.clone(),
-                rect: Rect { x: 0.0, y: 0.0, width: width + horizontal, height: height + vertical },
-                border,
+                rect: Rect { x: 0.0, y: 0.0, width: size[0], height: size[1] },
+                border: Edges { top: border.top + spill, ..border },
                 ends: [!node.is_piece; 2],
-                cut: None,
+                cut,
                 breaking: breaking.map(Box::new),
                 scrolling,
                 content: match node.replaced {
@@ -687,11 +735,74 @@ impl Layout<'_> {
             },
             margin,
             bottom,
-            natural: emptied.unwrap_or(contents.height) + vertical,
+            natural: emptied.map_or(contents.height, |height| height - spill) + vertical,
             first_baseline,
             last_baseline,
             formula: contents.formula,
         }
+    }
+
+    /// Whether what is too high for a box scrolls. That is always so for a
+    /// `<textarea>`, whatever its `overflow` is.
+    pub fn scrolls_down(&self, node: &BoxNode) -> bool {
+        let is_area = |id| self.document.element(id).is_some_and(|e| e.is_html("textarea"));
+        node.style.overflow_y.scrolls() || node.node.is_some_and(is_area)
+    }
+
+    /// Lays out the legend that a fieldset shows over its border. `width` and
+    /// `height` are those of the content if there was no legend.
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements>
+    #[inline(never)]
+    fn title(
+        &self,
+        node: &BoxNode,
+        legend: &BoxNode,
+        (width, height): (f32, Option<f32>),
+        inset: &Edges<f32>,
+    ) -> Box<Titled> {
+        let style = &node.style;
+        let space = legend_space(legend, style, (width, height));
+        let LaidOut { mut fragment, margin, .. } = self.block(legend, space);
+        let (tall, border) = (fragment.rect.height, style.border_width.top);
+        // The middle of one is on the middle of the other. The one that reaches
+        // further up is at the top.
+        let lower = (tall - border) / 2.0;
+        let above = (margin.top + lower).max(0.0);
+        let y = above - lower;
+        let end = (y + tall + margin.bottom).max(above + border);
+        let start = (y - margin.top).min(above);
+        (fragment.rect.x, fragment.rect.y) = (inset.left + margin.left, y);
+        // The gap stays where it is if the legend moves away.
+        let gap = Rect { y: start, height: end - start, ..fragment.rect };
+        fragment.relate(relative_offset(&legend.style, width, height, style.rtl));
+        let spill = (end - border).max(0.0);
+        Box::new(Titled { fragment, above, spill, gap })
+    }
+
+    /// Adds the legend to the content of a fieldset of this size. Returns the box
+    /// that the border and the background are for.
+    #[inline(never)]
+    fn put_title(
+        &self,
+        title: Titled,
+        style: &Rc<ComputedStyle>,
+        [width, height]: [f32; 2],
+        contents: &mut Contents,
+    ) -> Box<Cut> {
+        let Titled { mut fragment, above, gap, .. } = title;
+        let rect = Rect { x: 0.0, y: 0.0, width, height: (height - above).max(0.0) };
+        let mut whole = Fragment::plain(style.clone(), rect);
+        whole.border = style.border_width;
+        let legend = OverBorder { node: fragment.node, gap: gap.translate(0.0, -above) };
+        match &mut fragment.breaking {
+            // Lines and rows know the others by their number.
+            Some(breaking) => {
+                breaking.is_title = true;
+                contents.fragments.push(fragment);
+            }
+            None => contents.fragments.insert(0, fragment),
+        }
+        Box::new(Cut { whole: whole.into(), at: [0.0, -above], legend: Some(legend) })
     }
 
     /// Lays out what is in the `<foreignObject>` elements of an `<svg>`.
@@ -760,6 +871,26 @@ impl Layout<'_> {
         Some(Scrolling { end, ..Scrolling::default() }.into())
     }
 
+    /// Whether lines that are too long only look shorter. Their size and that of
+    /// the boxes on them is still that of all the text, which can be scrolled to.
+    #[inline(never)]
+    fn keeps_all(&self, node: &BoxNode, items: &[InlineItem], flow: &Flow) -> bool {
+        let style = &node.style;
+        let element = node.node.and_then(|id| self.document.element(id));
+        if element.is_some_and(|element| element.is_text_control()) {
+            return true;
+        }
+        // Known gap: this is not so in other boxes, whose lines really are cut off.
+        let is_plain = |item: &InlineItem| !matches!(item, InlineItem::Float(_) | InlineItem::OutOfFlow(_));
+        style.overflow_x != Overflow::Visible
+            && style.upright.is_none()
+            && !style.writing.is_vertical()
+            && flow.clamp.is_none()
+            && flow.is_empty()
+            && !self.cutting.get()
+            && items.iter().all(is_plain)
+    }
+
     /// Where to cut off the content of a box, if it has to be. `limit` is the
     /// height it can have.
     #[inline(never)]
@@ -770,26 +901,26 @@ impl Layout<'_> {
         basis: (f32, Option<f32>),
         limit: f32,
     ) -> Option<Clamp> {
-        if let Some(lines) = clamp.lines {
-            return Some(Clamp::lines(lines, clamp.ellipsis.clone()));
-        }
         // Boxes in boxes would be laid out again and again.
         let depth = self.retries.get();
-        if !limit.is_finite() || depth > 2 {
-            return None;
+        let fits = clamp.fits || clamp.lines.is_none();
+        if !fits || !limit.is_finite() || depth > 2 {
+            return Clamp::new(clamp.lines, None, clamp.ellipsis.clone());
         }
         let mut flow = Flow::default();
-        flow.clamp = Some(Clamp::count(limit));
+        let mut counting = Clamp::count(limit);
+        counting.trims = node.style.text_box_trim[1];
+        flow.clamp = Some(counting);
         self.retries.set(depth + 1);
         match &node.content {
             BoxContent::Inlines(items) => _ = self.inline(items, basis.0, basis.1, &node.style, &mut flow),
             BoxContent::Blocks(blocks) => {
-                self.stack(blocks, &node.style, basis, false, None, &mut flow);
+                self.stack(blocks, &node.style, basis, [false; 2], None, &mut flow);
             }
             _ => {}
         }
         self.retries.set(depth);
-        Some(Clamp::parts(flow.clamp?.fitting()?, clamp.ellipsis.clone()))
+        Clamp::new(clamp.lines, flow.clamp?.fitting(), clamp.ellipsis.clone())
     }
 
     /// The height of the content of a box that is sized as if it were empty:
@@ -800,7 +931,7 @@ impl Layout<'_> {
         if node.replaced.is_some() || node.across().is_some() || !style.containment(false).height {
             return None;
         }
-        let height = style.contain_intrinsic[1].unwrap_or_else(|| match &node.content {
+        let height = style.emptied_size(1).unwrap_or_else(|| match &node.content {
             BoxContent::Grid(_) => self.grid(&[], style, width, None, limits).height,
             _ => 0.0,
         });
@@ -921,7 +1052,9 @@ impl Layout<'_> {
                     e.is_html("button") || is_input && matches!(e.input_type(), "button" | "submit" | "reset")
                 })
         };
-        let is_wide = || !style.display.is_table() && (style.position.leaves_flow() || !control());
+        // So do buttons: <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
+        let is_wide =
+            || !style.display.is_table() && (style.position.leaves_flow() || !node.is_button && !control());
         let width = own.or(by_height).unwrap_or_else(|| match sizing {
             Sizing::Fill => available,
             Sizing::Stretch if style.is_item || is_wide() => available,
@@ -983,6 +1116,8 @@ impl Layout<'_> {
                 } else {
                     content_size(&style.height, height, 0.0, style)
                 };
+                let own = top;
+                let mut is_separated = false;
                 for block in blocks.iter().filter(|b| !b.style.position.leaves_flow()) {
                     if block.style.float != Float::None {
                         // How tall it is remains to be seen.
@@ -991,21 +1126,28 @@ impl Layout<'_> {
                     }
                     // Moving below a float separates the margins.
                     let before = before.join(top);
-                    let margins =
+                    let mut margins =
                         self.margins(block, Situation { width: inner, height: inner_height, before, floats });
+                    if style.margin_trim[0] {
+                        (margins.top, margins.bottom) = Default::default();
+                    }
                     let clear = block.style.clear;
                     let place = before.join(margins.top).resolve();
                     if (clear.left && floats[0] > place) || (clear.right && floats[1] > place) {
-                        through = false;
+                        (through, is_separated) = (false, true);
                         break;
                     }
                     top = top.join(margins.top);
                     if !margins.through {
-                        through = false;
+                        (through, is_separated) = (false, true);
                         break;
                     }
                     top = top.join(margins.bottom);
                     floats = margins.floats;
+                }
+                if style.margin_trim[1] && !is_separated {
+                    // They touch the bottom as well.
+                    top = own;
                 }
             }
             BoxContent::Blocks(_) => {}
@@ -1024,35 +1166,52 @@ impl Layout<'_> {
         margins
     }
 
-    /// Stacks blocks, collapsing margins between them. `open_top` is whether
-    /// margins at the start are already part of the parent's. Those at the end
-    /// join `outer_bottom` if the parent lets them out.
+    /// Stacks blocks, collapsing margins between them. `open` is whether the
+    /// parent has nothing between its margins and those at the start and end.
+    /// The former are already part of the parent's then. Those at the end
+    /// join `outer_bottom` if the parent lets them out. `margin-trim` drops them:
+    /// <https://drafts.csswg.org/css-box-4/#margin-trim>
     pub fn stack(
         &self,
         blocks: &[Rc<BoxNode>],
         parent: &ComputedStyle,
         (width, height): (f32, Option<f32>),
-        open_top: bool,
+        open: [bool; 2],
         outer_bottom: Option<&mut MarginStrut>,
         flow: &mut Flow,
     ) -> Contents {
         let is_borrowed = self.borrows.take();
         let trims = self.trims.take();
+        // Text is trimmed in the first and last box that can have some.
+        let own_trim = parent.text_box_trim != [false; 2];
+        let is_edge = |block: &Rc<BoxNode>| is_in_flow(block) && (own_trim || !is_empty_line(block));
         let trimmed = [
-            trims[0].then(|| blocks.iter().position(|block| is_in_flow(block))).flatten(),
-            trims[1].then(|| blocks.iter().rposition(|block| is_in_flow(block))).flatten(),
+            trims[0].then(|| blocks.iter().position(is_edge)).flatten(),
+            trims[1].then(|| blocks.iter().rposition(is_edge)).flatten(),
         ];
+        let drops = [parent.margin_trim[0], parent.margin_trim[1] || trims[2]];
+        // The last block whose margins do not touch each other.
+        let solid = drops[1].then(|| {
+            let situation = Situation { width, height, before: MarginStrut::default(), floats: NO_FLOATS };
+            blocks.iter().rposition(|block| is_in_flow(block) && !self.margins(block, situation).through)
+        });
+        let mut is_first = true;
         let mut contents = Contents { fragments: Vec::with_capacity(blocks.len()), ..Contents::default() };
         let mut y = 0.0;
         let mut pending = MarginStrut::default();
         // Whether nothing so far separates `pending` from the parent's top.
-        let mut at_top = open_top;
+        let mut at_top = open[0];
         // The last block that shows anything, if that matters.
         let last = flow.clamp.as_ref().and_then(|_| blocks.iter().rposition(|block| shows(block)));
         let after = flow.clamp.as_ref().is_some_and(|clamp| clamp.more);
         for (index, block) in blocks.iter().enumerate() {
             let style = &block.style;
             if flow.is_done() && !style.position.leaves_flow() {
+                let mut escaped = Escaped::default();
+                escaped.look(block, Held::default());
+                let place = Rect { x: 0.0, y: y + pending.resolve(), width, height: 0.0 };
+                let align = [f32::from(parent.rtl), 0.0];
+                contents.fragments.extend(escaped.found.iter().map(|node| placeholder(node, place, align)));
                 continue;
             }
             let progress = flow.clamp.as_mut().map_or(0, |clamp| {
@@ -1089,7 +1248,17 @@ impl Layout<'_> {
                 continue;
             }
             let before = if at_top { MarginStrut::default() } else { pending };
-            let margins = self.margins(block, Situation { width, height, before, floats: flow.ends(y) });
+            let mut margins = self.margins(block, Situation { width, height, before, floats: flow.ends(y) });
+            let drops_top =
+                (drops[0] && is_first) || solid.is_some_and(|solid| solid.is_none_or(|solid| index > solid));
+            let drops_bottom = solid == Some(Some(index));
+            if drops_top {
+                margins.top = MarginStrut::default();
+                if margins.through {
+                    margins.bottom = MarginStrut::default();
+                }
+            }
+            is_first &= margins.through;
             pending = pending.join(margins.top);
             let mut top = if at_top { y } else { y + pending.resolve() };
             if let Some(end) = flow.end(style.clear, top) {
@@ -1104,19 +1273,24 @@ impl Layout<'_> {
                 }
             }
             let mut laid;
-            self.trims.set(trimmed.map(|which| which == Some(index)));
+            let [first, last_line] = trimmed.map(|which| which == Some(index));
+            self.trims.set([first, last_line, drops_bottom]);
             if let Some(span) = across {
                 laid = self.block(block, block_space(block, parent, (span, height), true));
                 laid.fragment.rect.x = laid.margin.left;
                 if let Some(breaking) = &mut laid.fragment.breaking {
-                    breaking.spans = Some([laid.margin.top, laid.margin.bottom]);
+                    let kept = |margin, is_dropped| if is_dropped { 0.0 } else { margin };
+                    breaking.spans =
+                        Some([kept(laid.margin.top, drops_top), kept(laid.margin.bottom, drops_bottom)]);
                 }
             } else if establishes_context(block) {
-                laid = self.beside_floats(block, parent, &mut top, (width, height, is_borrowed), flow);
+                let mut space = block_space(block, parent, (width, height), true);
+                (space.is_borrowed, space.open) = (is_borrowed, open);
+                laid = self.beside_floats(block, space, &mut top, flow);
             } else {
                 let before = flow.enter(0.0, top);
                 let mut space = block_space(block, parent, (width, height), false);
-                space.is_borrowed = is_borrowed;
+                (space.is_borrowed, space.open) = (is_borrowed, open);
                 // Nothing in what contains fixed boxes goes across:
                 // <https://drafts.csswg.org/css-multicol/#column-span>
                 let span = flow.span;
@@ -1137,12 +1311,15 @@ impl Layout<'_> {
                 flow.block(y, progress);
             } else if margins.through {
                 pending = pending.join(margins.bottom);
+                flow.empty(if at_top { y } else { y + pending.resolve() });
             } else {
                 at_top = false;
-                contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));
-                contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
+                let scrolls = self.scrolls_down(block);
+                let clamped = |at: f32| clamp_baseline(at, laid.fragment.rect.height, scrolls) + top;
+                contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(clamped));
+                contents.last_baseline = laid.last_baseline.map(clamped).or(contents.last_baseline);
                 y = top + laid.fragment.rect.height;
-                pending = laid.bottom;
+                pending = if drops_bottom { MarginStrut::default() } else { laid.bottom };
                 flow.block(y, progress);
             }
             let height = height.filter(|_| !is_borrowed);
@@ -1164,17 +1341,8 @@ impl Layout<'_> {
 
     /// Lays out a block that no float may overlap, and moves it down if there
     /// is no room next to them.
-    fn beside_floats(
-        &self,
-        block: &BoxNode,
-        parent: &ComputedStyle,
-        top: &mut f32,
-        (width, height, is_borrowed): (f32, Option<f32>, bool),
-        flow: &Flow,
-    ) -> LaidOut {
-        let mut space = block_space(block, parent, (width, height), true);
-        space.is_borrowed = is_borrowed;
-        let (rtl, align) = (space.rtl, space.align);
+    fn beside_floats(&self, block: &BoxNode, mut space: Space, top: &mut f32, flow: &Flow) -> LaidOut {
+        let Space { width, height, rtl, align, .. } = space;
         let style = &block.style;
         if flow.ends(*top).iter().all(|end| *end <= 0.0) {
             let mut laid = self.block(block, space);
@@ -1186,13 +1354,17 @@ impl Layout<'_> {
         let horizontal = inset.left + inset.right;
         let stretches = match style.width {
             Size::Auto => block.replaced.is_none() || space.sizing == Sizing::Fill,
-            Size::Stretch => true,
+            Size::Stretch => block.replaced.is_none(),
             _ => false,
         };
+        let is_limited = [&style.width, &style.min_width, &style.max_width].contains(&&Size::Stretch);
         let needed = match stretches {
             true => self.within_box(block, (width, height), || self.intrinsic(block, Intrinsic::Min)),
+            // What is left when `stretch` has no room.
+            false if is_limited => self.content_width(block, (width, height), 0.0, space.sizing),
             false => self.content_width(block, (width, height), width, space.sizing),
         };
+        let stretches = stretches || is_limited;
         // The floats further down only matter once the height is known. Trying
         // again is limited, as every box inside may want to do the same.
         let depth = self.retries.get();
@@ -1320,7 +1492,7 @@ impl Layout<'_> {
         let emptied = node.replaced.is_none() && !is_turned && node.style.containment(false).width;
         let alone = |measure: &dyn Fn() -> f32| self.within(None, false, measure);
         let width = match (&node.content, node.replaced) {
-            _ if emptied => node.style.contain_intrinsic[0].unwrap_or_else(|| match &node.content {
+            _ if emptied => node.style.emptied_size(0).unwrap_or_else(|| match &node.content {
                 BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
                 _ => 0.0,
             }),
@@ -1394,6 +1566,10 @@ impl Layout<'_> {
             Some(own) => self.columns_intrinsic(own, &node.style, width, intrinsic),
             None => width,
         };
+        let width = match node.legend.as_deref().filter(|_| !emptied) {
+            Some(legend) => width.max(self.outer_intrinsic(legend, intrinsic)),
+            None => width,
+        };
         cached.set(Some(Known { width, height: self.relied.get().then_some(height) }));
         self.relied.set(relied || self.relied.get());
         width
@@ -1458,7 +1634,7 @@ impl Layout<'_> {
         }
         let inset = inset(style, width);
         let specified = |size: &Size| match (size, height) {
-            (Size::Stretch, Some(height)) => Some(stretched(style, width, height, &inset)),
+            (Size::Stretch, Some(height)) => Some(stretched(style, width, height, &inset, [false; 2])),
             _ => content_size(size, height, inset.top + inset.bottom, style),
         };
         let own = if fills { specified(&Size::Stretch) } else { specified(&style.height) };
@@ -1616,9 +1792,22 @@ fn is_in_flow(block: &BoxNode) -> bool {
     !block.style.position.leaves_flow() && block.style.float == Float::None
 }
 
+/// Whether a block is only there for the boxes of empty elements in it.
+fn is_empty_line(block: &BoxNode) -> bool {
+    let is_aside = |item: &InlineItem| matches!(item, InlineItem::OutOfFlow(_) | InlineItem::Float(_));
+    block.is_anonymous()
+        && matches!(&block.content, BoxContent::Inlines(items)
+            if !makes_line(items) && !items.iter().any(is_aside))
+}
+
 /// Whether a block takes part in deciding where clamped content ends.
 fn shows(block: &BoxNode) -> bool {
-    let nothing = matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty());
+    let nothing = match &block.content {
+        BoxContent::Blocks(blocks) => {
+            blocks.iter().all(|block| is_empty_line(block)) && block.legend.is_none()
+        }
+        _ => is_empty_line(block),
+    };
     is_in_flow(block)
         && (!nothing
             || block.control.is_some()

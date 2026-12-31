@@ -30,6 +30,11 @@ pub fn one_or_many(cx: &mut Cx, value: Value) -> JsResult<Result<Name, Vec<Name>
 /// A sorted list of names: <https://w3c.github.io/IndexedDB/#sorted-name-list>
 pub fn list(cx: &mut Cx, mut names: Vec<Name>) -> JsResult {
     names.sort_unstable();
+    in_order(cx, names)
+}
+
+/// A list of names that stay as they are.
+pub fn in_order(cx: &mut Cx, names: Vec<Name>) -> JsResult {
     cx.create("DOMStringList", Names(names))
 }
 

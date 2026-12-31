@@ -259,7 +259,10 @@ fn reach(fragment: &Fragment, area: Rect, [x, y]: [f32; 2]) -> Rect {
     let padding = style.padding.map(|side| side.resolve(width));
     let mut all = [area.x, area.y, area.x + area.width, area.y + area.height];
     for child in &fragment.children {
-        if child.style.position.leaves_flow() || matches!(child.content, FragmentContent::OutOfFlow(_)) {
+        if child.style.position.leaves_flow()
+            || matches!(child.content, FragmentContent::OutOfFlow(_))
+            || fragment.is_legend(child)
+        {
             continue;
         }
         let rect = child.rect.translate(x, y);
@@ -433,6 +436,16 @@ impl Layout<'_> {
             (whole, split) = (Some(split[own].area()), &split[own + 1..]);
             is_part = true;
         }
+        // The room that a fieldset makes for its legend is like a border to all
+        // but the legend.
+        let mut beside = fragment.cut.as_deref().filter(|cut| cut.legend.is_some()).map(|cut| {
+            let mut beside = around;
+            if fragment.style.contains_absolute() {
+                let area = inside_of(fragment.rect, cut.whole.border).translate(x, y);
+                beside.contain((area, area), fragment, fragment.style.writing == around.writing);
+            }
+            beside
+        });
         if fragment.is_box() && fragment.style.contains_absolute() {
             let area = whole.unwrap_or_else(|| padding_box(fragment).translate(x, y));
             let is_asked = self.anchors.is_known() && fragment.scrolling.is_some();
@@ -446,6 +459,7 @@ impl Layout<'_> {
         let mut corner = [rect.x, rect.y];
         if fragment.style.writing != around.writing && !fragment.children.is_empty() {
             around = around.turned(rect, fragment.style.writing);
+            beside = beside.map(|beside| beside.turned(rect, fragment.style.writing));
             corner = [0.0; 2];
         }
         if fragment.children.summary().is_open {
@@ -475,8 +489,13 @@ impl Layout<'_> {
                 Self::find_split(&fragment.children, corner, fragment.style.rtl, &mut found);
             }
             let split = if is_part { split } else { &found };
+            let legend = fragment.legend().and_then(|legend| legend.node);
             fragment.children.edit(|children| {
-                children.iter_mut().for_each(|child| self.settle_in(child, corner, around, split));
+                for child in children {
+                    let is_legend = legend.is_some() && child.node == legend;
+                    let around = beside.filter(|_| is_legend).unwrap_or(around);
+                    self.settle_in(child, corner, around, split);
+                }
             });
         }
     }
@@ -503,18 +522,22 @@ impl Layout<'_> {
         let (horizontal, vertical) = (inset.left + inset.right, inset.top + inset.bottom);
 
         // Without either, the box can reach from its own place to the edge.
-        let taken = match (left, right) {
-            (None, None) => match align[0] {
-                0.0 => place.x - containing.x,
-                1.0 => containing.x + width - place.x - place.width,
-                _ => {
-                    // As far as it goes to both sides.
-                    let middle = place.x + place.width / 2.0 - containing.x;
-                    (width - 2.0 * middle.min(width - middle)).max(0.0)
-                }
-            },
-            _ => left.unwrap_or(0.0) + right.unwrap_or(0.0),
+        let taken = |[start, end]: [Option<f32>; 2], [at, length]: [f32; 2], room: f32, align: f32| {
+            match (start, end) {
+                (None, None) => match align {
+                    0.0 => at,
+                    1.0 => room - at - length,
+                    _ => {
+                        // As far as it goes to both sides.
+                        let middle = at + length / 2.0;
+                        (room - 2.0 * middle.min(room - middle)).max(0.0)
+                    }
+                },
+                _ => start.unwrap_or(0.0) + end.unwrap_or(0.0),
+            }
         };
+        let above = taken([top, bottom], [place.y - containing.y, place.height], height, align[1]);
+        let taken = taken([left, right], [place.x - containing.x, place.width], width, align[0]);
         let given = width - taken - margin.left - margin.right - horizontal;
         let [across, down] = containing_block.alignment(style, writing);
         let is_usual = |place: Place| matches!(place, Place::Auto | Place::Normal);
@@ -526,11 +549,9 @@ impl Layout<'_> {
             Place::Stretch => Sizing::Fill,
             _ => Sizing::ShrinkToFit,
         };
+        let without = |ends: f32| (height - ends - margin.top - margin.bottom - vertical).max(0.0);
         let size = |size: &Size| match size {
-            Size::Stretch => Some(height).map(|height| {
-                let ends = top.unwrap_or(0.0) + bottom.unwrap_or(0.0);
-                (height - ends - margin.top - margin.bottom - vertical).max(0.0)
-            }),
+            Size::Stretch => Some(without(above)),
             size => content_size(size, Some(height), vertical, style),
         };
         let clamp = |content: f32| {
@@ -553,7 +574,7 @@ impl Layout<'_> {
         let by_basis = |size: &Size| matches!(size, Size::Fixed(size) if size.has_percentage());
         let room = match style.height == Size::Auto && node.across().is_some() {
             true if !by_basis(&style.min_height) && !by_basis(&style.max_height) => {
-                size(&Size::Stretch).map_or(height, |content| content + vertical)
+                without(top.unwrap_or(0.0) + bottom.unwrap_or(0.0)) + vertical
             }
             _ => height,
         };
@@ -786,7 +807,10 @@ impl Line<'_> {
 }
 
 fn padding_box(fragment: &Fragment) -> Rect {
-    let (rect, border) = (fragment.rect, fragment.border);
+    inside_of(fragment.rect, fragment.border)
+}
+
+fn inside_of(rect: Rect, border: Edges<f32>) -> Rect {
     Rect {
         x: rect.x + border.left,
         y: rect.y + border.top,

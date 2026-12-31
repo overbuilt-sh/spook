@@ -82,7 +82,7 @@ impl Painter {
                 let mask = self.clips.last().and_then(|clip| clip.mask.as_ref());
                 let paint = PixmapPaint { blend_mode, ..PixmapPaint::default() };
                 let below = &mut self.layers.last_mut()?.0;
-                below.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), mask);
+                crate::effects::blend::draw(&mut below.as_mut(), &layer, [0, 0], &paint, mask);
             }
             Step::Ungroup => {}
         }

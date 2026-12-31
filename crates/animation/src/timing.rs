@@ -15,6 +15,8 @@ pub struct Timing {
     pub duration: f64,
     pub direction: Direction,
     pub easing: Easing,
+    /// Whether `duration` is only there for want of another one.
+    pub is_auto: bool,
 }
 
 impl Default for Timing {
@@ -28,6 +30,7 @@ impl Default for Timing {
             duration: 0.0,
             direction: Direction::Normal,
             easing: Easing::Linear,
+            is_auto: false,
         }
     }
 }
@@ -68,14 +71,38 @@ impl Timing {
         [self.delay.min(end).max(0.0), (self.delay + self.active_duration()).min(end).max(0.0)]
     }
 
+    /// The same for something that has only so much room, whatever that is
+    /// counted in:
+    /// <https://drafts.csswg.org/web-animations-2/#normalize-specified-timing>
+    pub fn fit(&self, room: f64) -> Self {
+        let whole = self.end();
+        let mut own = self.clone();
+        if self.is_auto || whole.is_infinite() {
+            let has_iterations = self.iterations > 0.0 && self.iterations.is_finite();
+            (own.delay, own.end_delay) = (0.0, 0.0);
+            own.duration = if has_iterations { room / self.iterations } else { 0.0 };
+        } else {
+            let scale = if whole > 0.0 { room / whole } else { 0.0 };
+            (own.delay, own.end_delay) = (self.delay * scale, self.end_delay * scale);
+            own.duration *= scale;
+        }
+        own
+    }
+
     /// `time` is that of the animation, which may run backwards.
     pub fn at(&self, time: Option<f64>, is_backwards: bool) -> Moment {
+        self.at_edge(time, is_backwards, false)
+    }
+
+    /// The same if there may be no time beyond this one, so that the last moment
+    /// `is_included`.
+    pub fn at_edge(&self, time: Option<f64>, is_backwards: bool, is_included: bool) -> Moment {
         let nothing = |phase| Moment { phase, progress: None, iteration: None, is_before: false };
         let Some(time) = time else { return nothing(Phase::Idle) };
         let [start, end] = self.bounds();
-        let phase = if time < start || is_backwards && time == start {
+        let phase = if time < start || is_backwards && time == start && !is_included {
             Phase::Before
-        } else if time > end || !is_backwards && time == end {
+        } else if time > end || !is_backwards && time == end && !is_included {
             Phase::After
         } else {
             Phase::Active

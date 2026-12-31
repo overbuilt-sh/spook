@@ -2,13 +2,16 @@
 //! <https://drafts.css-houdini.org/css-typed-om-1/#the-stylepropertymap>
 
 use super::numeric::{UnitValue, numeric_of, numeric_type};
-use super::value::{is_image_property, is_list_valued, property_argument, reify};
+use super::value::{
+    computes_to_several, is_grid_line, is_image_property, is_list_valued, new_opaque, property_argument,
+    reify,
+};
 use super::{opaque_property, style_value_text};
 use crate::cssom::declaration::Declaration;
 use crate::webidl::Member::{Get, IterableAt, Method};
 use crate::webidl::{Cx, Interface, interface};
 use spook_css::typed::{MAX_COMPONENTS, is_position_property, specified_value};
-use spook_css::{NumericType, UnparsedPart, parse_unparsed};
+use spook_css::{UnparsedPart, parse_unparsed};
 use spook_js::{FastSet, JsResult, Value};
 
 /// The StylePropertyMap of an element's inline style, cached on the element.
@@ -37,7 +40,7 @@ fn declaration(cx: &mut Cx) -> JsResult<std::rc::Rc<Declaration>> {
     cx.state::<Declaration>()
 }
 
-fn is_wide_keyword(text: &str) -> bool {
+pub(super) fn is_wide_keyword(text: &str) -> bool {
     matches!(
         text.trim().to_ascii_lowercase().as_str(),
         "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule"
@@ -55,7 +58,11 @@ fn has_variable(cx: &mut Cx, text: &str) -> JsResult<bool> {
 }
 
 fn get_values(cx: &mut Cx, property: &str, all: bool) -> JsResult<Vec<Value>> {
-    let Some(text) = declaration(cx)?.map_value(cx, property) else { return Ok(Vec::new()) };
+    let decl = declaration(cx)?;
+    let Some(text) = decl.map_value(cx, property) else { return Ok(Vec::new()) };
+    if decl.is_computed() && computes_to_several(property) {
+        return Ok(vec![new_opaque(cx, &text, Some(property))?]);
+    }
     reify(cx, property, &text, all)
 }
 
@@ -118,6 +125,9 @@ fn input_from(cx: &mut Cx, property: &str, arg: Value, in_list: bool) -> JsResul
         {
             return cx.type_error("A coordinate must be a length or percentage");
         }
+        if is_grid_line(property) && numeric_of(cx, arg).is_some() {
+            return cx.type_error("A grid line cannot be a typed number");
+        }
         if let Some(associated) = opaque_property(cx, arg)
             && associated != property
         {
@@ -152,13 +162,9 @@ fn input_from(cx: &mut Cx, property: &str, arg: Value, in_list: bool) -> JsResul
     }
     let normalized = match specified_value(property, &text) {
         Some(value) => value,
-        // A negative typed length can be outside a property's literal
-        // range. A calculation still has to match the property's grammar.
-        None if cx.state_of::<UnitValue>(arg).is_some_and(|unit| {
-            unit.value.get() < 0.0
-                && NumericType::from_unit(&unit.unit).is_some_and(|kind| kind.matches_length_percentage())
-        }) =>
-        {
+        // A typed number can be outside a property's literal range or not be
+        // whole. A calculation still has to match the property's grammar.
+        None if cx.state_of::<UnitValue>(arg).is_some() => {
             let Some(value) = specified_value(property, &format!("calc({text})")) else {
                 return cx.type_error("The unit is not valid for this property");
             };
@@ -174,9 +180,7 @@ fn input_from(cx: &mut Cx, property: &str, arg: Value, in_list: bool) -> JsResul
     Ok(normalized)
 }
 
-fn separator(property: &str) -> &'static str {
-    if matches!(property, "filter" | "backdrop-filter") { " " } else { ", " }
-}
+const SEPARATOR: &str = ", ";
 
 fn set(cx: &mut Cx) -> JsResult {
     write(cx, false)
@@ -200,12 +204,11 @@ fn write(cx: &mut Cx, append: bool) -> JsResult {
     if count > MAX_COMPONENTS {
         return cx.vm.throw_range("Too many CSS values");
     }
-    let separator = separator(&property);
     let mut text = String::new();
     for index in 1..cx.arg_count() {
         let value = input_from(cx, &property, cx.arg(index), in_list)?;
         if index > 1 {
-            text.push_str(separator);
+            text.push_str(SEPARATOR);
         }
         if text.len() + value.len() > super::MAX_TEXT_BYTES {
             return cx.vm.throw_range("The CSS value is too large");
@@ -218,10 +221,10 @@ fn write(cx: &mut Cx, append: bool) -> JsResult {
         if is_wide_keyword(&old) || has_variable(cx, &old)? {
             return cx.type_error("Cannot append to a variable or CSS-wide keyword");
         }
-        if old.len() + separator.len() + text.len() > super::MAX_TEXT_BYTES {
+        if old.len() + SEPARATOR.len() + text.len() > super::MAX_TEXT_BYTES {
             return cx.vm.throw_range("The CSS value is too large");
         }
-        text = format!("{old}{separator}{text}");
+        text = format!("{old}{SEPARATOR}{text}");
     }
     if in_list && specified_value(&property, &text).is_none() {
         return cx.type_error("The values are not valid for this property");

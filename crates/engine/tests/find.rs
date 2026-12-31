@@ -73,3 +73,24 @@ fn finds_follow_the_page() {
     assert_eq!(page.found(), Finding::default());
     assert_eq!(page.find_next(true), Finding::default());
 }
+
+#[test]
+fn finds_open_what_hides_them_until_then() {
+    let mut page = page(
+        "<details id=a><summary>One</summary>An apple</details>\
+         <div id=b hidden=until-found>Ap<b>ple</b> <details><p id=c>apple</p></details></div>\
+         <p hidden>apple</p><div style='content-visibility:hidden'>apple</div>\
+         <p>Apple</p>\
+         <script>log = []; onbeforematch = e => log.push(e.target.id)</script>",
+    );
+    let state = "[a.open, b.hidden, c.parentNode.open, log].join()";
+    let expected =
+        ["true,until-found,false,", "true,false,false,b", "true,false,true,b", "true,false,true,b"];
+    let mut found = page.find("apple");
+    for (index, expected) in expected.into_iter().enumerate() {
+        assert_eq!(found, Finding { place: index + 1, count: 4 });
+        assert_eq!(page.evaluate(state).as_deref(), Ok(expected));
+        found = page.find_next(true);
+    }
+    assert_eq!(found, Finding { place: 1, count: 4 });
+}

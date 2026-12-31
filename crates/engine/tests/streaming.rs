@@ -1740,6 +1740,36 @@ fn a_short_html_prefix_can_declare_its_encoding_before_eof() {
 }
 
 #[test]
+fn a_page_without_an_encoding_shows_before_its_head_ends() {
+    let server = serve_as("text/html", "");
+    let start: &str = Box::leak(format!("<script>ran = 1</script>{}", " ".repeat(1024)).into_boxed_str());
+    let end = "<meta charset=utf-8><body><a href='?é'>café</a>";
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server.page.send(start).unwrap();
+    // Nothing else comes until this ran.
+    wait_for(&mut page, |page| run(page, "self.ran") == "1");
+    assert_eq!(run(&mut page, "document.characterSet"), "windows-1252");
+    server.page.send(end).unwrap();
+    let text = "document.body && document.body.textContent";
+    wait_for(&mut page, |page| run(page, text) == "café");
+    assert_eq!(run(&mut page, "document.characterSet + document.links[0].search"), "UTF-8?%C3%A9");
+    server.page.send("").unwrap();
+
+    let server = serve_as("text/html", "");
+    let mut page = with_frame(&server, "/", "");
+    server.page.send(start).unwrap();
+    wait_for(&mut page, |page| run(page, "f.contentWindow.ran") == "1");
+    // Without anything else, it has the encoding of the page around it.
+    assert_eq!(run(&mut page, "f.contentDocument.characterSet"), "UTF-8");
+    server.page.send("<meta charset=koi8-r><body><a href='?é'>é</a>").unwrap();
+    let text = "f.contentDocument.body && f.contentDocument.body.textContent";
+    wait_for(&mut page, |page| run(page, text) == "ц╘");
+    let state = "f.contentDocument.characterSet + f.contentDocument.links[0].search";
+    assert_eq!(run(&mut page, state), "KOI8-R?%C3%A9");
+}
+
+#[test]
 fn stopping_the_parser_discards_buffered_and_future_markup() {
     let server = serve("");
     let mut page = Page::new(100.0, 100.0);
@@ -1829,6 +1859,71 @@ fn what_a_page_needs_is_asked_for_ahead() {
     for path in ["/a.js", "/b.js", "/c.png"] {
         assert_eq!(server.seen.lock().unwrap().iter().filter(|seen| *seen == path).count(), 1, "{path}");
     }
+}
+
+#[track_caller]
+fn assert_seen_once(server: &Server, paths: &[&str]) {
+    let seen = server.seen.lock().unwrap();
+    for path in paths {
+        assert_eq!(seen.iter().filter(|seen| seen == path).count(), 1, "{path} in {seen:?}");
+    }
+}
+
+#[test]
+fn what_scripts_write_is_asked_for_ahead() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    let html = r#"<!doctype html><script>document.write(`<script src=/slow.js><\/script>
+        <script src=/a.js><\/script><link rel=stylesheet href=/b.css><img src=/c.png>
+        <svg><image href=/d.png /><script href=/e.js><\/script><script src=/no-1.js><\/script></svg>
+        <video poster=/f.png></video><template><img src=/no-2.png></template>
+        <noscript><img src=/no-3.png></noscript>`)</script><p>end"#;
+    page.load_html(html, Some(server.url.join("parent").unwrap()));
+    let wanted = ["/a.js", "/b.css", "/c.png", "/d.png", "/e.js", "/f.png"];
+    wait_for(&mut page, |_| wanted.iter().all(|path| server.has_seen(path)));
+    // The parser still waits for the first script.
+    assert_eq!(run(&mut page, "String(document.querySelector('p'))"), "null");
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    assert_eq!(run(&mut page, "ran"), "2");
+    assert_seen_once(&server, &wanted);
+    assert!(!["/no-1.js", "/no-2.png", "/no-3.png"].iter().any(|path| server.has_seen(path)));
+}
+
+#[test]
+fn what_scripts_write_is_not_asked_for_against_a_policy() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    let html = r#"<!doctype html><meta http-equiv=Content-Security-Policy content="img-src 'none'">
+        <script>document.write(`<script src=/slow.js><\/script><img src=/a.png><script src=/b.js><\/script>`)
+        </script><p>end"#;
+    page.load_html(html, Some(server.url.join("parent").unwrap()));
+    wait_for(&mut page, |_| server.has_seen("/b.js"));
+    assert_eq!(run(&mut page, "String(document.querySelector('p'))"), "null");
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    assert_seen_once(&server, &["/slow.js", "/b.js"]);
+    assert!(!server.has_seen("/a.png"));
+}
+
+#[test]
+fn what_a_frame_needs_is_asked_for_ahead() {
+    let server = serve("");
+    let mut page = with_frame(&server, "/", "");
+    server
+        .page
+        .send(
+            "<!doctype html><base href=/deep/><script src=/slow.js></script><script src=a.js></script>\
+             <div><template shadowrootmode=open><img src=b.png></template></div>\
+             <template><img src=no.png></template>",
+        )
+        .unwrap();
+    wait_for(&mut page, |_| server.has_seen("/deep/a.js") && server.has_seen("/deep/b.png"));
+    assert_eq!(run(&mut page, "String(f.contentDocument.querySelector('div'))"), "null");
+    server.page.send("<script src=c.js></script>").unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "loads") == "1");
+    assert_eq!(run(&mut page, "f.contentWindow.ran"), "2");
+    assert_seen_once(&server, &["/slow.js", "/deep/a.js", "/deep/b.png", "/deep/c.js"]);
+    assert!(!server.has_seen("/deep/no.png"));
 }
 
 #[test]

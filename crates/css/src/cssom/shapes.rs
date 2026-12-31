@@ -1,11 +1,13 @@
 //! Basic shapes as scripts see them:
 //! <https://drafts.csswg.org/css-shapes/#basic-shape-serialization>
 
+use super::gradients::degrees;
 use super::layers::{pieces_of, position, positive};
 use super::{four, number, quoted, two, write_tokens};
 use crate::syntax::{Cursor, Token};
 use crate::values::LengthPercentage;
 use crate::values::path;
+use crate::values::route::{Facing, RaySize, Route, RouteBox, Way};
 use crate::values::shape::{Argument, BasicShape, ClipPath, Radius, ShapeBox};
 
 type Shape = BasicShape<LengthPercentage>;
@@ -37,6 +39,57 @@ pub fn text(clip: &ClipPath<LengthPercentage>, usual: ShapeBox) -> String {
         Some(shape) if clip.area == usual => basic(shape),
         Some(shape) => format!("{} {area}", basic(shape)),
     }
+}
+
+/// `offset-path`.
+pub fn route(route: &Route<LengthPercentage>) -> String {
+    let area = route.area.unwrap_or(RouteBox::Border);
+    let way = match &route.way {
+        Way::Ray(ray) => {
+            let mut parts = vec![degrees(ray.angle)];
+            parts.extend((ray.size != RaySize::ClosestSide).then(|| ray.size.name().to_owned()));
+            parts.extend(ray.contain.then(|| "contain".to_owned()));
+            parts.extend(ray.at.as_ref().map(|[x, y]| format!("at {} {}", length(x), length(y))));
+            format!("ray({})", parts.join(" "))
+        }
+        Way::Outline(ClipPath { shape: None, url: None, .. }) => return area.name().to_owned(),
+        Way::Outline(shape) => text(shape, ShapeBox::Border),
+    };
+    if area == RouteBox::Border { way } else { format!("{way} {}", area.name()) }
+}
+
+/// `offset-rotate`.
+pub fn facing(facing: Facing) -> String {
+    match facing {
+        Facing { follows: true, angle: 0.0 } => "auto".to_owned(),
+        Facing { follows: true, angle } => format!("auto {}", degrees(angle)),
+        Facing { follows: false, angle } => degrees(angle),
+    }
+}
+
+/// The arguments of `ray()` in their usual order.
+fn ray(words: &[&str]) -> String {
+    let is_angle = |word: &str| {
+        let word = word.trim_end_matches(')').to_ascii_lowercase();
+        ["deg", "rad", "turn"].iter().any(|unit| word.ends_with(unit))
+    };
+    let (mut angle, mut size, mut contain, mut at) = (None, None, None, Vec::new());
+    let mut is_place = false;
+    for word in words {
+        match *word {
+            "contain" => (contain, is_place) = (Some("contain".to_owned()), false),
+            "sides" | "closest-side" | "closest-corner" | "farthest-side" | "farthest-corner" => {
+                size = Some(*word).filter(|size| *size != "closest-side").map(str::to_owned);
+                is_place = false;
+            }
+            "at" => is_place = true,
+            word if is_angle(word) => (angle, is_place) = (Some(word.to_owned()), false),
+            word if is_place => at.push(word),
+            _ => {}
+        }
+    }
+    let at = position(&at).map(|at| format!("at {at}"));
+    [angle, size, contain, at].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 fn basic(shape: &Shape) -> String {
@@ -174,6 +227,7 @@ fn arguments(name: &str, body: Cursor) -> String {
     let Some(first) = items.first() else { return String::new() };
     match name {
         "inset" | "rect" | "xywh" => inset(first, name == "inset"),
+        "ray" => ray(first),
         "circle" | "ellipse" => {
             let (radii, at) =
                 first.split_at(first.iter().position(|word| *word == "at").unwrap_or(first.len()));

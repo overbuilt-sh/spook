@@ -295,7 +295,7 @@ impl Component {
         };
         let list = match cursor.peek() {
             Some(Token::Delim('+')) => Some(Separator::Space),
-            Some(Token::Hash(_)) => return None,
+            Some(Token::Hash(..)) => return None,
             Some(Token::Delim('#')) => Some(Separator::Comma),
             _ => None,
         };
@@ -363,12 +363,12 @@ impl Kind {
                 _ => false,
             },
             Self::Length => Length::without_percentages(&mut cursor).is_some() && cursor.is_empty(),
-            Self::LengthPercentage => is_one_of("text-indent"),
+            Self::LengthPercentage => is_one_of("offset-distance"),
             Self::Number => number(&mut cursor).is_some() && cursor.is_empty(),
             Self::Percentage => match tokens {
                 [Token::Percentage(_)] => true,
                 [Token::Function(_), ..] => {
-                    is_one_of("text-indent")
+                    is_one_of("offset-distance")
                         && tokens.iter().any(|token| matches!(token, Token::Percentage(_)))
                 }
                 _ => false,

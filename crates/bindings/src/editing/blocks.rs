@@ -213,6 +213,11 @@ impl Editor<'_, '_> {
             }
         } else {
             let Some(outer) = self.parent(owner).filter(|n| self.is(*n, LISTS)) else { return false };
+            // What comes after the list in its item has to stay after it, so
+            // that item is split.
+            if std::iter::successors(self.next(list), |n| self.next(*n)).any(|n| !blank(n)) {
+                return false;
+            }
             if !self.in_same_host(first, outer) || !self.is_editable(list) {
                 return true;
             }

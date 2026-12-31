@@ -8,7 +8,6 @@
 
 mod align;
 mod anchors;
-mod bidi;
 mod block;
 mod boxes;
 mod breaks;
@@ -29,23 +28,28 @@ mod math;
 pub mod outlines;
 pub mod pages;
 mod position;
+mod quotes;
 mod replaced;
 mod reuse;
+pub mod route;
 mod shapes;
+mod space;
 mod table;
+pub mod track;
 mod turn;
 
 pub use anchors::{Known, Remembered, Scrolls, has_room};
-pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{
-    Anchored, Clip, Cut, Emphasis, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, Summary,
-    TextLine, TextLines,
+    Anchored, Clip, Cut, Emphasis, Fragment, FragmentContent, Fragments, Origin, OverBorder, Painted, Rect,
+    Summary, TextLine, TextLines,
 };
 pub use generated::{Part, Spoken, spoken};
 pub use inline::{highlight_lines, transform::push as push_transformed};
 pub use replaced::{Natural, svg_size};
 pub use reuse::{Boxes, Pending};
+use spook_text::bidi;
+pub use spook_text::bidi::{is_mixed, letter_levels, visual_order};
 pub use table::Segment;
 
 use spook_css::anchor::Flow;
@@ -217,6 +221,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         stretch: Default::default(),
         measuring: Default::default(),
         trims: Default::default(),
+        keeps_long_lines: Default::default(),
         basis: Default::default(),
         relied: Default::default(),
         quirks,
@@ -259,6 +264,8 @@ pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> Layo
     if has_vertical {
         turn::upright(&mut root, writing, [page.width, page.height]);
     }
+    route::note(&mut root, window, document);
+    space::note(&mut root);
     let bottom = if writing.is_vertical() { 0.0 } else { bottom };
     let end = position::end(&root, 0.0, 0.0, position::Reach::default());
     let height = bottom.max(end).max(viewport.height);

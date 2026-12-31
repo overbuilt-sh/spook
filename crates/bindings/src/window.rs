@@ -4,13 +4,14 @@ use crate::animations::Objects;
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::{events, range};
-use crate::embedder::{Dialog, Embedder, Entry, Past, Policies, Request, State};
+use crate::embedder::{Dialog, Embedder, Entry, Kind, Past, Policies, Request, State};
 use crate::fetch;
 use crate::fetch::blob::Owner;
 use crate::fetch::streaming;
 use crate::html::feed::Input;
 use crate::html::loads::Loads;
-use crate::html::navigable::{self, Navigable};
+use crate::html::markup::Markup;
+use crate::html::navigable::{self, Navigable, Shape};
 use crate::html::overlays::close_watcher::Manager;
 use crate::html::refresh::{self, Refresh};
 use crate::html::reporting::Reports;
@@ -27,10 +28,10 @@ use crate::html::{
 use crate::html::{permissions, policy};
 use crate::performance::Timeline;
 use crate::service_workers::{self, Reserved, Services};
-use crate::webidl::Member::{self, Attr, Get, Method, Secure};
-use crate::webidl::{Cx, Interface, Platform, interface, world_of};
+use crate::webidl::Member::{self, Attr, Get, Method, Secure, Unforgeable};
+use crate::webidl::{self, Cx, Interface, Platform, interface, world_of};
 use crate::world::{MAX_STOPS, World};
-use spook_dom::{Namespace, NodeId};
+use spook_dom::{Document, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use spook_net::policies::isolation::Opener;
@@ -61,6 +62,9 @@ pub struct Window {
     /// Whether everything in its group of windows agreed to be there:
     /// <https://html.spec.whatwg.org/multipage/document-sequences.html#cross-origin-isolation-mode>
     pub is_isolated: bool,
+    /// Whether only windows of its own origin are in its agent cluster:
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#is-origin-keyed>
+    pub is_keyed: bool,
     /// The address that the document had at first:
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-creation-url>
     pub address: Url,
@@ -69,10 +73,16 @@ pub struct Window {
     pub is_closed: Cell<bool>,
     /// Visible transitions whose listeners can still change autoplay eligibility.
     pub pending_visibility: Cell<usize>,
+    /// Since when scripts change its history a lot, and how often they did.
+    pub history_calls: Cell<(Option<Instant>, u32)>,
     /// How often its scripts had to be stopped, as they took too long.
     pub stops: Cell<u32>,
     /// Whether it was told that its document goes away.
     pub is_leaving: Cell<bool>,
+    /// Whether nobody sees it because its document went away, for good or not.
+    is_put_away: Cell<bool>,
+    /// Whether it is being asked if it may be left.
+    is_asked: Cell<bool>,
     /// See [`session::next_serial`].
     pub serial: u64,
     pub navigation: navigation::Api,
@@ -107,6 +117,8 @@ pub struct Window {
     pub services: Services,
     /// Prototypes of iterators by interface, and others that are made once.
     pub iterators: RefCell<HashMap<u16, ObjectId>>,
+    /// The functions of unforgeable members by interface.
+    pub unforgeable: RefCell<HashMap<u16, Rc<[webidl::Own]>>>,
     /// What it got for windows of other origins: whose, its name and value.
     pub elsewhere: RefCell<Vec<(ObjectId, &'static str, Value)>>,
     /// The bytes of its requests that may outlive it and have no answer yet.
@@ -132,6 +144,26 @@ impl Window {
     /// Whether its scripts get no more turns.
     pub fn is_stopped(&self) -> bool {
         self.stops.get() >= MAX_STOPS
+    }
+
+    /// Whether its scripts hear that it goes away, or may do so:
+    /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-counter>
+    pub fn is_unloading(&self) -> bool {
+        self.is_leaving.get() || self.is_asked.get()
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#visibility-state>
+    pub fn is_hidden(&self) -> bool {
+        self.is_put_away.get() || self.view.is_hidden()
+    }
+
+    /// Its document goes away, or comes back. It hears of that unless nobody
+    /// saw it anyway:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#update-the-visibility-state>
+    pub fn put_away(&self, cx: &mut Cx, is_away: bool) {
+        if self.is_put_away.replace(is_away) != is_away && !self.view.is_hidden() {
+            events::fire_at(cx, self.document.get(), "visibilitychange", true, false);
+        }
     }
 
     /// The time that its scripts have: `performance.now()`.
@@ -185,6 +217,7 @@ impl Window {
         self.services.trace(tracer);
         self.loads.trace(tracer);
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
+        self.unforgeable.borrow().values().flat_map(|own| own.iter()).for_each(|own| own.trace(tracer));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
         let world = &self.platform.world;
         world.watchers.trace_queries(self.realm, tracer);
@@ -210,6 +243,20 @@ impl Window {
                 false
             }
         }
+    }
+
+    /// Gives a window that a script opened the size that it asked for.
+    pub fn take_shape(&self, shape: Shape) {
+        if shape.size.iter().any(Option::is_some) {
+            let usual = self.view.viewport();
+            self.view.resize([0, 1].map(|axis| shape.size[axis].unwrap_or(usual[axis])));
+        }
+    }
+
+    /// Tells the page about its size, even if that stays the same.
+    pub fn expect_resize(&self) {
+        let (_, scroll, scale, preferences) = self.view_state();
+        self.seen.set(Some(([0.0; 2], scroll, scale, preferences)));
     }
 
     /// Changes count from now on, if not before.
@@ -246,6 +293,8 @@ pub struct DocumentInfo {
     pub content_type: RefCell<String>,
     pub last_modified: RefCell<String>,
     pub ready: Cell<ReadyState>,
+    /// What `document.write` adds to while no window shows the document.
+    pub stream: RefCell<Option<Box<spook_html::Parser>>>,
     pub refresh: RefCell<Refresh>,
     /// The native field representing the document selection, if any.
     pub field_selection: RefCell<Option<range::FieldSelection>>,
@@ -267,6 +316,7 @@ impl Default for DocumentInfo {
             content_type: RefCell::new("text/html".to_owned()),
             last_modified: RefCell::new("01/01/1970 00:00:00".to_owned()),
             ready: Cell::default(),
+            stream: RefCell::default(),
             refresh: RefCell::default(),
             field_selection: RefCell::default(),
             state: RefCell::default(),
@@ -311,6 +361,8 @@ pub struct Origin {
     pub last_modified: Option<String>,
     /// What a header says about going elsewhere.
     pub refresh: Option<String>,
+    /// The language that a header names.
+    pub language: Option<String>,
     /// See [`crate::next_serial`].
     pub serial: u64,
     pub coming: Coming,
@@ -327,6 +379,7 @@ pub struct Origin {
 pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
     let document = world.document.borrow().root();
     let is_xml = files::is_xml(&origin.content_type);
+    let needs_doctype = Markup::needs_doctype(&origin.content_type, &origin.url);
     vm.task(|vm| {
         let name = world.embedder.own_tab().map(|tab| tab.name()).unwrap_or_default();
         let opener = world.embedder.known_tabs().0.map(|tab| tabs::navigable(vm, world, &tab));
@@ -351,6 +404,11 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
             if feed.is_some() {
                 parser.keep_open();
             }
+            if !needs_doctype {
+                parser.needs_no_doctype();
+            }
+            // Whoever loaded the page has looked at it on the way.
+            parser.set_known();
             AnyParser::Html(Box::new(parser))
         };
         window.scripts.feed.replace(feed);
@@ -363,6 +421,9 @@ pub struct Standing {
     pub origin: url::Origin,
     pub is_secure: bool,
     pub is_isolated: bool,
+    /// Whether only windows of its own origin are in its agent cluster:
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#is-origin-keyed>
+    pub is_keyed: bool,
     /// What service workers know it as already.
     pub reserved: Option<Arc<Reserved>>,
 }
@@ -377,7 +438,7 @@ pub fn open_for_worker(
     policies: Arc<Policies>,
     standing: Standing,
 ) -> Rc<Window> {
-    let Standing { origin, is_secure, is_isolated, reserved } = standing;
+    let Standing { origin, is_secure, is_isolated, is_keyed, reserved } = standing;
     let world = cx.world.clone();
     let document = world.document.borrow().root();
     let navigable = Navigable::new(cx.vm, None, None, None, name);
@@ -398,6 +459,7 @@ pub fn open_for_worker(
         sandbox,
         is_secure,
         is_isolated,
+        is_keyed,
         address: client,
         reserved,
         ancestors: Vec::new(),
@@ -462,6 +524,9 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     *info.referrer.borrow_mut() = origin.referrer;
     info.encoding.set(origin.encoding);
     *info.content_type.borrow_mut() = origin.content_type;
+    if let Some(language) = origin.language {
+        world.document.borrow_mut().set_default_language(document, &language);
+    }
     if let Some(time) = origin.last_modified {
         *info.last_modified.borrow_mut() = time;
     }
@@ -482,6 +547,11 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     }
     view.use_blobs(world.blob_loader((who.clone(), view.place().storage_key(&who))));
     let ancestors = location::ancestors(cx, navigable, &who);
+    // The first document of an origin decides for all.
+    let is_keyed = !who.is_tuple() || {
+        let mut known = world.keyed.borrow_mut();
+        *known.entry(who.clone()).or_insert_with(|| is_secure && info.policies().wants_own_agents())
+    };
     let parts = Parts {
         navigable,
         document,
@@ -490,6 +560,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
         sandbox,
         is_secure,
         is_isolated,
+        is_keyed,
         address,
         reserved: origin.client,
         ancestors,
@@ -511,6 +582,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
         cx.in_realm(realm, hide_memory);
         window
     };
+    window.take_shape(navigable.shape.get());
     window.timeline.began(name, origin.load);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     session::enter(cx, &window, origin.coming);
@@ -531,6 +603,7 @@ struct Parts<'a> {
     sandbox: Sandbox,
     is_secure: bool,
     is_isolated: bool,
+    is_keyed: bool,
     address: Url,
     reserved: Option<Arc<Reserved>>,
     ancestors: Vec<String>,
@@ -559,6 +632,7 @@ struct Inside {
 /// Puts a window in the place of another, whose global object it keeps.
 fn replace(vm: &mut Vm, world: &Rc<World>, parts: Parts, old: &Window) -> Rc<Window> {
     // These are about the document.
+    location::forget_ancestors(vm, world, old);
     old.platform.cache.borrow_mut().retain(|(name, _)| {
         !matches!(*name, "activation" | "activeViewTransition" | "customElements" | "history" | "status")
     });
@@ -594,6 +668,10 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     vm.set_prototype(global, Some(prototype));
     // <https://webidl.spec.whatwg.org/#platform-object-setprototypeof>
     vm.settle_prototypes(global);
+    if !world.is_worker() {
+        // <https://html.spec.whatwg.org/multipage/nav-history-apis.html#windowproxy-preventextensions>
+        vm.keep_extensible();
+    }
     let platform = Platform {
         world: world.clone(),
         realm: vm.current_realm(),
@@ -608,7 +686,9 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     let window = enter(vm, world, parts, inside);
     vm.set_code_guard(policy::guard_code);
     console::install(vm, world);
-    css::install(vm, !world.is_worker());
+    if !world.is_worklet() {
+        css::install(vm, !world.is_worker());
+    }
     window
 }
 
@@ -625,12 +705,16 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         sandbox: parts.sandbox,
         is_secure: parts.is_secure,
         is_isolated: parts.is_isolated,
+        is_keyed: parts.is_keyed,
         address: parts.address,
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
         pending_visibility: Cell::new(0),
+        history_calls: Cell::default(),
         stops: Cell::new(0),
         is_leaving: Cell::new(false),
+        is_put_away: Cell::new(false),
+        is_asked: Cell::new(false),
         serial: parts.serial,
         navigation: navigation::Api::default(),
         animations: Objects::default(),
@@ -657,6 +741,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         timeline: Timeline::default(),
         reports: Reports::default(),
         iterators: RefCell::new(inside.iterators),
+        unforgeable: RefCell::default(),
         elsewhere: RefCell::default(),
         kept_alive: Cell::default(),
         seen: Cell::new(None),
@@ -696,17 +781,58 @@ pub fn may_traverse(vm: &mut Vm, world: &Rc<World>, entry: &Entry) -> bool {
     world.task(vm, |cx| session::may_traverse(cx, entry))
 }
 
-/// The document is left, or comes back as it was.
-pub fn shown(vm: &mut Vm, world: &Rc<World>, is_shown: bool) {
-    world.task(vm, |cx| page_transition(cx, is_shown));
+/// The document is left for one at an address, or for what it may not know. It
+/// may come back as it was.
+pub fn left(vm: &mut Vm, world: &Rc<World>, to: Option<(Url, Kind)>) {
+    world.task(vm, |cx| {
+        let window = cx.window();
+        let to = to.filter(|(url, _)| url.origin() == window.origin);
+        navigation::swap(cx, &window, to);
+        page_transition(cx, false);
+    });
 }
 
+/// Tells the page and all of its frames.
 pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
-    let window = cx.window();
     let kind = if is_shown { "pageshow" } else { "pagehide" };
-    let values = [("persisted", Value::TRUE)];
-    let event = crate::dom::events::create(cx, "PageTransitionEvent", kind, [false; 3], &values);
-    crate::dom::events::dispatch_as(cx, window.this.into(), event, true);
+    let windows = windows_in(cx, &cx.world.main());
+    for window in &windows {
+        window.is_leaving.set(!is_shown);
+        if is_shown {
+            window.rendering.returned();
+        }
+    }
+    for window in &windows {
+        // Nobody has seen the first document of a frame.
+        if window.is_closed.get() || window.navigable.is_initial.get() && !window.navigable.is_top() {
+            continue;
+        }
+        cx.in_realm(window.realm, |cx| {
+            if is_shown {
+                window.put_away(cx, false);
+            }
+            let values = [("persisted", Value::TRUE)];
+            let event = events::create(cx, "PageTransitionEvent", kind, [true, true, false], &values);
+            events::dispatch_as(cx, window.this.into(), event, true);
+            if !is_shown {
+                window.put_away(cx, true);
+            }
+        });
+    }
+    // They may come back.
+    windows.iter().for_each(|window| window.is_leaving.set(false));
+}
+
+/// Tells a document that it is about to be seen:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#reveal>
+pub fn reveal(vm: &mut Vm, world: &Rc<World>, window: &Rc<Window>) {
+    if !listens(&Cx::new(vm, world), window, "pagereveal") {
+        return;
+    }
+    world.run_for(vm, Some(&Rc::downgrade(window)), &[], |cx| {
+        let event = events::create(cx, "PageRevealEvent", "pagereveal", [false; 3], &[]);
+        events::dispatch_as(cx, cx.window().this.into(), event, true);
+    });
 }
 
 /// Tells a page and its frames that it is about to be printed, or was:
@@ -736,31 +862,91 @@ fn ask(cx: &Cx, dialog: &Dialog) -> Option<String> {
 /// left, so that it may have something to say.
 pub fn may_object(vm: &mut Vm, world: &Rc<World>) -> bool {
     let cx = Cx::new(vm, world);
-    let listens = |window: &Rc<Window>| {
-        window.user.has_been_active()
-            && cx.listeners(window.this.into()).iter().any(|listener| *listener.kind == *"beforeunload")
+    world.open_windows().iter().any(|window| window.user.has_been_active() && wants_to_know(&cx, window))
+}
+
+fn wants_to_know(cx: &Cx, window: &Window) -> bool {
+    listens(cx, window, "beforeunload")
+}
+
+pub fn listens(cx: &Cx, window: &Window, kind: &str) -> bool {
+    cx.listeners(window.this.into()).iter().any(|listener| *listener.kind == *kind)
+}
+
+/// The windows of a frame or page and of all that is in it, from the outside.
+fn windows_in(cx: &Cx, navigable: &Rc<Navigable>) -> Vec<Rc<Window>> {
+    let mut inside: Vec<_> = {
+        let all = cx.world.navigables.borrow();
+        let is_inside = |other: &&Rc<Navigable>| {
+            Rc::ptr_eq(other, navigable) || other.around().any(|around| Rc::ptr_eq(&around, navigable))
+        };
+        all.iter().filter(is_inside).cloned().collect()
     };
-    world.open_windows().iter().any(listens)
+    inside.sort_by_key(|navigable| navigable.around().count());
+    inside.iter().filter_map(|navigable| navigable.window()).collect()
+}
+
+/// Tells a window that it may be left. Returns whether that has to wait for
+/// the user, who only decides about windows that they used.
+fn object(cx: &mut Cx, window: &Rc<Window>) -> bool {
+    if window.is_closed.get() || !wants_to_know(cx, window) {
+        return false;
+    }
+    cx.in_realm(window.realm, |cx| {
+        let cancelable = [false, true, false];
+        let event = events::create(cx, "BeforeUnloadEvent", "beforeunload", cancelable, &[]);
+        let goes_on = events::dispatch_as(cx, window.this.into(), event, true);
+        let answer = cx.state_of::<events::Event>(event).map(|event| event.field("returnValue"));
+        let answer = answer.filter(|text| *text != Value::Null);
+        let has_text = answer.is_some_and(|text| cx.text(text).is_ok_and(|text| !text.is_empty()));
+        (!goes_on || has_text) && window.user.has_been_active()
+    })
+}
+
+/// Whether a frame or an opened window, with all that is in it, can go away.
+/// The user is asked if that loses something.
+pub fn may_leave(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
+    let windows = windows_in(cx, navigable);
+    windows.iter().for_each(|window| window.is_asked.set(true));
+    let mut needs_answer = false;
+    for window in &windows {
+        needs_answer |= object(cx, window) && window.sandbox.allows(Sandbox::MODALS);
+    }
+    windows.iter().for_each(|window| window.is_asked.set(false));
+    !needs_answer || cx.world.ask(&Dialog::Leave).is_some()
 }
 
 /// Asks the windows of a page whether leaving it now loses something:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#checking-if-unloading-is-canceled>
 pub fn objects(vm: &mut Vm, world: &Rc<World>) -> bool {
-    let mut any = false;
-    for window in world.open_windows() {
-        any |= world.task(vm, |cx| {
-            cx.in_realm(window.realm, |cx| {
-                let cancelable = [false, true, false];
-                let event = events::create(cx, "BeforeUnloadEvent", "beforeunload", cancelable, &[]);
-                let goes_on = events::dispatch_as(cx, window.this.into(), event, true);
-                let answer = cx.state_of::<events::Event>(event).map(|event| event.field("returnValue"));
-                let answer = answer.filter(|text| *text != Value::Null);
-                let has_text = answer.is_some_and(|text| cx.text(text).is_ok_and(|text| !text.is_empty()));
-                (!goes_on || has_text) && window.user.has_been_active()
-            })
-        });
+    let windows = world.open_windows();
+    let listens = |cx: &Cx| windows.iter().any(|window| wants_to_know(cx, window));
+    if !listens(&Cx::new(vm, world)) {
+        return false;
     }
+    windows.iter().for_each(|window| window.is_asked.set(true));
+    let mut any = false;
+    for window in &windows {
+        any |= world.task(vm, |cx| object(cx, window));
+    }
+    windows.iter().for_each(|window| window.is_asked.set(false));
     any
+}
+
+/// Whether a window has an element as a property of this name. Attributes in a
+/// namespace do not count.
+fn is_named(document: &Document, node: NodeId, name: &str) -> bool {
+    document.element(node).is_some_and(|element| {
+        let has = |key: &str| {
+            let mut all = element.attributes.iter();
+            all.any(|attribute| {
+                attribute.namespace.is_none() && attribute.name == key && attribute.value == name
+            })
+        };
+        let can_have_name = element.namespace == Namespace::Html
+            && matches!(element.name.as_str(), "embed" | "form" | "img" | "object");
+        has("id") || (can_have_name && has("name"))
+    })
 }
 
 /// `window.name` for elements:
@@ -772,42 +958,50 @@ impl HostClass for Named {
         let Some(world) = world_of(vm).filter(|_| !vm.is_symbol(key)) else { return Ok(None) };
         // Scripts of other windows ask too.
         let Some(window) = world.window_in(self.0) else { return Ok(None) };
-        if let PropertyKey::Index(index) = key {
-            let child = world.children(&window.navigable).get(index as usize).cloned();
-            let value = child.map(|child| child.value(&Cx::new(vm, &world)));
-            return Ok(value.map(|value| (value, Flags::HIDDEN)));
-        }
-        let name = vm.key_name(key).to_string();
-        if let Some(child) = navigable::child(&Cx::new(vm, &world), &window.navigable, &name) {
+        if let PropertyKey::Index(index) = key
+            && let Some(child) = world.children(&window.navigable).get(index as usize).cloned()
+        {
             return Ok(Some((child.value(&Cx::new(vm, &world)), Flags::HIDDEN)));
         }
+        let name = vm.key_name(key).to_string();
+        let child = navigable::child(&Cx::new(vm, &world), &window.navigable, &name);
         let root = window.document.get();
-        let found: Vec<NodeId> = {
+        let (child, found) = {
             let Ok(document) = world.document.try_borrow() else { return Ok(None) };
-            // Pages often ask for what is not there, so this has to be fast.
-            let is_named = |n: &NodeId| {
-                document.element(*n).is_some_and(|e| {
-                    let has_name = matches!(e.name.as_str(), "embed" | "form" | "img" | "object")
-                        && e.namespace == Namespace::Html;
-                    e.attr("id") == Some(&name) || (has_name && e.attr("name") == Some(&name))
-                })
+            // The page inside may have chosen the name. If it is of another
+            // origin, it must not decide what scripts out here find.
+            let is_safe = |child: &Rc<Navigable>| {
+                child.window().is_some_and(|inner| inner.origin == window.origin)
+                    || child.container.and_then(|node| document.element(node)?.attr("name"))
+                        == Some(name.as_str())
             };
-            document.elements_named(root, &name).into_iter().filter(is_named).collect()
+            let child = child.filter(is_safe);
+            // Pages often ask for what is not there, so this has to be fast.
+            let found: Vec<NodeId> = match &child {
+                Some(_) => Vec::new(),
+                None => {
+                    let named = document.elements_named(root, &name);
+                    named.into_iter().filter(|node| is_named(&document, *node, &name)).collect()
+                }
+            };
+            (child, found)
         };
-        if name.is_empty() || found.is_empty() {
+        if name.is_empty() || (child.is_none() && found.is_empty()) {
             return Ok(None);
         }
+        // What all windows have comes first, whatever has its name.
         if let Some(parent) = vm.prototype(object)
             && vm.has_property(parent, key)?
         {
             return Ok(None);
         }
+        if let Some(child) = child {
+            return Ok(Some((child.value(&Cx::new(vm, &world)), Flags::HIDDEN)));
+        }
         let value = Cx::new(vm, &world).in_realm(self.0, |cx| match found[..] {
             [one] => cx.wrap(one),
-            _ => crate::dom::collection::live(cx, "HTMLCollection", root, false, move |document, n| {
-                document
-                    .element(n)
-                    .is_some_and(|e| e.attr("id") == Some(&name) || e.attr("name") == Some(&name))
+            _ => crate::dom::collection::live(cx, "HTMLCollection", root, false, move |document, node| {
+                is_named(document, node, &name)
             }),
         })?;
         Ok(Some((value, Flags::HIDDEN)))
@@ -817,12 +1011,15 @@ impl HostClass for Named {
 /// An attribute that scripts may replace with a value of their own.
 macro_rules! replaceable {
     ($name:literal, $get:expr) => {
-        Attr($name, $get, |cx| {
-            let (global, value) = (cx.vm.global(), cx.arg(0));
-            cx.put(global, $name, value);
-            Ok(Value::Undefined)
-        })
+        Attr($name, $get, |cx| replace_attribute(cx, $name))
     };
+}
+
+/// <https://webidl.spec.whatwg.org/#Replaceable>
+fn replace_attribute(cx: &mut Cx, name: &str) -> JsResult {
+    let (global, key, value) = (cx.vm.global(), cx.vm.key(name), cx.arg(0));
+    cx.vm.create_property_or_throw(global, key, value)?;
+    Ok(Value::Undefined)
 }
 
 fn this_window(cx: &mut Cx) -> JsResult {
@@ -841,6 +1038,10 @@ fn view_size(cx: &mut Cx, axis: usize) -> JsResult {
     Ok(cx.view().viewport()[axis].into())
 }
 
+fn screen_place(cx: &mut Cx, axis: usize) -> JsResult {
+    Ok(cx.window().navigable.top().shape.get().place[axis].into())
+}
+
 /// Whether scripts may do what is only safe among those who agreed to it:
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-settings-object-cross-origin-isolated-capability>
 pub fn is_isolated(cx: &Cx) -> bool {
@@ -848,6 +1049,11 @@ pub fn is_isolated(cx: &Cx) -> bool {
     let is_alone = cx.world.inside().is_some_and(|inside| inside.is_shared);
     let is_isolated = if is_alone { cx.policies().embedder().is_strict() } else { cx.window().is_isolated };
     is_isolated && cx.policies().permits(Feature::ISOLATION, None)
+}
+
+/// Whether the running script shares its agent cluster with no other origin.
+pub fn is_keyed(cx: &Cx) -> bool {
+    cx.window().is_keyed || is_isolated(cx)
 }
 
 /// Scripts that may not share memory do not get to see how to make it. A
@@ -911,25 +1117,24 @@ pub const SHARED: &[Member] = &[
 pub const WINDOW: Interface = interface("Window")
     .extends("EventTarget")
     .members(&[
-        Get("window", this_window),
+        Unforgeable(&Get("window", this_window)),
         replaceable!("self", this_window),
         replaceable!("frames", this_window),
         replaceable!("parent", |cx| Ok(cross_origin::parent(cx, &cx.window().navigable.clone()))),
-        Get("top", |cx| Ok(cx.window().navigable.top().value(cx))),
+        Unforgeable(&Get("top", |cx| Ok(cross_origin::top(cx, &cx.window().navigable.clone())))),
         Attr(
             "opener",
             |cx| {
-                let opener = cx.window().navigable.opener.borrow().clone();
+                let window = cx.window();
+                let opener = window.navigable.opener.borrow().clone().filter(|_| !window.is_closed.get());
                 Ok(opener.filter(|o| !o.is_gone()).map_or(Value::Null, |opener| opener.value(cx)))
             },
             |cx| {
-                let (global, value) = (cx.vm.global(), cx.arg(0));
-                if value == Value::Null {
+                if cx.arg(0) == Value::Null {
                     cx.window().navigable.opener.take();
-                } else {
-                    cx.put(global, "opener", value);
+                    return Ok(Value::Undefined);
                 }
-                Ok(Value::Undefined)
+                replace_attribute(cx, "opener")
             },
         ),
         Get("frameElement", |cx| {
@@ -939,18 +1144,23 @@ pub const WINDOW: Interface = interface("Window")
             cx.wrap_opt(container.filter(|_| around.is_some_and(|a| a.origin == window.origin)))
         }),
         replaceable!("length", |cx| Ok((cx.world.children(&cx.window().navigable).len() as f64).into())),
-        Get("document", |cx| {
+        Unforgeable(&Get("document", |cx| {
             let document = document(cx);
             cx.wrap(document)
-        }),
+        })),
         Attr(
             "name",
             |cx| {
-                let name = cx.window().navigable.name.borrow().clone();
-                cx.new_string(&name)
+                // Windows that are gone have none anymore.
+                let window = cx.window();
+                let name = window.navigable.name.borrow().clone();
+                cx.new_string(if window.is_closed.get() { "" } else { &name })
             },
             |cx| {
                 let name = cx.string(0)?;
+                if cx.window().is_closed.get() {
+                    return Ok(Value::Undefined);
+                }
                 let navigable = cx.window().navigable.clone();
                 if let Some(tab) = cx.world.embedder.own_tab().filter(|_| navigable.is_top()) {
                     tab.set_name(&name);
@@ -969,7 +1179,7 @@ pub const WINDOW: Interface = interface("Window")
                 Ok(Value::Undefined)
             },
         ),
-        Attr(
+        Unforgeable(&Attr(
             "location",
             |cx| {
                 let window = cx.window();
@@ -978,9 +1188,12 @@ pub const WINDOW: Interface = interface("Window")
             |cx| {
                 let address = cx.string(0)?;
                 let window = cx.window();
+                if window.is_closed.get() {
+                    return Ok(Value::Undefined);
+                }
                 location::go(cx, &window, &address, false)
             },
-        ),
+        )),
         Get("history", crate::html::history::of_window),
         Get("navigation", navigation::of_window),
         Get("customElements", custom_elements::registry),
@@ -991,7 +1204,7 @@ pub const WINDOW: Interface = interface("Window")
         Get("localStorage", |cx| storage::area(cx, false)),
         Get("sessionStorage", |cx| storage::area(cx, true)),
         Get("closed", |cx| Ok(cx.window().navigable.is_gone().into())),
-        Get("originAgentCluster", |_| Ok(Value::FALSE)),
+        Get("originAgentCluster", |cx| Ok(is_keyed(cx).into())),
         replaceable!("event", |cx| Ok(cx.window().event.get())),
         // Views
         replaceable!("visualViewport", crate::cssom::visual_viewport::of_window),
@@ -1003,10 +1216,10 @@ pub const WINDOW: Interface = interface("Window")
         replaceable!("scrollY", |cx| page_offset(cx, 1)),
         replaceable!("pageXOffset", |cx| page_offset(cx, 0)),
         replaceable!("pageYOffset", |cx| page_offset(cx, 1)),
-        replaceable!("screenX", |_| Ok(0.0.into())),
-        replaceable!("screenY", |_| Ok(0.0.into())),
-        replaceable!("screenLeft", |_| Ok(0.0.into())),
-        replaceable!("screenTop", |_| Ok(0.0.into())),
+        replaceable!("screenX", |cx| screen_place(cx, 0)),
+        replaceable!("screenY", |cx| screen_place(cx, 1)),
+        replaceable!("screenLeft", |cx| screen_place(cx, 0)),
+        replaceable!("screenTop", |cx| screen_place(cx, 1)),
         replaceable!("devicePixelRatio", |cx| Ok(cx.view().device_pixel_ratio().into())),
         Method("scroll", 0, |cx| view::scroll_page(cx, false)),
         Method("scrollTo", 0, |cx| view::scroll_page(cx, false)),
@@ -1069,22 +1282,33 @@ pub const WINDOW: Interface = interface("Window")
         Method("captureEvents", 0, |_| Ok(Value::Undefined)),
         Method("releaseEvents", 0, |_| Ok(Value::Undefined)),
         Get("external", |cx| cx.cached("external", |cx| Ok(cx.vm.new_object().into()))),
-        replaceable!("locationbar", bar),
-        replaceable!("menubar", bar),
-        replaceable!("personalbar", bar),
-        replaceable!("scrollbars", bar),
-        replaceable!("statusbar", bar),
-        replaceable!("toolbar", bar),
+        replaceable!("locationbar", |cx| bar(cx, "locationbar")),
+        replaceable!("menubar", |cx| bar(cx, "menubar")),
+        replaceable!("personalbar", |cx| bar(cx, "personalbar")),
+        replaceable!("scrollbars", |cx| bar(cx, "scrollbars")),
+        replaceable!("statusbar", |cx| bar(cx, "statusbar")),
+        replaceable!("toolbar", |cx| bar(cx, "toolbar")),
     ])
     .mixins(&[SHARED, handlers::GLOBAL_HANDLERS, handlers::WINDOW_HANDLERS]);
 
-fn bar(cx: &mut Cx) -> JsResult {
-    cx.cached("bar", |cx| {
-        let bar = cx.vm.new_object();
-        cx.put(bar, "visible", Value::TRUE);
-        Ok(bar.into())
+/// A part of the browser around a window:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#barprop>
+struct Bar(Rc<Navigable>);
+
+impl webidl::State for Bar {}
+
+fn bar(cx: &mut Cx, name: &'static str) -> JsResult {
+    cx.cached(name, |cx| {
+        let navigable = cx.window().navigable.clone();
+        cx.create("BarProp", Bar(navigable))
     })
 }
+
+pub const BAR: Interface = interface("BarProp").members(&[Get("visible", |cx| {
+    let navigable = cx.state::<Bar>()?.0.clone();
+    let is_open = navigable.window().is_some_and(|window| !window.is_closed.get());
+    Ok((is_open && !navigable.top().shape.get().is_popup).into())
+})]);
 
 /// The element that stands for the viewport when a page is scrolled.
 pub fn scrolls_page(cx: &Cx, node: NodeId) -> bool {

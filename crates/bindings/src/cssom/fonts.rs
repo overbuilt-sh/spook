@@ -1,14 +1,18 @@
-//! `document.fonts`: <https://drafts.csswg.org/css-font-loading/>
+//! `document.fonts`, and `fonts` in workers: <https://drafts.csswg.org/css-font-loading/>
 
 use crate::dom::events;
-use crate::embedder::FontState;
+use crate::embedder::{Credentials, Destination, FontState, Mode, Request};
+use crate::html::policy;
 use crate::webidl::Member::{Async, AsyncGet, Attr, Get, Handler, Method, SetLike};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_css::font::FontFace;
+use spook_css::font::{FontFace, FontSource};
 use spook_css::{FontFamily, font_style, parse_font_face};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
+use spook_text::{FontData, Fonts};
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use url::Url;
 
 struct Face {
     /// Null if a script made it with something that is not valid.
@@ -51,10 +55,12 @@ impl State for Set {
     }
 }
 
-/// `document.fonts`
+/// `document.fonts`, or that of a worker.
 pub fn of_document(cx: &mut Cx) -> JsResult {
     cx.cached("fonts", |cx| {
-        if let Some(window) = cx.this_node().ok().and_then(|node| cx.world.window_for(node)) {
+        if cx.world.is_worker() {
+            cx.window().watches_fonts.set(true);
+        } else if let Some(window) = cx.this_node().ok().and_then(|node| cx.world.window_for(node)) {
             window.watches_fonts.set(true);
         }
         let set = Set {
@@ -72,21 +78,29 @@ pub fn of_document(cx: &mut Cx) -> JsResult {
 
 /// The set of this window's document. It is only made if there is a use for it.
 fn own_set(cx: &mut Cx) -> JsResult<(Value, Rc<Set>)> {
-    let document = cx.window().document.get();
-    let document = cx.wrap(document)?;
-    let outer = std::mem::replace(&mut cx.this, document);
+    let owner = if cx.world.is_worker() {
+        cx.vm.global().into()
+    } else {
+        let document = cx.window().document.get();
+        cx.wrap(document)?
+    };
+    let outer = std::mem::replace(&mut cx.this, owner);
     let set = of_document(cx);
     cx.this = outer;
     let set = set?;
     match cx.state_of::<Set>(set) {
         Some(state) => Ok((set, state)),
-        None => cx.type_error("The document has no fonts"),
+        None => cx.type_error("There are no fonts here"),
     }
 }
 
 fn known_set(cx: &mut Cx) -> Option<(Value, Rc<Set>)> {
-    let document = cx.world.wrapper(cx.window().document.get())?;
-    let platform = cx.world.platform(cx.vm, document.into())?;
+    let owner: Value = if cx.world.is_worker() {
+        cx.vm.global().into()
+    } else {
+        cx.world.wrapper(cx.window().document.get())?.into()
+    };
+    let platform = cx.world.platform(cx.vm, owner)?;
     let set = platform.cache.borrow().iter().find(|(name, _)| *name == "fonts").map(|(_, set)| *set)?;
     Some((set, cx.state_of::<Set>(set)?))
 }
@@ -149,9 +163,45 @@ fn start(cx: &mut Cx, object: Value) -> JsResult<()> {
         face.state.set(FontState::Loading);
         set.loading.borrow_mut().push(object);
         cx.view().load_font(&rule, None);
+        if cx.world.is_worker() {
+            fetch(cx, rule, 0);
+        }
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
     Ok(())
+}
+
+/// Loads a font for a worker from the first of its sources that works, without some that did not. Views do
+/// that for pages.
+fn fetch(cx: &mut Cx, rule: Rc<FontFace>, skipped: usize) {
+    for (index, source) in rule.sources.iter().enumerate().skip(skipped) {
+        let url = match source {
+            FontSource::Local(name) => {
+                let Some(font) = Fonts::local(name) else { continue };
+                return cx.view().finish_font(&rule, Some(font));
+            }
+            FontSource::Url(address) => Url::parse(address),
+        };
+        let Ok(url) = url else { continue };
+        let client = cx.world.info(cx.window().document.get()).client();
+        // Fonts of other sites only load if those agree.
+        let mut request = Request::get(url, client);
+        request.mode = Mode::Cors;
+        request.credentials = Credentials::SameOrigin;
+        request.destination = Destination::Font;
+        request.cause = policy::cause(cx, None);
+        let own = rule.clone();
+        cx.request(request, Vec::new(), false, move |cx, _, result| {
+            let body = result.ok().filter(|response| response.status < 400).map(|response| response.body);
+            let unpack = AssertUnwindSafe(|| body.and_then(FontData::unpack));
+            match catch_unwind(unpack).unwrap_or(None) {
+                Some(font) => cx.view().finish_font(&own, Some(font)),
+                None => fetch(cx, own, index + 1),
+            }
+        });
+        return;
+    }
+    cx.view().finish_font(&rule, None);
 }
 
 /// Tells scripts which fonts are there now, and that all are.
@@ -165,9 +215,14 @@ pub fn progress(cx: &mut Cx) {
     for object in all {
         let Some(face) = cx.state_of::<Face>(object) else { continue };
         let is_started = |rule: &Rc<FontFace>| view.font_state(rule) != FontState::Unloaded;
-        if face.state.get() == FontState::Unloaded && face.rule.borrow().as_ref().is_some_and(is_started) {
+        let rule = face.rule.borrow().clone().filter(is_started);
+        if let Some(rule) = rule.filter(|_| face.state.get() == FontState::Unloaded) {
             face.state.set(FontState::Loading);
             set.loading.borrow_mut().push(object);
+            // Text wants it, and nobody else loads it for a worker.
+            if cx.world.is_worker() && view.font_state(&rule) == FontState::Loading {
+                fetch(cx, rule, 0);
+            }
         }
     }
     let loading = set.loading.take();
@@ -271,7 +326,7 @@ fn load_all(cx: &mut Cx, faces: Vec<Value>) -> JsResult {
     cx.vm.call(all, promise, &[list])
 }
 
-pub const FONT_FACE_SET: Interface = interface("FontFaceSet").extends("EventTarget").members(&[
+pub const FONT_FACE_SET: Interface = interface("FontFaceSet").everywhere().extends("EventTarget").members(&[
     AsyncGet("ready", |cx| {
         let set = cx.state::<Set>()?;
         // What the script just changed may need more fonts.
@@ -472,6 +527,7 @@ macro_rules! descriptor {
 }
 
 pub const FONT_FACE: Interface = interface("FontFace")
+    .everywhere()
     .constructor(2, |cx| {
         let family = cx.string(0)?;
         let source = cx.arg(1);

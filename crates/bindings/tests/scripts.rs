@@ -71,6 +71,117 @@ fn modules_resolve_and_preload() {
 }
 
 #[test]
+fn modules_run_when_it_is_their_turn() {
+    let markup = "<script>addEventListener('error', e => { console.log('threw', e.error === self.last); self.last = e.error; e.preventDefault() })</script>
+        <script type=module src=throw.js onload=\"console.log('load 1')\"></script>
+        <script type=module src=throw.js onload=\"console.log('load 2')\"></script>
+        <script type=module async src=throw.js onload=\"console.log('load 3')\"></script>
+        <script type=module src=lost.js onload=\"console.log('never')\" onerror=\"console.log('error')\"></script>
+        <script type=' module '>console.log('never')</script>";
+    let resources = [("throw.js", "console.log('ran'); throw {}"), ("lost.js", "import './missing.js'")];
+    let log = output(markup, &resources);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.iter().filter(|line| **line == "ran").count(), 1, "{log}");
+    assert_eq!(lines[..2], ["ran", "threw false"], "{log}");
+    // The event always comes right after the error.
+    let events: Vec<&str> = lines.iter().filter(|line| !line.starts_with("load")).copied().collect();
+    assert_eq!(events, ["ran", "threw false", "threw true", "threw true", "error"], "{log}");
+    for (at, _) in lines.iter().enumerate().filter(|(_, line)| line.starts_with("threw")) {
+        assert!(lines[at + 1].starts_with("load"), "{log}");
+    }
+}
+
+#[test]
+fn failed_modules_are_loaded_again() {
+    let mut page = Page::new("<p>", &[]);
+    let ask = "import('./later.js').then(m => console.log(m.default), e => console.log(e.name))";
+    assert_eq!(page.run(&format!("{ask}; {ask}")), "TypeError\nTypeError");
+    let asked =
+        |page: &Page| page.host.seen.borrow().iter().filter(|r| r.url.path().ends_with("later.js")).count();
+    assert_eq!(asked(&page), 1);
+    let later = ("text/javascript".to_owned(), "export default 'here'".to_owned());
+    page.host.resources.insert("https://example.org/dir/later.js".to_owned(), later);
+    assert_eq!(page.run(ask), "here");
+    assert_eq!(page.run(ask), "here");
+    assert_eq!(asked(&page), 2);
+}
+
+#[test]
+fn modules_can_be_styles_and_data() {
+    let mut page = Page::new("<p id=p>", &[]);
+    for (name, kind, text) in [
+        ("a.css", "text/css", "@import 'x.css'; p { color: rgb(1, 2, 3); background: url(i.png) }"),
+        ("b.css", "text/plain", "p {}"),
+        ("a.json", "application/json", "\u{feff}{\"a\": 1}"),
+        ("b.json", "application/json+other", "{}"),
+        ("c.json", "application/json", "{"),
+    ] {
+        page.host.resources.insert(format!("https://example.org/dir/sub/{name}"), (kind.into(), text.into()));
+    }
+    let log = page.run(
+        "const get = (name, type) => import('./sub/' + name, { with: { type } }).then(m => m.default, e => e.name);
+         (async () => {
+             const sheet = await get('a.css', 'css');
+             console.log(sheet instanceof CSSStyleSheet, sheet === await get('a.css', 'css'), sheet.cssRules.length);
+             console.log(await get('b.css', 'css'), (await get('a.json', 'json')).a, await get('b.json', 'json'), await get('c.json', 'json'));
+         })()",
+    );
+    assert_eq!(log, "true true 1\nTypeError 1 TypeError SyntaxError");
+}
+
+#[test]
+fn imports_of_blobs_and_handlers() {
+    let mut page = Page::new("<p id=p>", &[("a.js", "export default 'a'")]);
+    let log = page.run(
+        "const url = URL.createObjectURL(new Blob(['export default 1'], { type: 'text/javascript' }));
+         import(url).then(m => console.log(m.default));
+         URL.revokeObjectURL(url);
+         const gone = URL.createObjectURL(new Blob([''], { type: 'text/javascript' }));
+         URL.revokeObjectURL(gone);
+         import(gone).catch(e => console.log(e.name));
+         p.setAttribute('onclick', \"import('./a.js').then(m => console.log(m.default))\");
+         p.click();",
+    );
+    let mut lines: Vec<&str> = log.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["1", "TypeError", "a"]);
+}
+
+#[test]
+fn scripts_do_not_run_in_another_document() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[("a.js", "console.log('ran')")]);
+    let log = page.run(
+        "for (const type of ['', 'module']) {
+             const s = document.createElement('script');
+             s.type = type;
+             s.src = 'a.js';
+             s.onload = s.onerror = e => console.log(e.type);
+             document.body.append(s);
+             f.contentDocument.body.append(s);
+         }
+         const other = document.implementation.createHTMLDocument();
+         const inner = document.createElement('script');
+         self.check = () => { other.body.append(inner); console.log(document.currentScript === inner, other.currentScript) };
+         inner.textContent = 'check()';
+         document.body.append(inner);",
+    );
+    assert_eq!(log, "true null");
+}
+
+#[test]
+fn rejections_belong_to_their_window() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let log = page.run(
+        "onunhandledrejection = () => console.log('outside');
+         f.contentWindow.onunhandledrejection = e => { console.log('inside'); e.preventDefault() };
+         f.contentWindow.eval(\"import('bare')\")",
+    );
+    assert_eq!(log, "inside");
+    let log = page.run("const w = f.contentWindow; f.remove(); try { w.eval(\"import('bare')\") } catch {}");
+    assert_eq!(log, "");
+}
+
+#[test]
 fn inserted_scripts_run() {
     let markup = "<body><script>
         const s = document.createElement('script');
@@ -191,6 +302,138 @@ fn endless_scripts_are_stopped() {
 }
 
 #[test]
+fn canvas_filters_are_kept_as_written() {
+    let mut page = Page::new("<canvas id=c></canvas>", &[]);
+    page.run("const g = c.getContext('2d'); const set = v => { g.filter = v; return g.filter; }");
+    assert_eq!(page.eval("g.filter"), "none");
+    assert_eq!(page.eval("set('blur(  5px)')"), "blur(  5px)");
+    for wrong in
+        ["'blur(10)'", "'blur 10px'", "'inherit'", "'unset'", "''", "null", "undefined", "'var(--x)'"]
+    {
+        assert_eq!(page.eval(&format!("set({wrong})")), "blur(  5px)", "{wrong}");
+    }
+    assert_eq!(page.eval("(g.save(), g.filter = 'none', g.save(), g.filter)"), "none");
+    assert_eq!(page.eval("(g.restore(), g.restore(), g.filter)"), "blur(  5px)");
+    assert_eq!(page.eval("(g.reset(), g.filter)"), "none");
+}
+
+#[test]
+fn canvas_filters_change_shapes_and_their_shadows() {
+    let mut page = Page::new("<canvas id=c width=100 height=100></canvas>", &[]);
+    page.run(
+        "const g = c.getContext('2d'), at = (x, y) => [...g.getImageData(x, y, 1, 1).data].join();
+         const draw = (filter, more) => { g.reset(); g.filter = filter; more?.(); g.fillRect(10, 10, 20, 20); };",
+    );
+    page.run("draw('opacity(50%)', () => { g.globalAlpha = 0.5; g.fillStyle = 'red'; })");
+    assert_eq!(
+        page.eval("at(20, 20).split(',')[0] + ' ' + (Math.abs(at(20, 20).split(',')[3] - 64) < 2)"),
+        "255 true"
+    );
+    assert_eq!(page.eval("at(5, 5)"), "0,0,0,0");
+    // The shadow around it includes the one that the filter draws.
+    page.run(
+        "draw('drop-shadow(10px 10px 0 red)', () => {
+             g.shadowColor = 'cyan'; g.shadowOffsetX = g.shadowOffsetY = 20;
+         })",
+    );
+    assert_eq!(
+        page.eval("[at(15, 15), at(35, 35), at(45, 45), at(55, 55), at(65, 65)].join(' ')"),
+        "0,0,0,255 255,0,0,255 0,255,255,255 0,255,255,255 0,0,0,0"
+    );
+    // What is outside of the canvas counts too.
+    page.run("draw('drop-shadow(2em 0)', () => { g.font = '20px serif'; g.translate(-35, 0); })");
+    assert_eq!(page.eval("at(25, 20) + ' ' + at(50, 20)"), "0,0,0,255 0,0,0,0");
+    // Pictures and copies too, also without any element.
+    page.run(
+        "const o = new OffscreenCanvas(4, 4).getContext('2d'); o.fillStyle = 'red'; o.fillRect(0, 0, 4, 4);
+         g.reset(); g.filter = 'invert(1)'; g.globalCompositeOperation = 'copy'; g.drawImage(o.canvas, 0, 0);
+         o.filter = 'invert(1)'; o.drawImage(o.canvas, 0, 0);",
+    );
+    assert_eq!(
+        page.eval("at(1, 1) + ' ' + at(6, 6) + ' ' + o.getImageData(1, 1, 1, 1).data"),
+        "0,255,255,255 0,0,0,0 0,255,255,255"
+    );
+}
+
+#[test]
+fn canvas_colors_keep_their_space() {
+    let mut page = Page::new("<canvas id=c width=2 height=2></canvas>", &[]);
+    page.run(
+        "const g = c.getContext('2d');
+         const all = ['fillStyle', 'strokeStyle', 'shadowColor'];
+         const set = v => { for (const n of all) g[n] = v; return new Set(all.map(n => g[n])).size === 1 ? g.fillStyle : 'mixed'; };",
+    );
+    for (written, expected) in [
+        ("color-mix(in srgb, red, blue)", "color(srgb 0.5 0 0.5)"),
+        ("color(srgb none -1 2 / 3)", "color(srgb none -1 2)"),
+        ("color(display-p3 0.96 0.76 0.79 / 0.5)", "color(display-p3 0.96 0.76 0.79 / 0.5)"),
+        ("lab(29% 39 20)", "lab(29 39 20)"),
+        ("rgb(300 none 400)", "#ff00ff"),
+        ("color-mix(in srgb, red)x", "#ff00ff"),
+        ("transparent", "rgba(0, 0, 0, 0)"),
+    ] {
+        assert_eq!(page.eval(&format!("set('{written}')")), expected, "{written}");
+    }
+    page.run("g.fillStyle = 'color-mix(in srgb, red, blue)'; g.fillRect(0, 0, 2, 2)");
+    assert_eq!(page.eval("[...g.getImageData(0, 0, 1, 1).data]"), "128,0,128,255");
+}
+
+#[test]
+fn canvases_check_what_they_are_given() {
+    let mut page =
+        Page::new("<canvas id=c width=20 height=20><button id=b>b</button></canvas><button id=o>o", &[]);
+    page.run(
+        "const g = c.getContext('2d'), attempt = f => { try { return String(f()) } catch (e) { return e.name } };
+         const at = (x, y) => [...g.getImageData(x, y, 1, 1).data].join();",
+    );
+    assert_eq!(
+        page.run(
+            "console.log(attempt(() => g.arc(NaN, 0, -1, 0, 1)), attempt(() => g.arc(0, 0, -Infinity, 0, 1)),
+                attempt(() => g.arc(0, 0, -1, 0, 1)), attempt(() => g.arcTo(0, 0, 1, 1, -1)),
+                attempt(() => g.ellipse(0, 0, 1, -1, 0, 0, 1)));
+             let n = 0; g.arc(0, 0, { valueOf() { n++; return 1 } }, 0, 1); console.log(n)"
+        ),
+        "undefined undefined IndexSizeError IndexSizeError IndexSizeError\n1"
+    );
+    assert_eq!(
+        page.run(
+            "console.log(attempt(() => g.createImageData(null)), attempt(() => g.createImageData(Infinity, 1)),
+                attempt(() => g.getImageData(1, 0xffffffff, 1, 1)), attempt(() => g.getImageData(0, 0, 0, 1)),
+                attempt(() => g.putImageData(g.createImageData(1, 1), NaN, 0)),
+                attempt(() => new ImageData(new Uint8Array(8), 1, 2)),
+                attempt(() => new ImageData(new Uint8ClampedArray(8), 1, 2).height),
+                attempt(() => new ImageData(2, 3, { colorSpace: 'srgb' }).height))"
+        ),
+        "TypeError TypeError TypeError IndexSizeError TypeError TypeError 2 3"
+    );
+    // Far away in both directions, and folded into nothing.
+    assert_eq!(
+        page.run(
+            "const hit = (scale) => { g.save(); g.scale(scale, scale); g.beginPath(); g.rect(-10, -10, 20, 20);
+                 const is = g.isPointInPath(0, 0); g.restore(); return is };
+             console.log(hit(Number.MAX_VALUE), hit(1), hit(0))"
+        ),
+        "true true false"
+    );
+    // A stop in the color of no element.
+    assert_eq!(
+        page.run(
+            "c.style.color = 'red'; const l = g.createLinearGradient(0, 0, 20, 0); l.addColorStop(0, 'currentColor');
+             g.fillStyle = l; g.fillRect(0, 0, 20, 20); console.log(at(5, 5))"
+        ),
+        "0,0,0,255"
+    );
+    // Only what is in the canvas and has the focus gets a ring.
+    assert_eq!(
+        page.run(
+            "g.reset(); g.rect(5, 5, 10, 10); const ring = e => { g.drawFocusIfNeeded(e); return at(5, 10) != '0,0,0,0' };
+             o.focus(); console.log(ring(o), ring(b)); b.focus(); console.log(ring(b))"
+        ),
+        "false false\ntrue"
+    );
+}
+
+#[test]
 fn rectangles_are_filled_the_same_in_any_way() {
     let mut page = Page::new("<canvas id=c width=20 height=20>", &[]);
     page.run(
@@ -228,4 +471,80 @@ fn rectangles_are_filled_the_same_in_any_way() {
         page.run("clean(); let n = 0; g.fillRect({ valueOf() { n++; return 0 } }, 0, '4', 4); console.log(n, at(3, 3))"),
         "1 18,52,86,255"
     );
+}
+
+#[test]
+fn a_script_that_a_loaded_script_writes_runs_before_the_rest() {
+    let markup = "<script src=a.js></script><script>console.log('c', document.querySelectorAll('meta').length)</script>";
+    let resources = [
+        ("a.js", "console.log('a'); document.write('<script src=b.js><\\/script><meta>')"),
+        ("b.js", "console.log('b', document.querySelectorAll('meta').length)"),
+    ];
+    assert_eq!(output(markup, &resources), "a\nb 0\nc 1");
+}
+
+#[test]
+fn an_observer_can_replace_the_document_before_a_script_runs() {
+    let markup = "<script>new MutationObserver((records, observer) => {
+            if (!records.some(r => [...r.addedNodes].some(n => n.id === 'never'))) return;
+            observer.disconnect();
+            document.write('new');
+            document.close();
+        }).observe(document, { childList: true, subtree: true })</script>
+        old<script id=never>console.log('ran')</script>";
+    let mut page = Page::new(markup, &[]);
+    page.settle();
+    assert_eq!(page.log(), "");
+    assert_eq!(page.eval("document.body.textContent"), "new");
+}
+
+#[test]
+fn rejections_can_be_handled_late() {
+    let mut page = Page::new("<body>", &[]);
+    let log = page.run(
+        "onunhandledrejection = e => { console.log(e.type, e.reason, e.cancelable); e.preventDefault() };
+         onrejectionhandled = e => console.log(e.type, e.reason, e.cancelable, e.promise === late);
+         var late = Promise.reject(1), soon = Promise.reject(2);
+         soon.catch(() => {});
+         setTimeout(() => late.catch(() => console.log('caught')), 10)",
+    );
+    assert_eq!(log, "unhandledrejection 1 true\ncaught\nrejectionhandled 1 false true");
+}
+
+#[test]
+fn events_say_what_they_were_made_with() {
+    let mut page = Page::new("<body>", &[]);
+    let log = page.run(
+        "const fails = f => { try { f(); return false } catch (e) { return e instanceof TypeError } };
+         console.log(new ErrorEvent('error').error, new ErrorEvent('error', { error: null }).error,
+             new PromiseRejectionEvent('x', { promise: Promise.resolve() }).reason);
+         const { port1 } = new MessageChannel(), given = [port1];
+         const e = new MessageEvent('message', { ports: given, source: window });
+         console.log(e.ports === e.ports, e.ports !== given, Object.isFrozen(e.ports), e.ports[0] === port1,
+             e.source === window, MessageEvent.length, e.initMessageEvent.length);
+         console.log(fails(() => new MessageEvent('x', { ports: null })),
+             fails(() => new MessageEvent('x', { ports: [1] })), fails(() => new MessageEvent('x', { source: {} })));
+         const before = e.ports; e.initMessageEvent('y');
+         console.log(e.ports.length, e.ports !== before, e.source)",
+    );
+    assert_eq!(log, "undefined null undefined\ntrue true true true true 1 1\ntrue true true\n0 true null");
+}
+
+#[test]
+fn handlers_only_become_code_where_scripts_run() {
+    let mut page =
+        Page::new("<form id=form><img onclick='console.log(elements === form.elements)'></form>", &[]);
+    let log = page.run(
+        "document.querySelector('img').click();
+         const other = document.implementation.createHTMLDocument();
+         other.body.innerHTML = `<p onclick=\"console.log('never')\">`;
+         const p = other.querySelector('p');
+         console.log(p.onclick); p.click();
+         p.onclick = () => console.log('function'); p.click();
+         const body = document.createElement('body');
+         body.setAttribute('onerror', 'console.log(arguments.length)');
+         document.body.replaceWith(body);
+         dispatchEvent(new ErrorEvent('error'))",
+    );
+    assert_eq!(log, "true\nnull\nfunction\n5");
 }

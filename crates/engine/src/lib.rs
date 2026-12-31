@@ -81,8 +81,8 @@ pub use spook_bindings::Assist;
 pub use spook_bindings::gamepad::Sample as Gamepad;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_bindings::{
-    Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed,
-    Permission, Permit, Place, Region, Seeker, Tell, TellPermit,
+    Choice, ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed,
+    Permission, Permit, Place, Region, Seeker, Tell, TellItem, TellPermit,
 };
 pub use spook_css::{MouseCursor, Needs};
 pub use spook_dom::NodeId;

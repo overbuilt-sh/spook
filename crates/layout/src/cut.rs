@@ -305,9 +305,13 @@ impl Cutter {
         // What is positioned can be above the box as well.
         let least = parts.keys().next().map_or(first, |at| first.min(*at));
         let most = parts.keys().next_back().map_or(last, |at| last.max(*at));
-        let (whole, before) = match fragment.cut.take().map(|cut| *cut) {
+        let own = fragment.cut.take();
+        let legend = own.as_ref().and_then(|cut| cut.legend);
+        // One with a legend also has a border that starts somewhere else.
+        let uncut = own.clone().filter(|cut| cut.legend.is_some());
+        let (whole, before) = match own.map(|cut| *cut) {
             _ if is_whole || clones => (None, 0.0),
-            Some(Cut { whole, at: [_, above] }) => (Some(whole), above),
+            Some(Cut { whole, at: [_, above], .. }) => (Some(whole), above),
             None => {
                 let mut whole = fragment.clone();
                 (whole.rect.x, whole.rect.y, whole.node) = (0.0, 0.0, None);
@@ -364,9 +368,13 @@ impl Cutter {
                     reading.clone(),
                     grid_lines.clone(),
                 ),
-                cut: whole
-                    .clone()
-                    .map(|whole| Box::new(Cut { whole, at: [0.0, before + above + over_before] })),
+                cut: match &whole {
+                    Some(whole) => {
+                        let (whole, at) = (whole.clone(), [0.0, before + above + over_before]);
+                        Some(Box::new(Cut { whole, at, legend }))
+                    }
+                    None => uncut.clone(),
+                },
                 ..fragment.clone()
             };
             if index != first && !clones {

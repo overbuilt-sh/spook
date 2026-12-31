@@ -342,6 +342,34 @@ fn the_user_ticks_a_box_in_a_frame_of_another_origin() {
 }
 
 #[test]
+fn objects_show_documents_or_what_is_inside() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } object { display: block }</style>
+         <object id=a data='data:text/html,<body style=background:red>'><p id=no>Not shown</p></object>
+         <object id=b type=text/html><p id=yes style='margin:0;width:40px;height:20px'></p></object>",
+        None,
+    );
+    page.wait();
+    let sizes = "[a, no, b, yes].map(e => e.offsetWidth + 'x' + e.offsetHeight).join()";
+    assert_eq!(page.evaluate(sizes).as_deref(), Ok("300x150,0x0,400x20,40x20"));
+    let mut pixels = vec![0; 400 * 300 * 4];
+    assert!(page.render(&mut pixels, 400, 300, 1.0));
+    let color = |x: usize, y: usize| &pixels[(y * 400 + x) * 4..][..3];
+    assert_eq!(color(290, 140), [255, 0, 0]);
+    assert_eq!(color(310, 140), [255, 255, 255]);
+    // Policies have their own rule for these, which many pages use.
+    page.load_html(
+        "<meta http-equiv=content-security-policy content=\"object-src 'none'\">
+         <object id=a data='data:text/html,no'><b id=yes>Shown</b></object>",
+        None,
+    );
+    page.wait();
+    let answer = page.evaluate("a.contentWindow + ',' + (yes.offsetWidth > 0)");
+    assert_eq!(answer.as_deref(), Ok("null,true"));
+}
+
+#[test]
 fn clicks_are_real_if_the_user_made_them() {
     let html = "<body style=margin:0><label id=label style='position:absolute;width:90px;height:20px'>Box
         <input id=box type=checkbox></label><script>

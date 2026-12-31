@@ -35,6 +35,9 @@ pub enum Image {
     /// the size that the page gives it, so that nothing moves later:
     /// <https://html.spec.whatwg.org/multipage/rendering.html#images-3>
     Awaited([u32; 2]),
+    /// One that whoever asked for the painting puts there, by a number of its
+    /// own. It is of this size.
+    Held(u64, [f32; 2]),
     /// One with more or fewer pixels than its size in CSS.
     Dense(Rc<Image>, f32),
 }
@@ -172,7 +175,7 @@ impl Image {
     /// Whether it may look different some time later.
     pub fn changes(&self) -> bool {
         match self {
-            Self::Bitmap(_) | Self::Awaited(_) => false,
+            Self::Bitmap(_) | Self::Awaited(_) | Self::Held(..) => false,
             Self::Vector(vector) => vector.is_animated(),
             Self::Surface(_) | Self::Film(..) => true,
             Self::Dense(image, _) => image.changes(),
@@ -184,6 +187,7 @@ impl Image {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
             Self::Vector(vector) => vector.natural_size(),
             Self::Awaited([width, height]) => Natural::exact(*width as f32, *height as f32),
+            Self::Held(_, [width, height]) => Natural::exact(*width, *height),
             Self::Film(_, [width, height]) => Natural::exact(*width as f32, *height as f32),
             Self::Dense(image, density) => {
                 let natural = image.natural_size();
@@ -251,6 +255,7 @@ impl Image {
             }
             Self::Vector(vector) => vector.draw(area, items),
             Self::Dense(image, _) => image.draw(area, items),
+            Self::Held(id, _) => items.push(DisplayItem::Embedded(*id, area)),
             Self::Awaited(_) => {}
         }
     }
@@ -317,7 +322,8 @@ pub fn source(element: &Element) -> Option<&str> {
             return spook_svg::href(element).filter(|address| !address.trim().starts_with('#'));
         }
         "image" => return spook_svg::href(element),
-        "object" => "data",
+        // Those that are to be documents have windows instead.
+        "object" if element.object_document().is_none() => "data",
         "video" => "poster",
         "input" if element.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => "src",
         _ => return None,

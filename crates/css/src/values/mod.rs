@@ -32,11 +32,13 @@ pub mod path;
 pub mod position_try;
 mod property;
 pub mod registered;
+pub mod route;
 pub mod scheme;
 pub mod scroll;
 pub mod shape;
 pub mod svg;
 pub mod text;
+pub mod timeline;
 pub mod transform;
 pub mod typed;
 pub mod writing;
@@ -54,6 +56,7 @@ pub use writing::WritingMode;
 
 use crate::syntax::Cursor;
 use align::Alignment;
+use background::BoxArea;
 use calc::Calc;
 use std::rc::Rc;
 
@@ -308,10 +311,12 @@ pub struct AspectRatio {
     pub auto: bool,
     /// Width over height.
     pub ratio: Option<f32>,
+    /// The two numbers that say so, which may make no ratio.
+    pub written: Option<[f32; 2]>,
 }
 
 impl AspectRatio {
-    pub const AUTO: Self = Self { auto: true, ratio: None };
+    pub const AUTO: Self = Self { auto: true, ratio: None, written: None };
 }
 
 impl Size {
@@ -449,6 +454,21 @@ pub struct Clear {
     pub right: bool,
 }
 
+/// Where `overflow: clip` cuts content off, from an edge of the box:
+/// <https://drafts.csswg.org/css-overflow/#overflow-clip-margin>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipMargin<L = f32> {
+    pub area: BoxArea,
+    /// Further out.
+    pub by: L,
+}
+
+impl Default for ClipMargin {
+    fn default() -> Self {
+        Self { area: BoxArea::Padding, by: 0.0 }
+    }
+}
+
 /// What happens to content that sticks out of a box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
@@ -578,6 +598,18 @@ impl UserSelect {
     pub fn name(self) -> &'static str {
         Self::NAMES.iter().find(|(_, value)| *value == self).map_or("auto", |(name, _)| name)
     }
+}
+
+/// How a `<progress>` or `<meter>` looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gauge {
+    /// For everything else.
+    #[default]
+    None,
+    /// Like the system's.
+    Native,
+    /// A flat bar that goes with the background and border of a page.
+    Plain,
 }
 
 /// What the mouse pointer looks like.

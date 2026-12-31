@@ -192,6 +192,41 @@ fn transforms() {
 }
 
 #[test]
+fn boxes_in_a_shared_space() {
+    let nested = "<div class=a><div class=b><div id=t></div></div></div>";
+    let base = "div { width: 90px; height: 60px; transform-style: preserve-3d }";
+    let all = [
+        ".a { perspective: 200px; margin: 30px } #t { transform: translateZ(40px) }",
+        // This is behind `.a`, which would be hit first even though nothing
+        // of it shows.
+        ".a { perspective: 200px; perspective-origin: 0 0; pointer-events: none } .b { transform: translateZ(-90px) } #t { translate: 10px 20px 60px; pointer-events: auto }",
+        // One undoes the other.
+        ".a { margin: 30px } .b { transform: rotateY(90deg) } #t { transform: rotateY(-90deg) }",
+        ".a { margin: 30px } .b { transform: rotateX(180deg) } #t { transform: rotateX(180deg); backface-visibility: hidden }",
+        ".a { transform: scale(0.8) } .b { transform: rotateX(30deg) } #t { transform: rotateY(40deg) }",
+        ".a { perspective: 300px; margin: 30px } .b { transform: rotateY(50deg); overflow: hidden } #t { rotate: 30deg }",
+    ];
+    let css = all.map(|css| format!("{base} {css}"));
+    check(&css.each_ref().map(|css| (css.as_str(), nested)));
+}
+
+#[test]
+fn what_is_behind_its_parent_is_not_hit() {
+    // A box that starts a 3D space is in it as well, at a depth of zero.
+    let mut page = Page::new(200.0, 160.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #a { width: 90px; height: 90px; transform-style: preserve-3d }
+         #a > div { width: 60px; height: 30px } #back { transform: translateZ(-10px) }
+         #front { transform: translateZ(10px) }</style>
+         <div id=a><div id=back></div><div id=front></div></div>",
+        None,
+    );
+    page.wait();
+    let hits = [15.0, 45.0, 75.0].map(|y| page.element_id_at(20.5, y).unwrap_or_default());
+    assert_eq!(hits, ["a", "front", "a"]);
+}
+
+#[test]
 fn scrolled_boxes() {
     let tall = "<div class=a><div class=b><div id=t></div><p></p></div></div><p></p>";
     let base = "p { margin: 0; width: 900px; height: 900px } .a { overflow: auto; width: 120px; height: 90px; margin: 10px;
@@ -423,4 +458,55 @@ fn late_clicks_go_to_what_showed() {
     std::thread::sleep((then + step).saturating_duration_since(std::time::Instant::now()));
     page.pointed_at(then, [x, 15.0], |page| page.mouse_pressed(x, 15.0, 0, Default::default()));
     assert_eq!(page.evaluate("heard + ''").unwrap(), "t,t");
+}
+
+/// Says what `elementsFromPoint` finds at some points, by id or name.
+fn found_at(body: &str, points: &str) -> String {
+    let mut page = Page::new(SIZE[0] as f32, SIZE[1] as f32);
+    page.load_html(&format!("<!doctype html><style>body {{ margin: 0 }}</style>{body}"), None);
+    page.wait();
+    let script = format!(
+        "{points}.map(([x, y, root = document]) => root.elementsFromPoint(x, y)
+            .map(e => e.id || e.localName).join(' ')).join('|')"
+    );
+    page.evaluate(&script).unwrap()
+}
+
+#[test]
+fn everything_at_a_point() {
+    let boxes =
+        "<style>div { width: 60px; height: 60px } #b, #c, #d { position: absolute; top: 20px; left: 20px }
+        #c { pointer-events: none } #d { clip-path: inset(30px 0 0 0) }</style>
+        <div id=a></div><div id=b></div><div id=c></div><div id=d></div>";
+    // The body is as high as `a`, and the root element is there in any case.
+    assert_eq!(
+        found_at(boxes, "[[10, 10], [30, 30], [30, 55], [30, 70], [150, 150], [-1, 5], [5, 1000]]"),
+        "a body html|b a body html|d b a body html|d b html|html||"
+    );
+    // An element is there again if something else is between its boxes.
+    let around = "<style>#a, #b { position: absolute; width: 60px; height: 60px; top: 0; left: 0 }
+        #a::before { content: ''; position: absolute; inset: 0; z-index: 1 }</style>
+        <div id=a></div><div id=b></div>";
+    assert_eq!(found_at(around, "[[10, 10]]"), "a b a html");
+    let pictures = "<svg id=s width=100 height=100 style='display: block'><g id=g>
+        <rect id=a width=80 height=80 /><rect id=b x=20 y=20 width=80 height=80 pointer-events=none />
+        <rect id=c x=40 y=40 width=60 height=60 /></g></svg>";
+    assert_eq!(
+        found_at(pictures, "[[10, 10], [30, 30], [50, 50], [95, 10]]"),
+        "a s body html|a s body html|c a s body html|s body html"
+    );
+}
+
+#[test]
+fn what_is_in_shadow_trees_at_a_point() {
+    let body = "<div id=h><template shadowrootmode=open><style>div { height: 50px }</style>
+        <div id=a><div id=b></div></div></template></div>";
+    assert_eq!(found_at(body, "[[10, 10], [10, 10, h.shadowRoot]]"), "h body html|b a h body html");
+}
+
+#[test]
+fn the_table_is_between_its_cells() {
+    let table = "<style>table { border-spacing: 20px; pointer-events: auto } td { width: 40px; height: 30px; padding: 0 }
+        tr { background: blue }</style><table id=t><tr id=r><td id=a><td id=b></table>";
+    assert_eq!(found_at(table, "[[30, 30], [70, 30], [90, 30]]"), "a t body html|t body html|b t body html");
 }

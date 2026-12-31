@@ -20,6 +20,8 @@ What the user writes in `contenteditable` elements and documents with `designMod
 - Backspace and Delete join list items on one line and only move the first line of an item that has more. Scripted
   `delete` keeps their lines apart with a `<br>` and moves whole items, as `editing/data/delete.js` expects. One plan
   (`editing/lists.rs`) gives both the target range and the change, so that events tell of what is deleted.
+- Scripts can join lines that have `contenteditable=false` elements in them, which move along. Backspace and Delete
+  leave such lines apart, but delete such elements if they are selected.
 
 The tentative `input-events-get-target-ranges-*` tests contradict themselves or each other here, and we do not follow
 them:
@@ -32,5 +34,15 @@ them:
 - `join_1_1` and `join_2_1` for `<dl>` have ranges that are not those of their selection and result, and the test for
   `<dl>` beside other lists has a tag with one `}` too many.
 
-Known gaps: the white space styles of paragraphs that are joined are not kept with extra `<span>` elements, target
-ranges do not tell of shadow trees, and arrow keys go the wrong way in text from right to left.
+Some tests in `editing/run` expect what the `execCommand` draft says and no browser does. We do what browsers do, or
+keep the markup valid:
+
+- `inserthorizontalrule` is to leave a selected `contenteditable=false` element where it was. It goes with the rest.
+- `insertorderedlist` in a nested `<ul>` is to change the lists around it too, or take it out of its item. Only the
+  nested list changes.
+- `outdent` is to put what is left of a nested list right into the outer list. It stays in an item.
+
+Lines that join another one keep what their white space did, in a `style` attribute and with a `<span>` for plain text.
+That is not so for a `<pre>` which the page has no rule for, as in other browsers.
+
+Known gaps: target ranges do not tell of shadow trees, and arrow keys go the wrong way in text from right to left.

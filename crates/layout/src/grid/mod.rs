@@ -26,7 +26,7 @@ use axis::{Axis, stretch_at};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
 use spook_css::grid::{Breadth, GridLine, GridStyle, MAX_TRACKS, Template, Track};
-use spook_css::{Align, ComputedStyle, LengthPercentage, Position, Size};
+use spook_css::{Align, ComputedStyle, LengthPercentage, Size};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -784,10 +784,6 @@ impl Layout<'_> {
             let mut fragment = laid.fragment;
             keep_basis(&mut fragment, &item.node.style, area.width);
             fragment.relate(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
-            if item.node.style.position == Position::Sticky {
-                let Rect { x, y, .. } = fragment.rect;
-                fragment.scrolling.get_or_insert_default().area = Some(area.translate(-x, -y));
-            }
             fragments.push((item.index, fragment));
         }
         contents.first_baseline = first.map(|(_, baseline)| baseline);
@@ -800,7 +796,7 @@ impl Layout<'_> {
         // Boxes deeper inside only get their place once all others have one.
         let is_open = fragments.iter().any(|(_, fragment)| fragment.children.summary().is_open);
         let is_asked = is_open || nodes.iter().any(|node| node.style.position.leaves_flow());
-        let grid_lines = (is_asked && style.contains_absolute()).then(|| GridLines {
+        let grid_lines = (is_asked && style.contains_absolute()).then_some(GridLines {
             explicit: [grid.rows, grid.columns],
             lanes: [rows, columns].map(|lanes| Some(Rc::new(lanes))),
             before,

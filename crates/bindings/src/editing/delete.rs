@@ -6,7 +6,9 @@ use crate::dom::mutation;
 use crate::dom::range::{self, Point};
 use crate::dom::text;
 use icu_properties::{CodePointSetData, props::Emoji};
+use spook_css::Longhand;
 use spook_dom::NodeId;
+use std::collections::HashSet;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// How the selection is deleted.
@@ -302,7 +304,9 @@ impl Editor<'_, '_> {
             self.replace_text(start.0, start.1, length, "");
         }
         let doomed = self.contained_tops(self.ends(), |editor, node| {
-            editor.is_editable(node) && !editor.is(node, &["thead", "tbody", "tfoot", "tr", "th", "td"])
+            editor.is_island(node)
+                || editor.is_editable(node)
+                    && !editor.is(node, &["thead", "tbody", "tfoot", "tr", "th", "td"])
         });
         for node in doomed {
             let Some(mut parent) = self.parent(node) else { continue };
@@ -469,7 +473,7 @@ impl Editor<'_, '_> {
         }
         self.restore_values(&values);
         if !is_default {
-            self.restore_spaces(&looks);
+            self.restore_spaces(&looks, first);
         }
         if self.first(first).is_none() {
             let line_break = self.create("br");
@@ -601,7 +605,12 @@ impl Editor<'_, '_> {
         source.is_some_and(|source| {
             self.is(source, &["pre", "listing", "xmp", "plaintext"])
                 && self.own_style(source, "white-space").is_none()
+                && !self.page_sets_spaces(source)
         })
+    }
+
+    fn page_sets_spaces(&self, element: NodeId) -> bool {
+        self.cx.view_of(element).is_set_by_page(element, Longhand::WhiteSpaceCollapse)
     }
 
     fn spaces_of(&self, node: NodeId) -> Option<String> {
@@ -614,12 +623,23 @@ impl Editor<'_, '_> {
         nodes.iter().filter_map(|node| Some((*node, self.spaces_of(*node)?))).collect()
     }
 
-    /// Makes white space in nodes that moved do what it did before.
-    fn restore_spaces(&mut self, spaces: &[(NodeId, String)]) {
+    /// Makes white space in nodes that moved into a block do what it did before.
+    /// Those with a style from a rule of the page get their own as well, as in
+    /// other browsers, for that may not apply once the text is somewhere else.
+    fn restore_spaces(&mut self, spaces: &[(NodeId, String)], block: NodeId) {
         let (start, end) = self.ends();
+        let around = self.spaces_of(block);
         for (node, old) in spaces {
             let has_text = self.is_text(*node) || self.first(*node).is_some();
-            if !has_text || self.is_object(*node) || self.spaces_of(*node).as_ref() == Some(old) {
+            if !has_text || self.is_object(*node) {
+                continue;
+            }
+            let is_same = self.spaces_of(*node).as_ref() == Some(old);
+            let is_from_page = around.as_ref() != Some(old)
+                && self.is_element(*node)
+                && self.own_style(*node, "white-space").is_none()
+                && self.page_sets_spaces(*node);
+            if is_same && !is_from_page {
                 continue;
             }
             let mut styled = *node;
@@ -756,11 +776,20 @@ impl Editor<'_, '_> {
         if let (Some(first), Some(last)) = (self.merging_block(start.0), self.merging_block(end.0))
             && first != last
         {
+            let contained = self.contained(start, end);
+            // Mentions and the like go with what is around them, but do not move.
+            let gone: HashSet<NodeId> =
+                contained.iter().copied().filter(|node| self.is_in_island(*node)).collect();
+            // Scripts can move them with their line, as in other browsers. Keys leave
+            // what they would not be able to delete.
+            let moves = |n| !self.is_typed && self.is_in_island(n);
             let locked = |n| {
                 tree.element(n).is_some()
                     && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != Some(host))
+                    && !gone.contains(&n)
+                    && !moves(n)
             };
-            if self.contained(start, end).into_iter().any(locked) {
+            if contained.into_iter().any(locked) {
                 return false;
             }
             if self.is_ancestor(last, first) {
@@ -794,6 +823,29 @@ impl Editor<'_, '_> {
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-delete-command>
+    /// The range around a locked element that a caret is right beside, which
+    /// is what the next deletion takes.
+    pub fn island_beside(&self, (mut node, mut offset): Point, forward: bool) -> Option<(Point, Point)> {
+        loop {
+            if offset == if forward { self.length(node) } else { 0 } {
+                if self.is_host(node) || !self.is_inline(node) {
+                    return None;
+                }
+                let [before, after] = self.around(node)?;
+                (node, offset) = if forward { after } else { before };
+                continue;
+            }
+            let child = if forward { self.child(node, offset) } else { self.child_before(node, offset) }?;
+            if self.is_object(child) {
+                return self.around(child).filter(|_| self.is_island(child)).map(|[from, to]| (from, to));
+            }
+            if !self.is_inline(child) || self.is(child, &["br", "img"]) {
+                return None;
+            }
+            (node, offset) = (child, if forward { 0 } else { self.length(child) });
+        }
+    }
+
     pub fn delete_backward(&mut self) {
         let (start, end) = self.ends();
         if start != end {

@@ -15,6 +15,78 @@ use std::rc::Rc;
 
 type Native = dyn Fn(&mut Vm, &Call) -> JsResult;
 
+/// The functions of an unforgeable member, which all objects of a realm share.
+pub enum Own {
+    /// With a getter and a setter.
+    Attr(&'static str, Value, Value),
+    Method(&'static str, Value),
+}
+
+impl Own {
+    fn new(vm: &mut Vm, member: &'static Member, id: u16) -> Option<Self> {
+        Some(match *member {
+            Member::Get(name, op) => {
+                let get = getter(vm, name, move |vm, call| invoke_attribute(vm, call, id, op));
+                Self::Attr(name, get, Value::Undefined)
+            }
+            Member::Attr(name, get, set) => {
+                let get = getter(vm, name, move |vm, call| invoke_attribute(vm, call, id, get));
+                let set = setter(vm, name, move |vm, call| invoke_attribute(vm, call, id, set));
+                Self::Attr(name, get, set)
+            }
+            Member::Method(name, length, op) => {
+                let method =
+                    vm.new_function_from(name, length, move |vm, call| invoke(vm, call, id, length, op));
+                Self::Method(name, method.into())
+            }
+            _ => return None,
+        })
+    }
+
+    fn put(&self, vm: &mut Vm, object: ObjectId) {
+        match *self {
+            Self::Attr(name, get, set) => {
+                let key = vm.key(name);
+                vm.define_accessor(object, key, get, set, Flags::ENUMERABLE);
+            }
+            Self::Method(name, method) => {
+                let key = vm.key(name);
+                vm.define_value(object, key, method, Flags::ENUMERABLE);
+            }
+        }
+    }
+
+    pub fn trace(&self, tracer: &mut Tracer) {
+        match *self {
+            Self::Attr(_, get, set) => {
+                tracer.value(get);
+                tracer.value(set);
+            }
+            Self::Method(_, method) => tracer.value(method),
+        }
+    }
+}
+
+/// Gives a new object the unforgeable members of an interface.
+pub fn add_unforgeable(vm: &mut Vm, world: &World, object: ObjectId, id: u16, realm: u32) {
+    let window = world.window_of(realm);
+    let known = window.unforgeable.borrow().get(&id).cloned();
+    let members = known.unwrap_or_else(|| {
+        let own = |vm: &mut Vm| -> Rc<[Own]> {
+            let members = world.interface(id).members.iter();
+            let found = members.filter_map(|member| match member {
+                Member::Unforgeable(inside) => Own::new(vm, inside, id),
+                _ => None,
+            });
+            found.collect()
+        };
+        let made = vm.in_realm(window.realm, own);
+        window.unforgeable.borrow_mut().insert(id, made.clone());
+        made
+    });
+    members.iter().for_each(|member| member.put(vm, object));
+}
+
 /// The implementation of an attribute or operation.
 pub type Op = fn(&mut Cx) -> JsResult;
 /// What `for (const [key, value] of object)` goes through.
@@ -65,15 +137,58 @@ pub enum Member {
     InWindows(&'static Member),
     /// A member that only dedicated workers have.
     InDedicatedWorkers(&'static Member),
-    /// A member that service workers do not have.
+    /// A member that service workers and worklets do not have.
     Lasting(&'static Member),
     /// A member that windows and service workers have, but no other workers.
     WithServiceWorkers(&'static Member),
     /// A member that only secure contexts have.
     Secure(&'static Member),
+    /// An attribute or method that every object has itself, and that no script
+    /// can replace: <https://webidl.spec.whatwg.org/#LegacyUnforgeable>
+    Unforgeable(&'static Member),
 }
 
 const SERVICE: &str = "ServiceWorkerGlobalScope";
+pub const WORKLET: &str = "AudioWorkletGlobalScope";
+
+/// What worklets have of all that windows and workers share, which is what the
+/// standards expose everywhere. Most interfaces are only for those two.
+const IN_WORKLETS: &[&str] = &[
+    "AbortController",
+    "AbortSignal",
+    "ByteLengthQueuingStrategy",
+    "CompressionStream",
+    "CountQueuingStrategy",
+    "CustomEvent",
+    "DOMException",
+    "DecompressionStream",
+    "ErrorEvent",
+    "Event",
+    "EventTarget",
+    "MessageEvent",
+    "MessagePort",
+    "Observable",
+    "PromiseRejectionEvent",
+    "QuotaExceededError",
+    "ReadableByteStreamController",
+    "ReadableStream",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableStreamDefaultController",
+    "ReadableStreamDefaultReader",
+    "Subscriber",
+    "TextDecoder",
+    "TextDecoderStream",
+    "TextEncoder",
+    "TextEncoderStream",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "URL",
+    "URLSearchParams",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+];
 
 impl Member {
     /// The member itself, if a global object of this kind has it.
@@ -83,7 +198,9 @@ impl Member {
             Self::InDedicatedWorkers(inside) => {
                 inside.unwrap(scope, is_secure).filter(|_| scope == "DedicatedWorkerGlobalScope")
             }
-            Self::Lasting(inside) => inside.unwrap(scope, is_secure).filter(|_| scope != SERVICE),
+            Self::Lasting(inside) => {
+                inside.unwrap(scope, is_secure).filter(|_| !matches!(scope, SERVICE | WORKLET))
+            }
             Self::WithServiceWorkers(inside) => {
                 inside.unwrap(scope, is_secure).filter(|_| matches!(scope, "Window" | SERVICE))
             }
@@ -132,6 +249,8 @@ pub enum Field {
     /// One of these words, with no default in the event initializer.
     RequiredOneOf(&'static [&'static str]),
     Any,
+    /// Anything, which is undefined if not given.
+    Undefined,
     /// Its getter only returns promises, also for what goes wrong.
     Promise,
     /// An object, or null.
@@ -379,6 +498,21 @@ fn receiver(vm: &mut Vm, world: &Rc<World>, call: &Call, interface: u16) -> JsRe
     Ok(this)
 }
 
+/// Attributes of a window are about the one that they are asked of, whatever
+/// window the function is from.
+fn invoke_attribute(vm: &mut Vm, call: &Call, interface: u16, op: Op) -> JsResult {
+    let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+    let this = receiver(vm, &world, call, interface)?;
+    let window = match this {
+        Value::Object(object) if vm.host_object::<Platform>(this).is_none() => world.window_by(vm, object),
+        _ => None,
+    };
+    match window.filter(|window| window.realm != vm.current_realm()) {
+        Some(window) => vm.in_realm(window.realm, |vm| enter(vm, world, call, this, interface, 0, op)),
+        None => enter(vm, world, call, this, interface, 0, op),
+    }
+}
+
 fn invoke(vm: &mut Vm, call: &Call, interface: u16, length: u32, op: Op) -> JsResult {
     let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
     let this = receiver(vm, &world, call, interface)?;
@@ -458,8 +592,17 @@ pub fn install(
         // The members of a global object are its own.
         let target = if interface.name == scope { global } else { prototype };
         for member in interface.members.iter().chain(interface.mixins.iter().copied().flatten()) {
-            if let Some(member) = member.unwrap(scope, is_secure) {
-                install_member(vm, member, id, target, constructor, prototype);
+            let Some(member) = member.unwrap(scope, is_secure) else { continue };
+            match member {
+                // Other objects get these as they are made.
+                Member::Unforgeable(inside) => {
+                    if target == global
+                        && let Some(own) = Own::new(vm, inside, id)
+                    {
+                        own.put(vm, global);
+                    }
+                }
+                _ => install_member(vm, member, id, target, constructor, prototype),
             }
         }
         let tag = match interface.exposed {
@@ -489,6 +632,8 @@ pub fn install(
             Exposed::Everywhere => false,
             Exposed::Namespace(_) => true,
         };
+        let is_own = matches!(interface.exposed, Exposed::Itself | Exposed::Within(_));
+        let is_hidden = is_hidden || (scope == WORKLET && !is_own && !IN_WORKLETS.contains(&interface.name));
         if is_hidden || (interface.needs_security && !is_secure) {
             continue;
         }
@@ -523,15 +668,19 @@ pub fn accessor(
     get: impl Fn(&mut Vm, &Call) -> JsResult + 'static,
     set: Option<Rc<Native>>,
 ) {
-    let getter = vm.new_function_from(&format!("get {name}"), 0, get);
-    let setter = set.map_or(Value::Undefined, |set| {
-        vm.new_function_from(&format!("set {name}"), 1, move |vm, call| {
-            set(vm, call).map(|_| Value::Undefined)
-        })
-        .into()
-    });
+    let getter = getter(vm, name, get);
+    let setter = set.map_or(Value::Undefined, |set| setter(vm, name, move |vm, call| set(vm, call)));
     let key = vm.key(name);
-    vm.define_accessor(target, key, getter.into(), setter, flags);
+    vm.define_accessor(target, key, getter, setter, flags);
+}
+
+fn getter(vm: &mut Vm, name: &str, get: impl Fn(&mut Vm, &Call) -> JsResult + 'static) -> Value {
+    vm.new_function_from(&format!("get {name}"), 0, get).into()
+}
+
+fn setter(vm: &mut Vm, name: &str, set: impl Fn(&mut Vm, &Call) -> JsResult + 'static) -> Value {
+    let set = move |vm: &mut Vm, call: &Call| set(vm, call).map(|_| Value::Undefined);
+    vm.new_function_from(&format!("set {name}"), 1, set).into()
 }
 
 /// Lets `for await` call one of the methods.
@@ -551,12 +700,21 @@ fn install_member(
     constructor: ObjectId,
     prototype: ObjectId,
 ) {
+    let is_global = target == vm.global();
     match *member {
         Member::Const(name, value) => {
             let key = vm.key(name);
             for object in [constructor, prototype] {
                 vm.define_value(object, key, value.into(), Flags::ENUMERABLE);
             }
+        }
+        Member::Get(name, op) if is_global => {
+            accessor(vm, target, name, ACCESSOR, move |vm, call| invoke_attribute(vm, call, id, op), None);
+        }
+        Member::Attr(name, get, set) if is_global => {
+            let set: Rc<Native> = Rc::new(move |vm, call| invoke_attribute(vm, call, id, set));
+            let get = move |vm: &mut Vm, call: &Call| invoke_attribute(vm, call, id, get);
+            accessor(vm, target, name, ACCESSOR, get, Some(set));
         }
         Member::Get(name, op) => {
             accessor(vm, target, name, ACCESSOR, move |vm, call| invoke(vm, call, id, 0, op), None)
@@ -671,8 +829,9 @@ fn install_member(
             }
             iterate_with(vm, target, "entries");
         }
-        // Unwrapped before.
-        Member::InWindows(_)
+        // Unwrapped before, or not for prototypes.
+        Member::Unforgeable(_)
+        | Member::InWindows(_)
         | Member::InDedicatedWorkers(_)
         | Member::Lasting(_)
         | Member::WithServiceWorkers(_)

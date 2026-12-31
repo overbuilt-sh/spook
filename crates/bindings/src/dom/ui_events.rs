@@ -2,11 +2,12 @@
 //! <https://w3c.github.io/uievents/>, <https://w3c.github.io/pointerevents/>
 //! and the events of HTML.
 
-use super::events::{Event, event};
-use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str, Time};
+use super::events::{self, COALESCED, Event, PREDICTED, event};
+use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str, Time, Undefined};
 use crate::webidl::Member::{self, Const, Field, Get, Method};
 use crate::webidl::{Cx, Interface};
 use spook_js::{JsResult, Value};
+use std::f64::consts::{FRAC_PI_2, PI};
 
 fn field_number(cx: &mut Cx, name: &str) -> JsResult<f64> {
     Ok(cx.state::<Event>()?.field(name).as_number().unwrap_or(0.0))
@@ -118,22 +119,104 @@ pub const POINTER_EVENT: Interface = event(
         Field("tiltX", Long(0)),
         Field("tiltY", Long(0)),
         Field("twist", Long(0)),
-        Field("altitudeAngle", Double(std::f64::consts::FRAC_PI_2)),
+        Field("altitudeAngle", Double(FRAC_PI_2)),
         Field("azimuthAngle", Double(0.0)),
         Field("pointerType", Str("")),
         Field("isPrimary", Bool),
         Field("persistentDeviceId", Long(0)),
-        // Each move is told by itself, so it stands for no others.
-        Method("getCoalescedEvents", 0, |cx| {
+        Member::Secure(&Method("getCoalescedEvents", 0, |cx| {
             let event = cx.state::<Event>()?;
-            let is_move = event.trusted.get() && *event.kind.borrow() == "pointermove";
-            let events = if is_move { vec![cx.this] } else { Vec::new() };
-            Ok(cx.vm.new_array(events).into())
+            // Each move is told by itself, so it only stands for one like it.
+            // Those in lists do not bubble, and stand for nothing.
+            let is_move = matches!(event.kind.borrow().as_str(), "pointermove" | "pointerrawupdate");
+            if is_move && event.trusted.get() && event.bubbles.get() {
+                if event.field(COALESCED) == Value::Null {
+                    let part = events::coalesced(cx, &event);
+                    event.set_field(COALESCED, part);
+                }
+                if let Some(part) = cx.state_of::<Event>(event.field(COALESCED)) {
+                    part.target.set(event.target.get());
+                }
+            }
+            Ok(listed(cx, &event, COALESCED))
+        })),
+        Method("getPredictedEvents", 0, |cx| {
+            let event = cx.state::<Event>()?;
+            Ok(listed(cx, &event, PREDICTED))
         }),
-        Method("getPredictedEvents", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
     ],
 )
 .extends("MouseEvent");
+
+fn listed(cx: &mut Cx, event: &Event, list: &str) -> Value {
+    let all = event.fields.borrow().iter().filter(|(name, _)| *name == list).map(|(_, v)| *v).collect();
+    cx.vm.new_array(all).into()
+}
+
+/// Finds the angles of a pen from its tilt, or the other way around, if a script
+/// only gave one of them:
+/// <https://w3c.github.io/pointerevents/#converting-between-tiltx-tilty-and-altitudeangle-azimuthangle>
+pub fn complete_angles(fields: &mut [(&'static str, Value)], has_tilt: bool) {
+    let get = |name: &str| {
+        let value = fields.iter().find(|(known, _)| *known == name).and_then(|(_, v)| v.as_number());
+        value.unwrap_or(0.0)
+    };
+    let found = if has_tilt {
+        let [azimuth, altitude] = angles_of(get("tiltX"), get("tiltY"));
+        [("azimuthAngle", azimuth), ("altitudeAngle", altitude)]
+    } else {
+        let [x, y] = tilt_of(get("azimuthAngle"), get("altitudeAngle"));
+        [("tiltX", x), ("tiltY", y)]
+    };
+    for (name, value) in found {
+        if let Some((_, field)) = fields.iter_mut().find(|(known, _)| *known == name) {
+            *field = value.into();
+        }
+    }
+}
+
+fn angles_of(x: f64, y: f64) -> [f64; 2] {
+    let (is_flat, along) = (x.abs() == 90.0 || y.abs() == 90.0, [x.to_radians(), y.to_radians()]);
+    let azimuth = match (x, y) {
+        (0.0, 0.0) => 0.0,
+        (0.0, _) => {
+            if y > 0.0 {
+                FRAC_PI_2
+            } else {
+                3.0 * PI / 2.0
+            }
+        }
+        (_, 0.0) => {
+            if x < 0.0 {
+                PI
+            } else {
+                0.0
+            }
+        }
+        // A pen that lies on the surface does not tell more.
+        _ if is_flat => 0.0,
+        _ => along[1].tan().atan2(along[0].tan()).rem_euclid(2.0 * PI),
+    };
+    let altitude = match (x, y) {
+        _ if is_flat => 0.0,
+        (0.0, _) => FRAC_PI_2 - along[1].abs(),
+        (_, 0.0) => FRAC_PI_2 - along[0].abs(),
+        _ => (1.0 / along[0].tan().hypot(along[1].tan())).atan(),
+    };
+    [azimuth, altitude]
+}
+
+fn tilt_of(azimuth: f64, altitude: f64) -> [f64; 2] {
+    let (sin, cos) = azimuth.sin_cos();
+    // Without the noise of numbers that stand for right angles.
+    let [cos, sin] = [cos, sin].map(|part| if part.abs() < 1e-12 { 0.0 } else { part });
+    let tilt = |part: f64| {
+        let angle = if part == 0.0 { 0.0 } else { (part / altitude.tan()).atan() };
+        // There is no negative zero.
+        angle.to_degrees().round() + 0.0
+    };
+    [tilt(cos), tilt(sin)]
+}
 
 pub const WHEEL_EVENT: Interface = event(
     "WheelEvent",
@@ -226,24 +309,30 @@ pub const INPUT_EVENT: Interface = event(
 )
 .extends("UIEvent");
 
-pub const COMPOSITION_EVENT: Interface =
-    event("CompositionEvent", &[Field("data", Str("")), Method("initCompositionEvent", 1, init_text_event)])
-        .extends("UIEvent");
+pub const COMPOSITION_EVENT: Interface = event(
+    "CompositionEvent",
+    &[Field("data", Str("")), Method("initCompositionEvent", 1, |cx| init_text_event(cx, ""))],
+)
+.extends("UIEvent");
 
 pub const TEXT_EVENT: Interface = Interface {
     constructor: crate::webidl::Constructor::None,
-    ..event("TextEvent", &[Field("data", Str("")), Method("initTextEvent", 1, init_text_event)])
-        .extends("UIEvent")
+    ..event(
+        "TextEvent",
+        &[Field("data", Str("")), Method("initTextEvent", 1, |cx| init_text_event(cx, "undefined"))],
+    )
+    .extends("UIEvent")
 };
 
-fn init_text_event(cx: &mut Cx) -> JsResult {
+/// `default` is the text without an argument for it.
+fn init_text_event(cx: &mut Cx, default: &str) -> JsResult {
     let event = cx.state::<Event>()?;
     let kind = cx.string(0)?;
     if !event.dispatching.get() {
         event.initialize(&kind, cx.bool(1), cx.bool(2));
         let view = cx.arg(3);
         event.set_field("view", if view.is_undefined() { Value::Null } else { view });
-        let data = cx.string_or(4, "")?;
+        let data = cx.string_or(4, default)?;
         event.set_field("data", cx.vm.new_string(&data));
     }
     Ok(Value::Undefined)
@@ -260,6 +349,9 @@ pub const MESSAGE_EVENT: Interface = event(
         Method("initMessageEvent", 1, |cx| {
             let event = cx.state::<Event>()?;
             let kind = cx.string(0)?;
+            let (source, ports) = (cx.arg(6), Some(cx.arg(7)).filter(|ports| !ports.is_undefined()));
+            check_source(cx, source)?;
+            let ports = frozen_ports(cx, ports)?;
             if !event.dispatching.get() {
                 event.initialize(&kind, cx.bool(1), cx.bool(2));
                 event.set_field("data", if cx.has(3) { cx.arg(3) } else { Value::Null });
@@ -268,14 +360,61 @@ pub const MESSAGE_EVENT: Interface = event(
                     event.set_field(name, cx.vm.new_string(&text));
                 }
                 event.set_field("source", if cx.has(6) { cx.arg(6) } else { Value::Null });
-                let ports = cx.vm.new_array(Vec::new());
-                event.set_field("ports", if cx.has(7) { cx.arg(7) } else { ports.into() });
+                event.set_field("ports", ports);
             }
             Ok(Value::Undefined)
         }),
     ],
 )
+.constructor(1, construct_message)
 .everywhere();
+
+/// `new MessageEvent(type, options)`
+fn construct_message(cx: &mut Cx) -> JsResult {
+    let options = cx.dict(1)?;
+    let ports = cx.member(options, "ports")?;
+    let source = cx.member(options, "source")?.unwrap_or(Value::Null);
+    let ports = frozen_ports(cx, ports)?;
+    check_source(cx, source)?;
+    let event = super::events::construct(cx)?;
+    if let Some(state) = cx.state_of::<Event>(event) {
+        state.set_field("ports", ports);
+    }
+    Ok(event)
+}
+
+/// The list of ports of a message, which always is the same object.
+fn frozen_ports(cx: &mut Cx, given: Option<Value>) -> JsResult {
+    let mut ports = Vec::new();
+    if let Some(given) = given {
+        if !given.is_object() {
+            return cx.type_error("The ports are no list");
+        }
+        ports = cx.vm.values_of(given)?;
+        if !ports.iter().all(|port| cx.is(*port, "MessagePort")) {
+            return cx.type_error("The ports are not all a MessagePort");
+        }
+    }
+    let ports = cx.vm.new_array(ports);
+    cx.hold(&[ports.into()]);
+    cx.freeze(ports)?;
+    Ok(ports.into())
+}
+
+/// <https://html.spec.whatwg.org/multipage/comms.html#messageeventsource>
+fn check_source(cx: &mut Cx, source: Value) -> JsResult<()> {
+    let is_window = source.as_object().is_some_and(|object| {
+        crate::html::cross_origin::proxied(cx.vm, object).is_some()
+            || cx.world.window_by(cx.vm, object).is_some()
+    });
+    if source.is_nullish()
+        || is_window
+        || ["MessagePort", "ServiceWorker"].iter().any(|kind| cx.is(source, kind))
+    {
+        return Ok(());
+    }
+    cx.type_error("The source is no window, port or service worker")
+}
 
 pub const ERROR_EVENT: Interface = event(
     "ErrorEvent",
@@ -284,19 +423,28 @@ pub const ERROR_EVENT: Interface = event(
         Field("filename", Str("")),
         Field("lineno", Long(0)),
         Field("colno", Long(0)),
-        Field("error", Any),
+        Field("error", Undefined),
     ],
 )
 .everywhere();
 
 pub const REJECTION_EVENT: Interface =
-    event("PromiseRejectionEvent", &[Field("promise", Required), Field("reason", Any)]).everywhere();
+    event("PromiseRejectionEvent", &[Field("promise", Required), Field("reason", Undefined)]).everywhere();
 
 pub const HASH_CHANGE_EVENT: Interface =
     event("HashChangeEvent", &[Field("oldURL", Str("")), Field("newURL", Str(""))]);
 
 pub const POP_STATE_EVENT: Interface =
     event("PopStateEvent", &[Field("state", Any), Field("hasUAVisualTransition", Bool)]);
+
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-pageswapevent-interface>
+///
+/// No view transition goes from one document to another yet.
+pub const PAGE_SWAP_EVENT: Interface =
+    event("PageSwapEvent", &[Field("activation", Object), Field("viewTransition", Object)]);
+
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-pagerevealevent-interface>
+pub const PAGE_REVEAL_EVENT: Interface = event("PageRevealEvent", &[Field("viewTransition", Object)]);
 
 pub const PAGE_TRANSITION_EVENT: Interface = event("PageTransitionEvent", &[Field("persisted", Bool)]);
 
@@ -346,6 +494,9 @@ pub const FORM_DATA_EVENT: Interface = event("FormDataEvent", &[Field("formData"
 
 pub const SNAP_EVENT: Interface =
     event("SnapEvent", &[Field("snapTargetBlock", Object), Field("snapTargetInline", Object)]);
+
+pub const VISIBILITY_STATE_EVENT: Interface =
+    event("ContentVisibilityAutoStateChangeEvent", &[Field("skipped", Bool)]);
 
 pub const TOGGLE_EVENT: Interface =
     event("ToggleEvent", &[Field("oldState", Str("")), Field("newState", Str("")), Field("source", Object)]);
@@ -411,7 +562,7 @@ pub const PLAYBACK_EVENT: Interface =
 pub const MEDIA_QUERY_EVENT: Interface =
     event("MediaQueryListEvent", &[Field("media", Str("")), Field("matches", Bool)]);
 
-pub const FONTS_EVENT: Interface = event("FontFaceSetLoadEvent", &[Field("fontfaces", Object)]);
+pub const FONTS_EVENT: Interface = event("FontFaceSetLoadEvent", &[Field("fontfaces", Object)]).everywhere();
 
 pub const CLOSE_EVENT: Interface =
     event("CloseEvent", &[Field("wasClean", Bool), Field("code", Long(0)), Field("reason", Str(""))])

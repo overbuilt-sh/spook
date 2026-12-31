@@ -75,6 +75,30 @@ fn initial_fragment_reveals_target_before_measuring_and_survives_push_state() {
 }
 
 #[test]
+fn targets_stay_when_they_are_removed_or_in_another_document() {
+    let page = "<style>p:target { color: rgb(1, 2, 3) }</style><p id=a>a</p><p id=b>b</p>";
+    let mut page = at(serve(|path| html(path, page)));
+    page.evaluate(
+        "var state = (tree = document) => [tree.querySelector(':target')?.id, first.matches(':target'),
+             getComputedStyle(first).color === 'rgb(1, 2, 3)'].join();
+         var other = document.implementation.createHTMLDocument(), first = document.querySelector('p'); location.hash = 'a'; 0",
+    )
+    .unwrap();
+    page.wait();
+    for (change, expected) in [
+        ("state()", "a,true,true"),
+        ("first.remove(); state()", ",true,false"),
+        ("document.body.append(first); state()", "a,true,true"),
+        ("other.body.append(first); state(other)", ",false,false"),
+        ("document.body.append(first); state()", "a,true,true"),
+        ("first.remove(); location.hash = 'b'; document.body.append(first); state()", "b,false,false"),
+        ("location.hash = 'none'; state()", ",false,false"),
+    ] {
+        assert_eq!(page.evaluate(change).unwrap(), expected, "{change}");
+    }
+}
+
+#[test]
 fn intercepted_scroll_resolves_live_target_and_falls_back_to_top() {
     let url = serve(|path| {
         html(
@@ -549,6 +573,75 @@ fn expect(page: &mut Page, expression: &str, value: &str) {
     assert_eq!(page.evaluate(expression).as_deref(), Ok(value), "{expression}");
 }
 
+/// What hides `target`, with a log of each event and what was hidden then.
+const HIDDEN: &str = "<div style='height:900px'></div><details id=c><div id=b hidden=until-found>\
+    <details id=a hidden=until-found><p id=target>Destination</p></details></div></details>\
+    <div style='height:900px'></div><script>
+        const state = () => [a.open, a.hidden, b.hidden, c.open, scrollY > 700].join();
+        for (const node of [a, b, c]) {
+            node.addEventListener('beforematch', e => {
+                if (e.target === node) log.push('match ' + node.id + ' ' + state());
+            });
+            node.addEventListener('toggle', () => log.push('toggle ' + node.id));
+        }
+    </script>";
+
+#[test]
+fn fragments_open_what_hides_their_target_from_the_inside_out() {
+    let url = serve(|path| html(path, HIDDEN));
+    let expected = "match a true,until-found,until-found,false,false;\
+                    match b true,false,until-found,false,false;true,false,false,true,true";
+    let mut page = at(url.clone());
+    let events = page.evaluate("location.hash = 'target'; [...log, state()].join(';')").unwrap();
+    assert_eq!(events, expected);
+    expect(&mut page, "log.slice(2).join()", "toggle a,toggle c");
+    // Nothing is left to tell of.
+    page.evaluate("location.hash = ''; log = []; location.hash = 'target'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join() + state()").unwrap(), "true,false,false,true,true");
+    // The same goes for an address that the user opens.
+    let mut page = at(url.join("#target").unwrap());
+    expect(&mut page, "state()", "true,false,false,true,true");
+}
+
+#[test]
+fn listeners_can_stop_what_a_fragment_opens() {
+    let url = serve(|path| html(path, HIDDEN));
+    for (change, expected) in [
+        ("a.remove()", "until-found,until-found,false"),
+        ("a.hidden = true", "true,until-found,false"),
+        ("a.hidden = false", "false,until-found,false"),
+        // Only what was around it at first opens.
+        ("d.append(a)", "false,false,true"),
+    ] {
+        let mut page = at(url.clone());
+        let script = format!(
+            "const d = document.createElement('div'), [a, b, c] = ['a', 'b', 'c'].map(id => document.getElementById(id));
+             d.hidden = 'until-found';
+             document.body.append(d);
+             a.addEventListener('beforematch', () => {change}, {{once: true}});
+             location.hash = 'target';
+             [a.hidden, b.hidden, c.open, d.hidden].join()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), format!("{expected},until-found"), "{change}");
+    }
+}
+
+#[test]
+fn a_fragment_does_not_open_what_hides_for_good() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<div style='height:900px'></div><details id=a><summary id=target>One</summary>Two</details>\
+             <div id=b hidden><p id=other>Three</p></div>",
+        )
+    });
+    let mut page = at(url);
+    let script = "location.hash = 'target'; const y = scrollY; location.hash = 'other';
+                  [y > 700, a.open, b.hidden].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "true,false,true");
+}
+
 #[test]
 fn history_snapshots_nested_values_before_later_getters_and_restores_them() {
     let mut page = load("/start");
@@ -662,6 +755,22 @@ fn article_rows(page: &mut Page) -> [bool; 5] {
         rows[row] = band.as_chunks::<4>().0.iter().any(|pixel| pixel[..3] == [255, 224, 102]);
     }
     rows
+}
+
+#[test]
+fn text_fragments_are_found_in_far_content() {
+    let sections: String = (0..9)
+        .map(|i| {
+            format!(
+                "<section style='content-visibility:auto;contain-intrinsic-height:50px'>
+                 <div style='height:900px'></div><p id=p{i} style='margin:0;height:100px'>word{i}</p></section>"
+            )
+        })
+        .collect();
+    let url = serve(move |path| html(path, &sections));
+    let mut page = at(url.join("#:~:text=word6").unwrap());
+    let is_seen = "[p6.getBoundingClientRect().top].every(top => top >= 0 && top < 100)";
+    expect(&mut page, is_seen, "true");
 }
 
 #[test]
@@ -890,6 +999,57 @@ fn article_text_is_private_and_takes_precedence_over_the_anchor() {
 }
 
 #[test]
+fn article_text_opens_what_hides_it_and_so_does_the_anchor_instead() {
+    let url = serve(|path| html(path, HIDDEN));
+    let first = "match a true,until-found,until-found,false,false";
+    for fragment in ["#:~:text=destination", "#target:~:text=missing"] {
+        let mut page = at(url.join(fragment).unwrap());
+        expect(&mut page, "state()", "true,false,false,true,true");
+        // The page was loaded before anything opened or scrolled.
+        assert_eq!(page.evaluate("log[0]").unwrap(), first, "{fragment}");
+    }
+}
+
+#[test]
+fn article_text_does_not_open_what_hides_for_good() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<style>#b{content-visibility:hidden}</style><div id=a hidden>Destination</div>\
+             <div id=b>Destination</div><div id=c hidden=until-found>Other</div>\
+             <div style='height:900px'></div><div hidden=until-found><p id=d>Desti<b>nation</b></p></div>",
+        )
+    });
+    let mut page = at(url.join("#:~:text=destination").unwrap());
+    let state = "[a.hidden, b.offsetHeight > 0, c.hidden, d.parentNode.hidden, scrollY > 700].join()";
+    expect(&mut page, state, "true,false,until-found,false,true");
+}
+
+#[test]
+fn links_go_to_article_text_in_a_tab_that_no_page_knows() {
+    let url = serve(|path| {
+        let link = "<style>body{margin:0}a{display:block;height:50px}</style>\
+                    <a href='/to#:~:text=destination' target=_blank>Alone</a>\
+                    <a href='/to#:~:text=destination' target=_blank rel=opener>Known</a>";
+        html(path, if path == "/" { link } else { HIDDEN })
+    });
+    for (y, expected) in
+        [(20.0, "true,false,false,true,true"), (70.0, "false,until-found,until-found,false,false")]
+    {
+        let mut page = Page::new(200.0, 100.0);
+        page.set_opens_tabs(true);
+        page.navigate(url.clone());
+        page.wait();
+        page.click(20.0, y);
+        let new = page.new_tabs();
+        let mut tab = page.open(&new[0]);
+        expect(&mut tab, "document.readyState + location.hash", "complete");
+        tab.wait();
+        expect(&mut tab, "location.pathname + ' ' + state()", &format!("/to {expected}"));
+    }
+}
+
+#[test]
 fn article_context_selects_the_right_occurrence_and_scrolls_to_the_range_start() {
     let url = serve(|path| {
         html(
@@ -1055,6 +1215,22 @@ fn child_history_restores_values_quietly_in_a_new_document() {
         inputs()[1].selectionEnd, inputs()[1].selectionDirection, typeof child.marker,
         child.history.length, history.length, ...log].join()";
     expect(&mut page, state, "8,foo,1,2,backward,undefined,2,1,load,show:false,hide:false,load,show:false");
+}
+
+#[test]
+fn child_history_shows_restored_choices_in_selectedcontent() {
+    let mut page = open_child(with_form(
+        "<select id=q><button><selectedcontent id=c></selectedcontent></button>
+         <option>one</option><option>two</option></select>
+         <select id=m multiple><button><selectedcontent id=d></selectedcontent></button>
+         <option>a</option><option>b</option></select>",
+    ));
+    page.evaluate("field('q').value = 'two'; field('m').options[1].selected = true").unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    let state = "field('q').value + ':' + field('c').textContent + ':' +
+        [...field('d').children].filter(o => o.matches(':checked')).map(o => o.textContent)";
+    expect(&mut page, state, "two:two:b");
 }
 
 #[test]
@@ -1307,6 +1483,61 @@ fn a_parent_push_during_child_navigation_discards_the_forward_snapshot() {
 }
 
 #[test]
+fn steps_of_a_frame_count_after_the_document_around_it_is_left() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const outer = document.createElement('iframe');
+         outer.src = '/outer'; document.body.append(outer); 0",
+    )
+    .unwrap();
+    expect(&mut page, "outer.contentDocument.title", "/outer");
+    page.wait();
+    page.evaluate(
+        "const inner = outer.contentDocument.createElement('iframe');
+         inner.src = '/one'; outer.contentDocument.body.append(inner); 0",
+    )
+    .unwrap();
+    expect(&mut page, "inner.contentDocument.title", "/one");
+    page.wait();
+    page.evaluate("inner.contentWindow.location = '/two'; 0").unwrap();
+    expect(&mut page, "inner.contentDocument.title", "/two");
+    page.wait();
+    page.evaluate("outer.contentWindow.location = '/next'; 0").unwrap();
+    let state = "[outer.contentDocument.title, history.length].join()";
+    expect(&mut page, state, "/next,3");
+    page.wait();
+    page.go_back();
+    expect(&mut page, state, "/outer,3");
+    page.wait();
+    assert!(page.can_go_back() && page.can_go_forward());
+    // Nothing of a removed frame counts, whatever was inside of it.
+    assert_eq!(page.evaluate("outer.remove(); history.length").as_deref(), Ok("1"));
+    page.wait();
+    assert!(!page.can_go_back() && !page.can_go_forward());
+}
+
+#[test]
+fn an_opened_window_keeps_the_steps_of_frames_that_it_left() {
+    let mut page = open_child(with_form(""));
+    page.evaluate(
+        "const frame = child.document.createElement('iframe');
+         frame.src = '/one'; child.document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/one");
+    page.wait();
+    page.evaluate("frame.contentWindow.location = '/two'; 0").unwrap();
+    expect(&mut page, "[frame.contentDocument.title, child.history.length].join()", "/two,2");
+    page.wait();
+    page.evaluate("child.location = '/next'; 0").unwrap();
+    let state = "[child.document.title, child.history.length].join()";
+    expect(&mut page, state, "/next,3");
+    page.wait();
+    page.evaluate("child.history.back(); 0").unwrap();
+    expect(&mut page, state, "/form,3");
+}
+
+#[test]
 fn back_skips_removed_frame_steps_and_keeps_the_replacement() {
     let mut page = load("/top");
     page.evaluate(
@@ -1522,6 +1753,37 @@ fn an_opened_window_drops_its_removed_frame_steps_independently() {
     )
     .unwrap();
     expect(&mut page, "[child.location.hash, child.history.length, history.length].join()", ",2,1");
+}
+
+#[test]
+fn parts_of_a_location_that_change_before_a_page_has_loaded_add_no_entry() {
+    for (when, length) in [
+        ("go()", 1),
+        ("onload = go", 1),
+        ("onpageshow = go", 1),
+        // By then the document is completely loaded.
+        ("onload = () => setTimeout(go, 50)", 2),
+    ] {
+        let url = serve(move |path| {
+            html(path, &format!("<script>const go = () => {{ location.hash = 'part' }}; {when}</script>"))
+        });
+        let mut page = at(url.join("/start").unwrap());
+        expect(&mut page, "location.hash", "#part");
+        assert_eq!(page.evaluate("history.length").unwrap(), length.to_string(), "{when}");
+    }
+}
+
+#[test]
+fn a_location_only_takes_schemes_and_stays_when_they_are_not_of_the_web() {
+    let mut page = load("/start");
+    let script = "for (const scheme of ['', ' ', '\\t', ':', '1x', 'x y', 'é', 'x', 'data', 'ftp:', 'x+y'])
+            try { location.protocol = scheme; log.push('stays') } catch (e) { log.push(e.name) }
+        log.join()";
+    let expected = "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,\
+                    stays,stays,stays,stays";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+    page.wait();
+    assert_eq!(page.evaluate("[location.protocol, location.pathname].join()").unwrap(), "http:,/start");
 }
 
 #[test]
@@ -1756,6 +2018,33 @@ fn back_and_forward_move_frames() {
     page.evaluate("history.go(2)").unwrap();
     expect(&mut page, "frame.contentWindow.location.href.split('/').pop()", "b#c");
     assert!(page.can_go_back() && !page.can_go_forward());
+}
+
+#[test]
+fn going_back_inside_a_document_stops_a_frame_from_going_elsewhere() {
+    let url = serve(|path| {
+        if path.contains('?') {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        html(path, "")
+    });
+    let mut page = at(url.join("/top").unwrap());
+    page.evaluate(
+        "frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    for hash in ["one", "two"] {
+        page.evaluate(&format!("frame.contentWindow.location.hash = '{hash}'; 0")).unwrap();
+        page.wait();
+    }
+    page.evaluate("w = frame.contentWindow; w.location.search = '?1'; w.history.back(); 0").unwrap();
+    expect(&mut page, "w.location.hash", "#one");
+    // The answer would be there by then.
+    page.run_until(Duration::from_millis(600), &mut |_| false);
+    let state = "[w.location.hash, w.location.search, frame.contentDocument.title, history.length].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("#one,,/a,3"));
 }
 
 #[test]
@@ -2081,6 +2370,33 @@ fn cached_page_restores_state_before_pageshow_and_keeps_disposed_entries() {
         page.wait();
     }
     assert_eq!(page.evaluate("log.join('|')").unwrap(), ["true,3,true,4,-1,2"; 3].join("|"));
+}
+
+#[test]
+fn frames_of_a_cached_page_hear_that_it_left_and_came_back() {
+    let site = serve(|path| {
+        let frame = if path == "/start" { "<iframe id=f src=/inner></iframe>" } else { "" };
+        html(path, frame)
+    });
+    let mut page = at(site.join("/start").unwrap());
+    expect(&mut page, "f.contentDocument.title", "/inner");
+    page.wait();
+    page.evaluate(
+        "for (const [name, w] of [['page', window], ['frame', f.contentWindow]])
+             for (const kind of ['pageswap', 'pagehide', 'pageshow', 'pagereveal'])
+                 w.addEventListener(kind, e => log.push([name, kind, e.persisted].join(' '))); 0",
+    )
+    .unwrap();
+    page.navigate(site.join("/away").unwrap());
+    page.wait();
+    page.go_back();
+    page.wait();
+    expect(
+        &mut page,
+        "log.join()",
+        "page pageswap ,page pagehide true,frame pagehide true,page pageshow true,frame pageshow true,\
+         page pagereveal ,frame pagereveal ",
+    );
 }
 
 fn static_history_site() -> Url {

@@ -1,7 +1,7 @@
 //! Paths as the DOM shows them: <https://svgwg.org/specs/paths/#InterfaceSVGPathData>
 
 use spook_css::path::{Segment, segments};
-pub use spook_layout::outlines::{ellipse, outline, parse_path, rounded};
+pub use spook_layout::outlines::{ellipse, outline, parse_path, points, rounded};
 use spook_text::OutlineCommand;
 
 /// The same path with nothing but lines, cubic curves and ends.

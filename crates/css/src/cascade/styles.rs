@@ -5,6 +5,7 @@ use super::containers::{self, Containers, Lookup};
 use super::custom::Substitutions;
 use super::effects::{Effect, Effects};
 use super::engine::{Context, HighlightDecoration, Matches, PARTS, Samples, Shared};
+use super::nearness::Nearness;
 use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::PseudoElement;
@@ -12,8 +13,9 @@ use crate::selectors::dependencies::Feature;
 use crate::selectors::marks::{Marks, Subject, mark};
 use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state};
+use crate::values::background::Shadow;
 use crate::values::content::ContentItem;
-use crate::values::{Color, Declaration, Display};
+use crate::values::{Color, Declaration, Display, Longhand};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
 use std::cell::RefCell;
 use std::ops::Index;
@@ -23,11 +25,15 @@ use std::rc::Rc;
 #[derive(Clone, Debug)]
 pub struct HighlightPaint {
     pub background: Option<Color>,
+    /// Whether the background is `currentColor`, which is the ink.
+    pub background_follows: bool,
     pub ink: Option<Color>,
     /// Whether the ink is `currentColor`, which is that of the layer below.
     pub follows: bool,
     /// Lines of its own, next to those that the element has.
     pub decoration: Option<crate::decoration::TextDecoration>,
+    /// Shadows of its own, over its background. The first one is on top.
+    pub shadows: Option<Rc<[Shadow]>>,
 }
 
 /// The computed style of every element that shows somewhere.
@@ -52,6 +58,15 @@ struct Entry {
 }
 
 impl StyleMap {
+    /// Those of a tree that no style sheet is for.
+    pub fn of(styles: impl IntoIterator<Item = (NodeId, Rc<ComputedStyle>)>) -> Self {
+        let mut map = Self::default();
+        for (node, style) in styles {
+            map.insert(Entry { node, style, base: None, matches: Rc::default() });
+        }
+        map
+    }
+
     /// Those of all elements, in no particular order.
     pub fn all(&self) -> impl Iterator<Item = &Rc<ComputedStyle>> {
         self.entries.iter().flatten().map(|entry| &entry.style)
@@ -64,6 +79,21 @@ impl StyleMap {
 
     pub fn get(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
         self.entry(*id).map(|entry| &entry.style)
+    }
+
+    /// Whether something does not show because an element around it skips what
+    /// is in it, or is a closed `<details>`.
+    pub fn is_skipped(&self, document: &Document, node: NodeId) -> bool {
+        let mut inner = node;
+        while let Some(outer) = document.flat_parent(inner) {
+            let skips =
+                |style: &Rc<ComputedStyle>| style.skips_content() || style.folds_away(document, inner);
+            if self.get(&outer).is_some_and(skips) {
+                return true;
+            }
+            inner = outer;
+        }
+        false
     }
 
     pub fn reading_candidates(&self) -> impl Iterator<Item = (NodeId, &Rc<ComputedStyle>)> {
@@ -183,6 +213,15 @@ fn is_part_of_picture(element: &Element) -> bool {
     matches!(element.name.as_str(), "source" | "track")
 }
 
+/// The style that a child inherits from. All in a `<details>` but its summary
+/// is in its `::details-content`.
+fn passed_on<'a>(document: &Document, parent: &'a Rc<ComputedStyle>, child: NodeId) -> &'a Rc<ComputedStyle> {
+    match parent.details_content() {
+        Some(content) if !document.is_main_summary(child) => content,
+        _ => parent,
+    }
+}
+
 /// The slots that show what is in an element.
 fn slots_of(document: &Document, id: NodeId) -> Vec<NodeId> {
     let Some(shadow) = document.shadow_root(id) else { return Vec::new() };
@@ -212,7 +251,9 @@ impl ComputedStyle {
             items.any(|item| matches!(item, ContentItem::Attribute(_)))
         };
         let parts = self.parts.iter().flat_map(|parts| [&parts.before, &parts.after, &parts.marker]);
-        shows(self) || parts.flatten().any(|part| shows(part))
+        shows(self)
+            || parts.flatten().any(|part| shows(part))
+            || self.details_content().is_some_and(|content| content.shows_attributes())
     }
 }
 
@@ -348,6 +389,7 @@ pub struct Styles {
     /// Elements with other effects than their styles have.
     affected: Vec<NodeId>,
     containers: Containers,
+    nearness: Nearness,
 }
 
 /// All that has to happen to an element before anything is matched.
@@ -371,6 +413,8 @@ struct Events {
     /// Nodes that were looked at with all around them, for what has the
     /// direction of its text.
     turned: FastSet<NodeId>,
+    /// Hosts with other text.
+    slotted: FastSet<NodeId>,
     selects: Selects,
     /// Those with other children, if that may matter to the styles of these.
     counted: FastSet<NodeId>,
@@ -538,6 +582,7 @@ impl Styles {
         fresh.map.current_markers.clone_from(&self.map.current_markers);
         fresh.map.marker_columns.clone_from(&self.map.marker_columns);
         fresh.containers = self.containers.copy();
+        fresh.nearness = self.nearness.clone();
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);
         fresh.learn(input.engine, document, root);
@@ -703,6 +748,7 @@ impl Styles {
         let initial = engine.outermost(viewport);
         let parent = document.flat_parent(node).filter(|parent| *parent != root);
         let parent = parent.map_or(Some(&initial), |parent| self.map.get(&parent))?;
+        let parent = passed_on(document, parent, node);
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
         Some(engine.compute((&context, &self.map), node, &matches.into(), parent, top.map(|top| &**top)).0)
     }
@@ -720,6 +766,7 @@ impl Styles {
         let entry = self.map.entry(node)?;
         let initial = engine.outermost(viewport);
         let parent = document.flat_parent(node).and_then(|parent| self.map.get(&parent)).unwrap_or(&initial);
+        let parent = passed_on(document, parent, node);
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
         let context = Context {
             document: &Tree::with(document, known),
@@ -736,6 +783,12 @@ impl Styles {
         };
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
         Some(engine.compute((&context, &self.map), node, &entry.matches, parent, top.map(|top| &**top)).0)
+    }
+
+    /// Whether a rule of the page that matches an element sets a property.
+    pub fn is_set_by_page(&self, node: NodeId, property: Longhand) -> bool {
+        let (Some(engine), Some(entry)) = (&self.engine, self.map.entry(node)) else { return false };
+        engine.page_sets(&entry.matches, property)
     }
 
     /// How selected text in an element looks if the page says so: the color
@@ -805,36 +858,39 @@ impl Styles {
             instead: None,
             samples: None,
         };
-        let (mut found, mut follows) = ([None; 2], false);
+        let (mut found, mut follows) = ([None; 2], [false; 2]);
         let mut decoration = HighlightDecoration::default();
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
             let (own, own_follows, line) =
                 engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name, svg);
-            follows |= found[1].is_none() && own_follows;
+            follows = [0, 1].map(|i| if found[i].is_none() { own_follows[i] } else { follows[i] });
             found = [found[0].or(own[0]), found[1].or(own[1])];
             decoration.lines = decoration.lines.or(line.lines);
             decoration.style = decoration.style.or(line.style);
             decoration.color = decoration.color.or(line.color);
             decoration.thickness = decoration.thickness.or(line.thickness);
+            decoration.shadows = decoration.shadows.or(line.shadows);
             let complete = decoration.lines.is_some()
                 && decoration.style.is_some()
                 && decoration.color.is_some()
-                && decoration.thickness.is_some();
+                && decoration.thickness.is_some()
+                && decoration.shadows.is_some();
             if found.iter().all(Option::is_some) && (svg || complete) {
                 break;
             }
         }
+        let shadows = decoration.shadows.flatten();
         let decoration = decoration.lines.map(|lines| crate::decoration::TextDecoration {
             lines,
             style: decoration.style.unwrap_or_default(),
             color: decoration.color.flatten(),
             thickness: decoration.thickness.unwrap_or_default(),
         });
-        let [background, ink] = found;
-        let says = background.is_some() || ink.is_some() || decoration.is_some();
-        says.then_some(HighlightPaint { background, ink, follows, decoration })
+        let ([background, ink], [background_follows, follows]) = (found, follows);
+        let says = background.is_some() || ink.is_some() || decoration.is_some() || shadows.is_some();
+        says.then_some(HighlightPaint { background, background_follows, ink, follows, decoration, shadows })
     }
 
     /// The style of an element, or of a part of it, with some more
@@ -961,6 +1017,41 @@ impl Styles {
         self.containers.resize(sizes.into_iter().collect(), fallbacks)
     }
 
+    /// The elements with `content-visibility: auto`.
+    pub fn autos(&self) -> Vec<NodeId> {
+        self.nearness.autos()
+    }
+
+    /// Takes in which of these are near. Those that were stay so unless
+    /// `can_leave`. Returns whether any style has to change.
+    pub fn set_near(&mut self, found: Vec<(NodeId, bool)>, can_leave: bool) -> bool {
+        let changed = self.nearness.set(found, can_leave);
+        let has_changed = !changed.is_empty();
+        self.affected.extend(changed);
+        has_changed
+    }
+
+    /// The elements that were found near or far since the last time, with
+    /// whether they are far.
+    pub fn take_near_changes(&mut self) -> Vec<(NodeId, bool)> {
+        self.nearness.take_news()
+    }
+
+    pub fn has_near_changes(&self) -> bool {
+        self.nearness.has_news()
+    }
+
+    /// The elements that remember how large their content was, or did.
+    pub fn rememberers(&self) -> Vec<NodeId> {
+        self.nearness.rememberers()
+    }
+
+    /// Has them remember these sizes the next time that their content does not
+    /// count.
+    pub fn remember(&mut self, sizes: Vec<(NodeId, [f32; 2])>) {
+        self.nearness.remember(sizes);
+    }
+
     /// Whether effects wait for an update.
     pub fn is_affected(&self) -> bool {
         !self.affected.is_empty()
@@ -1027,7 +1118,7 @@ impl Styles {
         let outer = parent.and_then(|parent| document.host(parent).or(Some(parent)));
         let outer = outer.and_then(|outer| self.facts_of(outer));
         let around = outer.map(|outer| outer.around.join(outer.names.iter().collect())).unwrap_or_default();
-        let inherited = || parent.and_then(|parent| self.facts_of(parent)).is_some_and(|facts| facts.rtl);
+        let inherited = || outer.is_some_and(|outer| outer.rtl);
         let tree = match parent {
             Some(parent) if document.element(parent).is_none() => parent,
             Some(parent) => self.facts_of(parent).map_or_else(|| document.root_of(id), |facts| facts.tree),
@@ -1063,6 +1154,7 @@ impl Styles {
         }
         self.marks.clear(id);
         self.containers.forget(id);
+        self.nearness.forget(id);
         self.map.remove(id);
     }
 
@@ -1160,6 +1252,7 @@ impl Styles {
                     }
                     if let Some(parent) = document.parent(id) {
                         Self::scheme_changed(document, parent, id, &mut events);
+                        Self::sources_changed(document, parent, &mut events);
                     }
                 }
                 Change::Text { parent } => {
@@ -1189,7 +1282,7 @@ impl Styles {
                     events.tasks.push((id, Task::Style));
                     result.elements.push(id);
                 }
-                Change::DesignMode(document) => events.whole.push(document),
+                Change::Whole(document) => events.whole.push(document),
                 Change::Slots { host } => events.hosts.push(host),
                 Change::Gone(_) => {}
             }
@@ -1215,6 +1308,7 @@ impl Styles {
         }
         let lost = std::mem::take(&mut self.lost_slots);
         events.hosts.extend(lost.into_iter().filter(|host| self.facts_of(*host).is_some()));
+        self.turn_slots(document, &mut events);
         for nodes in [&mut result.children, &mut result.elements] {
             nodes.sort_unstable();
             nodes.dedup();
@@ -1281,6 +1375,7 @@ impl Styles {
         }
         if let Some((child, is_new)) = child {
             Self::scheme_changed(document, parent, child, events);
+            Self::sources_changed(document, parent, events);
             // An insertion or removal can also retarget a control's form by
             // ID. Ordinary text updates outside controls need no group work.
             if !events.validity_changed && !self.marks.validity_groups.borrow().is_empty() {
@@ -1333,16 +1428,31 @@ impl Styles {
         events.controls.extend(events.selects.around(document, parent));
     }
 
-    /// A `<meta>` in the head may say whether the page can be dark.
+    /// A `<meta>` may say whether the page can be dark, which nearly always is in the head.
     fn scheme_changed(document: &Document, parent: NodeId, child: NodeId, events: &mut Events) {
         // What was removed may be gone.
         let is = |id, name| document.element(id).is_none_or(|element| element.is_html(name));
         let page = match document.element(parent) {
             Some(element) if element.is_html("head") && is(child, "meta") => document.parent(parent),
             Some(element) if element.is_html("html") && is(child, "head") => Some(parent),
+            Some(_) if document.has_scattered_schemes(document.owner(parent)) => {
+                let is_meta = |id| is(id, "meta");
+                let is_near = is_meta(child) || document.descendants(child).any(is_meta);
+                let is_page = |id: &NodeId| document.element(*id).is_some_and(|e| e.is_html("html"));
+                document.children(document.owner(parent)).find(|id| is_near && is_page(id))
+            }
             _ => None,
         };
         events.tasks.extend(page.filter(|_| document.text(child).is_none()).map(|page| (page, Task::Rules)));
+    }
+
+    /// The sources in a `<picture>` say how large it is.
+    fn sources_changed(document: &Document, parent: NodeId, events: &mut Events) {
+        let is = |id, name| document.element(id).is_some_and(|element| element.is_html(name));
+        if is(parent, "picture") {
+            let images = document.children(parent).filter(|id| is(*id, "img"));
+            events.tasks.extend(images.map(|image| (image, Task::Rules)));
+        }
     }
 
     /// All in an element may be disabled, enabled or selected now.
@@ -1381,14 +1491,31 @@ impl Styles {
     /// Finds all around a node that have the direction of the first text in
     /// them.
     fn turn_around(&mut self, document: &Document, id: NodeId, events: &mut Events) {
+        // Any text right in a host may be in a slot.
+        events.slotted.extend(document.shadow_root(id).map(|_| id));
         for id in std::iter::once(id).chain(document.ancestors(id)) {
             if !events.turned.insert(id) {
                 break;
             }
-            let Some(element) = document.element(id) else { continue };
-            let dir = element.attr("dir");
-            if element.is_html("bdi") || dir.is_some_and(|dir| dir.eq_ignore_ascii_case("auto")) {
+            let slot = document.slot_of(id);
+            for id in std::iter::once(id).chain(slot).filter(|id| document.follows_text(*id)) {
                 self.turn(document, id, events);
+            }
+        }
+    }
+
+    /// Finds the slots that have the direction of what is in them, where that
+    /// may be something else now.
+    fn turn_slots(&mut self, document: &Document, events: &mut Events) {
+        let mut hosts = std::mem::take(&mut events.slotted);
+        hosts.extend(events.hosts.iter().copied());
+        for root in hosts.into_iter().filter_map(|host| document.shadow_root(host)) {
+            let slots = document.descendants(root).filter(|id| {
+                document.element(*id).is_some_and(|element| element.is_html("slot"))
+                    && document.follows_text(*id)
+            });
+            for slot in slots.collect::<Vec<_>>() {
+                self.turn(document, slot, events);
             }
         }
     }
@@ -1399,7 +1526,8 @@ impl Styles {
         events.places.push((id, Rc::default()));
         for id in document.shadow_including_descendants(id) {
             let Some(element) = document.element(id) else { continue };
-            let inherited = document.parent(id).and_then(|parent| self.facts_of(parent));
+            let around = document.parent(id).map(|parent| Self::shown_in(document, parent));
+            let inherited = around.and_then(|around| self.facts_of(around));
             let inherited = inherited.is_some_and(|facts| facts.rtl);
             let rtl = document.own_direction(id, element).unwrap_or(inherited);
             if let Some(facts) = self.facts.get_mut(id.index()).and_then(Option::as_mut) {
@@ -1930,7 +2058,7 @@ impl Styles {
                 let parent = match document.flat_parent(id) {
                     Some(parent) if parent == root => &initial,
                     Some(parent) => match self.map.get(&parent) {
-                        Some(style) => style,
+                        Some(style) => passed_on(document, style, id),
                         None => continue,
                     },
                     None => continue,
@@ -1963,6 +2091,7 @@ impl Styles {
                 }
                 let (mut style, base) =
                     engine.compute((&context, &self.map), id, &matches, parent, top.as_deref());
+                self.nearness.apply(id, &mut style, viewport.paper.is_some());
                 self.counts_siblings |= style.counts_siblings;
                 let before =
                     before.map(|before| (before.base.unwrap_or_else(|| before.style.clone()), before.style));

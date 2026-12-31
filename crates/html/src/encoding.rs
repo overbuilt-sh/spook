@@ -1,24 +1,30 @@
 //! <https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding>
 
+use crate::tokenizer::{ContentModel, Token, Tokenizer};
+use spook_dom::Attribute;
 use spook_encoding::Encoding;
 
-/// How much of a document is searched for its encoding.
-const SEARCHED: usize = 1024;
+/// How much at the start of a document can tell its encoding anywhere.
+const START: usize = 1024;
+/// How much is searched as long as the head goes on.
+const SEARCHED: usize = 1 << 16;
 
 /// The encoding of a document, unless nothing tells. `declared` is the charset
 /// from the HTTP headers.
 pub fn encoding(bytes: &[u8], declared: Option<&str>) -> Option<Encoding> {
-    let start = &bytes[..bytes.len().min(SEARCHED)];
+    let inside = || match self::declared(bytes, true) {
+        Declared::Found(encoding) => Some(encoding),
+        Declared::Nothing | Declared::Unfinished => xml_declaration(&bytes[..bytes.len().min(START)]),
+    };
     spook_encoding::sniff(bytes)
         .map(|(encoding, _)| encoding)
         .or_else(|| declared.and_then(Encoding::from_label))
-        .or_else(|| prescan(start).map(|(encoding, _)| encoding))
-        .or_else(|| xml_declaration(start))
+        .or_else(inside)
 }
 
 /// Decodes an XML document.
 pub fn decode_xml(bytes: &[u8], declared: Option<&str>) -> (String, Encoding) {
-    let start = &bytes[..bytes.len().min(SEARCHED)];
+    let start = &bytes[..bytes.len().min(START)];
     let encoding = spook_encoding::sniff(bytes)
         .map(|(encoding, _)| encoding)
         .or_else(|| declared.and_then(Encoding::from_label))
@@ -47,73 +53,121 @@ fn xml_declaration(bytes: &[u8]) -> Option<Encoding> {
     declared_inside(std::str::from_utf8(label).ok()?)
 }
 
-/// A declaration that cannot change when more bytes arrive. At EOF the
-/// ordinary prescan also accepts labels in an unfinished tag.
-pub fn meta_encoding(bytes: &[u8]) -> Option<Encoding> {
-    let start = &bytes[..bytes.len().min(SEARCHED)];
-    let (encoding, closed) = prescan(start)?;
-    closed.then_some(encoding)
+/// What the start of a document says about its encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Declared {
+    Found(Encoding),
+    Nothing,
+    /// That depends on bytes still to come.
+    Unfinished,
 }
 
-/// <https://html.spec.whatwg.org/multipage/parsing.html#prescan-a-byte-stream-to-determine-its-encoding>
-fn prescan(mut bytes: &[u8]) -> Option<(Encoding, bool)> {
-    while !bytes.is_empty() {
-        let after = |name: &[u8]| {
-            let is_there = bytes.len() > name.len()
-                && bytes[..name.len()].eq_ignore_ascii_case(name)
-                && matches!(bytes[name.len()], b' ' | b'\t' | b'\n' | b'\r' | 12 | b'/');
-            is_there.then(|| &bytes[name.len()..])
-        };
-        if bytes.starts_with(b"<!--") {
-            // The dashes at the start may also be those of the end.
-            bytes = &bytes[2..];
-            let end = bytes.windows(3).position(|end| end == b"-->")?;
-            bytes = &bytes[end + 3..];
-        } else if let Some(rest) = after(b"<meta") {
-            bytes = rest;
-            if let Some(encoding) = meta(&mut bytes) {
-                return Some((encoding, bytes.starts_with(b">")));
+/// Declarations count anywhere at the start of a document, and further on only
+/// in its head. No other text that looks like one does, as in scripts:
+/// <https://github.com/whatwg/html/issues/6962>
+pub fn declared(bytes: &[u8], is_complete: bool) -> Declared {
+    let is_complete = is_complete || bytes.len() >= SEARCHED;
+    // Places in this text are those of the bytes.
+    let mut text: String = bytes
+        .iter()
+        .take(SEARCHED)
+        .map(|byte| match *byte {
+            b'\r' => '\n',
+            0x80.. => '\x7f',
+            byte => char::from(byte),
+        })
+        .collect();
+    if is_complete {
+        // A tag that the end cuts off counts too.
+        text.push('>');
+    }
+    let mut tokenizer = Tokenizer::new(&text);
+    if !is_complete {
+        tokenizer.keep_open();
+    }
+    let (mut in_head, mut is_raw) = (true, false);
+    // An element whose content is not part of the head.
+    let mut aside: Option<String> = None;
+    loop {
+        let is_start = tokenizer.position() < START;
+        let Some(token) = tokenizer.next_token() else { return Declared::Unfinished };
+        if !in_head && !is_start {
+            return Declared::Nothing;
+        }
+        match token {
+            Token::StartTag { name, attributes, self_closing } => {
+                if name == "meta"
+                    && (is_start || aside.is_none())
+                    && let Some(encoding) = meta(&attributes)
+                {
+                    return Declared::Found(encoding);
+                }
+                in_head &= aside.is_some() || is_of_head(&name);
+                let model = match name.as_str() {
+                    "plaintext" => return Declared::Nothing,
+                    "svg" | "math" => {
+                        tokenizer.in_foreign_content |= !self_closing;
+                        continue;
+                    }
+                    "noscript" | "template" => {
+                        aside = aside.or(Some(name));
+                        continue;
+                    }
+                    "script" => ContentModel::Script,
+                    "title" | "textarea" => ContentModel::RcData(Some(name)),
+                    "style" | "xmp" | "iframe" | "noembed" | "noframes" => ContentModel::RawText(name),
+                    _ => continue,
+                };
+                if !tokenizer.in_foreign_content {
+                    tokenizer.set_content_model(model);
+                    is_raw = true;
+                }
             }
-        } else if matches!(bytes, [b'<', b'a'..=b'z' | b'A'..=b'Z', ..])
-            || matches!(bytes, [b'<', b'/', b'a'..=b'z' | b'A'..=b'Z', ..])
-        {
-            let end = bytes.iter().position(|b| b.is_ascii_whitespace() || *b == b'>')?;
-            bytes = &bytes[end..];
-            while attribute(&mut bytes).is_some() {}
-        } else if matches!(bytes, [b'<', b'!' | b'/' | b'?', ..]) {
-            bytes = &bytes[bytes.iter().position(|b| *b == b'>')?..];
-        } else {
-            bytes = &bytes[1..];
+            Token::EndTag(name) => {
+                is_raw = false;
+                if aside.as_ref() == Some(&name) {
+                    aside = None;
+                }
+                if matches!(name.as_str(), "svg" | "math") {
+                    tokenizer.in_foreign_content = false;
+                }
+                in_head &= aside.is_some() || !matches!(name.as_str(), "head" | "body" | "html" | "br");
+            }
+            Token::Text(text) => in_head &= is_raw || aside.is_some() || text.trim_ascii().is_empty(),
+            Token::Eof => return Declared::Nothing,
+            Token::Doctype(_) | Token::Comment(_) | Token::ProcessingInstruction(..) => {}
         }
     }
-    None
+}
+
+/// Whether the head goes on after the start of an element.
+fn is_of_head(name: &str) -> bool {
+    matches!(
+        name,
+        "html"
+            | "head"
+            | "base"
+            | "basefont"
+            | "bgsound"
+            | "link"
+            | "meta"
+            | "noframes"
+            | "noscript"
+            | "script"
+            | "style"
+            | "template"
+            | "title"
+    )
 }
 
 /// What the attributes of a `<meta>` say.
-fn meta(bytes: &mut &[u8]) -> Option<Encoding> {
-    let mut seen: Vec<String> = Vec::new();
-    let (mut is_pragma, mut needs_pragma, mut encoding) = (false, false, None);
-    while let Some((name, value)) = attribute(bytes) {
-        if seen.contains(&name) {
-            continue;
-        }
-        match name.as_str() {
-            "http-equiv" => is_pragma |= value == "content-type",
-            "content" if encoding.is_none() => {
-                if let Some(label) = charset(&value) {
-                    encoding = Some(declared_inside(label));
-                    needs_pragma = true;
-                }
-            }
-            "charset" => {
-                encoding = Some(declared_inside(&value));
-                needs_pragma = false;
-            }
-            _ => {}
-        }
-        seen.push(name);
+fn meta(attributes: &[Attribute]) -> Option<Encoding> {
+    let value = |name: &str| attributes.iter().find(|a| a.name == name).map(|a| a.value.to_ascii_lowercase());
+    if let Some(label) = value("charset") {
+        return declared_inside(&label);
     }
-    encoding.flatten().filter(|_| is_pragma || !needs_pragma)
+    value("http-equiv").filter(|kind| kind == "content-type")?;
+    declared_inside(charset(&value("content")?)?)
 }
 
 /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#extracting-character-encodings-from-meta-elements>
@@ -129,39 +183,6 @@ fn charset(content: &str) -> Option<&str> {
             };
         }
     }
-}
-
-/// The next attribute of a tag, in small letters. Leaves the end of the tag.
-/// <https://html.spec.whatwg.org/multipage/parsing.html#concept-get-attributes-when-sniffing>
-fn attribute(bytes: &mut &[u8]) -> Option<(String, String)> {
-    let text = |bytes: &[u8]| bytes.iter().map(|b| char::from(b.to_ascii_lowercase())).collect::<String>();
-    let mut take = |ends: &dyn Fn(u8) -> bool| {
-        let (taken, rest) = bytes.split_at(bytes.iter().position(|b| ends(*b)).unwrap_or(bytes.len()));
-        *bytes = rest;
-        (taken, rest.first().copied())
-    };
-    let is_space = |b: u8| b.is_ascii_whitespace();
-    let (_, next) = take(&|b| !is_space(b) && b != b'/');
-    if next? == b'>' {
-        return None;
-    }
-    let (name, _) = take(&|b| is_space(b) || matches!(b, b'/' | b'>' | b'='));
-    let (_, next) = take(&|b| !is_space(b));
-    if next != Some(b'=') {
-        return Some((text(name), String::new()));
-    }
-    take(&|b| b != b'=');
-    let (_, next) = take(&|b| !is_space(b));
-    let value = match next {
-        Some(quote @ (b'"' | b'\'')) => {
-            let rest = &bytes[1..];
-            let end = rest.iter().position(|b| *b == quote)?;
-            *bytes = &rest[end + 1..];
-            &rest[..end]
-        }
-        _ => take(&|b| is_space(b) || b == b'>').0,
-    };
-    Some((text(name), text(value)))
 }
 
 #[cfg(test)]
@@ -193,5 +214,48 @@ mod tests {
             decode_xml(b"<?xml version='1.0' encoding=\"latin1\"?><a>\xE9</a>", None).0.chars().rev().nth(4),
             Some('é')
         );
+    }
+
+    #[test]
+    fn declarations_count_at_the_start_and_in_the_head() {
+        const META: &str = "<meta charset=windows-1251>";
+        let far = "\n".repeat(START);
+        for (before, is_found) in [
+            ("<title>".to_owned(), false),
+            ("<style>".to_owned(), false),
+            ("<script>'</b>'".to_owned(), false),
+            ("<script></script>".to_owned(), true),
+            ("<object>".to_owned(), true),
+            ("<template>".to_owned(), true),
+            ("</head>".to_owned(), true),
+            ("<svg>".to_owned(), true),
+            ("<svg><![CDATA[>".to_owned(), false),
+            (far.clone(), true),
+            (format!("<title>\u{e9}</title>{far}"), true),
+            (format!("<noscript><img></noscript>{far}"), true),
+            (format!("<noscript>{far}"), false),
+            (format!("<template>{far}"), false),
+            (format!("<b>{far}"), false),
+            (format!("a{far}"), false),
+            (format!("</head>{far}"), false),
+            // Both characters of a line end count.
+            (format!("</head>{}", "\r\n".repeat(508)), true),
+            (format!("</head>{}\n", "\r\n".repeat(508)), false),
+        ] {
+            let found = encoding(format!("{before}{META}").as_bytes(), None).map(Encoding::name);
+            assert_eq!(found, is_found.then_some("windows-1251"), "{:?}", before.trim_end());
+        }
+        assert_eq!(encoding(b"<meta charset='&#119;indows-1251'>", None).unwrap().name(), "windows-1251");
+        for (start, is_enough) in [
+            ("<title>a</title>".to_owned(), false),
+            ("<body>a".to_owned(), false),
+            (far.clone(), false),
+            (format!("<script>{far}"), false),
+            (format!("<body>{far}<p>"), true),
+            (" ".repeat(SEARCHED), true),
+        ] {
+            let is_told = declared(start.as_bytes(), false) != Declared::Unfinished;
+            assert_eq!(is_told, is_enough, "{:?}", start.trim_end());
+        }
     }
 }

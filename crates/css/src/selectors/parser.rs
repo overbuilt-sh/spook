@@ -180,11 +180,14 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
 }
 
 fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<str>>) -> Option<Compound> {
-    let mut compound = Compound::default();
+    let no_namespace = parse_prefix(cursor)? == Prefix::Empty;
+    let mut compound = Compound { no_namespace, ..Compound::default() };
     let mut any = true;
     match cursor.peek() {
         Some(Token::Ident(name)) => compound.tag = Some(name.clone()),
         Some(Token::Delim('*')) => {}
+        // Something has to follow a prefix.
+        _ if compound.no_namespace => return None,
         _ => any = false,
     }
     if any {
@@ -193,12 +196,12 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
     loop {
         match cursor.peek() {
             // Only the state of something elsewhere is known.
-            Some(Token::Hash(_) | Token::Delim('.' | '&') | Token::OpenSquare)
+            Some(Token::Hash(..) | Token::Delim('.' | '&') | Token::OpenSquare)
                 if compound.reach.is_some() =>
             {
                 return None;
             }
-            Some(Token::Hash(id)) => {
+            Some(Token::Hash(id, true)) => {
                 compound.ids.push(id.clone());
                 cursor.next();
             }
@@ -236,9 +239,24 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                 } else if let Some(element) =
                     parse_pseudo_element(cursor, highlight, &mut compound.cue_selector)?
                 {
-                    if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. }))
-                        || compound.pseudo_element.replace(element).is_some()
-                    {
+                    if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. })) {
+                        return None;
+                    }
+                    if compound.pseudo_element == Some(PseudoElement::DetailsContent) {
+                        let nests = matches!(
+                            element,
+                            PseudoElement::Before
+                                | PseudoElement::After
+                                | PseudoElement::Marker
+                                | PseudoElement::FirstLetter
+                                | PseudoElement::Other
+                        );
+                        if !nests || compound.nested.replace(element).is_some() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if compound.pseudo_element.replace(element).is_some() {
                         return None;
                     }
                     if element == PseudoElement::Highlight || compound.cue_selector.is_some() {
@@ -249,8 +267,9 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     let reach = compound.reach.as_deref_mut().filter(|_| compound.pseudo_element.is_none());
                     match reach {
                         Some(Reach::Part { state, .. }) if is_about_itself(&pseudo) => state.push(pseudo),
-                        Some(Reach::ViewTransition { only_child, .. })
-                            if matches!(pseudo, PseudoClass::OnlyChild) =>
+                        // What is around all groups never has others next to it.
+                        Some(Reach::ViewTransition { kind, only_child, .. })
+                            if matches!(pseudo, PseudoClass::OnlyChild) && kind != "view-transition" =>
                         {
                             *only_child = true;
                         }
@@ -271,11 +290,40 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    Missing,
+    /// `|name`, for what is in no namespace.
+    Empty,
+    /// `*|name`
+    Any,
+}
+
+/// Reads the namespace before a name. Nothing declares any with a name here,
+/// so that those are not valid:
+/// <https://drafts.csswg.org/selectors/#type-nmsp>
+fn parse_prefix(cursor: &mut Cursor) -> Option<Prefix> {
+    let (length, prefix) = match cursor.tokens() {
+        // This is the operator of an attribute.
+        [_, Token::Delim('|'), Token::Delim('='), ..] => return Some(Prefix::Missing),
+        [Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => (1, Prefix::Empty),
+        [Token::Delim('*'), Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => (2, Prefix::Any),
+        [Token::Ident(_), Token::Delim('|'), ..] => return None,
+        _ => return Some(Prefix::Missing),
+    };
+    for _ in 0..length {
+        cursor.next();
+    }
+    Some(prefix)
+}
+
 fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
     cursor.skip_whitespace();
+    let any_namespace = parse_prefix(&mut cursor)? == Prefix::Any;
     let Some(Token::Ident(name)) = cursor.next() else { return None };
     let mut selector = AttributeSelector {
         name: name.clone(),
+        any_namespace,
         operator: AttributeMatch::Exists,
         value: String::new(),
         ignore_case: false,
@@ -316,7 +364,8 @@ fn is_about_itself(pseudo: &PseudoClass) -> bool {
         PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
             list.0.iter().all(|selector| {
                 let own = &selector.subject;
-                let is_bare = own.tag.is_none() && own.ids.is_empty() && own.classes.is_empty();
+                let is_bare =
+                    own.tag.is_none() && !own.no_namespace && own.ids.is_empty() && own.classes.is_empty();
                 is_bare
                     && own.attributes.is_empty()
                     && selector.ancestry.is_empty()
@@ -403,15 +452,11 @@ fn parse_pseudo_element(
             "scroll-marker" if double => PseudoElement::ScrollMarker,
             "scroll-marker-group" if double => PseudoElement::ScrollMarkerGroup,
             "backdrop" if double => PseudoElement::Backdrop,
+            "details-content" if double => PseudoElement::DetailsContent,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
             "cue" if double => PseudoElement::Cue,
-            "backdrop"
-            | "file-selector-button"
-            | "target-text"
-            | "spelling-error"
-            | "grammar-error"
-            | "details-content"
+            "backdrop" | "file-selector-button" | "target-text" | "spelling-error" | "grammar-error"
                 if double =>
             {
                 PseudoElement::Other
@@ -558,6 +603,8 @@ fn view_transition_selectors() {
         assert!(parse_selector_list(&format!("::view-transition-new({arg})")).is_none());
     }
     assert!(parse_selector_list("::view-transition-unknown(*)").is_none());
+    assert!(parse_selector_list("::view-transition").is_some());
+    assert!(parse_selector_list("::view-transition:only-child").is_none());
 }
 
 fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {

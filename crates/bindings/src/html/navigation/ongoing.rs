@@ -6,7 +6,7 @@ use crate::dom::abort as signals;
 use crate::dom::events::{self, Event};
 use crate::dom::exception::DomException;
 use crate::embedder::{Entry, Kind, State as Stored};
-use crate::html::{focus, history, session};
+use crate::html::{focus, history, location, session};
 use crate::streams::{new_promise, promise_of, react, reject, resolve, set_handled};
 use crate::webidl::Member::Get;
 use crate::webidl::{Cx, Interface, State, interface};
@@ -83,15 +83,19 @@ impl Ongoing {
     }
 
     /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#process-scroll-behavior>
-    pub fn scroll(&self, cx: &Cx, window: &Window) {
+    pub fn scroll(&self, cx: &mut Cx, window: &Window) {
         self.stage.set(Stage::Scrolled);
         // An intercepted reload targets the current fragment in the updated
         // document. Only traversal restores a saved scroll position.
         if !matches!(*self.kind.borrow(), Kind::Traverse(_)) {
             // Resolve against the DOM at scroll time: the handler may have
             // created or removed the destination since commit.
-            let url = self.url.borrow();
-            let found = crate::html::location::set_target(cx, window.document.get(), &url);
+            let url = self.url.borrow().clone();
+            let found = location::set_target(cx, window.document.get(), &url);
+            location::reveal_target(cx, window, url.fragment().unwrap_or(""));
+            if window.is_closed.get() {
+                return;
+            }
             window.view.scroll_to_fragment(url.fragment().filter(|_| found).unwrap_or(""));
         } else if Rc::ptr_eq(&window.navigable, &cx.world.main())
             && window.view.viewport_scroll_generation() == self.scroll_generation
@@ -652,6 +656,51 @@ pub const ACTIVATION: Interface = interface("NavigationActivation").members(&[
         cx.new_string(kind)
     }),
 ]);
+
+/// Tells a document that another one takes its place, and which, if it may know:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#fire-the-pageswap-event>
+pub fn swap(cx: &mut Cx, window: &Rc<Window>, to: Option<(Url, Kind)>) {
+    window.is_leaving.set(true);
+    if !crate::window::listens(cx, window, "pageswap") {
+        return;
+    }
+    cx.in_realm(window.realm, |cx| {
+        let activation = to.map(|(url, kind)| upcoming(cx, window, url, &kind));
+        let activation = activation.and_then(Result::ok).unwrap_or(Value::Null);
+        cx.hold(&[activation]);
+        let fields = [("activation", activation)];
+        let event = events::create(cx, "PageSwapEvent", "pageswap", [false; 3], &fields);
+        events::dispatch_as(cx, window.this.into(), event, true);
+    });
+}
+
+/// How the next document comes here, for the one that is still there.
+fn upcoming(cx: &mut Cx, window: &Rc<Window>, url: Url, kind: &Kind) -> JsResult {
+    let (Some(from), Some(old)) = (current(cx, window), window.navigable.entries.current()) else {
+        return Ok(Value::Null);
+    };
+    cx.hold(&[from]);
+    let entry = match kind {
+        Kind::Reload => from,
+        Kind::Traverse(id) => {
+            let is_meant = |entry: &&Entry| entry.id == *id && entry.origin == window.origin;
+            let entry = window.navigable.entries.all.borrow().iter().find(is_meant).cloned();
+            let Some(entry) = entry else { return Ok(Value::Null) };
+            wrap(cx, window, &entry)
+        }
+        Kind::New | Kind::Replace => {
+            let mut entry = Entry::new(url, session::next_serial());
+            entry.origin = window.origin.clone();
+            if *kind == Kind::Replace {
+                entry.key = old.key;
+            }
+            cx.create("NavigationHistoryEntry", super::entry::HistoryEntry::new(window, entry))?
+        }
+    };
+    cx.hold(&[entry]);
+    let activation = Activation { from: from.into(), entry: entry.into(), kind: name_of(kind).into() };
+    cx.create("NavigationActivation", activation)
+}
 
 pub fn activation(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
     let known = window.navigation.activation.borrow().clone();

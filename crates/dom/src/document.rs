@@ -3,7 +3,7 @@ use crate::flat::Slots;
 use crate::names::Names;
 use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug)]
@@ -31,8 +31,11 @@ pub struct Interaction {
     pub focused: Option<NodeId>,
     /// Whether to show where the focus is, as when it was moved with the keyboard.
     pub focus_visible: bool,
-    /// The element that the address points at.
+    /// The element that the address points at. It stays that while it is not in
+    /// the document, or in another one. See [`Document::target`].
     pub target: Option<NodeId>,
+    /// The document whose address that is, if there can be others.
+    pub target_in: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -111,10 +114,18 @@ pub struct Document {
     /// Each document has at most one inert document for template contents.
     /// An inert document maps to itself, even if its creator has gone away.
     template_documents: HashMap<NodeId, NodeId>,
+    /// The languages of documents that have one of their own.
+    pub(crate) languages: HashMap<NodeId, String>,
+    /// The documents where a `<meta>` for the color scheme was seen outside of the head.
+    pub(crate) scattered_schemes: HashSet<NodeId>,
     pub(crate) names: Mutex<Names>,
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
     pub(crate) has_options: bool,
+    /// Avoid looking for what shows a choice on pages that never had any.
+    pub(crate) has_selectedcontent: bool,
+    /// Selects whose `<selectedcontent>` may be out of date.
+    pub(crate) changed_selects: Vec<NodeId>,
     /// The chosen option of each single select. An explicit empty choice
     /// lasts until the next change to the list. No entry means no candidate.
     pub(crate) single_selections: HashMap<NodeId, Option<NodeId>>,
@@ -153,9 +164,13 @@ impl Document {
             definitions: HashMap::new(),
             candidates: None,
             template_documents: HashMap::new(),
+            languages: HashMap::new(),
+            scattered_schemes: HashSet::new(),
             names: Mutex::default(),
             has_radios: false,
             has_options: false,
+            has_selectedcontent: false,
+            changed_selects: Vec::new(),
             single_selections: HashMap::new(),
             validity: |_, _| None,
             in_range: |_, _| None,
@@ -194,9 +209,12 @@ impl Document {
             bases: self.bases.clone(),
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             single_selections: self.single_selections.clone(),
+            changed_selects: Vec::new(),
             definitions: self.definitions.clone(),
             candidates: None,
             template_documents: self.template_documents.clone(),
+            languages: self.languages.clone(),
+            scattered_schemes: self.scattered_schemes.clone(),
             created: None,
             ..*self
         }
@@ -255,6 +273,13 @@ impl Document {
 
     pub fn interaction(&self) -> Interaction {
         self.interaction
+    }
+
+    /// The element that `:target` stands for:
+    /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#target-element>
+    pub fn target(&self) -> Option<NodeId> {
+        let Interaction { target, target_in, .. } = self.interaction;
+        target.filter(|id| self.contains(*id) && target_in.is_none_or(|document| self.owner(*id) == document))
     }
 
     pub fn set_interaction(&mut self, interaction: Interaction) {
@@ -375,6 +400,7 @@ impl Document {
         let is_base = matches!(&data, NodeData::Element(element) if element.is_html("base"));
         self.has_radios |= matches!(&data, NodeData::Element(e) if crate::forms::radio::is_radio(e));
         self.has_options |= matches!(&data, NodeData::Element(e) if e.is_html("option"));
+        self.has_selectedcontent |= matches!(&data, NodeData::Element(e) if e.is_html("selectedcontent"));
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(owner, data);
         if is_animation {
@@ -635,7 +661,7 @@ impl Document {
             && let Some(NodeData::Document(kind)) = self.data_mut(id)
         {
             kind.design = design;
-            self.note_design_mode(id);
+            self.note_whole(id);
         }
     }
 
@@ -902,6 +928,22 @@ impl Document {
         Children { document: self, next: self.first_child(id) }
     }
 
+    /// The first `<summary>` of a `<details>`, which shows even if that is closed.
+    pub fn main_summary(&self, details: NodeId) -> Option<NodeId> {
+        let is = |id: NodeId, name: &str| self.element(id).is_some_and(|element| element.is_html(name));
+        if !is(details, "details") {
+            return None;
+        }
+        self.children(details).find(|child| is(*child, "summary"))
+    }
+
+    /// Whether this is that of its parent. Few elements are a `<summary>`, so
+    /// this seldom looks at others.
+    pub fn is_main_summary(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|element| element.is_html("summary"))
+            && self.parent(id).and_then(|parent| self.main_summary(parent)) == Some(id)
+    }
+
     /// `id`'s parent, then its parent, up to the document node.
     pub fn ancestors(&self, id: NodeId) -> Ancestors<'_> {
         Ancestors { document: self, next: self.parent(id) }
@@ -973,6 +1015,7 @@ impl Document {
     pub fn detach(&mut self, id: NodeId) {
         self.version += 1;
         let reset = self.has_options.then(|| crate::forms::select::removing(self, id)).flatten();
+        let shown = self.has_selectedcontent.then(|| crate::forms::select::losing(self, id)).flatten();
         let Some(node) = self.node_mut(id) else { return };
         let (parent, previous, next) = (node.parent.take(), node.previous.take(), node.next.take());
         let Some(parent) = parent else { return };
@@ -995,6 +1038,9 @@ impl Document {
         }
         if let Some(select) = reset {
             crate::forms::select::fallback(self, select);
+        }
+        if let Some(select) = shown {
+            crate::forms::select::note_change(self, select);
         }
     }
 
@@ -1033,6 +1079,8 @@ impl Document {
             }
             if matches!(self.data(id), Some(NodeData::Document(_))) {
                 self.definitions.remove(&id);
+                self.languages.remove(&id);
+                self.scattered_schemes.remove(&id);
                 if self.template_documents.remove(&id) == Some(id) {
                     self.template_documents.retain(|_, inert| *inert != id);
                 }

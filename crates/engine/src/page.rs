@@ -34,8 +34,8 @@ use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
-    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, State, World, may_traverse, next_serial,
-    open, reactivated_with_bounds, shown, speculation, traversed,
+    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, World, left, may_traverse,
+    next_serial, open, reactivated_with_bounds, speculation, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -140,6 +140,17 @@ type Looks = Vec<(Option<NodeId>, usize, bool, u8)>;
 
 /// Something that scrolls: a node's box in a document, or the document.
 type Target = (Rc<View>, crate::scroll::WheelTarget);
+
+/// Whether what was loaded for an entry again came from another origin. An
+/// opaque origin equals no other, not even that of the same file, so that
+/// takes the same address.
+fn is_elsewhere(place: &Place, url: &Url) -> bool {
+    let origin = url.origin();
+    let resource = |url: &Url| url.as_str().split('#').next().map(str::to_owned);
+    let is_same_file =
+        || !origin.is_tuple() && !place.origin.is_tuple() && resource(&place.url) == resource(url);
+    place.origin != origin && !is_same_file()
+}
 
 /// Navigation relative to the block flow of the receiving scroll container.
 #[derive(Clone, Copy, Debug)]
@@ -394,6 +405,7 @@ impl Page {
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
         self.set_saves_files(other.tabs.asks.saves_files.get());
+        self.set_has_clip_items(other.tabs.asks.has_clip_items.get());
     }
 
     /// The cookies that this page has, also those that scripts do not see.
@@ -589,7 +601,7 @@ impl Page {
         let past = self.past(from);
         if let Some(shown) = self.kept.take(document) {
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
-            self.replace(shown);
+            self.replace(shown, Some((url.clone(), Kind::Traverse(place.id.clone()))));
             self.shown.view.viewport.set(self.viewport);
             self.shown.view.scale.set(self.scale);
             self.previous = None;
@@ -719,6 +731,11 @@ impl Page {
         self.show_controls();
         self.go_on_printing();
         self.needs_drawing()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn collect_garbage(&mut self) {
+        self.shown.scripts().vm.collect_garbage();
     }
 
     #[cfg(test)]
@@ -965,14 +982,14 @@ impl Page {
                     self.shown.goal = Some(Goal::Text(text, fallback));
                     return;
                 }
-                let (opener, opened) = self.tabs.known();
-                if view.scrolls.get() == 0
-                    && !(opener.is_none() && opened.is_empty() && view.show_text(&text))
-                    && let Some(name) = fallback
-                {
-                    view.show_fragment(&name, Behavior::Instant);
+                if view.scrolls.get() == 0 {
+                    let (opener, opened) = self.tabs.known();
+                    let is_found = opener.is_none() && opened.is_empty() && self.shown.show_text(&text);
+                    if !is_found && let Some(name) = fallback {
+                        self.shown.show_fragment(&name, Behavior::Instant, true);
+                    }
                 }
-                view.fragment_pending.set(false);
+                self.shown.view.fragment_pending.set(false);
             }
             // Nobody has seen where a new page starts.
             Some(Goal::Fragment(name)) => {
@@ -981,7 +998,7 @@ impl Page {
                 }
                 let is_seen = is_complete && self.drawn.is_some();
                 let behavior = if is_seen { Behavior::Auto } else { Behavior::Instant };
-                if !self.shown.view.show_fragment(&name, behavior) && !is_complete {
+                if !self.shown.show_fragment(&name, behavior, is_complete) && !is_complete {
                     self.shown.goal = Some(Goal::Fragment(name));
                 }
             }
@@ -1083,7 +1100,7 @@ impl Page {
         let mut remains: Rc<RefCell<Remains>> = Rc::default();
         let kind = match navigation.kind {
             NavigationKind::Traverse(index)
-                if self.history.get(index).is_some_and(|e| e.place.origin != url.origin()) =>
+                if self.history.get(index).is_some_and(|e| is_elsewhere(&e.place, &url)) =>
             {
                 // A redirect to another origin creates a separate document
                 // state. Sibling entries still belong to the old document.
@@ -1256,6 +1273,7 @@ impl Page {
             referrer,
             last_modified,
             refresh,
+            language,
             network,
             before,
             failure,
@@ -1276,9 +1294,25 @@ impl Page {
             scale: self.scale,
             encoding,
         };
+        // What another site did on the way there is not for the old page to know.
+        let is_direct = |url: &Url| before.iter().all(|(hop, _)| hop.origin() == url.origin());
+        let to = url.clone().filter(is_direct).map(|url| (url, coming.kind.clone()));
         let goal = url.as_ref().and_then(Url::fragment).map(|name| Goal::Fragment(name.to_owned()));
         let mut shown = match content {
-            Content::Static(document, sheets) => {
+            Content::Static(mut document, sheets) => {
+                let root = document.root();
+                if let Some(language) = language {
+                    document.set_default_language(root, &language);
+                }
+                let metas = document.descendants(root).filter(|id| {
+                    document.element(*id).is_some_and(|e| {
+                        e.is_html("meta") && (e.attr("http-equiv").is_some() || e.is_color_scheme())
+                    })
+                });
+                for meta in metas.collect::<Vec<_>>() {
+                    document.read_language(meta);
+                    document.read_scheme(meta);
+                }
                 Shown::new(id, View::new(setup, *document, sheets, url, network), goal, coming)
             }
             content @ (Content::Scripted(_) | Content::Arriving(_)) => {
@@ -1291,6 +1325,7 @@ impl Page {
                     encoding,
                     last_modified,
                     refresh,
+                    language,
                     load: navigated.map(Box::new),
                     ..origin(url.as_ref(), policies)
                 };
@@ -1319,13 +1354,14 @@ impl Page {
         }
         shown.view.shows_bars.set(self.shows_bars);
         shown.view.has_caret.set(self.has_caret);
-        self.replace(shown);
+        self.replace(shown, to);
         self.note_challenge(realm);
         self.signal.wake();
     }
 
     /// Shows a document, keeping the previous one if history may return to it.
-    fn replace(&mut self, new: Shown) {
+    /// The old one hears where this goes, if that is of the same origin.
+    fn replace(&mut self, new: Shown, to: Option<(Url, Kind)>) {
         (self.dragged, self.gesture, self.pressed_at) = (None, None, None);
         self.held = None;
         let mut old = std::mem::replace(&mut self.shown, new);
@@ -1335,7 +1371,7 @@ impl Page {
         }
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
-            shown(vm, world, false);
+            left(vm, world, to);
             world.post.set_asleep(true);
             old.view.navigations();
         }
@@ -1470,7 +1506,7 @@ impl Page {
         if let Some(scripts) = &self.shown.scripts {
             return scripts.world.resolve(view.root, &href);
         }
-        loader::resolve(view.base().as_ref(), &href)
+        loader::resolve_in(view.encoding.get(), view.base().as_ref(), &href)
     }
 
     /// The first answer for the element at a point or one around it.
@@ -1753,7 +1789,7 @@ impl Page {
         let (inside, x, y) = self.shown.view.view_at(x, y);
         let hit = inside.hit_detail(x, y);
         let node = hit.map(|(node, ..)| node);
-        let group = hit.and_then(|(_, _, marker)| marker.map(|m| m.host()));
+        let group = hit.and_then(|(_, _, marker)| marker?.host());
         let (by, mut gesture) = Gesture::turn(self.gesture.take(), by, at);
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
@@ -2055,19 +2091,13 @@ impl Page {
                 self.signal.wake();
             }
         }
-        let list = if view.has_embedded() { view.drawing() } else { frame.painting.list.clone() };
-        let mut scene = Scene::new(list, frame.painting.background, view.page_scroll());
-        view.draw_transition(&mut scene);
+        let (own, background) = view.shown();
+        let list = if view.has_embedded() { view.drawing() } else { own };
+        let mut scene = Scene::new(list, background, view.page_scroll());
         if self.shows_bars {
             let now = Instant::now();
             self.drawn_bars = bars::looks(view, now);
-            let bars = bars::drawing(&self.bars(), now);
-            if scene.over.items.is_empty() {
-                scene.over = bars;
-            } else {
-                scene.over.items.extend(bars.items);
-                scene.over.finish();
-            }
+            scene.over = bars::drawing(&self.bars(), now);
         }
         scene
     }
@@ -2182,6 +2212,25 @@ fn view_transition_uses_css_animations() {
     assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
 }
 
+#[test]
+fn ended_transitions_keep_no_pictures() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html("<style>html { background:red }</style><iframe></iframe>", None);
+    page.wait();
+    let view = page.shown.view.clone();
+    let mut pixels = [0; 24 * 24 * 4];
+    for is_shown in [false, true] {
+        assert!(view.capture_transition());
+        assert!(page.render(&mut pixels, 24, 24, 1.0));
+        let list = Arc::downgrade(&view.drawing());
+        assert!(!is_shown || view.activate_transition());
+        view.end_transition();
+        assert!(!view.keeps_pictures());
+        assert!(page.render(&mut pixels, 24, 24, 1.0));
+        assert!(list.upgrade().is_none());
+    }
+}
+
 impl Shown {
     /// What scripts wait for, here and in workers.
     fn rest(&self) -> Rest {
@@ -2224,6 +2273,7 @@ impl Shown {
         let document = self.view.document.clone();
         let (mut vm, world) = World::new(document, self.view.clone(), limits());
         let origin = Origin { serial: self.id, coming: std::mem::take(&mut self.coming), ..origin };
+        self.view.has_scripts.set(true);
         open(&mut vm, &world, origin, input);
         self.view.share_post(&world.post);
         self.scripts.insert(Scripts { vm, world })
@@ -2231,7 +2281,7 @@ impl Shown {
 
     fn scripts(&mut self) -> &mut Scripts {
         if self.scripts.is_none() {
-            let encoding = self.view.encoding;
+            let encoding = self.view.encoding.get();
             let origin = Origin { encoding, ..origin(self.view.url.borrow().as_ref(), self.view.policies()) };
             self.start_scripts(origin, Input::None);
         }
@@ -2239,6 +2289,42 @@ impl Shown {
             Some(scripts) => scripts,
             None => unreachable!("they were just started"),
         }
+    }
+
+    /// Opens what hides a node until it is looked for. Returns false if a
+    /// listener stopped that.
+    fn reveal(&mut self, node: NodeId) -> bool {
+        if !spook_bindings::is_covered(&self.view.document.borrow(), node) {
+            return true;
+        }
+        let Scripts { vm, world } = self.scripts();
+        measure(Stage::Script, || spook_bindings::reveal(vm, world, node))
+    }
+
+    /// Scrolls to the text that an address names, after opening what hides it.
+    /// Returns whether there is any.
+    fn show_text(&mut self, text: &Search) -> bool {
+        let sight = self.view.show_text(text);
+        if let Sight::Hidden(node) = sight {
+            self.reveal(node);
+            self.view.show_text(text);
+        }
+        sight != Sight::Missing
+    }
+
+    /// Scrolls to what a fragment names, after opening what hides it. If a
+    /// listener stops that, this only goes there `anyway`.
+    fn show_fragment(&mut self, name: &str, behavior: Behavior, anyway: bool) -> bool {
+        use spook_bindings::{FragmentTarget, fragment_target};
+
+        let target = fragment_target(&self.view.document.borrow(), self.view.root, name);
+        if let FragmentTarget::Element(node) = target
+            && !self.reveal(node)
+            && !anyway
+        {
+            return false;
+        }
+        self.view.show_fragment(name, behavior)
     }
 
     fn is_complete(&self) -> bool {
@@ -2269,6 +2355,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         encoding: Encoding::Utf8,
         last_modified: None,
         refresh: None,
+        language: None,
         serial: 0,
         coming: Coming::default(),
         policies,
@@ -2280,11 +2367,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
 // Split before decoding: an escaped delimiter belongs to the anchor or phrase.
 fn take_directive(url: &mut Url) -> Option<Search> {
     let (_, directives) = url.fragment()?.split_once(":~:")?;
-    let text = if directives.len() <= 16384 {
-        directives.split('&').find_map(|part| Search::directive(part.strip_prefix("text=")?))
-    } else {
-        None
-    };
+    let text = Search::directives(directives);
     loader::strip_directive(url);
     text
 }

@@ -7,13 +7,13 @@
 pub use crate::cssom::is_position_property;
 use crate::syntax::{Cursor, Token, tokenize_bounded};
 use crate::values::transform::Transform;
-use crate::{ComputedStyle, LengthPercentage};
+use crate::{ComputedStyle, LengthPercentage, LineHeight};
 
 // Match the cascade's bound on expanded CSS values.
 pub const MAX_COMPONENTS: usize = crate::cascade::MAX_TOKENS;
 pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
-fn tokens_for_value(text: &str) -> Option<Vec<Token>> {
+pub(crate) fn tokens_for_value(text: &str) -> Option<Vec<Token>> {
     if text.len() > MAX_TEXT_BYTES {
         return None;
     }
@@ -50,6 +50,14 @@ impl ComputedStyle {
             })
             .collect::<Vec<_>>();
         crate::cssom::transform_functions(list, &names)
+    }
+
+    /// `line-height` as a number stays one, though its used value is a length.
+    pub fn typed_line_height(&self) -> Option<String> {
+        match self.line_height {
+            LineHeight::Number(n) => Some(crate::cssom::number(n)),
+            _ => None,
+        }
     }
 
     pub fn typed_transform_origin(&self, svg_shape: bool) -> String {
@@ -1109,7 +1117,7 @@ pub fn parse_color(text: &str) -> Option<ColorExpr> {
         Token::Ident(name) if is_system_color(name) || name.eq_ignore_ascii_case("currentcolor") => {
             (cursor.tokens().len() == 1).then(|| ColorExpr::Keyword(name.to_ascii_lowercase()))
         }
-        Token::Ident(_) | Token::Hash(_) => {
+        Token::Ident(_) | Token::Hash(..) => {
             let color = Color::parse(&mut cursor)?;
             if !cursor.is_empty() {
                 return None;

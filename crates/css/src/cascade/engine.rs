@@ -1,6 +1,6 @@
 mod blocks;
 mod view_transition;
-pub use view_transition::ViewGroup;
+pub use view_transition::{ViewBox, ViewGroup};
 
 use self::blocks::{Block, Forms, News, Shadow};
 use super::custom::{CustomProperties, Substitutions};
@@ -13,7 +13,7 @@ use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
 use super::registry::Registry;
-use super::rollback::{self, Cascaded};
+use super::rollback::{self, Cascaded, Whole};
 use crate::decoration::{LineStyle, Lines, Thickness};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
@@ -29,11 +29,13 @@ use crate::syntax::{
     parse_stylesheet,
 };
 use crate::values::anchor::{AnchorPart, Depths};
+use crate::values::background::LayerPart;
 use crate::values::font::{FontFace, FontFeatureValues, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
-use crate::values::{Color, Declaration, Language, Longhand, UserSelect, Value};
+use crate::values::{Color, Declaration, Gauge, Language, LengthPercentage, Longhand, UserSelect, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
+use spook_encoding::Encoding;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,6 +48,8 @@ pub(super) struct HighlightDecoration {
     pub style: Option<LineStyle>,
     pub color: Option<Option<Color>>,
     pub thickness: Option<Thickness>,
+    /// A specified `none` stops inheritance as well.
+    pub shadows: Option<Option<Rc<[crate::values::background::Shadow]>>>,
 }
 
 /// What the user asked the system for, so that pages are easier to use.
@@ -215,6 +219,8 @@ pub struct StyleEngine {
     properties: Vec<PropertyRule>,
     /// What scripts said about others, which is stronger.
     registrations: Vec<Rc<Registration>>,
+    /// That of the document, for addresses in its attributes.
+    encoding: Encoding,
     /// What is around the root element in a window of some size.
     outermost: RefCell<Option<(Viewport, Rc<ComputedStyle>)>>,
     /// Each with how strong its layer is.
@@ -293,6 +299,38 @@ pub(super) fn track_key(important: bool, specificity: Specificity, layer: u32) -
     // layers but still subject to reversed layer order within the track.
     let depth = if important { u32::MAX } else { 0 };
     key(Origin::Author, important, depth, false, layer, specificity, usize::MAX)
+}
+
+/// Whether a page can replace how a control looks natively with this property:
+/// <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
+fn is_look(property: Longhand) -> bool {
+    match property {
+        // How it repeats and blends says nothing about the look.
+        Longhand::Background(part) => !matches!(part, LayerPart::Repeat | LayerPart::Blend),
+        Longhand::BackgroundColor
+        | Longhand::BorderWidth(_)
+        | Longhand::BorderStyle(_)
+        | Longhand::BorderColor(_)
+        | Longhand::BorderImage(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether a page replaces how a control looks natively, with something that no
+/// stronger declaration takes back. What comes from attributes has the key
+/// `weakest` and does not count.
+fn has_own_look(matched: &[(Key, &Declaration)], weakest: Key) -> bool {
+    let is_own = |key: Key| matches!(key.0, 1 | 2) && key != weakest;
+    if !matched.iter().any(|(key, d)| is_own(*key) && is_look(d.property)) {
+        return false;
+    }
+    let is_wanted = |(_, d): &&(Key, &Declaration)| d.property == Longhand::All || is_look(d.property);
+    let mut looks: Vec<_> = matched.iter().filter(is_wanted).copied().collect();
+    looks.sort_by_key(|(key, _)| *key);
+    let declarations: Vec<_> = looks.iter().map(|(_, d)| *d).enumerate().collect();
+    let whole = Whole::get();
+    let left = rollback::settle(&declarations, &looks, &whole);
+    left.iter().any(|(index, d)| is_own(looks[*index].0) && is_look(d.property))
 }
 
 fn key(
@@ -386,6 +424,7 @@ impl StyleEngine {
             font_feature_values: Vec::new(),
             properties: Vec::new(),
             registrations: Vec::new(),
+            encoding: Encoding::Utf8,
             outermost: RefCell::default(),
             pages: Vec::new(),
             keyframes: Vec::new(),
@@ -447,6 +486,18 @@ impl StyleEngine {
             .parts
             .iter()
             .any(|rule| matches!(part(rule), Some(PseudoElement::Selection | PseudoElement::Highlight)))
+    }
+
+    /// Whether any of these rules that are from the page sets a property.
+    pub(super) fn page_sets(&self, matches: &Matches, property: Longhand) -> bool {
+        matches.own.iter().map(|rule| &self.rules[rule.0 as usize]).any(|rule| {
+            matches!(rule.origin, Origin::Author) && rule.declarations.iter().any(|d| d.property == property)
+        })
+    }
+
+    /// Sets the encoding of the document, before anything has a style.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.encoding = encoding;
     }
 
     /// Sets what scripts registered. The next style is the first to have it.
@@ -637,7 +688,13 @@ impl StyleEngine {
         let mut found = Matches::default();
         let mut add = |index: u32, depth: u32, proximity: u32| {
             let rule = &self.rules[index as usize];
-            if rule.selector.subject.pseudo_element == Some(PseudoElement::Cue) && !element.is_html("video") {
+            // These are only for one kind of element.
+            let is_other = match rule.selector.subject.pseudo_element {
+                Some(PseudoElement::Cue) => !element.is_html("video"),
+                Some(PseudoElement::DetailsContent) => !element.is_html("details"),
+                _ => false,
+            };
+            if is_other {
                 return;
             }
             let is_part = rule.selector.subject.pseudo_element.is_some();
@@ -795,10 +852,13 @@ impl StyleEngine {
         let Some(element) = document.element(id) else {
             return (ComputedStyle::inheriting(parent).into(), None);
         };
-        let hints = hints(document, id, element, container);
+        let hints = hints(document, id, element, container, self.encoding, viewport);
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
-        let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
+        // The few that are important are not up to the page.
+        let strongest = key(Origin::UserAgent, true, 0, false, UNLAYERED, Specificity::default(), 0);
+        let place = |hint: &Declaration| if hint.important { strongest } else { weakest };
+        let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (place(d), d)).collect();
         let is_on_top = document.top_layer().contains(&id);
         // The first element is what others are relative to.
         let animated = match context.instead {
@@ -808,7 +868,8 @@ impl StyleEngine {
         };
         let effects =
             context.effects.get(&id).filter(|effects| !effects.is_empty() && context.instead.is_none());
-        let declared = element.declared_language().map(Language::new);
+        let of_document = || document.default_language(document.parent(id)?);
+        let declared = element.declared_language().or_else(of_document).map(Language::new);
         let language = declared.filter(|language| *language != parent.text.language);
         // Usually the parent already knows. At a shadow boundary the source
         // of inherited styles and the source of editability can differ.
@@ -841,6 +902,20 @@ impl StyleEngine {
         let depth = if inline.is_empty() { 0 } else { depth(document, document.root_of(id)) };
         let own = |d| key(Origin::Author, d, depth, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
+        // Round corners are part of the native look of controls, which goes away
+        // with a border or background from the page:
+        // <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
+        let is_gauge = ["meter", "progress"].iter().any(|name| element.is_html(name));
+        let is_control = ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name));
+        let is_restyled = (is_gauge || is_control) && has_own_look(&matched, weakest);
+        // Those that draw what they are set to, whatever their look is.
+        let is_drawn =
+            is_gauge || element.is_html("input") && matches!(element.input_type(), "range" | "color");
+        let has_own_corners = is_control
+            && matched.iter().any(|(key, d)| key.0 != 0 && matches!(d.property, Longhand::BorderRadius(_)));
+        if is_restyled && !is_gauge {
+            matched.retain(|(key, d)| key.0 != 0 || !matches!(d.property, Longhand::BorderRadius(_)));
+        }
         // Animations come after everything but what is important.
         let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), 0, usize::MAX);
         matched.extend(animated.iter().map(|d| (last, d)));
@@ -867,6 +942,12 @@ impl StyleEngine {
                 return;
             }
             super::mathml::settle(style, element);
+            if is_control && !style.appearance && !has_own_corners {
+                style.border_radius = [const { [LengthPercentage::ZERO; 2] }; 4];
+            }
+            if is_drawn {
+                style.gauge = if style.appearance && !is_restyled { Gauge::Native } else { Gauge::Plain };
+            }
             style.in_editor = in_editor;
             if in_editor {
                 style.used_user_select = UserSelect::Contain;
@@ -910,8 +991,11 @@ impl StyleEngine {
                 ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay)
             };
             let mut base = style(&declarations, None);
-            // The default textarea height and rows hint size a fixed field only.
-            if base.field_sizing_content && element.is_html("textarea") {
+            // The default textarea height and the rows of fields and lists are
+            // only for those that do not go by their content or by nothing.
+            if base.field_sizing_content && (element.is_html("textarea") || element.is_html("select"))
+                || element.is_html("select") && base.containment(false).height
+            {
                 let is_hint = |(key, d): &(Key, &Declaration)| {
                     d.property == Longhand::Height && (key.0 == 0 || *key == weakest)
                 };
@@ -1010,6 +1094,8 @@ impl StyleEngine {
         type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
         let mut classes: Vec<CueRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
+        // Those of the pseudo-elements of `::details-content`.
+        let mut nested: Vec<(PseudoElement, Vec<(Key, &Declaration)>)> = Vec::new();
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
                 &self.rules[rule.0 as usize];
@@ -1036,6 +1122,14 @@ impl StyleEngine {
                     None => continue,
                 };
                 self.declarations(*rule, &mut classes[index].1);
+                continue;
+            }
+            if let Some(inner) = subject.nested {
+                let index = nested.iter().position(|(known, _)| *known == inner).unwrap_or_else(|| {
+                    nested.push((inner, Vec::new()));
+                    nested.len() - 1
+                });
+                self.declarations(*rule, &mut nested[index].1);
                 continue;
             }
             // Cascade the selected variant with all ordinary declarations too.
@@ -1131,6 +1225,29 @@ impl StyleEngine {
                         result.text_shadows = None;
                     }
                 }
+                if *part == PseudoElement::DetailsContent && !nested.is_empty() {
+                    let mut inner = Parts::default();
+                    for (name, rules) in &mut nested {
+                        let has_content = rules.iter().any(|(_, d)| d.property == Longhand::Content);
+                        let place = match name {
+                            PseudoElement::Before if has_content => &mut inner.before,
+                            PseudoElement::After if has_content => &mut inner.after,
+                            PseudoElement::Marker => &mut inner.marker,
+                            PseudoElement::FirstLetter => &mut inner.first_letter,
+                            _ => continue,
+                        };
+                        // Nothing else has this name, so no effects are for it.
+                        let name = Some(PseudoElement::Other);
+                        let (mut own, _) = compute(rules, Some(&style), &computed, root, &[], name);
+                        settle(&mut own, name);
+                        *place = Some(Rc::new(own));
+                    }
+                    let inner = (inner != Parts::default()).then(|| Rc::new(inner));
+                    if let Some(own) = &mut own {
+                        own.parts.clone_from(&inner);
+                    }
+                    computed.parts = inner;
+                }
                 if *part == PseudoElement::Cue {
                     // Keep the document winners in the merged rule set for
                     // responsive layout and inherited cue visibility.
@@ -1225,7 +1342,7 @@ impl StyleEngine {
 
     /// The background, ink and lines of `::selection` or a named
     /// `::highlight()`, keeping absent declarations separate for highlight
-    /// inheritance. The flag is whether the ink is that of the layer below.
+    /// inheritance. The flags are whether the first two are `currentColor`.
     pub(super) fn highlight(
         &self,
         matches: &Matches,
@@ -1234,7 +1351,7 @@ impl StyleEngine {
         root: Option<&ComputedStyle>,
         name: Option<&str>,
         svg: bool,
-    ) -> ([Option<Color>; 2], bool, HighlightDecoration) {
+    ) -> ([Option<Color>; 2], [bool; 2], HighlightDecoration) {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
         let part = if name.is_some() { PseudoElement::Highlight } else { PseudoElement::Selection };
@@ -1259,16 +1376,17 @@ impl StyleEngine {
         let has_ink = is_set(Longhand::Color) && !(svg && is_current);
         let follows = has_ink && (is_current || last(Longhand::Color).is_some_and(|d| inherits(d)));
         let has_background = is_set(Longhand::BackgroundColor);
-        let [lines, style_set, color, thickness] = [
+        let [lines, style_set, color, thickness, shadows] = [
             Longhand::DecorationLine,
             Longhand::DecorationStyle,
             Longhand::DecorationColor,
             Longhand::DecorationThickness,
+            Longhand::TextShadow,
         ]
         .map(|property| !svg && last(property).is_some_and(|d| !rollback::is_special(d) && !inherits(d)));
         let decorated = lines || style_set || color || thickness;
-        if !has_ink && !has_background && !has_fill && !decorated {
-            return ([None; 2], false, HighlightDecoration::default());
+        if !has_ink && !has_background && !has_fill && !decorated && !shadows {
+            return ([None; 2], [false; 2], HighlightDecoration::default());
         }
         let root = Some(root.unwrap_or(style));
         let cascaded = Cascaded {
@@ -1298,6 +1416,8 @@ impl StyleEngine {
             line.color = color.then_some(own.color);
             line.thickness = thickness.then_some(own.thickness);
         }
+        line.shadows = shadows.then(|| own.text_shadows.clone());
+        let follows = [has_background && own.background_follows, follows];
         ([has_background.then_some(own.background_color), ink], follows, line)
     }
 
@@ -1381,13 +1501,14 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 11] = [
+pub const PARTS: [PseudoElement; 12] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
     PseudoElement::FirstLetter,
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
+    PseudoElement::DetailsContent,
     PseudoElement::ScrollMarker,
     PseudoElement::ScrollMarkerGroup,
     PseudoElement::ColumnMarker,
@@ -1452,6 +1573,7 @@ impl Parts {
             first_letter,
             placeholder,
             backdrop,
+            details_content,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -1465,6 +1587,7 @@ impl Parts {
             first_letter,
             placeholder,
             backdrop,
+            details_content,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -1488,6 +1611,7 @@ impl Parts {
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
+            PseudoElement::DetailsContent => self.details_content.as_ref(),
             PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
             PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
             PseudoElement::ColumnMarker => self.column_marker.as_ref(),

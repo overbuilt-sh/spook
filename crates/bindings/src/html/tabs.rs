@@ -18,7 +18,12 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 #[expect(clippy::large_enum_variant, reason = "there is hardly ever more than one")]
 pub enum Errand {
-    Navigate { request: Request, replace: bool },
+    Navigate {
+        request: Request,
+        replace: bool,
+        /// The directives that its address had, if it may go to text.
+        text: Option<String>,
+    },
     Close,
     Focus,
 }
@@ -120,7 +125,7 @@ pub fn navigable(vm: &mut Vm, world: &World, tab: &Arc<Tab>) -> Rc<Navigable> {
 /// any.
 pub fn post(cx: &Cx, tab: &Tab, from: &Window, message: Message, target: Option<url::Origin>) {
     let Some(post) = lock(&tab.inside).post.clone() else { return };
-    let origin = from.origin.ascii_serialization();
+    let origin = from.origin.clone();
     let source = cx.world.embedder.own_tab();
     post.send(move |world, _| {
         let window = world.main().window();
@@ -129,7 +134,7 @@ pub fn post(cx: &Cx, tab: &Tab, from: &Window, message: Message, target: Option<
         world.clone().queue_for(Some(&window.clone()), Vec::new(), move |cx, _| {
             let source = source.map(|tab| navigable(cx.vm, &world, &tab).proxy.into());
             let source = source.unwrap_or(spook_js::Value::Null);
-            messaging::receive(cx, window.this.into(), message, &origin, source);
+            messaging::receive(cx, window.this.into(), message, Some(origin), source);
         });
     });
 }

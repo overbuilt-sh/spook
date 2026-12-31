@@ -21,7 +21,8 @@ pub struct Capture {
 }
 
 /// Tells elements that they have the mouse now, or do not anymore. Returns
-/// which one has it.
+/// which one has it. The mouse leaves and enters elements in between:
+/// <https://w3c.github.io/pointerevents/#process-pending-pointer-capture>
 pub fn settle(cx: &mut Cx, mouse: Mouse) -> Option<NodeId> {
     let world = cx.world.clone();
     let capture = &world.input.capture;
@@ -30,16 +31,35 @@ pub fn settle(cx: &mut Cx, mouse: Mouse) -> Option<NodeId> {
     capture.wanted.set(new);
     let old = capture.current.replace(new);
     if old != new {
-        // What was removed cannot tell what is around it.
-        let told = old.and_then(|old| if is_there(&old) { Some(old) } else { capture.document.get() });
-        if let Some(told) = told {
-            input::send(cx, told, "lostpointercapture", mouse, &[]);
+        if let Some(old) = old {
+            lose(cx, old, mouse);
         }
-        if let Some(new) = new {
+        // Listeners may remove it at any time.
+        if new.is_some_and(|new| is_there(&new)) {
+            input::hover(cx, mouse, new);
+        }
+        if let Some(new) = new.filter(is_there) {
             input::send(cx, new, "gotpointercapture", mouse, &[]);
+            if !is_there(&new) {
+                capture.current.set(None);
+                lose(cx, new, mouse);
+            }
         }
     }
-    new.filter(is_there)
+    let new = new.filter(is_there);
+    if new.is_none() {
+        capture.current.set(None);
+    }
+    new
+}
+
+/// What was removed cannot tell what is around it, so its document hears of it.
+fn lose(cx: &mut Cx, old: NodeId, mouse: Mouse) {
+    let is_there = cx.world.document.borrow().is_connected(old);
+    let told = if is_there { Some(old) } else { cx.world.input.capture.document.get() };
+    if let Some(told) = told {
+        input::send(cx, told, "lostpointercapture", mouse, &[]);
+    }
 }
 
 /// The mouse is not pressed anymore.

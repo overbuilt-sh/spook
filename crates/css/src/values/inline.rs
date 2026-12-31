@@ -54,6 +54,8 @@ pub enum Baseline {
     Mathematical,
     Hanging,
     TextTop,
+    /// The baseline itself, for the middle of a box.
+    Halfway,
 }
 
 /// How far a box is moved from its baseline, upwards.
@@ -95,7 +97,7 @@ const SOURCES: [(&str, BaselineSource); 3] =
     [("auto", BaselineSource::Auto), ("first", BaselineSource::First), ("last", BaselineSource::Last)];
 
 /// The names of baselines. SVG has more for some.
-const BASELINES: [(&str, Baseline); 13] = [
+const BASELINES: [(&str, Baseline); 14] = [
     ("baseline", Baseline::Own),
     ("text-bottom", Baseline::TextBottom),
     ("alphabetic", Baseline::Alphabetic),
@@ -105,6 +107,7 @@ const BASELINES: [(&str, Baseline); 13] = [
     ("mathematical", Baseline::Mathematical),
     ("hanging", Baseline::Hanging),
     ("text-top", Baseline::TextTop),
+    ("-webkit-baseline-middle", Baseline::Halfway),
     ("before-edge", Baseline::TextTop),
     ("text-before-edge", Baseline::TextTop),
     ("after-edge", Baseline::TextBottom),
@@ -124,6 +127,14 @@ const TRIMS: [(&str, [bool; 2]); 4] = [
     ("trim-start", [true, false]),
     ("trim-end", [false, true]),
     ("trim-both", [true, true]),
+];
+
+/// Those of `margin-trim`, whose last two can also be written together.
+const MARGIN_TRIMS: [(&str, [bool; 2]); 4] = [
+    ("none", [false, false]),
+    ("block", [true, true]),
+    ("block-start", [true, false]),
+    ("block-end", [false, true]),
 ];
 
 /// The first four can be at the end too.
@@ -177,6 +188,13 @@ pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
             none.or_else(|| shift(cursor))
         }
         Longhand::TextBoxTrim => keyword(cursor, &TRIMS).map(Value::TextBoxTrim),
+        Longhand::MarginTrim => {
+            let sides = keyword(cursor, &MARGIN_TRIMS)?;
+            let other =
+                MARGIN_TRIMS.iter().find(|(_, trims)| sides[0] != sides[1] && *trims == sides.map(|is| !is));
+            let both = other.and_then(|other| keyword(cursor, &[(other.0, [true; 2])]));
+            Some(Value::MarginTrim(both.unwrap_or(sides)))
+        }
         _ => {
             let auto = keyword(cursor, &[("auto", Value::TextBoxEdge(None))]);
             auto.or_else(|| edges(cursor).map(|edges| Value::TextBoxEdge(Some(edges))))
@@ -190,7 +208,7 @@ pub(super) fn vertical_align(mut cursor: Cursor) -> Option<[Value; 3]> {
     while !cursor.is_empty() {
         if let Some(value) = keyword(&mut cursor, &SOURCES[1..]).filter(|_| source.is_none()) {
             source = Some(Value::BaselineSource(value));
-        } else if let Some(value) = keyword(&mut cursor, &BASELINES[..9]).filter(|_| line.is_none()) {
+        } else if let Some(value) = keyword(&mut cursor, &BASELINES[..10]).filter(|_| line.is_none()) {
             line = Some(Value::Baseline(value));
         } else {
             moved = Some(shift(&mut cursor).filter(|_| moved.is_none())?);
@@ -250,6 +268,10 @@ pub mod write {
         name_of(&TRIMS, &value)
     }
 
+    pub fn margin_trim(value: [bool; 2]) -> &'static str {
+        name_of(&MARGIN_TRIMS, &value)
+    }
+
     pub fn edges(value: Option<[TextEdge; 2]>) -> String {
         let name = |edge| name_of(&EDGES, &edge);
         match value {
@@ -307,6 +329,13 @@ mod tests {
         is("text-box", "none auto", Some("normal"));
         is("text-box", "cap none alphabetic", None);
         is("text-box-edge", "text cap", None);
+        is("margin-trim", "none", Some("none"));
+        is("margin-trim", "block-end", Some("block-end"));
+        is("margin-trim", "block-end block-start", Some("block"));
+        is("margin-trim", "block-start block-start", None);
+        is("margin-trim", "block block-end", None);
+        is("margin-trim", "none block", None);
+        is("margin-trim", "inline", None);
     }
 
     #[test]

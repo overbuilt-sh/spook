@@ -1,15 +1,17 @@
 //! Turning markup into nodes and back:
 //! <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html>
 
+use super::elements;
 use super::history;
 use super::policy;
 use super::script::{self, AnyParser};
+use super::selectedcontent;
 use super::trusted_types::{self, Kind};
 use crate::dom::{document::new_document, mutation, node::locate_namespace};
 use crate::embedder;
 use crate::webidl::Member::{self, Attr, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_dom::{Element, Namespace, NodeData, NodeId};
+use spook_dom::{Element, Mode, Namespace, NodeData, NodeId};
 use spook_html::Options;
 use spook_js::{JsResult, Value};
 use std::rc::Rc;
@@ -69,6 +71,8 @@ fn parse_document(
         }
     }
     settle(cx, document, document);
+    elements::details_parsed(cx, document);
+    selectedcontent::parsed(cx, document, true);
     document
 }
 
@@ -121,7 +125,8 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
     } else {
         owner
     };
-    let fragment = if is_xml {
+    // Only the unsafe methods take shadow roots, and they always read HTML.
+    let fragment = if is_xml && !shadow_roots {
         let declarations = declarations(cx, context);
         let mut tree = cx.world.document.borrow_mut();
         let outer = tree.set_current(target);
@@ -144,6 +149,7 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
         fragment
     };
     settle(cx, fragment, target);
+    selectedcontent::parsed(cx, fragment, false);
     if cx.world.info(owner).policies().has_csp() {
         let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
         nodes.into_iter().for_each(|node| policy::check_attributes(cx, node));
@@ -419,24 +425,79 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
         let Some(writer) = caller.filter(|caller| caller.origin == window.origin) else {
             return cx.throw("SecurityError", "The document has another origin");
         };
-        if !window.scripts.is_parsing() && !window.scripts.aborted.get() {
+        if !window.scripts.is_nested() && !window.scripts.aborted.get() {
             open(cx, node, &writer);
         }
+    } else {
+        open_unseen(cx, node);
     }
     Ok(cx.this)
+}
+
+/// Takes the listeners from a document and all that is in it, and from its window.
+fn forget_listeners(cx: &mut Cx, node: NodeId, window: Option<&crate::window::Window>) {
+    let listening = cx.world.document.borrow().shadow_including_descendants(node);
+    let nodes = listening.into_iter().filter_map(|n| cx.world.wrapper(n).map(Value::from));
+    let window = window.map(|window| window.this.into());
+    for target in nodes.chain(window).collect::<Vec<_>>() {
+        cx.forget_listeners(target);
+    }
+}
+
+/// The same for a document that no window shows, such as one that a script
+/// made or that of a frame that is gone. No script in there ever runs.
+fn open_unseen(cx: &mut Cx, node: NodeId) {
+    let is_own = |window: &&Rc<crate::window::Window>| window.document.get() == node;
+    let window = cx.world.windows.borrow().iter().flatten().find(is_own).cloned();
+    forget_listeners(cx, node, window.as_deref());
+    mutation::replace_all(cx, node, None);
+    cx.world.document.borrow_mut().set_mode(node, Mode::NoQuirks);
+    let info = cx.world.info(node);
+    let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: false });
+    *info.stream.borrow_mut() = Some(Box::new(parser));
+    info.ready.set(script::ReadyState::Loading);
+}
+
+/// Changes the stream of such a document, and parses what is there. Returns
+/// whether it has one.
+fn feed_unseen(cx: &mut Cx, node: NodeId, change: impl FnOnce(&mut spook_html::Parser)) -> bool {
+    use spook_html::Step;
+    let info = cx.world.info(node);
+    {
+        let mut stream = info.stream.borrow_mut();
+        let Some(parser) = stream.as_mut() else { return false };
+        change(parser);
+        let mut tree = cx.world.document.borrow_mut();
+        let outer = tree.set_current(node);
+        while !matches!(parser.run(&mut tree), Step::Done | Step::Starved) {}
+        tree.set_current(outer);
+    }
+    settle(cx, node, node);
+    true
 }
 
 /// Whether the stream created here is still the one document.write can use.
 fn open(cx: &mut Cx, node: NodeId, writer: &Rc<crate::window::Window>) -> bool {
     let Some(window) = cx.world.window_for(node) else { return false };
     let active = || super::navigation::is_active(&window) && window.document.get() == node;
-    if !active() || !super::navigation::is_active(writer) || window.is_leaving.get() {
+    if !active() || !super::navigation::is_active(writer) || window.is_unloading() {
         return false;
     }
     // Abort listeners see the old document. They can remove the frame, open
     // another stream, or add listeners which must be erased with the old ones.
     let previous = window.scripts.rewrites.get();
+    // What it loads only ends with a navigation, which nobody wants anymore.
+    let was_going = window.navigable.is_going();
     super::navigable::stop(cx, &window.navigable);
+    if was_going && active() && window.scripts.rewrites.get() == previous {
+        cx.in_realm(window.realm, |cx| {
+            super::event_source::stop(cx);
+            crate::fetch::streaming::stop(cx);
+        });
+    }
+    if window.scripts.is_announced.get() {
+        window.scripts.is_muted.set(true);
+    }
     if !active() || !super::navigation::is_active(writer) || window.scripts.rewrites.get() != previous {
         return false;
     }
@@ -445,12 +506,12 @@ fn open(cx: &mut Cx, node: NodeId, writer: &Rc<crate::window::Window>) -> bool {
     let source = cx.world.info(writer.document.get());
     let stream = previous.wrapping_add(1);
     window.scripts.rewrites.set(stream);
-    let listening = cx.world.document.borrow().shadow_including_descendants(node);
-    let nodes = listening.into_iter().filter_map(|n| cx.world.wrapper(n).map(Value::from));
-    for target in nodes.chain([window.this.into()]).collect::<Vec<_>>() {
-        cx.forget_listeners(target);
-    }
+    // The parser that is there may only wait, for a script or for the network.
+    window.scripts.abandon(&cx.world);
+    window.view.look_ahead(None);
+    forget_listeners(cx, node, Some(&window));
     mutation::replace_all(cx, node, None);
+    cx.world.document.borrow_mut().set_mode(node, Mode::NoQuirks);
     if !active() || window.scripts.rewrites.get() != stream {
         return false;
     }
@@ -482,6 +543,12 @@ pub fn document_close(cx: &mut Cx) -> JsResult {
     check_stream(cx, node)?;
     if let Some(window) = cx.world.window_for(node) {
         cx.in_realm(window.realm, script::close);
+    } else if feed_unseen(cx, node, spook_html::Parser::close) {
+        let info = cx.world.info(node);
+        info.stream.take();
+        info.ready.set(script::ReadyState::Complete);
+        elements::details_parsed(cx, node);
+        selectedcontent::parsed(cx, node, true);
     }
     Ok(Value::Undefined)
 }
@@ -502,14 +569,20 @@ pub fn document_write(cx: &mut Cx, line: bool) -> JsResult {
         text.push('\n');
     }
     check_stream(cx, node)?;
-    let Some(window) = cx.world.window_for(node) else { return Ok(Value::Undefined) };
+    let Some(window) = cx.world.window_for(node) else {
+        if cx.world.info(node).stream.borrow().is_none() {
+            open_unseen(cx, node);
+        }
+        feed_unseen(cx, node, |parser| parser.write(&text));
+        return Ok(Value::Undefined);
+    };
     let caller = cx.world.window_in(cx.vm.caller_realm());
     let Some(writer) = caller.filter(|caller| caller.origin == window.origin) else {
         return cx.throw("SecurityError", "The document has another origin");
     };
     cx.in_realm(window.realm, |cx| {
         if !script::write(cx, &text)
-            && !window.scripts.is_parsing()
+            && !window.scripts.is_nested()
             && script::may_write(cx)
             && open(cx, node, &writer)
         {

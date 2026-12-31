@@ -48,10 +48,26 @@ pub enum Step {
         before: Option<NodeId>,
         form: Option<NodeId>,
     },
+    /// The host has to update what shows the choice of a `<select>` before
+    /// anything else is added. [`Parser::take_choices`] has the elements.
+    Choices,
     /// More input has to come before it can go on.
     Starved,
     Done,
 }
+
+/// What the parser did to an element that has a part in showing a choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceChange {
+    /// A `<selectedcontent>` was inserted.
+    Added(NodeId),
+    /// An `<option>` or `<select>` has all of its children:
+    /// <https://html.spec.whatwg.org/multipage/parsing.html#the-stack-of-open-elements>
+    Closed(NodeId),
+}
+
+/// Elements whose end tags can be left out.
+const IMPLIED: [&str; 10] = ["dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -61,6 +77,28 @@ pub struct Options {
     pub scripting: bool,
 }
 
+/// How much of what scripts wrote is looked at for each script that the parser
+/// waits for, in bytes. Every such script can have written more.
+const MAX_WRITTEN: usize = 256 * 1024;
+
+/// What there is to look at while the parser waits for a script:
+/// <https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing>
+///
+/// Each parser here goes on from where the real one waits, in a document of its
+/// own that starts with nothing but the elements that are open.
+#[derive(Default)]
+pub struct Ahead {
+    /// For what scripts wrote before text that was looked at already.
+    pub written: Option<(Document, Parser)>,
+    /// For all the text, if nobody looks at that yet. What comes later goes to
+    /// the same parser.
+    pub all: Option<(Document, Parser)>,
+    /// What came since the last `all`.
+    pub more: String,
+    /// Whether some of the text may let a picture have several sources.
+    pub has_sets: bool,
+}
+
 /// An HTML parser that can be stopped at each script. It works on a document
 /// that others may change in the meantime.
 pub struct Parser {
@@ -68,6 +106,16 @@ pub struct Parser {
     builder: TreeBuilder,
     /// Where `document.write` adds text, for each script that is running.
     insertion_points: Vec<Option<usize>>,
+    /// A token that waits until the host has dealt with [`Step::Choices`].
+    deferred: Option<Token>,
+    /// Where the text ends that scripts wrote at an insertion point.
+    written: usize,
+    /// Whether nobody has looked at that yet.
+    is_unseen: bool,
+    /// Up to where someone looked at all the text, see [`Self::look_ahead`].
+    seen: Option<usize>,
+    /// Whether someone else looks at the text that no script wrote.
+    is_known: bool,
 }
 
 impl Parser {
@@ -77,6 +125,11 @@ impl Parser {
             tokenizer: Tokenizer::new(html),
             builder: TreeBuilder::new(target, options),
             insertion_points: Vec::new(),
+            deferred: None,
+            written: 0,
+            is_unseen: false,
+            seen: None,
+            is_known: false,
         }
     }
 
@@ -105,6 +158,12 @@ impl Parser {
         self.tokenizer.keep_open();
     }
 
+    /// The document is one that never has a doctype, and is not old because of
+    /// that, such as a file that is no markup or the `srcdoc` of a frame.
+    pub fn needs_no_doctype(&mut self) {
+        self.builder.needs_no_doctype = true;
+    }
+
     /// Adds text at the end, which must not happen while a script runs.
     pub fn append(&mut self, text: &str) {
         self.tokenizer.append(text);
@@ -117,13 +176,26 @@ impl Parser {
     /// Report slot changes and, when requested, mutation records at each stop.
     pub fn run_for_scripts(&mut self, document: &mut Document, watching: bool) -> (Step, crate::Changes) {
         self.builder.mutations.start(watching);
+        self.builder.tells_choices = true;
         let step = self.run(document);
+        self.builder.tells_choices = false;
         (step, self.builder.mutations.take())
+    }
+
+    /// What [`Step::Choices`] is about, in the order that it happened.
+    pub fn take_choices(&mut self) -> Vec<ChoiceChange> {
+        std::mem::take(&mut self.builder.choices)
     }
 
     pub fn run(&mut self, document: &mut Document) -> Step {
         while !self.builder.stopped {
-            let Some(token) = self.tokenizer.next_token() else { return Step::Starved };
+            let Some(token) = self.deferred.take().or_else(|| self.tokenizer.next_token()) else {
+                return Step::Starved;
+            };
+            if self.builder.closes_first(document, &token) {
+                self.deferred = Some(token);
+                return Step::Choices;
+            }
             self.builder.had_duplicates = self.tokenizer.had_duplicates;
             let is_end = token == Token::Eof;
             self.builder.process(document, token);
@@ -131,11 +203,15 @@ impl Parser {
                 self.tokenizer.set_content_model(model);
             }
             self.tokenizer.in_foreign_content = self.builder.is_in_foreign_content(document);
+            self.builder.note_closed(is_end);
             if let Some(step) = self.builder.pause.take() {
                 return step;
             }
             if is_end {
                 self.builder.stopped = true;
+            }
+            if self.builder.has_choices(document) {
+                return Step::Choices;
             }
         }
         Step::Done
@@ -172,10 +248,74 @@ impl Parser {
             self.tokenizer.insert(usize::MAX, text);
             return;
         };
+        let before = self.tokenizer.end();
         let end = self.tokenizer.insert(at, text);
+        let added = self.tokenizer.end() - before;
+        let start = end - added;
+        self.written = if self.written > start { self.written + added } else { end };
+        self.is_unseen |= added > 0;
+        if let Some(seen) = self.seen.as_mut().filter(|seen| **seen >= start) {
+            *seen += added;
+        }
         for point in self.insertion_points.iter_mut().flatten().filter(|point| **point >= at) {
             *point += end - at;
         }
+    }
+
+    // Looking ahead.
+
+    /// Says that someone else looks at the text that no script writes.
+    pub fn set_known(&mut self) {
+        self.is_known = true;
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.is_known
+    }
+
+    /// The text after a script that this waits for, as far as nobody has looked
+    /// at it yet.
+    pub fn look_ahead(&mut self, document: &Document) -> Option<Ahead> {
+        let (position, end) = (self.tokenizer.position(), self.tokenizer.end());
+        // Past that place, the other parser knows less than this one.
+        let seen = self.seen.filter(|seen| *seen >= position);
+        let mut ahead = Ahead::default();
+        if std::mem::take(&mut self.is_unseen) && self.written > position && (self.is_known || seen.is_some())
+        {
+            let end = self.written.min(position.saturating_add(MAX_WRITTEN));
+            ahead.written = Some(self.branch(document, end));
+        }
+        if !self.is_known {
+            match seen {
+                Some(seen) => self.tokenizer.between(seen, end).clone_into(&mut ahead.more),
+                None if end > position => ahead.all = Some(self.branch(document, end)),
+                None => {}
+            }
+            if seen.is_some() || ahead.all.is_some() {
+                self.seen = Some(end);
+            }
+        }
+        if ahead.written.is_none() && ahead.all.is_none() && ahead.more.is_empty() {
+            return None;
+        }
+        let end = if self.is_known { self.written } else { end };
+        ahead.has_sets = self.tokenizer.between(position, end).contains("srcset");
+        Some(ahead)
+    }
+
+    /// A parser that goes on from here up to `end`, and its document.
+    fn branch(&self, document: &Document, end: usize) -> (Document, Self) {
+        let mut copy = Document::new();
+        let root = copy.root();
+        copy.set_mode(root, document.kind(self.builder.target).mode);
+        let builder = self.builder.branch(document, &mut copy);
+        let parser = Self {
+            tokenizer: self.tokenizer.branch(end),
+            builder,
+            deferred: self.deferred.clone(),
+            ..Self::new("", root, self.builder.options)
+        };
+        (copy, parser)
     }
 }
 
@@ -220,7 +360,7 @@ pub fn parse_fragment(document: &mut Document, context: &Element, html: &str, op
         builder.template_modes.push(InsertionMode::InTemplate);
     }
     builder.reset_insertion_mode(document);
-    let mut parser = Parser { tokenizer, builder, insertion_points: Vec::new() };
+    let mut parser = Parser { tokenizer, builder, ..Parser::new("", target, options) };
     parser.tokenizer.in_foreign_content = parser.builder.is_in_foreign_content(document);
     while parser.run(document) != Step::Done {}
     while let Some(child) = document.first_child(html) {
@@ -240,6 +380,8 @@ struct TreeBuilder {
     /// The document node or fragment to build in.
     target: NodeId,
     options: Options,
+    /// Whether a missing doctype says nothing about the document.
+    needs_no_doctype: bool,
     mutations: crate::mutations::Mutations,
     /// The stack of open elements.
     open: Vec<NodeId>,
@@ -263,6 +405,22 @@ struct TreeBuilder {
     content_model: Option<ContentModel>,
     /// A script or constructor that needs the document back.
     pause: Option<Step>,
+    /// Whether the host wants to know of choices.
+    tells_choices: bool,
+    /// The open options and selects that the host has not heard of yet.
+    open_choices: Vec<NodeId>,
+    choices: Vec<ChoiceChange>,
+}
+
+/// An element as its tag says.
+fn without_extra(element: &Element) -> Element {
+    Element {
+        name: element.name.clone(),
+        namespace: element.namespace.clone(),
+        prefix: element.prefix.clone(),
+        attributes: element.attributes.clone(),
+        extra: None,
+    }
 }
 
 /// A place for a new node: under a parent, before a sibling or last.
@@ -273,6 +431,7 @@ impl TreeBuilder {
         Self {
             target,
             options,
+            needs_no_doctype: false,
             mutations: crate::mutations::Mutations::default(),
             open: Vec::new(),
             formatting: Vec::new(),
@@ -290,7 +449,148 @@ impl TreeBuilder {
             stopped: false,
             content_model: None,
             pause: None,
+            tells_choices: false,
+            open_choices: Vec::new(),
+            choices: Vec::new(),
         }
+    }
+
+    /// The same in another document, which gets copies of the elements that are
+    /// open, each inside of the one before.
+    fn branch(&self, document: &Document, copy: &mut Document) -> Self {
+        let root = copy.root();
+        let mut parent = root;
+        let mut copies: Vec<(NodeId, NodeId)> = Vec::new();
+        for &node in &self.open {
+            let Some(element) = document.element(node) else { continue };
+            let content = element.extra.as_ref().and_then(|extra| extra.content);
+            let shadow = content.and_then(|content| match document.data(content)? {
+                NodeData::ShadowRoot { options, .. } => Some(*options),
+                _ => None,
+            });
+            let mut own = without_extra(element);
+            let made = if let Some(options) = shadow {
+                // See `insert_template`.
+                let shadow = copy.create(NodeData::ShadowRoot { host: parent, options });
+                if let Some(host) = copy.element_mut(parent) {
+                    host.extra_mut().shadow_root = Some(shadow);
+                }
+                own.extra_mut().content = Some(shadow);
+                copy.create(NodeData::Element(own))
+            } else {
+                let made = copy.create(NodeData::Element(own));
+                copy.append(parent, made);
+                made
+            };
+            if element.is_html("picture") {
+                // An image that comes later chooses among these.
+                let sources = document.children(node).filter_map(|child| document.element(child));
+                for source in sources.filter(|child| child.is_html("source")) {
+                    let source = copy.create(NodeData::Element(without_extra(source)));
+                    copy.append(made, source);
+                }
+            }
+            copies.push((node, made));
+            let content = copy.element(made).and_then(|e| e.extra.as_ref()?.content);
+            parent = content.unwrap_or(made);
+        }
+        let find = |node: NodeId| copies.iter().find(|(old, _)| *old == node).map(|(_, made)| *made);
+        let head = self.head.map(|head| {
+            find(head).unwrap_or_else(|| {
+                let made = copy.create_element("head", Vec::new());
+                if let Some((_, html)) = copies.first() {
+                    copy.append(*html, made);
+                }
+                made
+            })
+        });
+        let formatting = self.formatting.iter().map(|entry| match entry {
+            Formatting::Marker => Formatting::Marker,
+            Formatting::Element(node, name, attributes) => {
+                let made = find(*node).unwrap_or_else(|| copy.create_element(name, attributes.clone()));
+                Formatting::Element(made, name.clone(), attributes.clone())
+            }
+        });
+        Self {
+            formatting: formatting.collect(),
+            open: copies.iter().map(|(_, made)| *made).collect(),
+            template_modes: self.template_modes.clone(),
+            mode: self.mode,
+            original_mode: self.original_mode,
+            head,
+            form: self.form.and_then(find),
+            frameset_ok: self.frameset_ok,
+            foster_parenting: self.foster_parenting,
+            had_duplicates: self.had_duplicates,
+            pending_table_text: self.pending_table_text.clone(),
+            skip_newline: self.skip_newline,
+            stopped: self.stopped,
+            ..Self::new(root, self.options)
+        }
+    }
+
+    // Options, and what shows the selected one.
+
+    /// Finds options that a token closes and then adds something, or moves
+    /// their children. The host copies them as they are before that. Inside
+    /// such an option, the adoption agency may already have moved a block out
+    /// of formatting elements by then, which is not taken into account.
+    fn closes_first(&mut self, document: &Document, token: &Token) -> bool {
+        if !self.tells_choices || self.open_choices.is_empty() || !document.has_selectedcontent() {
+            return false;
+        }
+        let is_option = |n: &NodeId| self.html_name(document, *n) == "option";
+        let closed: Vec<NodeId> = match token {
+            Token::StartTag { name, .. } if matches!(name.as_str(), "option" | "optgroup" | "hr") => {
+                let is_implied = |n: &&NodeId| {
+                    let open = self.html_name(document, **n);
+                    IMPLIED.contains(&open) && !(name == "option" && open == "optgroup")
+                };
+                self.open.iter().rev().take_while(is_implied).copied().filter(is_option).collect()
+            }
+            Token::EndTag(name) => {
+                let formatting = self.formatting_named(name);
+                let start = formatting.and_then(|node| self.open.iter().position(|n| *n == node));
+                let above = start.map_or(&[][..], |at| &self.open[at + 1..]);
+                let is_block = |n: &NodeId| document.element(*n).is_some_and(is_special);
+                let end = above.iter().position(is_block).unwrap_or(0);
+                above[..end].iter().rev().copied().filter(is_option).collect()
+            }
+            _ => return false,
+        };
+        let closed: Vec<NodeId> = closed.into_iter().filter(|n| self.open_choices.contains(n)).collect();
+        self.open_choices.retain(|n| !closed.contains(n));
+        self.choices.extend(closed.iter().copied().map(ChoiceChange::Closed));
+        !closed.is_empty()
+    }
+
+    fn note_opened(&mut self, document: &Document, node: NodeId) {
+        match self.html_name(document, node) {
+            "option" | "select" => self.open_choices.push(node),
+            "selectedcontent" => self.choices.push(ChoiceChange::Added(node)),
+            _ => {}
+        }
+    }
+
+    /// Finds what the last token took off the stack of open elements.
+    fn note_closed(&mut self, is_end: bool) {
+        // Nothing is added to what the end of the input leaves open. After a
+        // pause, the end is processed again and still needs the stack.
+        if is_end && self.tells_choices && self.pause.is_none() {
+            self.open.clear();
+        }
+        for index in (0..self.open_choices.len()).rev() {
+            if !self.open.contains(&self.open_choices[index]) {
+                self.choices.push(ChoiceChange::Closed(self.open_choices.remove(index)));
+            }
+        }
+    }
+
+    fn has_choices(&mut self, document: &Document) -> bool {
+        if !document.has_selectedcontent() {
+            self.choices.clear();
+        }
+        self.tells_choices && (!self.choices.is_empty() || document.has_changed_selects())
     }
 
     // The stack of open elements.
@@ -369,7 +669,6 @@ impl TreeBuilder {
     }
 
     fn generate_implied_end_tags(&mut self, document: &Document, except: &str) {
-        const IMPLIED: [&str; 10] = ["dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"];
         while IMPLIED.contains(&self.current_name(document)) && self.current_name(document) != except {
             self.pop();
         }
@@ -452,6 +751,9 @@ impl TreeBuilder {
             self.mutations.insert(document, parent, node, before);
         }
         self.open.push(node);
+        if self.tells_choices {
+            self.note_opened(document, node);
+        }
         node
     }
 
@@ -848,7 +1150,9 @@ impl TreeBuilder {
                 self.mode = InsertionMode::BeforeHtml;
             }
             token => {
-                document.set_mode(self.target, Mode::Quirks);
+                if !self.needs_no_doctype {
+                    document.set_mode(self.target, Mode::Quirks);
+                }
                 self.mode = InsertionMode::BeforeHtml;
                 self.again(document, token);
             }
