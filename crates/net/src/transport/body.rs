@@ -192,8 +192,9 @@ fn is_cut_off(error: &hyper::Error) -> bool {
 mod tests {
     use super::super::pool::Group;
     use super::super::{Message, PATIENCE, Transport, runtime};
-    use crate::{Error, Space};
+    use crate::Error;
     use hyper::{HeaderMap, Method};
+    use spook_policy::Space;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
