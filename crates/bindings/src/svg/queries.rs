@@ -255,10 +255,9 @@ pub fn select_part(cx: &mut Cx) -> JsResult {
 
 pub fn by_id(cx: &mut Cx) -> JsResult {
     let (node, id) = (cx.this_node()?, cx.string(0)?);
-    let found = {
-        let document = cx.world.document.borrow();
-        let has_id = |n: &NodeId| document.element(*n).is_some_and(|e| e.attr("id") == Some(&id));
-        document.descendants(node).filter(|_| !id.is_empty()).find(has_id)
+    let found = match id.as_str() {
+        "" => None,
+        id => cx.world.document.borrow().element_by_id(node, id),
     };
     cx.wrap_opt(found)
 }
