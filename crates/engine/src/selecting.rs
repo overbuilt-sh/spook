@@ -4,7 +4,7 @@
 
 mod near;
 
-use self::near::{Choice, Way};
+use self::near::{Choice, Course};
 use crate::geometry::{Around, invert};
 use crate::laid::{Laid, all_around, around};
 use crate::scroll::{Link, Tree};
@@ -729,12 +729,12 @@ impl Texts {
         for child in fragment.children.iter() {
             let around = inside(child);
             match choice.way(child, around) {
-                Way::In => {
+                Course::In => {
                     let [before, after] = self.walk(child, movers, around, choice);
                     cut = [cut[0] || before, cut[1] || after];
                 }
-                Way::Past => {}
-                Way::Beyond(side) => cut[side] = true,
+                Course::Past => {}
+                Course::Beyond(side) => cut[side] = true,
             }
         }
         if let Some(node) = fragment.node.filter(|_| cut != [false; 2]) {

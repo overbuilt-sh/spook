@@ -29,7 +29,8 @@ pub enum Choice<'a> {
     Band(&'a HashSet<NodeId>, &'a dyn Fn(&Fragment, Around) -> Option<usize>),
 }
 
-pub enum Way {
+/// Whether to go into a box.
+pub enum Course {
     In,
     Past,
     /// There is text on this side, 0 or 1, which is left out.
@@ -37,17 +38,17 @@ pub enum Way {
 }
 
 impl Choice<'_> {
-    pub fn way(&self, child: &Fragment, around: Around) -> Way {
+    pub fn way(&self, child: &Fragment, around: Around) -> Course {
         let is_in = match self {
             Self::All => true,
             Self::Elements(elements) => leads_to(child, elements),
             Self::Boxes(boxes) => boxes.contains(&std::ptr::from_ref(child)),
             Self::Band(near, side) => match is_of(child, near) {
                 Some(true) => true,
-                _ => return side(child, around).map_or(Way::In, Way::Beyond),
+                _ => return side(child, around).map_or(Course::In, Course::Beyond),
             },
         };
-        if is_in { Way::In } else { Way::Past }
+        if is_in { Course::In } else { Course::Past }
     }
 }
 
