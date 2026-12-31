@@ -119,6 +119,17 @@ type ScrolledArea = ([f32; 4], [f32; 4], [[f32; 2]; 2], [f32; 2], Rc<ComputedSty
 
 type Answer = (u64, Result<Response, String>);
 
+/// Something that scrolled along with what is seen in it.
+#[derive(Clone, Copy)]
+struct Stayed {
+    /// `None` stands for the page.
+    node: Option<NodeId>,
+    /// How far it was scrolled before.
+    from: [f32; 2],
+    /// Whether scripts have to hear anyway when it comes to rest.
+    is_resting: bool,
+}
+
 /// An element that something glides to.
 #[derive(Clone, Copy)]
 struct Seek {
@@ -234,6 +245,8 @@ pub struct View {
     /// What scripts have to hear about: what was scrolled, and what still is.
     /// `None` stands for the page.
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
+    /// What only scrolled along with what is seen since they last heard.
+    stayed: RefCell<Vec<Stayed>>,
     snap_events: RefCell<crate::snaps::Events>,
     /// Scrollbars that show, if any ever do.
     pub shows_bars: Cell<bool>,
@@ -503,6 +516,7 @@ impl View {
             highlights: RefCell::default(),
             composing: RefCell::default(),
             scrolled: RefCell::default(),
+            stayed: RefCell::default(),
             snap_events: RefCell::default(),
             rests_at: Cell::default(),
             gesture_targets: RefCell::default(),
@@ -2398,6 +2412,7 @@ impl View {
     /// Has everyone hear that something scrolled.
     fn note_scroll(&self, node: Option<NodeId>) {
         self.scrolls.set(self.scrolls.get() + 1);
+        self.stayed.borrow_mut().retain(|stayed| stayed.node != node);
         for list in self.scrolled.borrow_mut().iter_mut().filter(|list| !list.contains(&node)) {
             list.push(node);
         }
@@ -2446,7 +2461,12 @@ impl View {
             }
             let glides = &mut *self.glides.borrow_mut();
             glides.iter_mut().filter(|glide| glide.node == node).for_each(|glide| glide.shift(by));
+            let known = self.stayed.borrow().iter().find(|stayed| stayed.node == node).copied();
+            let is_known = self.scrolled.borrow().each_ref().map(|list| list.contains(&node));
+            let stayed =
+                known.or((!is_known[0]).then_some(Stayed { node, from: offset, is_resting: is_known[1] }));
             self.note_scroll(node);
+            self.stayed.borrow_mut().extend(stayed);
         }
     }
 
@@ -4681,6 +4701,14 @@ impl Embedder for View {
 
     fn take_scrolled(&self) -> [Vec<Option<NodeId>>; 2] {
         let [scrolled, resting] = &mut *self.scrolled.borrow_mut();
+        // Whoever measures a box by showing it for a moment did not scroll. If that
+        // was told, pages that do so when they hear of it would never stop.
+        for Stayed { node, from, is_resting } in self.stayed.take() {
+            if self.offset(node) == from {
+                scrolled.retain(|other| *other != node);
+                resting.retain(|other| is_resting || *other != node);
+            }
+        }
         // Keep unfinished targets queued even on frames with no new movement.
         let ended: Vec<_> = resting.extract_if(.., |node| self.scroll_finished(*node)).collect();
         if !ended.is_empty() && self.laid.borrow().as_ref().is_some_and(|laid| laid.movers.has_placed()) {

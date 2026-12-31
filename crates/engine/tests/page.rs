@@ -3250,6 +3250,32 @@ fn scripts_hear_of_scrolling_once_a_frame() {
     assert_eq!(page.evaluate("log.join()").unwrap(), "scroll box,scrollend box");
 }
 
+/// Pages measure boxes like that whenever they are scrolled.
+#[test]
+fn boxes_that_show_for_a_moment_do_not_count_as_scrolling() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><body style='margin:0'><div style='height:100px'></div>
+         <div id=hidden style='display:none;height:50px'></div><div style='height:2000px'></div>",
+        None,
+    );
+    page.wait();
+    let script = "log = []; high = [];
+        measure = () => {
+            hidden.style.display = 'block'; high.push(scrollY); hidden.style.display = 'none'; scrollY };
+        addEventListener('scroll', () => { log.push('scroll'); if (log.length < 50) measure() });
+        addEventListener('scrollend', () => log.push('end')); scrollTo(0, 500)";
+    page.evaluate(script).unwrap();
+    page.wait();
+    page.wait();
+    assert_eq!(page.evaluate("[log, high, scrollY].join()").unwrap(), "scroll,end,550,500");
+    // Those that stay have it scroll after all.
+    page.evaluate("measure(); hidden.style.display = 'block'; measure = () => 0; scrollY").unwrap();
+    page.wait();
+    let last = "[log.slice(2, 4), high.length, scrollY].join()";
+    assert_eq!(page.evaluate(last).unwrap(), "scroll,end,2,550");
+}
+
 #[test]
 fn programmatic_scroll_events_keep_target_order_and_coalesce_per_frame() {
     let mut page = Page::new(200.0, 200.0);
