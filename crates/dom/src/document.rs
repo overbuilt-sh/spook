@@ -304,10 +304,14 @@ impl Document {
         })
     }
 
-    pub fn enter_fullscreen(&mut self, id: NodeId) {
+    /// `is_frame` says that a frame was asked for, and not what is in it.
+    pub fn enter_fullscreen(&mut self, id: NodeId, is_frame: bool) {
+        let extra = self.element(id).and_then(|e| e.extra.as_ref());
+        let is_frame = is_frame || extra.is_some_and(|e| e.fullscreen_frame);
         self.add_to_top_layer(id);
         if let Some(element) = self.element_mut(id) {
-            element.extra_mut().fullscreen = true;
+            let extra = element.extra_mut();
+            (extra.fullscreen, extra.fullscreen_frame) = (true, is_frame);
         }
     }
 
@@ -329,7 +333,7 @@ impl Document {
 
     pub fn remove_from_top_layer(&mut self, id: NodeId) {
         if let Some(extra) = self.element_mut(id).and_then(|e| e.extra.as_mut()) {
-            extra.fullscreen = false;
+            (extra.fullscreen, extra.fullscreen_frame) = (false, false);
         }
         self.version += 1;
         self.note_top_layer(id);

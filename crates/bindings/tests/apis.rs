@@ -1,7 +1,7 @@
 //! What a window has besides its document.
 
 mod common;
-use common::Page;
+use common::{Page, output};
 use spook_bindings::input::{self, Key, Mouse};
 use spook_bindings::{Mode, Navigation};
 
@@ -1138,12 +1138,109 @@ fn fullscreen_requires_input_and_escape_always_exits() {
     page.run("onkeydown = e => { e.preventDefault(); document.body.requestFullscreen() }");
     let key = |name: &str| Key { key: name.to_owned(), ..Key::default() };
     input::key_pressed(&mut page.vm, &world, &key("a"));
+    page.settle();
     assert_eq!(
         page.eval("document.fullscreenElement === document.body && document.body.matches(':fullscreen')"),
         "true"
     );
     input::key_pressed(&mut page.vm, &world, &key("Escape"));
     assert_eq!(page.eval("document.fullscreenElement"), "null");
+}
+
+/// Presses a key, which lets a page do what it needs the user for.
+fn press(page: &mut Page) {
+    let world = page.world.clone();
+    input::key_pressed(&mut page.vm, &world, &Key { key: "a".to_owned(), ..Key::default() });
+    page.settle();
+}
+
+#[test]
+fn fullscreen_changes_after_the_script_and_tells_of_it_in_a_frame() {
+    let mut page = Page::new("<!doctype html><body><p id=a></p><p id=b></p>", &[]);
+    page.run(
+        "'use strict';
+        globalThis.log = [];
+        globalThis.told = () => log.splice(0).join();
+        const enter = node => node.requestFullscreen().then(() => log.push('in'), e => log.push(e.name));
+        for (const type of ['fullscreenchange', 'fullscreenerror'])
+            document.addEventListener(type, e => {
+                log.push(type + ':' + (e.target.id || e.target.nodeName));
+                requestAnimationFrame(() => log.push('frame'));
+            });
+        onkeydown = () => { enter(a); log.push(String(document.fullscreenElement)) };
+        // This does nothing, but is no mistake.
+        document.fullscreenElement = document.fullscreen = document.fullscreenEnabled = 1;",
+    );
+    press(&mut page);
+    assert_eq!(page.eval("told()"), "null,in,fullscreenchange:a,frame");
+    page.run(
+        "document.exitFullscreen().then(() => log.push('out')); log.push(document.fullscreenElement.id)",
+    );
+    assert_eq!(page.eval("told()"), "a,out,fullscreenchange:a,frame");
+    assert_eq!(page.eval("document.fullscreenElement"), "null");
+    // It is looked at again once it is its turn.
+    page.run("onkeydown = () => { b.requestFullscreen().catch(e => log.push(e.name)); b.remove() }");
+    press(&mut page);
+    assert_eq!(page.eval("told()"), "TypeError,fullscreenerror:#document,frame");
+}
+
+#[test]
+fn frames_go_fullscreen_along_with_what_is_in_them() {
+    let mut page =
+        Page::new("<!doctype html><iframe id=f srcdoc='<p id=inner></p><p id=other></p>'></iframe>", &[]);
+    page.run(
+        "const inside = f.contentDocument, inner = inside.getElementById('inner'), log = [];
+        let next = inner;
+        for (const d of [inside, document]) d.addEventListener('fullscreenchange', e => log.push(e.target.id));
+        const state = () => [document, inside].map(d => d.fullscreenElement?.id).join()
+            + ' ' + log.splice(0).join();
+        onkeydown = () => next.requestFullscreen()",
+    );
+    for exit in ["inside.exitFullscreen()", "document.exitFullscreen()"] {
+        press(&mut page);
+        assert_eq!(page.eval("state()"), "f,inner f,inner", "{exit}");
+        page.run(exit);
+        assert_eq!(page.eval("state()"), ", f,inner", "{exit}");
+    }
+    // Only the last one leaves if there is another one below.
+    press(&mut page);
+    page.run("next = inside.getElementById('other')");
+    press(&mut page);
+    assert_eq!(page.eval("state()"), "f,other f,inner,other");
+    page.run("inside.exitFullscreen()");
+    assert_eq!(page.eval("state()"), "f,inner other");
+    // Nor does a frame that the page asked for by itself.
+    page.run("document.exitFullscreen(); next = f");
+    press(&mut page);
+    page.run("log.length = 0; next = inner");
+    press(&mut page);
+    page.run("inside.exitFullscreen()");
+    assert_eq!(page.eval("state()"), "f, inner,inner");
+    // What goes away takes what is around it along.
+    page.run("document.exitFullscreen()");
+    press(&mut page);
+    page.run("log.length = 0; inner.remove()");
+    assert_eq!(page.eval("[document.fullscreenElement, inside.fullscreenElement].join('|')"), "|");
+    page.run("next = inside.body");
+    press(&mut page);
+    assert_eq!(page.eval("document.fullscreenElement.id"), "f");
+    page.run("f.srcdoc = 'something else'");
+    assert_eq!(page.eval("document.fullscreenElement"), "null");
+}
+
+#[test]
+fn frames_of_others_need_to_be_allowed_fullscreen() {
+    const TELL: &str = "sandbox=allow-scripts srcdoc=\"<script>
+        parent.postMessage(name + ' ' + document.fullscreenEnabled, '*')</script>\"></iframe>";
+    let markup = format!(
+        "<!doctype html><script>onmessage = e => console.log(e.data)</script>
+        <iframe name=a {TELL}<iframe name=b allowfullscreen {TELL}<iframe name=c allow='fullscreen *' {TELL}
+        <iframe name=d allowfullscreen allow=\"fullscreen 'none'\" {TELL}"
+    );
+    let found = output(&markup, &[]);
+    let mut lines: Vec<_> = found.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["a false", "b true", "c true", "d false"]);
 }
 
 #[test]

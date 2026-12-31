@@ -30,7 +30,7 @@ pub const SHADOW_ROOT: Interface = interface("ShadowRoot")
             let host = host_of(&cx.world.document.borrow(), node);
             cx.wrap_opt(host)
         }),
-        Get("fullscreenElement", crate::html::overlays::fullscreen::element),
+        Attr("fullscreenElement", crate::html::overlays::fullscreen::element, |_| Ok(Value::Undefined)),
         Get("pointerLockElement", crate::html::pointer_lock::element),
         Get("activeElement", |cx| {
             let root = cx.this_node()?;

@@ -1967,6 +1967,9 @@ impl Page {
         self.after_scripts();
     }
 
+    /// What the page asks to show on the whole screen. Here, it only fills the
+    /// page. The host decides whether the window takes over the screen, and
+    /// refuses that or ends it with [`Self::exit_fullscreen`].
     pub fn fullscreen_element(&self) -> Option<NodeId> {
         let document = self.shown.view.document.borrow();
         document.fullscreen_element(document.root())
@@ -2003,7 +2006,11 @@ impl Page {
 
     /// A click on the fullscreen button of a video.
     pub fn toggle_fullscreen(&mut self, node: NodeId) {
-        let target = (self.fullscreen_element() != Some(node)).then_some(node);
+        let is_shown = {
+            let document = self.shown.view.document.borrow();
+            document.fullscreen_element(document.owner(node)) == Some(node)
+        };
+        let target = (!is_shown).then_some(node);
         let Scripts { vm, world } = self.shown.scripts();
         input::fullscreen(vm, world, target);
         self.after_scripts();

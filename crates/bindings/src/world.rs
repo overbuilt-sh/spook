@@ -1333,6 +1333,9 @@ impl World {
         if self.document.borrow().has_animations() {
             crate::svg::smil::update(self);
         }
+        if self.overlays.has_events() {
+            self.task(vm, crate::html::overlays::fullscreen::run_steps);
+        }
         if !self.frames.borrow().is_empty() || self.wants_video_frame() {
             self.task(vm, crate::html::timers::run_frames);
         }
@@ -1443,7 +1446,10 @@ impl World {
             has_any |= window.rendering.has_frames();
         }
         has_new
-            || has_any && (!self.frames.borrow().is_empty() || self.wants_video_frame())
+            || has_any
+                && (!self.frames.borrow().is_empty()
+                    || self.wants_video_frame()
+                    || self.overlays.has_events())
             || self.smil.is_due(self.precise_now())
     }
 

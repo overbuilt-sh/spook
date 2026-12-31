@@ -576,15 +576,24 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
         Method("caretPositionFromPoint", 2, crate::cssom::caret::position_from_point),
         Method("caretRangeFromPoint", 0, crate::cssom::caret::range_from_point),
-        Get("fullscreenElement", crate::html::overlays::fullscreen::element),
-        Get("fullscreenEnabled", |cx| {
-            let document = cx.this_node()?;
-            Ok(crate::html::overlays::fullscreen::enabled(cx, document).into())
-        }),
-        Get("fullscreen", |cx| {
-            let document = cx.this_node()?;
-            Ok(cx.world.document.borrow().fullscreen_element(document).is_some().into())
-        }),
+        // Setting these does nothing, even in strict mode.
+        Attr("fullscreenElement", crate::html::overlays::fullscreen::element, |_| Ok(Value::Undefined)),
+        Attr(
+            "fullscreenEnabled",
+            |cx| {
+                let document = cx.this_node()?;
+                Ok(crate::html::overlays::fullscreen::enabled(cx, document).into())
+            },
+            |_| Ok(Value::Undefined),
+        ),
+        Attr(
+            "fullscreen",
+            |cx| {
+                let document = cx.this_node()?;
+                Ok(cx.world.document.borrow().fullscreen_element(document).is_some().into())
+            },
+            |_| Ok(Value::Undefined),
+        ),
         crate::webidl::Member::Async("exitFullscreen", 0, crate::html::overlays::fullscreen::exit),
         Handler("onfullscreenchange"),
         Handler("onfullscreenerror"),

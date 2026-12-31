@@ -6,6 +6,7 @@ use super::form_data;
 use super::loads::{self, Lazy};
 use super::markup::{self, Markup};
 use super::navigation::{self, Cause as Reason, Going};
+use super::overlays::fullscreen;
 use super::script::{AnyParser, ReadyState};
 use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
@@ -767,6 +768,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
     for child in children {
         close(cx, &child);
     }
+    fullscreen::unloading(cx, window);
     cx.world.close_window(window);
     (before, after)
 }

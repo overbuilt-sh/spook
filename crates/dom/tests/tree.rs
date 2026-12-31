@@ -8,8 +8,8 @@ fn fullscreen_below_a_dialog() {
     doc.append(root, a);
     doc.append(a, b);
     doc.append(a, dialog);
-    doc.enter_fullscreen(a);
-    doc.enter_fullscreen(b);
+    doc.enter_fullscreen(a, false);
+    doc.enter_fullscreen(b, false);
     doc.add_to_top_layer(dialog);
     assert_eq!(doc.fullscreen_element(root), Some(b));
     doc.remove_from_top_layer(b);
