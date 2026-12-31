@@ -202,7 +202,9 @@ impl Needs {
 /// place them, so without this the work would double with each nested one.
 #[derive(Default)]
 pub struct Cache {
-    intrinsic: [Cell<Option<Known>>; 2],
+    /// For each kind without a known height, and with one. Grids ask for both in
+    /// turns, so with one place the work would double with each nested one.
+    intrinsic: [[Cell<Option<Known>>; 2]; 2],
     margins: Cell<Option<(Situation, Margins)>>,
     /// Also whether that was a rough one, if it matters: see [`Layout::rough`].
     pub measured: RefCell<Vec<(Space, Option<bool>, Measured)>>,
@@ -216,7 +218,7 @@ pub struct Cache {
 impl Cache {
     /// Whether how wide its content was measured to be depends on how high it is.
     pub fn width_relied(&self) -> bool {
-        self.intrinsic.iter().any(|known| known.get().is_some_and(|known| known.height.is_some()))
+        self.intrinsic.iter().flatten().any(|known| known.get().is_some_and(|known| known.height.is_some()))
     }
 }
 
@@ -1766,9 +1768,8 @@ impl Layout<'_> {
         }
         let cached = &node.cache.intrinsic[intrinsic as usize];
         let height = self.basis.get();
-        if let Some(known) = cached.get()
-            && known.height.is_none_or(|own| own == height)
-        {
+        let fits = |known: &Known| known.height.is_none_or(|own| own == height);
+        if let Some(known) = cached.iter().filter_map(Cell::get).find(fits) {
             self.relied.set(self.relied.get() || known.height.is_some());
             return known.width;
         }
@@ -1899,7 +1900,8 @@ impl Layout<'_> {
             Some(legend) => width.max(self.outer_intrinsic(legend, intrinsic)),
             None => width,
         };
-        cached.set(Some(Known { width, height: self.relied.get().then_some(height) }));
+        cached[usize::from(height.is_some())]
+            .set(Some(Known { width, height: self.relied.get().then_some(height) }));
         self.relied.set(relied || self.relied.get());
         self.rough.set(rough);
         self.follows.set(follows);
