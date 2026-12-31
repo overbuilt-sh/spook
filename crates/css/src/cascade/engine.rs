@@ -1015,6 +1015,16 @@ impl StyleEngine {
         if is_restyled && !is_gauge {
             matched.retain(|(key, d)| key.0 != 0 || !matches!(d.property, Longhand::BorderRadius(_)));
         }
+        // Neither is the least height that they have if the page gives them one.
+        if is_control && !parent.writing.is_vertical() {
+            let is_given = |(key, d): &&(Key, &Declaration)| {
+                d.property == Longhand::Height && matches!(key.0, 1 | 2) && *key != weakest
+            };
+            let given = matched.iter().filter(is_given).max_by_key(|(key, _)| *key);
+            if given.is_some_and(|(_, d)| matches!(d.value, Value::Length(_) | Value::Unparsed(_))) {
+                matched.retain(|(key, d)| key.0 != 0 || d.property != Longhand::MinHeight);
+            }
+        }
         // Animations come after everything but what is important.
         let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), 0, usize::MAX);
         matched.extend(animated.iter().map(|d| (last, d)));
