@@ -1225,6 +1225,33 @@ fn clearance_and_new_contexts() {
 }
 
 #[test]
+fn margins_of_blocks_without_room_beside_floats_stay_below_those() {
+    let css = "section{overflow:hidden;width:200px} b{display:block;overflow:hidden;height:10px;width:200px}
+               i{display:block;float:left;width:200px;height:50px}";
+    let at = |body: &str| {
+        let body = format!("<section>{body}</section>");
+        [boxes(css, &body, "f")[0], boxes(css, &body, "t")[0]]
+    };
+    let below = [[0.0, 0.0, 200.0, 50.0], [0.0, 50.0, 200.0, 10.0]];
+    let float = "<div><i id=f></i></div>";
+    assert_eq!(at(&format!("<div>{float}<b id=t style=margin-top:80px></b></div>")), below);
+    assert_eq!(at(&format!("<div>{float}<span></span><b id=t style=margin-top:80px></b></div>")), below);
+    assert_eq!(at(&format!("<div>{float}<div><b id=t style=margin-top:80px></b></div></div>")), below);
+    // The margins around both still move them.
+    let moved = at(&format!("<div style=margin-top:-20px>{float}<b id=t style=margin-top:80px></b></div>"));
+    assert_eq!(moved, [[0.0, -20.0, 200.0, 50.0], [0.0, 30.0, 200.0, 10.0]]);
+    // Floats next to each other take room together.
+    let two = "<div><i id=f style=width:100px></i><i style=width:60px;height:20px></i>\
+               <b id=t style=margin-top:80px;width:50px></b></div>";
+    assert_eq!(at(two), [[0.0, 0.0, 100.0, 50.0], [100.0, 20.0, 50.0, 10.0]]);
+    // With enough room, or beside nothing, the margin moves the float too.
+    let fits = "<div><i id=f style=width:60px></i><b id=t style=margin-top:30px;width:100px></b></div>";
+    assert_eq!(at(fits), [[0.0, 30.0, 60.0, 50.0], [60.0, 30.0, 100.0, 10.0]]);
+    let flat = "<div><i id=f style=height:0></i><b id=t style=margin-top:30px></b></div>";
+    assert_eq!(at(flat), [[0.0, 30.0, 200.0, 0.0], [0.0, 30.0, 200.0, 10.0]]);
+}
+
+#[test]
 fn blocks_that_floats_may_not_overlap_need_room_for_their_own_width() {
     let css = "#l,#r{width:120px;height:30px} #l{float:left} #r{float:right} #t{overflow:hidden}";
     let place = |float: &str, css2: &str| {
@@ -3532,6 +3559,34 @@ fn tables_of_pictures_have_no_gaps_in_old_documents() {
     // A space that shows is text.
     assert_eq!(table("<tr><td>&nbsp;</td></tr>"), 20.0);
     assert_eq!(table("<tr><td><img style=height:1px></td><td>&nbsp;</td></tr>"), 20.0);
+}
+
+#[test]
+fn pictures_in_cells_stay_on_one_line_in_old_documents() {
+    let css = "table{display:table;border-spacing:0;width:1px}tr{display:table-row}td{display:table-cell;padding:0}";
+    let width = |doctype: &str, cell: &str| {
+        let html = format!("{doctype}<body><table id=t><tr>{cell}</table>");
+        let (doc, tree) = lay_out(spook_html::parse(&html), css);
+        let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+        let mut out = Vec::new();
+        collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+        out[0][2]
+    };
+    let old = |cell: &str| width("", cell);
+    assert_eq!(old("<td><img><img>"), 80.0);
+    assert_eq!(old("<td><a><img></a><a><img></a>"), 80.0);
+    assert_eq!(old("<td>a<img>"), 50.0);
+    // Blocks beside them change nothing.
+    assert_eq!(old("<td><img><img><p>a</p>"), 80.0);
+    // Lines still end at spaces and where they are told to.
+    assert_eq!(old("<td><img> <img>"), 40.0);
+    assert_eq!(old("<td><img><br><img>"), 40.0);
+    // This is only about cells without a width, and what is directly in them.
+    assert_eq!(old("<td style=width:1px><img><img>"), 40.0);
+    assert_eq!(old("<td><div><img><img></div>"), 40.0);
+    assert_eq!(width("<!doctype html>", "<td><img><img>"), 40.0);
+    let limited = "<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' 'x'>";
+    assert_eq!(width(limited, "<td><img><img>"), 40.0);
 }
 
 #[test]

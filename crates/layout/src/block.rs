@@ -8,7 +8,7 @@ use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
 use crate::flex::is_collapsed;
 use crate::flex_lines::balanced;
-use crate::floats::{Flow, Seen};
+use crate::floats::{Flow, Seen, room_beside};
 use crate::fragment::{Cut, OverBorder, Scrolling};
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
@@ -19,8 +19,8 @@ use crate::{Drawing, Foreign, Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
 use spook_css::{
-    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Overflow, Size, StyleMap,
-    TextAlign, transform,
+    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, LineHeight, Overflow,
+    Size, StyleMap, TextAlign, transform,
 };
 use spook_dom::Document;
 use spook_text::{FontUnit, TextShaper};
@@ -148,6 +148,15 @@ struct Situation {
     before: MarginStrut,
     /// How far the left and right floats reach down from there.
     floats: [f32; 2],
+    /// How much room those on the left and right take that start right there, if
+    /// that is known and no others are around.
+    taken: Option<[f32; 2]>,
+}
+
+impl Situation {
+    fn new((width, height): (f32, Option<f32>), before: MarginStrut, floats: [f32; 2]) -> Self {
+        Self { width, height, before, floats, taken: (floats == NO_FLOATS).then_some([0.0; 2]) }
+    }
 }
 
 const NO_FLOATS: [f32; 2] = [f32::NEG_INFINITY; 2];
@@ -161,6 +170,28 @@ struct Margins {
     through: bool,
     /// [`Situation::floats`] after the box, if it is empty.
     floats: [f32; 2],
+    /// [`Situation::taken`] after it.
+    taken: Option<[f32; 2]>,
+}
+
+/// The width that a block needs next to floats.
+struct Needs {
+    width: f32,
+    margin: [f32; 2],
+    /// Whether it takes all the room there is.
+    stretches: bool,
+}
+
+impl Needs {
+    /// Whether there is enough between these edges. Margins may lie under a
+    /// float, and the one at the end gives way.
+    fn fits(&self, [left, right]: [f32; 2], width: f32, rtl: bool) -> bool {
+        let between = match rtl {
+            true => right.min(width - self.margin[1]) - left,
+            false => right - left.max(self.margin[0]),
+        };
+        between >= self.width - 0.01
+    }
 }
 
 /// Measurements of a box. Flex containers measure their items before they
@@ -171,6 +202,8 @@ pub struct Cache {
     margins: Cell<Option<(Situation, Margins)>>,
     pub measured: RefCell<Vec<(Space, Measured)>>,
     laid: RefCell<Vec<Kept>>,
+    /// The same box in the tracks that it shares with the grid around it.
+    pub bound: RefCell<Vec<Rc<BoxNode>>>,
 }
 
 /// The natural width of a box, along with the height of its content area if
@@ -1128,7 +1161,7 @@ impl Layout<'_> {
         {
             return margins;
         }
-        let Situation { width, height, before, mut floats } = situation;
+        let Situation { width, height, before, mut floats, mut taken } = situation;
         let style = &node.style;
         let margin = |size: &Size| MarginStrut::new(size.resolve(width).unwrap_or(0.0));
         let mut top = margin(&style.margin.top);
@@ -1143,6 +1176,11 @@ impl Layout<'_> {
             && style.aspect_ratio.ratio.is_none()
             && nothing(&style.height)
             && nothing(&style.min_height);
+        // The room that floats take is only followed through boxes as wide as what
+        // they are in.
+        let sides = [&style.margin.left, &style.margin.right].map(|m| m.resolve(width).unwrap_or(0.0));
+        let is_flush = |inner: f32| inner == width && inset.left == 0.0 && sides == [0.0; 2];
+        let known = |taken: Option<[f32; 2]>, inner| taken.filter(|t| *t == [0.0; 2] || is_flush(inner));
         match &node.content {
             BoxContent::Blocks(blocks) if !isolated && inset.top == 0.0 => {
                 let available = (width - inset.left - inset.right).max(0.0);
@@ -1154,16 +1192,18 @@ impl Layout<'_> {
                 };
                 let own = top;
                 let mut is_separated = false;
+                taken = known(taken, inner);
                 for block in blocks.iter().filter(|b| !b.style.position.leaves_flow()) {
                     if block.style.float != Float::None {
                         // How tall it is remains to be seen.
                         floats[usize::from(block.style.float == Float::Right)] = f32::INFINITY;
+                        taken = taken.and_then(|taken| self.take(block, taken, (inner, inner_height)));
                         continue;
                     }
                     // Moving below a float separates the margins.
                     let before = before.join(top);
-                    let mut margins =
-                        self.margins(block, Situation { width: inner, height: inner_height, before, floats });
+                    let inside = Situation { width: inner, height: inner_height, before, floats, taken };
+                    let mut margins = self.margins(block, inside);
                     if style.margin_trim[0] {
                         (margins.top, margins.bottom) = Default::default();
                     }
@@ -1173,14 +1213,24 @@ impl Layout<'_> {
                         (through, is_separated) = (false, true);
                         break;
                     }
+                    // So does moving there for lack of room.
+                    if let Some(taken) = taken.filter(|taken| *taken != [0.0; 2])
+                        && establishes_context(block)
+                        && !block.style.breaks.spans
+                        && !self.fits_beside(block, style, taken, (inner, inner_height))
+                    {
+                        (through, is_separated) = (false, true);
+                        break;
+                    }
                     top = top.join(margins.top);
                     if !margins.through {
                         (through, is_separated) = (false, true);
                         break;
                     }
                     top = top.join(margins.bottom);
-                    floats = margins.floats;
+                    (floats, taken) = (margins.floats, margins.taken);
                 }
+                taken = known(taken, inner);
                 if style.margin_trim[1] && !is_separated {
                     // They touch the bottom as well.
                     top = own;
@@ -1189,17 +1239,95 @@ impl Layout<'_> {
             BoxContent::Blocks(_) => {}
             BoxContent::Inlines(items) => {
                 through = through && !makes_line(items);
+                let mut inner = None;
                 for item in items {
-                    if let InlineItem::Float(node) = item {
-                        floats[usize::from(node.style.float == Float::Right)] = f32::INFINITY;
-                    }
+                    let InlineItem::Float(float) = item else { continue };
+                    floats[usize::from(float.style.float == Float::Right)] = f32::INFINITY;
+                    // Only what is empty has others start right after it.
+                    taken = taken.filter(|_| through).and_then(|taken| {
+                        let inner = *inner.get_or_insert_with(|| {
+                            let available = (width - inset.left - inset.right).max(0.0);
+                            self.content_width(node, (width, height), available, Sizing::Stretch)
+                        });
+                        let height = height.filter(|_| node.is_anonymous());
+                        known(self.take(float, known(Some(taken), inner)?, (inner, height)), inner)
+                    });
                 }
             }
             _ => through = false,
         }
-        let margins = Margins { top, bottom, through, floats };
+        let margins = Margins { top, bottom, through, floats, taken };
         node.cache.margins.set(Some((situation, margins)));
         margins
+    }
+
+    /// [`Situation::taken`] after a float, if there is no doubt about where that
+    /// goes and that it has a height.
+    fn take(&self, node: &BoxNode, taken: [f32; 2], (width, height): (f32, Option<f32>)) -> Option<[f32; 2]> {
+        let before = taken[0] + taken[1];
+        if before > 0.0 && before >= width {
+            // It goes below the others.
+            return Some(taken);
+        }
+        let style = &node.style;
+        let is_plain = matches!(
+            node.content,
+            BoxContent::Blocks(_) | BoxContent::Inlines(_) | BoxContent::Flex(_) | BoxContent::Grid(_)
+        );
+        let margin = style.margin.map(|m| m.resolve(width).unwrap_or(0.0));
+        if !is_plain
+            || style.clear != Clear::default()
+            || style.max_height != Size::Auto
+            || margin.top.min(margin.bottom) < 0.0
+        {
+            return None;
+        }
+        let inset = inset(style, width);
+        let (horizontal, vertical) = (inset.left + inset.right, inset.top + inset.bottom);
+        let around = margin.left + margin.right + horizontal;
+        let available = (width - around).max(0.0);
+        let own = self.content_width(node, (width, height), available, Sizing::ShrinkToFit);
+        let is_tall = |size: &Size| content_size(size, None, vertical, style).is_some_and(|size| size > 0.0);
+        let has_height = vertical > 0.0
+            || is_tall(&style.min_height)
+            || is_tall(&style.height)
+            || style.height == Size::Auto
+                && match (&node.replaced, &node.content) {
+                    (Some(natural), _) => {
+                        let proportion = Proportion::new(style, Some(natural), &inset);
+                        natural.height_for(style, own, proportion) > 0.0
+                    }
+                    (None, BoxContent::Inlines(items)) => {
+                        let is_flat = matches!(
+                            style.line_height,
+                            LineHeight::Number(height) | LineHeight::Px(height) if height <= 0.0
+                        );
+                        !is_flat && style.font_size > 0.0 && makes_line(items)
+                    }
+                    _ => false,
+                };
+        let size = (own + around).max(0.0);
+        if !has_height || before > 0.0 && before + size > width {
+            return None;
+        }
+        let mut taken = taken;
+        taken[usize::from(style.float == Float::Right)] += size;
+        Some(taken)
+    }
+
+    /// Whether [`Self::beside_floats`] leaves a block beside floats that take this
+    /// much room, and start where it does.
+    fn fits_beside(
+        &self,
+        block: &BoxNode,
+        parent: &ComputedStyle,
+        taken: [f32; 2],
+        (width, height): (f32, Option<f32>),
+    ) -> bool {
+        let needs = self.needs(block, &block_space(block, parent, (width, height), true));
+        let left = if taken[0] > 0.0 { taken[0] } else { f32::NEG_INFINITY };
+        let right = if taken[1] > 0.0 { width - taken[1] } else { f32::INFINITY };
+        room_beside([left, right], needs.width, width).is_ok_and(|edges| needs.fits(edges, width, parent.rtl))
     }
 
     /// Stacks blocks, collapsing margins between them. `open` is whether the
@@ -1228,7 +1356,7 @@ impl Layout<'_> {
         let drops = [parent.margin_trim[0], parent.margin_trim[1] || trims[2]];
         // The last block whose margins do not touch each other.
         let solid = drops[1].then(|| {
-            let situation = Situation { width, height, before: MarginStrut::default(), floats: NO_FLOATS };
+            let situation = Situation::new((width, height), MarginStrut::default(), NO_FLOATS);
             blocks.iter().rposition(|block| is_in_flow(block) && !self.margins(block, situation).through)
         });
         let mut is_first = true;
@@ -1288,7 +1416,7 @@ impl Layout<'_> {
                 continue;
             }
             let before = if at_top { MarginStrut::default() } else { pending };
-            let mut margins = self.margins(block, Situation { width, height, before, floats: flow.ends(y) });
+            let mut margins = self.margins(block, Situation::new((width, height), before, flow.ends(y)));
             let drops_top =
                 (drops[0] && is_first) || solid.is_some_and(|solid| solid.is_none_or(|solid| index > solid));
             let drops_bottom = solid == Some(Some(index));
@@ -1387,16 +1515,10 @@ impl Layout<'_> {
         contents
     }
 
-    /// Lays out a block that no float may overlap, and moves it down if there
-    /// is no room next to them.
-    fn beside_floats(&self, block: &BoxNode, mut space: Space, top: &mut f32, flow: &Flow) -> LaidOut {
-        let Space { width, height, rtl, align, .. } = space;
+    /// How much room a block needs that no float may overlap.
+    fn needs(&self, block: &BoxNode, space: &Space) -> Needs {
+        let Space { width, height, .. } = *space;
         let style = &block.style;
-        if flow.ends(*top).iter().all(|end| *end <= 0.0) {
-            let mut laid = self.block(block, space);
-            laid.fragment.rect.x = laid.margin.left;
-            return laid;
-        }
         let margin = [&style.margin.left, &style.margin.right].map(|m| m.resolve(width).unwrap_or(0.0));
         let inset = inset(style, width);
         let horizontal = inset.left + inset.right;
@@ -1418,7 +1540,21 @@ impl Layout<'_> {
             let least = self.within_box(block, (width, height), || self.intrinsic(block, Intrinsic::Min));
             needed = needed.max(least.min(1.0));
         }
-        let stretches = stretches || is_limited;
+        Needs { width: needed + horizontal, margin, stretches: stretches || is_limited }
+    }
+
+    /// Lays out a block that no float may overlap, and moves it down if there
+    /// is no room next to them.
+    fn beside_floats(&self, block: &BoxNode, mut space: Space, top: &mut f32, flow: &Flow) -> LaidOut {
+        let Space { width, rtl, align, .. } = space;
+        let style = &block.style;
+        if flow.ends(*top).iter().all(|end| *end <= 0.0) {
+            let mut laid = self.block(block, space);
+            laid.fragment.rect.x = laid.margin.left;
+            return laid;
+        }
+        let needs = self.needs(block, &space);
+        let Needs { width: needed, margin, stretches } = needs;
         // The floats further down only matter once the height is known. Trying
         // again is limited, as every box inside may want to do the same.
         let depth = self.retries.get();
@@ -1426,14 +1562,12 @@ impl Layout<'_> {
         let mut known: Option<LaidOut> = None;
         loop {
             let tall = known.as_ref().map_or(0.0, |laid| laid.fragment.rect.height);
-            let (y, edges) = flow.fit(*top, [needed + horizontal, tall], width);
+            let (y, edges) = flow.fit(*top, [needed, tall], width);
             let [left, right] = edges.unwrap_or([0.0, width]);
             // Margins may lie under a float.
             let start = left.max(margin[0]);
             let end = right.min(width - margin[1]);
-            // The one at the end gives way.
-            let between = if rtl { end - left } else { right - start };
-            if between < needed + horizontal - 0.01
+            if !needs.fits([left, right], width, rtl)
                 && edges.is_some()
                 && let Some(next) = flow.next(y).filter(|next| *next > y)
             {
@@ -1567,6 +1701,18 @@ impl Layout<'_> {
                 self.intrinsic_inline((items, node.first_line.as_deref()), &node.style, intrinsic)
             }
             (BoxContent::Blocks(blocks), _) => match intrinsic {
+                Intrinsic::Min if self.glues_pictures(&node.style) => {
+                    // Lines beside blocks are in anonymous ones, but still the cell's.
+                    let own = |block: &Rc<BoxNode>| match &block.content {
+                        BoxContent::Inlines(items) if block.is_anonymous() && block.node.is_none() => {
+                            let content = (&items[..], block.first_line.as_deref());
+                            self.intrinsic_inline_in(content, &block.style, intrinsic, true)
+                        }
+                        _ => self.outer_intrinsic(block, intrinsic),
+                    };
+                    let shown = blocks.iter().filter(|block| !block.style.position.leaves_flow());
+                    shown.map(own).fold(0.0, f32::max)
+                }
                 Intrinsic::Min => widest(blocks),
                 Intrinsic::Max => self.widest_with_floats(blocks),
             },

@@ -22,8 +22,8 @@ use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
 use spook_css::text::{Justify, TabSize};
 use spook_css::{
-    Clear, ComputedStyle, Display, Edges, LengthPercentage, LineHeight, Position, TextAlign, UnicodeBidi,
-    VerticalAlign,
+    Clear, ComputedStyle, Display, Edges, LengthPercentage, LineHeight, Position, Size, TextAlign,
+    UnicodeBidi, VerticalAlign,
 };
 use spook_dom::NodeId;
 use spook_text::{Contact, FontMetrics, ShapedText};
@@ -72,6 +72,16 @@ enum Event<'a> {
     },
     OutOfFlow(&'a Rc<BoxNode>),
     Float(&'a Rc<BoxNode>),
+}
+
+/// Where lines can end.
+#[derive(Clone, Copy, PartialEq)]
+enum Wrapping {
+    Normal,
+    /// Also where only the smallest width counts.
+    Smallest,
+    /// The same, but not beside pictures.
+    Glued,
 }
 
 /// The element that some text is in, and where each byte of it comes from.
@@ -289,7 +299,7 @@ impl Layout<'_> {
         (items, first): Content,
         block: &ComputedStyle,
         basis: f32,
-        smallest: bool,
+        wrapping: Wrapping,
         atomic: &dyn Fn(&BoxNode) -> Atomic,
     ) -> (Vec<Chunk>, Option<Vec<Chunk>>) {
         let (text, events, steps) = text::collect(items, block);
@@ -304,9 +314,9 @@ impl Layout<'_> {
         }
         let on_line = first.map(|first| {
             let content = text::collect(&first.items, &first.style);
-            self.pieces(content, atomics.clone(), &first.style, basis, smallest)
+            self.pieces(content, atomics.clone(), &first.style, basis, wrapping)
         });
-        let chunks = self.pieces((text, events, steps), atomics, block, basis, smallest);
+        let chunks = self.pieces((text, events, steps), atomics, block, basis, wrapping);
         let on_line = on_line.filter(|on_line| on_line.len() == chunks.len());
         (chunks, on_line)
     }
@@ -320,12 +330,27 @@ impl Layout<'_> {
         atomics: Vec<Atomic>,
         block: &ComputedStyle,
         basis: f32,
-        smallest: bool,
+        wrapping: Wrapping,
     ) -> Vec<Chunk> {
         let mut atomics = atomics.into_iter();
         let order = Order::new(&text, &events, block);
         let mut edge_levels = (0..).map(|index| order.as_ref()?.edge(index));
-        let mut breaks = text::breaks(&text, &events, smallest).into_iter().peekable();
+        let is_picture = |node: &BoxNode| {
+            let element = node.node.and_then(|id| self.document.element(id));
+            node.replaced.is_some() && element.is_some_and(|element| element.is_html("img"))
+        };
+        let glued: Vec<usize> = match wrapping {
+            Wrapping::Glued => events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Atomic { node, end } if is_picture(node) => Some(*end),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let breaks = text::breaks(&text, &events, wrapping != Wrapping::Normal, &glued);
+        let mut breaks = breaks.into_iter().peekable();
         let mut spaces = text::spaces(&text, &events, block, basis).into_iter().peekable();
         let joints = if atomics.len() > 0 { text::joints(&events, block) } else { Vec::new() };
         let mut joints = joints.into_iter();
@@ -896,6 +921,24 @@ impl Layout<'_> {
     /// The width of the longest line if lines only end where they must, or
     /// wherever they can.
     pub fn intrinsic_inline(&self, content: Content, block: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
+        self.intrinsic_inline_in(content, block, intrinsic, self.glues_pictures(block))
+    }
+
+    /// Whether a box with this style is a cell whose pictures stay on one line for
+    /// its smallest width:
+    /// <https://quirks.spec.whatwg.org/#the-table-cell-width-calculation-quirk>
+    pub fn glues_pictures(&self, style: &ComputedStyle) -> bool {
+        self.quirks && style.display == Display::Cell && style.width == Size::Auto
+    }
+
+    /// The same if it is already known whether pictures do that.
+    pub fn intrinsic_inline_in(
+        &self,
+        content: Content,
+        block: &ComputedStyle,
+        intrinsic: Intrinsic,
+        glues: bool,
+    ) -> f32 {
         let [first, forced, soft] = block.text_indent.starts(0.0);
         let measure = |node: &BoxNode| Atomic {
             width: self.outer_intrinsic(node, intrinsic),
@@ -908,7 +951,12 @@ impl Layout<'_> {
         let (mut widest, mut line, mut trailing, mut preserved) = (0.0f32, first, 0.0, false);
         // Whether anything is on the line, as the space before it is not enough.
         let mut is_there = true;
-        let (chunks, on_line) = self.chunks(content, block, 0.0, intrinsic == Intrinsic::Min, &measure);
+        let wrapping = match intrinsic {
+            Intrinsic::Min if glues => Wrapping::Glued,
+            Intrinsic::Min => Wrapping::Smallest,
+            Intrinsic::Max => Wrapping::Normal,
+        };
+        let (chunks, on_line) = self.chunks(content, block, 0.0, wrapping, &measure);
         let mut on_line = on_line.map(Vec::into_iter);
         for mut chunk in chunks {
             if let Some(own) = on_line.as_mut().and_then(Iterator::next) {
@@ -957,7 +1005,7 @@ impl Layout<'_> {
         let is_borrowed = self.borrows.take();
         let atomic = |node: &BoxNode| {
             let own = &node.style.height;
-            let passes_on = own.has_percentage() || *own == spook_css::Size::Auto && node.replaced.is_none();
+            let passes_on = own.has_percentage() || *own == Size::Auto && node.replaced.is_none();
             let height = height.filter(|_| !is_borrowed || passes_on);
             let mut laid = self.inline_block(node, width, height);
             let (size, scrolls) = (laid.fragment.rect.height, self.scrolls_down(node));
@@ -976,7 +1024,7 @@ impl Layout<'_> {
         }
         let trims = self.trims.take();
         let keeps_long_lines = self.keeps_long_lines.take();
-        let (chunks, on_line) = self.chunks((items, first), block, width, false, &atomic);
+        let (chunks, on_line) = self.chunks((items, first), block, width, Wrapping::Normal, &atomic);
         let first = on_line.zip(first.map(|first| &first.style));
         let first_style = first.as_ref().map(|first| first.1);
         self.trims.set(trims);
