@@ -214,6 +214,7 @@ pub fn change(document: &mut Document, random: &mut Random, top: NodeId, loose: 
                 focused: one(),
                 focus_visible: true,
                 target: one(),
+                target_in: None,
             };
             document.set_interaction(now);
             format!("{now:?}")

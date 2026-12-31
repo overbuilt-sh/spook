@@ -1721,7 +1721,9 @@ impl<'a> Planner<'a> {
                 continue;
             }
             if let (Some(before), Some(last)) = (before, forcing) {
-                let margin = margin_above(child, fragment.rect.width);
+                // A negative margin still takes from what collapses with it.
+                let own = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                let margin = margin_above(child, fragment.rect.width) + own.min(0.0);
                 let start = self.turn_over(before, &[last], &[child]);
                 self.floor = self.floor.max(self.column(start)[0]);
                 let margin = if self.pages.is_some() { margin.max(0.0) } else { margin };
