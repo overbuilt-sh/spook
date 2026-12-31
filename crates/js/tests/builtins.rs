@@ -425,7 +425,7 @@ fn own_properties_are_listed_and_copied() {
         ),
         (
             "'use strict'; Object.assign(Object.freeze({ a: 1 }), { a: 2 })",
-            "throws TypeError: Cannot assign to read only property 'a' of [object Object]",
+            "throws TypeError: Cannot assign to read only property 'a' of #<Object>",
         ),
         (
             "const make = () => ({ a: 1 }); Object.assign(make(), { b: 2 }); const p = Object.preventExtensions(make()); try { Object.assign(p, { b: 2 }) } catch (e) { e.name + ('b' in p) }",
