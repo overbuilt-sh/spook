@@ -314,6 +314,15 @@ impl Overlay {
         }
     }
 
+    /// Whether a value on its way is made of one of the parent's that others do
+    /// not get, so that it changes along with that.
+    pub fn copies_parent(&self) -> bool {
+        self.layers.iter().any(|Layer { ends, before, .. }| {
+            let copies = |end: &End| matches!(end, End::Frame(frame, _) if frame.copies_parent);
+            ends.iter().any(copies) || before.as_ref().is_some_and(|(last, _)| last.copies_parent)
+        })
+    }
+
     /// Sets some of the properties.
     pub fn apply(&self, style: &mut ComputedStyle, is_wanted: impl Fn(Longhand) -> bool) {
         for Layer { property, ends, at, before } in &self.layers {

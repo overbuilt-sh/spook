@@ -267,6 +267,22 @@ fn keyframes_go_into_the_cascade() {
 }
 
 #[test]
+fn keyframes_follow_what_they_inherit() {
+    let css = "main { opacity: 0.2; column-count: 2 } main.other { opacity: 0.6; column-count: 6 }
+        @keyframes a { from { opacity: inherit; column-count: inherit } to { opacity: 1; column-count: 10 } }";
+    let mut page = Page::new(css, "<main><p><b>");
+    page.animate("p", 0.5);
+    assert_eq!(page.text("p", "opacity"), "0.6");
+    assert_eq!(page.text("p", "column-count"), "6");
+    // Neither of these goes to children by itself.
+    let main = page.node("main");
+    page.document.set_attribute(main, Attribute::new("class", "other"));
+    page.update();
+    assert_eq!(page.text("p", "opacity"), "0.8");
+    assert_eq!(page.text("p", "column-count"), "8");
+}
+
+#[test]
 fn effects_can_be_added_up() {
     let css = "p { width: 100px; transform: translateX(10px) }
         @keyframes a { from { width: 10px; transform: scale(2) } to { width: 30px; transform: scale(4) } }";
