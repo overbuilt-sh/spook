@@ -240,6 +240,11 @@ pub enum Longhand {
     BlockEllipsis,
     Continue,
     BoxOrient,
+    BoxAlign,
+    BoxPack,
+    BoxDirection,
+    BoxFlex,
+    BoxGroup,
     ClipPath,
     ShapeOutside,
     ShapeMargin,
@@ -1241,6 +1246,11 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "block-ellipsis" => vec![Longhand::BlockEllipsis],
         "continue" => vec![Longhand::Continue],
         "-webkit-box-orient" => vec![Longhand::BoxOrient],
+        "-webkit-box-align" => vec![Longhand::BoxAlign],
+        "-webkit-box-pack" => vec![Longhand::BoxPack],
+        "-webkit-box-direction" => vec![Longhand::BoxDirection],
+        "-webkit-box-flex" => vec![Longhand::BoxFlex],
+        "-webkit-box-ordinal-group" => vec![Longhand::BoxGroup],
         "clip-path" | "-webkit-clip-path" => vec![Longhand::ClipPath],
         "shape-outside" | "-webkit-shape-outside" => vec![Longhand::ShapeOutside],
         "shape-image-threshold" | "-webkit-shape-image-threshold" => vec![Longhand::ShapeImageThreshold],
@@ -1490,6 +1500,32 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::MaxLines => clamp::max_lines(&mut cursor)?,
         Longhand::BlockEllipsis => clamp::block_ellipsis(&mut cursor)?,
         Longhand::Continue => clamp::continues(&mut cursor)?,
+        Longhand::BoxAlign | Longhand::BoxPack => {
+            let is_align = property == Longhand::BoxAlign;
+            let place = match keyword(
+                &mut cursor,
+                &[
+                    ("start", Place::FlexStart),
+                    ("center", Place::Center),
+                    ("end", Place::FlexEnd),
+                    ("stretch", Place::Stretch),
+                    ("baseline", Place::Baseline),
+                    ("justify", Place::SpaceBetween),
+                ],
+            )? {
+                Place::Stretch | Place::Baseline if !is_align => return None,
+                Place::SpaceBetween if is_align => return None,
+                place => place,
+            };
+            Value::Align(Alignment::plain(place))
+        }
+        Longhand::BoxDirection => {
+            keyword(&mut cursor, &[("normal", Value::Flag(false)), ("reverse", Value::Flag(true))])?
+        }
+        Longhand::BoxFlex => non_negative_number(&mut cursor).map(Value::Number)?,
+        Longhand::BoxGroup => {
+            integer(&mut cursor).filter(|group| matches!(group, Value::Number(n) if *n >= 1.0))?
+        }
         Longhand::BoxOrient => keyword(
             &mut cursor,
             &[

@@ -1364,6 +1364,10 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
     anonymous.unicode_bidi = parent.unicode_bidi;
     anonymous.display = Display::Block;
     anonymous.ellipsis = parent.ellipsis && !holds_items(parent.display);
+    if parent.is_old_box() {
+        // It takes `-webkit-box-flex` to be anything else.
+        anonymous.flex.shrink = 0.0;
+    }
     if anonymous.ellipsis {
         anonymous.overflow_marker.clone_from(&parent.overflow_marker);
     }

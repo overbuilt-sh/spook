@@ -1256,7 +1256,7 @@ impl ComputedStyle {
         }
         let word = str::to_owned;
         let on = |is_on: bool, yes: &str, no: &str| (if is_on { yes } else { no }).to_owned();
-        let (text, flex, grid, table) = (&self.text, &self.flex, &self.grid, &self.table);
+        let (text, flex, grid, table) = (&self.text, self.declared_flex(), &self.grid, &self.table);
         Some(match name {
             "display" => word(display(self.display)),
             "clip-path" => self

@@ -1722,6 +1722,33 @@ fn flex(css: &str, children: &str) -> Vec<[f32; 4]> {
 const THREE: &str = "<div id=a>a</div> <div id=b>bb</div> <span id=c>c</span>";
 
 #[test]
+fn old_flexible_boxes_have_properties_of_their_own() {
+    let old = |css: &str| flex(&format!("#f{{display:-webkit-box;width:100px;height:50px}} {css}"), THREE);
+    let along = |css: &str| old(css).iter().map(|item| [item[0], item[2]]).collect::<Vec<_>>();
+    assert_eq!(along(""), [[0.0, 10.0], [10.0, 20.0], [30.0, 10.0]]);
+    assert_eq!(along("#f{-webkit-box-pack:center}"), [[30.0, 10.0], [40.0, 20.0], [60.0, 10.0]]);
+    assert_eq!(along("#f{-webkit-box-pack:justify}"), [[0.0, 10.0], [40.0, 20.0], [90.0, 10.0]]);
+    assert_eq!(along("#f{-webkit-box-direction:reverse}"), [[90.0, 10.0], [70.0, 20.0], [60.0, 10.0]]);
+    assert_eq!(along("#b{-webkit-box-flex:1}"), [[0.0, 10.0], [10.0, 80.0], [90.0, 10.0]]);
+    assert_eq!(along("#a{-webkit-box-ordinal-group:2}"), [[30.0, 10.0], [0.0, 20.0], [20.0, 10.0]]);
+    let down = |css: &str| old(css).iter().map(|item| [item[1], item[3]]).collect::<Vec<_>>();
+    assert_eq!(down(""), [[0.0, 50.0]; 3]);
+    assert_eq!(down("#f{-webkit-box-align:end}"), [[30.0, 20.0]; 3]);
+    let column = "#f{-webkit-box-orient:vertical;height:100px;-webkit-box-align:center}";
+    assert_eq!(along(column), [[45.0, 10.0], [40.0, 20.0], [45.0, 10.0]]);
+    // Only those that flex get smaller, and then as small as they have to.
+    assert_eq!(along("#a{width:200px}")[0], [0.0, 200.0]);
+    assert_eq!(along("#a{width:200px;-webkit-box-flex:1}")[0], [0.0, 70.0]);
+    assert_eq!(along("#f{width:15px} #b{-webkit-box-flex:1}")[1], [10.0, 0.0]);
+    // Neither kind of box minds the properties of the other.
+    let new = "#f{justify-content:center;align-items:end;flex-direction:column} div{flex:1;align-self:end}";
+    assert_eq!(old(new), old(""));
+    let none = "#f{-webkit-box-pack:center;-webkit-box-align:end;-webkit-box-direction:reverse}
+        div{-webkit-box-flex:1;-webkit-box-ordinal-group:3}";
+    assert_eq!(flex(none, THREE), flex("", THREE));
+}
+
+#[test]
 fn flex_rows_fit_their_content_and_stretch() {
     assert_eq!(
         flex("#b{height:50px} #c{align-self:center}", THREE),

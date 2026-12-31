@@ -14,6 +14,7 @@ mod hints;
 mod mathml;
 mod mix;
 mod nearness;
+mod old_box;
 mod pages;
 mod presentation;
 mod registry;
