@@ -1054,21 +1054,26 @@ fn run_ready(cx: &mut Cx) {
     }
 }
 
-/// Abort the active document parser without running the normal EOF steps.
+/// Abort the active document parser without running the normal EOF steps. A
+/// document that was read, but is not loaded yet, gets no `load` event either.
 pub fn abort_parser(cx: &mut Cx) {
     let window = cx.window();
     let scripts = &window.scripts;
-    if !scripts.is_parsing() || scripts.opened.get() {
+    let document = window.document.get();
+    if scripts.opened.get() || cx.world.info(document).ready.get() == ReadyState::Complete {
         return;
     }
-    scripts.aborted.set(true);
-    scripts.stop(&cx.world);
-    window.view.look_ahead(None);
-    if !cx.world.open_windows().iter().any(|other| other.scripts.is_parsing()) {
-        cx.world.document.borrow_mut().note_created(false);
+    if scripts.is_parsing() {
+        scripts.aborted.set(true);
+        scripts.stop(&cx.world);
+        window.view.look_ahead(None);
+        if !cx.world.open_windows().iter().any(|other| other.scripts.is_parsing()) {
+            cx.world.document.borrow_mut().note_created(false);
+        }
+        set_ready(cx, document, ReadyState::Interactive);
+    } else if !scripts.content_loaded.get() {
+        return;
     }
-    let document = window.document.get();
-    set_ready(cx, document, ReadyState::Interactive);
     set_ready(cx, document, ReadyState::Complete);
     // There will be no iframe load event to wake a waiting parent.
     if window.navigable.container.is_some() {
@@ -1381,6 +1386,10 @@ fn finish(cx: &mut Cx) {
         events::fire_at(cx, document, "DOMContentLoaded", true, false);
         service_workers::start(&cx.world, &window);
         window.timeline.reached(performance::Step::ContentLoadedEnd, window.now());
+    }
+    // A listener can have stopped the page.
+    if info.ready.get() == ReadyState::Complete {
+        return;
     }
     let blocked = world.blocks_load(&window)
         || !scripts.ordered.borrow().is_empty()

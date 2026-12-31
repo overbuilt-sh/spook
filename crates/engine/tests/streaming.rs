@@ -1792,6 +1792,35 @@ fn stopping_the_parser_discards_buffered_and_future_markup() {
 }
 
 #[test]
+fn pages_that_are_stopped_before_they_are_loaded_never_say_that_they_are() {
+    for (handler, expected) in [
+        ("window.stop()", "stopped,complete"),
+        ("setTimeout(() => window.stop())", "stopped,complete"),
+        ("0", "stopped,interactive"),
+    ] {
+        let server = serve("");
+        let mut page = Page::new(100.0, 100.0);
+        page.navigate(server.url.clone());
+        let markup = format!(
+            "<body><script>
+                 var log = [];
+                 onload = onpageshow = e => log.push(e.type);
+                 document.addEventListener('DOMContentLoaded', () => {{
+                     const other = document.createElement('iframe');
+                     other.src = '/slow'; document.body.append(other);
+                     {handler};
+                     setTimeout(() => log.push('stopped', document.readyState), 50);
+                 }});
+             </script>"
+        );
+        server.page.send(markup.leak()).unwrap();
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "log.length > 1") == "true");
+        assert_eq!(run(&mut page, "log.join()"), expected, "{handler}");
+    }
+}
+
+#[test]
 fn a_page_shows_before_it_is_complete() {
     let server = serve("");
     let mut page = Page::new(100.0, 100.0);
