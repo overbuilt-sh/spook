@@ -1,0 +1,162 @@
+#!/bin/zsh
+# update-spook: puts the newest Spook that is ready into ~/Applications, in about a minute. It builds nothing.
+#
+#   tools/update-spook            install it; if Spook is open, wait up to 10 minutes for it to be closed
+#   tools/update-spook --check    only say what it would install
+#   tools/update-spook --undo     go back to the version before
+#
+# Ready are the releases of main that passed CI, and trial builds that somebody started for a commit that was tested:
+#   gh workflow run mac-app.yml --ref <branch> -f trial=true [-f commit=<commit>]
+# It never closes Spook, and never installs what does not contain the version that is there. It works on the same files
+# as the updater that runs on a schedule, which replaces a trial build by the first release that contains it.
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+R=overbuilt-sh/spook
+D=${SPOOK_UPDATE_DIR:-$HOME/Library/Caches/spook-preview}
+APP=${SPOOK_APP:-$HOME/Applications/Spook.app}
+P=${SPOOK_PROFILE_DIR:-"$HOME/Library/Application Support/Spook"}
+WAIT=${SPOOK_WAIT:-600}
+umask 077
+zmodload zsh/datetime
+began=$EPOCHREALTIME
+mkdir -p $D
+note() { print -r -- "$(date '+%d %b %H:%M') update-spook: $*" >> $D/update.log }
+say() { printf '%4.0f s  %s\n' $((EPOCHREALTIME - began)) "$*"; }
+fail() { say "$*" >&2; note "$*"; exit 1 }
+# With SPOOK_APP, to test this, only that one counts.
+is_open() { if [[ -n $SPOOK_APP ]]; then pgrep -f "^$APP/Contents/MacOS/Spook" > /dev/null; else pgrep -x Spook > /dev/null; fi }
+plist() { plutil -extract $2 raw "$1/Contents/Info.plist" 2> /dev/null }
+# How many commits the second has that the first has not. Nothing if the first is not part of it.
+ahead() { gh api "repos/$R/compare/$1...$2" --jq 'select(.behind_by == 0) | .ahead_by' 2> /dev/null }
+
+if [[ $1 == --undo ]]; then exec $D/update.sh undo; fi
+[[ -z $1 || $1 == --check ]] || { sed -n '2,/^export/s/^# \{0,1\}//p' $0; exit 2 }
+[[ -e $D/hold ]] && fail "updates are held since you went back to an older version: remove $D/hold to have them again"
+
+here=$(plist "$APP" SpookCommit)
+[[ $here =~ '^[0-9a-f]{40}$' ]] || fail "cannot tell which version is in $APP"
+here_trial=$(plist "$APP" SpookTrial)
+
+# What waits already for Spook to be closed counts as there, or an older one could take its place.
+base=$here
+if [[ -d $D/next/Spook.app ]]; then
+  waiting=$(plist $D/next/Spook.app SpookCommit)
+  [[ -n $(ahead $here $waiting) ]] && base=$waiting || waiting=
+fi
+
+# Newest first. Artifacts of forks are left out: anyone can make those.
+W=$(mktemp -d $D/new.XXXXXX) || exit 1
+pid= server= locked=
+cleanup() { [[ -n $pid ]] && kill $pid; [[ -n $server ]] && kill $server; [[ -n $locked ]] && rmdir $D/lock; rm -rf $W } 2> /dev/null
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+ahead $here main > $W/main &
+lines=(${(f)"$(for page in 1 2; do gh api "repos/$R/actions/artifacts?per_page=100&page=$page" --jq '.artifacts[]
+    | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
+    | select(.name | test("^spook-(mac|trial)-[0-9a-f]{40}$")) | "\(.workflow_run.id) \(.name)"'; done | head -12)"})
+for line in $lines; do ahead $base ${line##*-} > $W/${line##*-} & done
+wait
+best= most=-1
+for line in $lines; do
+  run=${line% *} name=${line#* } sha=${line##*-}
+  n=$(cat $W/$sha)
+  [[ -n $n ]] || continue
+  if [[ $name == spook-mac-* ]]; then
+    # A release of the same commit is better than a trial build.
+    wanted='.path == ".github/workflows/ci.yml" and .head_branch == "main"' rank=$((2 * n + 1))
+  else
+    wanted='.path == ".github/workflows/mac-app.yml"' rank=$((2 * n))
+  fi
+  ((rank > most)) || continue
+  [[ $sha == "$(cat $D/bad 2> /dev/null)" || "$sha~0" == "$(cat $D/bad 2> /dev/null)" ]] && continue
+  [[ $(gh api repos/$R/actions/runs/$run --jq "select(.conclusion == \"success\" and .event == \"workflow_dispatch\" and $wanted) | .id") == $run ]] || continue
+  best="$run $name $sha" most=$rank
+done
+behind=$(cat $W/main)
+if [[ -z $best || ( ${${=best}[3]} == $here && ( -z $here_trial || $best == *spook-trial-* ) ) ]]; then
+  say "Spook is up to date with what is ready: ${here[1,9]}${here_trial:+ (trial)}"
+  ((${behind:-0} > 0)) && say "main has $behind commits more, of which no build is ready yet"
+  exit 0
+fi
+run=${${=best}[1]} name=${${=best}[2]} sha=${${=best}[3]}
+say "${here[1,9]} -> ${sha[1,9]}, $(($(ahead $here $sha))) commits more$([[ $name == *trial* ]] && print ' (trial build)')"
+[[ $1 == --check ]] && exit 0
+
+if [[ $sha == $waiting && $name == spook-mac-* && -z $(plist $D/next/Spook.app SpookTrial) ]]; then
+  say "it is here already"
+  ditto $D/next/Spook.app $W/Spook.app
+else
+  gh run download $run -R $R -n $name -D $W/load || fail "the download failed"
+  say "downloaded $(($(stat -f %z $W/load/Spook.app.zip) / 1000000)) MB"
+  grep -q ' Spook.app.zip$' $W/load/sums.txt && (cd $W/load && shasum -a 256 -c --ignore-missing sums.txt > /dev/null) \
+    && [[ $(cat $W/load/commit.txt) == $sha ]] && ditto -x -k $W/load/Spook.app.zip $W || fail "the build of $sha is damaged"
+fi
+new=$W/Spook.app
+codesign --verify --deep --strict $new && [[ $(plist $new CFBundleIdentifier) == sh.overbuilt.spook ]] \
+  && [[ $(plist $new SpookCommit) == $sha ]] || fail "the build of $sha is damaged"
+[[ $name == spook-trial-* && $(plist $new SpookTrial) != true || $name == spook-mac-* && -n $(plist $new SpookTrial) ]] \
+  && fail "the build of $sha is not what its name says"
+
+# With an empty profile it has to run a page from this Mac.
+mkdir $W/site
+print '<!DOCTYPE html><title>It works</title><h1>Checking the new version of Spook…</h1><script>fetch("ran.txt")</script>' > $W/site/index.html
+print yes > $W/site/ran.txt
+port=$((20000 + RANDOM % 20000))
+/usr/bin/python3 -I -u -m http.server $port --bind 127.0.0.1 --directory $W/site > /dev/null 2> $W/log & server=$!
+for i in {1..40}; do grep -q . $W/log || nc -z 127.0.0.1 $port 2> /dev/null && break; sleep .1; done
+open -g -n -a $new --env SPOOK_PROFILE=$W/profile --args http://127.0.0.1:$port/ || fail "macOS could not open the new version"
+for i in {1..150}; do grep -q "GET /ran.txt" $W/log && break; sleep .2; done
+pid=$(pgrep -f "Spook.app/Contents/MacOS/Spook http://127.0.0.1:$port/")
+sleep 3
+grep -q "GET /ran.txt" $W/log && [[ -n $pid ]] && kill -0 $pid || { print -r -- "$sha~0" > $D/bad; fail "$sha does not start here, the old one stays" }
+kill $pid; while kill -0 $pid 2> /dev/null; do sleep .1; done; pid=
+say "it starts and runs a page"
+
+# The updater compares this with the commit of a release: with "~0" it is the same commit for GitHub, but another text,
+# so that a release of the very same commit replaces a trial build too.
+mark=$sha; [[ $name == spook-trial-* ]] && mark="$sha~0"
+# Puts it where the updater looks for what waits.
+leave() {
+  mkdir $W/next && ditto $new $W/next/Spook.app && print -r -- $mark > $W/next/commit || return 1
+  [[ -d $D/next ]] && { mv $D/next $W/old || return 1 }
+  mv $W/next $D/next
+}
+
+for i in {1..40}; do
+  mkdir $D/lock 2> /dev/null && { locked=1; break }
+  # The updater has this lock for as long as it waits for Spook to be closed. Then it installs what lies in "next".
+  if is_open && [[ -d $D/next/Spook.app && ! -d $D/load ]]; then
+    leave && is_open || fail "could not leave it for the updater"
+    say "READY: quit Spook, and the updater that waits for it installs this version within a minute"
+    note "$sha is ready, left for the updater that waits"
+    exit 3
+  fi
+  sleep .5
+done
+[[ -n $locked ]] || fail "another update is running"
+
+if is_open; then
+  say "READY: quit Spook to have it installed; waiting up to $((WAIT / 60)) minutes"
+  until ! is_open || ((EPOCHREALTIME - began > WAIT)); do sleep .5; done
+fi
+if is_open; then
+  leave || fail "could not keep it for later"
+  note "$sha is ready, Spook is open"
+  say "Spook is still open: run this again once it is closed, or leave it to the updater"
+  exit 3
+fi
+if [[ -d $P ]]; then
+  # A clone takes no room until something changes. The last two stay.
+  cp -Rc "$P" $D/profile-$(date +%Y%m%d-%H%M%S) || fail "the profile could not be copied, nothing changed"
+  for old in $D/profile-*(N/On[3,-1]); do rm -rf $old; done
+fi
+is_open && fail "Spook was opened meanwhile, nothing changed"
+rm -rf $D/previous; mkdir $D/previous
+cp $D/commit $D/previous/commit 2> /dev/null || print $here > $D/previous/commit
+mv "$APP" $D/previous/Spook.app || fail "could not move the old version, nothing changed"
+if mv $new "$APP"; then
+  print -r -- $mark > $D/commit; rm -rf $D/next
+  note "Spook is now $mark"
+  say "DONE: Spook is now ${sha[1,9]}. To go back: tools/update-spook --undo"
+else
+  mv $D/previous/Spook.app "$APP"; fail "could not replace Spook, the old one is back"
+fi

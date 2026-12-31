@@ -26,6 +26,11 @@ jobs:
           # What others wrote, not our crates. Only main's is of use to all, and there is room for 10 GB.
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Drawing it takes a build of the whole engine.
+      - uses: actions/cache@v4
+        with:
+          path: target/Spook.iconset
+          key: icon-${{ hashFiles('apps/browser/assets/spook.svg', 'apps/browser/examples/icon.rs') }}
       - run: cargo test --workspace --locked --no-fail-fast
       - if: ${{ !cancelled() }}
         run: |

@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Builds the browser, and only what changed since the last time.
+
+    tools/build [--at COMMIT] [PROFILE [NAME]]
+
+PROFILE is "quick" unless told: to try a change, not to measure. "timing" is for comparing the speed of two commits, and
+"release" is what users get. With NAME the program is kept as target/builds/NAME, to have two of them side by side.
+--at checks out a commit or a branch from GitHub first, which needs a clone without changes.
+
+Build files stay. If they take more than SPOOK_TARGET_GB (20), the profile not used for longest goes.
+"""
+import re, shutil, sys
+import building
+
+
+def main():
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        sys.exit(__doc__)
+    lock = building.alone()
+    if args[:1] == ["--at"]:
+        building.go_to(args[1])
+        args = args[2:]
+    profile, name = (args + ["quick", None][len(args):])[:2]
+    building.make_room()
+    ok, log = building.run(f"build-{profile}", ["build", "--locked", "--profile", profile, "-p", "spook-browser"])
+    if not ok:
+        sys.exit("\n".join(re.findall(r"^error.*(?:\n .*)*", log.read_text(), re.M)[:8])[:6000])
+    folder = "debug" if profile == "dev" else profile
+    building.mark_used(folder)
+    program = building.TARGET / folder / "spook-browser"
+    if name:
+        kept = building.TARGET / "builds" / name
+        kept.parent.mkdir(exist_ok=True)
+        # Beside it first, as the old one may be running.
+        shutil.copy2(program, f"{kept}.new")
+        program = shutil.move(f"{kept}.new", kept)
+    print(program)
+
+
+main()
