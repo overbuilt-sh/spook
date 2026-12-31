@@ -1256,6 +1256,7 @@ fn find_new(cx: &mut Cx, document: NodeId) {
     super::custom_elements::parser_added(cx, document, &new);
     super::navigable::find_containers(cx, &new);
     super::media::find_new(cx, &new);
+    super::overlays::dialog::find_new(cx, &new);
     super::media::tracks::find_new(cx, &new);
     super::handlers::find_body(cx, document);
     super::custom_elements::run_reactions(cx);
@@ -1420,6 +1421,8 @@ fn finish(cx: &mut Cx) {
     window.view.page_loaded();
     // Every browser tells the element around it before `pageshow`, unlike HTML.
     let stream = scripts.rewrites.get();
+    // Listeners may have stopped that just now.
+    let is_leaving = is_leaving && window.navigable.is_leaving();
     super::navigable::loaded(cx, &window.navigable, is_leaving);
     if window.is_closed.get() || window.document.get() != document || scripts.rewrites.get() != stream {
         return;

@@ -73,6 +73,9 @@ pub struct Navigable {
     unstarted: Cell<u32>,
     /// Whether it only loaded once the user came near.
     is_late: Cell<bool>,
+    /// Whether the element around did not hear that the document loaded, as that
+    /// was about to be left.
+    is_untold: Cell<bool>,
     pub is_closed: Cell<bool>,
     /// Whether a script asked for that, which happens once it is done.
     pub is_closing: Cell<bool>,
@@ -200,6 +203,7 @@ impl Navigable {
             is_due: Cell::default(),
             unstarted: Cell::new(0),
             is_late: Cell::new(false),
+            is_untold: Cell::new(false),
             is_closed: Cell::new(false),
             is_closing: Cell::new(false),
             is_initial: Cell::new(false),
@@ -640,7 +644,7 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
     }
     let load = FrameLoad { is_new, url, policy: referrer_policy(cx, node) };
     if !is_object && loads::put_off(cx, node, Lazy::Frame(load.clone())) {
-        return cancel(cx, navigable);
+        return call_off(cx, navigable);
     }
     navigable.is_late.set(false);
     load_now(cx, navigable, node, load, &parent);
@@ -678,7 +682,8 @@ fn show_markup(cx: &Cx, navigable: &Rc<Navigable>, text: String, parent: &Rc<Win
     let (navigable, parent) = (navigable.clone(), parent.clone());
     let id = cx.world.next_id();
     navigable.navigation.set(Some(id));
-    cx.queue(Vec::new(), move |cx, _| {
+    // Whoever asked for this may be gone until then.
+    cx.world.queue_for(None, Vec::new(), move |cx, _| {
         if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
             navigable.navigation.set(None);
             let policies = cx.world.info(parent.document.get()).policies().inherit();
@@ -818,7 +823,7 @@ pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
     };
     let can_stop = window.as_ref().is_none_or(|window| navigation::can_stop(window));
     if can_stop {
-        cancel(cx, navigable);
+        call_off(cx, navigable);
         if Rc::ptr_eq(navigable, &cx.world.main()) {
             cx.world.embedder.stop_navigating();
         }
@@ -852,6 +857,27 @@ pub(super) fn cancel(cx: &mut Cx, navigable: &Navigable) {
     }
 }
 
+/// The same if nothing else comes in its place, so that all who waited for that
+/// have to look again.
+pub(super) fn call_off(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    cancel(cx, navigable);
+    cx.world.embedder.wake_after(std::time::Duration::ZERO);
+    if navigable.is_untold.get() {
+        let navigable = navigable.clone();
+        cx.world.clone().queue_for(None, Vec::new(), move |cx, _| stayed(cx, &navigable));
+    }
+}
+
+/// A document that was about to be left stays after all. If it loaded in the
+/// meantime, the element around hears of that now.
+fn stayed(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    let is_loaded =
+        |window: Rc<Window>| cx.world.info(window.document.get()).ready.get() == ReadyState::Complete;
+    if !navigable.is_going() && navigable.window().is_some_and(is_loaded) && navigable.is_untold.take() {
+        tell(cx, navigable);
+    }
+}
+
 /// What a lazy frame would show is not wanted anymore, as it goes elsewhere.
 fn forget_lazy(cx: &Cx, navigable: &Navigable) {
     if let Some(node) = navigable.container {
@@ -880,14 +906,15 @@ pub fn plan(
     let plan = Some(Plan { id: cx.world.next_id(), form, leaves });
     navigable.planned.set(plan);
     forget_lazy(cx, &navigable);
-    // The document with the form may be gone until then.
-    cx.world.queue_for(target.as_ref(), values, move |cx, _| {
+    // Both the document with the form and that in the target may be gone until then.
+    cx.world.queue_for(None, values, move |cx, _| {
         if navigable.planned.get() == plan {
             navigable.planned.set(None);
             let was_planned = navigable.is_due.replace(true);
             cx.in_realm(source.realm, |cx| navigate(cx, &navigable));
             navigable.is_due.set(was_planned);
         }
+        stayed(cx, &navigable);
         // The document that is there may have waited for this.
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     });
@@ -984,6 +1011,7 @@ impl Source {
 /// `creator` gives its origin to those that have none of their own.
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
     let Source { mut origin, markup, feed, can_restore_edits, is_written } = source;
+    navigable.is_untold.set(false);
     let is_xml = files::is_xml(&origin.content_type);
     let old = navigable.window();
     let is_first = old.is_none();
@@ -1132,6 +1160,14 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
             }
         }
     }
+    navigable.is_untold.set(was_leaving);
+    if !was_leaving {
+        tell(cx, navigable);
+    }
+}
+
+/// Fires `load` at the element around a window.
+fn tell(cx: &mut Cx, navigable: &Rc<Navigable>) {
     let Some(container) = navigable.container else { return };
     let window = navigable.window();
     if window.as_ref().is_some_and(|window| window.scripts.is_muted.get()) {
@@ -1140,7 +1176,6 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
     }
     if let Some(around) = cx.world.window_for(container)
         && !navigable.is_closed.get()
-        && !was_leaving
     {
         let announce = |is_announced| {
             window.iter().for_each(|window| window.scripts.is_announced.set(is_announced));
@@ -1469,12 +1504,12 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             navigable.navigation.set(None);
             let mut response = match result {
                 // Nothing to show, so what is there stays.
-                Ok(response) if matches!(response.status, 204 | 205) => return,
+                Ok(response) if matches!(response.status, 204 | 205) => return stayed(cx, &navigable),
                 Ok(response) if files::is_attached(&response) => {
                     if may_save {
                         cx.world.embedder.save(response);
                     }
-                    return;
+                    return stayed(cx, &navigable);
                 }
                 Ok(response) => response,
                 Err(_) => return fail(cx, &navigable),

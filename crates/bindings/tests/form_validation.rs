@@ -105,3 +105,53 @@ fn custom_messages_override_native_errors_without_masking_validity_flags() {
     );
     assert_eq!(log, "true true true\nfalse true Use your work email\nfalse true true\ntrue true");
 }
+
+#[test]
+fn controls_know_what_belongs_to_them() {
+    let mut page = Page::new(
+        "<form id=''><input id=none form=''></form><form id=a></form><input id=b form=a>
+         <input id=alone type=radio required><input id=group type=radio name=g required>
+         <label id=l><button id=in></button><input id=secret type=hidden></label><label id=e for=''>x</label>
+         <progress id=p max=42></progress><input id=c><textarea id=t></textarea>",
+        &[],
+    );
+    let log = page.run(
+        "console.log(none.form, b.form === a, document.getElementById(''), e.control);
+         a.removeAttribute('id'); const form = document.forms[1];
+         form.setAttributeNS('urn:x', 'id', 'a'); console.log(b.form, document.getElementById('a'));
+         console.log(alone.validity.valueMissing, group.validity.valueMissing);
+         let clicks = 0; document.getElementById('in').onclick = () => clicks++;
+         secret.click(); console.log(clicks);
+         p.max = 0; p.max = -1; console.log(p.max, p.getAttribute('max')); p.max = 10; console.log(p.max);",
+    );
+    assert_eq!(log, "null true null null\nnull null\nfalse true\n1\n42 42\n10");
+    let log = page.run(
+        "secret.required = true; const says = () => secret.matches(':required') + ' ' + secret.matches(':optional');
+         console.log(says()); secret.type = 'text'; console.log(says());",
+    );
+    assert_eq!(log, "false true\ntrue false");
+}
+
+#[test]
+fn autocomplete_only_tells_what_makes_sense() {
+    let mut page = Page::new("<input id=i><input id=hidden type=hidden>", &[]);
+    for (value, expected) in [
+        (" ON\\t", "on"),
+        ("foobar", ""),
+        ("foo off", ""),
+        ("  section-FOO  bday", "section-foo bday"),
+        ("billing  work  email", "billing work email"),
+        ("work name", ""),
+        ("foo section-foo billing name", ""),
+        ("webauthn", "webauthn"),
+        ("section-a shipping work tel webauthn", "section-a shipping work tel webauthn"),
+        ("on webauthn", ""),
+    ] {
+        let log = page.run(&format!("i.autocomplete = '{value}'; console.log('[' + i.autocomplete + ']')"));
+        assert_eq!(log, format!("[{expected}]"), "{value}");
+    }
+    let log = page.run(
+        "console.log(['on', 'name'].map(v => { hidden.autocomplete = v; return `[${hidden.autocomplete}]` }).join())",
+    );
+    assert_eq!(log, "[],[name]");
+}

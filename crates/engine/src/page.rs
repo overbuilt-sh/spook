@@ -1480,7 +1480,10 @@ impl Page {
                     document.read_language(meta);
                     document.read_scheme(meta);
                 }
-                Shown::new(id, View::new(setup, *document, sheets, url, network), goal, coming)
+                let view = View::new(setup, *document, sheets, url, network);
+                // Scripts can still come later, as from the console.
+                view.opens_windows.set(self.opens_windows);
+                Shown::new(id, view, goal, coming)
             }
             content @ (Content::Scripted(_) | Content::Arriving(_)) => {
                 let policies = network.policies.clone();

@@ -136,6 +136,10 @@ pub fn show_modal(cx: &mut Cx, node: NodeId, source: Option<NodeId>) -> Result<(
     mutation::set_attr(cx, node, "open", "");
     set_modal(cx, node, true);
     opened(cx, node);
+    // Nothing around it can keep the focus, even if nothing in it takes that.
+    if !contains_focus(cx, node) {
+        focus::fix(cx);
+    }
     Ok(())
 }
 
@@ -159,12 +163,14 @@ pub fn focus_inside(cx: &mut Cx, node: NodeId) {
 
 /// In the dialog's document the focus anchor for a child document is its
 /// frame. Keep the actual shadow descendant rather than retargeting to a host.
+/// As in other browsers, what shows in a slot of the dialog is in there, too.
 fn contains_focus(cx: &Cx, node: NodeId) -> bool {
     let document = owner(cx, node);
     let mut anchor = cx.world.document.borrow().interaction().focused;
     while let Some(current) = anchor {
         if owner(cx, current) == document {
-            return cx.world.document.borrow().is_shadow_including_ancestor(node, current);
+            return cx.world.document.borrow().is_shadow_including_ancestor(node, current)
+                || flat_ancestors(cx, current).any(|n| n == node);
         }
         anchor = cx.world.window_for(current).and_then(|window| window.navigable.container);
     }
@@ -259,6 +265,16 @@ pub fn open_changed(cx: &mut Cx, node: NodeId, was: bool, is: bool) {
 pub fn connected(cx: &mut Cx, node: NodeId) {
     if is_open(cx, node) && is_shown(cx, node) {
         set_up(cx, node);
+    }
+}
+
+/// The parser added elements, some of which may be dialogs that are open.
+pub fn find_new(cx: &mut Cx, new: &[NodeId]) {
+    for &node in new {
+        let is_known = |cx: &Cx| overlay(cx, node, |overlay| overlay.watcher.is_some());
+        if html_name(cx, node) == "dialog" && is_open(cx, node) && !is_known(cx) {
+            connected(cx, node);
+        }
     }
 }
 

@@ -2161,8 +2161,9 @@ fn label_pointer_press_tracks_the_live_control_and_stops_on_tab() {
             assert_eq!(run(&mut page, state), "true,true,0.4,1", "{label}");
             run(&mut page, "l.htmlFor='other'");
             assert_eq!(run(&mut page, state), "true,false,1,0.4");
+            // A disabled one shows the press, too, but does nothing.
             run(&mut page, "l.htmlFor='q'; q.disabled=true");
-            assert_eq!(run(&mut page, state), "true,false,1,1");
+            assert_eq!(run(&mut page, state), "true,true,0.4,1");
             run(&mut page, "q.disabled=false");
             assert_eq!(run(&mut page, state), "true,true,0.4,1");
             keys(&mut page, "Tab");
@@ -8175,4 +8176,21 @@ fn selected_text_is_dragged_to_other_places() {
     run(&mut page, "ondrop=e=>{ e.preventDefault(); given=e.dataTransfer.getData('text') }; pick(a,1,4)");
     drag(&mut page, [20.0, 15.0], [122.0, 75.0], none);
     assert_eq!(run(&mut page, "[a.value,given,editor.textContent].join()"), " two,two,three four");
+}
+
+#[test]
+fn placeholders_do_not_make_a_line_scroll() {
+    let mut page = Page::new(400.0, 300.0);
+    let long = "placeholder='something very very very very very very very long'";
+    page.load_html(
+        &format!(
+            "<style>::placeholder{{white-space:nowrap}}</style><input id=i {long}><textarea id=t {long}>"
+        ),
+        None,
+    );
+    let wider = "[i, t].map(e => e.scrollWidth > e.clientWidth).join()";
+    assert_eq!(page.evaluate(wider).unwrap(), "false,true");
+    assert_eq!(page.evaluate("i.scrollWidth === i.clientWidth").unwrap(), "true");
+    page.evaluate("i.value = i.placeholder").unwrap();
+    assert_eq!(page.evaluate(wider).unwrap(), "true,true");
 }

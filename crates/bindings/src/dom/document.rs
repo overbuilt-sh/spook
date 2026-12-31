@@ -169,6 +169,27 @@ pub fn body(document: &Document, node: NodeId) -> Option<NodeId> {
     child_named(document, node, &["body", "frameset"])
 }
 
+/// Where a document has its colors, which is not in a `<frameset>`.
+fn colored(cx: &mut Cx) -> JsResult<Option<NodeId>> {
+    let node = cx.this_node()?;
+    let document = cx.world.document.borrow();
+    Ok(body(&document, node).filter(|n| document.element(*n).is_some_and(|e| e.is_html("body"))))
+}
+
+/// <https://html.spec.whatwg.org/multipage/obsolete.html#dom-document-fgcolor>
+fn color(cx: &mut Cx, attribute: &str) -> JsResult {
+    let color = colored(cx)?.and_then(|body| mutation::attr(cx, body, attribute));
+    cx.new_string(color.as_deref().unwrap_or(""))
+}
+
+fn set_color(cx: &mut Cx, attribute: &str) -> JsResult {
+    let color = if matches!(cx.arg(0), Value::Null) { String::new() } else { cx.string(0)? };
+    if let Some(body) = colored(cx)? {
+        mutation::set_attr(cx, body, attribute, &color);
+    }
+    Ok(Value::Undefined)
+}
+
 fn head(document: &Document, node: NodeId) -> Option<NodeId> {
     child_named(document, node, &["head"])
 }
@@ -483,6 +504,14 @@ pub const DOCUMENT: Interface = interface("Document")
         Get("scripts", |cx| elements(cx, "scripts", |e| e.is_html("script"))),
         Get("anchors", |cx| elements(cx, "anchors", |e| e.is_html("a") && e.attr("name").is_some())),
         Get("applets", |cx| elements(cx, "applets", |_| false)),
+        Attr("fgColor", |cx| color(cx, "text"), |cx| set_color(cx, "text")),
+        Attr("linkColor", |cx| color(cx, "link"), |cx| set_color(cx, "link")),
+        Attr("vlinkColor", |cx| color(cx, "vlink"), |cx| set_color(cx, "vlink")),
+        Attr("alinkColor", |cx| color(cx, "alink"), |cx| set_color(cx, "alink")),
+        Attr("bgColor", |cx| color(cx, "bgcolor"), |cx| set_color(cx, "bgcolor")),
+        Method("clear", 0, |_| Ok(Value::Undefined)),
+        Method("captureEvents", 0, |_| Ok(Value::Undefined)),
+        Method("releaseEvents", 0, |_| Ok(Value::Undefined)),
         Get("currentScript", |cx| {
             let document = cx.this_node()?;
             let window = cx.world.window_for(document);

@@ -4,7 +4,7 @@ use crate::effects::blend;
 use crate::gamut;
 use crate::rasterizer::path;
 use crate::shadow::{blurred, soften};
-use crate::trim::{stroked, trimmed};
+use crate::trim::{fine, stroked, trimmed};
 use crate::{LineCap, LineJoin};
 use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
@@ -408,7 +408,7 @@ impl Clip {
         let pixels = surface.pixels.as_ref()?;
         let mut mask = Mask::new(pixels.width(), pixels.height())?;
         if let Some(path) = path.and_then(|path| trimmed(path, surface.width, surface.height)) {
-            mask.fill_path(&path, rule(even_odd), true, Transform::identity());
+            mask.fill_path(&fine(path), rule(even_odd), true, Transform::identity());
         }
         if let Some(around) = around {
             for (value, limit) in mask.data_mut().iter_mut().zip(around.0.data()) {
@@ -540,7 +540,7 @@ impl Surface {
         if let Some(shadow) = pen.shadow.filter(Shadow::shows) {
             draw_shadow(pixels, path, even_odd, pen, shadow);
         }
-        let Some(path) = trimmed(path, self.width, self.height) else { return };
+        let Some(path) = trimmed(path, self.width, self.height).map(fine) else { return };
         let clip = pen.clip.map(|clip| &*clip.0);
         let here = Transform::identity();
         if pen.blend.is_global() || blend::joint(pen.blend.0).is_some() {
@@ -894,6 +894,28 @@ mod tests {
         let bend = [OutlineCommand::Move(at), OutlineCommand::Line(at), OutlineCommand::Line([9.0, 5.0])];
         let drawn = outline(&bend, &line, IDENTITY).unwrap();
         assert!(contains(&drawn, false, [4.0, 5.0]) && contains(&drawn, false, [8.0, 5.0]));
+    }
+
+    #[test]
+    fn long_curves_are_exact() {
+        // The upper left quarter of an ellipse around [50, 25], whose edge is
+        // only just outside of the first pixel.
+        let reach = 0.552_284_8;
+        let (across, down) = (112.0, 28.0);
+        let commands = [
+            OutlineCommand::Move([50.0, 25.0]),
+            OutlineCommand::Line([50.0 - across, 25.0]),
+            OutlineCommand::Cubic(
+                [50.0 - across, 25.0 - down * reach],
+                [50.0 - across * reach, 25.0 - down],
+                [50.0, 25.0 - down],
+            ),
+            OutlineCommand::Close,
+        ];
+        let mut surface = Surface::new(50, 25);
+        surface.fill(&filled(&commands).unwrap(), false, &pen(&Ink::Color(RED)));
+        assert_eq!(surface.read(0, 0, 1, 1), [255, 0, 0, 255]);
+        assert_eq!(surface.read(49, 24, 1, 1), [255, 0, 0, 255]);
     }
 
     #[test]

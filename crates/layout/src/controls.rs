@@ -44,8 +44,15 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         }
         let mut text = document.control_value(node);
         if text.is_empty() {
-            let placeholder = element.attr("placeholder").filter(|text| !text.is_empty());
-            let text = placeholder.map_or_else(|| EMPTY.into(), str::to_owned);
+            text = element.attr("placeholder").unwrap_or_default().to_owned();
+            if text.contains('\r') && element.name == "textarea" {
+                text = text.replace("\r\n", "\n").replace('\r', "\n");
+            } else if element.name != "textarea" {
+                text.retain(|c| !matches!(c, '\n' | '\r'));
+            }
+            if text.is_empty() {
+                text.push(EMPTY);
+            }
             return Some(ControlText { text, is_placeholder: true });
         }
         if element.name == "textarea" {

@@ -47,6 +47,14 @@ fn find(document: &Document, id: &str) -> NodeId {
     document.element_by_id(document.root(), id).expect("no element with that id")
 }
 
+#[test]
+fn popovers_are_groups_once_they_show() {
+    let role = |html: &str| about("", html).0;
+    assert_eq!(role("<div id=t popover>a</div>"), Role::None);
+    assert_eq!(role("<div id=t popover style='display:block'>a</div>"), Role::Group);
+    assert_eq!(role("<nav id=t popover>a</nav>"), Role::Navigation);
+}
+
 /// The role and the name of `#t`.
 fn about(css: &str, html: &str) -> (Role, String) {
     let document = spook_html::parse(html);

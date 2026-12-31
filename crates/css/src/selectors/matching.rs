@@ -718,8 +718,11 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         }
         State::ReadWrite => is_read_write(),
         State::ReadOnly => !is_read_write(),
-        State::Required => is_one(&["input", "select", "textarea"]) && element.attr("required").is_some(),
-        State::Optional => is_one(&["input", "select", "textarea"]) && element.attr("required").is_none(),
+        State::Required | State::Optional => {
+            let is_required =
+                || element.attr("required").is_some() && spook_dom::forms::can_be_required(element);
+            is_one(&["input", "select", "textarea"]) && is_required() == (state == State::Required)
+        }
         State::Valid | State::Invalid | State::UserValid | State::UserInvalid => {
             if !is_html || !(element.can_be_disabled() || element.is_html("form")) {
                 return false;

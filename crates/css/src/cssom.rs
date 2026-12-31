@@ -23,7 +23,7 @@ pub use parts::{find_sided, join_sides, join_values, part_names, remove_declarat
 pub(crate) use rules::declared_namespaces;
 pub use rules::{
     FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text,
-    feature_families_text, function_declaration_texts, function_text, function_value_text, import_text,
+    feature_families_text, function_declaration_texts, function_text, function_value_text, import_text, import_with_media,
     inner_rule_text, keyframe_selector_text, namespace_rules, namespace_text, navigation_types_of,
     page_selector_text, rule_text, rule_text_with, rule_texts, scope_text, selector_text, unquoted,
     write_declarations, write_rule,

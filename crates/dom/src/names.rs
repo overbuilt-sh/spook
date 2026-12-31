@@ -218,10 +218,14 @@ impl Document {
 
     /// The first element below a node with this id.
     pub fn element_by_id(&self, scope: NodeId, id: &str) -> Option<NodeId> {
-        let named = self.elements_named(scope, id);
-        named
-            .into_iter()
-            .find(|node| self.element(*node).is_some_and(|element| element.attr("id") == Some(id)))
+        // An empty one is none, and neither are those of other namespaces.
+        if id.is_empty() {
+            return None;
+        }
+        let has_id = |element: &Element| {
+            element.attributes.iter().any(|a| a.name == "id" && a.namespace.is_none() && a.value == id)
+        };
+        self.elements_named(scope, id).into_iter().find(|node| self.element(*node).is_some_and(has_id))
     }
 }
 

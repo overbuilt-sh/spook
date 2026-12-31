@@ -475,7 +475,9 @@ impl Builder<'_> {
         let shown = self.document.element(id).and_then(replacement_text);
         let ControlText { text, is_placeholder } = shown.or_else(|| control_text(self.document, id))?;
         let part = style.parts.as_ref().and_then(|parts| parts.placeholder.as_ref());
-        let style = match part.filter(|_| is_placeholder) {
+        // Without a placeholder there is still the line where the text begins.
+        let is_line = text.chars().eq([EMPTY]);
+        let style = match part.filter(|_| is_placeholder && !is_line) {
             Some(part) if part.opacity < 1.0 => {
                 let mut part = (**part).clone();
                 part.color.a = (f32::from(part.color.a) * part.opacity).round() as u8;

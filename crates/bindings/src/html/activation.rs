@@ -142,7 +142,8 @@ pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
     match element.name.as_str() {
         "a" => element.link().is_some(),
         "area" => element.is_html("area") && element.attr("href").is_some(),
-        "button" | "input" | "label" => element.namespace == spook_dom::Namespace::Html,
+        "input" => element.is_html("input") && element.input_type() != "hidden",
+        "button" | "label" => element.namespace == spook_dom::Namespace::Html,
         "summary" => focus::is_details_summary(&document, node),
         "audio" | "video" => element.attr("controls").is_some(),
         _ => false,
@@ -211,7 +212,9 @@ pub fn cancel(cx: &mut Cx, node: NodeId, undo: Undo) {
     }
 }
 
-pub fn run(cx: &mut Cx, node: NodeId, event: Value, undo: Option<Undo>) {
+/// `clicked` is what was clicked, which the event may not tell anymore if that is
+/// in a shadow tree.
+pub fn run(cx: &mut Cx, node: NodeId, clicked: Option<NodeId>, event: Value, undo: Option<Undo>) {
     let disabled = cx.world.document.borrow().is_disabled(node);
     if disabled {
         return;
@@ -222,12 +225,11 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value, undo: Option<Undo>) {
     }
     let is_user = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());
     let outer = cx.world.input.is_by_user.replace(is_user);
-    activate(cx, node, event, is_user);
+    activate(cx, node, clicked, event, is_user);
     cx.world.input.is_by_user.set(outer);
 }
 
-fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
-    let clicked = cx.state_of::<events::Event>(event).and_then(|e| cx.node_of(e.target.get()));
+fn activate(cx: &mut Cx, node: NodeId, clicked: Option<NodeId>, event: Value, is_user: bool) {
     match html_name(cx, node).as_str() {
         "a" | "area" | "" => {
             let beside = cx.world.input.beside.get().filter(|_| is_user);
@@ -276,7 +278,7 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
             let control = forms::labeled(&cx.world.document.borrow(), node);
             let Some(control) = control else { return };
             let is_inside =
-                clicked.is_some_and(|t| cx.world.document.borrow().is_inclusive_descendant(t, control));
+                clicked.is_some_and(|t| cx.world.document.borrow().is_shadow_including_ancestor(control, t));
             if !is_inside && !cx.world.document.borrow().is_disabled(control) {
                 let assisted =
                     is_user && cx.state_of::<events::Event>(event).is_some_and(|e| e.assistive_label.get());

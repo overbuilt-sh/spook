@@ -9,7 +9,8 @@ use crate::dom::{collection, element, mutation, node, shadow, token_list};
 use crate::embedder::Rect;
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
 use crate::webidl::Reflect::{
-    Bool, Clamped, Double, Enum, Long, NonNegative, NullableEnum, NullableStr, Positive, Str, ULong, Url,
+    Bool, Clamped, Double, EmptyStr, Enum, Long, NonNegative, NullableEnum, NullableStr, Positive, Str,
+    ULong, Url,
 };
 use crate::webidl::{self, Cx, Interface, interface};
 use spook_dom::forms::gauge::Gauge;
@@ -701,11 +702,34 @@ pub const AREA: Interface = html(
         Reflect("ping", "ping", Str),
         Reflect("rel", "rel", Str),
         REL_LIST,
+        Reflect("hreflang", "hreflang", Str),
+        Reflect("type", "type", Str),
         REFERRER_POLICY,
         Reflect("noHref", "nohref", Bool),
     ],
 )
 .mixins(&[LINK_ADDRESS, LINK_PARTS]);
+
+/// What `<link as>` can say that something is for:
+/// <https://html.spec.whatwg.org/multipage/semantics.html#dom-link-as>
+const DESTINATIONS: &[&str] = &[
+    "fetch",
+    "audio",
+    "document",
+    "embed",
+    "font",
+    "image",
+    "manifest",
+    "object",
+    "report",
+    "script",
+    "sharedworker",
+    "style",
+    "track",
+    "video",
+    "worker",
+    "xslt",
+];
 
 pub const LINK: Interface = html(
     "HTMLLinkElement",
@@ -714,7 +738,7 @@ pub const LINK: Interface = html(
         Reflect("href", "href", Url),
         CROSS_ORIGIN,
         Reflect("rel", "rel", Str),
-        Reflect("as", "as", Str),
+        Reflect("as", "as", Enum(DESTINATIONS, "", "")),
         REL_LIST,
         Reflect("media", "media", Str),
         Reflect("integrity", "integrity", Str),
@@ -861,7 +885,7 @@ pub const IMAGE: Interface = html(
         Reflect("hspace", "hspace", ULong(0)),
         Reflect("vspace", "vspace", ULong(0)),
         Reflect("longDesc", "longdesc", Url),
-        Reflect("border", "border", Str),
+        Reflect("border", "border", EmptyStr),
     ],
 )
 .factory("Image", factories::image);
@@ -953,8 +977,8 @@ pub const IFRAME: Interface = html(
         Reflect("scrolling", "scrolling", Str),
         Reflect("frameBorder", "frameborder", Str),
         Reflect("longDesc", "longdesc", Url),
-        Reflect("marginHeight", "marginheight", Str),
-        Reflect("marginWidth", "marginwidth", Str),
+        Reflect("marginHeight", "marginheight", EmptyStr),
+        Reflect("marginWidth", "marginwidth", EmptyStr),
     ],
 );
 
@@ -969,8 +993,8 @@ pub const FRAME: Interface = html(
         Reflect("noResize", "noresize", Bool),
         Get("contentDocument", navigable::content_document),
         Get("contentWindow", navigable::content_window),
-        Reflect("marginHeight", "marginheight", Str),
-        Reflect("marginWidth", "marginwidth", Str),
+        Reflect("marginHeight", "marginheight", EmptyStr),
+        Reflect("marginWidth", "marginwidth", EmptyStr),
     ],
 );
 
@@ -1012,7 +1036,7 @@ pub const OBJECT: Interface = html(
         Reflect("codeBase", "codebase", Url),
         Reflect("codeType", "codetype", Str),
         Reflect("useMap", "usemap", Str),
-        Reflect("border", "border", Str),
+        Reflect("border", "border", EmptyStr),
     ],
 )
 .mixins(&[forms::VALIDATION]);
@@ -1034,11 +1058,11 @@ pub const HEAD: Interface = html("HTMLHeadElement", &[]);
 pub const BODY: Interface = html(
     "HTMLBodyElement",
     &[
-        Reflect("text", "text", Str),
-        Reflect("link", "link", Str),
-        Reflect("vLink", "vlink", Str),
-        Reflect("aLink", "alink", Str),
-        Reflect("bgColor", "bgcolor", Str),
+        Reflect("text", "text", EmptyStr),
+        Reflect("link", "link", EmptyStr),
+        Reflect("vLink", "vlink", EmptyStr),
+        Reflect("aLink", "alink", EmptyStr),
+        Reflect("bgColor", "bgcolor", EmptyStr),
         Reflect("background", "background", Str),
     ],
 )
@@ -1139,8 +1163,28 @@ pub const HR: Interface = html(
 );
 pub const FONT: Interface = html(
     "HTMLFontElement",
-    &[Reflect("color", "color", Str), Reflect("face", "face", Str), Reflect("size", "size", Str)],
+    &[Reflect("color", "color", EmptyStr), Reflect("face", "face", Str), Reflect("size", "size", Str)],
 );
+/// How many times a `<marquee>` goes on, or -1 if it never ends:
+/// <https://html.spec.whatwg.org/multipage/obsolete.html#dom-marquee-loop>
+fn loop_count(cx: &mut Cx) -> JsResult<i32> {
+    let node = cx.this_node()?;
+    let count = mutation::attr(cx, node, "loop").and_then(|value| super::reflect::parse_integer(&value));
+    Ok(count.and_then(|n| i32::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(-1))
+}
+
+fn loops(cx: &mut Cx) -> JsResult {
+    Ok(loop_count(cx)?.into())
+}
+
+fn set_loops(cx: &mut Cx) -> JsResult {
+    let (node, new) = (cx.this_node()?, cx.long(0)?);
+    if (new > 0 || new == -1) && new != loop_count(cx)? {
+        mutation::set_attr(cx, node, "loop", &new.to_string());
+    }
+    Ok(Value::Undefined)
+}
+
 pub const MARQUEE: Interface = html(
     "HTMLMarqueeElement",
     &[
@@ -1150,6 +1194,9 @@ pub const MARQUEE: Interface = html(
         Reflect("height", "height", Str),
         Reflect("hspace", "hspace", ULong(0)),
         Reflect("trueSpeed", "truespeed", Bool),
+        Reflect("scrollAmount", "scrollamount", ULong(6)),
+        Reflect("scrollDelay", "scrolldelay", ULong(85)),
+        Attr("loop", loops, set_loops),
         Reflect("vspace", "vspace", ULong(0)),
         Reflect("width", "width", Str),
         Method("start", 0, |_| Ok(Value::Undefined)),
@@ -1402,9 +1449,9 @@ pub const TABLE: Interface = html(
         Reflect("rules", "rules", Str),
         Reflect("summary", "summary", Str),
         Reflect("width", "width", Str),
-        Reflect("bgColor", "bgcolor", Str),
-        Reflect("cellPadding", "cellpadding", Str),
-        Reflect("cellSpacing", "cellspacing", Str),
+        Reflect("bgColor", "bgcolor", EmptyStr),
+        Reflect("cellPadding", "cellpadding", EmptyStr),
+        Reflect("cellSpacing", "cellspacing", EmptyStr),
     ],
 );
 
@@ -1582,7 +1629,7 @@ pub const TABLE_ROW: Interface = html(
         Reflect("ch", "char", Str),
         Reflect("chOff", "charoff", Str),
         Reflect("vAlign", "valign", Str),
-        Reflect("bgColor", "bgcolor", Str),
+        Reflect("bgColor", "bgcolor", EmptyStr),
     ],
 );
 
@@ -1610,7 +1657,7 @@ pub const TABLE_CELL: Interface = html(
         Reflect("chOff", "charoff", Str),
         Reflect("noWrap", "nowrap", Bool),
         Reflect("vAlign", "valign", Str),
-        Reflect("bgColor", "bgcolor", Str),
+        Reflect("bgColor", "bgcolor", EmptyStr),
     ],
 );
 
@@ -1743,6 +1790,8 @@ pub const LABEL: Interface = html(
 );
 
 const LABELS: Member = Get("labels", forms::labels);
+const AUTOCOMPLETE: Member =
+    Attr("autocomplete", forms::autocomplete, |cx| super::reflect::set(cx, "autocomplete", Str));
 const FORM_OWNER: Member = Get("form", forms::form);
 const DISABLED: Member = Reflect("disabled", "disabled", Bool);
 const NAME: Member = Reflect("name", "name", Str);
@@ -1753,7 +1802,7 @@ pub const INPUT: Interface = html(
         Reflect("accept", "accept", Str),
         ALIGN,
         Reflect("alt", "alt", Str),
-        Reflect("autocomplete", "autocomplete", Str),
+        AUTOCOMPLETE,
         Reflect("defaultChecked", "checked", Bool),
         Attr(
             "checked",
@@ -1837,7 +1886,7 @@ pub const INPUT: Interface = html(
 pub const TEXT_AREA: Interface = html(
     "HTMLTextAreaElement",
     &[
-        Reflect("autocomplete", "autocomplete", Str),
+        AUTOCOMPLETE,
         Reflect("cols", "cols", Positive(20)),
         Reflect("dirName", "dirname", Str),
         DISABLED,
@@ -1881,7 +1930,7 @@ pub const BUTTON: Interface = html(
 pub const SELECT: Interface = html(
     "HTMLSelectElement",
     &[
-        Reflect("autocomplete", "autocomplete", Str),
+        AUTOCOMPLETE,
         DISABLED,
         FORM_OWNER,
         Reflect("multiple", "multiple", Bool),
@@ -2070,8 +2119,21 @@ macro_rules! gauge {
     };
 }
 
-pub const PROGRESS: Interface = html("HTMLProgressElement", gauge!("value", "max"))
-    .mixins(&[&[Get("position", |cx| Ok(gauge(cx, "position")?.into()))]]);
+pub const PROGRESS: Interface = html("HTMLProgressElement", gauge!("value")).mixins(&[&[
+    Attr("max", |cx| Ok(gauge(cx, "max")?.into()), set_progress_max),
+    Get("position", |cx| Ok(gauge(cx, "position")?.into())),
+]]);
+
+/// Only takes positive numbers.
+fn set_progress_max(cx: &mut Cx) -> JsResult {
+    let (node, max) = (cx.this_node()?, cx.double(0)?);
+    if max > 0.0 {
+        let text = cx.text(max.into())?;
+        mutation::set_attr(cx, node, "max", &text);
+    }
+    Ok(Value::Undefined)
+}
+
 pub const METER: Interface =
     html("HTMLMeterElement", gauge!("value", "min", "max", "low", "high", "optimum"));
 

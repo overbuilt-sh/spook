@@ -1018,6 +1018,8 @@ impl World {
                 |why| self.embedder.console("error", &format!("A script was stopped because {why}{place}"));
             if self.is_late() {
                 self.window_of(realm).stops.update(|count| count + 1);
+                // The page around does not wait for a frame that has to stop.
+                self.embedder.wake_after(Duration::ZERO);
                 tell("it took too long");
             } else if ran_out {
                 tell("the page uses too much memory");

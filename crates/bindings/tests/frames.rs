@@ -1550,6 +1550,25 @@ fn pages_wait_for_the_script_addresses_that_they_send_frames_to() {
 }
 
 #[test]
+fn what_a_frame_waits_for_does_not_depend_on_who_is_gone_by_then() {
+    // The document that the form is sent to makes way for another one before.
+    let markup = "<form id=s target=f action=other.html></form><script>var log = []; onload = () => log.push('page')</script>
+        <iframe name=f srcdoc=one onload=\"log.push('frame');
+            if (log.length == 1) { this.srcdoc = 'two'; s.submit() }\"></iframe>";
+    let mut page = Page::new(markup, &[("other.html", "other")]);
+    page.settle();
+    assert_eq!(page.log(), "");
+    assert_eq!(page.eval("frames[0].document.body.textContent"), "other");
+    assert_eq!(page.eval("[log[0], log.at(-1), document.readyState].join()"), "frame,page,complete");
+    // The script that writes markup is in a frame that is removed.
+    let markup = "<script>var log = []; onload = () => log.push('page')</script><iframe id=e></iframe>
+        <iframe id=h srcdoc=\"<script>onload = () => { parent.e.srcdoc = 'new'; parent.h.remove() }</script>\"></iframe>";
+    let mut page = Page::new(markup, &[]);
+    page.settle();
+    assert_eq!(page.eval("frames[0].document.body.textContent + log.join()"), "newpage");
+}
+
+#[test]
 fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
     // The test server tells every document the whole address, as policies are for
     // the network to apply. Asking again would give each of them something else.

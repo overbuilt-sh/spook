@@ -4519,6 +4519,17 @@ impl Embedder for View {
 
     fn scroll_size(&self, node: NodeId) -> [f64; 2] {
         let laid = self.laid_unseen(node, true).unwrap_or_else(|| self.settled());
+        // One line does not scroll for the sake of its placeholder.
+        let is_still = {
+            let document = self.document.borrow();
+            document.element(node).is_some_and(|element| element.is_html("input"))
+                && spook_layout::control_text(&document, node).is_some_and(|shown| shown.is_placeholder)
+        };
+        if is_still && let Some(fragment) = laid.find(&self.document.borrow(), node) {
+            let (rect, border) = (fragment.rect, fragment.border);
+            let inside = [rect.width - border.left - border.right, rect.height - border.top - border.bottom];
+            return inside.map(f64::from);
+        }
         if let Some((_, scroller)) = laid.movers.of_node(node) {
             let [across, down] = scroller.range.map(|[least, most]| most - least);
             return [scroller.port.width + across, scroller.port.height + down].map(f64::from);

@@ -97,6 +97,38 @@ fn buttons_open_popovers_that_they_are_or_whose_label_they_show() {
 }
 
 #[test]
+fn clicks_in_a_popover_do_not_reach_the_button_around_it() {
+    // The popover of the button has the name of the element around the tree, too.
+    let mut page = page("<div id=p></div>");
+    let log = page.run(
+        "const root = p.attachShadow({mode:'open'});
+         root.innerHTML = '<button popovertarget=p><div id=p popover><span>text</span></div></button>';
+         const [button, popover, span] = ['button', 'div', 'span'].map(name => root.querySelector(name));
+         for (const node of [button, span, popover, button]) {
+             node.click(); console.log(popover.matches(':popover-open'));
+         }",
+    );
+    assert_eq!(log, "true\ntrue\ntrue\nfalse");
+}
+
+#[test]
+fn buttons_that_reset_or_submit_a_form_open_no_popover() {
+    let mut page = page(
+        "<div id=p popover></div><form id=f><input type=reset popovertarget=p>
+         <button type=reset popovertarget=p></button><input type=button popovertarget=p></form>
+         <input type=reset form=f popovertarget=p><input type=reset popovertarget=p>",
+    );
+    let log = page.run(
+        "let resets = 0; f.onreset = () => resets++;
+         for (const button of document.querySelectorAll('input, button')) {
+             button.click(); console.log(resets, p.matches(':popover-open'));
+             if (p.matches(':popover-open')) p.hidePopover();
+         }",
+    );
+    assert_eq!(log, "1 false\n2 false\n2 true\n3 false\n3 true");
+}
+
+#[test]
 fn label_click_uses_the_original_path_and_the_current_association() {
     let mut page = page("<div id=host></div>");
     let log = page.run(
@@ -2906,4 +2938,39 @@ fn scripts_see_the_functions_of_a_style_sheet() {
          [{\"name\":\"--a\",\"type\":\"<length>\",\"defaultValue\":\"1px\"},{\"name\":\"--b\",\"type\":\"*\"}]\n\
          true true --x,result\ntrue 3\n4 2 --x: 1; result: 4;\n--z: 1; result: 6;\n3 7\nSyntaxError"
     );
+}
+
+#[test]
+fn documents_and_old_elements_have_their_obsolete_members() {
+    let mut page = page("<body text=red><marquee id=m loop=x scrollamount=-1></marquee><link id=l as=FONT>");
+    page.run(
+        "const body = document.body; const said = [document.fgColor, document.bgColor];
+         document.bgColor = 'blue'; document.linkColor = undefined; document.fgColor = null;
+         said.push(body.bgColor, body.link, `[${body.getAttribute('text')}]`);
+         body.remove(); document.vlinkColor = 'red'; said.push(document.bgColor, body.hasAttribute('vlink'));
+         document.documentElement.append(body);
+         said.push(document.clear(), document.captureEvents(), document.releaseEvents());
+         said.push(external.AddSearchProvider(), external.IsSearchProviderInstalled());
+         globalThis.said = said.map(String).join();",
+    );
+    let nothing = ["undefined"; 5].join(",");
+    assert_eq!(page.eval("globalThis.said"), format!("red,,blue,undefined,[],,false,{nothing}"));
+    assert_eq!(page.eval("[m.loop, m.scrollAmount, m.scrollDelay]"), "-1,6,85");
+    let set = "[0, 3, -5, -1].map(n => { m.loop = n; return m.getAttribute('loop') })";
+    assert_eq!(page.eval(set), "x,3,3,-1");
+    let null = "['bgColor', 'cellPadding', 'width'].map(name => {
+        const table = document.createElement('table'); table[name] = null; return table[name] })";
+    assert_eq!(page.eval(null), ",,null");
+    assert_eq!(page.eval("[l.as, (l.as = 'nothing', l.as), l.getAttribute('as')]"), "font,,nothing");
+}
+
+#[test]
+fn the_default_tab_index_goes_by_the_kind_of_element() {
+    let mut page = page("");
+    let index = "['object', 'frame', 'iframe', 'input', 'a', 'embed', 'div'].map(name =>
+        document.createElement(name).tabIndex)";
+    assert_eq!(page.eval(index), "0,0,0,0,0,-1,-1");
+    let editable = "(() => { const e = document.createElement('div'); e.contentEditable = 'true';
+        const before = e.tabIndex; e.tabIndex = 0; return [before, e.tabIndex] })()";
+    assert_eq!(page.eval(editable), "-1,0");
 }

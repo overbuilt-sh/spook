@@ -555,7 +555,7 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         let entry = navigable.entries.all.borrow()[place].clone();
         if entry.document == window.serial {
             // Going back or forward takes the place of what was on its way.
-            navigable::cancel(cx, &navigable);
+            navigable::call_off(cx, &navigable);
             let from = navigable.entries.current();
             navigable.entries.at.set(place);
             cx.in_realm(window.realm, |cx| history::traversed(cx, &entry, from.as_ref()));

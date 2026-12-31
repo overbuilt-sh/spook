@@ -1315,7 +1315,7 @@ pub const WINDOW: Interface = interface("Window")
         Method("blur", 0, |_| Ok(Value::Undefined)),
         Method("captureEvents", 0, |_| Ok(Value::Undefined)),
         Method("releaseEvents", 0, |_| Ok(Value::Undefined)),
-        Get("external", |cx| cx.cached("external", |cx| Ok(cx.vm.new_object().into()))),
+        Get("external", |cx| cx.cached("external", |cx| cx.create("External", External))),
         replaceable!("locationbar", |cx| bar(cx, "locationbar")),
         replaceable!("menubar", |cx| bar(cx, "menubar")),
         replaceable!("personalbar", |cx| bar(cx, "personalbar")),
@@ -1324,6 +1324,16 @@ pub const WINDOW: Interface = interface("Window")
         replaceable!("toolbar", |cx| bar(cx, "toolbar")),
     ])
     .mixins(&[SHARED, handlers::GLOBAL_HANDLERS, handlers::WINDOW_HANDLERS]);
+
+/// <https://html.spec.whatwg.org/multipage/obsolete.html#external>
+struct External;
+
+impl webidl::State for External {}
+
+pub const EXTERNAL: Interface = interface("External").members(&[
+    Method("AddSearchProvider", 0, |_| Ok(Value::Undefined)),
+    Method("IsSearchProviderInstalled", 0, |_| Ok(Value::Undefined)),
+]);
 
 /// A part of the browser around a window:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#barprop>
