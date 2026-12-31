@@ -2442,6 +2442,37 @@ fn nobody_sees_the_styles_in_the_head_without_what_they_import() {
     }
 }
 
+/// A document in another one waits like that as well, but not for ever.
+#[test]
+fn nobody_sees_a_frame_without_the_styles_in_its_head() {
+    let place = "f.style = 'position: fixed; inset: 0; border: 0; width: 100%; height: 100%';";
+    let markup = |sheet: &str| {
+        let own = "<style>body { background: red; transition: background-color 100s }</style>";
+        format!("<!doctype html>{own}<link rel=stylesheet href={sheet}><body><p>text</p>").leak()
+    };
+    let server = serve("");
+    let mut page = with_frame(&server, "/", place);
+    server.page.send(markup("/slow.css")).unwrap();
+    server.page.send("").unwrap();
+    let mut has_flashed = false;
+    page.run_until(Duration::from_secs(5), &mut |page| {
+        has_flashed |= shows(page, [255, 0, 0]);
+        shows(page, [0, 255, 0])
+    });
+    assert!(!has_flashed);
+    assert!(shows(&mut page, [0, 255, 0]));
+    assert_eq!(run(&mut page, "f.contentDocument.getAnimations().length"), "0");
+
+    let server = serve("");
+    let mut page = with_frame(&server, "/", place);
+    server.page.send(markup("/never.css")).unwrap();
+    server.page.send("").unwrap();
+    page.run_until(Duration::from_secs(2), &mut |page| shows(page, [255, 0, 0]));
+    assert!(!shows(&mut page, [255, 0, 0]));
+    page.run_until(Duration::from_secs(10), &mut |page| shows(page, [255, 0, 0]));
+    assert!(shows(&mut page, [255, 0, 0]));
+}
+
 #[test]
 fn imports_that_are_missing_hold_nothing_back() {
     let server = serve("");
