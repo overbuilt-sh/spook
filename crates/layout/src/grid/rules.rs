@@ -3,6 +3,9 @@ use super::{Grid, Lanes};
 use crate::gaps::Decorations;
 use std::ops::Range;
 
+/// How many cells a grid without items can have for its rules to look at each.
+const MANY_CELLS: usize = 10_000;
+
 fn mirror([a, b]: [f32; 2], width: f32) -> [f32; 2] {
     [width - b, width - a]
 }
@@ -29,7 +32,10 @@ pub(super) fn grid(decorations: &mut Decorations, grid: &Grid, axes: [&Lanes; 2]
         let visible: Vec<_> = (0..count).filter(|&i| !hidden[i]).collect();
         let mut cuts = Vec::new();
         let mut occupied = vec![0u8; n];
-        let check = matches!(rule.visibility, "around" | "between");
+        // Lines go through a grid that has far more cells than items, instead of
+        // ending at each of them.
+        let is_whole = count * n > MANY_CELLS + 100 * grid.items.len();
+        let check = !is_whole && matches!(rule.visibility, "around" | "between");
         for (i, pair) in visible.windows(2).enumerate() {
             let (a, b) = (pair[0], pair[1]);
             let mut center = (tracks.end(a + 1) + tracks.tracks[b][0]) / 2.;
@@ -64,7 +70,7 @@ pub(super) fn grid(decorations: &mut Decorations, grid: &Grid, axes: [&Lanes; 2]
                     }
                 }
             }
-            if rule.breaks == "intersection" {
+            if rule.breaks == "intersection" && !is_whole {
                 cuts.extend((1..n).map(|j| [cross.end(j), cross.tracks[j][0]]));
             }
             if rtl {
