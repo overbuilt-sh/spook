@@ -3721,7 +3721,9 @@ fn scripts_register_custom_properties() {
         @keyframes k { to { --r: 11 } }
         p { --l: 2em; font-size: 10px; transition: --l 1s linear; opacity: var(--r) }
         p.on { --l: 4em } b { animation: k 100s linear; order: var(--r) }
-        </style><p id=p>a</p><b id=b>b</b><script>
+        @keyframes from { from { --r: revert-rule } to { --r: 11 } }
+        i { --r: 5; animation: from 100s linear }
+        </style><p id=p>a</p><b id=b>b</b><i id=i>i</i><script>
         const get = (e, name) => getComputedStyle(e).getPropertyValue(name);
         const error = own => { try { CSS.registerProperty(own); return '-' } catch (e) { return e.name } };
         </script>",
@@ -3747,6 +3749,7 @@ fn scripts_register_custom_properties() {
             "25px"),
         ("t.transitionProperty + t.effect.getKeyframes().map(f => f['--l'])", "--l20px,40px"),
         ("k = b.getAnimations()[0]; k.pause(); k.currentTime = 50000; get(b, '--r') + get(b, 'order')", "66"),
+        ("k = i.getAnimations()[0]; k.pause(); k.currentTime = 50000; get(i, '--r')", "8"),
         ("r = document.styleSheets[0].cssRules[0]; [r.constructor.name, r.name, r.syntax, r.inherits, r.initialValue].join()",
             "CSSPropertyRule,--r,<number>,false,1"),
     ] {

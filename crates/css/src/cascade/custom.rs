@@ -5,8 +5,10 @@ use super::calls::{Path, address};
 pub use super::custom_map::{CustomProperties, Tokens};
 use super::custom_map::{Values, note};
 use super::effects::{Move, Overlay, Side};
+use super::engine::Key;
 use super::functions::{Facts, Properties, has_counts, has_references, is_own, substitute, with_counts};
 use super::presentation::with_units;
+use super::rollback;
 use crate::hash::FastMap;
 use crate::syntax::container::Numeric;
 use crate::syntax::function::Function;
@@ -30,6 +32,9 @@ use std::rc::Rc;
 pub struct Ground<'a> {
     /// In ascending order of precedence.
     pub declarations: &'a [&'a Declaration],
+    /// The same with those that others went back from, and where they are from.
+    pub given: &'a [&'a Declaration],
+    pub keys: &'a [(Key, &'a Declaration)],
     pub parent: &'a ComputedStyle,
     pub is_root: bool,
     /// The style that some of the declarations make.
@@ -213,18 +218,24 @@ impl<'a> Resolver<'a> {
         value: &Value,
         has_attributes: &mut bool,
     ) -> Option<Tokens> {
-        let Value::Tokens(tokens) = value else { return self.word(name, value) };
         let unset = || typed.and_then(|_| self.around.get(name).cloned());
-        let mut tokens = tokens.clone();
-        if has_references(&tokens) {
-            self.from = value;
-            let Some((replaced, has)) = substitute(name, &tokens, self) else { return unset() };
-            *has_attributes |= has;
-            if let Some(word) = wide_keyword(Cursor::new(&replaced)) {
-                return self.word(name, &word);
+        let mut value = value;
+        let mut words = Vec::new();
+        let tokens = loop {
+            let Value::Tokens(tokens) = value else { return self.word(name, value) };
+            if !has_references(tokens) {
+                break tokens.clone();
             }
-            tokens = replaced.into();
-        }
+            self.from = value;
+            let Some((replaced, has)) = substitute(name, tokens, self) else { return unset() };
+            *has_attributes |= has;
+            let Some(word) = wide_keyword(Cursor::new(&replaced)) else { break replaced.into() };
+            words.push((word, std::ptr::from_ref(value)));
+            match rollback::weaker(self.ground.given, self.ground.keys, name, &words) {
+                Some(weaker) => value = weaker,
+                None => return words.last().and_then(|(word, _)| self.word(name, word)),
+            }
+        };
         match typed {
             Some(typed) => self.computed(typed, &tokens).or_else(unset),
             None => Some(tokens),
@@ -353,6 +364,10 @@ impl<'a> Resolver<'a> {
             Side::Known(style) => {
                 *has_attributes |= style.custom.is_from_attribute(&moved.name);
                 style.custom.get(&moved.name).cloned()
+            }
+            // An animation is in no layer, so that these go back to what is there without it.
+            Side::Declared(value, _) if matches!(**value, Value::RevertLayer | Value::RevertRule) => {
+                under.clone()
             }
             Side::Declared(value, _) => self.value(&moved.name, typed, value, has_attributes),
         };

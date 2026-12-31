@@ -1365,6 +1365,8 @@ impl ComputedStyle {
         let outer = &parent.custom;
         let ground = custom::Ground {
             declarations,
+            given,
+            keys,
             parent,
             is_root: root.is_none(),
             style: &|declarations| {
