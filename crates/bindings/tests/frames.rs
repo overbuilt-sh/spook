@@ -436,9 +436,14 @@ fn documents_that_are_opened_take_the_address_of_who_did_it() {
         const w = f.contentWindow, own = w.document; own.open(); own.write('<p>text'); own.close();
         w.history.replaceState(null, '', '/other');
         const gone = document.body.appendChild(document.createElement('iframe')), old = gone.contentDocument;
-        gone.remove(); old.open(); document.open(); document.close();
-        console.log(own.URL, own.baseURI, w.location.pathname, old.URL, location.hash)";
-    assert_eq!(page.run(source), "https://example.org/other https://example.org/other /other about:blank #x");
+        gone.remove(); old.open();
+        console.log(own.URL, own.baseURI, w.location.pathname, old.URL);
+        // This takes the frame out, whose location then has no address anymore.
+        document.open(); document.close(); console.log(own.URL, w.location.href, location.hash)";
+    assert_eq!(
+        page.run(source),
+        "https://example.org/other https://example.org/other /other about:blank\nhttps://example.org/other about:blank #x"
+    );
 }
 
 #[test]
