@@ -151,6 +151,16 @@ impl Laid {
         self.locate(document, node).map(|(fragment, ..)| fragment)
     }
 
+    /// Whether an element does not show because its box, or one around it, is not
+    /// next to its anchor: <https://drafts.csswg.org/css-anchor-position-1/#position-visibility>
+    pub fn hides(&self, document: &Document, node: NodeId) -> bool {
+        self.movers.hides_any()
+            && document
+                .flat_ancestors(node)
+                .filter_map(|node| self.find(document, node))
+                .any(|fragment| self.movers.hides(fragment))
+    }
+
     /// The box of an element, the way from its corner to the page before
     /// anything scrolls, and what moves it.
     pub fn locate(&self, document: &Document, node: NodeId) -> Option<(&Fragment, [f32; 6], Link)> {

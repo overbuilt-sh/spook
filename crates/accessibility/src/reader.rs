@@ -16,6 +16,12 @@ pub trait Host {
     /// disabled.
     fn takes_focus(&self, node: NodeId) -> bool;
 
+    /// Whether nothing of an element shows because of where it is, whatever its
+    /// style says about what is in it.
+    fn hides(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// The elements that an attribute names, or that a script gave for it.
     /// `None` if there is no such attribute.
     fn linked(&self, node: NodeId, attribute: &str) -> Option<Vec<NodeId>>;
@@ -173,6 +179,7 @@ impl<'a> Reader<'a> {
     pub(crate) fn showing(&self, node: NodeId) -> Showing {
         let Some(element) = self.element(node) else { return Showing::Yes };
         if self.has_no_box(node)
+            || self.source.host.hides(node)
             || element.attr("aria-hidden").is_some_and(|v| v.eq_ignore_ascii_case("true"))
         {
             return Showing::No;

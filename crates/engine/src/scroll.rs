@@ -738,6 +738,11 @@ impl Tree {
         self.hiding.hides(fragment)
     }
 
+    /// Whether that holds for any box.
+    pub fn hides_any(&self) -> bool {
+        self.hiding.hides_any()
+    }
+
     /// Where everything belongs, in the order of [`Self::movers`].
     pub fn shifts(&self, page: [f32; 2], offsets: &mut Offsets) -> Vec<[f32; 2]> {
         self.shifts_with_groups(page, offsets, None)

@@ -3799,6 +3799,11 @@ impl Embedder for View {
         [number, self.scrolls.get() + self.turning.borrow().count]
     }
 
+    fn hides(&self, node: NodeId) -> bool {
+        let laid = self.laid();
+        laid.hides(&self.document.borrow(), node)
+    }
+
     fn scroll_regions(&self) -> Vec<NodeId> {
         self.laid()
             .movers

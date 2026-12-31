@@ -55,6 +55,11 @@ impl Host for Surroundings<'_> {
             || self.laid.movers.of_node(node).is_some_and(|(_, region)| region.allows_user_scroll())
     }
 
+    fn hides(&self, node: NodeId) -> bool {
+        self.laid.movers.hides_any()
+            && self.laid.find(self.document, node).is_some_and(|fragment| self.laid.movers.hides(fragment))
+    }
+
     fn linked(&self, node: NodeId, attribute: &str) -> Option<Vec<NodeId>> {
         if let Some(world) = self.world {
             return linked_elements(world, node, attribute);
