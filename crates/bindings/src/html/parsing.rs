@@ -116,12 +116,12 @@ fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
 /// Parses markup as it would be inside of an element:
 /// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-parsing-algorithm-steps>
 pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool) -> JsResult<NodeId> {
-    parse_for(cx, context, context, markup, shadow_roots)
+    parse_within(cx, context, context, markup, shadow_roots)
 }
 
 /// The same for what goes into a `holder`, which is a shadow root if it is not
 /// the context itself. The custom elements are those that this knows.
-fn parse_for(
+fn parse_within(
     cx: &mut Cx,
     context: NodeId,
     holder: NodeId,
@@ -312,7 +312,7 @@ pub const SHADOW_MARKUP: &[Member] = &[
 
 fn set_shadow(cx: &mut Cx, root: NodeId, markup: &str, shadow_roots: bool) -> JsResult {
     let host = crate::dom::shadow::host_of(&cx.world.document.borrow(), root).unwrap_or(root);
-    let fragment = parse_for(cx, host, root, markup, shadow_roots)?;
+    let fragment = parse_within(cx, host, root, markup, shadow_roots)?;
     mutation::replace_all(cx, root, Some(fragment));
     Ok(Value::Undefined)
 }
