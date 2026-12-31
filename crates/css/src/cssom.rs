@@ -37,7 +37,7 @@ use crate::values::emphasis::{self, Style as EmphasisStyle};
 use crate::values::font::FeatureGroup;
 use crate::values::font::Smoothing;
 use crate::values::grid::GridLine;
-use crate::values::image::{Image, ObjectFit};
+use crate::values::image::{Image, ImageSet, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
 use crate::values::position_try;
@@ -888,7 +888,16 @@ fn image(image: &Image<LengthPercentage>) -> String {
         Image::None => "none".to_owned(),
         Image::Url(address) => url_text(address),
         Image::Gradient(gradient) => gradients::text(gradient),
+        Image::Set(set) => image_set(set),
     }
+}
+
+fn image_set(set: &ImageSet<LengthPercentage>) -> String {
+    let options = list(&set.options, |option| {
+        let kind = option.kind.as_ref().map(|kind| format!(" type({})", quoted(kind)));
+        format!("{} {}dppx{}", image(&option.image), number(option.density), kind.unwrap_or_default())
+    });
+    format!("image-set({options})")
 }
 
 fn shadows(shadows: Option<&[Shadow]>, own: Color, is_text: bool) -> String {
@@ -1342,7 +1351,14 @@ impl ComputedStyle {
             },
             "list-style-type" => generated::list_style(&self.list_style),
             "list-style-position" => on(self.list_inside, "inside", "outside"),
-            "list-style-image" => self.list_image.as_ref().map_or_else(|| word("none"), |a| url_text(a)),
+            "list-style-image" => match self.list_image.as_deref() {
+                None => word("none"),
+                // Known gap: the others of a set are missing.
+                Some(address) => match link::density(address) {
+                    1.0 => url_text(address),
+                    density => format!("image-set({} {}dppx)", url_text(address), number(density)),
+                },
+            },
             "border-collapse" => on(table.collapse, "collapse", "separate"),
             "border-spacing" => two(px(table.spacing[0]), px(table.spacing[1])),
             "caption-side" => on(table.caption_bottom, "bottom", "top"),

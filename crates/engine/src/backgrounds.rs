@@ -72,7 +72,7 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
         Picture::Address(address) => pictures(Picture::Shared(address, true)),
         picture => pictures(picture),
     };
-    if let image::Image::Url(address) = image
+    if let image::Image::Url(address) = image.shown()
         && let Image::Bitmap(bitmap) = shared(Picture::Address(address))?
     {
         return Some(sampled(&bitmap.pixels(), picture).into());
@@ -195,7 +195,7 @@ pub fn layer(
             Some(picture) => Some(picture),
             None => return,
         },
-        image::Image::Gradient(_) => None,
+        image::Image::Gradient(_) | image::Image::Set(_) => None,
     };
     let natural = picture.as_ref().map(Image::natural_size).unwrap_or_default().zoomed(style.scale);
     let area = [origin.width, origin.height];

@@ -642,7 +642,8 @@ impl Builder<'_> {
                 ratio: natural.ratio.filter(|_| !containment.width),
             }
         };
-        if let Some([ContentItem::Image(address)]) = style.generated.content.as_ref().map(|c| &*c.items)
+        if let Some([item]) = style.generated.content.as_ref().map(|c| &*c.items)
+            && let Some(address) = item.picture()
             && let Some(natural) = self.boxes.picture(
                 self.pictures,
                 self.document,
@@ -671,13 +672,13 @@ impl Builder<'_> {
         let document = self.document;
         // Whoever has these loads them now, even if nothing of the box shows yet.
         for image in &style.background.images {
-            if let Image::Url(address) = image {
+            if let Image::Url(address) = image.shown() {
                 (self.pictures)(Picture::of_style(address, style.turns_pictures()));
             }
         }
         for image in style.mask.iter().flat_map(|mask| &mask.images) {
             // Others can be elements of the page or of documents.
-            if let Image::Url(address) = image
+            if let Image::Url(address) = image.shown()
                 && !address.contains('#')
             {
                 (self.pictures)(Picture::Shared(address, style.turns_pictures()));
@@ -996,8 +997,8 @@ impl Builder<'_> {
         let mut whole = String::new();
         for item in &content.items {
             let text = match item {
-                ContentItem::Image(address) => {
-                    if let Some(node) = self.picture(id, address, style) {
+                ContentItem::Image(_) | ContentItem::Set(_) => {
+                    if let Some(node) = item.picture().and_then(|address| self.picture(id, address, style)) {
                         self.text(&std::mem::take(&mut whole), (id, None), style, items);
                         self.letter = None;
                         items.push(Item::Inline(InlineItem::Atomic(node.into())));

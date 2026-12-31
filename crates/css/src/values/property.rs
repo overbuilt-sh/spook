@@ -2880,7 +2880,18 @@ fn list_position(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn list_image(cursor: &mut Cursor) -> Option<Value> {
-    keyword(cursor, &[("none", Value::Url(None))]).or_else(|| Some(Value::Url(Some(content::url(cursor)?))))
+    if let Some(value) = keyword(cursor, &[("none", Value::Url(None))]) {
+        return Some(value);
+    }
+    let mut ahead = *cursor;
+    let address = match image::image(&mut ahead)? {
+        Image::Url(address) => Some(address),
+        // Known gap: gradients in it do not show.
+        Image::Set(set) => set.address().cloned(),
+        Image::None | Image::Gradient(_) => return None,
+    };
+    *cursor = ahead;
+    Some(Value::Url(address))
 }
 
 fn list_style_shorthand(mut cursor: Cursor) -> Parsed {

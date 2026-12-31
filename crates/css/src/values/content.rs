@@ -2,9 +2,10 @@
 //! <https://drafts.csswg.org/css-lists/#auto-numbering>
 
 use super::counter_style::custom_ident;
+use super::image::{self, ImageSet};
 use super::link;
 use super::property::{self, list_style};
-use super::{ListStyle, Value};
+use super::{Length, ListStyle, Value};
 use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -15,6 +16,8 @@ pub enum ContentItem {
     Text(Rc<str>),
     Attribute(Rc<str>),
     Image(Rc<str>),
+    /// Known gap: gradients in it do not show.
+    Set(Rc<ImageSet<Length>>),
     Counter(Rc<str>, ListStyle),
     /// All counters of that name, with a text in between.
     Counters(Rc<str>, Rc<str>, ListStyle),
@@ -23,6 +26,17 @@ pub enum ContentItem {
         open: bool,
         visible: bool,
     },
+}
+
+impl ContentItem {
+    /// The address of a picture.
+    pub fn picture(&self) -> Option<&Rc<str>> {
+        match self {
+            Self::Image(address) => Some(address),
+            Self::Set(set) => set.address(),
+            _ => None,
+        }
+    }
 }
 
 /// What `content` says, unless that is `normal` or `none`.
@@ -129,6 +143,13 @@ pub fn content(mut cursor: Cursor) -> Option<Option<Rc<Content>>> {
             cursor.skip_whitespace();
             continue;
         }
+        let mut ahead = cursor;
+        if let Some(image::Image::Set(set)) = image::image(&mut ahead) {
+            items.push(ContentItem::Set(set));
+            cursor = ahead;
+            cursor.skip_whitespace();
+            continue;
+        }
         items.push(match cursor.next()? {
             Token::String(text) => ContentItem::Text(text.as_str().into()),
             Token::Function(name) => {
@@ -162,8 +183,9 @@ pub fn content(mut cursor: Cursor) -> Option<Option<Rc<Content>>> {
             Token::Delim('/') if !items.is_empty() => {
                 cursor.skip_whitespace();
                 let spoken = content(cursor)??;
-                let is_text =
-                    |item: &ContentItem| !matches!(item, ContentItem::Image(_) | ContentItem::Quote { .. });
+                let is_text = |item: &ContentItem| {
+                    !matches!(item, ContentItem::Image(_) | ContentItem::Set(_) | ContentItem::Quote { .. })
+                };
                 if spoken.alternative.is_some() || !spoken.items.iter().all(is_text) {
                     return None;
                 }

@@ -573,6 +573,52 @@ fn draws_images() {
 }
 
 #[test]
+fn sets_of_pictures_know_their_resolution() {
+    // It has two pixels next to each other.
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==";
+    let mut page = Page::new(200.0, 100.0);
+    let size = "a.getBoundingClientRect().width + ' ' + a.getBoundingClientRect().height";
+    for (set, wanted) in [("0.5x", "4 2"), ("48dpi", "4 2"), ("1x, url(b) calc(0.25x * 2)", "2 1")] {
+        let content = format!("content:image-set(url({png}) {set})");
+        page.load_html(&format!("<body style='margin:0'><div id=a style='{content}'></div>"), None);
+        page.wait();
+        assert_eq!(page.evaluate(size).as_deref(), Ok(wanted), "{set}");
+    }
+    let style = format!("background:image-set(url({png}) 0.1x) no-repeat;width:99px;height:50px");
+    page.load_html(&format!("<body style='margin:0'><div style='{style}'></div>"), None);
+    page.wait();
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    assert_eq!([2, 17, 22].map(|x| pixel(&mut page, x, 5)), [red, blue, [255; 4]]);
+    assert_eq!(pixel(&mut page, 2, 12), [255; 4]);
+    // All of them are part of the computed value.
+    page.load_html("<div id=a></div>", None);
+    for (set, wanted) in [
+        ("calc(2x * 3)", "6dppx"),
+        ("calc(1x - 3x)", "0dppx"),
+        ("max(1x, 192dpi)", "2dppx"),
+        ("type(\"image/gif\") 2x", "2dppx type(\"image/gif\")"),
+        ("1x type(\"a/b\"), url(q) 48dpi", "1dppx type(\"a/b\"), url(\"q\") 0.5dppx"),
+        ("calc(1x + 1)", ""),
+        ("calc(1deg + 1x)", ""),
+        ("-1x", ""),
+        ("1x 2x", ""),
+        ("1x type(\"a\") type(\"a\")", ""),
+    ] {
+        for property in ["backgroundImage", "content"] {
+            let script = format!(
+                "a.style.{property} = ''; a.style.{property} = 'image-set(url(p) {set})';
+                 getComputedStyle(a).{property}"
+            );
+            let found = page.evaluate(&script);
+            let found = found.as_deref().map(|text| if text.contains("image-set") { text } else { "" });
+            let wanted =
+                if wanted.is_empty() { String::new() } else { format!("image-set(url(\"p\") {wanted})") };
+            assert_eq!(found, Ok(&*wanted), "{property}: {set}");
+        }
+    }
+}
+
+#[test]
 fn rejects_buffers_of_the_wrong_size() {
     let mut page = Page::new(10.0, 10.0);
     assert!(!page.render(&mut [0; 399], 10, 10, 1.0));

@@ -1382,7 +1382,7 @@ impl ComputedStyle {
 
     /// Whether layout may start a picture request, including for a pseudo-element.
     pub fn uses_picture_url(&self) -> bool {
-        let is_url = |image: &Image<LengthPercentage>| matches!(image, Image::Url(_));
+        let is_url = |image: &Image<LengthPercentage>| matches!(image.shown(), Image::Url(_));
         self.background.images.iter().any(is_url)
             || self.mask.as_ref().is_some_and(|mask| mask.images.iter().any(is_url))
             || self.shape.as_ref().and_then(|shape| shape.picture.as_ref()).is_some_and(is_url)
@@ -1391,7 +1391,7 @@ impl ComputedStyle {
                 .generated
                 .content
                 .as_ref()
-                .is_some_and(|content| content.items.iter().any(|item| matches!(item, ContentItem::Image(_))))
+                .is_some_and(|content| content.items.iter().any(|item| item.picture().is_some()))
             || self.parts.as_ref().is_some_and(|parts| {
                 PARTS.iter().filter_map(|part| parts.get(*part)).any(|part| part.uses_picture_url())
             })
@@ -1408,10 +1408,14 @@ impl ComputedStyle {
                 *address = new;
                 true
             }),
+            Image::Set(set) => set.address().and_then(pass).is_some_and(|new| {
+                Rc::make_mut(set).shown = Image::Url(new);
+                true
+            }),
             _ => false,
         };
         let of_layers = |layers: &Rc<BackgroundStyle>| {
-            let is_url = |image: &Image<LengthPercentage>| matches!(image, Image::Url(_));
+            let is_url = |image: &Image<LengthPercentage>| matches!(image.shown(), Image::Url(_));
             layers.images.iter().any(is_url).then(|| {
                 let mut new = (**layers).clone();
                 let changed = new.images.iter_mut().filter_map(|image| of_image(image).then_some(())).count();
@@ -1422,15 +1426,23 @@ impl ComputedStyle {
         let mask = style.mask.as_ref().and_then(of_layers);
         let list_image = style.list_image.as_ref().and_then(pass);
         let shape = style.shape.as_ref().and_then(|shape| {
-            let mut picture = shape.picture.clone().filter(|picture| matches!(picture, Image::Url(_)))?;
+            let mut picture =
+                shape.picture.clone().filter(|picture| matches!(picture.shown(), Image::Url(_)))?;
             of_image(&mut picture).then(|| Rc::new(FlowShape { picture: Some(picture), ..(**shape).clone() }))
         });
         let content = style.generated.content.as_ref().and_then(|content| {
             let items = &content.items;
-            let is_image = |item: &ContentItem| matches!(item, ContentItem::Image(_));
+            let is_image = |item: &ContentItem| item.picture().is_some();
             let new = items.iter().filter(|_| items.iter().any(is_image)).map(|item| match item {
                 ContentItem::Image(address) => {
                     ContentItem::Image(pass(address).unwrap_or_else(|| address.clone()))
+                }
+                ContentItem::Set(set) => {
+                    let mut set = set.clone();
+                    if let Some(new) = set.address().and_then(pass) {
+                        Rc::make_mut(&mut set).shown = Image::Url(new);
+                    }
+                    ContentItem::Set(set)
                 }
                 item => item.clone(),
             });
@@ -1925,7 +1937,23 @@ impl ComputedStyle {
             }
             (Longhand::ListImage, Value::Url(image)) => self.list_image = image.clone(),
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
-            (Longhand::Content, Value::Content(content)) => self.generated_mut().content = content.clone(),
+            (Longhand::Content, Value::Content(content)) => {
+                let mut content = content.clone();
+                let is_set = |item: &ContentItem| matches!(item, ContentItem::Set(_));
+                if let Some(content) = content.as_mut().filter(|content| content.items.iter().any(is_set)) {
+                    for item in &mut Rc::make_mut(content).items {
+                        if let ContentItem::Set(set) = item {
+                            let length = |length: &Length| match context.length(length, font_size) {
+                                LengthPercentage::Px(px) => Length::Px(px),
+                                LengthPercentage::Percent(percent) => Length::Percent(percent),
+                                LengthPercentage::Calc(calc) => Length::Calc(calc),
+                            };
+                            *set = set.map(self.color, &length).into();
+                        }
+                    }
+                }
+                self.generated_mut().content = content;
+            }
             (Longhand::ViewTransitionName, Value::ViewNames(names)) => {
                 if names.first().is_some_and(|name| &**name == "root")
                     && SHARED.with(|shared| Rc::ptr_eq(&self.generated, &shared.generated))

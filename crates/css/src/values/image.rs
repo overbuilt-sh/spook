@@ -4,6 +4,7 @@ use super::calc::{self, Calc};
 use super::color::{interpolation, parse_any};
 use super::color_space::{AnyColor, HueMethod, Space};
 use super::content::url;
+use super::link;
 use super::property::{keyword, length, non_negative_length, number};
 use super::{Color, Length};
 use crate::syntax::{Cursor, Token};
@@ -16,6 +17,24 @@ pub enum Image<L> {
     None,
     Url(Rc<str>),
     Gradient(Rc<Gradient<L>>),
+    Set(Rc<ImageSet<L>>),
+}
+
+/// Pictures to choose from:
+/// <https://drafts.csswg.org/css-images-4/#image-set-notation>
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageSet<L> {
+    pub options: Vec<ImageOption<L>>,
+    /// The one that shows. Its address says how many pixels it has.
+    pub shown: Image<L>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageOption<L> {
+    pub image: Image<L>,
+    /// How many of its pixels there are in each of CSS.
+    pub density: f32,
+    pub kind: Option<Rc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,13 +101,44 @@ pub enum ObjectFit {
     ScaleDown,
 }
 
+impl<L> ImageSet<L> {
+    pub fn map<M>(&self, current: Color, length: &impl Fn(&L) -> M) -> ImageSet<M> {
+        let option = |option: &ImageOption<L>| ImageOption {
+            image: option.image.map(current, length),
+            density: option.density,
+            kind: option.kind.clone(),
+        };
+        ImageSet {
+            options: self.options.iter().map(option).collect(),
+            shown: self.shown.map(current, length),
+        }
+    }
+
+    /// The address of what shows, if that has one.
+    pub fn address(&self) -> Option<&Rc<str>> {
+        match &self.shown {
+            Image::Url(address) => Some(address),
+            _ => None,
+        }
+    }
+}
+
 impl<L> Image<L> {
+    /// What there is to see, which is never a set.
+    pub fn shown(&self) -> &Self {
+        match self {
+            Self::Set(set) => &set.shown,
+            image => image,
+        }
+    }
+
     /// Computes the lengths in this, and fills in the current color.
     pub fn map<M>(&self, current: Color, length: &impl Fn(&L) -> M) -> Image<M> {
         let gradient = match self {
             Self::None => return Image::None,
             Self::Url(address) => return Image::Url(address.clone()),
             Self::Gradient(gradient) => gradient,
+            Self::Set(set) => return Image::Set(set.map(current, length).into()),
         };
         let pair = |[x, y]: &[L; 2]| [length(x), length(y)];
         let shape = match &gradient.shape {
@@ -147,7 +197,7 @@ pub fn image(cursor: &mut Cursor) -> Option<Image<Length>> {
                     let gradient = Gradient { shape, repeating: false, mixing: None, stops };
                     body.is_empty().then(|| Image::Gradient(gradient.into()))?
                 }
-                "image-set" | "-webkit-image-set" => image_set(body)?,
+                "image-set" | "-webkit-image-set" => Image::Set(image_set(body)?.into()),
                 _ => Image::Gradient(gradient(&name, body)?.into()),
             }
         }
@@ -158,11 +208,12 @@ pub fn image(cursor: &mut Cursor) -> Option<Image<Length>> {
 }
 
 /// Picks the picture made for a density of one, or the next higher one.
-fn image_set(body: Cursor) -> Option<Image<Length>> {
+fn image_set(body: Cursor) -> Option<ImageSet<Length>> {
     let mut best: Option<(f32, Image<Length>)> = None;
+    let mut options = Vec::new();
     for mut part in body.split_commas() {
         part.trim();
-        let option = match part.peek()? {
+        let image = match part.peek()? {
             Token::String(address) => {
                 part.next();
                 Image::Url(address.as_str().into())
@@ -171,38 +222,45 @@ fn image_set(body: Cursor) -> Option<Image<Length>> {
             Token::Function(name) if name.to_ascii_lowercase().ends_with("image-set") => return None,
             _ => image(&mut part).filter(|image| *image != Image::None)?,
         };
-        let (mut density, mut known) = (1.0, true);
-        while part.skip_whitespace() {
-            match part.next()? {
-                Token::Dimension(n, unit) => {
-                    density = match unit.as_str() {
-                        "x" | "dppx" => *n,
-                        "dpi" => n / 96.0,
-                        "dpcm" => n * 2.54 / 96.0,
-                        _ => return None,
-                    }
+        let (mut density, mut kind): (_, Option<Rc<str>>) = (None, None);
+        while part.skip_whitespace() && !part.is_empty() {
+            match part.peek()? {
+                Token::Function(name) if name.eq_ignore_ascii_case("type") && kind.is_none() => {
+                    part.next();
+                    let mut body = part.block(&Token::CloseParen);
+                    body.trim();
+                    let [Token::String(own)] = body.tokens() else { return None };
+                    kind = Some(Rc::from(own.as_str()));
                 }
-                Token::Function(name) if name.eq_ignore_ascii_case("type") => {
-                    let mut kind = part.block(&Token::CloseParen);
-                    kind.trim();
-                    let Some(Token::String(kind)) = kind.next() else { return None };
-                    let kinds = ["png", "jpeg", "gif", "webp", "bmp", "svg+xml"];
-                    known = kind.strip_prefix("image/").is_some_and(|kind| kinds.contains(&kind));
-                }
+                Token::Dimension(n, _) if *n < 0.0 => return None,
+                // Math functions get to the nearest that is allowed.
+                _ if density.is_none() => density = Some(calc::parse_resolution(&mut part)?.max(0.0)),
                 _ => return None,
             }
         }
-        if !part.is_empty() || density < 0.0 {
+        if !part.is_empty() {
             return None;
         }
+        let density = density.unwrap_or(1.0);
+        let kinds = ["png", "jpeg", "gif", "webp", "bmp", "svg+xml"];
+        let known = kind
+            .as_deref()
+            .is_none_or(|kind| kind.strip_prefix("image/").is_some_and(|kind| kinds.contains(&kind)));
         let better = best.as_ref().is_none_or(|(other, _)| {
             if *other >= 1.0 { (1.0..*other).contains(&density) } else { density > *other }
         });
         if known && better {
-            best = Some((density, option));
+            best = Some((density, image.clone()));
         }
+        options.push(ImageOption { image, density, kind });
     }
-    Some(best.map_or(Image::None, |(_, image)| image))
+    let shown = match best {
+        // Those would be larger than anything.
+        None | Some((0.0, _)) => Image::None,
+        Some((density, Image::Url(address))) if density != 1.0 => Image::Url(link::dense(&address, density)),
+        Some((_, image)) => image,
+    };
+    Some(ImageSet { options, shown })
 }
 
 /// Reads an angle, in radians.

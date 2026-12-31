@@ -1,9 +1,9 @@
 //! Generated content and counters, as computed styles write them out:
 //! <https://drafts.csswg.org/css-lists/#auto-numbering>
 
-use super::{quoted, url_text, write_ident};
+use super::{image_set, quoted, url_text, write_ident};
 use crate::content::{Content, ContentItem, CounterReset};
-use crate::values::ListStyle;
+use crate::values::{Color, Length, LengthPercentage, ListStyle};
 use std::rc::Rc;
 
 fn ident(name: &str) -> String {
@@ -37,6 +37,13 @@ pub fn content(content: Option<&Content>) -> String {
         ContentItem::Text(text) => quoted(text),
         ContentItem::Attribute(name) => format!("attr({})", ident(name)),
         ContentItem::Image(address) => url_text(address),
+        ContentItem::Set(set) => image_set(&set.map(Color::BLACK, &|length| match length {
+            Length::Px(px) => LengthPercentage::Px(*px),
+            Length::Percent(percent) => LengthPercentage::Percent(*percent),
+            Length::Calc(calc) => LengthPercentage::Calc(calc.clone()),
+            // There are no others once they are computed.
+            _ => LengthPercentage::ZERO,
+        })),
         ContentItem::Counter(name, own) => format!("counter({}{})", ident(name), style(own)),
         ContentItem::Counters(name, between, own) => {
             format!("counters({}, {}{})", ident(name), quoted(between), style(own))

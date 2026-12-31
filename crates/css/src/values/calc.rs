@@ -194,6 +194,40 @@ pub fn parse_angle(cursor: &mut Cursor) -> Option<f32> {
     })
 }
 
+/// Reads a resolution in pixels per CSS pixel. Those in math functions are added
+/// up like angles, which also have just one unit in the end.
+pub fn parse_resolution(cursor: &mut Cursor) -> Option<f32> {
+    if let Some(Token::Dimension(n, unit)) = cursor.peek() {
+        let density = resolution(*n, unit)?;
+        cursor.next();
+        return Some(density);
+    }
+    let mut ahead = *cursor;
+    let all = ahead.tokens();
+    let Token::Function(_) = ahead.next()? else { return None };
+    ahead.block(&Token::CloseParen);
+    let own = &all[..all.len() - ahead.tokens().len()];
+    let turned = own.iter().map(|token| match token {
+        Token::Dimension(n, unit) => match resolution(*n, unit) {
+            Some(density) => Some(Token::Dimension(density, "rad".to_owned())),
+            None => angle(*n, unit).is_none().then(|| token.clone()),
+        },
+        token => Some(token.clone()),
+    });
+    let density = parse_angle(&mut Cursor::new(&turned.collect::<Option<Vec<_>>>()?))?;
+    *cursor = ahead;
+    Some(density)
+}
+
+fn resolution(n: f32, unit: &str) -> Option<f32> {
+    Some(match unit.to_ascii_lowercase().as_str() {
+        "x" | "dppx" => n,
+        "dpi" => n / 96.0,
+        "dpcm" => n * 2.54 / 96.0,
+        _ => return None,
+    })
+}
+
 /// Reads a number, or a percentage as a part of one. Either can be a math
 /// function.
 pub fn share(cursor: &mut Cursor) -> Option<f32> {
