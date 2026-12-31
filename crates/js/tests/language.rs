@@ -780,7 +780,7 @@ fn calls_give_functions_what_they_expect() {
         (
             "function f(a, b) { var c, d; const seen = [a, b, c, d].join(); [a, b, c, d] = [1, 2, 3, 4]; return seen }
              [f(5, 6, 7, 8), f(9), f(), [f(5, 6, 7, 8), f(9), f()]].join(' ')",
-            "5,6,, 9,,, ,,, 5,6,,,9,,,,,,",
+            "5,6,, 9,,, ,,, 5,6,,,9,,,,,,,",
         ),
         ("function f() { return typeof this } function g() { 'use strict'; return typeof this } [f(), g()]", "object,undefined"),
         ("function f() { 'use strict'; return this } [f.call(1), f(), { f }.f() === f()]", "1,,false"),

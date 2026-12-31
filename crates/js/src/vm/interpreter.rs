@@ -228,7 +228,12 @@ impl Vm {
             // Registers count from the function on, before `this` and the locals.
             let registers = base - 2;
             let end = base + code.frame_size as usize;
-            self.stack.resize(end, Packed::UNDEFINED);
+            // After a call there mostly is enough already.
+            if self.stack.len() < end {
+                self.stack.resize(end, Packed::UNDEFINED);
+            } else {
+                self.stack.truncate(end);
+            }
             macro_rules! get {
                 ($register:expr) => {
                     self.stack[registers + usize::from($register)]
@@ -573,8 +578,9 @@ impl Vm {
                             self.stack.truncate(base - 2);
                             return Ok(value);
                         }
+                        // What is behind it are places for operands of the caller,
+                        // which writes them before it reads them.
                         self.stack[base - 2] = value;
-                        self.stack.truncate(base - 1);
                         continue 'frame;
                     }
 
