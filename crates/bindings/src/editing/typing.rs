@@ -527,6 +527,7 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     let uses_lists = !is_caret || matches!(step, TextStep::Letter);
     let planned = if uses_lists && !is_plain(cx, host) {
         Editor::new(cx, document).and_then(|mut editor| {
+            editor.is_typed = true;
             editor.place(start, end);
             editor.plan_in_lists(forward)?.reported
         })

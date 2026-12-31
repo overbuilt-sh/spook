@@ -780,10 +780,14 @@ impl Editor<'_, '_> {
             // Mentions and the like go with what is around them, but do not move.
             let gone: HashSet<NodeId> =
                 contained.iter().copied().filter(|node| self.is_in_island(*node)).collect();
+            // Scripts can move them with their line, as in other browsers. Keys leave
+            // what they would not be able to delete.
+            let moves = |n| !self.is_typed && self.is_in_island(n);
             let locked = |n| {
                 tree.element(n).is_some()
                     && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != Some(host))
                     && !gone.contains(&n)
+                    && !moves(n)
             };
             if contained.into_iter().any(locked) {
                 return false;

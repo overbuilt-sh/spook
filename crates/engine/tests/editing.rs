@@ -4724,6 +4724,30 @@ fn scripted_deletion_keeps_the_lines_of_joined_items() {
 }
 
 #[test]
+fn scripts_join_lines_along_with_the_mentions_in_them() {
+    let chip = "<b contenteditable=\"false\">@<i>x</i></b>";
+    for (command, html, expected) in [
+        ("delete", format!("<p>A</p><p>[]B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("forwarddelete", format!("<p>A[]</p><p>B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("delete", format!("<p>A[b</p><p>c]B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("insertParagraph", format!("<p>A[]B {chip}</p>"), format!("<p>A</p><p>B {chip}</p>")),
+    ] {
+        let mut page = list_editor(&html);
+        assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true", "{html}");
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{html}");
+        assert_eq!(
+            run(&mut page, "document.execCommand('undo')+q.innerHTML"),
+            format!("true{}", html.replace(['[', ']'], ""))
+        );
+        assert_eq!(run(&mut page, "document.execCommand('redo')+q.innerHTML"), format!("true{expected}"));
+        assert_eq!(run(&mut page, "document.execCommand('redo')"), "false", "{html}");
+        // What the page locks later stays where it is.
+        run(&mut page, "q.querySelector('i').parentNode.parentNode.contentEditable='false'");
+        assert_eq!(run(&mut page, "document.execCommand('undo')"), "false", "{html}");
+    }
+}
+
+#[test]
 fn deleting_a_block_boundary_cannot_move_a_locked_inline_suffix() {
     for key in ["Backspace", "Delete"] {
         for html in [
