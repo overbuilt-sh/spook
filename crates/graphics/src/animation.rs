@@ -28,7 +28,9 @@ pub struct Animation {
     left: u32,
     /// How often it still plays after this time, if that has an end.
     plays: Option<u32>,
-    canvas: Pixmap,
+    size: [u32; 2],
+    /// What was drawn so far, from the first frame on.
+    canvas: Option<Pixmap>,
     /// What to do before the next frame.
     disposal: Disposal,
 }
@@ -96,7 +98,8 @@ impl Animation {
             frames,
             left: 0,
             plays: (plays > 0).then_some(plays),
-            canvas: Pixmap::new(size[0], size[1])?,
+            size,
+            canvas: None,
             disposal: Disposal::Keep,
         })
     }
@@ -160,9 +163,59 @@ impl Animation {
         Self::new(file, Source::WebP(None, profile), size, frames, plays)
     }
 
+    /// How large the file is.
+    pub fn file_bytes(&self) -> usize {
+        self.file.len()
+    }
+
+    /// How large each frame is in memory.
+    pub fn frame_bytes(&self) -> usize {
+        self.size[0] as usize * self.size[1] as usize * 4
+    }
+
     /// The next frame, and how long it is shown. There is none after the last,
     /// which stays, or if the file is damaged.
     pub fn advance(&mut self) -> Option<(Bitmap, Duration)> {
+        let delay = self.step()?;
+        Some((Bitmap::ready(self.canvas.clone()?), delay))
+    }
+
+    /// Whether it does not play again.
+    pub fn is_over(&self) -> bool {
+        self.left == 0 && self.plays == Some(0)
+    }
+
+    /// Lets go of what is in memory besides the file. Unless it is over, the next
+    /// frame is the first again.
+    pub fn rewind(&mut self) {
+        // That was not all of this time.
+        if std::mem::take(&mut self.left) > 0
+            && let Some(plays) = &mut self.plays
+        {
+            *plays += 1;
+        }
+        self.source.close();
+        (self.canvas, self.disposal) = (None, Disposal::Keep);
+    }
+
+    /// The same, and does not play it again.
+    pub fn end(&mut self) {
+        self.rewind();
+        self.plays = Some(0);
+    }
+
+    /// Makes the last frame once more, or the last that is not damaged.
+    pub fn last(&mut self) -> Option<Bitmap> {
+        self.rewind();
+        self.plays = Some(1);
+        let count = std::iter::from_fn(|| self.step()).count();
+        let last = self.canvas.take().filter(|_| count > 0);
+        self.end();
+        last.map(Bitmap::ready)
+    }
+
+    /// Draws the next frame.
+    fn step(&mut self) -> Option<Duration> {
         let is_first = self.left == 0;
         if is_first {
             if let Some(plays) = &mut self.plays {
@@ -170,22 +223,26 @@ impl Animation {
             }
             self.source.start(&self.file)?;
             self.left = self.frames;
-            self.canvas.data_mut().fill(0);
+            match &mut self.canvas {
+                Some(canvas) => canvas.data_mut().fill(0),
+                canvas => *canvas = Some(Pixmap::new(self.size[0], self.size[1])?),
+            }
             self.disposal = Disposal::Keep;
         }
         let layer = self.source.next(is_first)?;
         self.left -= 1;
         self.draw(&layer, is_first);
-        Some((Bitmap::ready(self.canvas.clone()), layer.delay))
+        Some(layer.delay)
     }
 
     fn draw(&mut self, layer: &Layer, is_first: bool) {
+        let Some(canvas) = &mut self.canvas else { return };
         match std::mem::replace(&mut self.disposal, Disposal::Keep) {
             Disposal::Keep => {}
-            Disposal::Clear(area) => rows(&mut self.canvas, area).for_each(|row| row.fill(0)),
+            Disposal::Clear(area) => rows(canvas, area).for_each(|row| row.fill(0)),
             Disposal::Restore(area, old) => {
                 let old = old.chunks_exact((area[2] * 4).max(1));
-                rows(&mut self.canvas, area).zip(old).for_each(|(row, old)| row.copy_from_slice(old));
+                rows(canvas, area).zip(old).for_each(|(row, old)| row.copy_from_slice(old));
             }
         }
         let area = layer.area;
@@ -193,12 +250,12 @@ impl Animation {
             DisposeOp::None => Disposal::Keep,
             // There is nothing before the first one.
             DisposeOp::Previous if !is_first => {
-                let old = rows(&mut self.canvas, area).flat_map(|row| row.iter().copied()).collect();
+                let old = rows(canvas, area).flat_map(|row| row.iter().copied()).collect();
                 Disposal::Restore(area, old)
             }
             DisposeOp::Background | DisposeOp::Previous => Disposal::Clear(area),
         };
-        for (row, new) in rows(&mut self.canvas, area).zip(layer.pixels.chunks_exact((area[2] * 4).max(1))) {
+        for (row, new) in rows(canvas, area).zip(layer.pixels.chunks_exact((area[2] * 4).max(1))) {
             if layer.blend == BlendOp::Source {
                 row.copy_from_slice(new);
                 continue;
@@ -226,6 +283,14 @@ impl Source {
             }
         }
         Some(())
+    }
+
+    fn close(&mut self) {
+        match self {
+            Self::Png(png) => (png.reader, png.samples) = (None, Vec::new()),
+            Self::Gif(gif, _) => *gif = None,
+            Self::WebP(decoder, _) => *decoder = None,
+        }
     }
 
     fn next(&mut self, is_first: bool) -> Option<Layer> {
@@ -512,6 +577,32 @@ mod tests {
         let mut cut = file([3, 1], &[first.clone(), first.clone(), first], Some(Repeat::Infinite));
         cut.truncate(cut.len() - 3);
         assert_eq!(show(&cut, 9).len(), 9);
+    }
+
+    #[test]
+    fn frames_are_made_again_from_the_file() {
+        use crate::frames::tests::{self as gifs, webp};
+        let frames = [RED, LIME].map(|color| (0, 3, color, DisposeOp::None, BlendOp::Source));
+        let gif = [gifs::RED, gifs::LIME].map(|color| gifs::frame(&[color; 3], 3));
+        let gif = gifs::file([3, 1], &gif, None);
+        for file in [file(&frames, 2, false), gif, webp(&[(RED, 0), (LIME, 40)], 2)] {
+            let mut animation = Animation::read(&file).unwrap();
+            let all = show(&file, 9);
+            let next = |animation: &mut Animation| {
+                animation.advance().map(|(bitmap, delay)| (bitmap.full.data().to_vec(), delay.as_millis()))
+            };
+            // Its first frame comes again, and it plays as often as before.
+            assert_eq!(next(&mut animation).as_ref(), all.first());
+            animation.rewind();
+            assert!(animation.canvas.is_none() && !animation.is_over());
+            assert_eq!(std::iter::from_fn(|| next(&mut animation)).collect::<Vec<_>>(), all);
+            assert!(animation.is_over());
+            animation.rewind();
+            assert!(animation.is_over());
+            let last = animation.last().unwrap();
+            assert_eq!(Some(last.full.data()), all.last().map(|(pixels, _)| &**pixels));
+            assert!(animation.canvas.is_none() && animation.is_over() && next(&mut animation).is_none());
+        }
     }
 
     #[test]

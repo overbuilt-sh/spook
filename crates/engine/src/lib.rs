@@ -54,6 +54,7 @@ mod profile;
 mod reel;
 mod responsive;
 mod resting;
+mod room;
 mod scroll;
 mod selecting;
 mod services;

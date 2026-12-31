@@ -72,6 +72,11 @@ impl Onlookers {
         self.sight.replace(best) > best
     }
 
+    /// Whether nobody sees it, and it takes more than a little scrolling to.
+    pub fn is_away(&self) -> bool {
+        !self.is_shown.get() || self.sight.get() == Sight::Away
+    }
+
     pub fn is_seen(&self) -> bool {
         self.is_shown.get() && self.sight.get() == Sight::Seen
     }

@@ -1374,6 +1374,21 @@ impl View {
         self.images.borrow_mut().look(&sights);
     }
 
+    /// Lets go of the frames of pictures that move, here and in documents inside.
+    /// Returns whether there were any.
+    pub fn rest_pictures(&self) -> bool {
+        let inside = self.children().iter().filter(|child| child.rest_pictures()).count() > 0;
+        let is_own = self.images.borrow().rest();
+        // They are also in what was painted.
+        if is_own {
+            self.frame.take();
+        }
+        if is_own || inside {
+            self.drawing.take();
+        }
+        is_own || inside
+    }
+
     /// Moves what is animated in pictures.
     pub fn advance_pictures(&self) {
         for child in self.children() {
@@ -1381,6 +1396,7 @@ impl View {
         }
         // What nobody sees does not move.
         if self.tabs.is_hidden.get() {
+            self.rest_pictures();
             return;
         }
         self.look_at_pictures();

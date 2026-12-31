@@ -82,6 +82,7 @@ impl Place {
     /// Returns when something has to be let go again.
     pub fn put(&self, mut shown: Shown) -> Option<Instant> {
         shown.view.drop_boxes();
+        shown.view.rest_pictures();
         // The host supplies a fresh Past before pageshow. Keep the entry
         // identities for reconciliation, but don't pin old serialized state
         // from every visit in every cached page. Child histories belong to

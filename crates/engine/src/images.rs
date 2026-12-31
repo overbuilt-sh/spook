@@ -194,7 +194,8 @@ impl Image {
     pub fn changes(&self) -> bool {
         match self {
             Self::Bitmap(_) | Self::Awaited(_) | Self::Held(..) => false,
-            Self::Reel(reel) => !reel.is_over(),
+            // One that is over has its last frame made again after nobody saw it.
+            Self::Reel(_) => true,
             Self::Vector(vector) => vector.is_animated(),
             Self::Surface(_) | Self::Film(..) => true,
             Self::Dense(image, _) => image.changes(),
@@ -621,7 +622,11 @@ impl Images {
     /// Moves what is animated in the pictures of the last frame. Returns when
     /// to do it again.
     pub fn advance(&mut self) -> Option<Instant> {
-        for reel in &self.reels {
+        // First there is more room for the others. The old frames stay in memory for
+        // as long as they are part of what was painted.
+        let is_away = |reel: &&Rc<Reel>| reel.onlookers.is_away();
+        self.moves += self.reels.iter().filter(is_away).filter(|reel| reel.rest()).count() as u64;
+        for reel in self.reels.iter().filter(|reel| !reel.onlookers.is_away()) {
             self.moves += u64::from(reel.advance(&self.workers, &self.signal));
         }
         self.advance_vectors().into_iter().chain(self.next_reel()).min()
@@ -649,6 +654,12 @@ impl Images {
         }
         self.due = next.map(|next| now + next);
         self.due
+    }
+
+    /// Lets go of all frames of pictures, as nobody sees the page. Returns whether
+    /// there were any.
+    pub fn rest(&self) -> bool {
+        self.reels.iter().filter(|reel| reel.rest()).count() > 0
     }
 
     /// Before a new frame says which pictures it has.
