@@ -540,7 +540,8 @@ impl<'a, 's> Painter<'a, 's> {
         if clips {
             self.out.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
         }
-        self.scene.host.draw_picture(node, placed, &mut self.out);
+        let is_sharp = style.has_sharp_pictures();
+        self.scene.host.draw_picture(node, placed, is_sharp, &mut self.out);
         let pushed = 1 + usize::from(clips);
         self.out.extend((0..pushed).map(|_| DisplayItem::Pop));
     }

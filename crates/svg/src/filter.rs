@@ -371,7 +371,7 @@ impl Painter<'_, '_> {
         let ratio = element.shown_attr("preserveAspectRatio").unwrap_or("");
         // Pictures keep their own proportions, so they are not asked to stretch.
         let mut items = vec![DisplayItem::PushTransform(fit(ratio, [0.0, 0.0, width, height], region))];
-        self.scene.host.draw_picture(node, [0.0, 0.0, width, height], &mut items);
+        self.scene.host.draw_picture(node, [0.0, 0.0, width, height], false, &mut items);
         items.push(DisplayItem::Pop);
         Some(items.into())
     }

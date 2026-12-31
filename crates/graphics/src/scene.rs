@@ -351,7 +351,7 @@ mod tests {
         let surface = Arc::new(Mutex::new(Surface::showing(blue)));
         let mut list = DisplayList::default();
         list.items = vec![
-            DisplayItem::Surface { surface: surface.clone(), rect: [4.0, 0.0, 4.0, 4.0] },
+            DisplayItem::Surface { surface: surface.clone(), rect: [4.0, 0.0, 4.0, 4.0], is_sharp: false },
             DisplayItem::PushShift(shift.clone()),
             DisplayItem::Rect { rect: [0.0, 0.0, 2.0, 2.0], radii: Default::default(), color: red },
             DisplayItem::Pop,

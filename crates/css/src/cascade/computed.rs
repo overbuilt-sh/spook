@@ -1081,6 +1081,13 @@ impl ComputedStyle {
         self.svg.word(crate::svg::SvgProperty::ImageOrientation) != "none"
     }
 
+    /// Whether the pixels of pictures keep their edges when those are scaled:
+    /// <https://drafts.csswg.org/css-images-3/#the-image-rendering>
+    pub fn has_sharp_pictures(&self) -> bool {
+        let word = self.svg.word(crate::svg::SvgProperty::ImageRendering);
+        matches!(word, "pixelated" | "crisp-edges" | "optimizespeed")
+    }
+
     /// Whether boxes come out the same with both, though they may look
     /// different.
     pub fn takes_same_room(&self, other: &Self) -> bool {

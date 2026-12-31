@@ -330,7 +330,7 @@ impl Page {
             _ => [0.0, 0.0, size, size],
         };
         let mut list = DisplayList::default();
-        image.draw(area, &mut list.items);
+        image.draw(area, false, &mut list.items);
         list.finish();
         Some(Picture(self.rasterizer.picture(&list, pixels, pixels)?.into()))
     }

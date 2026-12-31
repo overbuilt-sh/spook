@@ -125,8 +125,9 @@ fn color(Color { r, g, b, a }: Color, hasher: &mut impl Hasher) {
     hasher.write_u32(u32::from_le_bytes([r, g, b, a]));
 }
 
-fn tiling(Tiling { tile, gap }: &Tiling, hasher: &mut impl Hasher) {
+fn tiling(Tiling { tile, gap, is_sharp }: &Tiling, hasher: &mut impl Hasher) {
     numbers(tile.iter().chain(gap), hasher);
+    is_sharp.hash(hasher);
 }
 
 fn text(TextRun { shaped, origin, size }: &TextRun, hasher: &mut impl Hasher) {
@@ -236,9 +237,10 @@ fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
                 text(skip, hasher);
             }
         }
-        DisplayItem::Surface { surface, rect } => {
+        DisplayItem::Surface { surface, rect, is_sharp } => {
             Arc::as_ptr(surface).hash(hasher);
             numbers(rect, hasher);
+            is_sharp.hash(hasher);
         }
         DisplayItem::Film { screen, rect } => {
             screen.id().hash(hasher);

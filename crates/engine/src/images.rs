@@ -6,6 +6,7 @@ use crate::reel::Reel;
 use crate::responsive;
 use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
+use spook_css::ComputedStyle;
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Animation, Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
@@ -251,35 +252,36 @@ impl Image {
 
     /// The same in an element that is shown larger. Drawings have lines of their
     /// own width in it, which grow too.
-    pub fn draw_zoomed(&self, area: [f32; 4], zoom: f32, items: &mut Vec<DisplayItem>) {
+    pub fn draw_zoomed(&self, area: [f32; 4], style: &ComputedStyle, items: &mut Vec<DisplayItem>) {
+        let zoom = style.scale;
         if zoom == 1.0 || !matches!(self, Self::Vector(_)) {
-            return self.draw(area, items);
+            return self.draw(area, style.has_sharp_pictures(), items);
         }
         let [x, y, width, height] = area;
         items.push(DisplayItem::PushTransform([zoom, 0.0, 0.0, zoom, x, y]));
-        self.draw([0.0, 0.0, width / zoom, height / zoom], items);
+        self.draw([0.0, 0.0, width / zoom, height / zoom], false, items);
         items.push(DisplayItem::Pop);
     }
 
-    /// Draws the whole picture into `area`.
-    pub fn draw(&self, area: [f32; 4], items: &mut Vec<DisplayItem>) {
+    /// Draws the whole picture into `area`. Pixels may have to keep their
+    /// edges, which lines and films have no use for.
+    pub fn draw(&self, area: [f32; 4], is_sharp: bool, items: &mut Vec<DisplayItem>) {
+        let tiling = Tiling { is_sharp, ..Tiling::once(area) };
         match self {
             Self::Bitmap(bitmap) => {
-                let bitmap = bitmap.clone();
-                items.push(DisplayItem::Image { bitmap, rect: area, tiling: Tiling::once(area) });
+                items.push(DisplayItem::Image { bitmap: bitmap.clone(), rect: area, tiling });
             }
             Self::Reel(reel) => {
-                let bitmap = reel.draw();
-                items.push(DisplayItem::Image { bitmap, rect: area, tiling: Tiling::once(area) });
+                items.push(DisplayItem::Image { bitmap: reel.draw(), rect: area, tiling });
             }
             Self::Surface(surface) => {
-                items.push(DisplayItem::Surface { surface: surface.clone(), rect: area });
+                items.push(DisplayItem::Surface { surface: surface.clone(), rect: area, is_sharp });
             }
             Self::Film(screen, _) => {
                 items.push(DisplayItem::Film { screen: screen.clone(), rect: area });
             }
             Self::Vector(vector) => vector.draw(area, items),
-            Self::Dense(image, _) => image.draw(area, items),
+            Self::Dense(image, _) => image.draw(area, is_sharp, items),
             Self::Held(id, _) => items.push(DisplayItem::Embedded(*id, area)),
             Self::Awaited(_) => {}
         }
