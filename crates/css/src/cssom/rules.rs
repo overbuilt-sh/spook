@@ -939,7 +939,14 @@ fn write_selectors(cursor: Cursor, is_nested: bool, types: Types) -> String {
     let one = |mut part: Cursor| {
         part.trim();
         let is_relative = matches!(part.peek(), Some(Token::Delim('>' | '+' | '~')));
-        let mut out = if is_nested && is_relative { "&".to_owned() } else { String::new() };
+        // Without the rule around them they would mean something else.
+        let is_whole = || part.tokens().contains(&Token::Delim('&'));
+        let start = match is_nested {
+            true if is_relative => "&",
+            true if !is_whole() => "& ",
+            _ => "",
+        };
+        let mut out = start.to_owned();
         write_selector(part, types, &mut out);
         out
     };
@@ -1289,9 +1296,8 @@ pub fn write_rule(
     out.push_str(" {\n");
     let own = (!declarations.is_empty()).then_some(&declarations);
     for text in own.into_iter().chain(rules) {
-        for line in text.lines() {
-            _ = writeln!(out, "  {line}");
-        }
+        // Only where a rule starts: <https://drafts.csswg.org/cssom/#serialize-a-css-rule>
+        _ = writeln!(out, "  {text}");
     }
     out.push('}');
     out
@@ -1387,7 +1393,7 @@ mod tests {
             ),
             (
                 "@function --f(){@layer a{} @media (width){@supports (a:b){result:1}--a:2}result:3}",
-                "@function --f() { @media (width) {\n  @supports (a:b) {\n    result: 1;\n  }\n  --a: 2;\n} result: 3; }",
+                "@function --f() { @media (width) {\n  @supports (a:b) {\n  result: 1;\n}\n  --a: 2;\n} result: 3; }",
             ),
         ] {
             assert_eq!(write(&rule_text(css).unwrap()), text);
@@ -1470,6 +1476,8 @@ mod tests {
                 "@scope (.a>b)to ( .c ){top:0;:scope{}}",
                 "@scope (.a > b) to (.c) {\n  top: 0px;\n  :scope { }\n}",
             ),
+            ("a{b,c &,:is(d,&),:is(e){}}", "a {\n  & b, c &, :is(d, &), & :is(e) { }\n}"),
+            ("a{@media print{b{}}}", "a {\n  @media print {\n  & b { }\n}\n}"),
             ("a{top:0;> b{left:0}right:0}", "a {\n  top: 0px;\n  & > b { left: 0px; }\n  right: 0px;\n}"),
         ] {
             assert_eq!(rule_text(css).map(|rule| write(&rule)).as_deref(), Some(text));
