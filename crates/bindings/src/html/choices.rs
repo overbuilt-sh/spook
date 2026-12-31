@@ -2,7 +2,7 @@
 
 use super::activation::fire_input;
 use super::overlays::popover::picker;
-use super::{custom_elements, focus, forms, input, user_activation};
+use super::{custom_elements, files, focus, forms, input, user_activation};
 use crate::dom::events;
 use crate::embedder::Embedder;
 use crate::webidl::Cx;
@@ -123,6 +123,49 @@ fn visible(document: &Document, view: &dyn Embedder, select: NodeId, option: Nod
             |style| style.display != Display::None && style.visible && !style.skips_content(),
         )
     })
+}
+
+/// <https://html.spec.whatwg.org/multipage/input.html#dom-input-showpicker>
+///
+/// Only files have a picker so far. The others use up what the user did as well.
+pub fn show_input_picker(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let (is_mutable, is_file, is_anywhere) = {
+        let document = cx.world.document.borrow();
+        let Some(element) = document.element(node) else { return Ok(Value::Undefined) };
+        let kind = element.input_type();
+        let can_be_fixed = !matches!(
+            kind,
+            "hidden"
+                | "range"
+                | "color"
+                | "checkbox"
+                | "radio"
+                | "file"
+                | "submit"
+                | "image"
+                | "reset"
+                | "button"
+        );
+        let is_fixed = can_be_fixed && element.attr("readonly").is_some();
+        (!is_fixed && !document.is_disabled(node), kind == "file", matches!(kind, "file" | "color"))
+    };
+    if !is_mutable {
+        return cx.throw("InvalidStateError", "The user cannot change the input");
+    }
+    let window = cx.world.window_for(node).unwrap_or_else(|| cx.window());
+    let is_foreign = || window.navigable.top().window().is_none_or(|top| top.origin != window.origin);
+    if !is_anywhere && is_foreign() {
+        return cx.throw("SecurityError", "The input is in a cross-origin frame");
+    }
+    if !window.user.is_active() {
+        return cx.throw("NotAllowedError", "Showing the picker requires user activation");
+    }
+    if is_file {
+        files::choose(cx, node);
+    }
+    user_activation::use_up(&cx.world);
+    Ok(Value::Undefined)
 }
 
 /// <https://html.spec.whatwg.org/multipage/input.html#dom-select-showpicker>

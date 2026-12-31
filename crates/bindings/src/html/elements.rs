@@ -1867,16 +1867,7 @@ pub const INPUT: Interface = html(
         Method("stepUp", 0, |cx| forms::step(cx, 1.0)),
         Method("stepDown", 0, |cx| forms::step(cx, -1.0)),
         LABELS,
-        Method("showPicker", 0, |cx| {
-            let node = cx.this_node()?;
-            if element::with(cx, Element::input_type)? == "file" {
-                if !cx.window().user.is_active() {
-                    return cx.throw("NotAllowedError", "The user did nothing to ask for this");
-                }
-                files::choose(cx, node);
-            }
-            Ok(Value::Undefined)
-        }),
+        Method("showPicker", 0, super::choices::show_input_picker),
         Reflect("useMap", "usemap", Str),
     ],
 )

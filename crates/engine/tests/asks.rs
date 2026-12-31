@@ -487,6 +487,60 @@ fn dropdown_picker_checks_the_owner_against_the_top_origin() {
 }
 
 #[test]
+fn inputs_only_show_pickers_for_the_user() {
+    const ASK: &str = "<script>const ask = (type, set) => {
+            const input = document.createElement('input');
+            input.type = type;
+            if (set) input[set] = true;
+            try { input.showPicker(); return 'done' } catch (e) { return e.name }
+        }</script>";
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(ASK, None);
+    page.wait();
+    let shift = Key { key: "Shift".into(), ..Key::default() };
+    let is = |page: &mut Page, script: &str, expected: &str| {
+        assert_eq!(page.evaluate(script).unwrap(), expected, "{script}");
+    };
+    is(
+        &mut page,
+        "ask('date', 'disabled') + ask('button', 'disabled')",
+        "InvalidStateErrorInvalidStateError",
+    );
+    is(&mut page, "ask('date') + ask('button') + ask('file')", &"NotAllowedError".repeat(3));
+    page.key_pressed(&shift);
+    is(&mut page, "ask('text', 'readOnly') + navigator.userActivation.isActive", "InvalidStateErrortrue");
+    is(&mut page, "ask('range', 'readOnly') + navigator.userActivation.isActive", "donefalse");
+    is(&mut page, "ask('date')", "NotAllowedError");
+    assert!(page.file_request().is_none());
+    page.key_pressed(&shift);
+    is(&mut page, "ask('file') + navigator.userActivation.isActive", "donefalse");
+    assert!(page.file_request().is_some());
+}
+
+#[test]
+fn inputs_in_foreign_frames_show_only_some_pickers() {
+    const CHILD: &str = "<script>
+        const ask = type => {
+            const input = document.createElement('input');
+            input.type = type;
+            try { input.showPicker(); return 'done' } catch (e) { return e.name }
+        };
+        parent.postMessage(['text', 'date', 'color', 'file'].map(ask).join(), '*')</script>";
+    let local = serve(&[("/", HTML, CHILD)]);
+    let remote = serve(&[("/", HTML, CHILD)]);
+    let (far, idle) = ("SecurityError", "NotAllowedError");
+    for (url, kinds) in [(&remote, [far, far, idle, idle]), (&local, [idle; 4])] {
+        let mut page = Page::new(400.0, 250.0);
+        page.load_html(
+            &format!("<script>var reply = ''; onmessage = e => reply = e.data</script><iframe src='{url}'></iframe>"),
+            Some(local.join("parent").unwrap()),
+        );
+        page.run_until(std::time::Duration::from_secs(3), &mut |p| !p.evaluate("reply").unwrap().is_empty());
+        assert_eq!(page.evaluate("reply").unwrap(), kinds.join(","));
+    }
+}
+
+#[test]
 fn dropdown_picker_checks_each_request_and_rechecks_the_chosen_option() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html(
