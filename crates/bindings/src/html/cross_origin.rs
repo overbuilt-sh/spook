@@ -3,7 +3,7 @@
 
 use super::messaging;
 use super::navigable::{self, Navigable};
-use super::tabs::Errand;
+use super::tabs::{self, Errand, TabFrame};
 use crate::webidl::{Cx, Op, world_of};
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::OnceCell;
@@ -123,6 +123,13 @@ impl WindowProxy {
         let proxy = navigable.proxy;
         Ok(Some(match name {
             "window" | "self" | "frames" => proxy.into(),
+            "parent" | "top" if let Some(spot) = &navigable.tab => {
+                let around = if name == "top" { TabFrame::page(spot.tab.clone()) } else { spot.parent() };
+                match spot.is_gone() {
+                    true => Value::Null,
+                    false => tabs::navigable(cx.vm, &cx.world.clone(), &around).proxy.into(),
+                }
+            }
             "parent" => parent(cx, navigable),
             "top" => top(cx, navigable),
             "opener" => {
@@ -166,9 +173,9 @@ pub fn focus(cx: &mut Cx) -> JsResult {
     if let Some(navigable) = navigable.as_ref().filter(|navigable| navigable.tab.is_none()) {
         super::focus::focus_window(cx, navigable);
     }
-    let tab = navigable.and_then(|navigable| navigable.tab.clone());
-    if let Some(tab) = tab.filter(|_| cx.window().user.is_active()) {
-        tab.send(Errand::Focus);
+    let spot = navigable.and_then(|navigable| navigable.tab.clone());
+    if let Some(spot) = spot.filter(|_| cx.window().user.is_active()) {
+        spot.tab.send(Errand::Focus);
     }
     Ok(Value::Undefined)
 }
@@ -178,7 +185,7 @@ pub fn close(cx: &mut Cx) -> JsResult {
     let navigable = navigable_of(cx, cx.this);
     let tab = navigable.as_ref().and_then(|navigable| match &navigable.tab {
         None if Rc::ptr_eq(navigable, &cx.world.main()) => cx.world.embedder.own_tab(),
-        tab => tab.clone(),
+        spot => spot.clone().filter(TabFrame::is_page).map(|spot| spot.tab),
     });
     if let Some(tab) = tab.filter(|tab| tab.is_from_script()) {
         tab.send(Errand::Close);

@@ -216,6 +216,130 @@ fn tabs_talk_with_those_that_opened_them() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+/// A site of its own, which answers each path with one of the pages.
+fn site(pages: Vec<(&'static str, String)>) -> Url {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, mut line) = (stream.unwrap(), String::new());
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            // Some connections are only opened in case they are needed.
+            if reader.read_line(&mut line).is_err() || line.is_empty() {
+                continue;
+            }
+            let path = line.split(' ').nth(1).unwrap_or("").to_owned();
+            while reader.read_line(&mut line).is_ok_and(|length| length > 2) {}
+            let body = pages.iter().find(|(name, _)| *name == path).map_or("", |(_, body)| body);
+            let head = format!(
+                "Content-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\
+                 Cross-Origin-Opener-Policy: {}",
+                body.len(),
+                if path == "/" { "same-origin-allow-popups" } else { "unsafe-none" }
+            );
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\n{head}\r\n\r\n{body}");
+        }
+    });
+    address
+}
+
+/// What pages share that tell each other something through a port.
+const FRAME_STYLE: &str =
+    "<style>* { margin: 0; border: 0 } iframe, button { width: 90px; height: 40px }</style>";
+
+#[test]
+fn a_button_in_a_frame_has_the_page_open_a_tab_that_answers_through_a_port() {
+    // As with the buttons to sign in with an account elsewhere.
+    let button = "<button onclick=\"port.postMessage('clicked')\">Go</button><script>
+        onmessage = e => { port = e.ports[0]; port.postMessage('ready') };
+        parent.postMessage('connect', '*')</script>";
+    let popup = "<title>Popup</title><script>onmessage = e => {
+            e.ports[0].postMessage('credential for ' + e.origin); close() };
+        opener.postMessage('nobody', 'http://other.example');
+        opener.postMessage('connect', '*')</script>";
+    let other = site(vec![("/button", format!("{FRAME_STYLE}{button}")), ("/popup", popup.to_owned())]);
+    let origin = other.origin().ascii_serialization();
+    let top = site(vec![(
+        "/",
+        format!(
+            "<title>wait</title>{FRAME_STYLE}<iframe src='{origin}/button'></iframe><script>w = null;
+             onmessage = e => {{
+                if (e.origin !== '{origin}' || e.data !== 'connect') return document.title = 'wrong';
+                const {{ port1, port2 }} = new MessageChannel;
+                port1.onmessage = e => {{
+                    if (e.data !== 'clicked') return document.title = e.data;
+                    w = open('{origin}/popup', 'picker_1', 'toolbar=no,width=500,height=550');
+                    document.title = String(w.closed); w.focus() }};
+                const from = e.source === w ? 'popup' : e.source === frames[0] ? 'frame' : 'nobody';
+                known = from;
+                e.source.postMessage('here', '{origin}', [port2]) }}</script>"
+        ),
+    )]);
+    let mut page = Page::new(100.0, 100.0);
+    page.set_opens_tabs(true);
+    open(&mut page, top.clone());
+    run(&mut [&mut page], |pages| pages[0].title() == "ready");
+    assert_eq!(page.evaluate("known").unwrap(), "frame");
+    page.click(20.0, 20.0);
+    run(&mut [&mut page], |pages| pages[0].title() == "false");
+    let new = page.new_tabs();
+    assert!(new.len() == 1 && new[0].is_wanted && new[0].opener.is_some());
+    let mut tab = page.open(&new[0]);
+    run(&mut [&mut page, &mut tab], |pages| pages[0].title().starts_with("credential"));
+    assert_eq!(page.title(), format!("credential for {}", top.origin().ascii_serialization()));
+    assert_eq!(page.evaluate("known").unwrap(), "popup");
+    run(&mut [&mut page, &mut tab], |pages| pages[1].wishes() == [Wish::Close]);
+    drop(tab);
+    assert_eq!(page.evaluate("w.closed").unwrap(), "true");
+}
+
+#[test]
+fn a_tab_that_a_frame_opened_knows_that_frame() {
+    let frame = "<title>Frame</title><button onclick=\"w = window.open('/popup')\">Go</button><script>
+        onmessage = e => { parent.postMessage([e.data, e.origin === origin, e.source === w].join(), '*');
+            e.source.postMessage('done', origin) }</script>";
+    // A frame of the new tab talks as well, and is not taken for the tab.
+    let popup = "<title>Popup</title><iframe src='/inner'></iframe><script>
+        const around = [opener !== opener.parent, opener.parent === opener.top].join();
+        opener.close();
+        onmessage = () => { document.title = 'done'; opener.location = '/next' };
+        opener.postMessage(around, origin)</script>";
+    let inner = "<script>onmessage = () => parent.document.title += ' wrong';
+        top.opener.parent.postMessage('inner', '*')</script>";
+    let next = "<script>parent.postMessage('next', '*')</script>";
+    let other = site(vec![
+        ("/frame", format!("{FRAME_STYLE}{frame}")),
+        ("/popup", popup.to_owned()),
+        ("/inner", inner.to_owned()),
+        ("/next", next.to_owned()),
+    ]);
+    let top = site(vec![(
+        "/",
+        format!(
+            "<title>Top</title>{FRAME_STYLE}<iframe src='{other}frame'></iframe><script>all = [];
+             onmessage = e => all.push(e.data + ' ' + (e.source === frames[0]))</script>"
+        ),
+    )]);
+    let mut page = Page::new(100.0, 100.0);
+    page.set_opens_tabs(true);
+    open(&mut page, top.clone());
+    page.click(20.0, 20.0);
+    let new = page.new_tabs();
+    assert!(new.len() == 1 && new[0].is_wanted);
+    let mut tab = page.open(&new[0]);
+    run(&mut [&mut page, &mut tab], |pages| pages[0].evaluate("all.length").unwrap() == "3");
+    // What the frame got came from the tab, and only the frame went elsewhere.
+    let all = page.evaluate("all.sort().join('; ')").unwrap();
+    assert_eq!(all, "inner false; next true; true,true,true,true true");
+    assert_eq!((page.title(), page.url()), ("Top", Some(&top)));
+    assert!(page.wishes().is_empty());
+    assert_eq!(tab.title(), "done");
+    assert_eq!(tab.evaluate("opener.closed").unwrap(), "false");
+    // Without the frame, there is nobody to talk to.
+    page.evaluate("document.querySelector('iframe').remove()").unwrap();
+    assert_eq!(tab.evaluate("opener === null").unwrap(), "true");
+}
+
 #[test]
 fn links_open_in_tabs() {
     let links = "<body style='margin:0'><style>a{display:block;height:20px;width:90px}</style>\
@@ -232,7 +356,7 @@ fn links_open_in_tabs() {
         let tabs = page.new_tabs();
         assert!(tabs.iter().all(|new| new.is_wanted && new.url.as_ref().unwrap().path() == "/x"));
         page.stop();
-        (tabs.iter().map(|new| (new.is_in_front, new.has_opener)).collect::<Vec<_>>(), menu)
+        (tabs.iter().map(|new| (new.is_in_front, new.opener.is_some())).collect::<Vec<_>>(), menu)
     };
     let none = Modifiers::default();
     let held = Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..none };
@@ -263,7 +387,7 @@ fn enter_uses_the_external_submitters_action_target_and_opener_policy() {
         let tabs = page.new_tabs();
         assert_eq!(tabs.len(), 1, "{rel}");
         assert_eq!(tabs[0].url.as_ref().unwrap().path(), "/lookup");
-        assert_eq!(tabs[0].has_opener, opener, "{rel}");
+        assert_eq!(tabs[0].opener.is_some(), opener, "{rel}");
         page.stop();
     }
 }

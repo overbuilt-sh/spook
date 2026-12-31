@@ -55,8 +55,8 @@ use spook_bindings::{
     FontState, HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission,
     Permit, Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region,
     Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface,
-    SheetRule, ShownContent, Side, Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace,
-    TextStep, TextUnit,
+    SheetRule, ShownContent, Side, Sight, StorageArea, SvgLetter, Tab, TabFrame, Tell, TellItem, TellPermit,
+    TextPlace, TextStep, TextUnit,
 };
 use spook_css::filter::Filter;
 use spook_css::font::FontFace;
@@ -4151,7 +4151,7 @@ impl Embedder for View {
         self.tabs.own()
     }
 
-    fn known_tabs(&self) -> (Option<Arc<Tab>>, Vec<Arc<Tab>>) {
+    fn known_tabs(&self) -> (Option<TabFrame>, Vec<Arc<Tab>>) {
         self.tabs.known()
     }
 
