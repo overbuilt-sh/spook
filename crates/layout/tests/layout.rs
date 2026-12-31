@@ -3576,9 +3576,10 @@ fn tables_of_pictures_have_no_gaps_in_old_documents() {
     // Those that only keep others apart can be lower than any letter.
     assert_eq!(table("<tr><td><img style=height:1px></td></tr>"), 1.0);
     assert_eq!(table("<tr><td><img style='height:1px;vertical-align:middle'></td></tr>"), 1.0);
-    // A space that shows is text.
-    assert_eq!(table("<tr><td>&nbsp;</td></tr>"), 20.0);
-    assert_eq!(table("<tr><td><img style=height:1px></td><td>&nbsp;</td></tr>"), 20.0);
+    // A space that shows is text. In old documents that is 16 pixels high, as
+    // tables do not get the font size of what is around them.
+    assert_eq!(table("<tr><td>&nbsp;</td></tr>"), 16.0);
+    assert_eq!(table("<tr><td><img style=height:1px></td><td>&nbsp;</td></tr>"), 16.0);
 }
 
 #[test]
@@ -3595,7 +3596,8 @@ fn pictures_in_cells_stay_on_one_line_in_old_documents() {
     let old = |cell: &str| width("", cell);
     assert_eq!(old("<td><img><img>"), 80.0);
     assert_eq!(old("<td><a><img></a><a><img></a>"), 80.0);
-    assert_eq!(old("<td>a<img>"), 50.0);
+    // Letters are 8 wide, as tables do not get the font size around them.
+    assert_eq!(old("<td>a<img>"), 48.0);
     // Blocks beside them change nothing.
     assert_eq!(old("<td><img><img><p>a</p>"), 80.0);
     // Lines still end at spaces and where they are told to.
