@@ -31,8 +31,11 @@ pub struct Interaction {
     pub focused: Option<NodeId>,
     /// Whether to show where the focus is, as when it was moved with the keyboard.
     pub focus_visible: bool,
-    /// The element that the address points at.
+    /// The element that the address points at. It stays that while it is not in
+    /// the document, or in another one. See [`Document::target`].
     pub target: Option<NodeId>,
+    /// The document whose address that is, if there can be others.
+    pub target_in: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -270,6 +273,13 @@ impl Document {
 
     pub fn interaction(&self) -> Interaction {
         self.interaction
+    }
+
+    /// The element that `:target` stands for:
+    /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#target-element>
+    pub fn target(&self) -> Option<NodeId> {
+        let Interaction { target, target_in, .. } = self.interaction;
+        target.filter(|id| self.contains(*id) && target_in.is_none_or(|document| self.owner(*id) == document))
     }
 
     pub fn set_interaction(&mut self, interaction: Interaction) {

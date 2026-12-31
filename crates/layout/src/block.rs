@@ -500,6 +500,8 @@ impl Layout<'_> {
         let title = node.legend.as_deref();
         let title = title.map(|legend| self.title(node, legend, (width, fixed_height), &inset));
         let spill = title.as_ref().map_or(0.0, |title| title.spill);
+        // Without its content, the legend is not there for the height of the box.
+        let over = emptied.and(fixed_height).map_or(0.0, |height| (spill - height).max(0.0));
         let less = |height: f32| (height - spill).max(0.0);
         let inset = Edges { top: inset.top + spill, ..inset };
         let vertical = vertical + spill;
@@ -705,7 +707,7 @@ impl Layout<'_> {
             }),
             ..Breaking::default()
         });
-        let size = [width + horizontal, height + vertical];
+        let size = [width + horizontal, height + vertical - over];
         let cut = title.map(|title| self.put_title(*title, style, size, &mut contents));
         LaidOut {
             fragment: Fragment {
@@ -733,11 +735,18 @@ impl Layout<'_> {
             },
             margin,
             bottom,
-            natural: emptied.unwrap_or(contents.height) + vertical,
+            natural: emptied.map_or(contents.height, |height| height - spill) + vertical,
             first_baseline,
             last_baseline,
             formula: contents.formula,
         }
+    }
+
+    /// Whether what is too high for a box scrolls. That is always so for a
+    /// `<textarea>`, whatever its `overflow` is.
+    pub fn scrolls_down(&self, node: &BoxNode) -> bool {
+        let is_area = |id| self.document.element(id).is_some_and(|e| e.is_html("textarea"));
+        node.style.overflow_y.scrolls() || node.node.is_some_and(is_area)
     }
 
     /// Lays out the legend that a fieldset shows over its border. `width` and
@@ -758,8 +767,7 @@ impl Layout<'_> {
         // The middle of one is on the middle of the other. The one that reaches
         // further up is at the top.
         let lower = (tall - border) / 2.0;
-        let takes_room = !style.containment(false).height;
-        let above = if takes_room { (margin.top + lower).max(0.0) } else { 0.0 };
+        let above = (margin.top + lower).max(0.0);
         let y = above - lower;
         let end = (y + tall + margin.bottom).max(above + border);
         let start = (y - margin.top).min(above);
@@ -767,7 +775,7 @@ impl Layout<'_> {
         // The gap stays where it is if the legend moves away.
         let gap = Rect { y: start, height: end - start, ..fragment.rect };
         fragment.relate(relative_offset(&legend.style, width, height, style.rtl));
-        let spill = if takes_room { (end - border).max(0.0) } else { 0.0 };
+        let spill = (end - border).max(0.0);
         Box::new(Titled { fragment, above, spill, gap })
     }
 
@@ -1044,9 +1052,9 @@ impl Layout<'_> {
                     e.is_html("button") || is_input && matches!(e.input_type(), "button" | "submit" | "reset")
                 })
         };
-        // Buttons do neither: <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
+        // So do buttons: <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
         let is_wide =
-            || !style.display.is_table() && !node.is_button && (style.position.leaves_flow() || !control());
+            || !style.display.is_table() && (style.position.leaves_flow() || !node.is_button && !control());
         let width = own.or(by_height).unwrap_or_else(|| match sizing {
             Sizing::Fill => available,
             Sizing::Stretch if style.is_item || is_wide() => available,
@@ -1306,8 +1314,8 @@ impl Layout<'_> {
                 flow.empty(if at_top { y } else { y + pending.resolve() });
             } else {
                 at_top = false;
-                let clamped =
-                    |at: f32| clamp_baseline(at, laid.fragment.rect.height, style.overflow_y.scrolls()) + top;
+                let scrolls = self.scrolls_down(block);
+                let clamped = |at: f32| clamp_baseline(at, laid.fragment.rect.height, scrolls) + top;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(clamped));
                 contents.last_baseline = laid.last_baseline.map(clamped).or(contents.last_baseline);
                 y = top + laid.fragment.rect.height;

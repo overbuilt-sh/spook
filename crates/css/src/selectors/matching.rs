@@ -624,7 +624,7 @@ pub fn having_state(document: &Document, state: State) -> Option<Vec<NodeId>> {
                 Vec::new()
             }
         }
-        State::Target => now.target.into_iter().collect(),
+        State::Target => document.target().into_iter().collect(),
         _ => return None,
     })
 }
@@ -655,7 +655,7 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Focus => is_focused(),
         State::FocusVisible => is_focused() && now.focus_visible,
         State::FocusWithin => around(now.focused),
-        State::Target => now.target == Some(id),
+        State::Target => document.target() == Some(id),
         State::Checked => {
             ((is_button("checkbox") || is_button("radio")) && element.is_checked())
                 || (is_one(&["option"]) && document.is_selected(id))

@@ -567,6 +567,22 @@ fn is_aside(fragment: &Fragment) -> bool {
             && matches!(fragment.content, FragmentContent::Box))
 }
 
+/// The margin above a box in one of this width, with those that collapse with it.
+fn margin_above(mut fragment: &Fragment, mut width: f32) -> f32 {
+    let mut margin = 0.0_f32;
+    loop {
+        margin = margin.max(fragment.style.margin.top.resolve(width).unwrap_or(0.0));
+        width = fragment.rect.width;
+        let stacks = fragment.breaking.as_ref().is_some_and(|breaking| breaking.stacks);
+        let is_in_flow = |child: &&Fragment| !is_aside(child) && child.style.float == Float::None;
+        // Margins that do not collapse are above the box in there instead.
+        match fragment.children.iter().find(is_in_flow) {
+            Some(first) if stacks && first.is_box() && first.rect.y.abs() <= SLACK => fragment = first,
+            _ => return margin,
+        }
+    }
+}
+
 pub fn is_solid(fragment: &Fragment) -> bool {
     let style = &fragment.style;
     !fragment.is_box()
@@ -1705,7 +1721,7 @@ impl<'a> Planner<'a> {
                 continue;
             }
             if let (Some(before), Some(last)) = (before, forcing) {
-                let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                let margin = margin_above(child, fragment.rect.width);
                 let start = self.turn_over(before, &[last], &[child]);
                 self.floor = self.floor.max(self.column(start)[0]);
                 let margin = if self.pages.is_some() { margin.max(0.0) } else { margin };

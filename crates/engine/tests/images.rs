@@ -122,6 +122,24 @@ fn a_cached_fallback_does_not_override_the_rendered_auto_width() {
 }
 
 #[test]
+fn images_in_svg_do_not_load_again_when_they_come_to_the_page() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html("<svg id=svg></svg>", None);
+    let image = square("red", 20);
+    page.evaluate(&format!(
+        "const photo = document.createElementNS('http://www.w3.org/2000/svg', 'image');
+         const log = []; photo.onload = () => log.push('load');
+         photo.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', \"{image}\");
+         photo.decode().then(() => log.push('decoded'), e => log.push(e.name)); svg.append(photo); 0"
+    ))
+    .unwrap();
+    wait_for(&mut page, "log.sort().join()", "decoded,load");
+    page.evaluate("svg.append(photo); 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "decoded,load");
+}
+
+#[test]
 fn an_unrendered_lazy_image_uses_the_cached_fallback_until_it_has_a_box() {
     let mut page = Page::new(400.0, 300.0);
     let (small, large) = (square("red", 120), square("lime", 240));

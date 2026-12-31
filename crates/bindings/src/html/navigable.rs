@@ -62,6 +62,8 @@ pub struct Navigable {
     /// Whether a form navigates it right now, in a task of its own. What needs
     /// no server is there at the end of that.
     is_due: Cell<bool>,
+    /// Whether the `javascript:` address that it was made with has yet to run.
+    is_unstarted: Cell<bool>,
     /// Whether it only loaded once the user came near.
     is_late: Cell<bool>,
     pub is_closed: Cell<bool>,
@@ -170,6 +172,7 @@ impl Navigable {
             text: RefCell::default(),
             planned: Cell::new(None),
             is_due: Cell::default(),
+            is_unstarted: Cell::new(false),
             is_late: Cell::new(false),
             is_closed: Cell::new(false),
             is_closing: Cell::new(false),
@@ -226,7 +229,9 @@ impl Navigable {
         let is_complete = |w: Rc<Window>| {
             w.is_stopped() || world.info(w.document.get()).ready.get() == ReadyState::Complete
         };
-        let is_loaded = self.navigation.get().is_none() && self.window().is_none_or(is_complete);
+        let is_loaded = self.navigation.get().is_none()
+            && !self.is_unstarted.get()
+            && self.window().is_none_or(is_complete);
         !self.is_late.get() && !is_loaded
     }
 
@@ -547,7 +552,7 @@ fn load_now(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, load: FrameLoa
     let is_blank = |url: &Url| url.as_str().starts_with("about:blank");
     match url {
         Some(url) if url.scheme() == "javascript" => {
-            cx.in_realm(parent.realm, |cx| run_address(cx, navigable, url, Some(node)));
+            cx.in_realm(parent.realm, |cx| run_address(cx, navigable, url, Some((node, is_new))));
         }
         Some(url) if !(is_new && is_blank(&url)) => {
             let trip = Trip { kind: Some(kind), referrer_policy: policy, ..Trip::default() };
@@ -766,6 +771,9 @@ struct Source {
     feed: Option<(u64, super::feed::Feed)>,
     /// Only successful HTML responses can be revisited with form edits.
     can_restore_edits: bool,
+    /// Whether the script of a `javascript:` address made it, so that it takes
+    /// the place of the document there without anyone going anywhere.
+    is_written: bool,
 }
 
 impl Source {
@@ -784,7 +792,7 @@ impl Source {
             client: None,
             load: None,
         };
-        Self { origin, markup, feed: None, can_restore_edits: false }
+        Self { origin, markup, feed: None, can_restore_edits: false, is_written: false }
     }
 
     fn with(mut self, coming: Coming) -> Self {
@@ -796,7 +804,7 @@ impl Source {
 /// Puts a new document into a window, in place of the one that is there.
 /// `creator` gives its origin to those that have none of their own.
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
-    let Source { mut origin, markup, feed, can_restore_edits } = source;
+    let Source { mut origin, markup, feed, can_restore_edits, is_written } = source;
     let is_xml = files::is_xml(&origin.content_type);
     let old = navigable.window();
     let is_first = old.is_none();
@@ -843,7 +851,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         sandbox = sandbox.and(around.sandbox);
         origin.policies.inside(&cx.world.info(around.document.get()).policies());
     }
-    if let Some(creator) = creator {
+    if let Some(creator) = creator.filter(|_| !is_written) {
         let info = cx.world.info(creator.document.get());
         let (from, policy) = (info.client(), info.policies().referrer());
         // What a window shows before anything else tells all.
@@ -1379,45 +1387,42 @@ fn may_be_inside(navigable: &Navigable, response: &Response, policies: &Policies
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-javascript:-url-special-case>
-fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option<NodeId>) {
-    let (initiator, cause) = (cx.window(), policy::cause(cx, element));
+///
+/// It can come from the element that shows the window, which may be new.
+fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option<(NodeId, bool)>) {
+    let (initiator, cause) = (cx.window(), policy::cause(cx, element.map(|(node, _)| node)));
     let Some(target) = navigable.window() else { return };
     if initiator.origin != target.origin || !target.scripts_run() {
         return;
     }
     let navigable = navigable.clone();
     let stream = target.scripts.rewrites.get();
+    let is_new = element.is_some_and(|(_, is_new)| is_new);
+    if is_new {
+        navigable.is_unstarted.set(true);
+    }
     // Something else may be in the target by then, but who asks still has to
     // hear that this is not allowed.
     cx.world.clone().queue_for(Some(&initiator.clone()), Vec::new(), move |cx, _| {
-        let Some(url) = trusted_types::check_address(cx, &initiator, url, &cause) else { return };
-        let policies = cx.world.info(initiator.document.get()).policies();
-        let allows = |policies: &Policies, cause: &Cause| {
-            !policies.has_csp() || policies.allows_inline(Inline::Navigation, "", url.as_str(), cause)
+        let text = text_of_address(cx, (&initiator, &target), url, &cause, stream);
+        navigable.is_unstarted.set(false);
+        // What is around it may have waited for that.
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+        let Some((text, going)) = text else { return };
+        let is_there = navigable.window().is_some_and(|now| Rc::ptr_eq(&now, &target));
+        let is_same = is_there && target.scripts.rewrites.get() == stream;
+        let Some(text) = text else {
+            // Nothing else comes, so what a new frame shows already is all.
+            if is_new && is_same && navigable.is_initial.get() {
+                loaded(cx, &navigable, navigable.is_going());
+            }
+            return;
         };
-        if !allows(&policies, &cause) {
-            return;
-        }
-        // It then runs in the target, which may not allow this either.
-        let is_elsewhere = !Rc::ptr_eq(&initiator, &target);
-        if is_elsewhere && !allows(&cx.world.info(target.document.get()).policies(), &Cause::default()) {
-            return;
-        }
-        // `document.open()` also stops this.
-        if target.is_closed.get() || target.scripts.rewrites.get() != stream {
-            return;
-        }
-        let source = location::percent_decode(url.as_str().strip_prefix("javascript:").unwrap_or(""));
-        let going = navigable.navigation.get();
-        let result = cx.vm.in_realm(target.realm, |vm| vm.run_script(&source, "javascript:"));
-        // Text replaces the document.
-        let Some(value @ Value::String(_)) = cx.check(result) else { return };
-        let Ok(text) = cx.text(value) else { return };
         if Rc::ptr_eq(&navigable, &cx.world.main())
             || navigable.planned.get().is_some()
             // A script such as `location = "…"` is text, but goes elsewhere.
             || navigable.navigation.get() != going
-            || navigable.window().is_none_or(|now| !Rc::ptr_eq(&now, &target))
+            || !is_there
         {
             return;
         }
@@ -1426,8 +1431,53 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
         let policies = cx.world.info(target.document.get()).policies().inherit();
         cancel(cx, &navigable);
         forget_lazy(cx, &navigable);
-        show(cx, &navigable, Source::from(address, markup, policies), Some(&target));
+        let mut new = Source { is_written: true, ..Source::from(address, markup, policies) };
+        new.origin.referrer.clone_from(&cx.world.info(target.document.get()).referrer.borrow());
+        show(cx, &navigable, new, Some(&target));
+        // Without any text, there is nothing to parse, and so no end of that.
+        let is_complete =
+            |window: Rc<Window>| cx.world.info(window.document.get()).ready.get() == ReadyState::Complete;
+        if navigable.window().is_some_and(is_complete) {
+            loaded(cx, &navigable, navigable.is_going());
+        }
     });
+}
+
+/// Runs the script in a `javascript:` address. Returns the text that replaces the
+/// document, if it is any, and where the window was going before. Or nothing at
+/// all if the script may not run, or not anymore.
+fn text_of_address(
+    cx: &mut Cx,
+    (initiator, target): (&Rc<Window>, &Rc<Window>),
+    url: Url,
+    cause: &Cause,
+    stream: u64,
+) -> Option<(Option<String>, Option<u64>)> {
+    let url = trusted_types::check_address(cx, initiator, url, cause)?;
+    let policies = cx.world.info(initiator.document.get()).policies();
+    let allows = |policies: &Policies, cause: &Cause| {
+        !policies.has_csp() || policies.allows_inline(Inline::Navigation, "", url.as_str(), cause)
+    };
+    if !allows(&policies, cause) {
+        return None;
+    }
+    // It then runs in the target, which may not allow this either.
+    let is_elsewhere = !Rc::ptr_eq(initiator, target);
+    if is_elsewhere && !allows(&cx.world.info(target.document.get()).policies(), &Cause::default()) {
+        return None;
+    }
+    // `document.open()` also stops this.
+    if target.is_closed.get() || target.scripts.rewrites.get() != stream {
+        return None;
+    }
+    let source = location::percent_decode(url.as_str().strip_prefix("javascript:").unwrap_or(""));
+    let going = target.navigable.navigation.get();
+    let result = cx.vm.in_realm(target.realm, |vm| vm.run_script(&source, "javascript:"));
+    let text = match cx.check(result) {
+        Some(value @ Value::String(_)) => cx.text(value).ok(),
+        _ => None,
+    };
+    Some((text, going))
 }
 
 /// The window that a link, form or script means by a name:

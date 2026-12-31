@@ -165,7 +165,9 @@ impl Decoding {
 #[test]
 fn files_are_shown_with_what_fits_them() {
     let url = Url::parse("https://example.org/a?b&c").unwrap();
-    for (kind, start) in [("image/png", "<img src="), ("video/mp4", "<video controls autoplay src=")] {
+    // MP4 only plays with the decoders of a system that has them.
+    let film = "<video controls autoplay src=";
+    for (kind, start) in [("image/png", "<img src="), ("video/webm", film)] {
         let markup = read(&Response::found(url.clone(), kind, b"data".to_vec()));
         assert_eq!(markup.content_type, kind);
         assert!(

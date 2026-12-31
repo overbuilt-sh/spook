@@ -179,6 +179,8 @@ pub struct ComputedStyle {
     pub is_item: bool,
     /// Whether `display` is only that of a block because of `position` or so.
     pub was_inline: bool,
+    /// Whether this would float if it was not an item.
+    pub was_floating: bool,
     /// Whether this is for a pseudo-element like `::after`, which is not part of
     /// the element's own box, wherever it is.
     pub is_part: bool,
@@ -567,6 +569,7 @@ impl Default for ComputedStyle {
             blockifies: false,
             is_item: false,
             was_inline: false,
+            was_floating: false,
             is_part: false,
             is_on_top: false,
             position: Position::Static,
@@ -1406,6 +1409,7 @@ impl ComputedStyle {
         }
         style.is_item = parent.blockifies;
         style.is_in_space = parent.opens_space();
+        style.was_floating = style.is_item && style.float != Float::None;
         if style.is_item || style.position.leaves_flow() || parent.display.is_math() {
             style.float = Float::None;
         }

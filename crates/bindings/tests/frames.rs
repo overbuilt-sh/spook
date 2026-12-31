@@ -463,9 +463,14 @@ fn documents_that_are_opened_take_the_address_of_who_did_it() {
         const w = f.contentWindow, own = w.document; own.open(); own.write('<p>text'); own.close();
         w.history.replaceState(null, '', '/other');
         const gone = document.body.appendChild(document.createElement('iframe')), old = gone.contentDocument;
-        gone.remove(); old.open(); document.open(); document.close();
-        console.log(own.URL, own.baseURI, w.location.pathname, old.URL, location.hash)";
-    assert_eq!(page.run(source), "https://example.org/other https://example.org/other /other about:blank #x");
+        gone.remove(); old.open();
+        console.log(own.URL, own.baseURI, w.location.pathname, old.URL);
+        // This takes the frame out, whose location then has no address anymore.
+        document.open(); document.close(); console.log(own.URL, w.location.href, location.hash)";
+    assert_eq!(
+        page.run(source),
+        "https://example.org/other https://example.org/other /other about:blank\nhttps://example.org/other about:blank #x"
+    );
 }
 
 #[test]
@@ -1260,6 +1265,48 @@ fn others_find_what_is_in_a_window() {
 }
 
 #[test]
+fn windows_have_what_is_in_them_by_name() {
+    let markup = "<iframe name=one></iframe><iframe name=constructor></iframe><iframe name=addEventListener></iframe>
+        <p id=7></p><p name=a></p><form name=a></form><img name=a><a name=a></a><b id=a></b><p id=toString></p>";
+    let mut page = Page::new(markup, &[]);
+    page.run(
+        "const names = Object.getPrototypeOf(Window.prototype), all = document.querySelectorAll('iframe');
+         const make = (space, tag, attribute, name, of = null) => {
+             const node = document.createElementNS(space, tag); node.setAttributeNS(of, attribute, name);
+             document.body.append(node); return node };
+         const html = 'http://www.w3.org/1999/xhtml', svg = 'http://www.w3.org/2000/svg';",
+    );
+    for (source, expected) in [
+        ("[one === frames[0], names.hasOwnProperty('one')]", "true,true"),
+        // These are what every window has.
+        ("[constructor === Window, names.hasOwnProperty('constructor')]", "true,false"),
+        (
+            "[typeof addEventListener, names.hasOwnProperty('addEventListener'), typeof toString]",
+            "function,false,function",
+        ),
+        // Numbers are names too where there is no frame.
+        ("[window[1] === frames[1], window[7].id, window[8]]", "true,7,"),
+        ("[a instanceof HTMLCollection, Array.from(a, node => node.localName)]", "true,form,img,b"),
+        (
+            "[make(svg, 'img', 'id', 'c') === window.c, make(svg, 'img', 'name', 'd') === window.d]",
+            "true,false",
+        ),
+        (
+            "(make(html, 'p', 'id', 'e', 'urn:x'), make(html, 'img', 'x:name', 'f', 'urn:x'), ['e' in window, 'f' in window])",
+            "false,false",
+        ),
+    ] {
+        assert_eq!(page.eval(source), expected, "{source}");
+    }
+    // Pages of another origin cannot take a name by calling themselves that.
+    page.run(
+        "all[0].srcdoc = `<script>name = 'own'<\\/script>`; all[2].sandbox = 'allow-scripts';
+         all[2].srcdoc = `<script>name = 'other'<\\/script>`",
+    );
+    assert_eq!(page.eval("[own === frames[0], typeof one, typeof other]"), "true,undefined,undefined");
+}
+
+#[test]
 fn windows_stop_going_elsewhere() {
     let markup = "<script>const add = () => { const f = document.createElement('iframe'); f.src = 'child.html';
             document.body.append(f); return f.contentWindow }; onload = () => {
@@ -1340,6 +1387,47 @@ fn opening_a_document_stops_the_script_address_it_waits_for() {
 }
 
 #[test]
+fn frames_made_with_a_script_address_load_once_it_ran() {
+    let addresses =
+        ["'text'", "''", "void parent.log.push('ran')", "1", "new String('x')", "{", "'a%2525' // # ? %0a"];
+    let mut markup = String::from(
+        "<script>var log = [], texts; const read = () => [...frames].map(w => w.document.body.textContent).join('|');
+         onload = () => { log.push('page'); texts = read() }</script>",
+    );
+    for (name, address) in addresses.iter().enumerate() {
+        markup += &format!(
+            "<iframe name=f{name} onload='log.push(this.name)' src=\"javascript:{address}\"></iframe>"
+        );
+    }
+    let mut page = Page::new(&markup, &[]);
+    assert_eq!(page.eval("[log.pop(), log.indexOf('ran') < log.indexOf('f2')].join()"), "page,true");
+    assert_eq!(page.eval("log.sort().join()"), "f0,f1,f2,f3,f4,f5,f6,ran");
+    assert_eq!(page.eval("texts"), "text||||||a%25");
+    // After that, only text is another document.
+    page.run(
+        "log = []; const all = document.querySelectorAll('iframe'); all[0].src = 'javascript:1';
+         all[1].src = `javascript:'new'`; frames[2].location = `javascript:''`",
+    );
+    assert_eq!(page.eval("log.sort().join()"), "f1,f2");
+    assert_eq!(page.eval("read()"), "text|new|||||a%25");
+}
+
+#[test]
+fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
+    for (policy, expected) in [
+        ("unsafe-url", "https://example.org/dir/page.html"),
+        ("origin", "https://example.org/"),
+        ("no-referrer", ""),
+    ] {
+        let markup = format!("<meta name=referrer content={policy}><iframe src=child.html></iframe>");
+        let mut page = Page::new(&markup, &[("child.html", "old")]);
+        page.run("history.replaceState(null, '', 'moved.html'); frames[0].location = `javascript:'new'`");
+        let state = "[frames[0].document.body.textContent, frames[0].document.referrer].join()";
+        assert_eq!(page.eval(state), format!("new,{expected}"), "{policy}");
+    }
+}
+
+#[test]
 fn documents_that_go_away_are_hidden() {
     let mut page = Page::new("<iframe id=f></iframe>", &[]);
     let log = page.run(
@@ -1354,12 +1442,13 @@ fn documents_that_go_away_are_hidden() {
 #[test]
 fn opening_a_document_ends_its_requests_only_if_it_was_going_elsewhere() {
     let resources = [("child.html", "<body>old"), ("other.html", "other"), ("data.txt", "data")];
+    // No script asked for the end, so `fetch` fails as without a network.
     for (leaves, expected) in [
         ("", "fetch 4,load,false"),
-        ("w.location = 'other.html';", "fetch AbortError,abort,false"),
+        ("w.location = 'other.html';", "fetch TypeError,abort,false"),
         (
             "const a = d.createElement('a'); a.href = 'other.html'; d.body.append(a); a.click();",
-            "fetch AbortError,abort,false",
+            "fetch TypeError,abort,false",
         ),
     ] {
         let mut page = Page::new("<iframe src='child.html'></iframe>", &resources);

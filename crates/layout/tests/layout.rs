@@ -2716,6 +2716,19 @@ fn fieldsets_and_buttons_are_never_tables_or_list_items() {
     assert_eq!(boxes(css, body, "a"), [[0.0, 0.0, 200.0, 40.0]]);
 }
 
+#[test]
+fn buttons_stretch_between_insets() {
+    let css = "body{margin:0} div{position:relative;height:100px}
+        button,input{position:absolute;inset:3px;margin:0;box-sizing:border-box;width:auto;height:auto}";
+    for button in ["<button id=a>x</button>", "<input id=a type=button value=x>", "<input id=a type=reset>"] {
+        let body = format!("<div>{button}</div>");
+        assert_eq!(boxes(css, &body, "a"), [[3.0, 3.0, 194.0, 94.0]], "{button}");
+    }
+    // With one of them, they are as wide as their text.
+    let css = "body{margin:0} button{position:absolute;left:3px;border:0;padding:0;font:20px/20px a}";
+    assert_eq!(boxes(css, "<button id=a>abc</button>", "a")[0][2], 30.0);
+}
+
 /// A fieldset and what is in it, without the default margins and padding.
 const FIELDSET: &str = "body{margin:0;font:20px/20px a} fieldset{margin:0;padding:0;border:10px solid}
     legend{padding:0} c{display:block;height:10px}";
@@ -2780,6 +2793,13 @@ fn only_the_first_legend_in_the_flow_is_over_the_border() {
     assert_eq!(top("<legend style='display:none'>a</legend><legend id=l>b</legend>"), 0.0);
     assert_eq!(top("<i style='display:contents'><legend id=l>a</legend></i>"), 0.0);
     assert_eq!(top("<div><legend id=l>a</legend></div>"), 10.0);
+    // Items do not float, but still are not over the border if they should.
+    for display in ["flex", "grid"] {
+        let css = format!("{FIELDSET} fieldset{{display:{display}}}");
+        let body = "<fieldset><legend id=k style='float:left'>a</legend><legend id=l>b</legend></fieldset>";
+        assert_eq!(boxes(&css, body, "l")[0][1], 0.0, "{display}");
+        assert_eq!(boxes(&css, body, "k")[0][1], 20.0, "{display}");
+    }
     for display in ["inline", "table", "flex", "table-cell", "list-item"] {
         let body = format!("<legend id=l style='display:{display}'>abc</legend>");
         let found = boxes(FIELDSET, &format!("<fieldset>{body}</fieldset>"), "l");
@@ -2804,6 +2824,21 @@ fn legends_take_their_room_from_the_height_of_the_fieldset() {
     let most = "<fieldset id=f style='max-height:60px'><legend style='height:50px'></legend>
         <c style='height:90px'></c></fieldset>";
     assert_eq!(boxes(FIELDSET, most, "f")[0][3], 80.0);
+}
+
+#[test]
+fn legends_stay_where_they_are_in_contained_fieldsets() {
+    let place = |own: &str| {
+        let body = format!("<fieldset id=f style='{own}'><legend id=l>a</legend><c id=c></c></fieldset>");
+        ["f", "l", "c"].map(|id| boxes(FIELDSET, &body, id)[0]).map(|[_, y, _, height]| [y, height])
+    };
+    // The legend is 10 pixels higher than the border.
+    assert_eq!(place(""), [[0.0, 40.0], [0.0, 20.0], [20.0, 10.0]]);
+    assert_eq!(place("contain:size"), [[0.0, 20.0], [0.0, 20.0], [20.0, 10.0]]);
+    assert_eq!(place("contain:size;height:4px"), [[0.0, 24.0], [0.0, 20.0], [20.0, 10.0]]);
+    // With enough room, nothing is different.
+    assert_eq!(place("contain:size;height:30px"), place("height:30px"));
+    assert_eq!(place("contain:size;min-height:30px"), place("min-height:30px"));
 }
 
 #[test]
@@ -2869,6 +2904,21 @@ fn buttons_that_scroll_line_up_with_their_text() {
     assert_eq!(top(""), 20.0);
     assert_eq!(top("overflow:auto"), 20.0);
     assert_eq!(top("overflow:hidden"), 20.0);
+}
+
+#[test]
+fn baselines_do_not_come_from_what_a_text_area_does_not_show() {
+    let css = "textarea{border:0;padding:0;width:50px;height:40px;min-height:0;font:20px/20px a} b{display:inline-block}";
+    let top = |body: &str| {
+        let all = texts(css, &format!("<div>x{body}</div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    let area = |own: &str| format!("<textarea style='{own}'>a\nb\nc\nd\ne</textarea>");
+    let bottom = top(&area("overflow:scroll"));
+    assert_eq!(bottom, 25.0);
+    assert_eq!(top(&area("")), bottom);
+    assert_eq!(top(&format!("<b>{}</b>", area("display:block"))), bottom);
+    assert_eq!(top(&format!("<b>{}</b>", area("display:block;overflow:scroll"))), bottom);
 }
 
 #[test]
@@ -3075,6 +3125,22 @@ fn boxes_in_svg() {
 }
 
 const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
+
+#[test]
+fn margins_of_first_children_stay_after_forced_breaks() {
+    let css = format!("{COLUMNS}p{{height:20px}}#a{{break-after:column}}#t{{margin-top:15px}}");
+    let place = |own: &str, body: &str| boxes(&format!("{css}{own}"), body, "t")[0][..2].to_vec();
+    let html = "<div id=m><p id=a></p><div><section><p id=t></p></section></div></div>";
+    assert_eq!(place("", html), [100.0, 15.0]);
+    assert_eq!(place("section{margin-top:9px}", html), [100.0, 15.0]);
+    assert_eq!(place("section{margin-top:19px}", html), [100.0, 19.0]);
+    assert_eq!(place("section{padding-top:1px}", html), [100.0, 16.0]);
+    assert_eq!(place("#a{break-after:auto}#t{break-before:column}", html), [100.0, 15.0]);
+    // Other breaks take the margin away.
+    assert_eq!(place("#a{break-after:auto;height:95px}", html), [100.0, 0.0]);
+    let html = "<div id=m><details open><summary id=a></summary><p id=t></p></details></div>";
+    assert_eq!(place("summary{display:block;height:20px}", html), [100.0, 15.0]);
+}
 
 #[test]
 fn column_lanes_keep_start_margins_only_after_forced_breaks() {

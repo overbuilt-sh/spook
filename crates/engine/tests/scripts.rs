@@ -1091,10 +1091,55 @@ fn windows_do_not_know_pages_that_want_to_be_alone() {
 }
 
 #[test]
+fn styles_of_modules_apply_from_where_they_are() {
+    let source = "<p id=p>text<script type=module>
+        import sheet from '/sub/a.css' with { type: 'css' }; document.adoptedStyleSheets = [sheet];
+        const { color, backgroundImage } = getComputedStyle(p);
+        document.title = color + backgroundImage.replace(location.origin, '')</script>";
+    let style = "@import 'x.css'; p { color: rgb(1, 2, 3); background: url(i.png) }";
+    let page = load(serve(Box::leak(Box::new([("/", HTML, source), ("/sub/a.css", "text/css", style)]))));
+    assert_eq!(page.title(), "rgb(1, 2, 3)url(\"/sub/i.png\")");
+}
+
+#[test]
+fn canvases_keep_the_direction_of_the_element_that_gave_them_away() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<canvas id=a dir=rtl></canvas><canvas id=b></canvas>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    // Text that starts on the right is on the left of where it was put.
+    let source = "[a, b].map(canvas => { const x = canvas.transferControlToOffscreen().getContext('2d');
+        canvas.dir = canvas.dir ? '' : 'rtl'; const is = [];
+        for (const direction of ['inherit', 'ltr', 'rtl', 'inherit']) {
+            x.direction = direction; const { actualBoundingBoxLeft: left, width } = x.measureText('abc');
+            is.push(left > width / 2) } return is.join() }).join(' ')";
+    assert_eq!(run(source), "true,false,true,true false,false,true,false");
+}
+
+#[test]
+fn canvases_know_the_color_of_their_text() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<canvas id=c width=100 height=100 style='color: magenta'></canvas>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    run("var g = c.getContext('2d'); var set = color => (g.fillStyle = color, g.fillStyle)");
+    for (written, expected) in [
+        ("color-mix(in srgb, black, currentcolor)", "color(srgb 0.5 0 0.5)"),
+        ("rgb(from currentcolor g r b)", "color(srgb 0 1 1)"),
+        ("CurrentColor", "#ff00ff"),
+    ] {
+        assert_eq!(run(&format!("set('{written}')")), expected, "{written}");
+    }
+    // Shadows of filters have it if they name no other.
+    run("g.fillStyle = 'black'; g.filter = 'drop-shadow(40px 0)'; g.fillRect(-25, 10, 20, 20)");
+    assert_eq!(run("[...g.getImageData(25, 20, 1, 1).data].join()"), "255,0,255,255");
+}
+
+#[test]
 fn windows_look_like_scripts_ask_for() {
     let mut page = Page::new(300.0, 200.0);
     page.set_opens_windows(true);
     page.load_html("<iframe name=inside></iframe>", None);
+    // Pages with frames are only parsed once the page gets to run.
+    page.wait();
     let mut run = |script: &str| page.evaluate(script).unwrap();
     let popups = "'popup', 'popup=0', 'left=1', 'location,menubar,status,scrollbars',
         'location,menubar,status,scrollbars,resizable=no', 'split,width=300', 'split=0', ' , '";

@@ -1794,6 +1794,11 @@ fn canvases_space_and_order_text() {
         "fontKerning auto none none\nfontStretch normal condensed condensed\nfontVariantCaps normal unicase unicase\n\
          textRendering auto optimizeSpeed optimizeSpeed\nlang inherit tr TR!\ntrue"
     );
+    // Another font comes with its own capitals, but nothing else is reset.
+    let source = "x.reset(); x.font = '20px sans-serif'; const small = width('abc');
+        x.fontVariantCaps = 'small-caps'; x.fontKerning = 'none'; x.font = 'nothing'; const kept = x.fontVariantCaps;
+        x.font = '20px sans-serif'; console.log(kept, x.fontVariantCaps, x.fontKerning, near(width('abc'), small))";
+    assert_eq!(page.run(source), "small-caps normal none true");
     // The same letters are as wide in any order, and start at the other end.
     let source = "x.reset(); const { actualBoundingBoxLeft: left, width: all } = x.measureText('abc!');
         x.direction = 'rtl'; const other = x.measureText('abc!');

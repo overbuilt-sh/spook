@@ -590,7 +590,6 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
         hovered: is_gone(now.hovered),
         active: is_gone(now.active),
         keyboard_active: now.keyboard_active.filter(|&id| Some(id) == focused),
-        target: is_gone(now.target),
         ..now
     };
     cx.world.document.borrow_mut().set_interaction(next);
@@ -605,6 +604,10 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
 /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation>
 pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     let now = cx.world.document.borrow().interaction();
+    let target = {
+        let document = cx.world.document.borrow();
+        document.target().filter(|target| document.is_connected(*target))
+    };
     // A click can give a panel the focus without moving the user's place to
     // its beginning. A later focus change or move out of the panel supersedes it.
     let inside = |outer, node| cx.world.document.borrow().flat_ancestors(node).any(|n| n == outer);
@@ -616,7 +619,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         .get()
         .filter(|at| now.focused.is_none_or(|n| inside(n, at.node())))
         .or(now.focused.map(Position::At))
-        .or(now.target.map(Position::At));
+        .or(target.map(Position::At));
     let mut order = Order {
         cx,
         invoked: overlays::popover::invoked(cx),
@@ -633,7 +636,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     order.add_scope(cx.window().document.get(), false, 0);
     let fragment = match start {
         Some(Position::At(node))
-            if now.target == Some(node)
+            if target == Some(node)
                 && now.focused.is_none_or(|focused| focused == node)
                 && !order.eligible(node) =>
         {

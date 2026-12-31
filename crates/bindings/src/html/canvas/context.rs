@@ -568,20 +568,27 @@ fn is_rtl(cx: &Cx, context: &Context) -> bool {
     if direction != "inherit" {
         return direction == "rtl";
     }
-    styled_element(cx, context).is_some_and(|node| {
-        cx.view_of(node).computed_value(node, None, "direction").is_some_and(|value| value == "rtl")
-    })
+    if let Some(inherited) = &context.backing.inherited {
+        return inherited.is_rtl;
+    }
+    styled_element(cx, context).is_some_and(|node| has_rtl_style(cx, node))
+}
+
+pub fn has_rtl_style(cx: &Cx, node: NodeId) -> bool {
+    cx.view_of(node).computed_value(node, None, "direction").is_some_and(|value| value == "rtl")
 }
 
 /// What text is drawn with now, in the language that it has.
 fn font_request(cx: &Cx, context: &Context) -> Rc<FontRequest> {
     let settings = context.settings.borrow();
-    let language = if *settings.language == *"inherit" {
+    let language = if *settings.language != *"inherit" {
+        Language::new(&settings.language)
+    } else if let Some(inherited) = &context.backing.inherited {
+        Language::new(&inherited.language)
+    } else {
         let node = styled_element(cx, context);
         let document = cx.world.document.borrow();
         node.and_then(|node| document.language(node)).map(Language::new).unwrap_or_default()
-    } else {
-        Language::new(&settings.language)
     };
     if settings.request.language == language {
         return settings.request.clone();
@@ -666,7 +673,9 @@ fn set_font(cx: &mut Cx) -> JsResult {
     let smoothing = if cfg!(target_os = "macos") { computed("-webkit-font-smoothing") } else { None };
     let is_thin = smoothing.is_some_and(|word| matches!(word.as_str(), "antialiased" | "none"));
     let Some(style) = Font::styled(&text, "", around, is_thin, &fonts) else { return Ok(Value::Undefined) };
-    change_text(cx, |s| s.font = Rc::new(Font { text, around, is_thin, style }))
+    // The font has its own capitals. Browsers agree on that, but the standard does
+    // not say so yet: <https://github.com/whatwg/html/issues/8103>
+    change_text(cx, |s| (s.font, s.caps) = (Rc::new(Font { text, around, is_thin, style }), "normal"))
 }
 
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>

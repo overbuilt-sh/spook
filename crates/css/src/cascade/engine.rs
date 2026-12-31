@@ -13,7 +13,7 @@ use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
 use super::registry::Registry;
-use super::rollback::{self, Cascaded};
+use super::rollback::{self, Cascaded, Whole};
 use crate::decoration::{LineStyle, Lines, Thickness};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
@@ -29,6 +29,7 @@ use crate::syntax::{
     parse_stylesheet,
 };
 use crate::values::anchor::{AnchorPart, Depths};
+use crate::values::background::LayerPart;
 use crate::values::font::{FontFace, FontFeatureValues, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
@@ -300,18 +301,36 @@ pub(super) fn track_key(important: bool, specificity: Specificity, layer: u32) -
     key(Origin::Author, important, depth, false, layer, specificity, usize::MAX)
 }
 
-/// Whether a declaration of a page replaces how a control looks natively.
-fn is_own_look(declaration: &Declaration) -> bool {
-    let is_look = matches!(
-        declaration.property,
+/// Whether a page can replace how a control looks natively with this property:
+/// <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
+fn is_look(property: Longhand) -> bool {
+    match property {
+        // How it repeats and blends says nothing about the look.
+        Longhand::Background(part) => !matches!(part, LayerPart::Repeat | LayerPart::Blend),
         Longhand::BackgroundColor
-            | Longhand::Background(_)
-            | Longhand::BorderWidth(_)
-            | Longhand::BorderStyle(_)
-            | Longhand::BorderColor(_)
-            | Longhand::BorderImage(_)
-    );
-    is_look && !matches!(declaration.value, Value::Revert | Value::RevertLayer | Value::RevertRule)
+        | Longhand::BorderWidth(_)
+        | Longhand::BorderStyle(_)
+        | Longhand::BorderColor(_)
+        | Longhand::BorderImage(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether a page replaces how a control looks natively, with something that no
+/// stronger declaration takes back. What comes from attributes has the key
+/// `weakest` and does not count.
+fn has_own_look(matched: &[(Key, &Declaration)], weakest: Key) -> bool {
+    let is_own = |key: Key| matches!(key.0, 1 | 2) && key != weakest;
+    if !matched.iter().any(|(key, d)| is_own(*key) && is_look(d.property)) {
+        return false;
+    }
+    let is_wanted = |(_, d): &&(Key, &Declaration)| d.property == Longhand::All || is_look(d.property);
+    let mut looks: Vec<_> = matched.iter().filter(is_wanted).copied().collect();
+    looks.sort_by_key(|(key, _)| *key);
+    let declarations: Vec<_> = looks.iter().map(|(_, d)| *d).enumerate().collect();
+    let whole = Whole::get();
+    let left = rollback::settle(&declarations, &looks, &whole);
+    left.iter().any(|(index, d)| is_own(looks[*index].0) && is_look(d.property))
 }
 
 fn key(
@@ -888,8 +907,7 @@ impl StyleEngine {
         // <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
         let is_gauge = ["meter", "progress"].iter().any(|name| element.is_html(name));
         let is_control = ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name));
-        let is_restyled = (is_gauge || is_control)
-            && matched.iter().any(|(key, d)| matches!(key.0, 1 | 2) && *key != weakest && is_own_look(d));
+        let is_restyled = (is_gauge || is_control) && has_own_look(&matched, weakest);
         // Those that draw what they are set to, whatever their look is.
         let is_drawn =
             is_gauge || element.is_html("input") && matches!(element.input_type(), "range" | "color");

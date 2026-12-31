@@ -342,7 +342,7 @@ pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId>
 pub(super) fn set_target(cx: &Cx, root: NodeId, url: &Url) -> bool {
     let mut document = cx.world.document.borrow_mut();
     let target = indicated(&document, root, url);
-    let interaction = Interaction { target, ..document.interaction() };
+    let interaction = Interaction { target, target_in: Some(root), ..document.interaction() };
     document.set_interaction(interaction);
     target.is_some()
 }
@@ -369,7 +369,10 @@ pub(super) fn reveal_target(cx: &mut Cx, window: &Window, fragment: &str) -> boo
 /// Has the keyboard go on from there, which is what links that skip something
 /// are for.
 pub(super) fn focus_target(cx: &mut Cx, entry: &str) {
-    let target = cx.world.document.borrow().interaction().target;
+    let target = {
+        let document = cx.world.document.borrow();
+        document.target().filter(|target| document.is_connected(*target))
+    };
     let Some(target) = target else { return };
     focus::fragment(cx, target, entry);
 }
