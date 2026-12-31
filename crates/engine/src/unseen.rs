@@ -127,13 +127,14 @@ impl View {
     pub fn is_out_of_sight(&self, node: NodeId, named: &[NodeId]) -> bool {
         let laid = self.laid();
         if !named.is_empty() {
-            // Painting shows who refers to what. Boxes can also go along paths.
+            // Painting shows who refers to what, but only that of the page itself can
+            // ask for a frame. Boxes can also go along paths.
             let is_used = |frame: &Rc<Frame>| {
                 !Rc::ptr_eq(&frame.laid, &laid)
                     || frame.laid.tree.has_routes()
                     || named.iter().any(|node| frame.painting.referred.contains(node))
             };
-            if self.frame.borrow().as_ref().is_none_or(is_used) {
+            if self.around.is_some() || self.frame.borrow().as_ref().is_none_or(is_used) {
                 return false;
             }
         }

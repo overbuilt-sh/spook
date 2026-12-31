@@ -1328,9 +1328,13 @@ impl View {
         let mut frame = Rc::try_unwrap(old).ok()?;
         (frame.animated, frame.decks) = (document.animation_version(), self.decks_version.get());
         let decks = self.decks.borrow();
+        let count = frame.painting.referred.len();
         let is_done = self.with_scene(document, |scene, _| {
             frame.painting.redraw(scene, own.as_deref(), &decks, &self.fonts)
         });
+        if frame.painting.referred.len() != count {
+            self.wake_for_frame();
+        }
         is_done.then(|| Rc::new(frame))
     }
 
@@ -1823,6 +1827,12 @@ impl View {
         });
         touched.clear();
         drop(touched);
+        // Hidden drawings that rest go on once others show them, which only this
+        // painting knows. They are looked at in the next frame.
+        let is_like = |old: &Rc<Frame>| old.painting.referred == painting.referred;
+        if document.has_animations() && !last.as_ref().is_some_and(is_like) {
+            self.wake_for_frame();
+        }
         self.web_fonts.borrow_mut().start();
         let frame = Rc::new(Frame {
             laid,

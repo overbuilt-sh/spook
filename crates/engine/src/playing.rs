@@ -395,12 +395,15 @@ mod tests {
     fn hidden_drawings_with_names_rest_unless_somebody_uses_these() {
         let mut page = open(
             "<script></script><svg id=all style='display: none'><g id=part><rect id=box width=9 height=9><animate
-                attributeName=x dur=1s values='0;10' repeatCount=indefinite /></rect></g></svg>
+                attributeName=x dur=1s values='0;10' repeatCount=indefinite /></rect></g>
+                <pattern id=shade width=1 height=1><use href='#part' /></pattern></svg>
             <svg width=20 height=20><circle id=other r=5 /><use id=user href='#other' /></svg>
             <div id=clipped style='width: 20px; height: 20px; background: red'></div>",
         );
         rest(&mut page, "at first");
         for (start, end) in [
+            // This changes no box.
+            ("other.setAttribute('fill', 'url(#shade)')", "other.removeAttribute('fill')"),
             ("user.setAttribute('href', '#part')", "user.setAttribute('href', '#other')"),
             ("user.setAttribute('href', '#box')", "user.remove()"),
         ] {
