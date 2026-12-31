@@ -540,18 +540,21 @@ impl Animation {
         timing.at_edge(current, is_backwards, line.is_at_edge())
     }
 
-    /// Whether this can still do something, now or by itself later.
+    /// Whether this does something now or will later, for scripts that ask an
+    /// element: <https://drafts.csswg.org/web-animations/#relevant-animations>
     pub fn is_relevant(&self, now: f64) -> bool {
-        if self.is_removed || matches!(self.content, Content::None) || self.target.is_none() {
-            return self.pending.is_some() || self.play_state(now) == PlayState::Running;
-        }
-        self.pending.is_some() || self.is_current(now) || self.is_in_effect(now)
+        !self.does_nothing() && (self.is_current(now) || self.is_in_effect(now))
+    }
+
+    fn does_nothing(&self) -> bool {
+        self.is_removed || matches!(self.content, Content::None) || self.target.is_none()
     }
 
     /// Whether it goes on by itself, even if only to its end.
     pub fn is_alive(&self, now: f64) -> bool {
-        self.is_relevant(now)
-            || !self.is_removed && self.has_timeline && self.play_state(now) == PlayState::Running
+        self.pending.is_some()
+            || self.is_relevant(now)
+            || (self.does_nothing() || self.has_timeline) && self.play_state(now) == PlayState::Running
             || !self.is_removed && self.may_return(now)
     }
 

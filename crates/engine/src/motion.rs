@@ -224,6 +224,22 @@ mod tests {
     }
 
     #[test]
+    fn animations_that_are_over_are_not_back_once_they_may_play() {
+        let script = "document.head.append(Object.assign(document.createElement('style'),
+                { textContent: '@keyframes k { from { opacity: 0.2 } to { opacity: 0.4 } }' }));
+            t.onanimationend = () => {
+                for (const state of ['paused', 'running']) {
+                    t.style.animationPlayState = state;
+                    log.push(t.getAnimations().length);
+                }
+                log.push(getComputedStyle(t).opacity, 'done');
+            };
+            t.style.animation = 'k 1ms';
+            log.push(t.getAnimations().length, t.getAnimations()[0].pending)";
+        assert_eq!(log(script), "1,true,0,0,1,done");
+    }
+
+    #[test]
     fn events_have_the_time_of_the_timeline() {
         let script =
             "const [a, b] = [1, 2].map(() => t.animate({ opacity: 1 }, { duration: 1, fill: 'forwards' }));
