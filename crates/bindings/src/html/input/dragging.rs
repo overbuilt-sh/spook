@@ -1,21 +1,22 @@
 //! Something in a page is dragged to somewhere else in it:
 //! <https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model>
 //!
-//! Known gaps: files that a page adds get lost, and an element for the picture
-//! shows only if it is in the page.
+//! Known gaps: files that a page adds get lost, an element for the picture shows
+//! only if it is in the page, and files from elsewhere show no caret or effect.
 
 use super::dropping::{self, Place};
 use super::{
     DRAG, FieldAnchor, FieldDrag, Modifiers, Mouse, button_bit, date, editable_part, hover, is_text,
-    modifier_fields, place_of, selected_field_text, send, start_selecting, text_at,
+    modifier_fields, place_of, reachable, selected_field_text, send, start_selecting, text_at,
 };
 use crate::dom::events;
 use crate::dom::range::{self, Point};
 use crate::editing::typing;
 use crate::embedder::Rect;
+use crate::fetch::blob::Blob;
 use crate::html::capture;
 use crate::html::data_transfer::{self, Access};
-use crate::html::{forms, loads};
+use crate::html::{files, forms, loads};
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::{Interaction, Namespace, NodeId};
@@ -53,6 +54,32 @@ pub struct Drag {
     effect: String,
     /// The keys that this was for.
     modifiers: Modifiers,
+}
+
+/// What events say about what is dragged.
+#[derive(Clone, Copy)]
+pub struct Carried<'a> {
+    pub items: &'a [(String, String)],
+    pub files: &'a [Blob],
+    /// What may be done with it.
+    pub allowed: &'a str,
+}
+
+impl Drag {
+    fn carried(&self) -> Carried<'_> {
+        Carried { items: &self.items, files: &[], allowed: &self.allowed }
+    }
+}
+
+/// Where files go that the user drops on a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// The page or a control in it takes them.
+    Taken,
+    /// The page says that they must not be dropped there.
+    Refused,
+    /// The page does not care about them, so that the host can open them.
+    Unwanted,
 }
 
 /// What an event left behind.
@@ -288,7 +315,7 @@ fn own_effect(cx: &Cx, drag: &Drag, under: NodeId, mouse: Mouse, moves: bool) ->
 /// Sends an event with what is dragged.
 fn tell(
     cx: &mut Cx,
-    drag: &Drag,
+    carried: Carried,
     target: NodeId,
     kind: &str,
     mouse: Mouse,
@@ -311,7 +338,7 @@ fn tell(
             // Only what kinds of data there are.
             _ => Access::Kinds,
         };
-        let transfer = data_transfer::for_drag(cx, access, &drag.items, &drag.allowed, effect);
+        let transfer = data_transfer::for_drag(cx, access, carried, effect);
         cx.hold(&[transfer]);
         let related = related.and_then(|node| cx.wrap(node).ok()).unwrap_or(Value::Null);
         let mut fields: Vec<(&'static str, Value)> = vec![
@@ -364,7 +391,7 @@ pub fn start(cx: &mut Cx, mouse: Mouse) {
     }
     // Pages keep where in the element that was, to put it down the same way.
     let pressed = Mouse { modifiers: mouse.modifiers, ..drag.from };
-    let Some(told) = tell(cx, &drag, source, "dragstart", pressed, "none", None) else { return };
+    let Some(told) = tell(cx, drag.carried(), source, "dragstart", pressed, "none", None) else { return };
     if !told.goes_on {
         // The user can still select something else from there.
         return press_after_all(cx, &drag);
@@ -438,23 +465,23 @@ pub fn follow(cx: &mut Cx, mouse: Mouse, is_new: bool) {
     let under = world.embedder.target_at(mouse.x, mouse.y);
     if is_new || has_moved || under != drag.over || mouse.modifiers != drag.modifiers {
         drag.modifiers = mouse.modifiers;
-        tell(cx, &drag, drag.source, "drag", mouse, "none", None);
+        tell(cx, drag.carried(), drag.source, "drag", mouse, "none", None);
         let moves = moves(cx, &drag, mouse);
         let usual = usual_effect(&drag.allowed, moves);
         let old = drag.over;
         if old != under {
             drag.over = under;
             if let Some(new) = under {
-                tell(cx, &drag, new, "dragenter", mouse, usual, old);
+                tell(cx, drag.carried(), new, "dragenter", mouse, usual, old);
             }
             if let Some(old) = old {
-                tell(cx, &drag, old, "dragleave", mouse, "none", under);
+                tell(cx, drag.carried(), old, "dragleave", mouse, "none", under);
             }
         }
         // Pages have to cancel this to take something. Text goes into fields
         // without that.
-        let told =
-            under.and_then(|node| Some((node, tell(cx, &drag, node, "dragover", mouse, usual, None)?)));
+        let told = under
+            .and_then(|node| Some((node, tell(cx, drag.carried(), node, "dragover", mouse, usual, None)?)));
         let mut place = None;
         drag.effect = match told {
             Some((node, told)) if told.goes_on => {
@@ -486,7 +513,7 @@ pub fn end(cx: &mut Cx, mouse: Mouse, drops: bool) {
     let effect = if drops { drag.effect.as_str() } else { "none" };
     if let Some(over) = drag.over {
         let kind = if effect == "none" { "dragleave" } else { "drop" };
-        let told = tell(cx, &drag, over, kind, mouse, effect, None);
+        let told = tell(cx, drag.carried(), over, kind, mouse, effect, None);
         let is_left_to_us = kind == "drop" && told.is_some_and(|told| told.goes_on);
         // Listeners may have locked or removed what is there.
         if let Some(place) = is_left_to_us.then(|| dropping::place_at(cx, over, mouse)).flatten() {
@@ -500,7 +527,74 @@ pub fn end(cx: &mut Cx, mouse: Mouse, drops: bool) {
     // The text may be gone from there.
     let is_there = world.document.borrow().is_connected(drag.source);
     let source = if is_there { drag.source } else { drag.pressed };
-    tell(cx, &drag, source, "dragend", mouse, effect, None);
+    tell(cx, drag.carried(), source, "dragend", mouse, effect, None);
     let under = world.embedder.target_at(mouse.x, mouse.y);
     hover(cx, mouse, under);
+}
+
+/// The control under the mouse that takes files, if the user can use it.
+fn file_control(cx: &Cx, under: NodeId) -> Option<NodeId> {
+    let node = {
+        let tree = cx.world.document.borrow();
+        let is_it = |node: &NodeId| files::is_control(&tree, *node) && !tree.is_disabled(*node);
+        tree.flat_ancestors(under).find(is_it)
+    };
+    node.filter(|node| reachable(cx, *node))
+}
+
+/// Tells pages that the user has files from elsewhere over them. Of these, they
+/// may only know how many there are, and of which types.
+pub fn follow_files(cx: &mut Cx, mouse: Mouse, files: &[Blob]) -> (Landing, String) {
+    let world = cx.world.clone();
+    let carried = files_of(files);
+    let under = world.embedder.target_at(mouse.x, mouse.y);
+    let old = world.input.files_over.replace(under.map(|node| (node, mouse))).map(|(node, _)| node);
+    if old != under {
+        if let Some(new) = under {
+            tell(cx, carried, new, "dragenter", mouse, "copy", old);
+        }
+        if let Some(old) = old {
+            tell(cx, carried, old, "dragleave", mouse, "none", under);
+        }
+    }
+    let nobody = (Landing::Unwanted, "none".to_owned());
+    let Some(node) = under else { return nobody };
+    match tell(cx, carried, node, "dragover", mouse, "copy", None) {
+        Some(told) if !told.goes_on && allows(carried.allowed, &told.effect) => (Landing::Taken, told.effect),
+        Some(told) if !told.goes_on => (Landing::Refused, told.effect),
+        Some(_) if file_control(cx, node).is_some() => (Landing::Taken, "copy".to_owned()),
+        _ => nobody,
+    }
+}
+
+fn files_of(files: &[Blob]) -> Carried<'_> {
+    Carried { items: &[], files, allowed: "all" }
+}
+
+/// The user has the files somewhere else now.
+pub fn files_left(cx: &mut Cx) {
+    if let Some((over, mouse)) = cx.world.input.files_over.take() {
+        tell(cx, files_of(&[]), over, "dragleave", mouse, "none", None);
+    }
+}
+
+/// Drops files from elsewhere.
+pub fn drop_files(cx: &mut Cx, mouse: Mouse, mut files: Vec<Blob>) -> Landing {
+    let (landing, effect) = follow_files(cx, mouse, &files);
+    if landing != Landing::Taken {
+        files_left(cx);
+        return landing;
+    }
+    let Some((over, _)) = cx.world.input.files_over.take() else { return Landing::Unwanted };
+    if tell(cx, files_of(&files), over, "drop", mouse, &effect, None).is_some_and(|told| !told.goes_on) {
+        return Landing::Taken;
+    }
+    // Listeners may have locked or removed it.
+    let is_there = cx.world.document.borrow().is_connected(over);
+    let Some(node) = is_there.then(|| file_control(cx, over)).flatten() else { return Landing::Unwanted };
+    if !files::is_multiple(&cx.world.document.borrow(), node) {
+        files.truncate(1);
+    }
+    files::put(cx, node, files);
+    Landing::Taken
 }

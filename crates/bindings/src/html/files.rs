@@ -7,7 +7,7 @@ use crate::fetch::blob::{self, Blob};
 use crate::webidl::Member::{ArrayLike, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::world::World;
-use spook_dom::NodeId;
+use spook_dom::{Document, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -44,41 +44,52 @@ pub fn choose(cx: &mut Cx, node: NodeId) {
         FileRequest {
             node,
             accept: accept.map(|a| a.trim().to_ascii_lowercase()).filter(|a| !a.is_empty()).collect(),
-            is_multiple: element.attr("multiple").is_some(),
+            is_multiple: is_multiple(&document, node),
         }
     };
     cx.world.embedder.choose_files(request);
 }
 
-/// Puts files into a control, after the user chose them.
+impl From<ChosenFile> for Blob {
+    fn from(file: ChosenFile) -> Self {
+        Self { bytes: file.bytes.into(), kind: file.kind, name: Some(file.name), modified: file.modified }
+    }
+}
+
+/// Whether a node is a control for files that is there.
+pub(super) fn is_control(document: &Document, node: NodeId) -> bool {
+    document.is_connected(node)
+        && document.element(node).is_some_and(|e| e.is_html("input") && e.input_type() == "file")
+}
+
+pub(super) fn is_multiple(document: &Document, node: NodeId) -> bool {
+    document.element(node).is_some_and(|e| e.attr("multiple").is_some())
+}
+
+/// Puts files into a control, after the user chose them. Without any, the user
+/// changed nothing, which many pages wait for to go on.
 pub fn give(vm: &mut Vm, world: &Rc<World>, node: NodeId, files: Vec<ChosenFile>) {
-    let is_file = |world: &World| {
-        let document = world.document.borrow();
-        document.is_connected(node)
-            && document.element(node).is_some_and(|e| e.is_html("input") && e.input_type() == "file")
-    };
-    if !is_file(world) {
+    if !is_control(&world.document.borrow(), node) {
         return;
     }
-    world.task(vm, |cx| {
-        let new = |file: ChosenFile| Blob {
-            bytes: file.bytes.into(),
-            kind: file.kind,
-            name: Some(file.name),
-            modified: file.modified,
-        };
-        let mut values = Vec::with_capacity(files.len());
-        for file in files {
-            let Ok(value) = blob::object(cx, new(file)) else { return };
-            cx.hold(&[value]);
-            values.push(value);
-        }
-        let Ok(object) = cx.wrap(node) else { return };
-        let Ok(list) = list_with(cx, values) else { return };
-        assign(cx, node, object, list);
-        fire_input(cx, node);
-        events::fire_at(cx, node, "change", true, false);
+    world.task(vm, |cx| match files.is_empty() {
+        true => _ = events::fire_at(cx, node, "cancel", true, false),
+        false => put(cx, node, files.into_iter().map(Blob::from).collect()),
     });
+}
+
+pub(super) fn put(cx: &mut Cx, node: NodeId, files: Vec<Blob>) {
+    let mut values = Vec::with_capacity(files.len());
+    for file in files {
+        let Ok(value) = blob::object(cx, file) else { return };
+        cx.hold(&[value]);
+        values.push(value);
+    }
+    let Ok(object) = cx.wrap(node) else { return };
+    let Ok(list) = list_with(cx, values) else { return };
+    assign(cx, node, object, list);
+    fire_input(cx, node);
+    events::fire_at(cx, node, "change", true, false);
 }
 
 /// The input's wrapper traces its list. A transfer can still change that list

@@ -1,14 +1,14 @@
 //! Pictures whose frames follow each other. The next one is decoded in the
 //! background while the last is shown.
 
-use crate::network::{Signal, Workers};
+use crate::network::{Signal, Workers, lock};
 use crate::onlookers::Onlookers;
 use crate::room::{ROOM, Share};
 use spook_graphics::{Animation, Bitmap};
 use std::cell::{Cell, RefCell};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ops::Range;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How far behind one can be and still show all frames sooner to catch up.
@@ -26,6 +26,8 @@ pub struct Reel {
     pub onlookers: Onlookers,
     /// Whether it found no room for its frames.
     is_waiting: Cell<bool>,
+    /// Whether nobody saw it for a while since its last frame.
+    was_unseen: Cell<bool>,
     /// The sizes of the file and of one frame.
     sizes: [usize; 2],
 }
@@ -34,7 +36,10 @@ struct Next {
     animation: Box<Animation>,
     share: Share,
     bitmap: Bitmap,
-    delay: Duration,
+    /// When the first frame showed, or would have.
+    begun: Instant,
+    /// When this one shows, from then on.
+    span: Range<Duration>,
 }
 
 /// What came of asking for a frame.
@@ -43,30 +48,46 @@ enum Made {
     /// There are no more. If nobody has the last one, it is here.
     End(Box<Animation>, Share, Option<Bitmap>),
     /// Nobody wanted it anymore.
-    Nothing(Box<Animation>),
+    Nothing(Box<Animation>, Instant),
 }
 
 enum State {
-    /// Nothing is in memory but the first picture and the file.
-    Resting(Box<Animation>),
-    /// With when it is to be shown, and whether anyone still wants it.
-    Decoding(Receiver<Made>, Instant, Arc<AtomicBool>),
-    Ready(Box<Next>, Instant),
+    /// Nothing is in memory but the first picture and the file. If it moved before,
+    /// this is when the first frame showed, or would have.
+    Resting(Box<Animation>, Option<Instant>),
+    /// With whether anyone still wants it.
+    Decoding(Receiver<Made>, Arc<Mutex<bool>>),
+    Ready(Box<Next>),
     /// The last frame stays.
     Over(Box<Animation>, Share),
     /// Its decoder failed.
     Broken,
 }
 
+impl Next {
+    fn due(&self) -> Instant {
+        self.begun + self.span.start
+    }
+}
+
 impl Made {
-    /// Lets go of all but the file.
+    /// Lets go of all but the file, and of when its first frame showed.
+    fn without_frames(self) -> (Box<Animation>, Instant) {
+        match self {
+            Self::Frame(next) => {
+                let Next { mut animation, begun, .. } = *next;
+                let after = animation.rewind();
+                (animation, begun + after)
+            }
+            // It does not matter for one that is over.
+            Self::End(animation, ..) => (animation, Instant::now()),
+            Self::Nothing(animation, begun) => (animation, begun),
+        }
+    }
+
     fn rest(self) -> State {
-        let mut animation = match self {
-            Self::Frame(next) => next.animation,
-            Self::End(animation, ..) | Self::Nothing(animation) => animation,
-        };
-        animation.rewind();
-        State::Resting(animation)
+        let (animation, begun) = self.without_frames();
+        State::Resting(animation, Some(begun))
     }
 }
 
@@ -79,9 +100,10 @@ impl Reel {
             now: still.clone().into(),
             still,
             sizes: [animation.file_bytes(), animation.frame_bytes()],
-            state: State::Resting(animation.into()).into(),
+            state: State::Resting(animation.into(), None).into(),
             onlookers: Onlookers::default(),
             is_waiting: Cell::new(false),
+            was_unseen: Cell::new(false),
         }
     }
 
@@ -96,13 +118,18 @@ impl Reel {
         self.onlookers.is_seen() && matches!(*self.state.borrow(), State::Decoding(..))
     }
 
+    /// Whether somebody would see it move if there was room for its frames.
+    pub fn is_waiting(&self) -> bool {
+        self.is_waiting.get() && self.onlookers.is_seen()
+    }
+
     /// How much memory it takes, with the frame that is being made.
     pub fn bytes(&self) -> usize {
         let [file, frame] = self.sizes;
         let parts = match &*self.state.borrow() {
-            State::Resting(_) | State::Broken => 0,
+            State::Resting(..) | State::Broken => 0,
             State::Decoding(..) => PARTS * frame,
-            State::Ready(next, _) => next.share.bytes(),
+            State::Ready(next) => next.share.bytes(),
             State::Over(_, share) => share.bytes(),
         };
         self.still.bytes() + file + parts
@@ -111,7 +138,7 @@ impl Reel {
     /// Whether it needs a frame, where somebody sees it or soon may. That it ended
     /// has to show at once then.
     fn is_wanted(&self, state: &State) -> bool {
-        let is_ended = matches!(state, State::Resting(animation) if animation.is_over());
+        let is_ended = matches!(state, State::Resting(animation, _) if animation.is_over());
         self.onlookers.is_seen() || is_ended && !self.onlookers.is_away()
     }
 
@@ -123,8 +150,8 @@ impl Reel {
         }
         match &*state {
             // The page is woken once there is room.
-            State::Resting(_) => (!self.is_waiting.get()).then(Instant::now),
-            State::Ready(_, due) => Some(*due),
+            State::Resting(..) => (!self.is_waiting.get()).then(Instant::now),
+            State::Ready(next) => Some(next.due()),
             State::Decoding(..) | State::Over(..) | State::Broken => None,
         }
     }
@@ -133,13 +160,17 @@ impl Reel {
     pub fn advance(&self, workers: &Workers, signal: &Arc<Signal>) -> bool {
         let mut state = self.state.borrow_mut();
         let (is_seen, is_wanted) = (self.onlookers.is_seen(), self.is_wanted(&state));
-        let now = Instant::now();
+        if !is_seen {
+            self.was_unseen.set(true);
+        }
         let (after, is_new) = match std::mem::replace(&mut *state, State::Broken) {
-            State::Resting(animation) if is_wanted => (self.start(animation, now, workers, signal), false),
-            State::Decoding(receiver, due, is_awaited) => match receiver.try_recv() {
-                Ok(made) if !is_awaited.load(Ordering::Relaxed) => (made.rest(), false),
-                Ok(Made::Frame(next)) if is_seen => self.show(next, due, now, workers, signal),
-                Ok(Made::Frame(next)) => (State::Ready(next, due), false),
+            State::Resting(animation, begun) if is_wanted => {
+                (self.start(animation, begun, workers, signal), false)
+            }
+            State::Decoding(receiver, is_awaited) => match receiver.try_recv() {
+                Ok(made) if !*lock(&is_awaited) => (made.rest(), false),
+                Ok(Made::Frame(next)) if is_seen => self.show(next, workers, signal),
+                Ok(Made::Frame(next)) => (State::Ready(next), false),
                 Ok(Made::End(animation, share, last)) => {
                     let is_new = last.is_some();
                     if let Some(last) = last {
@@ -147,11 +178,11 @@ impl Reel {
                     }
                     (State::Over(animation, share), is_new)
                 }
-                Ok(made @ Made::Nothing(_)) => (made.rest(), false),
-                Err(TryRecvError::Empty) => (State::Decoding(receiver, due, is_awaited), false),
+                Ok(made @ Made::Nothing(..)) => (made.rest(), false),
+                Err(TryRecvError::Empty) => (State::Decoding(receiver, is_awaited), false),
                 Err(TryRecvError::Disconnected) => (State::Broken, false),
             },
-            State::Ready(next, due) if is_seen => self.show(next, due, now, workers, signal),
+            State::Ready(next) if is_seen => self.show(next, workers, signal),
             state => (state, false),
         };
         *state = after;
@@ -164,17 +195,18 @@ impl Reel {
         self.is_waiting.set(false);
         let mut state = self.state.borrow_mut();
         let (after, had_any) = match std::mem::replace(&mut *state, State::Broken) {
-            State::Decoding(receiver, due, is_awaited) => {
-                // Where that has not begun, it does not even draw it now.
-                let had_any = is_awaited.swap(false, Ordering::Relaxed);
+            State::Decoding(receiver, is_awaited) => {
+                // Where that has not begun, it does not even draw it now. What is made
+                // after this has no frames, as nobody may come for them.
+                let had_any = std::mem::replace(&mut *lock(&is_awaited), false);
                 match receiver.try_recv() {
                     Ok(made) => (made.rest(), had_any),
-                    Err(TryRecvError::Empty) => (State::Decoding(receiver, due, is_awaited), had_any),
+                    Err(TryRecvError::Empty) => (State::Decoding(receiver, is_awaited), had_any),
                     Err(TryRecvError::Disconnected) => (State::Broken, false),
                 }
             }
-            State::Ready(next, _) => (Made::Frame(next).rest(), true),
-            State::Over(animation, _) => (State::Resting(animation), true),
+            State::Ready(next) => (Made::Frame(next).rest(), true),
+            State::Over(animation, _) => (State::Resting(animation, None), true),
             state => (state, false),
         };
         *state = after;
@@ -184,89 +216,121 @@ impl Reel {
         had_any
     }
 
+    /// The same if nobody sees it now, for others that somebody does see. One that
+    /// ended keeps its last frame, as it would only make that again.
+    pub fn give_way(&self) -> bool {
+        let is_ready = matches!(*self.state.borrow(), State::Ready(_));
+        is_ready && !self.onlookers.is_seen() && self.rest()
+    }
+
     fn start(
         &self,
         animation: Box<Animation>,
-        now: Instant,
+        begun: Option<Instant>,
         workers: &Workers,
         signal: &Arc<Signal>,
     ) -> State {
         let share = ROOM.take(signal, PARTS * self.sizes[1]);
         self.is_waiting.set(share.is_none());
-        match share {
-            Some(share) => decode(animation, share, now, workers, signal),
-            None => State::Resting(animation),
-        }
+        let Some(share) = share else { return State::Resting(animation, begun) };
+        self.was_unseen.set(false);
+        decode(animation, share, begun.unwrap_or_else(Instant::now), begun.is_some(), workers, signal)
     }
 
-    fn show(
-        &self,
-        next: Box<Next>,
-        due: Instant,
-        now: Instant,
-        workers: &Workers,
-        signal: &Arc<Signal>,
-    ) -> (State, bool) {
+    fn show(&self, next: Box<Next>, workers: &Workers, signal: &Arc<Signal>) -> (State, bool) {
+        let (now, due) = (Instant::now(), next.due());
         if due > now {
-            return (State::Ready(next, due), false);
+            return (State::Ready(next), false);
         }
-        let Next { animation, share, bitmap, delay } = *next;
+        let Next { animation, share, bitmap, mut begun, span } = *next;
+        let (late, delay) = (now - due, span.end - span.start);
+        // Others would have been shown since.
+        if self.was_unseen.take() && late >= delay {
+            return (decode(animation, share, begun, true, workers, signal), false);
+        }
         self.now.replace(bitmap.into());
-        let since = if now - due > LATE { now } else { due };
-        (decode(animation, share, since + delay, workers, signal), true)
+        if late > delay.max(LATE) {
+            begun += late;
+        }
+        (decode(animation, share, begun, false, workers, signal), true)
     }
 }
 
-/// Has the next frame made, which is to be shown at `due`.
+/// Has the next frame made, or the one that its time says if it `is_behind`.
 fn decode(
     animation: Box<Animation>,
     share: Share,
-    due: Instant,
+    begun: Instant,
+    is_behind: bool,
     workers: &Workers,
     signal: &Arc<Signal>,
 ) -> State {
     #[cfg(test)]
     tests::MADE.set(tests::MADE.get() + 1);
     let (sender, receiver) = channel();
-    let is_awaited = Arc::new(AtomicBool::new(true));
+    let is_awaited = Arc::new(Mutex::new(true));
     let (signal, is_wanted) = (signal.clone(), is_awaited.clone());
     workers.run(move || {
-        let made = make(animation, share, &|| is_wanted.load(Ordering::Relaxed));
+        let mut made = make(animation, share, begun, is_behind, &|| *lock(&is_wanted));
+        // Nobody can change that until it is sent.
+        let is_still_wanted = lock(&is_wanted);
+        if !*is_still_wanted {
+            let (animation, begun) = made.without_frames();
+            made = Made::Nothing(animation, begun);
+        }
         // Nobody waits for it if the page is gone.
-        if sender.send(made).is_ok() {
+        let is_sent = sender.send(made).is_ok();
+        drop(is_still_wanted);
+        if is_sent {
             signal.wake();
         }
     });
-    State::Decoding(receiver, due, is_awaited)
+    State::Decoding(receiver, is_awaited)
 }
 
-fn make(mut animation: Box<Animation>, mut share: Share, is_wanted: &dyn Fn() -> bool) -> Made {
-    if is_wanted() {
+fn make(
+    mut animation: Box<Animation>,
+    mut share: Share,
+    mut begun: Instant,
+    is_behind: bool,
+    is_wanted: &dyn Fn() -> bool,
+) -> Made {
+    let mut target = Duration::ZERO;
+    if is_behind {
+        let now = Instant::now();
+        target = animation.aim(now.saturating_duration_since(begun));
+        begun = now - target;
+    } else {
+        begun += animation.finish();
+    }
+    while is_wanted() {
         let frame = animation.frame_bytes();
         if animation.is_over() {
             let last = animation.last();
             share.shrink(frame);
             return Made::End(animation, share, last);
         }
-        let Some((bitmap, delay)) = animation.advance() else {
+        let Some(span) = animation.step() else {
             animation.end();
             share.shrink(frame);
             return Made::End(animation, share, None);
         };
-        if is_wanted() {
-            return Made::Frame(Next { animation, share, bitmap, delay }.into());
+        // Files can be wrong about how long they are.
+        if span.end <= target && !animation.is_between() {
+            continue;
         }
+        let Some(bitmap) = animation.picture() else { break };
+        return Made::Frame(Next { animation, share, bitmap, begun, span }.into());
     }
-    animation.rewind();
-    Made::Nothing(animation)
+    begun += animation.rewind();
+    Made::Nothing(animation, begun)
 }
 
 #[cfg(test)]
 pub mod tests {
+    use super::*;
     use crate::Page;
     use crate::unseen::tests::SOUGHT;
-    use std::cell::Cell;
-    use std::time::Duration;
 
     thread_local! {
         /// How many pictures with frames there were.
@@ -276,21 +340,113 @@ pub mod tests {
     }
 
     const LONG: Duration = Duration::from_secs(5);
+    /// Only one test may take most of the room.
+    static ROOMY: Mutex<()> = Mutex::new(());
 
     /// The address of a GIF with one pixel that is red and lime in turn, for ever or
     /// once.
     pub fn gif(is_endless: bool) -> String {
+        let bytes: String = file(is_endless, 2).iter().map(|byte| format!("%{byte:02x}")).collect();
+        format!("data:image/gif,{bytes}")
+    }
+
+    /// Each of the frames shows for that many hundredths of a second.
+    fn file(is_endless: bool, delay: u8) -> Vec<u8> {
         let mut file = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\xff\0".to_vec();
         if is_endless {
             file.extend(b"!\xff\x0bNETSCAPE2.0\x03\x01\0\0\0");
         }
         for pixel in [0x44, 0x4c] {
-            file.extend(b"!\xf9\x04\0\x02\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02");
+            file.extend([b'!', 0xf9, 4, 0, delay, 0, 0, 0]);
+            file.extend(b",\0\0\0\0\x01\0\x01\0\0\x02\x02");
             file.extend([pixel, 1, 0]);
         }
         file.push(b';');
-        let bytes: String = file.iter().map(|byte| format!("%{byte:02x}")).collect();
-        format!("data:image/gif,{bytes}")
+        file
+    }
+
+    /// Nobody has to touch the page for that.
+    #[test]
+    fn pictures_move_once_there_is_room() {
+        let _alone = lock(&ROOMY);
+        let mut page = Page::new(400.0, 600.0);
+        let all = ROOM.take(&page.view().signal, 128 << 20).unwrap();
+        let (new, made) = (NEW.get(), MADE.get());
+        page.load_html(&format!("<!doctype html><img src='{}'>", gif(true)), None);
+        show(&mut page, LONG, || NEW.get() > new);
+        show(&mut page, Duration::from_millis(100), || false);
+        assert!(page.is_at_rest());
+        assert_eq!(MADE.get(), made);
+        drop(all);
+        show(&mut page, LONG, || MADE.get() >= made + 3);
+        assert!(MADE.get() >= made + 3);
+    }
+
+    #[test]
+    fn pictures_in_view_get_the_room_of_those_near_it() {
+        let _alone = lock(&ROOMY);
+        let mut page = Page::new(400.0, 600.0);
+        // There is only enough for one of them.
+        let _most = ROOM.take(&page.view().signal, (128 << 20) - PARTS * 4).unwrap();
+        let gif = gif(true);
+        // What comes after the end makes it another file.
+        page.load_html(
+            &format!("<!doctype html><script></script><img id=a src='{gif}'><img id=b src='{gif}%00'>"),
+            None,
+        );
+        for (seen, other) in [("a", "b"), ("b", "a"), ("a", "b")] {
+            page.evaluate(&format!("{other}.style.opacity = 0; {seen}.style.opacity = 1")).unwrap();
+            show(&mut page, Duration::from_millis(100), || false);
+            let made = MADE.get();
+            show(&mut page, LONG, || MADE.get() >= made + 3);
+            assert!(MADE.get() >= made + 3, "{seen}");
+        }
+    }
+
+    #[test]
+    fn pictures_go_on_where_their_time_says() {
+        let signal = Arc::new(Signal::default());
+        let after = |is_endless, seconds, is_behind| {
+            let share = ROOM.take(&signal, PARTS * 4).unwrap();
+            // Each frame takes two seconds.
+            let animation = Animation::read(&file(is_endless, 200)).unwrap();
+            let begun = Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+            (make(animation.into(), share, begun, is_behind, &|| true), begun)
+        };
+        for (seconds, start, times) in [(1, 0, 0), (3, 2, 0), (5, 0, 1), (11, 2, 2)] {
+            let (Made::Frame(next), begun) = after(true, seconds, true) else { panic!("it goes on") };
+            assert_eq!(next.span.start, Duration::from_secs(start), "{seconds}");
+            assert_eq!(next.begun, begun + Duration::from_secs(4) * times, "{seconds}");
+            // It is still known after its frames are gone.
+            let is_last = start > 0;
+            let begun = next.begun + Duration::from_secs(4) * u32::from(is_last);
+            let State::Resting(_, since) = Made::Frame(next).rest() else { panic!("it rests") };
+            assert_eq!(since, Some(begun));
+        }
+        // That a frame is only made slowly leaves out none.
+        let (Made::Frame(next), begun) = after(true, 3, false) else { panic!("it goes on") };
+        assert_eq!((next.span.start, next.begun), (Duration::ZERO, begun));
+        assert!(matches!(after(false, 3, true).0, Made::Frame(_)));
+        assert!(matches!(after(false, 5, true).0, Made::End(_, _, Some(_))));
+    }
+
+    /// Nobody may come for them again.
+    #[test]
+    fn frames_that_nobody_waits_for_take_no_room() {
+        let _alone = lock(&ROOMY);
+        let signal = Arc::new(Signal::default());
+        let share = ROOM.take(&signal, PARTS * 4).unwrap();
+        let animation = Animation::read(&file(true, 200)).unwrap();
+        let State::Decoding(receiver, is_awaited) =
+            decode(animation.into(), share, Instant::now(), false, &Workers::default(), &signal)
+        else {
+            panic!("it is being made")
+        };
+        *lock(&is_awaited) = false;
+        let made = receiver.recv_timeout(LONG).unwrap();
+        // If that was too late, whoever says so takes it.
+        assert!(matches!(made, Made::Nothing(..) | Made::Frame(_)));
+        assert_eq!(matches!(made, Made::Nothing(..)), ROOM.take(&signal, 128 << 20).is_some());
     }
 
     /// Goes on as a window does, which shows all that is new.

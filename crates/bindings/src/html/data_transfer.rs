@@ -2,7 +2,8 @@
 //! <https://html.spec.whatwg.org/multipage/dnd.html#the-datatransfer-interface>
 
 use super::files;
-use crate::fetch::blob::Blob;
+use super::input::Carried;
+use crate::fetch::blob::{self, Blob};
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_dom::NodeId;
@@ -139,15 +140,31 @@ pub fn new(cx: &mut Cx, can_change: bool, items: &[(String, String)]) -> Value {
     cx.create("DataTransfer", transfer).unwrap_or_default()
 }
 
-/// The same for what is dragged, with what may happen to it and what would.
+pub fn add_files(cx: &mut Cx, object: Value, files: &[Blob]) {
+    let Some(transfer) = cx.state_of::<Transfer>(object) else { return };
+    for file in files {
+        if let Ok(file) = blob::object(cx, file.clone()) {
+            transfer.entries.borrow_mut().push(Stored::new(Entry::File(file)));
+        }
+    }
+}
+
+/// The same as [`new`] for what is dragged, with what may happen to it and what would.
 pub fn for_drag(
     cx: &mut Cx,
     access: Access,
-    items: &[(String, String)],
-    allowed: &str,
+    Carried { items, files, allowed }: Carried,
     effect: &str,
 ) -> Value {
     let object = new(cx, false, items);
+    cx.hold(&[object]);
+    if access == Access::Read {
+        add_files(cx, object, files);
+    } else {
+        // Nobody can open them yet, and what is in them can be large.
+        let empty = |file: &Blob| Blob { bytes: Blob::default().bytes, ..file.clone() };
+        add_files(cx, object, &files.iter().map(empty).collect::<Vec<_>>());
+    }
     if let Some(transfer) = cx.state_of::<Transfer>(object) {
         transfer.access.set(access);
         transfer.effect_allowed.replace(allowed.to_owned());
@@ -510,8 +527,10 @@ pub const DATA_TRANSFER_ITEM: Interface = interface("DataTransferItem").members(
     }),
     Method("getAsFile", 0, |cx| {
         let item = cx.state::<Item>()?;
+        let is_readable =
+            cx.state_of::<Transfer>(item.transfer).is_some_and(|t| t.access.get() != Access::Kinds);
         Ok(match item.entry.upgrade().as_deref().map(|entry| &entry.data) {
-            Some(Entry::File(file)) => *file,
+            Some(Entry::File(file)) if is_readable => *file,
             _ => Value::Null,
         })
     }),

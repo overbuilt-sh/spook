@@ -631,6 +631,10 @@ impl Images {
         for reel in self.reels.iter().filter(|reel| !reel.onlookers.is_away()) {
             self.moves += u64::from(reel.advance(&self.workers, &self.signal));
         }
+        // What somebody sees goes first. The page is woken for it then.
+        if self.reels.iter().any(|reel| reel.is_waiting()) {
+            self.moves += self.reels.iter().filter(|reel| reel.give_way()).count() as u64;
+        }
         self.advance_vectors().into_iter().chain(self.next_reel()).min()
     }
 

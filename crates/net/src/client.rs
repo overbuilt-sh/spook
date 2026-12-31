@@ -3,10 +3,11 @@
 use crate::cache::{Cache, Entry, Key as CacheKey, Turn};
 use crate::control::Pieces;
 use crate::dictionaries::Dictionaries;
+use crate::resume::Resume;
 use crate::transport::{Body, Group, Key, Transport, runtime};
 use crate::{
-    Cookies, Error, Mode, Place, Request, Response, ResponseKind, Rest, Url, cors, data, file, http, policy,
-    prepare, trace, types,
+    Cookies, Error, Mode, Place, Request, Response, ResponseKind, Rest, Upload, Url, cors, data, file, http,
+    policy, prepare, trace, types,
 };
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,9 @@ pub struct Client {
 /// What happens while something loads, in this order.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
+    /// So many bytes of the body of the request are on their way. Only those hear
+    /// this who watch it, see [`Request::asks_first`].
+    Sent(usize),
     /// The answer has begun. Its body is empty here.
     Start(Box<Response>),
     /// Another piece of the body.
@@ -183,6 +187,10 @@ impl Content {
     }
 }
 
+/// How long to say nothing about an upload after something was said:
+/// <https://xhr.spec.whatwg.org/#the-send()-method>
+const PAUSE: Duration = Duration::from_millis(50);
+
 /// How long a [`Reader`] waits before it asks whether to go on.
 const LOOK: Duration = Duration::from_millis(500);
 
@@ -192,12 +200,23 @@ const LOOK: Duration = Duration::from_millis(500);
 struct Reader {
     content: Content,
     piece: Bytes,
+    /// How to go on after the connection was lost.
+    resume: Option<Resume>,
+}
+
+impl Reader {
+    async fn next(&mut self) -> Result<Option<Bytes>, Error> {
+        match &mut self.resume {
+            Some(resume) => resume.next(&mut self.content).await,
+            None => self.content.next().await,
+        }
+    }
 }
 
 impl io::Read for Reader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         while self.piece.is_empty() {
-            let next = async { tokio::time::timeout(LOOK, self.content.next()).await };
+            let next = async { tokio::time::timeout(LOOK, self.next()).await };
             match runtime().block_on(next) {
                 Ok(Ok(Some(piece))) => self.piece = piece,
                 Ok(Ok(None)) => return Ok(0),
@@ -288,13 +307,14 @@ impl Client {
     }
 
     /// The same, but tells what happens as soon as it does.
-    pub fn start(&self, request: Request, mut tell: impl FnMut(Event) + Send + 'static) -> Loading {
+    pub fn start(&self, mut request: Request, mut tell: impl FnMut(Event) + Send + 'static) -> Loading {
         let client = self.clone();
+        request.upload = (request.asks_first && request.body.is_some()).then(Upload::default);
         let task = runtime().spawn(async move {
             let start = Instant::now();
             let (mut answered, mut length) = (start, 0);
             let load = async {
-                let (response, mut content) = client.open(&request).await?;
+                let (response, mut content) = client.open_watched(&request, &mut tell).await?;
                 answered = Instant::now();
                 tell(Event::Start(Box::new(response)));
                 while let Some(bytes) = content.next().await? {
@@ -332,6 +352,33 @@ impl Client {
         is_web.then(|| Key::new(url, Group { partition, with_credentials }).ok())?
     }
 
+    /// Tells how much was sent until the answer begins.
+    async fn open_watched(
+        &self,
+        request: &Request,
+        mut tell: impl FnMut(Event) + Send,
+    ) -> Result<(Response, Content), Error> {
+        let mut open = std::pin::pin!(self.open(request));
+        let Some(upload) = &request.upload else { return open.await };
+        let mut told = 0;
+        loop {
+            let count = tokio::select! {
+                biased;
+                opened = &mut open => return opened,
+                count = upload.more() => count,
+            };
+            if count > told {
+                told = count;
+                tell(Event::Sent(count));
+            }
+            tokio::select! {
+                biased;
+                opened = &mut open => return opened,
+                () = tokio::time::sleep(PAUSE) => {}
+            }
+        }
+    }
+
     /// <https://fetch.spec.whatwg.org/#main-fetch>
     pub(crate) async fn open(&self, request: &Request) -> Result<(Response, Content), Error> {
         let mut request = request.clone();
@@ -340,7 +387,8 @@ impl Client {
         if request.files.include(&response) {
             types::check(&request, &response)?;
             policy::check(&request, &response)?;
-            response.rest = Some(Rest::new(Reader { content, piece: Bytes::new() }));
+            let resume = Resume::new(self, &request, &response, &content);
+            response.rest = Some(Rest::new(Reader { content, piece: Bytes::new(), resume }));
             return Ok((response, Content::Whole(Bytes::new())));
         }
         if policy::expects_content(&request) {

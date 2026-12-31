@@ -98,6 +98,14 @@ mod system {
         Some((at.x, screens.firstObject()?.frame().size.height - at.y))
     }
 
+    /// Where the mouse is in a window. Nothing tells that while files are dragged
+    /// from elsewhere.
+    pub fn pointer_in(window: &Window) -> Option<(f32, f32)> {
+        let (x, y) = pointer()?;
+        let corner = window.inner_position().ok()?.to_logical::<f64>(window.scale_factor());
+        Some(((x - corner.x) as f32, (y - corner.y) as f32))
+    }
+
     /// Whether anyone can see a window. It still hears of the mouse if not, as
     /// long as a button is pressed.
     pub fn set_seen(window: &Window, is_seen: bool) {
@@ -129,4 +137,9 @@ mod system {
 
 pub use system::{attributes, install, measure, update};
 #[cfg(target_os = "macos")]
-pub use system::{ns_view, ns_window, pointer, set_seen};
+pub use system::{ns_view, ns_window, pointer, pointer_in, set_seen};
+
+#[cfg(not(target_os = "macos"))]
+pub fn pointer_in(_: &Window) -> Option<(f32, f32)> {
+    None
+}

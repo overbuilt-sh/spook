@@ -57,10 +57,12 @@ fn named(disposition: &str) -> Option<String> {
         let value = value.trim();
         match name.trim().to_ascii_lowercase().as_str() {
             "filename*" => {
+                // Quotes are not allowed around this, but some send them.
+                let value = value.strip_prefix('"').map_or(value, |v| v.strip_suffix('"').unwrap_or(v));
                 let mut parts = value.splitn(3, '\'');
                 let (charset, _, text) = (parts.next()?, parts.next(), parts.next());
                 let Some(text) = text else { continue };
-                let bytes = percent_decoded(text);
+                let bytes = percent_decoded(&raw(text));
                 return Some(match charset.to_ascii_lowercase().as_str() {
                     "iso-8859-1" => bytes.into_iter().map(char::from).collect(),
                     _ => String::from_utf8_lossy(&bytes).into_owned(),
@@ -69,8 +71,9 @@ fn named(disposition: &str) -> Option<String> {
             "filename" => {
                 let inside = value.strip_prefix('"').map(|v| v.strip_suffix('"').unwrap_or(v));
                 let text = inside.map_or_else(|| value.to_owned(), |v| v.replace("\\\"", "\""));
-                // Many send this in a way that is not allowed, but is clear.
-                plain = Some(String::from_utf8(percent_decoded(&text)).unwrap_or(text));
+                // Many send this in a way that is not allowed, but is clear: as
+                // UTF-8, escaped or as it is.
+                plain = Some(String::from_utf8(percent_decoded(&raw(&text))).unwrap_or(text));
             }
             _ => {}
         }
@@ -78,21 +81,27 @@ fn named(disposition: &str) -> Option<String> {
     plain.filter(|name| !name.is_empty())
 }
 
+/// What a server sent, as characters stand for bytes in headers.
+fn raw(text: &str) -> Vec<u8> {
+    let bytes: Result<_, _> = text.chars().map(u8::try_from).collect();
+    bytes.unwrap_or_else(|_| text.as_bytes().to_vec())
+}
+
 fn last_part(url: &Url) -> String {
     let part = match url.scheme() {
         "data" | "blob" => "",
         _ => url.path_segments().and_then(|mut parts| parts.next_back()).unwrap_or(""),
     };
-    String::from_utf8_lossy(&percent_decoded(part)).into_owned()
+    String::from_utf8_lossy(&percent_decoded(part.as_bytes())).into_owned()
 }
 
-fn percent_decoded(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
+fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        let digits = text.get(at + 1..at + 3).filter(|_| bytes[at] == b'%');
-        let digits = digits.filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()));
+        let digits = bytes.get(at + 1..at + 3).filter(|_| bytes[at] == b'%');
+        let digits = digits.filter(|digits| digits.iter().all(u8::is_ascii_hexdigit));
+        let digits = digits.and_then(|digits| std::str::from_utf8(digits).ok());
         match digits.and_then(|digits| u8::from_str_radix(digits, 16).ok()) {
             Some(byte) => {
                 out.push(byte);
@@ -174,6 +183,11 @@ mod tests {
         check("attachment; filename=\"x.txt\"; filename*=UTF-8''%e2%82%ac%20rates.txt", Some("€ rates.txt"));
         check("attachment; filename*=iso-8859-1'en'%A3.txt", Some("£.txt"));
         check("inline; filename=\"100%.txt\"", Some("100%.txt"));
+        check("attachment; filename*=\"UTF-8''%C3%BC.txt\"", Some("ü.txt"));
+        // Characters stand for the bytes that were sent.
+        let sent = |name: &str| name.bytes().map(char::from).collect::<String>();
+        check(&format!("attachment; filename=\"{}\"", sent("r\u{E9}sum\u{E9} €.pdf")), Some("résumé €.pdf"));
+        check("attachment; filename=\"r\u{E9}sum\u{E9}.pdf\"", Some("résumé.pdf"));
     }
 
     #[test]

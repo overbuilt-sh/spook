@@ -471,6 +471,7 @@ async fn send(
         url: url.clone(),
         headers,
         body: request.body.clone().filter(|_| !is_get).map(Into::into),
+        upload: request.upload.clone(),
         urgency: urgency(request),
     };
     let (asked, start) = (SystemTime::now(), Instant::now());

@@ -12,13 +12,15 @@ mod steps;
 pub(crate) mod undo;
 
 use super::capture::{self, Capture};
+use super::files::ChosenFile;
 use super::overlays::{self, close_watcher};
 use super::{access_keys, activation, choices, focus, forms, user_activation};
 use crate::dom::events;
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::editing::typing;
-use crate::embedder::{Alignment, Behavior, Clip, TextStep, TextUnit};
+use crate::embedder::{Alignment, Behavior, ClipItem, TextStep, TextUnit};
+use crate::fetch::blob::{self, Blob};
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
@@ -28,6 +30,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 use steps::word_around;
+
+pub(super) use dragging::Carried;
+pub use dragging::Landing;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -130,6 +135,8 @@ pub struct Input {
     /// What the mouse selects in a page while its button is pressed.
     selecting: Cell<Option<Selecting>>,
     dragging: RefCell<Option<dragging::Drag>>,
+    /// What the user has files from elsewhere over, and where the mouse was then.
+    files_over: Cell<Option<(NodeId, Mouse)>>,
     field_drag: Cell<Option<FieldDrag>>,
     slider: Cell<Option<slider::Drag>>,
     /// The document that the user selected something in.
@@ -558,6 +565,22 @@ pub fn dragged_at(world: &World) -> Option<[f64; 2]> {
 /// then until [`dragged_at`] has nothing anymore.
 pub fn drag_rests(vm: &mut Vm, world: &Rc<World>) {
     world.task(vm, dragging::rest);
+}
+
+/// The user has files from elsewhere over the page. Only their types count.
+pub fn files_over(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, kinds: &[String]) -> Landing {
+    let file = |kind: &String| Blob { kind: kind.clone(), name: Some(String::new()), ..Blob::default() };
+    let files: Vec<Blob> = kinds.iter().map(file).collect();
+    world.task(vm, |cx| dragging::follow_files(cx, mouse, &files)).0
+}
+
+/// The user has them elsewhere now.
+pub fn files_left(vm: &mut Vm, world: &Rc<World>) {
+    world.task(vm, dragging::files_left);
+}
+
+pub fn drop_files(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, files: Vec<ChosenFile>) -> Landing {
+    world.task(vm, |cx| dragging::drop_files(cx, mouse, files.into_iter().map(Blob::from).collect()))
 }
 
 pub fn mouse_left(vm: &mut Vm, world: &Rc<World>) {
@@ -2183,12 +2206,23 @@ pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
 
 /// Pastes something where the caret is. With the shift key, neither the page
 /// nor its editors get more than the text.
-pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &Clip) {
+pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &ClipItem) {
     world.input.last_click.set(None);
     let is_plain = world.input.pastes_plainly.take();
-    let mut items = vec![("text/plain".to_owned(), clip.text.clone())];
+    let picture = clip.png.as_ref().filter(|_| !is_plain).map(|file| Blob {
+        bytes: file.as_slice().into(),
+        kind: "image/png".to_owned(),
+        // What others call it.
+        name: Some("image.png".to_owned()),
+        modified: blob::modified_now(),
+    });
+    let text = clip.text.clone().or_else(|| clip.html.is_some().then(String::new));
+    let mut items: Vec<_> = text.map(|text| ("text/plain".to_owned(), text)).into_iter().collect();
     items.extend(clip.html.iter().filter(|_| !is_plain).map(|html| ("text/html".to_owned(), html.clone())));
-    world.task(vm, |cx| typing::paste(cx, &items));
+    if items.is_empty() && picture.is_none() {
+        return;
+    }
+    world.task(vm, |cx| typing::paste(cx, &items, picture.as_slice()));
 }
 
 /// Copies what is selected into the clipboard, and removes it if it is `cut`.

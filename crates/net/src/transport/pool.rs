@@ -720,7 +720,7 @@ mod tests {
         let transport = Transport::default();
         let get = || {
             let (method, headers) = (Method::GET, HeaderMap::new());
-            let message = Message { method, url: url.clone(), headers, body: None, urgency: 3 };
+            let message = Message { method, url: url.clone(), headers, body: None, upload: None, urgency: 3 };
             runtime().block_on(async {
                 let group = Group::default();
                 let mut answer = transport.send(&message, &group, Space::Loopback).await.unwrap();

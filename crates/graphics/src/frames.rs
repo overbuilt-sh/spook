@@ -34,6 +34,14 @@ pub fn with_colors(file: &[u8]) -> Cow<'_, [u8]> {
     all.into()
 }
 
+/// The unit of time in a GIF.
+const HUNDREDTH: Duration = Duration::from_millis(10);
+
+/// As in other browsers, a frame that asks for hardly any time has more.
+pub fn enough(delay: Duration) -> Duration {
+    if delay <= Duration::from_millis(10) { Duration::from_millis(100) } else { delay }
+}
+
 /// How many bytes the colors after these flags take.
 fn colors(flags: u8) -> usize {
     if flags & HAS_COLORS == 0 { 0 } else { 3 << ((flags & 7) + 1) }
@@ -45,6 +53,8 @@ pub struct Outline {
     pub size: [u32; 2],
     /// How many frames are there to their end.
     pub frames: u32,
+    /// How long all of these show.
+    pub length: Duration,
 }
 
 impl Outline {
@@ -52,12 +62,14 @@ impl Outline {
     pub fn of(file: &[u8]) -> Option<Self> {
         const FRAME: u8 = 0x2c;
         const EXTENSION: u8 = 0x21;
+        const CONTROL: u8 = 0xf9;
         let side = |at: usize| Some(u32::from(u16::from_le_bytes([*file.get(at)?, *file.get(at + 1)?])));
         if !is_gif(file) {
             return None;
         }
         let mut size = None;
-        let mut frames = 0;
+        let (mut frames, mut length) = (0, Duration::ZERO);
+        let mut delay = 0;
         let mut at = HEADER + colors(*file.get(10)?);
         while let Some(kind @ (&FRAME | &EXTENSION)) = file.get(at) {
             if *kind == FRAME {
@@ -69,19 +81,26 @@ impl Outline {
                 // The size of the codes is before the data.
                 at += 11 + colors(*flags);
             } else {
+                // Of the frame that comes next.
+                if file.get(at + 1) == Some(&CONTROL) {
+                    delay = side(at + 4).unwrap_or(0);
+                }
                 at += 2;
             }
             // The data is in blocks, of which the last is empty.
-            while let Some(length) = file.get(at).filter(|length| **length > 0) {
-                at += 1 + usize::from(*length);
+            while let Some(count) = file.get(at).filter(|count| **count > 0) {
+                at += 1 + usize::from(*count);
             }
             if file.get(at).is_none() {
                 break;
             }
             at += 1;
-            frames += u32::from(*kind == FRAME);
+            if *kind == FRAME {
+                frames += 1;
+                length += enough(HUNDREDTH * std::mem::take(&mut delay));
+            }
         }
-        Some(Self { size: size?, frames })
+        Some(Self { size: size?, frames, length })
     }
 }
 
@@ -128,11 +147,18 @@ pub fn mended_webp(file: &[u8]) -> Cow<'_, [u8]> {
     all.into()
 }
 
-/// How many frames of an animated WebP file are there to their end.
-pub fn count_webp(file: &[u8]) -> u32 {
+/// How many frames of an animated WebP file are there to their end, and how long
+/// they show.
+pub fn webp_times(file: &[u8]) -> (u32, Duration) {
+    /// Where it says that, after the place and the size of the frame.
+    const DELAY: usize = 12;
     let is_whole =
         |(name, start, length): &([u8; 4], usize, usize)| name == b"ANMF" && start + length <= file.len();
-    parts(file).filter(is_whole).count() as u32
+    parts(file).filter(is_whole).fold((0, Duration::ZERO), |(count, length), (_, start, _)| {
+        let delay = file.get(start + DELAY..).and_then(|rest| rest.first_chunk::<3>());
+        let delay = delay.map_or(0, |&[low, middle, high]| u32::from_le_bytes([low, middle, high, 0]));
+        (count + 1, length + enough(Duration::from_millis(delay.into())))
+    })
 }
 
 /// One frame, as far as it is inside of the picture.
@@ -165,7 +191,7 @@ impl<R: Read> Gif<R> {
         let frame = self.decoder.next_frame_info().ok()??;
         let [left, top, width, height] = [frame.left, frame.top, frame.width, frame.height].map(usize::from);
         let (disposal, is_interlaced) = (frame.dispose, frame.interlaced);
-        let delay = Duration::from_millis(10) * u32::from(frame.delay);
+        let delay = HUNDREDTH * u32::from(frame.delay);
         if width == 0 || Bitmap::bounded_size(width as u32, height.max(1) as u32, 4).is_none() {
             return None;
         }

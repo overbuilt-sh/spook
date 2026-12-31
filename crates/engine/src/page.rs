@@ -33,13 +33,14 @@ use crate::services::Services;
 use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
 use crate::view::{FirstLook, Frame, Message, Setup, View, background, leads_somewhere};
-use spook_bindings::input::{self, Key, Modifiers, Mouse};
+use spook_bindings::input::{self, Key, Landing, Modifiers, Mouse};
 use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
-    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, TextRequest, World, left,
-    may_traverse, next_serial, open, reactivated_with_bounds, speculation, traversal_refused, traversed,
+    Behavior, ChosenFile, Clip, ClipItem, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind,
+    MAX_STEPS, Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, TextRequest,
+    World, left, may_traverse, next_serial, open, reactivated_with_bounds, speculation, traversal_refused,
+    traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Alive, Document, Interaction, NodeId};
@@ -1918,6 +1919,32 @@ impl Page {
         [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)].into_iter().filter_map(step).collect()
     }
 
+    /// The user has files from elsewhere over the page, of which only the types
+    /// count. Returns what would become of them there.
+    pub fn files_over(&mut self, x: f32, y: f32, modifiers: Modifiers, kinds: &[String]) -> Landing {
+        let Scripts { vm, world } = self.shown.scripts();
+        let mouse = mouse(x, y, 0, modifiers);
+        let landing = measure(Stage::Script, || input::files_over(vm, world, mouse, kinds));
+        self.after_scripts();
+        landing
+    }
+
+    /// The user has the files elsewhere now, or they could not be read.
+    pub fn files_left(&mut self) {
+        let Scripts { vm, world } = self.shown.scripts();
+        measure(Stage::Script, || input::files_left(vm, world));
+        self.after_scripts();
+    }
+
+    /// The user drops files on the page.
+    pub fn drop_files(&mut self, x: f32, y: f32, modifiers: Modifiers, files: Vec<ChosenFile>) -> Landing {
+        let Scripts { vm, world } = self.shown.scripts();
+        let mouse = mouse(x, y, 0, modifiers);
+        let landing = measure(Stage::Script, || input::drop_files(vm, world, mouse, files));
+        self.after_scripts();
+        landing
+    }
+
     pub fn mouse_left(&mut self) {
         self.shown.mouse = None;
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
@@ -2285,6 +2312,11 @@ impl Page {
 
     /// Pastes something where the caret is, if the page lets it.
     pub fn paste(&mut self, clip: &Clip) {
+        self.paste_item(&clip.clone().into());
+    }
+
+    /// The same with the picture there, if the page knows what to do with it.
+    pub fn paste_item(&mut self, clip: &ClipItem) {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             measure(Stage::Script, || input::paste(vm, world, clip));
             self.after_scripts();

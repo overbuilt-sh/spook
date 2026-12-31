@@ -191,7 +191,8 @@ impl Page {
         Some(request)
     }
 
-    /// Gives the files that the user chose to the control that asked last.
+    /// Gives the files that the user chose to the control that asked last, or none if
+    /// the user chose nothing.
     pub fn give_files(&mut self, files: Vec<ChosenFile>) {
         let wanted: Option<(u64, NodeId)> = self.wants_files.take();
         // The page may show another document by now.

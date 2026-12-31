@@ -1,11 +1,20 @@
 //! Files that the user gives to pages.
 
-use spook_engine::ChosenFile;
+use spook_engine::{ChosenFile, Modifiers};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// All of them are in memory while they are sent.
 const MOST: u64 = 512 << 20;
+
+/// Files that the user drops on a page, and where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dropped {
+    pub paths: Vec<PathBuf>,
+    /// In the pane, and later in the page.
+    pub at: [f32; 2],
+    pub modifiers: Modifiers,
+}
 
 /// The MIME types of files by their endings.
 const KINDS: &[(&str, &str)] = &[
@@ -57,6 +66,11 @@ const KINDS: &[(&str, &str)] = &[
 fn kind(path: &Path) -> &'static str {
     let end = path.extension().and_then(|end| end.to_str()).unwrap_or("").to_ascii_lowercase();
     KINDS.iter().find(|(known, _)| *known == end).map_or("", |(_, kind)| kind)
+}
+
+/// The types of files, as far as pages may know them before they are dropped.
+pub fn kinds(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().map(|path| kind(path).to_owned()).collect()
 }
 
 /// The endings of files that a page accepts, or none if those are not known

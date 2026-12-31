@@ -388,6 +388,82 @@ fn files_can_be_larger_than_other_answers() {
 }
 
 #[test]
+fn whoever_watches_hears_how_much_was_sent() {
+    // More than fits on the way to a server that does not read.
+    const SIZE: usize = 32 << 20;
+    let (url, _) = serve(|_, _, stream| {
+        std::thread::sleep(Duration::from_millis(300));
+        // Some of it may have been read with the headers.
+        stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        while stream.read(&mut [0; 1 << 16]).is_ok_and(|count| count > 0) {}
+        send(stream, HELLO);
+        false
+    });
+    let client = Client::default();
+    let post = Request { method: "POST".into(), body: Some(vec![b'a'; SIZE]), ..Request::get(url, None) };
+    for asks_first in [true, false] {
+        let (sender, events) = channel();
+        let request = Request { asks_first, ..post.clone() };
+        let _loading = client.start(request, move |event| _ = sender.send(event));
+        let mut counts = Vec::new();
+        while let Event::Sent(count) = events.recv().unwrap() {
+            counts.push(count);
+        }
+        if asks_first {
+            assert!(counts.len() > 1 && counts.is_sorted_by(|a, b| a < b), "{counts:?}");
+            assert_eq!(counts.last(), Some(&SIZE));
+        } else {
+            assert_eq!(counts, []);
+        }
+        assert!(matches!(events.recv().unwrap(), Event::Data(_)));
+    }
+}
+
+#[test]
+fn files_go_on_where_the_connection_was_lost() {
+    let (url, seen) = serve(|head, _, stream| {
+        let head = head.to_ascii_lowercase();
+        let tag = if head.starts_with("get /weak") { "W/\"a\"" } else { "\"a\"" };
+        if !head.contains("range: bytes=") {
+            // The rest never comes.
+            let start = format!("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: {tag}\r\n\r\nhalf");
+            send(stream, &start);
+            return false;
+        }
+        assert!(head.contains("if-range: \"a\"\r\n"), "{head}");
+        let (status, range, body) = match () {
+            () if head.starts_with("get /changed") => ("200 OK", "", "0123456789"),
+            () if head.starts_with("get /other") => ("206 Partial Content", "bytes 3-9/10", " a file"),
+            // This gets lost as well.
+            () if head.contains("bytes=4-") => ("206 Partial Content", "bytes 4-9/10", " a "),
+            () => ("206 Partial Content", "bytes 7-9/10", "fil"),
+        };
+        let size = if range.starts_with("bytes 4") { 6 } else { body.len() };
+        let range = if range.is_empty() { String::new() } else { format!("Content-Range: {range}\r\n") };
+        send(
+            stream,
+            &format!("HTTP/1.1 {status}\r\nContent-Length: {size}\r\nETag: \"a\"\r\n{range}\r\n{body}"),
+        );
+        false
+    });
+    let client = Client::default();
+    let save = |path: &str| {
+        let request = Request { files: Files::Always, ..Request::get(url.join(path).unwrap(), None) };
+        let mut body = client.fetch(&request).unwrap().rest.unwrap().take().unwrap();
+        let mut file = String::new();
+        let result = body.read_to_string(&mut file).map_err(|error| error.kind());
+        let count = std::mem::take(&mut *seen.requests.lock().unwrap()).len();
+        (result.is_ok(), file, count)
+    };
+    assert_eq!(save("file"), (true, "half a fil".to_owned(), 3));
+    // Nothing else is mixed into it.
+    for (path, count) in [("changed", 2), ("other", 2), ("weak", 1)] {
+        let (is_whole, _, requests) = save(path);
+        assert_eq!((is_whole, requests), (false, count), "{path}");
+    }
+}
+
+#[test]
 fn whoever_saves_a_file_can_stop_while_the_server_sends_nothing() {
     let (url, _) = serve(|head, _, stream| {
         if !head.starts_with("GET /file") {

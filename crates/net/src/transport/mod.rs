@@ -16,7 +16,7 @@ pub use body::Body;
 pub use connect::{Wire, trust_only};
 pub use pool::{Group, Key};
 
-use crate::Error;
+use crate::{Error, Upload};
 use body::Once;
 use hyper::body::Bytes;
 use hyper::header::{
@@ -56,6 +56,8 @@ pub struct Message {
     pub url: Url,
     pub headers: HeaderMap,
     pub body: Option<Bytes>,
+    /// Hears how much of the body was sent.
+    pub upload: Option<Upload>,
     /// From 0 for what is needed first to 7.
     pub urgency: u8,
 }
@@ -148,6 +150,7 @@ impl Transport {
             url: url.clone(),
             headers: HeaderMap::new(),
             body: None,
+            upload: None,
             urgency: 3,
         };
         for (name, value) in headers {
@@ -269,7 +272,7 @@ impl Message {
             Some(port) => format!("{}:{port}", self.url.host_str().unwrap_or("")),
             None => self.url.host_str().unwrap_or("").to_owned(),
         };
-        let mut request = hyper::Request::new(Once::new(self.body.clone()));
+        let mut request = hyper::Request::new(Once::new(self.body.clone(), self.upload.clone()));
         *request.method_mut() = self.method.clone();
         *request.headers_mut() = self.headers.clone();
         if is_multiplexed {

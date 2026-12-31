@@ -25,6 +25,7 @@ mod navigated;
 mod policy;
 pub mod private;
 pub mod record;
+mod resume;
 mod server_timing;
 mod service;
 mod site;
@@ -33,6 +34,7 @@ mod strict;
 pub mod trace;
 mod transport;
 mod types;
+mod upload;
 pub mod wire;
 
 pub use client::{Client, Event, Loading};
@@ -61,6 +63,7 @@ pub use spook_policy::is_local;
 pub use strict::StrictHosts;
 pub use transport::trust_only;
 pub use types::is_javascript;
+pub use upload::Upload;
 pub use url::{Origin, Url};
 
 use serde::{Deserialize, Serialize};

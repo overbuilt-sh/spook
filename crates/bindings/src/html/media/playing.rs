@@ -1361,7 +1361,7 @@ fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64
                 told(Progress::More);
             }
         }
-        Event::Data(_) => {}
+        Event::Sent(_) | Event::Data(_) => {}
         Event::End(Ok(())) if is_right && has_parts.load(Ordering::Relaxed) => player.end_part(part),
         Event::End(Ok(())) if is_right => {
             player.finish();
