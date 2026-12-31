@@ -1472,6 +1472,7 @@ impl ComputedStyle {
                 format!("{width} {color}")
             }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
+            "appearance" if self.is_plain_list => word("menulist-button"),
             "appearance" => on(self.appearance, "auto", "none"),
             "field-sizing" => on(self.field_sizing_content, "content", "fixed"),
             "interpolate-size" => on(self.interpolate_size, "allow-keywords", "numeric-only"),
@@ -1873,6 +1874,9 @@ impl ComputedStyle {
         }
         if let Some(corner) = name.strip_prefix("border-").and_then(|n| n.strip_suffix("radius")) {
             let one = |corner: usize| {
+                if self.has_native_corners {
+                    return "0px".to_owned();
+                }
                 two(length(&self.border_radius[corner][0]), length(&self.border_radius[corner][1]))
             };
             if corner.is_empty() {

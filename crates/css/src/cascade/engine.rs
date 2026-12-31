@@ -305,6 +305,7 @@ fn is_own_look(declaration: &Declaration) -> bool {
             | Longhand::BorderStyle(_)
             | Longhand::BorderColor(_)
             | Longhand::BorderImage(_)
+            | Longhand::BorderRadius(_)
     );
     is_look && !matches!(declaration.value, Value::Revert | Value::RevertLayer | Value::RevertRule)
 }
@@ -848,7 +849,7 @@ impl StyleEngine {
         let own = |d| key(Origin::Author, d, depth, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
         // Round corners are part of the native look of controls, which goes away
-        // with a border or background from the page:
+        // with a border, corners or background from the page:
         // <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
         let is_gauge = ["meter", "progress"].iter().any(|name| element.is_html(name));
         let is_control = ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name));
@@ -857,8 +858,6 @@ impl StyleEngine {
         // Those that draw what they are set to, whatever their look is.
         let is_drawn =
             is_gauge || element.is_html("input") && matches!(element.input_type(), "range" | "color");
-        let has_own_corners = is_control
-            && matched.iter().any(|(key, d)| key.0 != 0 && matches!(d.property, Longhand::BorderRadius(_)));
         if is_restyled && !is_gauge {
             matched.retain(|(key, d)| key.0 != 0 || !matches!(d.property, Longhand::BorderRadius(_)));
         }
@@ -888,9 +887,6 @@ impl StyleEngine {
                 return;
             }
             super::mathml::settle(style, element);
-            if is_control && !style.appearance && !has_own_corners {
-                style.border_radius = [const { [LengthPercentage::ZERO; 2] }; 4];
-            }
             if is_drawn {
                 style.gauge = if style.appearance && !is_restyled { Gauge::Native } else { Gauge::Plain };
             }
@@ -903,6 +899,17 @@ impl StyleEngine {
             }
             if is_on_top {
                 style.lift();
+            }
+        };
+        // The same for corners, which are as in the default styles unless an
+        // animation changes them.
+        let settle_corners = |style: &mut ComputedStyle, usual: &[[LengthPercentage; 2]; 4]| {
+            if !is_control || is_restyled || style.border_radius != *usual {
+                return;
+            }
+            style.has_native_corners = style.appearance && !style.is_plain_list;
+            if !style.has_native_corners {
+                style.border_radius = [const { [LengthPercentage::ZERO; 2] }; 4];
             }
         };
         let (asks_attributes, counts_siblings) = (Cell::new(false), Cell::new(false));
@@ -1008,6 +1015,9 @@ impl StyleEngine {
                     overlay.apply(&mut style, |_| true);
                     overlay.announce(&mut style);
                     settle(&mut style, part);
+                    if part.is_none() {
+                        settle_corners(&mut style, &base.border_radius);
+                    }
                     style
                 };
                 samples.styles.borrow_mut().extend(samples.effects.iter().map(sample));
@@ -1033,7 +1043,11 @@ impl StyleEngine {
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
         let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects, None);
-        std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
+        let usual = base.as_ref().unwrap_or(&style).border_radius.clone();
+        for style in std::iter::once(&mut style).chain(&mut base) {
+            settle(style, None);
+            settle_corners(style, &usual);
+        }
 
         let cue_defaults = std::cell::OnceCell::new();
         let mut rules: Vec<super::cue::Rule> = Vec::new();

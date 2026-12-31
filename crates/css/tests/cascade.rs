@@ -238,22 +238,34 @@ fn explicit_and_animated_initial_positions_compare_equal() {
 
 #[test]
 fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
-    let radius = |css: &str, html: &str| {
-        style_of(&format!("#t {{ {css} }}"), html).value_text("border-top-left-radius").unwrap()
+    let styled = |css: &str, html: &str| style_of(&format!("#t {{ {css} }}"), html);
+    let radius = |css: &str, html: &str| styled(css, html).value_text("border-top-left-radius").unwrap();
+    let is_round = |css: &str, html: &str| {
+        let style = styled(css, html);
+        style.border_radius.iter().all(|corner| corner[0].resolve(0.0) == 4.0)
     };
     for html in
         ["<textarea id=t></textarea>", "<input id=t>", "<button id=t></button>", "<select id=t></select>"]
     {
-        assert_eq!(radius("", html), "4px", "{html}");
-        assert_eq!(radius("color: red; padding: 0", html), "4px", "{html}");
-        assert_eq!(radius("background: revert", html), "4px", "{html}");
+        for css in ["", "color: red; padding: 0", "background: revert", "border-radius: revert"] {
+            // Scripts do not hear of what is only part of the native look.
+            assert_eq!((is_round(css, html), radius(css, html).as_str()), (true, "0px"), "{html} {css}");
+        }
+        for css in ["appearance: none", "appearance: menulist-button", "border-top-left-radius: 0"] {
+            let corners = styled(css, html).border_radius.clone();
+            assert!(corners.iter().flatten().all(|length| length.resolve(0.0) == 0.0), "{html} {css}");
+        }
+        assert_eq!(radius("appearance: none; border-radius: 5px", html), "5px", "{html}");
         assert_eq!(radius("border: none", html), "0px", "{html}");
         assert_eq!(radius("background: red", html), "0px", "{html}");
         assert_eq!(radius("border-color: red !important", html), "0px", "{html}");
         assert_eq!(radius("background: red; border-radius: 6px", html), "6px", "{html}");
     }
     let inline = "<textarea id=t style='background-color: red'></textarea>";
-    assert_eq!(radius("", inline), "0px");
+    assert_eq!((is_round("", inline), radius("", inline).as_str()), (false, "0px"));
+    let list = styled("appearance: none; appearance: menulist-button", "<select id=t></select>");
+    assert_eq!(list.value_text("appearance").as_deref(), Some("menulist-button"));
+    assert!(list.appearance);
 }
 
 #[test]

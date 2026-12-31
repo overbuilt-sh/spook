@@ -163,6 +163,11 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    /// Whether that is just the arrow of a list, for `menulist-button`.
+    pub is_plain_list: bool,
+    /// Whether round corners are only part of that look, and no style that
+    /// scripts hear of.
+    pub has_native_corners: bool,
     pub gauge: Gauge,
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
@@ -535,6 +540,8 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: false,
+            is_plain_list: false,
+            has_native_corners: false,
             gauge: Gauge::None,
             field_sizing_content: false,
             interpolate_size: false,
@@ -2431,7 +2438,12 @@ impl ComputedStyle {
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
-            (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
+            (Longhand::Appearance, Value::Flag(on)) => {
+                (self.appearance, self.is_plain_list) = (*on, false);
+            }
+            (Longhand::Appearance, Value::PlainList) => {
+                (self.appearance, self.is_plain_list) = (true, true);
+            }
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
             (Longhand::InterpolateSize, Value::Flag(on)) => self.interpolate_size = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
@@ -3036,7 +3048,9 @@ impl ComputedStyle {
             // This was the first thing to do.
             Longhand::ColorScheme => {}
             Longhand::ForcedColorAdjust => self.forced_color_adjust = from.forced_color_adjust,
-            Longhand::Appearance => self.appearance = from.appearance,
+            Longhand::Appearance => {
+                (self.appearance, self.is_plain_list) = (from.appearance, from.is_plain_list);
+            }
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
             Longhand::Cursor => self.cursor = from.cursor,

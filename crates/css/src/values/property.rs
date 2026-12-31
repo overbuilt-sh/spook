@@ -324,6 +324,8 @@ pub enum Value {
     Clip(Rc<[Option<Length>; 4]>),
     /// Any property that is either on or off.
     Flag(bool),
+    /// `appearance: menulist-button`.
+    PlainList,
     FontStyle(FontStyle),
     FontWeight(u16),
     FontStretch(u16),
@@ -1504,7 +1506,11 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::InterpolateSize => flag(&mut cursor, "allow-keywords", "numeric-only")?,
         Longhand::Appearance => {
             let Some(Token::Ident(word)) = cursor.next() else { return None };
-            Value::Flag(!word.eq_ignore_ascii_case("none"))
+            if word.eq_ignore_ascii_case("menulist-button") {
+                Value::PlainList
+            } else {
+                Value::Flag(!word.eq_ignore_ascii_case("none"))
+            }
         }
         Longhand::Cursor => mouse_cursor(&mut cursor)?,
         Longhand::Float => keyword(
