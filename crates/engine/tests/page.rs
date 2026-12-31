@@ -3842,7 +3842,7 @@ fn filters_do_not_show_where_pixels_of_a_foreign_picture_are() {
     let mut page = replacement_images();
     let picture =
         "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'><rect width='50' height='50'/></svg>";
-    let foreign = serve(&[("/", SVG, picture)]);
+    let foreign = serve(Box::leak(Box::new([("/", SVG, picture)])));
     page.evaluate(&format!("first.src = '{foreign}'")).unwrap();
     page.wait();
     // Scripts cannot read these canvases, so they are looked at.
