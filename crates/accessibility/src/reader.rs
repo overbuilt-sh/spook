@@ -169,7 +169,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Whether style sheets keep an element out of the page.
-    pub(crate) fn has_no_box(&self, node: NodeId) -> bool {
+    fn has_no_box(&self, node: NodeId) -> bool {
         let style = self.source.styles.get(&node);
         // What an `<area>` is for shows in the picture.
         style.is_none_or(|style| style.display == Display::None) && !self.is_html(node, "area")
