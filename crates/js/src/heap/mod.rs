@@ -263,6 +263,10 @@ impl Heap {
         if left == right {
             return true;
         }
+        // Those that named a property before have the same key if they are equal.
+        if let (Some(left), Some(right)) = (self.strings[left].key, self.strings[right].key) {
+            return left == right;
+        }
         if self.string_len(left) != self.string_len(right) {
             return false;
         }

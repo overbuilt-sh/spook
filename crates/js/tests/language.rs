@@ -158,6 +158,20 @@ fn own_properties_and_loops_over_them() {
 }
 
 #[test]
+fn strings_that_name_properties_are_compared() {
+    check(&[
+        (
+            "const o = { alpha: 1, beta: 2, 12: 3 }; const [n, a, b] = Object.keys(o), x = 'al' + 'pha', y = ['be', 'ta'].join(''); o[x]; o[y]; o['1' + '2']; [a === x, b === y, a === y, n === '12', n === '012', a === 'alphb', a !== 'alpha'].join()",
+            "true,true,false,true,false,false,false",
+        ),
+        (
+            "const o = {}, s = k => { switch (k) { case 'one': return 1; case 'two': return 2 } return 0 }; let n = ''; for (const k of ['one', 'two', 'six']) { o[k] = 1; n += s(k) } for (const k in o) n += s(k); n",
+            "120120",
+        ),
+    ]);
+}
+
+#[test]
 fn joined_arrays() {
     check(&[
         (
