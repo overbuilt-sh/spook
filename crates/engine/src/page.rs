@@ -93,6 +93,8 @@ pub struct Page {
     drawn: Option<Stamp>,
     /// How the scrollbars looked then.
     drawn_bars: Looks,
+    /// And where the mouse had what it drags.
+    drawn_drag: Option<[f32; 2]>,
     shows_bars: bool,
     has_caret: bool,
     keys_glide: bool,
@@ -340,6 +342,7 @@ impl Page {
             previous: None,
             drawn: None,
             drawn_bars: Looks::new(),
+            drawn_drag: None,
             shows_bars: false,
             has_caret: false,
             keys_glide: false,
@@ -747,6 +750,7 @@ impl Page {
     pub fn needs_drawing(&self) -> bool {
         self.previous.is_none()
             && (self.drawn != Some(self.shown.stamp())
+                || self.drawn_drag != self.shown.view.dragged_to()
                 || (self.shows_bars && self.drawn_bars != bars::looks(&self.shown.view, Instant::now())))
     }
 
@@ -2105,6 +2109,9 @@ impl Page {
             self.drawn_bars = bars::looks(view, now);
             scene.over = bars::drawing(&self.bars(), now);
         }
+        let view = &self.shown.view;
+        self.drawn_drag = view.dragged_to();
+        view.draw_dragged(&mut scene.over);
         scene
     }
 

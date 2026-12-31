@@ -2,6 +2,7 @@
 //! engine through this.
 
 mod content;
+mod dragged;
 mod following;
 mod markers;
 mod nearness;
@@ -261,6 +262,8 @@ pub struct View {
     /// The last drawing of several documents, and what it was made of.
     drawing: RefCell<Option<Drawing>>,
     transition: Cell<Option<Box<transition::Transition>>>,
+    /// What the mouse drags, if this is the view of the whole window.
+    dragged: RefCell<Option<dragged::Dragged>>,
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
@@ -499,6 +502,7 @@ impl View {
             drawings: Cell::new(0),
             drawing: RefCell::default(),
             transition: Cell::default(),
+            dragged: RefCell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
             unit_fonts: RefCell::default(),
@@ -4133,20 +4137,30 @@ impl Embedder for View {
         self.is_over_text(node, [x as f32, y as f32])
     }
 
-    fn is_on_selected(&self, control: NodeId, x: f64, y: f64) -> bool {
+    fn selected_areas(&self, control: NodeId) -> Vec<Rect> {
         let laid = self.laid();
         let editing = {
             let document = self.document.borrow();
             let root = laid.tree.root.as_ref();
             root.and_then(|root| controls::editing(&document, root, &self.fonts))
         };
-        let Some(editing) = editing.filter(|editing| editing.node == control) else { return false };
-        let Some(own) = self.boxes(control).first().copied() else { return false };
-        let (x, y) = ((x - own.x) as f32 + editing.shift[0], (y - own.y) as f32 + editing.shift[1]);
-        let is_in = |[left, top, width, height]: &[f32; 4]| {
-            (*left..left + width).contains(&x) && (*top..top + height).contains(&y)
+        let Some(editing) = editing.filter(|editing| editing.node == control) else { return Vec::new() };
+        let Some(own) = self.boxes(control).first().copied() else { return Vec::new() };
+        let area = |[x, y, width, height]: &[f32; 4]| Rect {
+            x: own.x + f64::from(x - editing.shift[0]),
+            y: own.y + f64::from(y - editing.shift[1]),
+            width: f64::from(*width),
+            height: f64::from(*height),
         };
-        editing.selection.iter().any(is_in)
+        editing.selection.iter().map(area).collect()
+    }
+
+    fn show_dragged(&self, areas: &[Rect], from: [f64; 2]) {
+        self.keep_dragged(areas, from);
+    }
+
+    fn move_dragged(&self, to: Option<[f64; 2]>) {
+        self.drag_to(to);
     }
 
     fn number_step_at(&self, node: NodeId, x: f64, y: f64) -> Option<bool> {

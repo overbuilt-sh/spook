@@ -789,6 +789,11 @@ fn items_between(cx: &mut Cx, start: Point, end: Point) -> Option<Vec<(String, S
     Some(items)
 }
 
+/// What is selected in a document, from its start to its end.
+pub fn selected_range(cx: &mut Cx, document: NodeId) -> Option<LiveRange> {
+    selected(cx, document).map(|(start, end)| LiveRange::new(start, end))
+}
+
 /// What is dragged of a page with its selection.
 pub fn selected_items(cx: &mut Cx, document: NodeId) -> Vec<(String, String)> {
     let ends = selected(cx, document).filter(|(start, end)| start != end);

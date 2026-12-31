@@ -845,3 +845,51 @@ fn a_caret_goes_through_all_text() {
     page.set_has_caret(false);
     assert!(page.key_pressed(&Key { key: "ArrowRight".into(), ..Key::default() }));
 }
+
+#[test]
+fn what_is_dragged_shows_at_the_mouse() {
+    let mut page = load(
+        "<div id=a draggable=true style='width:40px;height:30px;background:#f00'></div>\
+         <div id=b style='width:20px;height:20px;background:#00f'></div><p style='margin-top:10px'>███ text</p>",
+    );
+    let none = Modifiers::default();
+    let before = drawn(&mut page);
+    let (red, blue) = ([255, 102, 102, 255], [102, 102, 255, 255]);
+    let hold = |page: &mut Page, from: (f32, f32)| {
+        page.mouse_pressed(from.0, from.1, 0, none);
+        page.mouse_moved(from.0 + 10.0, from.1, none);
+        drawn(page);
+        assert!(!page.needs_drawing());
+        page.mouse_moved(205.0, 155.0, none);
+        assert!(page.needs_drawing());
+    };
+    let is_near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+    hold(&mut page, (5.0, 5.0));
+    assert!(is_near(pixel(&mut page, 202, 152), red));
+    assert!(is_near(pixel(&mut page, 238, 178), red));
+    for (x, y) in [(198, 152), (202, 148), (242, 178), (238, 182)] {
+        assert_eq!(pixel(&mut page, x, y), WHITE, "{x} {y}");
+    }
+    page.mouse_released(205.0, 155.0, 0, none);
+    assert!(drawn(&mut page) == before);
+    // The page can have something else there, or nothing.
+    page.evaluate("a.ondragstart = e => e.dataTransfer.setDragImage(b, 2, 2)").unwrap();
+    hold(&mut page, (5.0, 5.0));
+    assert!(is_near(pixel(&mut page, 205, 155), blue));
+    assert_eq!(pixel(&mut page, 201, 155), WHITE);
+    page.key_pressed(&Key { key: "Escape".into(), ..Key::default() });
+    assert!(drawn(&mut page) == before);
+    page.mouse_released(205.0, 155.0, 0, none);
+    page.evaluate("a.ondragstart = e => e.dataTransfer.setDragImage(new Image, 0, 0)").unwrap();
+    page.mouse_pressed(5.0, 5.0, 0, none);
+    page.mouse_moved(205.0, 155.0, none);
+    assert!(drawn(&mut page) == before);
+    page.mouse_released(205.0, 155.0, 0, none);
+    // Of a text only what is selected.
+    page.evaluate("t = document.querySelector('p').firstChild; getSelection().setBaseAndExtent(t, 0, t, 2)")
+        .unwrap();
+    hold(&mut page, (5.0, 75.0));
+    assert_ne!(pixel(&mut page, 220, 155), WHITE);
+    assert_eq!(pixel(&mut page, 230, 155), WHITE);
+    page.mouse_released(205.0, 155.0, 0, none);
+}

@@ -1,8 +1,8 @@
 //! Something in a page is dragged to somewhere else in it:
 //! <https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model>
 //!
-//! Known gaps: nothing shows what is dragged, pages only hear of it when the
-//! mouse moves, and files that a page adds get lost.
+//! Known gaps: pages only hear of a drag when the mouse moves, files that a page
+//! adds get lost, and an element for the picture shows only if it is in the page.
 
 use super::dropping::{self, Place};
 use super::{
@@ -12,6 +12,7 @@ use super::{
 use crate::dom::events;
 use crate::dom::range::{self, Point};
 use crate::editing::typing;
+use crate::embedder::Rect;
 use crate::html::capture;
 use crate::html::data_transfer::{self, Access};
 use crate::html::{forms, loads};
@@ -60,6 +61,8 @@ struct Told {
     items: Vec<(String, String)>,
     allowed: String,
     effect: String,
+    /// What a page wants to show for it.
+    image: Option<(NodeId, [f64; 2])>,
 }
 
 /// What a press on an element would drag, and from how far. Controls that use
@@ -131,11 +134,14 @@ pub fn selected_at(cx: &mut Cx, target: NodeId, mouse: Mouse) -> Option<Text> {
     let window = cx.world.window_for(target)?;
     let [x, y] = place_of(cx, &window);
     let (x, y) = (mouse.x - x, mouse.y - y);
+    let is_in = |area: &Rect| {
+        (area.x..area.x + area.width).contains(&x) && (area.y..area.y + area.height).contains(&y)
+    };
     if is_text(cx, target) {
         let focused = cx.world.document.borrow().interaction().focused;
         if focused != Some(target)
             || date::current(cx, target).is_some()
-            || !window.view.is_on_selected(target, x, y)
+            || !window.view.selected_areas(target).iter().any(is_in)
         {
             return None;
         }
@@ -308,8 +314,9 @@ fn tell(
         let goes_on = events::dispatch(cx, object, event);
         let items = data_transfer::items(cx, transfer);
         let (allowed, effect) = data_transfer::effects(cx, transfer);
+        let image = data_transfer::image(cx, transfer);
         data_transfer::close(cx, transfer);
-        Some(Told { goes_on, items, allowed, effect })
+        Some(Told { goes_on, items, allowed, effect, image })
     })
 }
 
@@ -345,6 +352,7 @@ pub fn start(cx: &mut Cx, mouse: Mouse) {
         return press_after_all(cx, &drag);
     }
     (drag.items, drag.allowed, drag.is_started) = (told.items, told.allowed, true);
+    show(cx, &drag, told.image);
     // From here on, nobody hears of the mouse itself, not even that it is
     // released: <https://w3c.github.io/pointerevents/#the-pointercancel-event>
     if world.document.borrow().is_connected(drag.pressed) {
@@ -358,6 +366,30 @@ pub fn start(cx: &mut Cx, mouse: Mouse) {
     world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
     input.dragging.replace(Some(drag));
     follow(cx, mouse, true);
+}
+
+/// Shows what is dragged at the mouse from now on, or what the page has for that.
+fn show(cx: &mut Cx, drag: &Drag, image: Option<(NodeId, [f64; 2])>) {
+    let node = image.map_or(drag.source, |(node, _)| node);
+    let is_there = cx.world.document.borrow().is_connected(node);
+    let Some(window) = cx.world.window_for(node).filter(|_| is_there) else { return };
+    let [x, y] = place_of(cx, &window);
+    let view = window.view.clone();
+    let mut from = [drag.from.x - x, drag.from.y - y];
+    let areas = match (image, drag.text) {
+        (Some((node, [left, top])), _) => {
+            let boxes = view.boxes(node);
+            let first = |side: fn(&Rect) -> f64| boxes.iter().map(side).fold(f64::INFINITY, f64::min);
+            from = [first(|area| area.x) + left, first(|area| area.y) + top];
+            boxes
+        }
+        (None, Some(Text::Page(_, document, _))) => {
+            typing::selected_range(cx, document).map_or_else(Vec::new, |range| range::areas(cx, &range))
+        }
+        (None, Some(Text::Field(node, ..))) => view.selected_areas(node),
+        (None, None) => view.boxes(node),
+    };
+    view.show_dragged(&areas, from);
 }
 
 /// The address of a link or a picture.
@@ -381,6 +413,7 @@ pub fn follow(cx: &mut Cx, mouse: Mouse, is_new: bool) {
     let has_moved = world.input.pointer.get().position() != Some((mouse.x, mouse.y));
     world.input.pointer.get().update(&world, mouse);
     let Some(mut drag) = world.input.dragging.take() else { return };
+    world.embedder.move_dragged(Some([mouse.x, mouse.y]));
     let under = world.embedder.target_at(mouse.x, mouse.y);
     if is_new || has_moved || under != drag.over || mouse.modifiers != drag.modifiers {
         drag.modifiers = mouse.modifiers;
@@ -417,6 +450,7 @@ pub fn end(cx: &mut Cx, mouse: Mouse, drops: bool) {
     }
     let world = cx.world.clone();
     let Some(drag) = world.input.dragging.take() else { return };
+    world.embedder.move_dragged(None);
     world.input.buttons.set(world.input.buttons.get() & !button_bit(0));
     let effect = if drops { drag.effect.as_str() } else { "none" };
     if let Some(over) = drag.over {

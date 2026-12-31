@@ -5,6 +5,7 @@ use super::files;
 use crate::fetch::blob::Blob;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
+use spook_dom::NodeId;
 use spook_js::{Error, Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -56,10 +57,15 @@ struct Transfer {
     access: Cell<Access>,
     drop_effect: RefCell<String>,
     effect_allowed: RefCell<String>,
+    /// The element that shows what is dragged, and where the mouse is in it.
+    image: Cell<Option<(Value, [f64; 2])>>,
 }
 
 impl State for Transfer {
     fn trace(&self, tracer: &mut Tracer) {
+        if let Some((element, _)) = self.image.get() {
+            tracer.value(element);
+        }
         if let Some(list) = self.file_list.get() {
             tracer.value(list);
         }
@@ -86,6 +92,7 @@ impl Transfer {
             access: Cell::new(access),
             drop_effect: RefCell::new("none".to_owned()),
             effect_allowed: RefCell::new("none".to_owned()),
+            image: Cell::new(None),
         }
     }
 
@@ -155,10 +162,32 @@ pub fn effects(cx: &Cx, transfer: Value) -> (String, String) {
     (transfer.effect_allowed.borrow().clone(), transfer.drop_effect.borrow().clone())
 }
 
+/// The element that a page wants to show for what is dragged, and where the mouse
+/// is in it.
+pub fn image(cx: &Cx, transfer: Value) -> Option<(NodeId, [f64; 2])> {
+    let (element, at) = cx.state_of::<Transfer>(transfer)?.image.get()?;
+    Some((cx.node_of(element)?, at))
+}
+
+/// <https://html.spec.whatwg.org/multipage/dnd.html#dom-datatransfer-setdragimage>
+fn set_drag_image(cx: &mut Cx) -> JsResult {
+    let node = cx.node(0)?;
+    if cx.world.document.borrow().element(node).is_none() {
+        return cx.type_error("The argument is not an Element");
+    }
+    let at = [cx.long(1)?, cx.long(2)?].map(f64::from);
+    let transfer = cx.state::<Transfer>()?;
+    if transfer.access.get() == Access::Change {
+        transfer.image.set(Some((cx.arg(0), at)));
+    }
+    Ok(Value::Undefined)
+}
+
 /// Ends what scripts can do with it, as its event is over.
 pub fn close(cx: &Cx, transfer: Value) {
     if let Some(transfer) = cx.state_of::<Transfer>(transfer) {
         transfer.access.set(Access::None);
+        transfer.image.set(None);
         transfer.clear(cx);
     }
 }
@@ -318,8 +347,7 @@ pub const DATA_TRANSFER: Interface = interface("DataTransfer")
         Method("getData", 1, get_data),
         Method("setData", 2, set_data),
         Method("clearData", 0, clear_data),
-        // Nothing shows what is dragged yet.
-        Method("setDragImage", 3, |_| Ok(Value::Undefined)),
+        Method("setDragImage", 3, set_drag_image),
     ]);
 
 /// `items` of a `DataTransfer`.
