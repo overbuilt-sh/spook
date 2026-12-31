@@ -97,7 +97,7 @@ fn arguments_without_an_object() {
             "allundefined",
         ),
         (
-            "let seen = []; Object.defineProperty(Object.prototype, 1, { configurable: true, get() { seen.push(this); this.length = 7; return 0 } }); function f() { arguments[1]; arguments[1]; return arguments.length } const n = f(0); delete Object.prototype[1]; [n, seen[0] === seen[1]].join()",
+            "const seen = new Set(); Object.defineProperty(Object.prototype, 1, { configurable: true, get() { seen.add(this); this.length = 7; return 0 } }); function f() { arguments[1]; arguments[1]; return arguments.length } const n = f(0); delete Object.prototype[1]; [n, seen.size === 1].join()",
             "7,true",
         ),
     ]);
