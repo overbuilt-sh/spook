@@ -1337,6 +1337,29 @@ fn subgrid_items_past_the_edge_are_in_the_way_of_others() {
 }
 
 #[test]
+fn columns_know_the_rows_of_subgrids_with_vertical_text() {
+    // Each of the words is on a line of its own, as the rows are that high.
+    let width = |css: &str, html: &str| {
+        let css = format!(
+            "div{{width:min-content}}section{{display:grid;grid-template-columns:subgrid}}\
+             p{{writing-mode:vertical-lr}}{css}"
+        );
+        boxes(&css, &format!("<div id=t>{html}</div>"), "t")[0][2]
+    };
+    let one = "<section><p>aa aa aa</p></section>";
+    let two = "<section><section><p>aa aa aa</p></section></section>";
+    for display in ["grid", "grid-lanes"] {
+        let rows = |rows: &str| format!("div{{display:{display}}}div>section{{{rows}}}");
+        assert_eq!(width(&rows("grid-template-rows:20px"), one), 60.0);
+        assert_eq!(width(&rows("height:80px;grid-template-rows:repeat(4,1fr)"), one), 60.0);
+        assert_eq!(width(&rows("height:60px;grid-template-rows:1fr"), one), 40.0);
+        let inherited = rows("grid-template-rows:30px 20px")
+            + "section section{grid-row:1;grid-template-rows:subgrid;padding-top:10px}";
+        assert_eq!(width(&inherited, two), 60.0);
+    }
+}
+
+#[test]
 fn packed_subgrid_transfers_the_selected_row_height_to_a_square() {
     let html = "<div><i></i><section><p id=t></p></section></div>";
     for placement in ["auto", "2"] {

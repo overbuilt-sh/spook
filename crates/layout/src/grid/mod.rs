@@ -353,6 +353,7 @@ impl<'a> Grid<'a> {
         let asks = |item: &Item| {
             let style = &item.node.style;
             style.grid.rows.subgrid.is_some()
+                || style.grid.columns.subgrid.is_some()
                 || style.aspect_ratio.ratio.is_some()
                 || asks_for_height(style)
                 || match item.node.replaced {
@@ -903,11 +904,18 @@ impl Layout<'_> {
         rows: Option<&Lanes>,
     ) -> (Axis, Vec<f32>) {
         let before = grid.placement.before;
+        let fixed = if rows.is_none() { grid.fixed_rows(style) } else { None };
+        let rows = rows.or(fixed.as_ref());
         let mut contributions = Vec::new();
         if grid.items.iter().any(|item| item.node.style.grid.columns.subgrid.is_some()) {
             for item in &grid.items {
                 let span = item.place[1].clone();
-                subgrid::contribute(&mut contributions, item.node, span, [0.0; 2], gap, style.rtl);
+                let around = subgrid::Around {
+                    rows: rows.filter(|_| !style.display.is_grid_lanes()),
+                    place: &item.place[0],
+                    fills: item.node.replaced.is_none() && item.stretches_down(),
+                };
+                subgrid::contribute(&mut contributions, item.node, span, [0.0; 2], gap, style.rtl, around);
             }
         }
         let spans: Vec<Range<usize>> = if contributions.is_empty() {
@@ -918,15 +926,17 @@ impl Layout<'_> {
         let axis = grid.axis(1, &style.grid.auto_columns, &spans);
         let spans: Vec<_> = spans.iter().map(|span| axis.entries(span)).collect();
         let known = if let Room::Exactly(size) = room { Some(size) } else { None };
-        let fixed = if rows.is_none() { grid.fixed_rows(style) } else { None };
-        let rows = rows.or(fixed.as_ref()).filter(|_| contributions.is_empty());
+        let rows = rows.filter(|_| contributions.is_empty());
         let demand = |index: usize, demand: Demand| {
             let node = match contributions.get(index) {
                 Some(item) => item.node,
                 None => grid.items[index].node.as_ref(),
             };
             // An item that fills a row of a known height has that height too.
-            let fills = rows.is_some() && node.replaced.is_none() && grid.items[index].stretches_down();
+            let fills = match contributions.get(index) {
+                Some(item) => item.fills,
+                None => rows.is_some() && node.replaced.is_none() && grid.items[index].stretches_down(),
+            };
             match demand {
                 Demand::Min => self.contribution(node, Intrinsic::Min, fills),
                 Demand::Max => self.contribution(node, Intrinsic::Max, fills),
@@ -1018,7 +1028,12 @@ impl Layout<'_> {
                 }
                 return self.within(Some(height), false, || demand(i, kind));
             }
-            demand(i, kind) + contributions.get(i).map_or(0.0, |item| item.extra)
+            let Some(item) = contributions.get(i) else { return demand(i, kind) };
+            item.extra
+                + match item.height {
+                    Some(height) => self.within(Some(height), false, || demand(i, kind)),
+                    None => demand(i, kind),
+                }
         };
         let shims = [Intrinsic::Min, Intrinsic::Max].map(|kind| {
             // What a subgrid adds is not for one item.
