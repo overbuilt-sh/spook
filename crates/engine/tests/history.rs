@@ -674,7 +674,7 @@ fn pages_from_the_web_stay_when_they_ask_for_local_files() {
 #[test]
 fn frames_are_at_their_fragment_when_they_load() {
     const INSIDE: &str =
-        "<style>body { margin: 0; height: 5000px } p { position: absolute; top: 900px }</style>
+        "<style>body { margin: 0; height: 5000px } p { position: absolute; top: 900px; margin: 0 }</style>
         <p id=there>there</p><script>
         const late = location.search == '?late', own = location.search == '?own';
         if (own) scrollTo(0, 40);
