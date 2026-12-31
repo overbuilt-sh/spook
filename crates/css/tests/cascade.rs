@@ -596,6 +596,16 @@ fn overflow_clip_margin_grammar_and_cssom() {
 }
 
 #[test]
+fn logical_overflow_follows_the_direction_of_lines() {
+    for (writing, inline, block) in [("horizontal-tb", "visible", "clip"), ("vertical-lr", "clip", "visible")]
+    {
+        let style = style_of(&format!("p {{ overflow: visible clip; writing-mode: {writing} }}"), "<p id=t>");
+        assert_eq!(style.value_text("overflow-inline").as_deref(), Some(inline), "{writing}");
+        assert_eq!(style.value_text("overflow-block").as_deref(), Some(block), "{writing}");
+    }
+}
+
+#[test]
 fn line_clamp_grammar_and_cssom() {
     for (name, given, text) in [
         ("line-clamp", "none", "none"),

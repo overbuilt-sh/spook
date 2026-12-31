@@ -48,6 +48,7 @@ pub use fragment::{
 };
 pub use generated::{Part, Spoken, spoken};
 pub use inline::{highlight_lines, transform::push as push_transformed};
+pub use position::relative_offset;
 pub use replaced::{Natural, svg_size};
 pub use reuse::{Boxes, Pending};
 use spook_text::bidi;

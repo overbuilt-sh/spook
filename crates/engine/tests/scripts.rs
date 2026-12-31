@@ -2758,6 +2758,54 @@ fn overflow_is_known_from_its_parts() {
 }
 
 #[test]
+fn boxes_that_moved_leave_their_room_with_margins_and_padding() {
+    const PAGE: &str =
+        "<style>section{width:100px;height:100px;overflow:scroll;padding:10px 5px;line-height:0}
+        section>*{position:relative;width:200px;height:0;margin-right:50px}</style>
+        <section><div style='left:-1000px'></div></section>
+        <section><div style='left:-1000px;display:inline-block'></div></section>
+        <section><div style='left:20%'></div></section><section><div style='left:300px'></div></section>
+        <section style='direction:rtl'><div style='right:-1000px;margin:0 0 0 50px'></div></section>
+        <section style='writing-mode:vertical-lr'>
+        <div style='top:-1000px;width:0;height:200px;margin:0 0 50px'></div></section>";
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
+    let sizes = "[...document.querySelectorAll('section')].map(s=>s.scrollWidth+'x'+s.scrollHeight).join()";
+    // Where it went counts as well, but has no margin or padding.
+    let expected = "260x120,260x120,260x120,505x120,260x120,110x270";
+    assert_eq!(page.evaluate(sizes).unwrap(), expected);
+}
+
+#[test]
+fn transformed_boxes_only_reach_to_where_they_went() {
+    const PAGE: &str = "<style>section{width:100px;height:100px;overflow:scroll;padding:10px}
+        section>div{width:200px;height:200px}</style>
+        <section><div style='transform:translate(-300px,-300px)'></div></section>
+        <section><div style='transform:translate(-25%,-25%)'></div></section>
+        <section><div style='transform:translateZ(0)'></div></section>
+        <section><div style='transform:translate(50px,50px)'></div></section>
+        <section><div style='transform:translate(-300px,-300px)'></div><div></div></section>";
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
+    let sizes = "[...document.querySelectorAll('section')].map(s=>s.scrollWidth+'x'+s.scrollHeight).join()";
+    assert_eq!(page.evaluate(sizes).unwrap(), "120x120,170x170,220x220,260x260,220x420");
+}
+
+#[test]
+fn boxes_can_scroll_in_one_direction_and_be_cut_off_in_the_other() {
+    const PAGE: &str = "<style>div{width:100px;height:100px} p{width:300px;height:300px;margin:0}</style>
+        <div id=a style='overflow:clip scroll'><p></div><div id=b style='overflow:auto clip'><p></div>
+        <div id=c style='overflow:auto clip;direction:rtl'><p></div><div id=d style='overflow:hidden'><p></div>";
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
+    let script = "[a,b,c,d].map(e=>{e.scrollTo(e==c?-40:40,50);
+        return [getComputedStyle(e).overflow,e.scrollLeft,e.scrollTop,e.scrollWidth,e.scrollHeight].join()}).join('|')";
+    let expected =
+        "clip scroll,0,50,300,300|auto clip,40,0,300,300|auto clip,-40,0,300,300|hidden,40,50,300,300";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+    // What scrolled there before does not stay so.
+    let script = "d.style.overflowY='clip';[d.scrollLeft,d.scrollTop,d.scrollHeight].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "40,0,300");
+}
+
+#[test]
 fn an_ellipsis_belongs_to_the_element_that_it_cuts_off() {
     const PAGE: &str = "<div style='position:absolute;left:0;top:0;width:60px;font:20px/20px monospace;
         white-space:nowrap;overflow:hidden;text-overflow:ellipsis'><b
