@@ -19,7 +19,11 @@ pub fn text(gradient: &Gradient<Length>) -> String {
     {
         return format!("image({})", color(only).unwrap_or_default());
     }
+    if let Shape::Between(from, to) = &gradient.shape {
+        return between(gradient, from, to, &color);
+    }
     let (kind, mut first) = match &gradient.shape {
+        Shape::Between(..) => return String::new(),
         Shape::Linear(angle) => ("linear", vec![degrees(*angle)]),
         // This is where they go anyway.
         Shape::Corner([0.0, 1.0]) => ("linear", Vec::new()),
@@ -73,6 +77,45 @@ pub fn text(gradient: &Gradient<Length>) -> String {
     }
     let repeating = if gradient.repeating { "repeating-" } else { "" };
     format!("{repeating}{kind}-gradient({})", parts.join(", "))
+}
+
+/// Only the old functions can say this.
+fn between(
+    gradient: &Gradient<Length>,
+    from: &[Length; 2],
+    to: &[Length; 2],
+    color: &dyn Fn(&Stop<Length>) -> Option<String>,
+) -> String {
+    let edge = |at: &Length| match at {
+        Length::Percent(0.0) => Some(0usize),
+        Length::Percent(100.0) => Some(1),
+        _ => None,
+    };
+    let corner = |at: &[Length; 2]| Some([edge(&at[0])?, edge(&at[1])?]);
+    if let (Some([x, y]), Some(end)) = (corner(from), corner(to))
+        && end == [1 - x, 1 - y]
+    {
+        let mut parts = vec![format!("{} {}", ["left", "right"][x], ["top", "bottom"][y])];
+        parts.extend(gradient.stops.iter().map(|stop| {
+            let at = stop.at.as_ref().map(length);
+            color(stop).into_iter().chain(at).collect::<Vec<_>>().join(" ")
+        }));
+        let repeating = if gradient.repeating { "repeating-" } else { "" };
+        return format!("-webkit-{repeating}linear-gradient({})", parts.join(", "));
+    }
+    let point = |[x, y]: &[Length; 2]| {
+        let part = |at: &Length| match at {
+            Length::Px(n) => number(*n),
+            at => length(at),
+        };
+        format!("{} {}", part(x), part(y))
+    };
+    let mut parts = vec!["linear".to_owned(), point(from), point(to)];
+    parts.extend(gradient.stops.iter().map(|stop| {
+        let at = stop.at.as_ref().map(length).unwrap_or_default();
+        format!("color-stop({at}, {})", color(stop).unwrap_or_default())
+    }));
+    format!("-webkit-gradient({})", parts.join(", "))
 }
 
 fn center(at: &[Length; 2]) -> Option<String> {

@@ -359,6 +359,15 @@ pub fn resolve(gradient: &image::Gradient<LengthPercentage>, [width, height]: [f
             let (dx, dy) = (sin * length / 2.0, -cos * length / 2.0);
             (GradientLine::Linear([x - dx, y - dy], [x + dx, y + dy]), length)
         }
+        Shape::Between(from, to) => {
+            let (from, to) = (point(from), point(to));
+            let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+            // One that goes nowhere shows nothing.
+            if length == 0.0 {
+                return None;
+            }
+            (GradientLine::Linear(from, to), length)
+        }
         Shape::Radial { circle, size, at } => {
             let center = point(at);
             let radii = radii(size, *circle, center, [width, height]);
