@@ -21,16 +21,49 @@ pub struct Reel {
     state: RefCell<State>,
     /// Whether it is in the last frame of the page.
     is_shown: Cell<bool>,
-    /// Whether anyone may see that.
-    is_near: Cell<bool>,
-    nodes: RefCell<Nodes>,
+    pub viewers: Viewers,
 }
 
-/// The elements that show it.
+/// The elements that show a picture that moves.
+#[derive(Default)]
+pub struct Viewers {
+    nodes: RefCell<Nodes>,
+    /// Whether all are far from the window.
+    are_far: Cell<bool>,
+}
+
 #[derive(Default)]
 struct Nodes {
     all: Vec<NodeId>,
     has_others: bool,
+}
+
+impl Viewers {
+    pub fn are_far(&self) -> bool {
+        self.are_far.get()
+    }
+
+    pub fn forget(&self) {
+        self.nodes.replace(Nodes::default());
+    }
+
+    /// Notes that an element, or something in a style, is about to show it.
+    pub fn ask(&self, node: Option<NodeId>) {
+        let mut nodes = self.nodes.borrow_mut();
+        match node {
+            Some(node) if nodes.all.contains(&node) => {}
+            Some(node) if nodes.all.len() < MAX_NODES => nodes.all.push(node),
+            _ => nodes.has_others = true,
+        }
+    }
+
+    /// Finds out whether to go on, from which elements are far from the window.
+    pub fn look(&self, is_far: impl Fn(NodeId) -> bool) {
+        let nodes = self.nodes.borrow();
+        let are_far =
+            !nodes.has_others && !nodes.all.is_empty() && nodes.all.iter().all(|node| is_far(*node));
+        self.are_far.set(are_far);
+    }
 }
 
 struct Next {
@@ -56,8 +89,7 @@ impl Reel {
             still,
             state: State::New(animation.into()).into(),
             is_shown: Cell::new(false),
-            is_near: Cell::new(true),
-            nodes: RefCell::default(),
+            viewers: Viewers::default(),
         }
     }
 
@@ -73,7 +105,7 @@ impl Reel {
 
     /// Whether the next frame is being made for somebody.
     pub fn is_decoding(&self) -> bool {
-        self.is_shown.get() && self.is_near.get() && matches!(*self.state.borrow(), State::Decoding(..))
+        self.is_shown.get() && !self.viewers.are_far() && matches!(*self.state.borrow(), State::Decoding(..))
     }
 
     /// How much memory it takes, with the frame that is being made.
@@ -87,29 +119,12 @@ impl Reel {
 
     pub fn forget_shown(&self) {
         self.is_shown.set(false);
-        self.nodes.replace(Nodes::default());
-    }
-
-    /// Notes that an element, or something in a style, is about to show it.
-    pub fn ask(&self, node: Option<NodeId>) {
-        let mut nodes = self.nodes.borrow_mut();
-        match node {
-            Some(node) if nodes.all.contains(&node) => {}
-            Some(node) if nodes.all.len() < MAX_NODES => nodes.all.push(node),
-            _ => nodes.has_others = true,
-        }
-    }
-
-    /// Finds out whether to go on, from which elements are far from the window.
-    pub fn look(&self, is_far: impl Fn(NodeId) -> bool) {
-        let nodes = self.nodes.borrow();
-        let is_far = !nodes.has_others && !nodes.all.is_empty() && nodes.all.iter().all(|node| is_far(*node));
-        self.is_near.set(!is_far);
+        self.viewers.forget();
     }
 
     /// When there is something to do, if nothing else wakes the page.
     pub fn due(&self) -> Option<Instant> {
-        if !self.is_shown.get() || !self.is_near.get() {
+        if !self.is_shown.get() || self.viewers.are_far() {
             return None;
         }
         match &*self.state.borrow() {
@@ -121,7 +136,7 @@ impl Reel {
 
     /// Goes on if it is time. Returns whether it looks different now.
     pub fn advance(&self, workers: &Workers, signal: &Arc<Signal>) -> bool {
-        if !self.is_shown.get() || !self.is_near.get() {
+        if !self.is_shown.get() || self.viewers.are_far() {
             return false;
         }
         let mut state = self.state.borrow_mut();

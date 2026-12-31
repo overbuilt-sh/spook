@@ -361,6 +361,22 @@ mod tests {
         assert!(count > 5, "{count}");
     }
 
+    #[test]
+    fn pictures_with_moving_drawings_rest_far_away() {
+        let picture =
+            "<img id=sign src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20'
+            height='20'><rect width='9' height='9'><animate attributeName='x' dur='1s' values='0;10'
+            repeatCount='indefinite'/></rect></svg>\">";
+        for script in ["", "<script></script>"] {
+            let mut page = open(&format!("{script}<div class=far></div>{picture}"));
+            frames(&mut page, 400);
+            assert_eq!(frames(&mut page, 600), 0, "{script}");
+            page.wheel_turned(30.0, 30.0, [0.0, 5000.0], crate::Modifiers::default());
+            let count = frames(&mut page, 1000);
+            assert!(count > 5, "{script}: {count}");
+        }
+    }
+
     /// Such a border turns only for those who know what `--angle` is.
     #[test]
     fn what_only_jumps_wakes_the_page_for_that() {

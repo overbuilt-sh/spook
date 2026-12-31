@@ -1374,8 +1374,9 @@ impl View {
         if self.tabs.is_hidden.get() {
             return;
         }
-        let reels = self.images.borrow().shown_reels();
-        reels.iter().for_each(|reel| reel.look(|node| self.is_away(node)));
+        if self.images.borrow().may_move() {
+            self.images.borrow().look(|node| self.is_away(node));
+        }
         let due = self.images.borrow_mut().advance();
         if let Some(due) = due {
             self.wake_at(due);
@@ -2108,10 +2109,10 @@ impl View {
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
             let status = if is_lazy || !may_load { images.known(&source) } else { Some(images.get(&source)) };
             let status = status.unwrap_or(Status::Loading);
-            if let Status::Loaded(Image::Reel(reel), _) = &status
-                && may_load
+            if let Status::Loaded(image, _) = &status
+                && let Some(viewers) = image.viewers().filter(|_| may_load)
             {
-                reel.ask(element.map(|(node, _)| node));
+                viewers.ask(element.map(|(node, _)| node));
             }
             let image = match status {
                 // How it is turned is not for sites to know that may not see it.
