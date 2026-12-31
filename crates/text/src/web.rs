@@ -110,6 +110,25 @@ impl WebFace {
         was_hiding && !self.is_hiding()
     }
 
+    /// Whether there was text for it.
+    pub fn is_needed(&self) -> bool {
+        self.needed.get().is_some()
+    }
+
+    /// Whether text that needed it shows in another font instead.
+    pub fn is_replaced(&self) -> bool {
+        self.needed.get().is_some() && !self.is_hiding() && (self.is_late() || !self.is_usable())
+    }
+
+    /// Does not hide text that will need it, as others of its family were too
+    /// late already. What shows would disappear when it gets bold, for example.
+    pub fn skip_hiding(&self) {
+        if self.needed.get().is_none() && self.is_hiding() {
+            let is_optional = self.rule.display == FontDisplay::Optional;
+            self.period.set(if is_optional { Period::Failure } else { Period::Swap });
+        }
+    }
+
     /// Whether text waits for it unseen.
     pub fn is_hiding(&self) -> bool {
         self.period.get() == Period::Block && !self.is_done()
@@ -131,6 +150,10 @@ impl WebFace {
     }
 
     pub fn finish(&self, data: Option<FontData>) {
+        // It cannot be late for text that is not there yet.
+        if self.needed.get().is_none() && self.is_late() {
+            self.period.set(Period::Block);
+        }
         *self.state.borrow_mut() = State::Done(data);
     }
 

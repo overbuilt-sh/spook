@@ -64,9 +64,9 @@ use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
-    PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
-    join_values, media_matches, side_names,
+    Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontFamily, FontRequest, LengthPercentage,
+    MouseCursor, PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport,
+    is_in_corners, join_values, media_matches, side_names,
 };
 use spook_dom::{Alive, Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -1134,7 +1134,15 @@ impl View {
         let engine = sheets.engine(self.root);
         let is_other = before.is_none_or(|b| (b.sheets, b.viewport) != (basis.sheets, viewport));
         if is_other || web_fonts.is_stale() {
-            web_fonts.select(&engine, viewport);
+            // These are still the styles from before.
+            let map = styles.map();
+            let has_shown = self.painted.get()[1].is_some();
+            web_fonts.select(&engine, viewport, |name| {
+                let is_it = |family: &FontFamily| {
+                    matches!(family, FontFamily::Named(own) if own.to_lowercase() == name)
+                };
+                has_shown && map.iter().any(|(_, style)| style.font_family.iter().any(is_it))
+            });
         }
         if is_other {
             let counter_styles = engine.counter_styles(viewport);

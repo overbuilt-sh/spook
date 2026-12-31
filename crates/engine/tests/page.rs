@@ -1828,38 +1828,75 @@ fn loads_web_fonts() {
     assert_eq!(drawn("", "font-family:other"), [false, false, false]);
 }
 
+/// Opens a page of a server that never answers when asked for `/font`.
+fn page_without_fonts(body: String) -> Page {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut silent = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+            let is_font = lines.next().is_some_and(|line| line.contains("/font"));
+            lines.take_while(|line| !line.is_empty()).for_each(drop);
+            if is_font {
+                silent.push(stream);
+                continue;
+            }
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
+            let _ = write!(stream, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(Url::parse(&address).unwrap());
+    page
+}
+
+/// Whether there are dark letters on a pink page, once anything is painted.
+fn shows_letters(page: &mut Page) -> Option<bool> {
+    let mut pixels = vec![0; 200 * 100 * 4];
+    page.render(&mut pixels, 200, 100, 1.0);
+    let is_there = pixels.chunks(4).any(|pixel| pixel[1] == 0);
+    is_there.then(|| pixels.chunks(4).any(|pixel| pixel[0] < 50))
+}
+
+#[test]
+fn text_that_showed_does_not_disappear_for_another_font() {
+    let mut page = page_without_fonts(
+        "<style>@font-face{font-family:a;src:url(/font1);font-display:fallback}\
+         @font-face{font-family:a;font-weight:700;src:url(/font2);font-display:block}\
+         body{margin:0;background:#f0f;font:40px a}iframe{border:0;width:9px;height:9px}</style><p id=p>word"
+            .into(),
+    );
+    page.run_until(Duration::from_secs(20), &mut |page| shows_letters(page) == Some(true));
+    for change in [
+        "p.style.fontWeight = 'bold'",
+        // The rule for a font comes after text that names it.
+        "p.style.fontFamily = 'b'",
+        "document.head.append(Object.assign(document.createElement('style'), {
+            textContent: '@font-face { font-family: b; src: url(/font3); font-display: block }' }))",
+        "document.body.append(Object.assign(document.createElement('iframe'), {
+            srcdoc: document.querySelector('style').outerHTML + '<p style=color:#f0f>i' }))",
+    ] {
+        page.evaluate(change).unwrap();
+        assert_eq!(shows_letters(&mut page), Some(true), "{change}");
+        page.run_until(Duration::from_millis(50), &mut |_| false);
+        assert_eq!(shows_letters(&mut page), Some(true), "{change}");
+    }
+    // Text in a font that nothing was seen in before waits.
+    let other = "document.querySelector('style').append('@font-face { font-family: c; src: url(/font4) }');
+                 p.style.fontFamily = 'c'";
+    page.evaluate(other).unwrap();
+    assert_eq!(shows_letters(&mut page), Some(false));
+}
+
 #[test]
 fn text_shows_though_its_font_never_answers() {
     let look = |display: &'static str| {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}/", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let mut silent = Vec::new();
-            for mut stream in listener.incoming().flatten() {
-                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
-                let is_font = lines.next().is_some_and(|line| line.contains("/font"));
-                lines.take_while(|line| !line.is_empty()).for_each(drop);
-                if is_font {
-                    silent.push(stream);
-                    continue;
-                }
-                let body = format!(
-                    "<style>@font-face{{font-family:a;src:url(/font);font-display:{display}}}\
-                     body{{margin:0;background:#f0f;font:40px a}}</style>word"
-                );
-                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
-                let _ = write!(stream, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-            }
-        });
-        let mut page = Page::new(200.0, 100.0);
-        page.navigate(Url::parse(&address).unwrap());
-        // Whether there are letters, once anything is painted.
-        let shows = |page: &mut Page| {
-            let mut pixels = vec![0; 200 * 100 * 4];
-            page.render(&mut pixels, 200, 100, 1.0);
-            let is_there = pixels.chunks(4).any(|pixel| pixel[1] == 0);
-            is_there.then(|| pixels.chunks(4).any(|pixel| pixel[0] < 50))
-        };
+        let mut page = page_without_fonts(format!(
+            "<style>@font-face{{font-family:a;src:url(/font);font-display:{display}}}\
+             body{{margin:0;background:#f0f;font:40px a}}</style>word"
+        ));
+        let shows = shows_letters;
         let mut first = None;
         page.run_until(Duration::from_secs(20), &mut |page| {
             first = shows(page);
