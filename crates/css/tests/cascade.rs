@@ -3205,3 +3205,15 @@ fn placeholders_go_the_way_of_their_field() {
     }
     assert_eq!(own.color, RED);
 }
+
+#[test]
+fn only_fields_have_parts_of_fields() {
+    let css = "::file-selector-button, ::-webkit-slider-thumb { color: red }";
+    let has = |html: &str| {
+        let parts = style_of(css, html).parts.clone();
+        parts.map_or([false; 2], |parts| [parts.file_button.is_some(), parts.slider_thumb.is_some()])
+    };
+    assert_eq!(has("<p id=t>"), [false; 2]);
+    assert_eq!(has("<input id=t type=file>"), [true, false]);
+    assert_eq!(has("<input id=t type=range>"), [false, true]);
+}

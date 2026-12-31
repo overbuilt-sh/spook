@@ -855,6 +855,8 @@ impl StyleEngine {
                     !element.is_html("select") || element.is_list_box()
                 }
                 Some(PseudoElement::Checkmark) => !element.is_html("option"),
+                Some(PseudoElement::FileButton) => !is_field(element, "file"),
+                Some(PseudoElement::SliderTrack | PseudoElement::SliderThumb) => !is_field(element, "range"),
                 _ => false,
             };
             if is_other {
@@ -2110,6 +2112,11 @@ fn is_for_first_line(property: Longhand) -> bool {
         | Longhand::Custom => true,
         _ => false,
     }
+}
+
+/// Whether it is an `<input>` of this type.
+fn is_field(element: &Element, kind: &str) -> bool {
+    element.is_html("input") && element.input_type() == kind
 }
 
 /// Whether only some properties apply to a pseudo-element.
