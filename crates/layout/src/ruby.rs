@@ -263,6 +263,7 @@ impl Builder<'_> {
         if !notes.is_empty() {
             items.iter_mut().for_each(lift_marks);
         }
+        self.lift_floats(&mut items);
         let ends = ends(&items);
         let base = match part {
             Some((node, style)) => self.boxed(Some(node), &style, items),
@@ -276,18 +277,26 @@ impl Builder<'_> {
         self.out.push(Item::Inline(InlineItem::Atomic(node.into())));
     }
 
-    fn note(&self, part: Part) -> BoxNode {
+    /// The boxes of columns hold no floats, as parts of ruby would not either.
+    fn lift_floats(&mut self, items: &mut Vec<Item>) {
+        let is_float = |item: &mut Item| matches!(item, Item::Inline(InlineItem::Float(_)));
+        self.out.extend(items.extract_if(.., is_float));
+    }
+
+    fn note(&mut self, mut part: Part) -> BoxNode {
+        self.lift_floats(&mut part.items);
         self.boxed(Some(part.node), &part.style, part.items)
     }
 
     /// Makes one box of all notes in a level.
-    fn joined(&self, mut texts: Vec<Part>) -> BoxNode {
+    fn joined(&mut self, mut texts: Vec<Part>) -> BoxNode {
         if texts.len() == 1 {
             return self.note(texts.remove(0));
         }
         let style = anonymous(&texts[0].style);
         let mut items = Vec::new();
-        for part in texts {
+        for mut part in texts {
+            self.lift_floats(&mut part.items);
             items.push(Item::Inline(InlineItem::Open { node: part.node, style: part.style, start: true }));
             items.extend(part.items);
             items.push(Item::Inline(InlineItem::Close { end: true }));

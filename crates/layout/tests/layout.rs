@@ -3921,6 +3921,22 @@ fn notes_among_bases_are_over_nothing() {
 }
 
 #[test]
+fn floats_in_ruby_go_to_the_side_of_the_line() {
+    let css = "i{width:30px;height:5px}";
+    for (side, at, text) in [("left", 0.0, 30.0), ("right", 170.0, 0.0)] {
+        let float = format!("<i id=f style=float:{side}></i>");
+        for html in [
+            format!("<p><ruby>{float}ab<rt>x</rt></ruby>"),
+            format!("<p><ruby>ab<rt>x{float}</rt></ruby>"),
+            format!("<p><ruby><rb>a</rb><rb>b</rb><rtc>x{float}</rtc></ruby>"),
+        ] {
+            assert_eq!(boxes(css, &html, "f"), [[at, 0.0, 30.0, 5.0]], "{html}");
+            assert_eq!(texts(css, &html).iter().map(|t| t[0]).fold(200.0, f32::min), text, "{html}");
+        }
+    }
+}
+
+#[test]
 fn ruby_align_distributes_the_space_that_is_left() {
     let x = |css: &str, note: &str| {
         let html = format!("<p><ruby>\u{3042}\u{3042}\u{3042}\u{3042}<rt>{note}</rt></ruby>");
