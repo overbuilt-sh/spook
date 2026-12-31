@@ -4206,6 +4206,15 @@ fn outdent_preserves_the_order_of_unselected_following_items() {
 }
 
 #[test]
+fn outdent_keeps_the_text_after_a_nested_list_behind_its_items() {
+    let mut page = list_editor("<ol><li>foo<ol><li>[bar]</li></ol>baz</li></ol>");
+    assert_eq!(run(&mut page, "document.execCommand('outdent')"), "true");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<ol><li>foo</li><li>bar</li><li>baz</li></ol>");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+}
+
+#[test]
 fn adjacent_item_commands_and_replay_recheck_locked_descendants() {
     let mut page =
         load("<div id=q contenteditable><ul><li>A</li><li>B</li><li>C<span id=t>tail</span></li></ul></div>");
