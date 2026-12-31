@@ -3280,6 +3280,38 @@ fn vertical_blocks_follow_each_other_across() {
 }
 
 #[test]
+fn only_text_gives_lines_their_height_in_old_documents() {
+    let height = |doctype: &str, css: &str, body: &str| {
+        let html = format!("{doctype}<body><div id=t>{body}</div>");
+        let (doc, tree) = lay_out(spook_html::parse(&html), css);
+        let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+        let mut out = Vec::new();
+        collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+        out[0][3]
+    };
+    let limited = "<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' 'x'>";
+    let now = |css: &str, body: &str| height("<!doctype html>", css, body);
+    for doctype in ["", limited] {
+        let old = |css: &str, body: &str| height(doctype, css, body);
+        // There is no room for letters below a picture without any,
+        assert_eq!(old("", "<img>"), 20.0);
+        assert_eq!(old("", "<a><img></a> <br>"), 20.0);
+        assert!(now("", "<img>") > 20.0);
+        // but a space is one, and edges count like text.
+        assert_eq!(old("", "<img> <img>"), now("", "<img> <img>"));
+        assert_eq!(old("b{padding-left:1px}", "<b></b><img>"), now("", "<img>"));
+        assert_eq!(old("b{margin-left:1px}", "<b></b>"), 0.0);
+        // Text in a box can have smaller lines than the block.
+        assert_eq!(old("b{line-height:10px}", "<b>a</b>"), 10.0);
+        assert_eq!(now("b{line-height:10px}", "<b>a</b>"), 20.0);
+        // Breaks only count alone.
+        assert_eq!(old("br{line-height:5px}", "<br>"), 5.0);
+        assert_eq!(old("br{line-height:50px}", "a<br>"), 20.0);
+        assert_eq!(old("div{display:list-item;line-height:50px}", "<br><img>"), 100.0);
+    }
+}
+
+#[test]
 fn turned_boxes_fit_their_lines() {
     // The lines are as long as they need to be, or as the window is high.
     let css = "#t{writing-mode:vertical-rl;margin:1px 2px 3px 4px;border:1px solid}";

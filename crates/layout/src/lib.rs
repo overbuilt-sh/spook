@@ -200,7 +200,7 @@ fn fill_window(root: &mut boxes::BoxNode, viewport: Viewport) {
 
 fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> block::Layout<'a> {
     let Sources { shaper, foreign, draw, .. } = input.sources;
-    let quirks = input.document.kind(input.root).mode == Mode::Quirks;
+    let mode = input.document.kind(input.root).mode;
     block::Layout {
         document: input.document,
         styles: input.styles,
@@ -224,7 +224,8 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         keeps_long_lines: Default::default(),
         basis: Default::default(),
         relied: Default::default(),
-        quirks,
+        quirks: mode == Mode::Quirks,
+        skips_textless: mode != Mode::NoQuirks,
         borrows: Default::default(),
     }
 }
