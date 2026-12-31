@@ -3005,6 +3005,12 @@ fn elements_without_a_box_share_counters_with_those_around_them() {
 fn first_letters() {
     assert_eq!(lengths("p::first-letter{color:red}", "<p> “A” b"), [3, 1, 1]);
     assert_eq!(lengths("div::first-letter{color:red}", "<div><p><b>abc</b></p>def"), [1, 2, 3]);
+    // Dutch has a letter that is made of two.
+    let start = |lang: &str, text: &str| {
+        lengths("p::first-letter{color:red}", &format!("<div lang={lang}><p>{text}"))[0]
+    };
+    assert_eq!([start("nl", "ijs"), start("nl-BE", "“IJs"), start("nl", "Ijo")], [2, 3, 1]);
+    assert_eq!([start("en", "ijs"), start("nl", "jij")], [1, 1]);
     let css = "p::first-letter{float:left;font-size:40px}";
     assert_eq!(texts(css, "<p>abc"), [[0.0, 0.0, 20.0, 40.0], [20.0, 0.0, 20.0, 20.0]]);
 }

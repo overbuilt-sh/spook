@@ -1418,7 +1418,8 @@ impl Builder<'_> {
         if self.letter.is_none() || text.bytes().all(|b| b.is_ascii_whitespace()) {
             return items.extend(plain(text, 0));
         }
-        let Some((letter, (start, end))) = self.letter.take().zip(first_letter(text)) else {
+        let found = first_letter(text, &style.text.language);
+        let Some((letter, (start, end))) = self.letter.take().zip(found) else {
             return items.extend(plain(text, 0));
         };
         items.extend(plain(&text[..start], 0));
