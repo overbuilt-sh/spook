@@ -7,6 +7,7 @@
 
 mod control;
 mod disk;
+mod similar;
 
 pub use control::{Freshness, may_be_kept};
 
@@ -15,6 +16,7 @@ use disk::Disk;
 use hyper::body::Bytes;
 use hyper::header::HeaderMap;
 use sha2::{Digest, Sha256};
+use similar::Rule;
 use spook_policy::Space;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -29,6 +31,9 @@ const LIMIT: usize = 64 << 20;
 /// How much if it is. This is for what several pages or frames ask for at about
 /// the same time, as reading a file takes a millisecond.
 const LIMIT_WITH_DISK: usize = 16 << 20;
+/// How many answers of one address are compared if a server says that not all of
+/// its query matters.
+const MAX_SIMILAR: usize = 16;
 /// How long a request waits for the answer to another one like it.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The largest answer that is kept there.
@@ -52,6 +57,11 @@ impl Key {
 
     fn text(&self) -> String {
         format!("{} {} {}", self.partition, u8::from(self.with_credentials), self.url)
+    }
+
+    fn without_query(&self) -> Self {
+        let url = self.url.split('?').next().unwrap_or_default().to_owned();
+        Self { url, ..self.clone() }
     }
 
     fn is_in(&self, is_unwanted: &Unwanted) -> bool {
@@ -212,6 +222,9 @@ struct Memory {
     /// Each with when it was last used, counted in uses of anything.
     entries: HashMap<Key, (Arc<Entry>, u64)>,
     size: usize,
+    /// The last of those that are for other queries as well, by their address
+    /// without one.
+    similar: HashMap<Key, Vec<(Key, Rule)>>,
     /// Whether there is a disk that has them, too.
     is_on_disk: bool,
     uses: u64,
@@ -285,10 +298,13 @@ impl Cache {
     pub async fn find(&self, key: &Key, request: &HeaderMap) -> Option<Arc<Entry>> {
         let known = self.lock().find(key);
         let entry = match known {
-            Some(entry) => entry,
-            None => self.find_on_disk(key).await?,
+            Some(entry) => Some(entry),
+            None => self.find_on_disk(key).await,
         };
-        entry.answers(request).then_some(entry)
+        match entry {
+            Some(entry) => entry.answers(request).then_some(entry),
+            None => self.lock().find_similar(key, request),
+        }
     }
 
     async fn find_on_disk(&self, key: &Key) -> Option<Arc<Entry>> {
@@ -328,10 +344,14 @@ impl Cache {
 
     pub fn remove(&self, key: Key) {
         let mut memory = self.lock();
-        memory.remove(&key);
-        if let Some(disk) = &self.disk {
-            memory.removed.insert(key.clone());
-            disk.remove(key);
+        // Else those would be found instead.
+        let similar = memory.similar_to(&key);
+        for key in similar.into_iter().chain([key]) {
+            memory.remove(&key);
+            if let Some(disk) = &self.disk {
+                memory.removed.insert(key.clone());
+                disk.remove(key);
+            }
         }
     }
 
@@ -372,10 +392,34 @@ impl Memory {
         Some(entry.clone())
     }
 
+    /// Those of the same address whose server says that they are for this query
+    /// too, the last one first.
+    fn similar_to(&self, key: &Key) -> Vec<Key> {
+        let Some(known) = self.similar.get(&key.without_query()) else { return Vec::new() };
+        let same =
+            known.iter().rev().filter(|(other, rule)| other != key && rule.joins(&other.url, &key.url));
+        same.map(|(other, _)| other.clone()).collect()
+    }
+
+    fn find_similar(&mut self, key: &Key, request: &HeaderMap) -> Option<Arc<Entry>> {
+        if self.similar.is_empty() {
+            return None;
+        }
+        let known = self.similar_to(key);
+        known.iter().find_map(|key| self.find(key).filter(|entry| entry.answers(request)))
+    }
+
     fn add(&mut self, key: &Key, entry: &Arc<Entry>) {
         self.remove(key);
         if entry.body.len() > MAX_BODY {
             return;
+        }
+        if let Some(rule) = Rule::of(&entry.headers) {
+            let similar = self.similar.entry(key.without_query()).or_default();
+            if similar.len() == MAX_SIMILAR {
+                similar.remove(0);
+            }
+            similar.push((key.clone(), rule));
         }
         self.size += entry.size();
         self.uses += 1;
@@ -397,6 +441,13 @@ impl Memory {
     fn remove(&mut self, key: &Key) {
         if let Some((entry, _)) = self.entries.remove(key) {
             self.size -= entry.size();
+            let address = key.without_query();
+            if let Some(similar) = self.similar.get_mut(&address) {
+                similar.retain(|(other, _)| other != key);
+                if similar.is_empty() {
+                    self.similar.remove(&address);
+                }
+            }
         }
     }
 }

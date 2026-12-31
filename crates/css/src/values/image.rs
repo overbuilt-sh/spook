@@ -5,7 +5,8 @@ use super::color::{interpolation, parse_any};
 use super::color_space::{AnyColor, HueMethod, Space};
 use super::content::url;
 use super::link;
-use super::property::{keyword, length, non_negative_length};
+use super::old_gradient;
+use super::property::{keyword, length, non_negative_length, number};
 use super::{Color, Length};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -52,6 +53,8 @@ pub enum Shape<L> {
     Linear(f32),
     /// Towards a side or corner, given as -1, 0 or 1 for each axis.
     Corner([f32; 2]),
+    /// From one point to another one, which only old gradients can ask for.
+    Between([L; 2], [L; 2]),
     Radial {
         circle: bool,
         size: Extent<L>,
@@ -144,6 +147,7 @@ impl<L> Image<L> {
         let shape = match &gradient.shape {
             Shape::Linear(angle) => Shape::Linear(*angle),
             Shape::Corner(corner) => Shape::Corner(*corner),
+            Shape::Between(from, to) => Shape::Between(pair(from), pair(to)),
             Shape::Radial { circle, size, at } => Shape::Radial {
                 circle: *circle,
                 size: match size {
@@ -188,10 +192,7 @@ pub fn image(cursor: &mut Cursor) -> Option<Image<Length>> {
                 "image" => {
                     let mut body = body;
                     body.trim();
-                    let color = match parse_any(&mut body, None, 0) {
-                        Some(color) => StopColor::Color(color),
-                        None => keyword(&mut body, &[("currentcolor", ())]).map(|()| StopColor::Current)?,
-                    };
+                    let color = stop_color(&mut body)?;
                     let stops = vec![Stop { color, at: None, turned: false }];
                     let shape = Shape::Linear(0.0);
                     let gradient = Gradient { shape, repeating: false, mixing: None, stops };
@@ -284,12 +285,23 @@ fn word(cursor: &mut Cursor, expected: &str) -> bool {
 }
 
 fn gradient(name: &str, body: Cursor) -> Option<Gradient<Length>> {
+    let (is_old, name) = match name.strip_prefix("-webkit-") {
+        Some("gradient") => return old_gradient::between(body),
+        Some(name) => (true, name),
+        None => (false, name),
+    };
     let (repeating, kind) = match name.strip_prefix("repeating-") {
         Some(kind) => (true, kind),
         None => (false, name),
     };
     let mut parts = body.split_commas();
     parts.iter_mut().for_each(Cursor::trim);
+    if is_old {
+        let (shape, used) = old_gradient::shape(kind, &parts)?;
+        let stops = color_stops(&parts[used..], false)?;
+        let is_whole = stops.len() > 1 && stops.iter().all(|stop| stop.color != StopColor::Hint);
+        return is_whole.then_some(Gradient { shape, repeating, mixing: None, stops });
+    }
     let mut first = *parts.first()?;
     let mut mixing = interpolation(&mut first)?;
     let (shape, given) = match kind {
@@ -309,9 +321,21 @@ fn gradient(name: &str, body: Cursor) -> Option<Gradient<Length>> {
         }
         parts.remove(0);
     }
-    let conic = kind == "conic-gradient";
+    let stops = color_stops(&parts, kind == "conic-gradient")?;
+    Some(Gradient { shape, repeating, mixing, stops })
+}
+
+/// Reads the color of a stop.
+pub(super) fn stop_color(cursor: &mut Cursor) -> Option<StopColor> {
+    match parse_any(cursor, None, 0) {
+        Some(color) => Some(StopColor::Color(color)),
+        None => keyword(cursor, &[("currentcolor", ())]).map(|()| StopColor::Current),
+    }
+}
+
+fn color_stops(parts: &[Cursor], conic: bool) -> Option<Vec<Stop<Length>>> {
     let mut stops = Vec::new();
-    for mut part in parts {
+    for mut part in parts.iter().copied() {
         let mut has_angle = false;
         let mut position = |cursor: &mut Cursor| {
             cursor.skip_whitespace();
@@ -328,10 +352,7 @@ fn gradient(name: &str, body: Cursor) -> Option<Gradient<Length>> {
             stops.push(Stop { color: StopColor::Hint, at, turned: has_angle });
             continue;
         }
-        let color = match parse_any(&mut part, None, 0) {
-            Some(color) => StopColor::Color(color),
-            None => keyword(&mut part, &[("currentcolor", ())]).map(|()| StopColor::Current)?,
-        };
+        let color = stop_color(&mut part)?;
         if at.is_none() {
             at = position(&mut part);
         }
@@ -350,7 +371,7 @@ fn gradient(name: &str, body: Cursor) -> Option<Gradient<Length>> {
     if lonely || stops.windows(2).any(|pair| pair.iter().all(hint)) {
         return None;
     }
-    Some(Gradient { shape, repeating, mixing, stops })
+    Some(stops)
 }
 
 fn is_percentage(length: &Length) -> bool {
@@ -381,7 +402,7 @@ fn linear(cursor: &mut Cursor) -> Described {
     (corner != [0.0, 0.0]).then_some((Shape::Corner(corner), true))
 }
 
-const CENTER: [Length; 2] = [Length::Percent(50.0), Length::Percent(50.0)];
+pub(super) const CENTER: [Length; 2] = [Length::Percent(50.0), Length::Percent(50.0)];
 
 fn radial(cursor: &mut Cursor) -> Described {
     let (mut circle, mut size, mut radii) = (None, None, Vec::new());

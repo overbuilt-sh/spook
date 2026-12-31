@@ -123,6 +123,9 @@ pub struct ComputedStyle {
     pub color: Color,
     /// How scripts see it, if that says more than the color as it is shown.
     pub(super) written_color: Option<Rc<str>>,
+    /// The color of the `<body>` around this in quirks mode, which tables have:
+    /// <https://quirks.spec.whatwg.org/#the-tables-inherit-color-from-body-quirk>
+    pub(super) body_color: Option<Color>,
     pub font_size: f32,
     /// Whether the size comes from a keyword, however far up.
     pub keyword_size: bool,
@@ -274,8 +277,12 @@ pub struct ComputedStyle {
     /// has none itself.
     pub page: Option<Rc<str>>,
     /// Whether `display` is `-webkit-box`, and whether that is vertical.
-    legacy_box: bool,
-    vertical_box: bool,
+    pub(super) legacy_box: bool,
+    pub(super) vertical_box: bool,
+    /// What the other old properties say.
+    pub(super) old_box: Option<Rc<super::old_box::OldBox>>,
+    /// The same as `flex` as it was declared, if the old properties count instead.
+    pub(crate) declared_flex: Option<Rc<FlexStyle>>,
     contain: Containment,
     pub(crate) content_visibility: ContentVisibility,
     pub container_type: ContainerType,
@@ -610,6 +617,7 @@ impl Default for ComputedStyle {
             forced_colors: false,
             system_text: false,
             written_color: None,
+            body_color: None,
             system_background: false,
             dark: false,
             cursor: MouseCursor::Auto,
@@ -678,6 +686,8 @@ impl Default for ComputedStyle {
             page: None,
             legacy_box: false,
             vertical_box: false,
+            old_box: None,
+            declared_flex: None,
             contain: Containment::default(),
             content_visibility: ContentVisibility::default(),
             container_type: ContainerType::default(),
@@ -1013,6 +1023,7 @@ impl ComputedStyle {
         Self {
             color: parent.color,
             written_color: parent.written_color.clone(),
+            body_color: parent.body_color,
             system_text: parent.system_text,
             font_size: parent.font_size,
             keyword_size: parent.keyword_size,
@@ -1248,6 +1259,7 @@ impl ComputedStyle {
             && legacy(self) == legacy(other)
             && self.first_lines() == other.first_lines()
             && self.is_base_select() == other.is_base_select()
+            && self.is_old_box() == other.is_old_box()
             && Self::inheriting(self) == Self::inheriting(other)
             && match (self.content_part(), other.content_part()) {
                 (Some(own), Some(other)) => Rc::ptr_eq(own, other) || own.passes_on_same(other),
@@ -1684,6 +1696,7 @@ impl ComputedStyle {
             Display::Contents => parent.blockifies,
             _ => false,
         };
+        style.settle_old_box(parent);
         style.decorate();
         // It takes both properties, and the lines may be in an anonymous block.
         style.ellipsis = style.wants_ellipsis && style.overflow_x != Overflow::Visible;
@@ -2505,6 +2518,11 @@ impl ComputedStyle {
             }
             (Longhand::MixBlendMode, Value::BlendMode(mode)) => self.blend_mode = *mode,
             (Longhand::BoxOrient, Value::Flag(vertical)) => self.vertical_box = *vertical,
+            (Longhand::BoxAlign, Value::Align(align)) => self.old_box_mut().align = *align,
+            (Longhand::BoxPack, Value::Align(pack)) => self.old_box_mut().pack = *pack,
+            (Longhand::BoxDirection, Value::Flag(reverse)) => self.old_box_mut().reverse = *reverse,
+            (Longhand::BoxFlex, Value::Number(flex)) => self.old_box_mut().flex = *flex,
+            (Longhand::BoxGroup, Value::Number(group)) => self.old_box_mut().group = *group as i32,
             (Longhand::MaxLines, Value::MaxLines(lines, fits)) => {
                 let clamp = self.clamp_mut();
                 (clamp.lines, clamp.fits) = (*lines, *fits);
@@ -2981,6 +2999,11 @@ impl ComputedStyle {
         self.decorations = Some(outer.take(MAX_DECORATIONS).chain([own]).collect());
     }
 
+    /// What the properties of flexible boxes say, even if others count instead.
+    pub(crate) fn declared_flex(&self) -> &FlexStyle {
+        self.declared_flex.as_deref().unwrap_or(&self.flex)
+    }
+
     fn clamp_mut(&mut self) -> &mut LineClamp {
         Rc::make_mut(self.clamp.get_or_insert_default())
     }
@@ -2992,7 +3015,6 @@ impl ComputedStyle {
         let mode = self.clamp.as_ref().map_or(Continue::Normal, |clamp| clamp.mode);
         if mode == Continue::Normal || (mode == Continue::Legacy && !boxed) {
             self.clamp = None;
-            self.flex.column |= boxed;
         } else if boxed {
             // These are blocks after all.
             let inline = self.display == Display::InlineFlex;
@@ -3212,6 +3234,11 @@ impl ComputedStyle {
             Longhand::BackdropFilter => self.backdrop_filters = from.backdrop_filters.clone(),
             Longhand::MixBlendMode => self.blend_mode = from.blend_mode,
             Longhand::BoxOrient => self.vertical_box = from.vertical_box,
+            Longhand::BoxAlign => self.old_box_mut().align = from.old_box().align,
+            Longhand::BoxPack => self.old_box_mut().pack = from.old_box().pack,
+            Longhand::BoxDirection => self.old_box_mut().reverse = from.old_box().reverse,
+            Longhand::BoxFlex => self.old_box_mut().flex = from.old_box().flex,
+            Longhand::BoxGroup => self.old_box_mut().group = from.old_box().group,
             Longhand::MaxLines => {
                 let declared = from.declared_clamp.as_deref().cloned().unwrap_or_default();
                 let clamp = self.clamp_mut();
@@ -3556,35 +3583,37 @@ impl ComputedStyle {
             Longhand::AspectRatio => self.aspect_ratio = from.aspect_ratio,
             Longhand::BoxSizing => self.border_box = from.border_box,
             Longhand::FlexDirection => {
-                (self.flex.column, self.flex.reverse) = (from.flex.column, from.flex.reverse);
+                (self.flex.column, self.flex.reverse) =
+                    (from.declared_flex().column, from.declared_flex().reverse);
             }
-            Longhand::FlexGrow => self.flex.grow = from.flex.grow,
-            Longhand::FlexShrink => self.flex.shrink = from.flex.shrink,
-            Longhand::FlexBasis => self.flex.basis = from.flex.basis.clone(),
-            Longhand::JustifyContent => self.flex.justify_content = from.flex.justify_content,
-            Longhand::AlignContent => self.flex.align_content = from.flex.align_content,
-            Longhand::AlignItems => self.flex.align_items = from.flex.align_items,
-            Longhand::AlignSelf => self.flex.align_self = from.flex.align_self,
+            Longhand::FlexGrow => self.flex.grow = from.declared_flex().grow,
+            Longhand::FlexShrink => self.flex.shrink = from.declared_flex().shrink,
+            Longhand::FlexBasis => self.flex.basis = from.declared_flex().basis.clone(),
+            Longhand::JustifyContent => self.flex.justify_content = from.declared_flex().justify_content,
+            Longhand::AlignContent => self.flex.align_content = from.declared_flex().align_content,
+            Longhand::AlignItems => self.flex.align_items = from.declared_flex().align_items,
+            Longhand::AlignSelf => self.flex.align_self = from.declared_flex().align_self,
             Longhand::RowGap => {
-                self.flex.normal_gap[0] = from.flex.normal_gap[0];
-                self.flex.row_gap = from.flex.row_gap.clone();
+                self.flex.normal_gap[0] = from.declared_flex().normal_gap[0];
+                self.flex.row_gap = from.declared_flex().row_gap.clone();
             }
             Longhand::ColumnGap => {
-                self.flex.normal_gap[1] = from.flex.normal_gap[1];
-                self.flex.column_gap = from.flex.column_gap.clone();
+                self.flex.normal_gap[1] = from.declared_flex().normal_gap[1];
+                self.flex.column_gap = from.declared_flex().column_gap.clone();
             }
-            Longhand::Order => self.flex.order = from.flex.order,
-            Longhand::ReadingOrder => self.flex.reading_order = from.flex.reading_order,
-            Longhand::ReadingFlow => self.flex.reading_flow = from.flex.reading_flow,
+            Longhand::Order => self.flex.order = from.declared_flex().order,
+            Longhand::ReadingOrder => self.flex.reading_order = from.declared_flex().reading_order,
+            Longhand::ReadingFlow => self.flex.reading_flow = from.declared_flex().reading_flow,
             Longhand::ScrollMarkerGroup => {
                 Rc::make_mut(&mut self.scroll).marker_group = from.scroll.marker_group;
             }
             Longhand::FlexWrap => {
-                (self.flex.wrap, self.flex.balance) = (from.flex.wrap, from.flex.balance);
+                (self.flex.wrap, self.flex.balance) =
+                    (from.declared_flex().wrap, from.declared_flex().balance);
             }
-            Longhand::FlexLineCount => self.flex.line_count = from.flex.line_count,
-            Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,
-            Longhand::JustifySelf => self.flex.justify_self = from.flex.justify_self,
+            Longhand::FlexLineCount => self.flex.line_count = from.declared_flex().line_count,
+            Longhand::JustifyItems => self.flex.justify_items = from.declared_flex().justify_items,
+            Longhand::JustifySelf => self.flex.justify_self = from.declared_flex().justify_self,
             Longhand::GridTemplateColumns => self.grid_mut().columns = from.grid.columns.clone(),
             Longhand::FitTolerance => self.grid_mut().fit_tolerance = from.grid.fit_tolerance.clone(),
             Longhand::GridLanesDirection => self.grid_mut().lane_direction = from.grid.lane_direction,

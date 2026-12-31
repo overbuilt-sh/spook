@@ -300,6 +300,8 @@ fn close(cx: &mut Cx) -> JsResult {
     later(cx, &context, &[promise], |cx, context, values| {
         let Some(rendering) = context.offline() else { return };
         rendering.samples.take();
+        // Before its scripts stop, as a thread may wait for them and go on.
+        context.shared.end();
         context.worklet.close();
         let (calls, suspends) = (rendering.calls.take(), rendering.suspends.take());
         context.sources.take();

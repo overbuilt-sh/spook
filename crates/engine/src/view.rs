@@ -325,6 +325,7 @@ pub struct View {
     shown_images: Cell<u64>,
     /// When something was painted at first, and when text or a picture was.
     painted: Cell<[Option<Instant>; 2]>,
+    unshown: RefCell<content::Unshown>,
     /// When the last frame was painted, and how many there were.
     last_painted: Cell<(Option<Instant>, u64)>,
     /// The numbers of the frame, layout and places that were last searched for
@@ -550,6 +551,7 @@ impl View {
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
             painted: Cell::default(),
+            unshown: RefCell::default(),
             last_painted: Cell::default(),
             searched: Cell::default(),
             frame: RefCell::default(),
@@ -1621,6 +1623,15 @@ impl View {
 
     /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
+        let (frame, is_new) = self.painted_frame();
+        if is_new {
+            self.note_painting(&frame);
+        }
+        frame
+    }
+
+    /// The same, and whether something was painted for it.
+    fn painted_frame(&self) -> (Rc<Frame>, bool) {
         let had_changes = self.styles.borrow().has_near_changes();
         self.look_near();
         if !had_changes && self.styles.borrow().has_near_changes() {
@@ -1652,7 +1663,7 @@ impl View {
             && frame.search == *self.search.borrow()
             && (frame.selected == shown && frame.marked == marked)
         {
-            return frame.clone();
+            return (frame.clone(), false);
         }
         // A new one can have the memory of this.
         let mut last = self.frame.take();
@@ -1665,8 +1676,7 @@ impl View {
             && let Some(frame) = self.redrawn(old)
         {
             *self.frame.borrow_mut() = Some(frame.clone());
-            self.note_painting(&frame.painting);
-            return frame;
+            return (frame, true);
         }
         if !self.turning.borrow().stale.is_empty() {
             laid = self.settled();
@@ -1681,13 +1691,14 @@ impl View {
         if self.styles.borrow().container_asks() != asks {
             // Highlights only get their styles here, and nothing knew the size
             // of their containers yet. Each one is new only once.
-            return self.frame();
+            return self.painted_frame();
         }
+        // This can lay out the document around this one.
+        let viewport = self.current_viewport();
         let turning = self.turning.borrow();
         self.images.borrow_mut().forget_shown();
         let loaded = (self.images.borrow().generation, self.scale.get());
         let document = &*self.document.borrow();
-        let viewport = self.current_viewport();
         let (search, finds) = self.finds(&laid.tree, &laid.movers);
         let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
         self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
@@ -1727,23 +1738,25 @@ impl View {
             painting,
         });
         *self.frame.borrow_mut() = Some(frame.clone());
-        self.note_painting(&frame.painting);
         let due = self.images.borrow().next_reel();
         if let Some(due) = due {
             self.wake_at(due);
         }
-        frame
+        (frame, true)
     }
 
-    /// Remembers when there was something to see for the first time.
-    fn note_painting(&self, painting: &Painting) {
+    /// Remembers when there was something to see for the first time. This only
+    /// looks at the frame, as nothing may change what was just painted.
+    fn note_painting(&self, frame: &Frame) {
+        #[cfg(test)]
+        tests::PAINTED.set(tests::PAINTED.get() + 1);
         let (known, now) = (self.painted.get(), Some(Instant::now()));
         self.last_painted.set((now, self.last_painted.get().1 + 1));
         if known[1].is_some() {
             return;
         }
-        let mut seen = painting.seen();
-        if seen == Seen::Something && self.shows_drawing() {
+        let mut seen = frame.painting.seen();
+        if seen == Seen::Something && self.shows_drawing(&frame.laid) {
             seen = Seen::Content;
         }
         let first = known[0].or(now.filter(|_| seen >= Seen::Something));
@@ -1964,6 +1977,17 @@ impl View {
         detached: Option<&StyleMap>,
         run: impl FnOnce(&Scene, paint::Pictures) -> T,
     ) -> T {
+        self.with_pictures(document, detached, true, run)
+    }
+
+    /// Only finds pictures that something else asked for, unless it `may_load`.
+    pub fn with_pictures<T>(
+        &self,
+        document: &Document,
+        detached: Option<&StyleMap>,
+        may_load: bool,
+        run: impl FnOnce(&Scene, paint::Pictures) -> T,
+    ) -> T {
         let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, picture, element| {
@@ -1977,7 +2001,10 @@ impl View {
             let base = own.as_ref().or(base.as_ref());
             let choice = match element {
                 Some((node, element)) if responsive::has_choice(document, node, element) => {
-                    Some(self.choice(document, base, node, images)?)
+                    Some(match may_load {
+                        true => self.choice(document, base, node, images)?,
+                        false => self.choices.borrow().known(node)?,
+                    })
                 }
                 _ => None,
             };
@@ -2019,9 +2046,11 @@ impl View {
             };
             // Scripts ask for it once the user is near.
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
-            let status = if is_lazy { images.known(&source) } else { Some(images.get(&source)) };
+            let status = if is_lazy || !may_load { images.known(&source) } else { Some(images.get(&source)) };
             let status = status.unwrap_or(Status::Loading);
-            if let Status::Loaded(Image::Reel(reel), _) = &status {
+            if let Status::Loaded(Image::Reel(reel), _) = &status
+                && may_load
+            {
                 reel.ask(element.map(|(node, _)| node));
             }
             let image = match status {
@@ -5355,6 +5384,10 @@ mod tests {
         pub static LAID: Cell<u64> = const { Cell::new(0) };
         /// How often a document was woken.
         pub static WOKEN: Cell<u64> = const { Cell::new(0) };
+        /// How often a document was painted.
+        pub static PAINTED: Cell<u64> = const { Cell::new(0) };
+        /// How often a layout was searched for drawings.
+        pub static WALKED: Cell<u64> = const { Cell::new(0) };
     }
 
     /// How often that is to print a page and to show it again, and how high an
@@ -5419,6 +5452,71 @@ mod tests {
         // Once for what shows, and once for what does not.
         assert_eq!(layouts_for("hidden.firstChild.style.width = '80px'", "1790"), 2);
         assert_eq!(layouts_for("0", "1790"), 0);
+    }
+
+    #[test]
+    fn looking_for_drawings_changes_nothing() {
+        const PICTURE: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>\
+            <rect width='9' height='9' fill='red'/></svg>";
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><style>
+            main {{ width: 100px; height: 40px; overflow: auto; scroll-marker-group: before; container-type: size }}
+            main::scroll-marker-group {{ display: flex; height: 20px }}
+            section {{ height: 40px; background: lime; transition: transform 1s }}
+            section::scroll-marker {{ content: ''; width: 20px; height: 20px; background: red }}
+            @container (width > 80px) {{ section {{ background: blue }} }}
+            </style><main id=a><section></section><section></section></main>
+            <div style='opacity: 0'><svg width=20 height=20><image id=b width=9 height=9 href=\"{PICTURE}\"/></svg></div>"
+        );
+        page.load_html(&html, None);
+        for width in [100, 70, 110, 60] {
+            page.evaluate(&format!("a.style.width = '{width}px'; a.scrollTop = {width}; 0")).unwrap();
+            page.scene(1.0);
+            page.wait();
+            page.scene(1.0);
+        }
+        let view = page.view().clone();
+        let laid = view.frame().laid.clone();
+        // Now all of it is due again.
+        page.evaluate(
+            "a.style.width = '90px'; a.firstChild.style.transform = 'rotate(9deg)';
+            b.setAttribute('href', 'other.svg'); b.closest('div').style.opacity = 1; 0",
+        )
+        .unwrap();
+        let before = (LAID.get(), view.restyled.get(), view.images.borrow().generation);
+        {
+            // It does not matter who else looks at these.
+            let _borrowed = (view.document.borrow(), view.turning.borrow(), view.decks.borrow());
+            view.shows_drawing(&laid);
+        }
+        assert_eq!((LAID.get(), view.restyled.get(), view.images.borrow().generation), before);
+        page.wait();
+        page.scene(1.0);
+    }
+
+    #[test]
+    fn pages_without_content_are_not_searched_for_each_frame() {
+        const DRAWING: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'>\
+            <rect width='40' height='30' fill='red'/></svg>";
+        let hidden = format!("<div style='opacity: 0'><img src=\"{DRAWING}\"></div>");
+        for inside in ["", &hidden] {
+            let mut page = Page::new(200.0, 200.0);
+            let box_ = "<div style='width: 50px; height: 50px; background: red'></div>";
+            page.load_html(&format!("<!doctype html>{box_}{inside}"), None);
+            for _ in 0..4 {
+                page.wait();
+                page.scene(1.0);
+            }
+            let (painted, walked) = (PAINTED.get(), WALKED.get());
+            for index in 0..20 {
+                // Each of these is painted again without another layout.
+                page.find(["one", "two"][index % 2]);
+                page.scene(1.0);
+            }
+            assert!(PAINTED.get() - painted >= 20, "{} paintings", PAINTED.get() - painted);
+            assert_eq!(WALKED.get(), walked);
+        }
     }
 
     #[test]

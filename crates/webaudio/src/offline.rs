@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 /// Why rendering paused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pause {
-    /// It has taken a while, so the page gets to hear what happened.
+    /// It has taken a while, so the page gets to hear what happened, or the graph
+    /// is over.
     Break,
     /// The page has to answer a request of a script processor.
     Request,
@@ -62,6 +63,9 @@ impl Offline {
                     return Pause::Script;
                 }
                 let mut graph = shared.lock_to_render();
+                if shared.is_over() {
+                    return Pause::Break;
+                }
                 match waiting {
                     Some(pending) => graph.resume(pending),
                     None if stop.is_some_and(|stop| graph.frame() >= stop) => return Pause::Stop,

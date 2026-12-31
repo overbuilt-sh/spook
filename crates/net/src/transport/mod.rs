@@ -186,6 +186,7 @@ impl Transport {
         let is_repeatable = matches!(message.method, Method::GET | Method::HEAD | Method::OPTIONS);
         // Servers that close one connection without a word do that with others.
         let mut wants_new = false;
+        let mut was_misdirected = false;
         for attempt in 1.. {
             let mut connection = match self.pool.acquire(&key, message.urgency, wants_new).await {
                 Ok(connection) => connection,
@@ -193,7 +194,7 @@ impl Transport {
                     // It may have moved to another part of the network.
                     let before = key.space;
                     self.pool.names.locate(&mut key, reach).await?;
-                    if key.space == before || attempt == ATTEMPTS {
+                    if key.space == before || attempt >= ATTEMPTS {
                         return Err(error);
                     }
                     continue;
@@ -206,9 +207,15 @@ impl Transport {
             hyper::ext::on_informational(&mut request, move |_| _ = hint.set(Instant::now()));
             let sent = tokio::time::timeout(PATIENCE, connection.send(request)).await;
             let failure = match sent.map_err(|_| Error::Network("the server does not answer".into()))? {
-                Ok(answer) if answer.status() == StatusCode::MISDIRECTED_REQUEST && connection.is_shared => {
+                Ok(answer) if answer.status() == StatusCode::MISDIRECTED_REQUEST && !was_misdirected => {
+                    // The server did nothing with it, but may on another connection:
                     // <https://www.rfc-editor.org/rfc/rfc9110#section-15.5.20>
+                    was_misdirected = true;
                     self.pool.keep_apart(&key);
+                    drop(answer);
+                    connection.discard();
+                    self.pool.renew(&key);
+                    wants_new = true;
                     continue;
                 }
                 Ok(answer) => {
@@ -240,7 +247,7 @@ impl Transport {
                 self.pool.renew(&key);
                 wants_new = true;
             }
-            if !can_repeat || attempt == ATTEMPTS {
+            if !can_repeat || attempt >= ATTEMPTS {
                 return Err(failure.error);
             }
         }

@@ -319,6 +319,33 @@ fn lines_count_from_the_start_of_the_page() {
 }
 
 #[test]
+fn violations_tell_where_a_style_is() {
+    let markup = "\n<style id=a>p { color: red }</style>\n<p>\n  <style id=b>\np { color: red }</style>
+        <script nonce=n>document.addEventListener('securitypolicyviolation', e =>
+            console.log(e.target.id, e.lineNumber, e.columnNumber))</script>\n<style id=c>p {}</style>";
+    let start = "<head><meta http-equiv=Content-Security-Policy content=\"style-src 'self'\">";
+    let found = output(&format!("{start}{markup}"), &[]);
+    assert!(found.contains("c 8 13"), "{found}");
+    let listen = "<script>document.addEventListener('securitypolicyviolation', e =>
+        console.log(e.target.id, e.lineNumber, e.columnNumber))</script>";
+    let found = output(&format!("{start}{listen}{markup}"), &[]);
+    for place in ["a 3 13", "b 5 15", "c 9 13"] {
+        assert!(found.contains(place), "{found}");
+    }
+}
+
+#[test]
+fn lines_of_files_count_from_their_own_start() {
+    let listen = "<script nonce=n>document.addEventListener('securitypolicyviolation', e =>
+        console.log(e.lineNumber, e.columnNumber, e.sourceFile.split('/').pop()))</script>";
+    let markup = format!("\n\n{listen}\n<p><script nonce=n src=file.js></script>");
+    let start = "<head><meta http-equiv=Content-Security-Policy content=\"script-src 'nonce-n'\">";
+    let file = "\ntry { eval('1') } catch (e) { console.log(e.stack.includes('file.js:2:')) }";
+    let found = output(&format!("{start}{markup}"), &[("file.js", file)]);
+    assert!(found.contains("true") && found.contains("2 7 file.js"), "{found}");
+}
+
+#[test]
 fn frames_get_the_features_that_are_handed_on() {
     let child = "<script>const x = new XMLHttpRequest(); x.open('GET', 'child.html', false);
         let found = 'sent'; try { x.send() } catch (e) { found = e.name }

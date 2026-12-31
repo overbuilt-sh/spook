@@ -2307,6 +2307,11 @@ impl Page {
     }
 
     #[cfg(test)]
+    pub(crate) fn view(&self) -> &Rc<View> {
+        &self.shown.view
+    }
+
+    #[cfg(test)]
     pub(crate) fn frame(&self) -> Rc<Frame> {
         self.shown.view.frame()
     }

@@ -192,8 +192,17 @@ pub fn allows_inline(cx: &Cx, node: NodeId, kind: Inline, text: &str) -> bool {
     let policies = cx.world.info(node).policies();
     !policies.has_csp() || {
         let mut cause = cause(cx, Some(node));
-        if kind == Inline::Script && cause.line == 0 {
-            let (lines, before) = cx.window().scripts.parsed_at.get();
+        let start = match kind {
+            Inline::Script => Some(cx.window().scripts.parsed_at.get()),
+            // Those that scripts made come from the script.
+            Inline::Style => {
+                let document = cx.world.document.borrow();
+                let extra = document.element(node).and_then(|element| element.extra.as_ref());
+                extra.filter(|extra| extra.parser_inserted).map(|extra| extra.text_start)
+            }
+            _ => None,
+        };
+        if let Some((lines, before)) = start.filter(|_| cause.line == 0) {
             let file = cx.world.info(node).client().to_string();
             cause = Cause { file, line: lines + 1, column: before + 1, ..cause };
         }

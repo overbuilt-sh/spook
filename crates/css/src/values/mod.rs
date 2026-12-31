@@ -27,6 +27,7 @@ pub mod math;
 pub mod mix;
 pub mod motion;
 pub mod names;
+mod old_gradient;
 pub mod page;
 pub mod path;
 pub mod position_try;

@@ -1098,6 +1098,8 @@ impl StyleEngine {
             document.sibling_counts(id)
         };
         let (asks_parent, asks_chance) = (Cell::new(false), Cell::new(false));
+        let is_quirky = |name: &str| element.is_html(name) && document.kind(id).mode == Mode::Quirks;
+        let (is_quirky_body, is_quirky_table) = (is_quirky("body"), is_quirky("table"));
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
                        own: Option<&ComputedStyle>,
                        parent: &ComputedStyle,
@@ -1113,6 +1115,7 @@ impl StyleEngine {
                 }
                 hasher.finish()
             };
+            let body_color: Declaration;
             let mut declarations = cascade(matched);
             let lookup = Lookup { context, styles, node: id, own };
             let calls = OwnCalls { engine: self, lookup, matched, asks: &asks };
@@ -1124,6 +1127,18 @@ impl StyleEngine {
                 asks_parent: Some(&asks_parent),
                 calls: Some(&calls),
             };
+            if is_quirky_table
+                && part.is_none()
+                && !declarations.iter().any(|d| d.property == Longhand::Color || rollback::is_special(d))
+            {
+                body_color = Declaration {
+                    property: Longhand::Color,
+                    value: parent.body_color.map_or(Value::Initial, Value::Color),
+                    important: false,
+                    logical: false,
+                };
+                declarations.push(&body_color);
+            }
             if is_in_svg {
                 declarations.retain(|d| d.property != Longhand::Zoom);
             }
@@ -1136,7 +1151,12 @@ impl StyleEngine {
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
                 let cascaded =
                     Cascaded { declarations, keys: keys.get(), containers: Some(&units_of), facts };
-                ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay)
+                let mut style =
+                    ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay);
+                if is_quirky_body && part.is_none() && parent.is_root {
+                    style.body_color = Some(style.color);
+                }
+                style
             };
             let mut base = style(&declarations, None);
             // The default textarea height and the rows of fields and lists are

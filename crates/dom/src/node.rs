@@ -243,6 +243,9 @@ pub struct Extra {
     pub explicitly_enabled: bool,
     /// Whether its tag had two attributes of the same name.
     pub had_duplicates: bool,
+    /// How many lines, and characters in the last of them, came before the text
+    /// of this `<style>` in the page.
+    pub text_start: (u32, u32),
     /// Whether scripts were told that this `<details>` is open.
     pub told_open: bool,
     /// Whether this shows as a popover.

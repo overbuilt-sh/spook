@@ -1618,6 +1618,79 @@ fn backgrounds() {
 }
 
 #[test]
+fn old_gradients_come_from_where_they_say() {
+    let text = |image: &str| {
+        let style = style_of(&format!("#t{{background-image:{image}}}"), "<p id=t>");
+        style.value_text("background-image").unwrap()
+    };
+    let same = [
+        ("-webkit-linear-gradient(red, blue)", "linear-gradient(red, blue)"),
+        (
+            "-webkit-linear-gradient(top, red 20%, blue 30px)",
+            "linear-gradient(to bottom, red 20%, blue 30px)",
+        ),
+        ("-webkit-linear-gradient(left, red, blue)", "linear-gradient(to right, red, blue)"),
+        ("-webkit-linear-gradient(90deg, red, blue)", "linear-gradient(0deg, red, blue)"),
+        (
+            "-webkit-repeating-linear-gradient(0, red, blue 9px)",
+            "repeating-linear-gradient(90deg, red, blue 9px)",
+        ),
+        ("-webkit-radial-gradient(red, blue)", "radial-gradient(red, blue)"),
+        (
+            "-webkit-radial-gradient(left top, circle contain, red, blue)",
+            "radial-gradient(circle closest-side at left top, red, blue)",
+        ),
+        (
+            "-webkit-radial-gradient(1px 2px, 3% 4%, red, blue)",
+            "radial-gradient(3% 4% at 1px 2px, red, blue)",
+        ),
+        (
+            "-webkit-gradient(radial, 5 5, 10, 5 5, 20, from(red), to(blue))",
+            "radial-gradient(20px at 5px 5px, red 10px, blue 20px)",
+        ),
+    ];
+    for (old, new) in same {
+        assert_eq!(text(old), text(new), "{old}");
+        assert_ne!(text(old), "none", "{old}");
+    }
+    // Those between two corners have no other name.
+    let corners = "-webkit-linear-gradient(left top, rgb(255, 0, 0) 0%, rgb(0, 0, 255) 100%)";
+    assert_eq!(text(corners), corners);
+    let words = "-webkit-gradient(linear, left top, right bottom, to(blue), from(red))";
+    assert_eq!(text(words), corners);
+    let points = "-webkit-gradient(linear, 0 0, 0 100%, color-stop(0.5, red), to(blue))";
+    let written = "-webkit-gradient(linear, 0 0, 0 100%, color-stop(50%, rgb(255, 0, 0)), color-stop(100%, rgb(0, 0, 255)))";
+    assert_eq!((text(points).as_str(), text(written).as_str()), (written, written));
+    for wrong in [
+        "-webkit-linear-gradient(to top, red, blue)",
+        "-webkit-linear-gradient(top bottom, red, blue)",
+        "-webkit-linear-gradient(red)",
+        "-webkit-linear-gradient(red, 50%, blue)",
+        "-webkit-radial-gradient(1px 2px, 3% 4% red, blue)",
+        "-webkit-radial-gradient(1px 2px, -3% 4%, red, blue)",
+        "-webkit-conic-gradient(red, blue)",
+        "-webkit-gradient(linear, 0 0, 0 9)",
+    ] {
+        assert_eq!(text(wrong), "none", "{wrong}");
+    }
+}
+
+#[test]
+fn tables_have_the_color_of_the_body_in_quirks_mode() {
+    let html = "<div><table id=t><td>x</table></div>";
+    let color = |mode: &str, css: &str| {
+        style_of(&format!("body{{color:green}} div{{color:red}} {css}"), &format!("{mode}{html}")).color
+    };
+    assert_eq!(color("<!doctype html>", ""), RED);
+    assert_eq!(color("", ""), GREEN);
+    // Whatever a page says about it counts.
+    assert_eq!(color("", "table{color:inherit}"), RED);
+    assert_eq!(color("", "table{color:blue}"), Color::rgb(0, 0, 255));
+    let cell = style_of("body{color:green} div{color:red}", "<div><table><td id=t>x</table></div>");
+    assert_eq!(cell.color, GREEN);
+}
+
+#[test]
 fn transforms() {
     let matrix = |css: &str| {
         let style = style_of(&format!("#t{{{css}}}"), "<p id=t>");
