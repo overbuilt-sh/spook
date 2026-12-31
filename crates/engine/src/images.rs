@@ -453,6 +453,11 @@ impl Images {
         if !is_new && matches!(self.known.get(source), Some(Status::Failed)) {
             self.known.remove(source);
         }
+        // Every element has a request of its own as far as policies know.
+        if !is_new && matches!(self.known.get(source), Some(Status::Loading)) {
+            self.request(source, cause).tell_shared(&self.network.policies);
+            return Status::Loading;
+        }
         self.get_for(source, cause)
     }
 
@@ -471,10 +476,7 @@ impl Images {
         let id = self.next_request;
         self.next_request += 1;
         let key = source.clone();
-        let url = source.url.clone();
-        let from =
-            if source.is_from_style { self.network.request_of_style(url) } else { self.network.request(url) };
-        let request = Request { cause, ..source.request(from) };
+        let request = self.request(source, cause);
         let source = source.clone();
         let (signal, sender) = (self.signal.clone(), self.sender.clone());
         let observe = source.initiator == "img"
@@ -497,6 +499,13 @@ impl Images {
         let loading = self.network.observe_and_tell(request, header, done);
         self.loading.insert(key, InFlight { id, size: None, _handle: loading });
         Status::Loading
+    }
+
+    fn request(&self, source: &PictureSource, cause: Cause) -> Request {
+        let url = source.url.clone();
+        let from =
+            if source.is_from_style { self.network.request_of_style(url) } else { self.network.request(url) };
+        Request { cause, ..source.request(from) }
     }
 
     /// Takes an answer that is there already, if nothing asked for the picture.

@@ -274,6 +274,22 @@ fn pages_hear_what_their_policy_keeps_from_worklets() {
 }
 
 #[test]
+fn pages_hear_of_every_element_that_their_policy_gives_no_picture() {
+    const HEAD: &str = "text/html\r\nContent-Security-Policy: object-src 'none'; img-src 'none'";
+    let markup = "<script>blocked = [];
+        document.addEventListener('securitypolicyviolation', e => blocked.push(e.effectiveDirective))</script>
+        <object data=/a.png type=image/png></object><object data=/a.png></object><object data=/a></object>
+        <img src=/a.png><img src=/a.png>";
+    let mut page = load(serve(Vec::leak(vec![("/", HEAD, markup)])));
+    let expected = "img-src,img-src,object-src,object-src,object-src";
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate("blocked.sort().join()").as_deref() == Ok(expected)
+    });
+    page.wait();
+    assert_eq!(page.evaluate("blocked.sort().join()").as_deref(), Ok(expected));
+}
+
+#[test]
 fn pages_hear_of_what_others_store() {
     let url = serve(&[("/", HTML, "page")]);
     let mut first = load(url.clone());
