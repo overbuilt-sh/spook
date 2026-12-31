@@ -190,7 +190,18 @@ impl Vm {
         let is_alone = object.is_some_and(|object| !self.inherits_enumerable(object));
         let shape = object.map(|object| self.heap[object].shape);
         let shape = shape.filter(|shape| is_alone && self.heap.shapes[*shape].is_shared);
-        let keys = object.map_or(Ok(Vec::new()), |o| self.own_keys(o))?;
+        let mut keys = object.map_or(Ok(Vec::new()), |o| self.own_keys(o))?;
+        if let Some(shape) = shape {
+            // What a shared shape says stays true.
+            let shape = &self.heap.shapes[shape];
+            keys.retain(|key| match key {
+                PropertyKey::Atom(name) => {
+                    shape.find(*name).is_some_and(|(_, flags)| flags.enumerable())
+                        && !self.heap.is_symbol(*key)
+                }
+                PropertyKey::Index(_) => true,
+            });
+        }
         let state = ForIn { object, keys, position: 0, is_alone, shape, visited: Default::default() };
         Ok(self.heap.new_object(None, Kind::ForIn(Box::new(state))).into())
     }
@@ -245,19 +256,19 @@ impl Vm {
                 continue;
             };
             state.position += 1;
-            let shape = state.shape;
-            let is_hidden = !state.is_alone && state.visited.contains(&key);
+            let (shape, is_alone) = (state.shape, state.is_alone);
+            if let PropertyKey::Atom(_) = key
+                && is_alone
+                && shape == Some(self.heap[object].shape)
+            {
+                return Ok(Some(self.heap.key_value(key)));
+            }
+            let Kind::ForIn(state) = &self.heap[id].kind else { return Ok(None) };
+            let is_hidden = !is_alone && state.visited.contains(&key);
             if is_hidden || self.heap.is_symbol(key) {
                 continue;
             }
-            // Shared shapes never change, so nothing was removed from this object.
-            let is_enumerable = match key {
-                PropertyKey::Atom(atom) if shape == Some(self.heap[object].shape) => {
-                    self.heap.find_property(object, atom).is_some_and(|(_, flags)| flags.enumerable())
-                }
-                _ => self.get_own_property(object, key)?.is_some_and(|p| p.flags.enumerable()),
-            };
-            if is_enumerable {
+            if self.own_property_flags(object, key)?.is_some_and(Flags::enumerable) {
                 return Ok(Some(self.heap.key_value(key)));
             }
         }

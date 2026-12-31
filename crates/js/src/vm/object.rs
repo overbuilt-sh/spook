@@ -103,6 +103,21 @@ impl Vm {
 
     // [[GetOwnProperty]]
 
+    /// Whether an object has a property of its own, and if scripts can list it.
+    pub(crate) fn own_property_flags(
+        &mut self,
+        object: ObjectId,
+        key: PropertyKey,
+    ) -> JsResult<Option<Flags>> {
+        if let PropertyKey::Atom(name) = key
+            && name != self.names.length
+            && self.heap[object].has_only_usual_names()
+        {
+            return Ok(self.heap.find_property(object, name).map(|(_, flags)| flags));
+        }
+        Ok(self.get_own_property(object, key)?.map(|property| property.flags))
+    }
+
     pub(crate) fn get_own_property(
         &mut self,
         object: ObjectId,

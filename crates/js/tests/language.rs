@@ -123,6 +123,41 @@ fn joined_strings() {
 }
 
 #[test]
+fn own_properties_and_loops_over_them() {
+    check(&[
+        (
+            "const o = { a: 1, 2: 1 }, has = k => o.hasOwnProperty(k); [has('a'), has('b'), has(2), has('2'), has('toString'), has(Symbol.iterator)].join()",
+            "true,false,true,true,false,false",
+        ),
+        (
+            "[[1].hasOwnProperty('length'), 'ab'.hasOwnProperty('length'), 'ab'.hasOwnProperty(1), Object.hasOwn(() => 1, 'name'), Object.hasOwn(class { static x = 1 }, 'x'), Object.hasOwn(new Uint8Array(1), 0), Object.hasOwn(new Uint8Array(1), 'length')].join()",
+            "true,true,true,true,true,true,false",
+        ),
+        (
+            "const p = new Proxy({}, { getOwnPropertyDescriptor(t, k) { return { value: 1, configurable: true, enumerable: k === 'x' } } }); [p.hasOwnProperty('q'), p.propertyIsEnumerable('q'), p.propertyIsEnumerable('x')].join()",
+            "true,false,true",
+        ),
+        (
+            "const o = Object.defineProperty({ a: 1 }, 'h', { value: 1 }); [o.propertyIsEnumerable('a'), o.propertyIsEnumerable('h'), [1].propertyIsEnumerable('length'), o.hasOwnProperty('h')].join()",
+            "true,false,false,true",
+        ),
+        (
+            "const f = o => { let s = ''; for (const k in o) s += k; return s }; [f({ a: 1, b: 2 }), f([7, 8]), f('xy'), f(Object.assign([1], { z: 1 })), f({ [Symbol()]: 1, q: 1 }), f(Object.create({ p: 1 }, { h: { value: 1 }, e: { value: 1, enumerable: true } }))].join()",
+            "ab,01,01,0z,q,ep",
+        ),
+        (
+            "const o = { a: 1, b: 2, c: 3 }; let s = ''; for (const k in o) { s += k; delete o.b; o.d = 1 } s",
+            "ac",
+        ),
+        (
+            "const o = { a: 1, b: 2 }; let s = ''; for (const k in o) { s += k; Object.defineProperty(o, 'b', { enumerable: false }) } s",
+            "a",
+        ),
+        ("const o = { a: 1, b: 2 }; let s = ''; for (const k in o) { s += k; o.c = 1 } s", "ab"),
+    ]);
+}
+
+#[test]
 fn joined_arrays() {
     check(&[
         (
