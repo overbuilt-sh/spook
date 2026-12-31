@@ -318,7 +318,7 @@ impl<'a, 'b> Painter<'a, 'b> {
     fn copies(
         &mut self,
         rect: [f32; 4],
-        Tiling { tile, gap }: &Tiling,
+        Tiling { tile, gap, .. }: &Tiling,
         mut draw: impl FnMut(&mut Self, [f32; 4]),
     ) -> bool {
         let is_sound = rect.iter().chain(tile).chain(gap).all(|n| n.is_finite());

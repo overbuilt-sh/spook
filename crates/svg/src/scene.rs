@@ -40,7 +40,7 @@ pub trait Host {
     /// would give it one, so that it fills its area.
     fn picture_fills(&self, node: NodeId) -> [bool; 2];
 
-    fn draw_picture(&self, node: NodeId, area: Area, out: &mut Vec<DisplayItem>);
+    fn draw_picture(&self, node: NodeId, area: Area, is_sharp: bool, out: &mut Vec<DisplayItem>);
 
     /// Draws one layer of a mask, which is placed in `origin` and fills `clip`.
     /// Returns whether its picture is there.

@@ -543,6 +543,46 @@ fn frames_hear_of_new_markup_and_can_refuse_it() {
 }
 
 #[test]
+fn documents_without_a_server_come_back_with_what_they_were_made_with() {
+    const PICTURE: &str = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+    for go in ["frame.contentWindow.location = 'about:blank'", "frame.srcdoc = ' '"] {
+        let mut page = load("/top");
+        page.evaluate(
+            "const frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+        )
+        .unwrap();
+        expect(&mut page, "frame.contentDocument.title", "/a");
+        page.wait();
+        page.evaluate(&format!("const before = document.baseURI; {go}; 0")).unwrap();
+        expect(&mut page, "frame.contentDocument.URL.startsWith('about:')", "true");
+        page.wait();
+        page.evaluate("frame.contentWindow.location = new URL('/b', location.href).href; 0").unwrap();
+        expect(&mut page, "frame.contentDocument.title", "/b");
+        page.wait();
+        // None of this was so when the document was made.
+        page.evaluate(
+            "document.head.insertAdjacentHTML('beforeend', `<base href=/other/>
+                 <meta http-equiv=Content-Security-Policy content=\"img-src 'none'\">`);
+             frame.contentWindow.history.back(); 0",
+        )
+        .unwrap();
+        expect(&mut page, "frame.contentDocument.URL.startsWith('about:')", "true");
+        page.wait();
+        page.evaluate(&format!(
+            "for (const inside of [frame.contentWindow, window]) {{
+                 const picture = new inside.Image();
+                 picture.onload = picture.onerror = e => log.push(e.type);
+                 picture.src = '{PICTURE}';
+             }} 0"
+        ))
+        .unwrap();
+        expect(&mut page, "log.sort().join()", "error,load");
+        assert_eq!(page.evaluate("frame.contentDocument.baseURI === before").unwrap(), "true", "{go}");
+        assert_eq!(page.evaluate("document.baseURI === before").unwrap(), "false");
+    }
+}
+
+#[test]
 fn documents_that_ask_for_no_referrer_later_hide_their_address_from_those_after_them() {
     let hide = "document.head.insertAdjacentHTML('beforeend', '<meta name=referrer content=no-referrer>')";
     let state = "[navigation.entries()[0].url === null, navigation.activation.from.url === null].join()";
@@ -629,6 +669,32 @@ fn pages_from_the_web_stay_when_they_ask_for_local_files() {
     .unwrap();
     page.wait();
     assert_eq!(page.evaluate("log.join() + document.title").unwrap(), "AbortError,AbortError/web");
+}
+
+#[test]
+fn frames_are_at_their_fragment_when_they_load() {
+    const INSIDE: &str =
+        "<style>body { margin: 0; height: 5000px } p { position: absolute; top: 900px }</style>
+        <p id=there>there</p><script>
+        const late = location.search == '?late', own = location.search == '?own';
+        if (own) scrollTo(0, 40);
+        onload = () => {
+            const seen = scrollY;
+            if (late) document.querySelector('p').id = 'made';
+            setTimeout(() => parent.postMessage([location.search, seen, scrollY].join(), '*'), 50);
+        }</script>";
+    let url = serve(|path| html(path, if path.starts_with("/in") { INSIDE } else { "" }));
+    let mut page = at(url.join("/top").unwrap());
+    page.evaluate("onmessage = e => log.push(e.data); 0").unwrap();
+    for (address, expected) in
+        [("/in#there", ",900,900"), ("/in?late#made", "?late,0,900"), ("/in?own#there", "?own,40,40")]
+    {
+        page.evaluate(&format!(
+            "log.length = 0; document.body.innerHTML = '<iframe src=\"{address}\"></iframe>'; 0"
+        ))
+        .unwrap();
+        expect(&mut page, "log.join()", expected);
+    }
 }
 
 #[test]

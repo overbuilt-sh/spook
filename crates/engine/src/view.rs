@@ -4507,6 +4507,19 @@ impl Embedder for View {
         boxes.iter().map(|place| laid.on_window(place, self.scroll.get())).collect()
     }
 
+    fn plain_boxes(&self, node: NodeId) -> Vec<Rect> {
+        self.look_at_held();
+        let places = self.laid_for(node).places(&self.document.borrow(), node);
+        if places.is_empty() {
+            return Embedder::boxes(self, node);
+        }
+        let plain = |place: &Placed| {
+            let ([x, y], [width, height]) = (place.corner.map(f64::from), place.size.map(f64::from));
+            Rect { x, y, width, height }
+        };
+        places.iter().map(plain).collect()
+    }
+
     fn has_caret(&self) -> bool {
         self.has_caret.get()
     }
@@ -5299,6 +5312,10 @@ impl Embedder for View {
     fn picture_for(&self, source: &PictureSource, cause: Cause) -> PictureState {
         self.images.borrow_mut().get_again(source, cause);
         self.picture(source)
+    }
+
+    fn give_picture(&self, source: &PictureSource, response: Response) {
+        self.images.borrow_mut().give(source, response);
     }
 
     fn fonts(&self) -> Rc<Fonts> {

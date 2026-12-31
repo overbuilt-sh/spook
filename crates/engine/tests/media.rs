@@ -1675,7 +1675,8 @@ fn embedded_style_cascade_priority_and_layer_match_green_document_reference() {
 fn embedded_style_multiple_tracks_matches_document_voice_reference() {
     // As in the pinned WPT, the first track alone supplies a green ::cue.
     // Compare on the same paused frame, then replace the styled resource.
-    const PAGE: &str = "<style>body { margin: 0 } video { display:block; width:128px }</style>
+    const PAGE: &str = "<style>body { margin: 0 } video { display:block; width:128px }
+        video::cue { font: 12px/15px sans-serif }</style>
         <video src=vp9.webm><track src=styled.vtt><track src=plain.vtt></video>";
     let mut page = load(serve(PAGE), None);
     let setup = "window.v = document.querySelector('video');
@@ -1942,6 +1943,7 @@ fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
     const PAGE: &str = "<style>
         body { margin: 0 }
         video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif }
         video::cue { color: lime; background: transparent }
         </style><video src=vp9.webm><track default kind=captions src=region.vtt></video>";
     let mut page = load(serve(PAGE), None);
@@ -1993,7 +1995,8 @@ fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
 #[test]
 fn paused_region_swaps_only_redraw_the_current_track() {
     const PAGE: &str = "<style>body { margin: 0; background: black }
-        video { display: block; width: 128px } video::cue { color: lime }
+        video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif; color: lime }
         </style><video src=vp9.webm></video>";
     let mut page = load(serve(PAGE), None);
     let setup = "window.v = document.querySelector('video');
@@ -2029,6 +2032,7 @@ fn timestamp_styles_follow_playback_seeks_and_edits_without_cue_events() {
     const PAGE: &str = "<style>
         body { margin: 0 }
         video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif }
         video::cue { color: transparent; background: transparent }
         video::cue(:past) { color: lime }
         video::cue(:future) { color: blue }
@@ -2061,6 +2065,7 @@ fn voice_styles_follow_live_speaker_and_selector_edits_inside_the_cue_clip() {
     const PAGE: &str = r#"<style>
         body { margin: 0 }
         video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif }
         video::cue { color: transparent; background: transparent }
         video.live::cue(v[voice="A & B"]) { color: lime; font-weight: bold; text-decoration: underline }
         video.live::cue(v[voice=Bob]) { color: transparent; background: blue }
@@ -2089,6 +2094,7 @@ fn replacing_a_paused_file_then_removing_its_pending_track_clears_each_overlay()
     const PAGE: &str = "<style>
         body { margin: 0 }
         video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif }
         video::cue { background: transparent; color: lime }
         video::cue(.own) { color: blue }
         </style><video src=vp9.webm><track default kind=captions src=closed.vtt></video>";
@@ -2120,6 +2126,7 @@ fn paused_track_metadata_repaints_without_reselecting_or_advancing_video() {
     const PAGE: &str = "<style>
         body { margin: 0 }
         video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif }
         video::cue { background: transparent; color: transparent }
         video::cue(:lang(en)) { color: lime }
         video::cue(:lang(fr)) { color: blue }
@@ -2164,6 +2171,7 @@ fn cue_language_follows_the_track_nested_markup_and_live_edits() {
     const PAGE: &str = "<style>
         body { margin: 0 }
         video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif }
         video::cue { background: transparent; color: transparent }
         video::cue(:lang(en)) { color: lime }
         video::cue(:lang(fr)) { color: blue }
@@ -2197,6 +2205,7 @@ fn scoped_cue_classes_follow_live_video_and_cue_edits() {
     const PAGE: &str = "<style>
         body { margin: 0 }
         video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif }
         video::cue { color: transparent; background: transparent }
         video.live::cue(.hot) { color: lime; font-weight: bold; text-decoration: underline }
         video.live::cue(.cold) { background: blue; font-style: italic }
@@ -2225,6 +2234,7 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
     const PAGE: &str = "<style>
         body { margin: 0 }
         video { display: block; width: 128px; font-size: 32px }
+        video::cue { font: 12px/15px sans-serif }
         video.ink::cue { color: lime; background: transparent }
         video.faded::cue { color: rgba(0, 255, 0, .5); background: transparent }
         video.tint::cue { color: transparent; background-color: rgba(255, 0, 0, .5) }
@@ -2308,7 +2318,8 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
 
 #[test]
 fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
-    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }
+        video::cue { font: 12px/15px sans-serif }</style>
         <video src=vp9.webm><track default kind=captions src=closed.vtt></video>";
     let mut page = load(serve(PAGE), None);
     // The first second is black. Count bright glyph pixels rather than
@@ -2529,7 +2540,8 @@ fn multiline_span_backgrounds_preserve_ancestor_color_and_clip_each_row() {
 
 #[test]
 fn authored_cue_geometry_and_live_edits_move_only_the_overlay() {
-    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }
+        ::cue { font: 12px/15px sans-serif }</style>
         <video src=vp9.webm><track default kind=subtitles src=placed.vtt></video>";
     let mut page = load(serve(PAGE), None);
     let setup = "window.v = document.querySelector('video');
@@ -2604,7 +2616,8 @@ fn authored_cue_geometry_and_live_edits_move_only_the_overlay() {
 
 #[test]
 fn script_subtitles_wrap_and_clear_at_seek_boundaries() {
-    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }
+        ::cue { font: 12px/15px sans-serif }</style>
         <video src=vp9.webm></video>";
     let mut page = load(serve(PAGE), None);
     let setup = "window.v = document.querySelector('video');

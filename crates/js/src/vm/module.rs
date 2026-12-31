@@ -322,6 +322,12 @@ impl Vm {
         self.modules.by_address.contains_key(&(self.realm, (address.to_owned(), None)))
     }
 
+    /// Whether a module was asked for and is not there yet.
+    pub fn is_module_loading(&self, address: &str) -> bool {
+        let id = self.modules.by_address.get(&(self.realm, (address.to_owned(), None)));
+        id.is_some_and(|id| self.modules[*id].status == Status::Loading)
+    }
+
     /// Whether any module here has an `await` outside of functions.
     pub fn has_waited_for_modules(&self) -> bool {
         self.modules.list.iter().any(|module| module.has_await)

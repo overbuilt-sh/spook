@@ -882,6 +882,20 @@ fn selectors_find_the_same_in_every_way() {
 }
 
 #[test]
+fn only_events_can_say_whether_they_are_trusted() {
+    let mut page = page("");
+    let log = page.run(
+        "const own = new CustomEvent('own');
+         const { get, set, enumerable, configurable } = Object.getOwnPropertyDescriptor(own, 'isTrusted');
+         console.log(get.call(own), get.name, set, enumerable, configurable);
+         for (const other of [undefined, {}, Object.create(own), Event.prototype, document]) {
+             try { console.log(get.call(other)) } catch (e) { console.log(e instanceof TypeError) }
+         }",
+    );
+    assert_eq!(log, "false get isTrusted undefined true false\ntrue\ntrue\ntrue\ntrue\ntrue");
+}
+
+#[test]
 fn events_go_down_and_up() {
     let mut page = page("<div id=a><button id=b>x</button></div>");
     let log = page.run(
@@ -1711,6 +1725,32 @@ fn elements_can_have_a_registry_of_their_own() {
          own,own true true\nnull null none\ntrue own\nown page own TypeError\ntrue true\n\
          <i customelementregistry=\"\"><b></b></i><u customelementregistry=\"\"></u>\ntrue null"
     );
+}
+
+#[test]
+fn objects_belong_to_what_they_were_made_from() {
+    let mut page = page("<iframe id=f></iframe>");
+    let log = page.run(
+        "const w = f.contentWindow, d = w.document, own = Document.prototype;
+         const of = (object, name) => object instanceof w[name] && !(object instanceof window[name]);
+         console.log(of(own.createRange.call(d), 'Range'), of(own.createEvent.call(d, 'Event'), 'Event'),
+           of(own.querySelectorAll.call(d, 'p'), 'NodeList'), of(own.createTextNode.call(d, ''), 'Text'));
+         const plain = DOMImplementation.prototype.createHTMLDocument.call(d.implementation, '');
+         console.log(of(plain, 'Document'), of(plain.documentElement, 'HTMLHtmlElement'));
+         console.log(w.structuredClone.call(window, new w.Array) instanceof Array,
+           w.structuredClone([]) instanceof w.Array);
+         for (const from of [d, plain]) {
+           const box = from.createElement('div');
+           box.innerHTML = '<p a=b>text</p>';
+           document.body.append(box);
+           console.log(of(box.firstChild, 'HTMLParagraphElement'), of(box.firstChild.firstChild, 'Text'),
+             of(box.firstChild.attributes[0], 'Attr'));
+           box.innerHTML = '<i></i>';
+           d.body.append(box);
+           console.log(box.firstChild instanceof HTMLElement);
+         }",
+    );
+    assert_eq!(log, "true true true true\ntrue true\ntrue true\ntrue true true\ntrue\ntrue true true\ntrue");
 }
 
 #[test]

@@ -172,6 +172,15 @@ impl Policy {
         (!is_allowed).then(|| self.violation("script-src", "wasm-eval".to_owned(), ""))
     }
 
+    /// Whether an element may show something of a kind without saying where it
+    /// is. That counts as if it was the document itself:
+    /// <https://w3c.github.io/webappsec-csp/#directive-object-src>
+    pub fn check_object(&self, document: &Url) -> Option<Violation> {
+        let (_, sources) = self.deciding("object-src")?;
+        let is_allowed = sources.matches(document, &self.own, false);
+        (!is_allowed).then(|| self.violation("object-src", reported(document), ""))
+    }
+
     /// Whether addresses in the document may be relative to another one:
     /// <https://w3c.github.io/webappsec-csp/#allow-base-for-document>
     pub fn check_base(&self, base: &Url) -> Option<Violation> {

@@ -8235,3 +8235,18 @@ fn placeholders_do_not_make_a_line_scroll() {
     page.evaluate("i.value = i.placeholder").unwrap();
     assert_eq!(page.evaluate(wider).unwrap(), "true,true");
 }
+
+#[test]
+fn pages_can_choose_how_editors_write_styles_before_there_is_one() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<!doctype html><p id=a>text</p>", None);
+    let is = |page: &mut Page, script: &str, value: &str| {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(value), "{script}");
+    };
+    is(&mut page, "document.queryCommandEnabled('styleWithCSS')", "true");
+    is(&mut page, "document.execCommand('styleWithCSS', false, 'true')", "true");
+    is(&mut page, "document.queryCommandState('styleWithCSS')", "true");
+    let bold = "a.contentEditable = 'true'; a.focus(); getSelection().selectAllChildren(a);
+        document.execCommand('bold'); a.innerHTML";
+    is(&mut page, bold, "<span style=\"font-weight: bold;\">text</span>");
+}

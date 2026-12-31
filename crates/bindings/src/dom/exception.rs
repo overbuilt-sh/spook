@@ -26,7 +26,11 @@ pub struct Limits {
     pub requested: Option<f64>,
 }
 
-impl State for DomException {}
+impl State for DomException {
+    fn error(&self) -> Option<(&str, &str)> {
+        Some((&self.name, &self.message))
+    }
+}
 
 impl DomException {
     pub fn new(name: &str, message: &str) -> Self {
@@ -65,7 +69,7 @@ pub const QUOTA_EXCEEDED_ERROR: Interface = interface("QuotaExceededError")
         {
             return cx.vm.throw_range("The quota has room for what was requested");
         }
-        cx.construct(DomException { limits, ..DomException::new("QuotaExceededError", &message) })
+        cx.construct_error(DomException { limits, ..DomException::new("QuotaExceededError", &message) })
     })
     .members(&[
         Get("quota", |cx| Ok(cx.state::<DomException>()?.limits.quota.map_or(Value::Null, Value::from))),
@@ -148,5 +152,5 @@ const NAMES: [(u8, &str); 25] = [
 fn construct(cx: &mut Cx) -> JsResult {
     let message = cx.string_or(0, "")?;
     let name = cx.string_or(1, "Error")?;
-    cx.construct(DomException::new(&name, &message))
+    cx.construct_error(DomException::new(&name, &message))
 }

@@ -644,3 +644,46 @@ fn a_lazy_frame_that_is_reloaded_still_waits_for_what_it_is_for() {
         assert_eq!(page.evaluate("[loads, failures].join()").as_deref(), Ok("1,0"), "{reload}");
     }
 }
+
+/// As in `png/progressive/RGB_3x5-progressive.html`, which has masks of single
+/// pixels over pictures.
+#[test]
+fn pixels_of_scaled_pictures_keep_their_edges_if_pages_ask_for_that() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>
+             body { margin: 0 } canvas, img, div { display: block; width: 100px; height: 10px }
+             div { background-size: 100% 100% }
+         </style>
+         <canvas id=c width=2 height=2></canvas><img id=i><div id=d></div>
+         <script>
+         const pen = c.getContext('2d');
+         pen.fillStyle = '#f00'; pen.fillRect(0, 0, 1, 2);
+         pen.fillStyle = '#00f'; pen.fillRect(1, 0, 1, 2);
+         i.src = c.toDataURL();
+         d.style.backgroundImage = `url(${i.src})`;
+         </script>",
+        None,
+    );
+    wait_for(&mut page, "i.complete && i.naturalWidth", "2");
+    // Whether all pixels in the middle of a row are one of the two colors.
+    let sharp = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.run_until(Duration::from_millis(50), &mut |_| false);
+        page.render(&mut pixels, 200, 100, 1.0);
+        [5, 15, 25].map(|y| {
+            let row = &pixels[y * 800..y * 800 + 400];
+            row.as_chunks::<4>().0.iter().enumerate().all(|(x, pixel)| match x < 50 {
+                true => pixel[..3] == [255, 0, 0],
+                false => pixel[..3] == [0, 0, 255],
+            })
+        })
+    };
+    assert_eq!(sharp(&mut page), [false; 3]);
+    for word in ["pixelated", "crisp-edges", "optimizeSpeed"] {
+        page.evaluate(&format!("document.body.style.imageRendering = '{word}'")).unwrap();
+        assert_eq!(sharp(&mut page), [true; 3], "{word}");
+    }
+    page.evaluate("document.body.style.imageRendering = 'smooth'").unwrap();
+    assert_eq!(sharp(&mut page), [false; 3]);
+}

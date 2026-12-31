@@ -6,6 +6,7 @@ use crate::reel::Reel;
 use crate::responsive;
 use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
+use spook_css::ComputedStyle;
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Animation, Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
@@ -251,35 +252,36 @@ impl Image {
 
     /// The same in an element that is shown larger. Drawings have lines of their
     /// own width in it, which grow too.
-    pub fn draw_zoomed(&self, area: [f32; 4], zoom: f32, items: &mut Vec<DisplayItem>) {
+    pub fn draw_zoomed(&self, area: [f32; 4], style: &ComputedStyle, items: &mut Vec<DisplayItem>) {
+        let zoom = style.scale;
         if zoom == 1.0 || !matches!(self, Self::Vector(_)) {
-            return self.draw(area, items);
+            return self.draw(area, style.has_sharp_pictures(), items);
         }
         let [x, y, width, height] = area;
         items.push(DisplayItem::PushTransform([zoom, 0.0, 0.0, zoom, x, y]));
-        self.draw([0.0, 0.0, width / zoom, height / zoom], items);
+        self.draw([0.0, 0.0, width / zoom, height / zoom], false, items);
         items.push(DisplayItem::Pop);
     }
 
-    /// Draws the whole picture into `area`.
-    pub fn draw(&self, area: [f32; 4], items: &mut Vec<DisplayItem>) {
+    /// Draws the whole picture into `area`. Pixels may have to keep their
+    /// edges, which lines and films have no use for.
+    pub fn draw(&self, area: [f32; 4], is_sharp: bool, items: &mut Vec<DisplayItem>) {
+        let tiling = Tiling { is_sharp, ..Tiling::once(area) };
         match self {
             Self::Bitmap(bitmap) => {
-                let bitmap = bitmap.clone();
-                items.push(DisplayItem::Image { bitmap, rect: area, tiling: Tiling::once(area) });
+                items.push(DisplayItem::Image { bitmap: bitmap.clone(), rect: area, tiling });
             }
             Self::Reel(reel) => {
-                let bitmap = reel.draw();
-                items.push(DisplayItem::Image { bitmap, rect: area, tiling: Tiling::once(area) });
+                items.push(DisplayItem::Image { bitmap: reel.draw(), rect: area, tiling });
             }
             Self::Surface(surface) => {
-                items.push(DisplayItem::Surface { surface: surface.clone(), rect: area });
+                items.push(DisplayItem::Surface { surface: surface.clone(), rect: area, is_sharp });
             }
             Self::Film(screen, _) => {
                 items.push(DisplayItem::Film { screen: screen.clone(), rect: area });
             }
             Self::Vector(vector) => vector.draw(area, items),
-            Self::Dense(image, _) => image.draw(area, items),
+            Self::Dense(image, _) => image.draw(area, is_sharp, items),
             Self::Held(id, _) => items.push(DisplayItem::Embedded(*id, area)),
             Self::Awaited(_) => {}
         }
@@ -451,6 +453,11 @@ impl Images {
         if !is_new && matches!(self.known.get(source), Some(Status::Failed)) {
             self.known.remove(source);
         }
+        // Every element has a request of its own as far as policies know.
+        if !is_new && matches!(self.known.get(source), Some(Status::Loading)) {
+            self.request(source, cause).tell_shared(&self.network.policies);
+            return Status::Loading;
+        }
         self.get_for(source, cause)
     }
 
@@ -469,13 +476,9 @@ impl Images {
         let id = self.next_request;
         self.next_request += 1;
         let key = source.clone();
-        let url = source.url.clone();
-        let from =
-            if source.is_from_style { self.network.request_of_style(url) } else { self.network.request(url) };
-        let request = Request { cause, ..source.request(from) };
+        let request = self.request(source, cause);
         let source = source.clone();
-        let (workers, signal, sender) = (self.workers.clone(), self.signal.clone(), self.sender.clone());
-        let is_named_vector = source.url.path().ends_with(".svg");
+        let (signal, sender) = (self.signal.clone(), self.sender.clone());
         let observe = source.initiator == "img"
             && !source.is_document
             && !source.is_from_style
@@ -492,7 +495,40 @@ impl Images {
         } else {
             None
         };
-        let done = move |result: Result<Response, spook_net::Error>| {
+        let done = self.reader(source);
+        let loading = self.network.observe_and_tell(request, header, done);
+        self.loading.insert(key, InFlight { id, size: None, _handle: loading });
+        Status::Loading
+    }
+
+    fn request(&self, source: &PictureSource, cause: Cause) -> Request {
+        let url = source.url.clone();
+        let from =
+            if source.is_from_style { self.network.request_of_style(url) } else { self.network.request(url) };
+        Request { cause, ..source.request(from) }
+    }
+
+    /// Takes an answer that is there already, if nothing asked for the picture.
+    pub fn give(&mut self, source: &PictureSource, response: Response) {
+        let is_known = matches!(self.known.get(source), Some(Status::Loading | Status::Loaded(..)));
+        if is_known || self.known.len() >= MAX_IMAGES {
+            return;
+        }
+        self.known.insert(source.clone(), Status::Loading);
+        let id = self.next_request;
+        self.next_request += 1;
+        self.loading.insert(source.clone(), InFlight { id, size: None, _handle: None });
+        self.reader(source.clone())(Ok(response));
+    }
+
+    /// Reads the answer to a request for a picture once it is there.
+    fn reader(
+        &self,
+        source: PictureSource,
+    ) -> impl FnOnce(Result<Response, spook_net::Error>) + Send + use<> {
+        let (workers, signal, sender) = (self.workers.clone(), self.signal.clone(), self.sender.clone());
+        let is_named_vector = source.url.path().ends_with(".svg");
+        move |result: Result<Response, spook_net::Error>| {
             // A failed transfer has nothing to decode. Retire its dimensions
             // without waiting behind unrelated images in the worker queue.
             let Ok(response) = result else {
@@ -512,10 +548,7 @@ impl Images {
                     signal.wake();
                 }
             });
-        };
-        let loading = self.network.observe_and_tell(request, header, done);
-        self.loading.insert(key, InFlight { id, size: None, _handle: loading });
-        Status::Loading
+        }
     }
 
     /// The same picture with values from the page.

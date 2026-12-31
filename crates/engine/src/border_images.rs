@@ -4,6 +4,7 @@
 use crate::backgrounds::{natural_area, resolve};
 use crate::images::Image;
 use crate::paint::Pictures;
+use spook_css::ComputedStyle;
 use spook_css::border_image::{BorderImageStyle, EdgeSize, Filling};
 use spook_css::image;
 use spook_graphics::{Bitmap, DisplayItem, Radii, Tiling};
@@ -19,19 +20,18 @@ struct Span {
 }
 
 /// Draws a picture around a box, whose borders have these widths clockwise from
-/// the top. `turns` is whether pictures turn the way that the camera says.
-/// Returns whether there is one to draw.
+/// the top. Returns whether there is one to draw.
 pub fn draw(
-    (style, turns): (&BorderImageStyle, bool),
-    zoom: f32,
+    (style, whole): (&BorderImageStyle, &ComputedStyle),
     border_box: Rect,
     borders: [f32; 4],
     pictures: Pictures,
     items: &mut Vec<DisplayItem>,
 ) -> bool {
+    let (zoom, is_sharp) = (whole.scale, whole.has_sharp_pictures());
     let picture = match style.source.shown() {
         image::Image::None => return false,
-        image::Image::Url(address) => match pictures(Picture::of_style(address, turns)) {
+        image::Image::Url(address) => match pictures(Picture::of_style(address, whole.turns_pictures())) {
             Some(Image::Awaited(_)) | None => return false,
             picture => picture,
         },
@@ -113,7 +113,7 @@ pub fn draw(
             let rect = [column.to[0], row.to[0], column.to[1], row.to[1]];
             let tile = [rect[0] + over[0], rect[1] + under[0], over[1], under[1]];
             let from = [column.from, row.from];
-            let tiling = Tiling { tile, gap: [over[2], under[2]] };
+            let tiling = Tiling { tile, gap: [over[2], under[2]], is_sharp };
             if let Some(bitmap) = picture.as_ref().and_then(|picture| piece(picture, size, from)) {
                 items.push(DisplayItem::Image { bitmap, rect, tiling });
                 continue;
@@ -121,12 +121,12 @@ pub fn draw(
             let is_single = over[1] >= rect[2] - 0.01 && under[1] >= rect[3] - 0.01;
             if is_single {
                 items.push(DisplayItem::PushClip { rect, radii: Radii::default() });
-                part(style, picture.as_ref(), size, from, tile, items);
+                part(style, picture.as_ref().zip(Some(is_sharp)), size, from, tile, items);
                 items.push(DisplayItem::Pop);
             } else {
                 let own = [0.0, 0.0, tile[2], tile[3]];
                 let mut drawing = vec![DisplayItem::PushClip { rect: own, radii: Radii::default() }];
-                part(style, picture.as_ref(), size, from, own, &mut drawing);
+                part(style, picture.as_ref().zip(Some(is_sharp)), size, from, own, &mut drawing);
                 drawing.push(DisplayItem::Pop);
                 items.push(DisplayItem::Drawing { items: drawing.into(), rect, tiling });
             }
@@ -165,7 +165,7 @@ fn piece(picture: &Image, size: [f32; 2], [columns, rows]: [[f32; 2]; 2]) -> Opt
 /// Draws the whole picture so that a part of it fills `tile`.
 fn part(
     style: &BorderImageStyle,
-    picture: Option<&Image>,
+    picture: Option<(&Image, bool)>,
     size: [f32; 2],
     from: [[f32; 2]; 2],
     tile: [f32; 4],
@@ -176,8 +176,8 @@ fn part(
     // Angles change along with the rest.
     items.push(DisplayItem::PushTransform([scale[0], 0.0, 0.0, scale[1], at[0], at[1]]));
     let whole = [0.0, 0.0, size[0], size[1]];
-    if let Some(picture) = picture {
-        picture.draw(whole, items);
+    if let Some((picture, is_sharp)) = picture {
+        picture.draw(whole, is_sharp, items);
     } else if let image::Image::Gradient(gradient) = style.source.shown()
         && let Some(gradient) = resolve(gradient, size)
     {

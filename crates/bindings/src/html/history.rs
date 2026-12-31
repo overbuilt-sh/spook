@@ -184,6 +184,7 @@ pub fn update(
         manual_scroll: Rc::new(from.as_ref().is_some_and(|e| e.manual_scroll.get()).into()),
         origin: window.origin.clone(),
         referrer_policy: info.policies().referrer(),
+        made: from.as_ref().and_then(|entry| entry.made.clone()),
         ..Entry::new(url.clone(), window.serial)
     };
     let entry = session::commit(cx, &window.navigable, kind, entry);

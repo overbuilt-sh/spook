@@ -263,6 +263,9 @@ pub struct Extra {
     /// Whether this `<object>` shows a document in a window of its own, and
     /// not what is inside of it.
     pub holds_document: bool,
+    /// Whether the server said that what this `<object>` shows is a picture,
+    /// which its address did not tell.
+    pub shows_picture: bool,
 }
 
 /// What selectors can ask about a film or sound:
@@ -450,12 +453,15 @@ impl Element {
 
     /// The address of what an `<object>` or `<embed>` shows if that is to be a
     /// document, going by the type it has or else by the address. Others may be
-    /// pictures. For an `<object>` it has to be known that it is one, as that has
-    /// something else to show:
+    /// pictures. What is not known counts as a document until the server says
+    /// what it is:
     /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>
     pub fn embedded_document(&self) -> Option<&str> {
         let is_embed = self.is_html("embed");
         if !is_embed && !self.is_html("object") {
+            return None;
+        }
+        if self.extra.as_ref().is_some_and(|extra| extra.shows_picture) {
             return None;
         }
         let address = self.attr(if is_embed { "src" } else { "data" })?.trim();
@@ -464,26 +470,23 @@ impl Element {
         };
         let is_document = |kind: &str| match kind {
             "text/html" | "application/xhtml+xml" => true,
-            "application/xml" | "application/json" => is_embed,
-            kind => is_embed && ["text/", "video/", "audio/"].iter().any(|start| kind.starts_with(start)),
+            "application/xml" | "application/json" => true,
+            kind => ["text/", "video/", "audio/"].iter().any(|start| kind.starts_with(start)),
         };
         let kind = first(self.attr("type").unwrap_or_default(), &[';']);
         let is_wanted = if !kind.is_empty() {
             is_document(&kind)
         } else if address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
             let kind = first(&address[5..], &[';', ',']);
-            is_document(&kind) || is_embed && kind.is_empty()
+            is_document(&kind) || kind.is_empty()
         } else {
             let path = first(address, &['?', '#']);
-            let ends_with = |endings: &[&str]| endings.iter().any(|ending| path.ends_with(ending));
-            match is_embed {
-                // The rest are for plugins, of which there are none.
-                true => !ends_with(&[
-                    ".png", ".apng", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".svg",
-                    ".swf", ".pdf", ".mid", ".midi", ".class", ".dcr",
-                ]),
-                false => path == "about:blank" || ends_with(&[".html", ".htm", ".xhtml", ".xht"]),
-            }
+            // The last ones are for plugins, of which there are none.
+            let others = [
+                ".png", ".apng", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".svg", ".swf",
+                ".pdf", ".mid", ".midi", ".class", ".dcr",
+            ];
+            !others.iter().any(|ending| path.ends_with(ending))
         };
         (is_wanted && !address.is_empty()).then_some(address)
     }

@@ -1190,7 +1190,9 @@ impl Caption {
         if width <= 0.0 || height <= 0.0 {
             return;
         }
-        let default = (height * 0.05).max(12.0 * style.scale).min(height * 0.6);
+        // The font is `5vh sans-serif` and nothing else, where 100vh are the
+        // height of the film: https://w3c.github.io/webvtt/#applying-css-properties
+        let default = height * 0.05;
         let parts = style.parts.as_deref();
         let cue = parts.and_then(|p| p.cue.as_deref());
         let classes = parts.map(|p| p.cue_classes.clone()).unwrap_or_default();
@@ -1202,10 +1204,10 @@ impl Caption {
             return;
         }
         let font = FontRequest {
-            families: parts.filter(|p| p.cue_family).and(cue).map_or_else(
-                || [FontFamily::SystemUi, FontFamily::SansSerif].into(),
-                |c| c.font_family.clone(),
-            ),
+            families: parts
+                .filter(|p| p.cue_family)
+                .and(cue)
+                .map_or_else(|| [FontFamily::SansSerif].into(), |c| c.font_family.clone()),
             weight: cue.map_or(400, |c| c.font_weight as u16),
             style: cue.map_or(FontStyle::Normal, |c| c.font_style),
             stretch: 100,
@@ -1229,11 +1231,7 @@ impl Caption {
         let step = match parts.filter(|p| p.cue_line_height).and(cue).map(|c| c.line_height) {
             Some(LineHeight::Px(px)) => px,
             Some(LineHeight::Number(n)) => n * size,
-            // A font shorthand without a slash resets line-height to normal.
-            // Use the inline layout metrics, reserving the video default for
-            // cues with no author line-height declaration.
-            Some(LineHeight::Normal) => metrics.ascent + metrics.descent + metrics.line_gap,
-            None => (metrics.ascent + metrics.descent).max(1.25 * size),
+            Some(LineHeight::Normal) | None => metrics.ascent + metrics.descent + metrics.line_gap,
         };
         // Placement divides by the row advance and must always make progress.
         if !step.is_finite() || step <= 0.0 || !(height / step).is_finite() {
@@ -1374,6 +1372,34 @@ mod tests {
 
     fn unstyled(cue: webvtt::Caption) -> TrackCue {
         (cue, CueClasses::default())
+    }
+
+    /// As in `webvtt/rendering/cues-with-video/processing-model/`, for example
+    /// `line_50_percent.html` and `evil/media_height_19.html`.
+    #[test]
+    fn cues_without_styles_have_the_font_of_the_standard() {
+        let fonts = Fonts::new();
+        let style = ComputedStyle::default();
+        let font = |size| FontRequest { families: [FontFamily::SansSerif].into(), size, ..style.font() };
+        for height in [19.0, 180.0, 1000.0] {
+            let caption = Caption::new(vec![unstyled(webvtt::Caption::parse("test", Settings::default()))]);
+            let mut items = Vec::new();
+            caption.draw([0.0, 0.0, 1600.0, height], film(), 0.0, &style, &fonts, &mut items);
+            let metrics = fonts.metrics(&font(height * 0.05));
+            let step = metrics.ascent + metrics.descent + metrics.line_gap;
+            let rect = items.iter().find_map(|item| match item {
+                DisplayItem::Rect { rect, .. } => Some(*rect),
+                _ => None,
+            });
+            let text = items.iter().find_map(|item| match item {
+                DisplayItem::Text { origin, size, shaped, .. } => Some((origin[1], *size, shaped.width)),
+                _ => None,
+            });
+            let ([_, top, width, tall], (baseline, size, advance)) = (rect.unwrap(), text.unwrap());
+            assert_eq!((size, width, tall), (height * 0.05, advance, step));
+            assert_eq!(baseline, (top + metrics.line_gap * 0.5 + metrics.ascent).round());
+            assert_eq!(advance, fonts.shape(&font(size), "test").width);
+        }
     }
 
     #[test]
@@ -2159,7 +2185,7 @@ mod tests {
             items.iter().filter(|item| matches!(item, DisplayItem::Text { .. })).count()
         };
         assert_eq!(draws(0.0), 3);
-        assert_eq!(draws(70.0), 0);
+        assert_eq!(draws(80.0), 0);
         assert_eq!(draws(0.0), 3);
     }
 

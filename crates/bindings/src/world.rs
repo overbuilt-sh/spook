@@ -138,6 +138,8 @@ pub struct World {
     pub(crate) stale_selects: RefCell<HashSet<NodeId>>,
     /// Objects that ask for their documents once they have a box.
     pub(crate) hidden_objects: RefCell<Vec<NodeId>>,
+    /// The realms of nodes that are in a document of another one since.
+    homes: RefCell<FastMap<NodeId, u32>>,
     pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
     /// Weak references: a live list holds its form, never the reverse.
     pub(crate) form_lists: RefCell<HashMap<(NodeId, bool, String), ObjectId>>,
@@ -372,6 +374,7 @@ impl World {
             documents: RefCell::default(),
             stale_selects: RefCell::default(),
             hidden_objects: RefCell::default(),
+            homes: RefCell::default(),
             form_past_names: RefCell::default(),
             form_lists: RefCell::default(),
             wrappers: RefCell::default(),
@@ -694,6 +697,23 @@ impl World {
         Some(self.window_of(realm))
     }
 
+    /// The realm that a node was made in, if that is known:
+    /// <https://github.com/whatwg/dom/issues/977>
+    fn home_of(&self, node: NodeId) -> Option<u32> {
+        let known = self.homes.borrow().get(&node).copied();
+        known.or_else(|| self.info(node).home.get())
+    }
+
+    /// Notes where a node is from before a document of another realm takes it.
+    /// Its object has to be from there, even if nobody asked for that so far.
+    pub fn leave_home(&self, node: NodeId) {
+        if self.wrapper(node).is_none()
+            && let Some(home) = self.home_of(node)
+        {
+            self.homes.borrow_mut().insert(node, home);
+        }
+    }
+
     /// The document that a node belongs to.
     pub fn info_document(&self, node: NodeId) -> NodeId {
         self.document.borrow().owner(node)
@@ -744,7 +764,7 @@ impl World {
         state: Rc<dyn State>,
         prototype: Option<ObjectId>,
     ) -> ObjectId {
-        let window = node.and_then(|node| self.window_for(node));
+        let window = node.and_then(|node| self.window_in(self.home_of(node)?));
         let realm = window.as_ref().map_or_else(|| vm.current_realm(), |w| w.realm);
         let prototype =
             prototype.unwrap_or_else(|| window.unwrap_or_else(|| self.window(vm)).prototype(interface));
@@ -757,6 +777,13 @@ impl World {
             cache: RefCell::default(),
             state,
         };
+        if let Some(node) = node
+            && self.document.borrow().owner(node) == node
+        {
+            let info = self.info(node);
+            // What is in a document that no window shows belongs to who made that.
+            info.home.set(info.home.get().or(Some(realm)));
+        }
         let class = self.classes[interface as usize].clone();
         let object = vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype));
         if let Some(from) = self.unforgeable[interface as usize] {
@@ -963,6 +990,7 @@ impl World {
         self.stale_selects.borrow_mut().retain(|select| document.contains(*select));
         document.retain_registries(|number| self.reactions.has_registry(number));
         self.hidden_objects.borrow_mut().retain(|object| document.contains(*object));
+        self.homes.borrow_mut().retain(|node, _| document.contains(*node));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);

@@ -221,6 +221,8 @@ struct Shown {
     /// Where to scroll to as soon as the page is long enough.
     goal: Option<Goal>,
     last_frame: Option<(Instant, Stamp)>,
+    /// Where the mouse was moved to last, if it is still there.
+    mouse: Option<Mouse>,
     /// What was left of it, if it was here before. Its history entries have the same.
     remains: Rc<RefCell<Remains>>,
     /// Whether some of that is in its place again.
@@ -713,7 +715,7 @@ impl Page {
         } else if is_kept {
             // A static page can first acquire a script realm after restoration.
             let kind = Kind::Traverse(place.id.clone());
-            self.shown.coming = Coming { kind, own: None, past: Some(past) };
+            self.shown.coming = Coming { kind, past: Some(past), ..Coming::default() };
         }
         if !is_same {
             self.shown.goal = None;
@@ -861,7 +863,7 @@ impl Page {
         let stamp = self.shown.stamp();
         // What nobody sees has no frames, but may have to become ready first.
         let is_unseen = self.tabs.is_hidden.get() && self.previous.is_none();
-        let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
+        let Shown { id, scripts, view, last_frame, mouse, .. } = &mut self.shown;
         let Some(Scripts { vm, world }) = scripts else {
             if is_unseen {
                 return;
@@ -935,6 +937,11 @@ impl Page {
             measure(Stage::Script, || world.run_frame(vm));
             view.start_motion(world.is_complete());
             *last_frame = Some((now, (*id, view.stamp())));
+            // Something else may be under the mouse now, although that rests:
+            // <https://w3c.github.io/pointerevents/#boundary-events-caused-by-layout-changes>
+            if let Some(mouse) = mouse.filter(|_| !world.input.is_pressed()) {
+                measure(Stage::Script, || input::mouse_moved(vm, world, mouse));
+            }
             // What scripts do in a frame may move or resize something again.
             if world.has_view_changed() {
                 view.wants_frame.set(true);
@@ -1315,7 +1322,7 @@ impl Page {
                 Kind::New
             }
         };
-        let coming = Coming { kind, own: None, past: Some(self.past(from)) };
+        let coming = Coming { kind, past: Some(self.past(from)), ..Coming::default() };
         let TextRequest { directives, is_by_user, asker } = navigation.text;
         let is_typed = is_by_user && asker.is_none();
         let directives = loaded.text.clone().or(directives);
@@ -1746,9 +1753,11 @@ impl Page {
     }
 
     pub fn mouse_moved(&mut self, x: f32, y: f32, modifiers: Modifiers) {
+        self.shown.mouse = None;
         if self.bar_moved([x, y]) || self.deck_moved([x, y]) {
             return;
         }
+        self.shown.mouse = Some(mouse(x, y, 0, modifiers));
         let hovered = |page: &Self| page.shown.view.document.borrow().interaction().hovered;
         let before = hovered(self);
         self.move_mouse(x, y, modifiers);
@@ -1896,6 +1905,7 @@ impl Page {
     }
 
     pub fn mouse_left(&mut self) {
+        self.shown.mouse = None;
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             measure(Stage::Script, || input::mouse_left(vm, world));
             return self.after_scripts();
@@ -2573,6 +2583,7 @@ impl Shown {
             started: Instant::now(),
             goal,
             last_frame: None,
+            mouse: None,
             remains: Rc::default(),
             is_filled: false,
             is_tidy: false,

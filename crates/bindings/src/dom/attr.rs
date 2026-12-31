@@ -152,7 +152,12 @@ fn known(cx: &Cx, element: NodeId, namespace: Option<&str>, local: &str) -> Opti
 
 /// The node for an attribute that an element has.
 pub fn node_for(cx: &mut Cx, element: NodeId, attribute: &Attribute) -> JsResult {
-    let node = match known(cx, element, attribute.namespace.as_deref(), attribute.local_name()) {
+    let node = known_or_new(cx, element, attribute);
+    cx.wrap(node)
+}
+
+fn known_or_new(cx: &mut Cx, element: NodeId, attribute: &Attribute) -> NodeId {
+    match known(cx, element, attribute.namespace.as_deref(), attribute.local_name()) {
         Some(node) => node,
         None => {
             let data = NodeData::Attribute { owner: Some(element), attribute: attribute.clone() };
@@ -162,8 +167,18 @@ pub fn node_for(cx: &mut Cx, element: NodeId, attribute: &Attribute) -> JsResult
             }
             node
         }
-    };
-    cx.wrap(node)
+    }
+}
+
+/// Notes which realm an element and its attributes are from, before a document of
+/// another one takes them.
+pub fn leave_home(cx: &mut Cx, node: NodeId) {
+    cx.world.leave_home(node);
+    let attributes = cx.world.document.borrow().element(node).map(|element| element.attributes.clone());
+    for attribute in attributes.into_iter().flatten() {
+        let attribute = known_or_new(cx, node, &attribute);
+        cx.world.leave_home(attribute);
+    }
 }
 
 /// Lets go of the node for an attribute that is about to be removed.

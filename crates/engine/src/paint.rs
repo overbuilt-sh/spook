@@ -1455,7 +1455,7 @@ impl<'a> Painter<'a, '_> {
                 film = Some(crate::deck::Film { picture, radii, viewport: self.viewport });
             }
             items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
-            image.draw_zoomed(sides(object), fragment.style.scale, items);
+            image.draw_zoomed(sides(object), &fragment.style, items);
             items.extend(clip.map(|_| DisplayItem::Pop));
         } else if self
             .document
@@ -1702,8 +1702,8 @@ impl<'a> Painter<'a, '_> {
                 {
                     self.use_link(around.flow);
                     let items = &mut self.list.items;
-                    let image = (&**image, style.turns_pictures());
-                    has_picture = border_images::draw(image, style.scale, rect, widths, self.pictures, items);
+                    let image = (&**image, &**style);
+                    has_picture = border_images::draw(image, rect, widths, self.pictures, items);
                 }
                 if !has_picture && !is_nothing && widths.iter().any(|w| *w > 0.0) {
                     self.use_link(around.flow);
