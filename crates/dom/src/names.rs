@@ -15,6 +15,8 @@ const FEW: usize = 8;
 #[derive(Clone, Debug, Default)]
 pub struct Names {
     known: HashMap<Box<str>, BTreeSet<NodeId>>,
+    /// How many elements there are in all of these.
+    entries: usize,
     /// Two ways a field outside a form can still refer to it. The caller
     /// checks ownership against the current tree (including duplicate IDs).
     by_form_id: HashMap<Box<str>, BTreeSet<NodeId>>,
@@ -65,17 +67,23 @@ impl Document {
                 names.references += usize::from(inserted);
             }
             for name in ["id", "name"].iter().filter_map(|attribute| element.attr(attribute)) {
-                match names.known.get_mut(name) {
-                    Some(elements) => _ = elements.insert(id),
-                    None => _ = names.known.insert(name.into(), BTreeSet::from([id])),
-                }
+                let elements = match names.known.get_mut(name) {
+                    Some(elements) => elements,
+                    None => names.known.entry(name.into()).or_default(),
+                };
+                let inserted = elements.insert(id);
+                names.entries += usize::from(inserted);
             }
         }
-        if names.known.len() > 2 * self.len() + MANY {
+        // Few names can have many elements, most of them gone.
+        if names.entries > 2 * self.len() + MANY {
+            let mut count = 0;
             names.known.retain(|name, elements| {
                 elements.retain(|id| self.element(*id).is_some_and(|element| has_name(element, name)));
+                count += elements.len();
                 !elements.is_empty()
             });
+            names.entries = count;
         }
         // Repeatedly changing `form` must not keep an unbounded history of
         // references. As with names, stale handles never keep nodes alive.
@@ -170,7 +178,9 @@ impl Document {
     pub fn named_in_any_order(&self, scope: NodeId, name: &str) -> Vec<NodeId> {
         self.with_names(|names| {
             let Some(elements) = names.known.get_mut(name) else { return Vec::new() };
+            let before = elements.len();
             elements.retain(|id| self.element(*id).is_some_and(|element| has_name(element, name)));
+            names.entries -= before - elements.len();
             elements.iter().copied().filter(|id| self.ancestors(*id).any(|outer| outer == scope)).collect()
         })
     }
@@ -320,6 +330,26 @@ mod tests {
         doc.element_mut(input).unwrap().attributes[0].value = "city".into();
         doc.append(root, input);
         assert_eq!(doc.copy().external_form_controls(form), [input]);
+    }
+
+    #[test]
+    fn elements_that_are_gone_do_not_pile_up_under_their_names() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        for _ in 0..50 {
+            let list = doc.create_element("ul", vec![Attribute::new("id", "list")]);
+            doc.append(root, list);
+            for _ in 0..200 {
+                let row = doc.create_element("input", vec![Attribute::new("name", "row")]);
+                doc.append(list, row);
+            }
+            assert_eq!(doc.element_by_id(root, "list"), Some(list));
+            doc.remove(list);
+        }
+        doc.with_names(|names| {
+            assert_eq!(names.entries, names.known.values().map(BTreeSet::len).sum::<usize>());
+            assert!(names.entries <= 2 * MANY, "{} are left", names.entries);
+        });
     }
 
     #[test]
