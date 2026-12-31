@@ -176,6 +176,41 @@ fn highlights_say_how_far_their_underlines_are() {
 }
 
 #[test]
+fn highlights_know_the_size_of_their_containers() {
+    let base = "p{height:30px;color:transparent;text-decoration-skip-ink:none}
+        div{container-type:size;width:200px;height:100px}.small{width:100px;height:50px}";
+    let line = |rule: &str| {
+        draw(&mut load(&format!("<style>{base}p{{text-decoration:red underline;{rule}}}</style><p>MMMM</p>")))
+    };
+    let large = line("text-decoration-thickness:4px;text-underline-offset:8px");
+    let small = line("text-decoration-thickness:2px;text-underline-offset:4px");
+    assert!(large != small);
+    let show =
+        "const r = new Range(); r.selectNodeContents(word); CSS.highlights.set('note',new Highlight(r)); 0";
+    let rule = "::highlight(note){text-decoration:4cqh red underline;text-underline-offset:4cqw}";
+    // The size of an element counts for its own highlights as well.
+    for markup in ["<div id=box><p id=word>MMMM</p></div>", "<div id=box><div id=word>MMMM</div></div>"] {
+        let own = "#word{color:transparent;text-decoration-skip-ink:none}";
+        let mut page = load(&format!("<style>{base}{own}{rule}</style>{markup}"));
+        page.evaluate(show).unwrap();
+        assert!(draw(&mut page) == large, "{markup}");
+        page.evaluate("box.className = word.className = 'small'; 0").unwrap();
+        assert!(draw(&mut page) == small, "{markup}");
+    }
+    // Rules only for containers of some size.
+    let mut page = load(&format!(
+        "<style>{base}@container (width < 150px){{{rule}}}</style><div id=box><p id=word>MMMM</p></div>"
+    ));
+    page.evaluate(show).unwrap();
+    let plain = draw(&mut load(&format!("<style>{base}</style><p>MMMM</p>")));
+    assert!(draw(&mut page) == plain);
+    page.evaluate("box.className = 'small'; 0").unwrap();
+    assert!(draw(&mut page) == small);
+    page.evaluate("box.className = ''; 0").unwrap();
+    assert!(draw(&mut page) == plain);
+}
+
+#[test]
 fn wavy_current_color_keeps_its_phase_across_lower_ink_changes() {
     let mut page = load(
         "<style>p{color:blue;text-decoration-skip-ink:none;margin-top:16px}

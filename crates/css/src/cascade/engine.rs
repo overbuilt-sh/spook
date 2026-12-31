@@ -1574,7 +1574,9 @@ impl StyleEngine {
         let root = Some(root.unwrap_or(style));
         let calls = OwnCalls { engine: self, lookup, matched: &matched, asks: &Cell::new(false) };
         let facts = OwnFacts { calls: Some(&calls), ..OwnFacts::default() };
-        let cascaded = Cascaded { declarations: &declarations, keys: &matched, containers: None, facts };
+        let sizes = || lookup.units();
+        let cascaded =
+            Cascaded { declarations: &declarations, keys: &matched, containers: Some(&sizes), facts };
         let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
         let ink = if has_fill {
             use crate::svg::{SvgColor, SvgValue};

@@ -1647,17 +1647,23 @@ impl View {
             laid = self.settled();
         }
         self.turning.borrow_mut().tidy();
-        let turning = self.turning.borrow();
-        self.images.borrow_mut().forget_shown();
-        let loaded = (self.images.borrow().generation, self.scale.get());
-        let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
-        let viewport = self.current_viewport();
-        let (search, finds) = self.finds(&laid.tree, &laid.movers);
+        let asks = self.styles.borrow().container_asks();
         let mut selected = (shown != Shown::default()).then(|| self.selected(&laid, shown));
         if let Some(article) = self.article.borrow().as_ref() {
             let _ = article.paint(self, &laid, selected.get_or_insert_with(Default::default));
         }
+        if self.styles.borrow().container_asks() != asks {
+            // Highlights only get their styles here, and nothing knew the size
+            // of their containers yet. Each one is new only once.
+            return self.frame();
+        }
+        let turning = self.turning.borrow();
+        self.images.borrow_mut().forget_shown();
+        let loaded = (self.images.borrow().generation, self.scale.get());
+        let document = &*self.document.borrow();
+        let viewport = self.current_viewport();
+        let (search, finds) = self.finds(&laid.tree, &laid.movers);
         let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
         self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
         let decks = self.decks.borrow();
