@@ -1,5 +1,7 @@
 mod asks;
 mod find;
+#[cfg(test)]
+mod gone;
 mod host;
 mod kept;
 mod print;
@@ -18,6 +20,7 @@ mod accessible;
 
 use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
+use crate::counts::PAGES;
 use crate::deck::Part;
 use crate::find::Search;
 use crate::loader::{self, Content, Found, Loaded};
@@ -39,7 +42,7 @@ use spook_bindings::{
     may_traverse, next_serial, open, reactivated_with_bounds, speculation, traversal_refused, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
-use spook_dom::{Document, Interaction, NodeId};
+use spook_dom::{Alive, Document, Interaction, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{Rasterizer, Scene};
 use spook_js::{Error, Limits, Vm};
@@ -120,6 +123,7 @@ pub struct Page {
     printing: Option<Printing>,
     /// What came out of that.
     printed: Option<Vec<crate::Sheet>>,
+    _alive: Alive,
 }
 
 /// The mouse selects text of the page.
@@ -363,7 +367,11 @@ impl Page {
         shelf: &Rc<Shelf>,
     ) -> Self {
         let signal = Arc::<Signal>::default();
-        session.tabs.borrow_mut().push(Rc::downgrade(&storage));
+        {
+            let mut all = session.tabs.borrow_mut();
+            all.retain(|areas| areas.strong_count() > 0);
+            all.push(Rc::downgrade(&storage));
+        }
         let network = Network::new(&session);
         let setup = Setup {
             tabs: tabs.clone(),
@@ -412,6 +420,7 @@ impl Page {
             pointed: None,
             printing: None,
             printed: None,
+            _alive: Alive::new(&PAGES),
         }
     }
 

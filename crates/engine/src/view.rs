@@ -18,6 +18,7 @@ use crate::anchor;
 use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
+use crate::counts::VIEWS;
 use crate::deck::{self, Deck, Decks};
 use crate::find::{self, Finds, Search};
 use crate::first_paint::Seen;
@@ -66,7 +67,7 @@ use spook_css::{
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
     join_values, media_matches, side_names,
 };
-use spook_dom::{Document, Element, Interaction, Namespace, NodeId};
+use spook_dom::{Alive, Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
@@ -374,6 +375,13 @@ pub struct View {
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
     nested: RefCell<nested::History>,
+    _alive: Alive,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.network.end();
+    }
 }
 
 /// The boxes of a page, and all they depend on.
@@ -600,6 +608,7 @@ impl View {
             has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
+            _alive: Alive::new(&VIEWS),
         }
     }
 
@@ -5811,6 +5820,24 @@ mod tests {
         assert_eq!(WOKEN.get() - before, 3);
         assert!(frame.is_at_rest());
         assert_eq!(page.due(), Some(later));
+    }
+
+    #[test]
+    fn nothing_waits_in_the_network_of_a_document_that_is_gone() {
+        use super::{Network, Url};
+        use spook_net::Request;
+        use spook_net::policies::ReferrerPolicy;
+
+        let mut page = Page::new(100.0, 100.0);
+        let url = Url::parse("https://example.org/").unwrap();
+        page.load_html("some text", Some(url.clone()));
+        // A service worker of the site would have this for as long as it is there.
+        let network: Network = page.view().network.clone();
+        network.mentioned("https://example.org/a.png", &url, ReferrerPolicy::default());
+        network.start_early(Request::get(Url::parse("data:,some").unwrap(), None));
+        assert_eq!(network.count(), 2);
+        drop(page);
+        assert_eq!(network.count(), 0);
     }
 
     /// How often that is to draw this many frames in each other, and to draw

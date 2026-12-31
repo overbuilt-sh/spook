@@ -27,6 +27,9 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How many bytes of `localStorage` stay in memory although no page uses them.
+const MAX_UNUSED: usize = 4 << 20;
+
 /// How many requests wait until the page is there.
 const MAX_LATE: usize = 32;
 
@@ -74,9 +77,33 @@ impl Session {
 
     /// The `localStorage` of a storage key.
     pub fn storage(&self, key: &str) -> Rc<StorageArea> {
-        let mut areas = self.storage.borrow_mut();
-        let load = || Rc::new(StorageArea::from_text(&self.services.areas.read(key)));
-        areas.entry(key.to_owned()).or_insert_with(load).clone()
+        if let Some(area) = self.storage.borrow().get(key) {
+            return area.clone();
+        }
+        self.let_go();
+        let area = Rc::new(StorageArea::from_text(&self.services.areas.read(key)));
+        self.storage.borrow_mut().insert(key.to_owned(), area.clone());
+        area
+    }
+
+    /// Frees the `localStorage` that no page uses, if that is much. It is read
+    /// again when it is needed.
+    fn let_go(&self) {
+        let (mut areas, mut saved) = (self.storage.borrow_mut(), self.saved.borrow_mut());
+        let versions = &mut saved.0;
+        let is_unused = |area: &Rc<StorageArea>| Rc::strong_count(area) == 1;
+        let unused: usize = areas.values().filter(|area| is_unused(area)).map(|area| area.bytes()).sum();
+        if unused <= MAX_UNUSED {
+            return;
+        }
+        // What was written can still be on its way, or did not work.
+        let is_there = |key: &str, area: &StorageArea| {
+            area.version() == 0
+                || versions.get(key) == Some(&area.version())
+                    && self.services.areas.read(key) == area.to_text()
+        };
+        areas.retain(|key, area| !is_unused(area) || !is_there(key, area));
+        versions.retain(|key, _| areas.contains_key(key));
     }
 
     /// Has everything written that changed. Returns when to call this again, if
@@ -371,6 +398,15 @@ impl Network {
         std::mem::take(&mut lock(&self.loads))
     }
 
+    /// How much of all that is there.
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        lock(&self.late).iter().flatten().count()
+            + lock(&self.early).len()
+            + lock(&self.sheets).len()
+            + lock(&self.loads).len()
+    }
+
     fn key(&self, request: &Request) -> Key {
         let policies = request.policies.as_ref().unwrap_or(&self.policies);
         let cors = (request.mode == Mode::Cors).then_some(request.credentials);
@@ -537,6 +573,17 @@ impl Network {
         for request in late.into_iter().flatten() {
             self.start_early(request);
         }
+    }
+
+    /// Forgets what is only for the document, as that is gone. Service workers
+    /// may go on with this for as long as the browser runs.
+    pub fn end(&self) {
+        lock(&self.late).take();
+        // These can stop requests, which may have something to say.
+        let early = std::mem::take(&mut *lock(&self.early));
+        drop(early);
+        lock(&self.sheets).clear();
+        lock(&self.loads).clear();
     }
 
     /// Starts to load something that the page will ask for soon. Returns whether

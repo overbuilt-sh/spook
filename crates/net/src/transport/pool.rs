@@ -22,6 +22,9 @@ use url::{Host, Url};
 /// Connections to one server that can only do one thing at a time, as in
 /// other browsers.
 const MAX_PER_SERVER: usize = 6;
+/// How many groups have a memory of the servers that they met before. Each site
+/// has groups of its own, and what they remember takes some room.
+const MAX_GROUPS: usize = 128;
 /// How long connections stay open that nobody uses.
 const IDLE: Duration = Duration::from_secs(90);
 
@@ -173,7 +176,8 @@ struct Server {
 #[derive(Default)]
 struct State {
     servers: HashMap<Key, Server>,
-    encryption: HashMap<Group, Encryption>,
+    /// With when each was last used.
+    encryption: HashMap<Group, (Encryption, Instant)>,
     offers: Offers,
 }
 
@@ -464,7 +468,16 @@ impl Pool {
 
 impl State {
     fn encryption(&mut self, group: &Group) -> Encryption {
-        self.encryption.entry(group.clone()).or_insert_with(connect::encryption).clone()
+        if self.encryption.len() >= MAX_GROUPS && !self.encryption.contains_key(group) {
+            let oldest = self.encryption.iter().min_by_key(|(_, (_, used))| *used);
+            if let Some(oldest) = oldest.map(|(group, _)| group.clone()) {
+                self.encryption.remove(&oldest);
+            }
+        }
+        let new = || (connect::encryption(), Instant::now());
+        let (encryption, used) = self.encryption.entry(group.clone()).or_insert_with(new);
+        *used = Instant::now();
+        encryption.clone()
     }
 
     /// A connection to another server that also leads to this one.
@@ -490,4 +503,18 @@ impl State {
             !is_old || server.count > 0 || server.shareable.is_some() || !server.waiting.is_empty()
         });
     }
+}
+
+#[test]
+fn groups_that_were_not_used_for_long_are_forgotten() {
+    let mut state = State::default();
+    let group = |count: usize| Group { partition: Some(count.to_string()), with_credentials: true };
+    let first = state.encryption(&group(0));
+    for count in 1..500 {
+        state.encryption(&group(count));
+        // One that is always in use stays.
+        assert!(Arc::ptr_eq(&first.simple, &state.encryption(&group(0)).simple));
+    }
+    assert_eq!(state.encryption.len(), MAX_GROUPS);
+    assert!(state.encryption.contains_key(&group(499)) && !state.encryption.contains_key(&group(1)));
 }

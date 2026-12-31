@@ -42,6 +42,8 @@ pub enum Job {
     Rest(PaneId),
     /// A page is gone.
     Forget(TabId),
+    /// The window of a pane is gone.
+    Close(PaneId),
 }
 
 pub struct Shot {
@@ -254,7 +256,13 @@ impl Painter {
     fn follow(&mut self, job: Job) {
         match job {
             Job::Show(pane, shot) => self.easels.entry(pane).or_default().show(*shot),
-            Job::Return(pane, buffer) => self.easels.entry(pane).or_default().buffers.push(buffer),
+            Job::Return(pane, buffer) => {
+                if let Some(easel) = self.easels.get_mut(&pane) {
+                    easel.buffers.push(buffer);
+                }
+            }
+            // It has frames as large as the window, and what was drawn on them.
+            Job::Close(pane) => _ = self.easels.remove(&pane),
             Job::Wheel(pane, turn) => self.easels.entry(pane).or_default().turns.push_back(turn),
             Job::Turned(pane, until) => self.easels.entry(pane).or_default().turned(until),
             Job::Rest(pane) => {
@@ -500,6 +508,32 @@ mod tests {
         assert!(due > Instant::now() + Duration::from_secs(1));
         painter.rasterizer.end_unused(due);
         assert_eq!(painter.due(), None);
+    }
+
+    #[test]
+    fn nothing_is_left_of_closed_windows() {
+        let mut page = Page::new(40.0, 40.0);
+        page.load_html("<body style='background: red'>", None);
+        let ((pages, _orders), (window, news), (jobs, inbox)) = (channel(), channel(), channel());
+        let mut painter = Painter {
+            rasterizer: page.rasterizer().for_frames(),
+            easels: HashMap::new(),
+            pages,
+            window,
+            wake: Arc::new(|| {}),
+            is_awaited: Arc::default(),
+            is_urgent: Arc::default(),
+        };
+        for pane in 0..50 {
+            jobs.send(Job::Show(pane, shot(&mut page, None))).unwrap();
+            assert!(painter.round(&inbox));
+            next(&jobs, &news);
+            jobs.send(Job::Close(pane)).unwrap();
+            // A frame can come back late.
+            jobs.send(Job::Return(pane, vec![0; 6400])).unwrap();
+            assert!(painter.round(&inbox));
+            assert_eq!(painter.easels.len(), 0);
+        }
     }
 
     #[test]

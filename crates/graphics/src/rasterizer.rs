@@ -36,6 +36,8 @@ const HELPER_STACK: usize = 64 << 20;
 /// The size up to which glyphs are fitted to pixels.
 const MAX_FITTED: f32 = 100.0;
 const MAX_CACHED_GLYPHS: usize = 20_000;
+/// The most glyphs with colors that are kept. Most of them are pictures.
+const MAX_COLORED: usize = 512;
 /// The most pictures of glyphs that are kept.
 const MAX_PAINTED: usize = 1000;
 /// How many pixels there are in an em of those at most.
@@ -839,7 +841,15 @@ impl Rasterizer {
                 ColorGlyph::Picture(data, place) => Colored::Picture(Bitmap::decode(&data)?, place),
             }))
         };
-        self.colored.entry((face, glyph)).or_insert_with(load).clone()
+        if let Some(known) = self.colored.get(&(face, glyph)) {
+            return known.clone();
+        }
+        let new = load();
+        if self.colored.len() >= MAX_COLORED {
+            self.colored.clear();
+        }
+        self.colored.insert((face, glyph), new.clone());
+        new
     }
 
     /// Draws a glyph that starts at a point. `color` is that of the text, whose
@@ -1358,6 +1368,15 @@ mod tests {
         // Then nobody has to come back.
         rasterizer.end_unused(end);
         assert_eq!((count(&rasterizer), rasterizer.kept_until()), (0, None));
+    }
+
+    #[test]
+    fn few_glyphs_with_colors_are_kept() {
+        let mut rasterizer = Rasterizer::default();
+        for glyph in 0..5000 {
+            assert!(rasterizer.colored(FaceId(0), glyph).is_none());
+        }
+        assert!(rasterizer.colored.len() <= MAX_COLORED);
     }
 
     #[test]
