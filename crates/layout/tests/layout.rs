@@ -2711,7 +2711,7 @@ fn orphans_and_widows_matter_less_than_avoided_breaks() {
 fn floats_stay_below_earlier_ones_in_other_columns() {
     let css = format!(
         "{COLUMNS} #m{{columns:3;width:300px}} #a{{height:50px}} #b,#c{{float:left;width:100%;break-inside:avoid}}\
-         #b{{height:70px}} #c{{height:30px}} #t{{display:flow-root;height:50px}}"
+         #b{{height:70px}} #c{{height:30px}} #t{{display:flow-root;width:100%;height:50px}}"
     );
     let body = "<div id=m><div id=a></div><div id=b></div><div id=c></div><div id=t></div></div>";
     assert_eq!(boxes(&css, body, "c"), [[100.0, 70.0, 100.0, 30.0]]);
@@ -2857,7 +2857,7 @@ fn boxes_can_break_in_the_gap_above_their_content() {
 #[test]
 fn boxes_go_around_floats_that_moved_to_another_column() {
     let css = format!(
-        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:70px}} #t{{display:flow-root;height:230px}}\
+        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:70px}} #t{{display:flow-root;width:100%;height:230px}}\
          #f{{float:left;break-inside:avoid;width:100%;height:100px}}"
     );
     let body = "<div id=m><div id=a></div><div id=f></div><div id=t></div></div>";
