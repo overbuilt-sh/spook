@@ -101,6 +101,7 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "position-try" => &["position-try-order", "position-try-fallbacks"],
         "text-box" => &["text-box-trim", "text-box-edge"],
         "text-emphasis" => &["text-emphasis-style", "text-emphasis-color"],
+        "text-decoration" => &DECORATION,
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
         "marker" => &["marker-start", "marker-mid", "marker-end"],
         "background-position" => &["background-position-x", "background-position-y"],
@@ -458,6 +459,7 @@ static JOINED: &[(&str, &[&str])] = &[
     ("border-color", &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]),
     ("border-radius", &CORNERS),
     ("outline", &OUTLINE),
+    ("text-decoration", &DECORATION),
     ("flex", &flexes::PARTS),
     ("flex-flow", &flexes::FLOW_PARTS),
     ("gap", &["row-gap", "column-gap"]),
@@ -535,6 +537,8 @@ fn spread(value: &str, count: usize) -> Option<Vec<&str>> {
     Some(pick.iter().map(|at| words[*at]).collect())
 }
 
+const DECORATION: [&str; 4] =
+    ["text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"];
 const OUTLINE: [&str; 3] = ["outline-width", "outline-style", "outline-color"];
 
 /// The width, style and color in the value of a border or an outline.
@@ -929,6 +933,7 @@ impl DeclarationText {
             self.name.as_str(),
             "text-box"
                 | "text-emphasis"
+                | "text-decoration"
                 | "grid-area"
                 | "grid-row"
                 | "grid-column"
@@ -949,6 +954,7 @@ impl DeclarationText {
                     let tokens = crate::syntax::tokenize(&self.value);
                     return Some(self.with(&super::emphasis_parts(crate::syntax::Cursor::new(&tokens))?[at]));
                 }
+                "text-decoration" => return Some(self.with(&super::decoration_parts(&self.value)?[at])),
                 "grid-area" | "grid-row" | "grid-column" => {
                     let values = super::declarations_for(&self.name, &self.value);
                     let super::Value::GridLine(line) = &values.get(at)?.value else { return None };
@@ -1066,7 +1072,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         }
         "flex" => values.collect::<Vec<_>>().join(" "),
         "flex-flow" => flexes::flow(<[String; 2]>::try_from(values.collect::<Vec<_>>()).ok()?),
-        "text-box" | "text-emphasis" | "position-try" => {
+        "text-box" | "text-emphasis" | "text-decoration" | "position-try" => {
             value_text(name, &values.collect::<Vec<_>>().join(" "))?
         }
         "offset" => join_offset(&values.collect::<Vec<_>>()),

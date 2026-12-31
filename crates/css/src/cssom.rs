@@ -323,6 +323,59 @@ fn emphasis_parts(value: Cursor) -> Option<[String; 2]> {
     Some([emphasis_style(&mark), color])
 }
 
+/// The line, thickness, style and color of a `text-decoration`.
+fn decoration_parts(value: &str) -> Option<[String; 4]> {
+    let names = ["line", "style", "color", "thickness"].map(|part| format!("text-decoration-{part}"));
+    let [mut lines, mut style, mut color, mut thickness] =
+        ["none", "solid", "currentcolor", "auto"].map(str::to_owned);
+    for word in parts::words(value) {
+        let (at, text) =
+            names.iter().enumerate().find_map(|(at, name)| Some((at, value_text(name, word)?)))?;
+        match at {
+            0 if lines != "none" => lines = format!("{lines} {text}"),
+            _ => *[&mut lines, &mut style, &mut color, &mut thickness][at] = text,
+        }
+    }
+    Some([decoration_lines(&lines), thickness, style, color])
+}
+
+/// Lines on text in the order of their grammar.
+fn decoration_lines(value: &str) -> String {
+    let mut lines = parts::words(value);
+    lines.sort_by_key(|line| {
+        ["underline", "overline", "line-through"].iter().position(|l| l == line).unwrap_or(3)
+    });
+    lines.join(" ")
+}
+
+/// A `text-decoration` with only what is not as usual.
+fn decoration_text(parts: &[String; 4]) -> String {
+    let usual = ["none", "auto", "solid", "currentcolor"];
+    let set = parts.iter().zip(usual).filter(|(part, usual)| part != usual);
+    let words: Vec<&str> = set.map(|(part, _)| part.as_str()).collect();
+    if words.is_empty() { "none".to_owned() } else { words.join(" ") }
+}
+
+/// Shadows with their color first and `inset` last.
+fn shadow_text(tokens: &[Token]) -> String {
+    let one = |mut shadow: Cursor| {
+        shadow.trim();
+        let text = write_tokens(shadow.tokens());
+        let mut words: Vec<(u8, String)> = parts::words(&text)
+            .into_iter()
+            .map(|word| match word {
+                "none" => (1, word.to_owned()),
+                "0" => (1, "0px".to_owned()),
+                "inset" => (2, word.to_owned()),
+                _ => value_text("color", word).map_or_else(|| (1, word.to_owned()), |color| (0, color)),
+            })
+            .collect();
+        words.sort_by_key(|(place, _)| *place);
+        words.into_iter().map(|(_, word)| word).collect::<Vec<_>>().join(" ")
+    };
+    Cursor::new(tokens).split_commas().into_iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
 /// What `font-variant-alternates` asks for, in the order of its grammar.
 fn alternates_text(alternates: &[Alternate]) -> String {
     let one = |asked: &Alternate| match asked.names.as_slice() {
@@ -586,6 +639,16 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 _ => format!("{mark} {color}"),
             });
         }
+        "text-decoration" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            return Some(decoration_parts(&text).map_or(text, |parts| decoration_text(&parts)));
+        }
+        "text-decoration-line" => return Some(decoration_lines(&text)),
+        "text-underline-position" => {
+            let mut words = parts::words(&text);
+            words.sort_by_key(|word| matches!(*word, "left" | "right"));
+            return Some(words.join(" "));
+        }
+        "box-shadow" | "text-shadow" => return Some(shadow_text(&tokens)),
         "shape-outside" | "list-style-image"
             if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
         {
@@ -1555,7 +1618,15 @@ impl ComputedStyle {
             }),
             "text-align" => word(text_align(self.text_align)),
             "text-align-last" => word(text.align_last.map_or("auto", text_align)),
-            "text-decoration" | "text-decoration-line" => {
+            "text-decoration" => {
+                let part = |name: &str| self.value_text(&format!("text-decoration-{name}"));
+                let color = match self.decoration.as_ref().and_then(|own| own.color) {
+                    Some(color) => color_text(color),
+                    None => word("currentcolor"),
+                };
+                decoration_text(&[part("line")?, part("thickness")?, part("style")?, color])
+            }
+            "text-decoration-line" => {
                 let own = self.decoration.as_ref().map(|own| own.lines).unwrap_or_default();
                 let lines = [
                     (own.under, "underline"),
@@ -2211,6 +2282,31 @@ mod tests {
             assert_eq!(value_text("width", value).as_deref(), Some(&*right));
         }
         assert_eq!(value_text("width", "random-item(auto, {1px)"), None);
+    }
+
+    #[test]
+    fn decorations_and_shadows_are_written_in_the_order_of_browsers() {
+        for (name, value, right) in [
+            ("text-decoration", "Double overline underline", "underline overline double"),
+            ("text-decoration", "red dashed 0 blink line-through", "line-through blink 0px dashed red"),
+            ("text-decoration", "solid auto currentcolor", "none"),
+            ("text-decoration", "inherit", "inherit"),
+            ("text-decoration", "rgba(10, 20, 30, 0.4) dotted", "dotted rgba(10, 20, 30, 0.4)"),
+            ("text-decoration-line", "line-through underline", "underline line-through"),
+            ("text-underline-position", "right under", "under right"),
+            ("box-shadow", "none", "none"),
+            ("box-shadow", "inset 1px 0 red, 2px 3px rgb(0 0 0)", "red 1px 0px inset, rgb(0, 0, 0) 2px 3px"),
+            ("text-shadow", "calc(1em + 2px) 0 lime", "lime calc(1em + 2px) 0px"),
+        ] {
+            assert_eq!(value_text(name, value).as_deref(), Some(right), "{name}: {value}");
+        }
+        // The parts of the shorthand can be read and set alone.
+        let mut list = crate::declaration_texts("text-decoration: overline from-font green");
+        let read = |list: &[DeclarationText], name: &str| find_sided(list, name).map(|d| d.value).unwrap();
+        assert_eq!(read(&list, "text-decoration-line"), "overline");
+        assert_eq!(read(&list, "text-decoration-style"), "solid");
+        list.extend(crate::declaration_texts("text-decoration-style: wavy"));
+        assert_eq!(read(&list, "text-decoration"), "overline from-font wavy green");
     }
 
     #[test]
