@@ -385,7 +385,13 @@ fn edit(
     let islands: HashSet<NodeId> = {
         let tree = cx.world.document.borrow();
         let is_locked = |node: &NodeId| super::nodes::is_locked(&tree, *node);
-        range::contained(&tree, &LiveRange::new(target.0, target.1)).filter(is_locked).collect()
+        let mut found: HashSet<NodeId> =
+            range::contained(&tree, &LiveRange::new(target.0, target.1)).filter(is_locked).collect();
+        // Lines that are joined take along what is in them.
+        if kind.starts_with("delete") && (target.0 == target.1 || target.0.0 != target.1.0) {
+            found.extend(tree.descendants(host).filter(is_locked));
+        }
+        found
     };
     // A nested undo can restore a different selection in the same editor.
     // Selection-only changes can still redirect the shortcut.
@@ -504,7 +510,14 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     let mut range = (start, end);
     let mut island = None;
     if is_caret {
-        let to = cx.view_of(start.0).text_step(start, step, forward);
+        let mut to = cx.view_of(start.0).text_step(start, step, forward);
+        if step == TextStep::Letter
+            && let Some(at) = to
+            && !is_plain(cx, host)
+            && let Some(editor) = Editor::new(cx, document)
+        {
+            to = editor.edge_of_island(at.0, host, forward).or(to);
+        }
         let mut to = to.filter(|to| is_within(cx, host, (*to, *to))).unwrap_or(start);
         // For a combining sequence the caret may travel farther than a
         // Backspace deletes. Tell listeners exactly which units will go.

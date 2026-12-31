@@ -4822,22 +4822,59 @@ fn scripts_join_lines_along_with_the_mentions_in_them() {
 }
 
 #[test]
-fn deleting_a_block_boundary_cannot_move_a_locked_inline_suffix() {
+fn deleting_a_block_boundary_moves_mentions_but_nothing_that_a_listener_locked() {
     for key in ["Backspace", "Delete"] {
-        for html in [
-            "abc<ul><li>def<span contenteditable=\"false\">locked</span></li></ul>ghi",
-            "<p>abc</p><p>def<span contenteditable=\"false\">locked</span></p>",
+        for (html, joined) in [
+            (
+                "abc<ul><li>def<span contenteditable=\"false\">locked</span></li></ul>ghi",
+                "abef<span contenteditable=\"false\">locked</span>ghi",
+            ),
+            (
+                "<p>abc</p><p>def<span contenteditable=\"false\">locked</span></p>",
+                "<p>abef<span contenteditable=\"false\">locked</span></p>",
+            ),
         ] {
             let mut page = load(&format!("<div contenteditable id=q>{html}</div>"));
             run(
                 &mut page,
                 "q.focus(); const walk=document.createTreeWalker(q,4), a=walk.nextNode(), b=walk.nextNode();
+                 const chip=q.querySelector('span'); chip.removeAttribute('contenteditable');
+                 q.addEventListener('beforeinput',()=>{chip.contentEditable='false'},{once:true});
                  getSelection().setBaseAndExtent(a,2,b,1); let edits=0; q.oninput=()=>edits++",
             );
             keys(&mut page, key);
             assert_eq!(run(&mut page, "q.innerHTML"), html);
             assert_eq!(run(&mut page, "edits"), "0");
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.innerHTML"), joined);
+            assert_eq!(run(&mut page, "edits"), "1");
         }
+    }
+}
+
+#[test]
+fn keys_join_lines_along_with_the_mentions_in_them() {
+    let chip = "<b contenteditable=\"false\">@<i>x</i></b>";
+    for (key, html, expected, reported) in [
+        ("Backspace", format!("<p>A</p><p>[]B {chip}</p>"), format!("<p>AB {chip}</p>"), "0.0:1 1.0:0"),
+        ("Delete", format!("<p>A[]</p><p>B {chip}</p>"), format!("<p>AB {chip}</p>"), "0.0:1 1.0:0"),
+        ("Backspace", format!("<p>A{chip}</p><p>[]B</p>"), format!("<p>A{chip}B</p>"), "0:2 1.0:0"),
+        ("Delete", format!("<p>A[]</p><p>{chip}B</p>"), format!("<p>A{chip}B</p>"), "0.0:1 1:0"),
+        (
+            "Backspace",
+            format!("<ul><li>A</li><li>[]B {chip}</li></ul>"),
+            format!("<ul><li>AB {chip}</li></ul>"),
+            "0.0.0:1 0.1.0:0",
+        ),
+    ] {
+        let mut page = list_editor(&html);
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{html}");
+        assert_eq!(run(&mut page, "[reports,edits].join('|')"), format!("{reported}|1"), "{html}");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{html}");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{html}");
     }
 }
 

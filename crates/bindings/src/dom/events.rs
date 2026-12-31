@@ -660,6 +660,7 @@ fn dispatch_inner(
             let nodes: Vec<NodeId> = steps.filter_map(|step| step.node).collect();
             (event.kind.borrow().clone(), nodes)
         });
+        let timing = crate::performance::events::begin(cx, &event);
         run_path(cx, &event, object);
         if let Some((kind, nodes)) = heard {
             smil::hear(&cx.world, &kind, &nodes);
@@ -672,6 +673,7 @@ fn dispatch_inner(
         // Scripts must not see into a shadow tree afterwards.
         let last = event.path.borrow().iter().rev().find_map(|s| s.target);
         event.path.borrow_mut().clear();
+        let mut timed_target = last;
         if let Some(last) = last {
             let is_hidden = |cx: &Cx, v: Value| {
                 cx.node_of(v).is_some_and(|n| {
@@ -681,10 +683,15 @@ fn dispatch_inner(
             };
             if is_hidden(cx, last) || is_hidden(cx, event.field("relatedTarget")) {
                 event.target.set(Value::Null);
+                timed_target = None;
                 if related != Value::Null {
                     event.set_field("relatedTarget", Value::Null);
                 }
             }
+        }
+        if let Some(timing) = timing {
+            let target = timed_target.and_then(|target| cx.node_of(target));
+            crate::performance::events::end(cx, timing, event.cancelable.get(), target);
         }
         if let Some(node) = activation {
             if event.canceled.get() {

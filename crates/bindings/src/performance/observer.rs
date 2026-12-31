@@ -1,6 +1,7 @@
 //! `PerformanceObserver`
 
-use super::entries::{Entry, SUPPORTED};
+use super::entries::{Entry, Kind, SUPPORTED};
+use super::events::{LEAST, SLOW};
 use super::{filter, select};
 use crate::webidl::Member::{Method, StaticGet};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -13,6 +14,8 @@ struct Observer {
     is_single: Cell<Option<bool>>,
     types: RefCell<Vec<String>>,
     news: RefCell<Vec<Value>>,
+    /// How long an event has to take to matter to it.
+    threshold: Cell<f64>,
     /// Whether it still has to hear how many entries there is no trace of.
     is_new: Cell<bool>,
 }
@@ -32,12 +35,26 @@ impl State for List {
     }
 }
 
+/// Whether an observer asks for events that take this long.
+pub fn wants_event(cx: &Cx, duration: f64) -> bool {
+    let window = cx.window();
+    let observers = window.timeline.observers.borrow();
+    let wants = |observer: &Value| {
+        cx.state_of::<Observer>(*observer).is_some_and(|state| {
+            duration >= state.threshold.get()
+                && state.types.borrow().iter().any(|kind| kind == Kind::Event.name())
+        })
+    };
+    observers.iter().any(wants)
+}
+
 /// Keeps an entry for an observer, if that wants it.
 pub fn offer(cx: &Cx, observer: Value, object: Value) -> bool {
     let (Some(state), Some(entry)) = (cx.state_of::<Observer>(observer), cx.state_of::<Entry>(object)) else {
         return false;
     };
-    let is_wanted = state.types.borrow().iter().any(|kind| kind == entry.kind.name());
+    let is_wanted = state.types.borrow().iter().any(|kind| kind == entry.kind.name())
+        && (entry.kind != Kind::Event || entry.takes(state.threshold.get()));
     if is_wanted {
         state.news.borrow_mut().push(object);
     }
@@ -82,6 +99,7 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
             is_single: Cell::new(None),
             types: RefCell::default(),
             news: RefCell::default(),
+            threshold: Cell::new(SLOW),
             is_new: Cell::new(true),
         })
     })
@@ -89,8 +107,9 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
         StaticGet("supportedEntryTypes", |cx| {
             super::once(cx, "entry types", |cx| {
                 let is_worker = cx.world.is_worker();
-                let names =
-                    SUPPORTED.iter().filter(|name| !is_worker || !matches!(**name, "navigation" | "paint"));
+                let names = SUPPORTED
+                    .iter()
+                    .filter(|name| !is_worker || matches!(**name, "mark" | "measure" | "resource"));
                 let names = names.map(|name| cx.new_string(name)).collect::<JsResult<Vec<_>>>()?;
                 let list = cx.vm.new_array(names);
                 cx.freeze(list)?;
@@ -109,6 +128,13 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
                 (Some(_), Some(_)) => return cx.type_error("entryTypes goes with nothing else"),
             };
             if !is_single && is_buffered.is_some() {
+                return cx.type_error("entryTypes goes with nothing else");
+            }
+            let threshold = match cx.member(options, "durationThreshold")? {
+                Some(threshold) => Some(cx.finite(threshold)?),
+                None => None,
+            };
+            if !is_single && threshold.is_some() {
                 return cx.type_error("entryTypes goes with nothing else");
             }
             let state = cx.state::<Observer>()?;
@@ -133,6 +159,9 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
                 return Ok(Value::Undefined);
             }
             super::collect(cx);
+            if kinds.iter().any(|kind| kind == Kind::Event.name()) {
+                state.threshold.set(threshold.unwrap_or(SLOW).max(LEAST));
+            }
             if !is_single {
                 *state.types.borrow_mut() = kinds;
             } else if !state.types.borrow().contains(&kinds[0]) {
@@ -144,11 +173,18 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
             }
             if is_single && is_buffered.is_some_and(|value| cx.vm.to_boolean(value)) {
                 let kind = state.types.borrow().last().cloned();
-                let known = super::all(cx)?;
+                let known = match kind.as_deref() {
+                    Some("event") => cx.window().timeline.events.borrow().clone(),
+                    Some("largest-contentful-paint") => cx.window().timeline.largest_entries.borrow().clone(),
+                    _ => super::all(cx)?,
+                };
                 for object in known {
                     let Some(entry) = cx.state_of::<Entry>(object) else { continue };
                     // The one of the document comes once that is loaded.
-                    if Some(entry.kind.name()) == kind.as_deref() && entry.is_over(cx) {
+                    if Some(entry.kind.name()) == kind.as_deref()
+                        && entry.is_over(cx)
+                        && (entry.kind != Kind::Event || entry.takes(state.threshold.get()))
+                    {
                         state.news.borrow_mut().push(object);
                     }
                 }

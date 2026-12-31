@@ -1,6 +1,7 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+mod content;
 mod following;
 mod markers;
 mod nearness;
@@ -48,8 +49,9 @@ use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, ClipItem, Connect, Dialog, Embedder, FileRequest,
     FontState, HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission,
     Permit, Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region,
-    Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side,
-    Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace, TextStep, TextUnit,
+    Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface,
+    ShownContent, Side, Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace, TextStep,
+    TextUnit,
 };
 use spook_css::filter::Filter;
 use spook_css::font::FontFace;
@@ -307,6 +309,10 @@ pub struct View {
     shown_images: Cell<u64>,
     /// When something was painted at first, and when text or a picture was.
     painted: Cell<[Option<Instant>; 2]>,
+    /// When the last frame was painted.
+    last_painted: Cell<Option<Instant>>,
+    /// The frame, layout and places that were last searched for content.
+    searched: RefCell<(std::rc::Weak<Frame>, [u64; 2])>,
     pub frame: RefCell<Option<Rc<Frame>>>,
 
     /// Those of scripts that are on their way. Dropping them stops them.
@@ -523,6 +529,8 @@ impl View {
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
             painted: Cell::default(),
+            last_painted: Cell::default(),
+            searched: RefCell::default(),
             frame: RefCell::default(),
             requests: RefCell::default(),
             sender,
@@ -1601,11 +1609,12 @@ impl View {
 
     /// Remembers when there was something to see for the first time.
     fn note_painting(&self, painting: &Painting) {
-        let known = self.painted.get();
+        let (known, now) = (self.painted.get(), Some(Instant::now()));
+        self.last_painted.set(now);
         if known[1].is_some() {
             return;
         }
-        let (now, seen) = (Some(Instant::now()), painting.seen());
+        let seen = painting.seen();
         let first = known[0].or(now.filter(|_| seen >= Seen::Something));
         let next = [first, now.filter(|_| seen == Seen::Content)];
         if next != known {
@@ -3880,6 +3889,15 @@ impl Embedder for View {
 
     fn painted(&self) -> [Option<Instant>; 2] {
         self.painted.get()
+    }
+
+    fn shown_content(&self, is_known: &dyn Fn(NodeId, u64) -> bool) -> Option<(Instant, Vec<ShownContent>)> {
+        let now = (Rc::downgrade(&self.frame()), self.layout_number());
+        let before = self.searched.replace(now.clone());
+        if before.0.ptr_eq(&now.0) && before.1 == now.1 {
+            return None;
+        }
+        Some((self.last_painted.get()?, self.find_content(is_known)))
     }
 
     fn has_loads(&self) -> bool {

@@ -1251,6 +1251,10 @@ impl World {
             }
             self.queue_for(Some(&window), Vec::new(), move |cx, _| {
                 crate::animations::transition::visibility_changed(cx);
+                if !visible {
+                    // No frame shows what these did.
+                    crate::performance::events::finish(cx);
+                }
                 crate::dom::events::fire_at(cx, document, "visibilitychange", true, false);
                 if visible {
                     let window = cx.window();
@@ -1370,6 +1374,13 @@ impl World {
             window.view.show_first();
             if window.timeline.has_new_paint(window) {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::painted);
+            }
+            // Nothing is larger before there is anything.
+            if !window.timeline.largest.is_over() && window.view.painted()[1].is_some() {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::largest::look);
+            }
+            if window.timeline.interactions.is_waiting() {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::events::finish);
             }
         }
     }

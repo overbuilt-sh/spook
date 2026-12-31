@@ -666,6 +666,16 @@ fn clip_to_ancestors(
     root.is_none().then_some(rect)
 }
 
+/// What shows of a part of an element in the window that it is in.
+pub fn shown_part(cx: &Cx, node: NodeId, rect: Rect) -> Option<Rect> {
+    let window = cx.world.window_for(node)?;
+    let clips = cx.view_of(node).layout_style(node).is_some_and(|style| style.clips_overflow())
+        && !crate::window::scrolls_page(cx, node)
+        && crate::html::html_name(cx, node) != "body";
+    let rect = if clips { shared(rect, clip_box(cx, node))? } else { rect };
+    shared(clip_to_ancestors(cx, node, None, rect, None)?, viewport_of(&window))
+}
+
 /// The window that an element is in and those around it, up to the page's own.
 fn windows_around(cx: &Cx, node: NodeId) -> Vec<Rc<Window>> {
     let around = |window: &Rc<Window>| cx.world.window_for(window.navigable.container?);

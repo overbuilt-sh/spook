@@ -2677,6 +2677,101 @@ fn pages_know_when_they_were_first_seen() {
 }
 
 #[test]
+fn pages_know_how_long_they_took_to_answer() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><body style='margin: 0'><label id=l for=c style='display: block; height: 50px'>a</label>
+        <input id=c type=checkbox><script>
+        const busy = time => { const end = performance.now() + time; while (performance.now() < end); };
+        l.onpointerdown = () => busy(120); l.onclick = () => busy(20); onkeydown = () => busy(1);
+        const log = [], late = [], seen = [];
+        const watch = (list, options) => new PerformanceObserver(all => list.push(...all.getEntries())).observe(options);
+        watch(log, { type: 'event', durationThreshold: 0 });
+        const of = name => log.filter(entry => entry.name === name);
+        document.body.click();</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("performance.eventCounts.get('click') + log.length").unwrap(), "0");
+    page.mouse_moved(10.0, 10.0, Default::default());
+    page.mouse_pressed(10.0, 10.0, 0, Default::default());
+    page.mouse_released(10.0, 10.0, 0, Default::default());
+    page.wait();
+    let all = page.evaluate(
+        "[down] = of('pointerdown'); [clicked] = of('click'); [first] = performance.getEntriesByType('first-input');
+        watch(late, { type: 'event', buffered: true });
+        [down.target === l, down.duration >= 104, down.duration % 8, down.cancelable,
+            down.processingStart >= down.startTime, down.processingEnd - down.processingStart >= 119,
+            down.interactionId > 0, clicked.interactionId === down.interactionId, clicked.target.id,
+            first.name, first.interactionId === down.interactionId, first.duration === down.duration,
+            'target' in down.toJSON(), down.toJSON().interactionId === down.interactionId,
+            performance.getEntriesByType('event').length, performance.interactionCount,
+            performance.eventCounts.size, performance.eventCounts.get('click'), performance.eventCounts.has('scroll'),
+            new Map(performance.eventCounts).get('pointerdown')].join()",
+    );
+    let expected = "true,true,0,true,true,true,true,true,l,pointerdown,true,true,false,true,0,1,36,2,false,1";
+    assert_eq!(all.unwrap(), expected);
+    // What was quick is not kept.
+    page.key_pressed(&spook_engine::Key { key: "a".into(), ..Default::default() });
+    page.wait();
+    let all = page.evaluate(
+        "l.remove();
+        [late.some(entry => entry.name === 'pointerdown'), late.every(entry => entry.duration >= 104), performance.eventCounts.get('keydown'), performance.interactionCount, down.target,
+            performance.getEntriesByType('first-input').length].join()",
+    );
+    assert_eq!(all.unwrap(), "true,true,1,2,,1");
+}
+
+#[test]
+fn pages_know_when_the_largest_content_showed() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body, p { margin: 0 } p { font-size: 15px } .big { font-size: 80px; line-height: 1 }
+            .away { position: absolute; width: 1px; height: 1px; overflow: hidden }</style>
+        <p id=a>text</p><p id=b class=big style='opacity: 0'>big</p>
+        <p class=big style='position: absolute; color: transparent'>big</p>
+        <p class=away>only for those who listen to a page instead of looking at it</p>
+        <script>all = []; new PerformanceObserver(list => all.push(...list.getEntries()))
+            .observe({ type: 'largest-contentful-paint', buffered: true });
+        const picture = (id, width) => {
+            const image = new Image(width);
+            image.id = id;
+            image.src = `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><desc>${'-'.repeat(99)}</desc></svg>`;
+            return image;
+        };</script>",
+        None,
+    );
+    let mut then = |script: &str| {
+        page.evaluate(script).unwrap();
+        for _ in 0..3 {
+            page.wait();
+            page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+        }
+        page.evaluate("all.map(entry => entry.id).join()").unwrap()
+    };
+    assert_eq!(then(""), "a");
+    // What is drawn larger than it is does not count for more.
+    assert_eq!(then("a.after(picture('c', 80))"), "a,c");
+    assert_eq!(then("c.width = 120; a.textContent = 'much more text than before'"), "a,c");
+    assert_eq!(then("b.style.opacity = 1"), "a,c,b");
+    let known = page.evaluate(
+        "[first, second] = all;
+        [first.size > 200, first.element === a, first.url, first.loadTime, first.renderTime === first.startTime,
+            first.startTime === performance.getEntriesByName('first-contentful-paint')[0].startTime,
+            second.size, second.url.length, second.loadTime > 0, 'element' in second.toJSON(),
+            performance.getEntriesByType('largest-contentful-paint').length].join()",
+    );
+    assert_eq!(known.unwrap(), "true,true,,0,true,true,1200,100,true,false,0");
+    // From here on, it could be because of what the user did.
+    page.key_pressed(&spook_engine::Key { key: "a".into(), ..Default::default() });
+    page.evaluate("b.style.fontSize = '10px'; b.after(Object.assign(document.createElement('p'), { id: 'd', className: 'big', textContent: 'bigger' }))").unwrap();
+    page.wait();
+    page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+    page.wait();
+    assert_eq!(page.evaluate("all.map(entry => entry.id).join()").unwrap(), "a,c,b");
+}
+
+#[test]
 fn hidden_pages_know_and_have_no_frames() {
     let mut page = Page::new(100.0, 100.0);
     let html = "<!doctype html><p>text<script>var seen = [], frames = 0;

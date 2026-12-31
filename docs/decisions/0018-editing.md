@@ -20,8 +20,8 @@ What the user writes in `contenteditable` elements and documents with `designMod
 - Backspace and Delete join list items on one line and only move the first line of an item that has more. Scripted
   `delete` keeps their lines apart with a `<br>` and moves whole items, as `editing/data/delete.js` expects. One plan
   (`editing/lists.rs`) gives both the target range and the change, so that events tell of what is deleted.
-- Scripts can join lines that have `contenteditable=false` elements in them, which move along. Backspace and Delete
-  leave such lines apart, but delete such elements if they are selected.
+- Lines that are joined take the `contenteditable=false` elements in them along. What a `beforeinput` listener locks
+  stays where it is, and so does the rest of its line.
 
 The tentative `input-events-get-target-ranges-*` tests contradict themselves or each other here, and we do not follow
 them:

@@ -351,7 +351,7 @@ pub fn invert([a, b, c, d, e, f]: [f32; 6]) -> Option<[f32; 6]> {
 }
 
 /// The smallest upright rectangle around a transformed box.
-fn bounds([a, b, c, d, e, f]: [f32; 6], width: f32, height: f32) -> Rect {
+pub fn bounds([a, b, c, d, e, f]: [f32; 6], width: f32, height: f32) -> Rect {
     let points = [[0.0, 0.0], [width, 0.0], [0.0, height], [width, height]];
     let points = points.map(|[x, y]| [a * x + c * y + e, b * x + d * y + f]);
     let least = |axis: usize| points.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);

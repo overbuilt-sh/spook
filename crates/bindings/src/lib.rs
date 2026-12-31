@@ -45,7 +45,7 @@ pub use embedder::{
     ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Clip, ClipItem, Dialog, NewTab, TextPlace, TextStep, TextUnit};
-pub use embedder::{FontState, Sight, SnapChange};
+pub use embedder::{FontState, ShownContent, Sight, SnapChange};
 pub use html::assist::{Assist, assist};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
@@ -540,6 +540,9 @@ const MAIN: &[&Interface] = &[
     &performance::entries::PAINT,
     &performance::entries::SERVER_TIMING,
     &performance::entries::TIMING,
+    &performance::events::TIMING,
+    &performance::largest::PAINT,
+    &performance::events::COUNTS,
     &performance::observer::OBSERVER,
     &performance::observer::LIST,
     &wasm::MODULE,
