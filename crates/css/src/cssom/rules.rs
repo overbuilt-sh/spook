@@ -1207,7 +1207,7 @@ pub fn write_declarations(list: &[DeclarationText]) -> String {
     let one = |d: &DeclarationText| {
         format!("{}: {}{};", d.name, d.value, if d.important { " !important" } else { "" })
     };
-    list.iter().map(one).collect::<Vec<_>>().join(" ")
+    super::parts::join(list).iter().map(one).collect::<Vec<_>>().join(" ")
 }
 
 /// Puts a rule together from its parts. `rules` has the texts of those in it.

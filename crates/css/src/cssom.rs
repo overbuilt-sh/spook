@@ -19,7 +19,9 @@ mod transforms;
 
 pub(crate) use calculation::simplify as simplify_sums;
 pub use motion::easing as easing_text;
-pub use parts::{find_sided, join_sides, join_values, part_names, remove_declaration, side_names};
+pub use parts::{
+    declared_names, find_sided, join_sides, join_values, part_names, remove_declaration, side_names,
+};
 pub(crate) use rules::declared_namespaces;
 pub use rules::{
     FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text,
@@ -100,9 +102,20 @@ pub struct DeclarationText {
     pub important: bool,
 }
 
+thread_local! {
+    static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many texts with declarations scripts have had read so far. Tests use this
+/// to see that changing one property does not read all of a style again.
+pub fn declaration_reads() -> u64 {
+    READS.get()
+}
+
 /// The valid declarations in a `style` attribute. The last one for a property
 /// counts.
 pub fn declaration_texts(css: &str) -> Vec<DeclarationText> {
+    READS.set(READS.get() + 1);
     declarations_in(Cursor::new(&tokenize(css)))
 }
 

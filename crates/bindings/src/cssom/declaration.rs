@@ -6,8 +6,8 @@ use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
-    DeclarationText, current_name, declaration_texts, find_sided, function_value_text, is_property,
-    part_names, remove_declaration, value_text, write_declarations,
+    DeclarationText, current_name, declaration_texts, declared_names, find_sided, function_value_text,
+    is_property, remove_declaration, value_text, write_declarations,
 };
 use spook_dom::NodeId;
 use spook_js::{FastMap, Flags, HostClass, JsResult, JsString, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -392,12 +392,7 @@ impl Declaration {
 
     fn names(&self, cx: &Cx) -> Vec<String> {
         if self.computed.is_none() {
-            let names = self.list(cx);
-            let names = names.iter().flat_map(|d| match part_names(&d.name) {
-                Some(sides) => sides,
-                None => vec![d.name.clone()],
-            });
-            return names.collect();
+            return declared_names(&self.list(cx));
         }
         let Some(node) = self.node(cx).filter(|_| !self.is_of_nothing()) else { return Vec::new() };
         if cx.view_of(node).computed_value(node, None, "display").is_none() {
@@ -505,12 +500,28 @@ impl Declaration {
             let text = write_declarations(list);
             mutation::set_attr(cx, node, "style", &text);
             // Custom properties can have values that read differently in a list.
-            if !list.iter().any(|known| known.name.starts_with("--")) {
+            if list.iter().all(|known| !known.name.starts_with("--") || is_simple(known)) {
                 *self.read.borrow_mut() = (text, list.into());
             }
             cx.world.is_styling.set(outer);
         }
     }
+}
+
+/// Whether a custom property is the same when it is read again.
+fn is_simple(known: &DeclarationText) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let mut depth = 0;
+    let is_balanced = known.value.chars().all(|c| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth >= 0 && (is_word(c) || matches!(c, '(' | ')' | ' ' | ',' | '.' | '%' | '#' | '+'))
+    });
+    let is_trimmed = !known.value.is_empty() && known.value.trim().len() == known.value.len();
+    is_balanced && depth == 0 && is_trimmed && known.name.chars().all(is_word)
 }
 
 /// What the `style` attribute of an element says about a property.

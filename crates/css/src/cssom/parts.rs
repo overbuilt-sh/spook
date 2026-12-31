@@ -6,6 +6,7 @@ use crate::corners;
 use crate::values::columns::gaps;
 use crate::values::inline::write as inline;
 use crate::values::{WIDE_KEYWORDS, position_try, route};
+use std::borrow::Cow;
 
 /// The properties that a shorthand for sides sets, in the order of its values:
 /// all four sides, or the start and the end in one direction.
@@ -158,6 +159,29 @@ fn leaves(name: &str) -> Vec<String> {
     let parts = |owner: String| ["width", "style", "color"].map(|part| format!("{owner}-{part}"));
     let pictures = border_image::PARTS.iter().filter(|_| name == "border").map(|part| (*part).to_owned());
     owners.into_iter().flat_map(parts).chain(pictures).collect()
+}
+
+/// The names of all properties that are set, each once.
+pub fn declared_names(list: &[DeclarationText]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::with_capacity(list.len());
+    for d in list {
+        let own = match d.name.as_str() {
+            "background" => {
+                let layers = layers::BACKGROUND.iter().filter(|part| **part != "background-position");
+                let axes = ["background-position-x", "background-position-y"];
+                layers.chain(&axes).map(|part| (*part).to_owned()).collect()
+            }
+            name => leaves(name),
+        };
+        names.extend(own);
+    }
+    if names.len() > list.len() {
+        let mut seen = std::collections::HashSet::new();
+        let is_new: Vec<bool> = names.iter().map(|name| seen.insert(name.clone())).collect();
+        let mut is_new = is_new.into_iter();
+        names.retain(|_| is_new.next() == Some(true));
+    }
+    names
 }
 
 /// Removes a property, and all that it stands for. What is left of a shorthand
@@ -357,11 +381,13 @@ fn is_other_kind(name: &str, other: &str) -> bool {
     one.0 == other.0 && one.1 != other.1
 }
 
-/// Leaves one declaration for each side, and writes all sides as one if they
-/// can be: <https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block>
+/// Leaves one declaration for each side. They stay apart, as scripts can ask
+/// for the order in which they were set.
 pub fn settle_sides(list: &mut Vec<DeclarationText>) {
     for (name, sides) in SIDED {
-        settle(list, name, sides);
+        if list.len() > 1 && list.iter().any(|d| d.name == *name) {
+            settle(list, name, sides);
+        }
     }
 }
 
@@ -373,63 +399,109 @@ fn settle(list: &mut Vec<DeclarationText>, name: &str, sides: &[&str]) {
     let mut set: Vec<Option<(usize, DeclarationText)>> = vec![None; sides.len()];
     for (at, d) in list.iter().enumerate().filter(|(_, d)| is_own(d)) {
         for (side, known) in sides.iter().zip(&mut set) {
-            let value = match d.name == name {
-                true => match d.value_of(side) {
-                    // With variables nobody knows yet.
-                    Some(part) if part.value.is_empty() => return,
+            let part = match d.name == name {
+                // With variables nobody knows yet.
+                true => match d.part(side) {
+                    Some(part) => part,
                     None => return,
-                    Some(part) => part.value,
                 },
-                false if d.name == *side => d.value.clone(),
+                false if d.name == *side => d.clone(),
                 false => continue,
             };
             if known.as_ref().is_none_or(|(_, known)| d.important || !known.important) {
-                *known =
-                    Some((at, DeclarationText { name: (*side).to_owned(), value, important: d.important }));
+                *known = Some((at, part));
             }
         }
     }
-    let joined = join_all(&set, name).filter(|(from, to, _)| {
-        !list[*from..=*to].iter().any(|d| !is_own(d) && is_other_kind(name, &d.name))
-    });
-    let mut settled = Vec::with_capacity(list.len());
+    let mut settled = Vec::with_capacity(list.len() + sides.len());
     for (at, d) in std::mem::take(list).into_iter().enumerate() {
-        match &joined {
-            Some((from, _, whole)) if *from == at => settled.push(whole.clone()),
-            _ if !is_own(&d) => settled.push(d),
-            Some(_) => {}
-            None => settled.extend(
-                set.iter()
-                    .flatten()
-                    .filter(|(from, _)| *from == at)
-                    .map(|(_, declaration)| declaration.clone()),
-            ),
+        let is_all_there_is = || set.iter().all(|side| side.as_ref().is_some_and(|(from, _)| *from == at));
+        if !is_own(&d) || is_all_there_is() {
+            settled.push(d);
+        } else {
+            settled.extend(set.iter().flatten().filter(|(from, _)| *from == at).map(|(_, d)| d.clone()));
         }
     }
     *list = settled;
 }
 
-/// The value for all sides, and between which declarations it was set.
-fn join_all(set: &[Option<(usize, DeclarationText)>], name: &str) -> Option<(usize, usize, DeclarationText)> {
-    let all: Vec<_> = set.iter().map(Option::as_ref).collect::<Option<_>>()?;
-    let (_, first) = all.first()?;
-    if all.iter().any(|(_, d)| d.important != first.important) {
-        return None;
+/// Sets one of these sides, or all of them. Those that are there already keep
+/// their places: <https://drafts.csswg.org/cssom/#set-a-css-declaration>
+fn set_sides(new: DeclarationText, list: &mut Vec<DeclarationText>, name: &str, sides: &[&str]) {
+    let apart = |d: &DeclarationText| sides.iter().map(|side| d.part(side)).collect::<Option<Vec<_>>>();
+    let whole = list.iter().position(|d| d.name == name);
+    if new.name != name {
+        if let Some(at) = whole
+            && let Some(parts) = apart(&list[at])
+        {
+            list.splice(at..=at, parts);
+        }
+        return new.set_one(list);
     }
-    let value = if all.iter().all(|(_, d)| d.value == first.value) {
-        first.value.clone()
-    } else if all.iter().all(|(_, d)| d.is_plain()) {
-        join_sides(all.iter().map(|(_, d)| d.value.clone()).collect())
-    } else {
-        return None;
+    let is_own = |d: &DeclarationText| d.name == name || sides.contains(&&*d.name);
+    let Some(first) = list.iter().position(is_own) else { return list.push(new) };
+    if whole.is_none()
+        && let Some(parts) = apart(&new)
+    {
+        return parts.into_iter().for_each(|part| part.set_one(list));
+    }
+    let is_late = list[first..].iter().any(|d| is_other_kind(name, &d.name));
+    list.retain(|d| !is_own(d));
+    list.insert(if is_late { list.len() } else { first }, new);
+}
+
+/// The other shorthands that are written if all their parts are there, with the
+/// largest first.
+static JOINED: &[(&str, &[&str])] = &[
+    ("border-width", &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]),
+    ("border-style", &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"]),
+    ("border-color", &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]),
+    ("border-radius", &CORNERS),
+    ("outline", &OUTLINE),
+    ("flex", &flexes::PARTS),
+    ("flex-flow", &flexes::FLOW_PARTS),
+    ("gap", &["row-gap", "column-gap"]),
+    ("place-content", &["align-content", "justify-content"]),
+    ("place-items", &["align-items", "justify-items"]),
+    ("place-self", &["align-self", "justify-self"]),
+];
+
+/// The declarations as they are written, with shorthands for those that can be
+/// one: <https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block>
+pub fn join(list: &[DeclarationText]) -> Cow<'_, [DeclarationText]> {
+    let mut joined = Cow::Borrowed(list);
+    for (name, parts) in SIDED.iter().chain(JOINED) {
+        if let Some((at, whole)) = join_one(&joined, name, parts) {
+            let list = joined.to_mut();
+            // The first part is where it goes, and the others are after that.
+            list[at] = whole;
+            list.retain(|d| !parts.contains(&&*d.name));
+        }
+    }
+    joined
+}
+
+/// The shorthand for these parts, and where the first one is.
+fn join_one(list: &[DeclarationText], name: &str, parts: &[&str]) -> Option<(usize, DeclarationText)> {
+    // Most lists have none of these.
+    let find = |part: &&str| list.iter().position(|d| d.name == *part);
+    let places: Vec<usize> = parts.iter().map(find).collect::<Option<_>>()?;
+    let (from, to) = (*places.iter().min()?, *places.iter().max()?);
+    let is_between = |d: &DeclarationText| {
+        !parts.contains(&&*d.name)
+            && (is_other_kind(name, &d.name) || d.name == name || parts.iter().any(|part| d.sets(part)))
     };
-    // This also leaves out values that are not known yet.
-    if value.contains("var(") || value_text(name, &value).is_none() {
+    if list[from..=to].iter().any(is_between) {
         return None;
     }
-    let from = all.iter().map(|(at, _)| *at).min()?;
-    let to = all.iter().map(|(at, _)| *at).max()?;
-    Some((from, to, DeclarationText { name: name.to_owned(), value, important: first.important }))
+    let all: Vec<DeclarationText> = places.iter().map(|at| list[*at].clone()).collect();
+    if all.iter().any(|d| d.important != all[0].important) {
+        return None;
+    }
+    let whole = find_sided(&all, name)?;
+    let is_known = !whole.value.is_empty() && !whole.value.contains("var(");
+    let is_valid = is_known && value_text(name, &whole.value).is_some();
+    is_valid.then(|| (from, DeclarationText { name: name.to_owned(), ..whole }))
 }
 
 /// Writes both parts of these as one, if there is a value for that:
@@ -636,25 +708,9 @@ impl DeclarationText {
             list.push(self);
             return;
         }
-        // What is set last counts, so it has to come after those that it could
-        // override in some writing mode.
-        if let Some(at) = list.iter().position(|d| d.name == self.name)
-            && list[at..].iter().any(|d| is_other_kind(&self.name, &d.name))
-        {
-            list.remove(at);
-        }
         let sided = SIDED.iter().find(|(whole, sides)| *whole == self.name || sides.contains(&&*self.name));
         if let Some((whole, sides)) = sided {
-            if *whole != self.name && list.iter().any(|d| d.name == *whole) {
-                remove_parts(list, &self.name, true);
-            }
-            list.retain(|d| !self.replaces(&d.name));
-            match list.iter_mut().find(|d| d.name == self.name) {
-                Some(known) => *known = self,
-                None => list.push(self),
-            }
-            settle(list, whole, sides);
-            return;
+            return set_sides(self, list, whole, sides);
         }
         // Replacing one axis also replaces an earlier !important value
         // supplied by a shorthand, leaving its other layers intact.
@@ -668,10 +724,46 @@ impl DeclarationText {
         } else {
             list.retain(|d| !self.replaces(&d.name));
         }
-        match list.iter_mut().find(|d| d.name == self.name) {
-            Some(known) => *known = self,
+        // What a script sets counts, also after an important shorthand.
+        if !self.important
+            && let Some(at) = list.iter().rposition(|d| d.important && d.name != "all" && d.sets(&self.name))
+        {
+            match list[at].split_background() {
+                Some(parts) if list[at].name == "background" => _ = list.splice(at..=at, parts),
+                _ => remove_parts(list, &self.name, true),
+            }
+        }
+        self.set_one(list);
+    }
+
+    /// Sets this and nothing that it is a shorthand for. What is set last
+    /// counts, so it goes after all that would override it, also in only some
+    /// writing modes.
+    fn set_one(self, list: &mut Vec<Self>) {
+        match list.iter().position(|d| d.name == self.name) {
+            Some(at)
+                if list[at + 1..]
+                    .iter()
+                    .any(|d| is_other_kind(&self.name, &d.name) || d.sets(&self.name)) =>
+            {
+                list.remove(at);
+                list.push(self);
+            }
+            Some(at) => list[at] = self,
             None => list.push(self),
         }
+    }
+
+    /// Whether this is a shorthand that sets a property.
+    fn sets(&self, name: &str) -> bool {
+        self.name != name && self.value_of(name).is_some()
+    }
+
+    /// The declaration of one property that this shorthand sets, if its value
+    /// is known.
+    fn part(&self, name: &str) -> Option<Self> {
+        let part = self.value_of(name).filter(|part| !part.value.is_empty())?;
+        Some(Self { name: name.to_owned(), ..part })
     }
 
     /// Whether the value can be taken apart as text.
@@ -748,9 +840,10 @@ impl DeclarationText {
         if self.is_whole_of(name) {
             return Some(self.undivided());
         }
-        if let Some((shorthand, side)) = side_of(name)
+        // Most declarations are not about lines, and that is quick to tell.
+        if is_line(&self.name)
             && let Some(part) = ["width", "style", "color"].iter().position(|part| name.ends_with(part))
-            && is_line(&self.name)
+            && let Some((shorthand, side)) = side_of(name)
         {
             // `border-top-width` is in `border-top` and in `border`, and
             // `border-block-start-width` in `border-block-start` and more.
@@ -1204,7 +1297,8 @@ mod tests {
             left("border-top: 1px solid red", "border-top-style"),
             "border-top-width: 1px; border-top-color: red;"
         );
-        assert_eq!(left("border: 1px solid", "border-width").matches("style").count(), 4);
+        let rest = left("border: 1px solid", "border-width");
+        assert!(rest.starts_with("border-style: solid; border-color: currentcolor; border-image-"), "{rest}");
         assert_eq!(left("border-top-color: red; border-top-width: 1px", "border"), "");
         assert_eq!(left("mask: none", "mask-clip").matches("mask-").count(), 7);
         assert_eq!(left("color: red", "margin"), "color: red;");
@@ -1242,6 +1336,34 @@ mod tests {
             crate::write_declarations(&list)
         };
         assert_eq!(set("margin: 1px !important", "margin", "2px"), "margin: 2px;");
+        assert_eq!(set("margin-left: 1px; color: red", "margin", "2px"), "margin: 2px; color: red;");
+        assert_eq!(set("margin: 1px; color: red", "margin", "var(--a)"), "margin: var(--a); color: red;");
+        assert_eq!(set("row-gap: 1px; color: red", "column-gap", "2px"), "gap: 1px 2px; color: red;");
+        assert_eq!(set("background: red !important", "background-color", "lime").matches("lime;").count(), 1);
+        assert_eq!(
+            set("outline: 1px solid !important", "outline-width", "2px").matches("!important").count(),
+            2
+        );
+        let names = |css: &str| declared_names(&declaration_texts(css)).join(",");
+        assert_eq!(
+            names("left: 0; margin: 1px; top: 0; margin-top: 2px"),
+            "left,margin-right,margin-bottom,margin-left,top,margin-top"
+        );
+        assert_eq!(names("border: 1px solid; border-top-color: red").split(',').count(), 17);
+        assert_eq!(names("background: red").split(',').count(), 9);
+        // What is set after a shorthand counts.
+        assert_eq!(
+            set("border-top-color: blue; border: 1px solid red", "border-top-color", "lime"),
+            "border: 1px solid red; border-top-color: lime;"
+        );
+        assert_eq!(
+            write(
+                "border-top-width: 1px; border-left-width: 1px; border-right: 2px solid; \
+                   border-right-width: 1px; border-bottom-width: 1px"
+            ),
+            "border-top-width: 1px; border-left-width: 1px; border-right: 2px solid; \
+             border-right-width: 1px; border-bottom-width: 1px;"
+        );
         assert_eq!(set("inset: 1px; color: red", "left", "2px"), "inset: 1px 1px 1px 2px; color: red;");
         assert_eq!(set("width: 1px; height: 2px", "width", "3px"), "width: 3px; height: 2px;");
         assert_eq!(set("width: 1px; inline-size: 2px", "width", "1px"), "inline-size: 2px; width: 1px;");

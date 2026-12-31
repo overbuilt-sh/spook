@@ -1926,6 +1926,75 @@ fn text_is_shaped_across_the_edges_of_elements() {
 }
 
 #[test]
+fn style_objects_keep_the_order_of_what_scripts_set() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=t></div>", None);
+    let mut run = |script: &str| page.evaluate(&format!("{script}; {STATE}")).unwrap();
+    const STATE: &str = "[Array.from(t.style).join(), t.getAttribute('style'), t.style.inset, \
+                         t.style.getPropertyPriority('inset'), t.style.left].join('|')";
+    assert_eq!(
+        run(
+            "const s = t.style; s.left = '1px'; s.top = '2px'; s.color = 'red'; s.right = '3px'; s.bottom = '4px'"
+        ),
+        "left,top,color,right,bottom|inset: 2px 3px 4px 1px; color: red;|2px 3px 4px 1px||1px"
+    );
+    assert_eq!(
+        run("s.left = '5px'"),
+        "left,top,color,right,bottom|inset: 2px 3px 4px 5px; color: red;|2px 3px 4px 5px||5px"
+    );
+    assert_eq!(
+        run("s.setProperty('left', '5px', 'important')"),
+        "left,top,color,right,bottom|left: 5px !important; top: 2px; color: red; right: 3px; bottom: 4px;|||5px"
+    );
+    assert_eq!(
+        run("s.setProperty('inset', '1px', 'important')"),
+        "left,top,color,right,bottom|inset: 1px !important; color: red;|1px|important|1px"
+    );
+    assert_eq!(
+        run("s.left = ''"),
+        "top,color,right,bottom|top: 1px !important; color: red; right: 1px !important; \
+         bottom: 1px !important;|||"
+    );
+}
+
+#[test]
+fn style_attributes_are_only_written_when_scripts_change_something() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=t style='COLOR:Red ;margin-left:1px;margin:2px'></div>", None);
+    let script = "const seen = new MutationObserver(() => {}), s = t.style, log = [];\
+                  seen.observe(t, {attributes: true, attributeOldValue: true});\
+                  s.color; s.cssText; s.length; s[0]; s.margin; s.getPropertyPriority('color');\
+                  s.color = 'red'; s.margin = '2px'; s.left = ''; s.removeProperty('top'); s.top = 'nonsense';\
+                  log.push(seen.takeRecords().length, t.getAttribute('style'));\
+                  s.marginLeft = '3px';\
+                  log.push(seen.takeRecords().map(r => r.oldValue).join(), t.getAttribute('style'));\
+                  log.join('|')";
+    assert_eq!(
+        page.evaluate(script).unwrap(),
+        "0|COLOR:Red ;margin-left:1px;margin:2px|COLOR:Red ;margin-left:1px;margin:2px|\
+         color: red; margin: 2px 2px 2px 3px;"
+    );
+}
+
+#[test]
+fn changing_one_property_does_not_read_a_long_style_again() {
+    let mut page = Page::new(200.0, 100.0);
+    let own: String = (0..200).map(|i| format!("--own-{i}: calc({i}px + 1%);")).collect();
+    page.load_html(&format!("<div id=t style='{own} margin: 1px; border: 1px solid red'></div>"), None);
+    page.evaluate("t.style.length").unwrap();
+    let before = spook_css::declaration_reads();
+    let script = "for (let i = 0; i < 50; i++) {\
+                      for (const side of ['left', 'top', 'marginLeft']) {\
+                          t.style[side] = i + 'px';\
+                          if (t.style[side] !== i + 'px') throw side;\
+                      }\
+                  }\
+                  t.style.margin";
+    assert_eq!(page.evaluate(script).unwrap(), "1px 1px 1px 49px");
+    assert_eq!(spook_css::declaration_reads(), before);
+}
+
+#[test]
 fn scripts_can_change_the_parts_of_an_element() {
     let mut page = Page::new(200.0, 100.0);
     let html = "<style>#host::part(b){color:lime}</style><div id=host></div>";
