@@ -12,7 +12,7 @@ use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item, contents};
 use crate::turn::change;
 use crate::{Fragment, FragmentContent};
-use spook_css::ruby::{Align, Merge, Overhang, Role};
+use spook_css::ruby::{Align, Merge, Overhang, Position, Role};
 use spook_css::text::{Justify, TextIndent};
 use spook_css::{
     ComputedStyle, Display, LengthPercentage, Overflow, Size, TextAlign, UnicodeBidi, VerticalAlign,
@@ -42,7 +42,8 @@ pub struct Column {
 #[derive(Clone)]
 pub struct Note {
     pub node: Rc<BoxNode>,
-    pub level: usize,
+    /// Whether this goes below the base.
+    pub is_under: bool,
 }
 
 struct Base {
@@ -53,13 +54,21 @@ struct Base {
     is_space: bool,
 }
 
-#[derive(Default)]
 struct Level {
     texts: Vec<Part>,
     /// Whether this has the notes that are in no container.
     is_open: bool,
     /// Whether one note is for all bases.
     spans: bool,
+    /// What the container says, as this does not apply to the notes themselves:
+    /// <https://drafts.csswg.org/css-ruby/#rubypos>
+    position: Position,
+}
+
+impl Level {
+    fn new(position: Position) -> Self {
+        Self { texts: Vec::new(), is_open: false, spans: false, position }
+    }
 }
 
 /// Collects what is in a ruby element.
@@ -109,7 +118,8 @@ impl Builder<'_> {
         match part.role {
             Role::Text => {
                 if !self.levels.last().is_some_and(|level| level.is_open) {
-                    self.levels.push(Level { is_open: true, ..Level::default() });
+                    let position = self.style.text.ruby.position;
+                    self.levels.push(Level { is_open: true, ..Level::new(position) });
                 }
                 self.levels.last_mut().expect("there is one now").texts.push(part);
             }
@@ -160,7 +170,7 @@ impl Builder<'_> {
 
     /// The notes in a container of their own.
     fn container(&mut self, part: Part) -> Level {
-        let mut level = Level::default();
+        let mut level = Level::new(part.style.text.ruby.position);
         let mut loose = Vec::new();
         for item in part.items {
             match item {
@@ -201,14 +211,15 @@ impl Builder<'_> {
         let mut notes: Vec<Vec<Note>> = (0..count).map(|_| Vec::new()).collect();
         let mut wide = Vec::new();
         for (index, level) in levels.into_iter().enumerate() {
+            let is_under = level.position.is_under(index);
             if !level.spans {
                 for (notes, part) in notes.iter_mut().zip(level.texts) {
-                    notes.push(Note { node: self.note(part).into(), level: index });
+                    notes.push(Note { node: self.note(part).into(), is_under });
                 }
             } else {
                 let node = self.joined(level.texts).into();
                 let place = if count == 1 { &mut notes[0] } else { &mut wide };
-                place.push(Note { node, level: index });
+                place.push(Note { node, is_under });
             }
         }
         let around = (!wide.is_empty()).then(|| std::mem::take(&mut self.out));
@@ -525,7 +536,7 @@ impl Layout<'_> {
                 margin.reverse();
             }
             let height = margin[0] + laid.fragment.rect.height + margin[1];
-            let top = if note.node.style.text.ruby.position.is_under(note.level) {
+            let top = if note.is_under {
                 below += height;
                 below - height + margin[0]
             } else {

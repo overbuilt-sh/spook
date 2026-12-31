@@ -3892,6 +3892,17 @@ fn parts_of_ruby_have_no_containment_and_no_transform() {
 }
 
 #[test]
+fn notes_go_where_what_holds_them_says() {
+    let y = |css: &str, note: &str| boxes(css, &format!("<p><ruby>ab{note}</ruby>"), "r")[0][1];
+    let note = "<rt id=r>x</rt>";
+    assert_eq!(y("rt{ruby-position:under}", note), 0.0);
+    assert_eq!(y("ruby{ruby-position:under} rt{ruby-position:over}", note), 20.0);
+    let held = "<rtc><rt id=r>x</rt></rtc>";
+    assert_eq!(y("rtc{ruby-position:under} rt{ruby-position:over}", held), 20.0);
+    assert_eq!(y("ruby{ruby-position:under} rtc{ruby-position:over} rt{ruby-position:under}", held), 0.0);
+}
+
+#[test]
 fn ruby_align_distributes_the_space_that_is_left() {
     let x = |css: &str, note: &str| {
         let html = format!("<p><ruby>\u{3042}\u{3042}\u{3042}\u{3042}<rt>{note}</rt></ruby>");
