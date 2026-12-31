@@ -2022,7 +2022,7 @@ fn rules_can_load_links_as_soon_as_they_show() {
         {"source": "document", "urls": ["/wrong"], "eagerness": "immediate"},
         {"source": "list", "where": {"href_matches": "/wrong"}, "eagerness": "immediate"}]}</script>
         <a href=/a1#part>one</a><a href=/b1>other</a><a href=/wrong>wrong</a><a href=/a2 target=_blank>new</a>
-        <p id=closed style=display:none><a href=/a3>three</a><p id=host><a href=/a4>in no slot</a></p>
+        <p id=shut style=display:none><a href=/a3>three</a><p id=host><a href=/a4>in no slot</a></p>
         <a href=/deep/c1>deep</a><script>
         const add = (href, to = document.body) => {
             const link = document.createElement('a');
@@ -2037,7 +2037,7 @@ fn rules_can_load_links_as_soon_as_they_show() {
     wait_for(&mut page, |_| server.has_seen("/a1"));
     let mut expected = vec!["/", "/a1"];
     let mut check = |page: &mut Page, script: &str, path: Option<&'static str>| {
-        run(page, script);
+        page.evaluate(script).unwrap();
         expected.extend(path);
         page.run_until(Duration::from_secs(5), &mut |_| {
             path.is_some_and(|path| server.has_seen(path)) || path.is_none()
@@ -2046,7 +2046,7 @@ fn rules_can_load_links_as_soon_as_they_show() {
         assert_eq!(*server.seen.lock().unwrap(), expected, "{script}");
     };
     check(&mut page, "", None);
-    check(&mut page, "closed.style.display = 'block'", Some("/a3"));
+    check(&mut page, "shut.style.display = 'block'", Some("/a3"));
     check(&mut page, "add('/a5', inner)", Some("/a5"));
     // The same rules mean others now.
     check(&mut page, "history.pushState('', '', '/deep/')", Some("/deep/c1"));
