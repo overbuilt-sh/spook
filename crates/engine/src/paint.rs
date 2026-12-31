@@ -276,6 +276,7 @@ pub fn paint(
         page_color,
         filled: false,
         outlines: Vec::new(),
+        piece: None,
         drawings: Vec::new(),
         decks,
         fonts,
@@ -441,6 +442,8 @@ struct Painter<'a, 's> {
     filled: bool,
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
+    /// The box that was cut last, and the piece of it that is painted.
+    piece: Option<(*const Fragment, Placed<'a>)>,
     drawings: Vec<Drawing>,
     decks: &'a Decks,
     fonts: &'a Fonts,
@@ -1007,7 +1010,10 @@ impl<'a> Painter<'a, '_> {
     /// Shows what follows only through the letters inside a box.
     fn push_text(&mut self, placed: Placed<'a>) {
         let mut runs = Vec::new();
-        gather_text(placed.fragment, placed.x, placed.y, &mut runs);
+        // A box that is cut has its text in the pieces.
+        let piece = self.piece.filter(|(whole, _)| std::ptr::eq(*whole, placed.fragment));
+        let Placed { fragment, x, y, .. } = piece.map_or(placed, |(_, piece)| piece);
+        gather_text(fragment, x, y, &mut runs);
         self.list.items.push(DisplayItem::PushClipText(runs.into()));
     }
 
@@ -1353,6 +1359,7 @@ impl<'a> Painter<'a, '_> {
                     return;
                 }
                 self.use_link(around.flow);
+                self.piece = Some((std::ptr::from_ref(whole), placed));
                 let beyond = own.map(|is_own| if *is_own { FAR } else { 0.0 });
                 let clip = [
                     rect.x - beyond.left,

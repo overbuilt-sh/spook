@@ -830,6 +830,39 @@ fn backgrounds_can_be_cut_to_the_text() {
     assert_eq!(pixel(&mut page, 60, 60), [255, 255, 255, 255]);
 }
 
+fn pixels_of(html: &str) -> Vec<u8> {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    let mut pixels = vec![0; 200 * 100 * 4];
+    assert!(page.render(&mut pixels, 200, 100, 1.0));
+    pixels
+}
+
+/// Whether two pages look the same, and not empty.
+fn assert_same(one: &str, other: &str) {
+    let (one_pixels, other_pixels) = (pixels_of(one), pixels_of(other));
+    assert!(one_pixels.iter().any(|part| *part != 255), "{one}");
+    let far = one_pixels.iter().zip(&other_pixels).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    assert_eq!(far, 0, "{one} {other}");
+}
+
+#[test]
+fn backgrounds_cut_to_text_have_the_edges_of_text() {
+    let page = |css: &str| {
+        format!("<body style='margin:0;font:23px serif'><div style='{css}'>Some <i>text</i></div>")
+    };
+    let clipped = "color:transparent;background:black;background-clip:text";
+    assert_same(&page(clipped), &page("color:black"));
+    // Each part of a box in columns has its own letters.
+    let columns = |css: &str| {
+        format!(
+            "<body style='margin:0;font:20px/20px serif;columns:2;column-gap:0;column-fill:auto;height:20px;\
+             orphans:1;widows:1'><div style='{css}'>One<br>Two</div>"
+        )
+    };
+    assert_same(&columns(clipped), &columns("color:black"));
+}
+
 #[test]
 fn absurd_values_do_no_harm() {
     let huge = "transform:matrix3d(1,1,1,1,7e40,1,1,1,1,1,1,1,1,1,1,1)";
