@@ -232,7 +232,7 @@ impl SvgProperty {
             Length::Px(px) => LengthPercentage::Px(*px),
             _ => LengthPercentage::ZERO,
         };
-        value(Cursor::new(&tokens), self).map(|value| value.compute(self, |_| Color::BLACK, length))
+        value(Cursor::new(&tokens), self).map(|value| value.compute(self, Color::BLACK, length))
     }
 
     /// Whether this is a number from 0 to 1.
