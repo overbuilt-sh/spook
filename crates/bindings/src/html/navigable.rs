@@ -553,6 +553,15 @@ fn load_now(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, load: FrameLoa
     let FrameLoad { is_new, url, policy } = load;
     let kind = kind_for(cx, navigable);
     if let Some(text) = markup_of(cx, node) {
+        // As for others, only a frame of the same origin hears of this before.
+        if let Some(window) = navigable.window().filter(|window| !is_new && window.origin == parent.origin) {
+            let address = Url::parse("about:srcdoc").expect("this is a valid address");
+            let going = Going::to(address, kind.clone(), false);
+            let goes_on = cx.in_realm(parent.realm, |cx| navigation::may_go(cx, &window, going));
+            if !goes_on || navigable.is_closed.get() {
+                return;
+            }
+        }
         cancel(cx, navigable);
         return show_markup(cx, navigable, text, parent, Coming { kind, ..Coming::default() });
     }

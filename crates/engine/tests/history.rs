@@ -518,6 +518,31 @@ fn forms_that_send_something_to_their_own_address_add_an_entry() {
 }
 
 #[test]
+fn frames_hear_of_new_markup_and_can_refuse_it() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate(
+        "frame.contentWindow.navigation.onnavigate = e => {
+             log.push(e.navigationType, e.canIntercept, e.destination.url, e.destination.sameDocument);
+             if (log.length === 4) e.preventDefault();
+         };
+         frame.srcdoc = '<title>refused</title>'; 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "[...log, frame.contentDocument.title].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "push,false,about:srcdoc,false,/a");
+    page.evaluate("log.length = 4; log.push('again'); frame.srcdoc = '<title>shown</title>'; 0").unwrap();
+    expect(&mut page, "frame.contentDocument.title", "shown");
+    assert_eq!(page.evaluate("log.slice(4).join()").unwrap(), "again,push,false,about:srcdoc,false");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');
