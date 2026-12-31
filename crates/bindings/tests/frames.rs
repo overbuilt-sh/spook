@@ -1317,6 +1317,32 @@ fn opening_a_document_stops_the_script_address_it_waits_for() {
 }
 
 #[test]
+fn frames_made_with_a_script_address_load_once_it_ran() {
+    let addresses =
+        ["'text'", "''", "void parent.log.push('ran')", "1", "new String('x')", "{", "'a%2525' // # ? %0a"];
+    let mut markup = String::from(
+        "<script>var log = [], texts; const read = () => [...frames].map(w => w.document.body.textContent).join('|');
+         onload = () => { log.push('page'); texts = read() }</script>",
+    );
+    for (name, address) in addresses.iter().enumerate() {
+        markup += &format!(
+            "<iframe name=f{name} onload='log.push(this.name)' src=\"javascript:{address}\"></iframe>"
+        );
+    }
+    let mut page = Page::new(&markup, &[]);
+    assert_eq!(page.eval("[log.pop(), log.indexOf('ran') < log.indexOf('f2')].join()"), "page,true");
+    assert_eq!(page.eval("log.sort().join()"), "f0,f1,f2,f3,f4,f5,f6,ran");
+    assert_eq!(page.eval("texts"), "text||||||a%25");
+    // After that, only text is another document.
+    page.run(
+        "log = []; const all = document.querySelectorAll('iframe'); all[0].src = 'javascript:1';
+         all[1].src = `javascript:'new'`; frames[2].location = `javascript:''`",
+    );
+    assert_eq!(page.eval("log.sort().join()"), "f1,f2");
+    assert_eq!(page.eval("read()"), "text|new|||||a%25");
+}
+
+#[test]
 fn documents_that_go_away_are_hidden() {
     let mut page = Page::new("<iframe id=f></iframe>", &[]);
     let log = page.run(
