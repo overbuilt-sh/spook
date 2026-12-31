@@ -111,6 +111,8 @@ pub struct Document {
     /// Each document has at most one inert document for template contents.
     /// An inert document maps to itself, even if its creator has gone away.
     template_documents: HashMap<NodeId, NodeId>,
+    /// The languages of documents that have one of their own.
+    pub(crate) languages: HashMap<NodeId, String>,
     pub(crate) names: Mutex<Names>,
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
@@ -157,6 +159,7 @@ impl Document {
             definitions: HashMap::new(),
             candidates: None,
             template_documents: HashMap::new(),
+            languages: HashMap::new(),
             names: Mutex::default(),
             has_radios: false,
             has_options: false,
@@ -204,6 +207,7 @@ impl Document {
             definitions: self.definitions.clone(),
             candidates: None,
             template_documents: self.template_documents.clone(),
+            languages: self.languages.clone(),
             created: None,
             ..*self
         }
@@ -643,7 +647,7 @@ impl Document {
             && let Some(NodeData::Document(kind)) = self.data_mut(id)
         {
             kind.design = design;
-            self.note_design_mode(id);
+            self.note_whole(id);
         }
     }
 
@@ -1061,6 +1065,7 @@ impl Document {
             }
             if matches!(self.data(id), Some(NodeData::Document(_))) {
                 self.definitions.remove(&id);
+                self.languages.remove(&id);
                 if self.template_documents.remove(&id) == Some(id) {
                     self.template_documents.retain(|_, inert| *inert != id);
                 }

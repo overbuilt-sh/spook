@@ -484,7 +484,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
             document.facts(id).map_or_else(|| document.is_rtl(id), |facts| facts.rtl) == *rtl
         }
         PseudoClass::Lang(ranges) => {
-            let language = language(document, id).unwrap_or_default().to_ascii_lowercase();
+            let language = document.language(id).unwrap_or_default().to_ascii_lowercase();
             ranges.iter().any(|range| speaks(&language, range))
         }
         PseudoClass::Root => is_root(document, id) && document.alone != Some(id),
@@ -716,13 +716,6 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Open => is_one(&["details", "dialog"]) && element.attr("open").is_some(),
         State::Scope => document.scope.get().map_or_else(|| is_root(document, id), |scope| scope == id),
     }
-}
-
-/// The language of an element's text, which is that of the nearest element
-/// that says so: <https://html.spec.whatwg.org/multipage/dom.html#language>
-pub fn language(document: &Document, id: NodeId) -> Option<&str> {
-    let declared = |id: NodeId| document.element(id)?.declared_language();
-    std::iter::once(id).chain(document.ancestors(id)).find_map(declared)
 }
 
 #[test]

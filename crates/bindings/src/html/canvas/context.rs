@@ -459,10 +459,7 @@ fn font_request(cx: &Cx, context: &Context) -> Rc<FontRequest> {
     let language = if *settings.language == *"inherit" {
         let node = styled_element(cx, context);
         let document = cx.world.document.borrow();
-        let declared = |node: NodeId| document.element(node)?.declared_language();
-        let tag =
-            node.and_then(|node| std::iter::once(node).chain(document.ancestors(node)).find_map(declared));
-        tag.map(Language::new).unwrap_or_default()
+        node.and_then(|node| document.language(node)).map(Language::new).unwrap_or_default()
     } else {
         Language::new(&settings.language)
     };

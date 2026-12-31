@@ -1272,6 +1272,7 @@ impl Page {
             referrer,
             last_modified,
             refresh,
+            language,
             network,
             before,
             failure,
@@ -1297,7 +1298,17 @@ impl Page {
         let to = url.clone().filter(is_direct).map(|url| (url, coming.kind.clone()));
         let goal = url.as_ref().and_then(Url::fragment).map(|name| Goal::Fragment(name.to_owned()));
         let mut shown = match content {
-            Content::Static(document, sheets) => {
+            Content::Static(mut document, sheets) => {
+                let root = document.root();
+                if let Some(language) = language {
+                    document.set_default_language(root, &language);
+                }
+                let metas = document.descendants(root).filter(|id| {
+                    document.element(*id).is_some_and(|e| e.is_html("meta") && e.attr("http-equiv").is_some())
+                });
+                for meta in metas.collect::<Vec<_>>() {
+                    document.read_language(meta);
+                }
                 Shown::new(id, View::new(setup, *document, sheets, url, network), goal, coming)
             }
             content @ (Content::Scripted(_) | Content::Arriving(_)) => {
@@ -1310,6 +1321,7 @@ impl Page {
                     encoding,
                     last_modified,
                     refresh,
+                    language,
                     load: navigated.map(Box::new),
                     ..origin(url.as_ref(), policies)
                 };
@@ -2337,6 +2349,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         encoding: Encoding::Utf8,
         last_modified: None,
         refresh: None,
+        language: None,
         serial: 0,
         coming: Coming::default(),
         policies,

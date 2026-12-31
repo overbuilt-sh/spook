@@ -100,22 +100,29 @@ fn direction(rtl: bool) -> Class {
     if rtl { Class::RightToLeft } else { Class::LeftToRight }
 }
 
+/// Whether the first strong character of a paragraph runs from right to left,
+/// if it has any: <https://www.unicode.org/reports/tr9/#P2>
+pub fn first_direction(units: &[Unit]) -> Option<bool> {
+    first_outside(units, &isolates(units))
+}
+
+fn first_outside(units: &[Unit], pairs: &[Option<usize>]) -> Option<bool> {
+    let mut at = 0;
+    while let Some(unit) = units.get(at) {
+        if let Some(rtl) = strong(unit.class) {
+            return Some(rtl);
+        }
+        at = if opens_isolate(unit.class) { pairs[at].unwrap_or(units.len()) } else { at } + 1;
+    }
+    None
+}
+
 /// The level of a paragraph and of everything in it. Odd levels run from right
 /// to left. Without a `base`, the first strong character decides, and
 /// `otherwise` if there is none.
 pub fn levels(units: &[Unit], base: Option<bool>, otherwise: bool) -> (u8, Vec<u8>) {
     let pairs = isolates(units);
-    let base = base.unwrap_or_else(|| {
-        let mut at = 0;
-        while let Some(unit) = units.get(at) {
-            if let Some(rtl) = strong(unit.class) {
-                return rtl;
-            }
-            at = if opens_isolate(unit.class) { pairs[at].unwrap_or(units.len()) } else { at } + 1;
-        }
-        otherwise
-    });
-    let base = u8::from(base);
+    let base = u8::from(base.or_else(|| first_outside(units, &pairs)).unwrap_or(otherwise));
     let (mut levels, mut classes) = explicit(units, &pairs, base);
     for sequence in sequences(units, &pairs, &levels, base) {
         sequence.resolve(units, &mut levels, &mut classes);
@@ -489,6 +496,15 @@ mod tests {
         assert_eq!(show("a (B) c", Some(true)), "c )B( a");
         assert_eq!(show("AB (cd) EF", Some(false)), "BA (cd) FE");
         assert_eq!(show("one TWO ", Some(true)), " OWT one");
+    }
+
+    #[test]
+    fn first_letters_decide() {
+        let first = |text: &str| first_direction(&text.chars().map(Unit::new).collect::<Vec<_>>());
+        assert_eq!(first("...!"), None);
+        assert_eq!(first("1. \u{5d0} a"), Some(true));
+        // Not those in an isolate.
+        assert_eq!(first("\u{2067}\u{5d0}\u{2069} a"), Some(false));
     }
 
     #[test]

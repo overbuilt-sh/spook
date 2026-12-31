@@ -411,6 +411,8 @@ struct Events {
     /// Nodes that were looked at with all around them, for what has the
     /// direction of its text.
     turned: FastSet<NodeId>,
+    /// Hosts with other text.
+    slotted: FastSet<NodeId>,
     selects: Selects,
     /// Those with other children, if that may matter to the styles of these.
     counted: FastSet<NodeId>,
@@ -1072,7 +1074,7 @@ impl Styles {
         let outer = parent.and_then(|parent| document.host(parent).or(Some(parent)));
         let outer = outer.and_then(|outer| self.facts_of(outer));
         let around = outer.map(|outer| outer.around.join(outer.names.iter().collect())).unwrap_or_default();
-        let inherited = || parent.and_then(|parent| self.facts_of(parent)).is_some_and(|facts| facts.rtl);
+        let inherited = || outer.is_some_and(|outer| outer.rtl);
         let tree = match parent {
             Some(parent) if document.element(parent).is_none() => parent,
             Some(parent) => self.facts_of(parent).map_or_else(|| document.root_of(id), |facts| facts.tree),
@@ -1234,7 +1236,7 @@ impl Styles {
                     events.tasks.push((id, Task::Style));
                     result.elements.push(id);
                 }
-                Change::DesignMode(document) => events.whole.push(document),
+                Change::Whole(document) => events.whole.push(document),
                 Change::Slots { host } => events.hosts.push(host),
                 Change::Gone(_) => {}
             }
@@ -1260,6 +1262,7 @@ impl Styles {
         }
         let lost = std::mem::take(&mut self.lost_slots);
         events.hosts.extend(lost.into_iter().filter(|host| self.facts_of(*host).is_some()));
+        self.turn_slots(document, &mut events);
         for nodes in [&mut result.children, &mut result.elements] {
             nodes.sort_unstable();
             nodes.dedup();
@@ -1426,14 +1429,31 @@ impl Styles {
     /// Finds all around a node that have the direction of the first text in
     /// them.
     fn turn_around(&mut self, document: &Document, id: NodeId, events: &mut Events) {
+        // Any text right in a host may be in a slot.
+        events.slotted.extend(document.shadow_root(id).map(|_| id));
         for id in std::iter::once(id).chain(document.ancestors(id)) {
             if !events.turned.insert(id) {
                 break;
             }
-            let Some(element) = document.element(id) else { continue };
-            let dir = element.attr("dir");
-            if element.is_html("bdi") || dir.is_some_and(|dir| dir.eq_ignore_ascii_case("auto")) {
+            let slot = document.slot_of(id);
+            for id in std::iter::once(id).chain(slot).filter(|id| document.follows_text(*id)) {
                 self.turn(document, id, events);
+            }
+        }
+    }
+
+    /// Finds the slots that have the direction of what is in them, where that
+    /// may be something else now.
+    fn turn_slots(&mut self, document: &Document, events: &mut Events) {
+        let mut hosts = std::mem::take(&mut events.slotted);
+        hosts.extend(events.hosts.iter().copied());
+        for root in hosts.into_iter().filter_map(|host| document.shadow_root(host)) {
+            let slots = document.descendants(root).filter(|id| {
+                document.element(*id).is_some_and(|element| element.is_html("slot"))
+                    && document.follows_text(*id)
+            });
+            for slot in slots.collect::<Vec<_>>() {
+                self.turn(document, slot, events);
             }
         }
     }
@@ -1444,7 +1464,8 @@ impl Styles {
         events.places.push((id, Rc::default()));
         for id in document.shadow_including_descendants(id) {
             let Some(element) = document.element(id) else { continue };
-            let inherited = document.parent(id).and_then(|parent| self.facts_of(parent));
+            let around = document.parent(id).map(|parent| Self::shown_in(document, parent));
+            let inherited = around.and_then(|around| self.facts_of(around));
             let inherited = inherited.is_some_and(|facts| facts.rtl);
             let rtl = document.own_direction(id, element).unwrap_or(inherited);
             if let Some(facts) = self.facts.get_mut(id.index()).and_then(Option::as_mut) {

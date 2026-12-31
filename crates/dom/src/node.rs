@@ -282,7 +282,9 @@ impl Element {
         for attribute in &self.attributes {
             match attribute.namespace.as_deref() {
                 Some(Namespace::XML) if attribute.local_name() == "lang" => return Some(&attribute.value),
-                None if attribute.name == "lang" => {
+                None if attribute.name == "lang"
+                    && matches!(self.namespace, Namespace::Html | Namespace::Svg) =>
+                {
                     html = Some(attribute.value.as_str());
                 }
                 _ => {}

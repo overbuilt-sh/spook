@@ -328,6 +328,8 @@ pub struct Origin {
     pub last_modified: Option<String>,
     /// What a header says about going elsewhere.
     pub refresh: Option<String>,
+    /// The language that a header names.
+    pub language: Option<String>,
     /// See [`crate::next_serial`].
     pub serial: u64,
     pub coming: Coming,
@@ -489,6 +491,9 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     *info.referrer.borrow_mut() = origin.referrer;
     info.encoding.set(origin.encoding);
     *info.content_type.borrow_mut() = origin.content_type;
+    if let Some(language) = origin.language {
+        world.document.borrow_mut().set_default_language(document, &language);
+    }
     if let Some(time) = origin.last_modified {
         *info.last_modified.borrow_mut() = time;
     }

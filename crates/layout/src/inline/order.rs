@@ -122,7 +122,7 @@ enum Place {
 struct Paragraph {
     /// `None` if the text decides.
     base: Option<bool>,
-    /// The direction of the last one, for text without any letters.
+    /// The direction of the last one, for lines without any letters.
     last: bool,
     units: Vec<Unit>,
     places: Vec<Place>,
@@ -141,8 +141,13 @@ impl Paragraph {
         if self.units.is_empty() {
             return;
         }
-        let (base, levels) = bidi::levels(&self.units, self.base, self.last);
-        self.last = base == 1;
+        // Text without any letters is put in order from left to right, also on
+        // a line that goes along with the one before:
+        // <https://drafts.csswg.org/css-text/#bidi-linebox>
+        let found = self.base.or_else(|| bidi::first_direction(&self.units));
+        let (_, levels) = bidi::levels(&self.units, Some(found.unwrap_or(false)), false);
+        self.last = found.unwrap_or(self.last);
+        let base = u8::from(self.last);
         for (place, level) in self.places.iter().zip(levels) {
             match place {
                 Place::Text(at, length) => {

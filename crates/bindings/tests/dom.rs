@@ -2459,3 +2459,26 @@ fn document_all_acts_as_if_it_were_undefined() {
             all('none'), all[0].localName, all instanceof HTMLAllCollection)";
     assert_eq!(page.run(source), "undefined true true false true a 2 null html true");
 }
+
+#[test]
+fn directions_and_languages_cross_shadow_trees() {
+    let mut page = Page::new(
+        "<!doctype html><meta http-equiv=content-language content=nl><body>
+         <div id=host><span id=text>\u{5d0}</span></div>",
+        &[],
+    );
+    let result = page.run(
+        "const root = host.attachShadow({mode: 'open'}), log = [];
+         root.innerHTML = '<slot id=slot dir=auto>a</slot><p dir=auto><slot name=x>\u{5d0}</slot></p><b></b>';
+         const slot = root.querySelector('slot'), p = root.querySelector('p'), b = root.querySelector('b');
+         const rtl = (...all) => log.push(all.map(e => +e.matches(':dir(rtl)')).join(''));
+         rtl(slot, p, b, text);
+         text.textContent = 'a'; rtl(slot, p, b, text);
+         host.dir = 'rtl'; rtl(slot, p, b, text);
+         text.remove(); rtl(slot, p, b);
+         log.push(b.matches(':lang(nl)'));
+         host.lang = 'tr'; log.push(b.matches(':lang(tr)'), document.body.matches(':lang(nl)'));
+         console.log(log.join())",
+    );
+    assert_eq!(result, "1000,0000,0111,011,true,true,true");
+}

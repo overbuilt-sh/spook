@@ -299,6 +299,7 @@ impl Page {
             encoding: spook_encoding::Encoding::Utf8,
             last_modified: None,
             refresh: None,
+            language: None,
             serial: spook_bindings::next_serial(),
             coming: spook_bindings::Coming::default(),
             client: None,

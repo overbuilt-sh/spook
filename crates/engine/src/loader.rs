@@ -31,6 +31,8 @@ pub struct Loaded {
     pub last_modified: Option<String>,
     /// What a header says about going elsewhere.
     pub refresh: Option<String>,
+    /// The language that a header names.
+    pub language: Option<String>,
     pub network: Network,
     /// The answers that led here.
     pub before: Vec<(Url, Vec<(String, String)>)>,
@@ -203,6 +205,7 @@ fn describe(loaded: Loaded, response: &Response, navigated: Navigated) -> Loaded
         navigated: has_server.then_some(navigated),
         referrer: response.referrer.as_ref().map(ToString::to_string).unwrap_or_default(),
         last_modified: response.header("last-modified").map(str::to_owned),
+        language: response.header("content-language").map(str::to_owned),
         before: response.before.clone(),
         realm: realm(response),
         ..loaded
@@ -357,6 +360,7 @@ fn stream(
                 referrer: String::new(),
                 last_modified: None,
                 refresh: refresh.clone(),
+                language: None,
                 network: network.clone(),
                 before: Vec::new(),
                 failure: None,
@@ -452,6 +456,7 @@ fn finish(
         referrer,
         last_modified,
         refresh,
+        language: None,
         network,
         before,
         failure,

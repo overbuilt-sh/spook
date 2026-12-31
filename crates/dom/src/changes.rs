@@ -29,8 +29,9 @@ pub enum Change {
         next: Option<NodeId>,
     },
     TopLayer(NodeId),
-    /// The document itself started or stopped being editable.
-    DesignMode(NodeId),
+    /// The document itself started or stopped being editable, or has another
+    /// language.
+    Whole(NodeId),
     /// Something else is in the slots of a shadow tree, given by its host.
     Slots {
         host: NodeId,
@@ -151,7 +152,8 @@ impl Document {
         }
     }
 
-    pub(crate) fn note_design_mode(&self, document: NodeId) {
-        self.note(document, || Change::DesignMode(document));
+    /// Everything in a document may look different.
+    pub(crate) fn note_whole(&self, document: NodeId) {
+        self.note(document, || Change::Whole(document));
     }
 }
