@@ -131,6 +131,17 @@ impl Server {
     fn has_seen(&self, path: &str) -> bool {
         self.seen.lock().unwrap().iter().any(|seen| seen == path)
     }
+
+    /// Waits for requests while the page's own thread does nothing, so that it
+    /// cannot be the one that asks.
+    #[track_caller]
+    fn wait_for_early(&self, paths: &[&str]) {
+        let start = std::time::Instant::now();
+        while !paths.iter().all(|path| self.has_seen(path)) {
+            assert!(start.elapsed() < Duration::from_secs(5), "only {:?}", self.seen.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 fn run(page: &mut Page, script: &str) -> String {
@@ -1896,9 +1907,9 @@ fn what_a_style_imports_is_asked_for_ahead_of_scripts() {
     send("<!doctype html><script src=/slow.js></script><script>self.ended = true</script>");
     send("<style type=text/less>@import '/less.css';</style><style>p {} @import '/late.css';</style>");
     send("<template><style>@import '/template.css';</style></template><style>@import url(/hal");
-    wait_for(&mut page, |_| server.has_seen("/slow.js"));
+    server.wait_for_early(&["/slow.js"]);
     send("f.css); @import '/other.css' print;</style><p>");
-    wait_for(&mut page, |_| server.has_seen("/half.css") && server.has_seen("/other.css"));
+    server.wait_for_early(&["/half.css", "/other.css"]);
     assert_eq!(run(&mut page, "String(self.ended)"), "undefined");
     send("");
     wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
