@@ -85,6 +85,11 @@ fn may_guess(response: &Response, around: Option<Encoding>) -> bool {
     around.is_none() && matches!(response.mime_type().as_str(), "" | "text/html" | "text/plain")
 }
 
+/// The last part of the name of its host, which can hint at a language.
+fn domain_of(response: &Response) -> Option<&str> {
+    response.url.domain()?.rsplit('.').next()
+}
+
 /// Whether there is a character from which to guess, and not only the start of the
 /// first one that is not ASCII. The rest of that comes with the next piece.
 fn can_tell(bytes: &[u8]) -> bool {
@@ -106,7 +111,7 @@ pub(super) fn encoding_of(response: &Response, around: Option<Encoding>) -> Enco
         if is_utf8() {
             Encoding::Utf8
         } else if may_guess(response, around) {
-            spook_encoding::guess(&response.body)
+            spook_encoding::guess(&response.body, domain_of(response))
         } else {
             around.unwrap_or(Encoding::WINDOWS_1252)
         }
@@ -151,6 +156,7 @@ pub struct Decoding {
     /// Whether the first text that is not ASCII, which is the same in all that
     /// can be meant, still has to tell the encoding.
     is_open: bool,
+    domain: Option<String>,
     /// The start of a character that is not enough to tell.
     held: Vec<u8>,
 }
@@ -173,6 +179,7 @@ impl Decoding {
             decoder: Decoder::new(encoding, false),
             searched: (!is_told).then(Vec::new),
             is_open,
+            domain: domain_of(response).filter(|_| is_open).map(str::to_owned),
             held: Vec::new(),
         }
     }
@@ -209,7 +216,7 @@ impl Decoding {
         if let Some(start) = start.filter(|_| self.is_open) {
             if is_last || can_tell(bytes) {
                 self.is_open = false;
-                self.encoding = spook_encoding::guess(bytes);
+                self.encoding = spook_encoding::guess(bytes, self.domain.as_deref());
                 self.decoder = Decoder::new(self.encoding, false);
             } else {
                 self.held = bytes[start..].to_vec();
