@@ -316,6 +316,27 @@ fn pages_hear_what_comes_under_a_mouse_that_rests() {
 }
 
 #[test]
+fn pages_without_a_doctype_can_leave_out_units() {
+    const BODY: &str = "<link rel=stylesheet href=a.css><style>
+        #a { width: 100; color: ffcc00; line-height: 2 } @media (max-width: 1) { #a { color: red } }</style>
+        <p id=a>a</p><p id=b style='height: 20; background-color: 123'>b</p>";
+    let page = Vec::leak(vec![
+        ("/", HTML, BODY),
+        ("/strict", HTML, &*String::leak(format!("<!doctype html>{BODY}"))),
+        ("/a.css", "text/css", "#a { padding-left: 3; outline: 1 solid }"),
+    ]);
+    let url = serve(page);
+    let state = "const s = getComputedStyle(a); b.style.width = '7'; b.style.color = 'abc';
+        [s.width, s.color, s.paddingLeft, s.outlineStyle, document.styleSheets[1].cssRules[0].style.width,
+         b.style.cssText, CSS.supports('width', '1')].join('|')";
+    let lax = "100px|rgb(255, 204, 0)|3px|none|100px|\
+        height: 20px; background-color: rgb(0, 1, 35); width: 7px; color: rgb(170, 187, 204);|false";
+    assert_eq!(load(url.clone()).evaluate(state).as_deref(), Ok(lax));
+    let strict = load(url.join("/strict").unwrap()).evaluate(state).unwrap();
+    assert!(strict.ends_with("|rgb(0, 0, 0)|0px|none|||false"), "{strict}");
+}
+
+#[test]
 fn pages_hear_of_what_others_store() {
     let url = serve(&[("/", HTML, "page")]);
     let mut first = load(url.clone());

@@ -7,9 +7,9 @@ use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
     DeclarationText, current_name, declaration_texts, find_sided, function_value_text, is_property,
-    part_names, remove_declaration, value_text, write_declarations,
+    part_names, remove_declaration, value_text, value_without_quirks, without_quirks, write_declarations,
 };
-use spook_dom::NodeId;
+use spook_dom::{Document, Mode, NodeId};
 use spook_js::{FastMap, Flags, HostClass, JsResult, JsString, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -399,7 +399,8 @@ impl Declaration {
         let text = document.element(node).and_then(|element| element.style_attribute()).unwrap_or("");
         let mut read = self.read.borrow_mut();
         if read.0 != text {
-            *read = (text.to_owned(), declaration_texts(text).into());
+            let css = if is_quirky(&document, node) { without_quirks(text) } else { text.into() };
+            *read = (text.to_owned(), declaration_texts(&css).into());
         }
         read.1.clone()
     }
@@ -489,10 +490,12 @@ impl Declaration {
             remove_declaration(&mut list, name);
         } else {
             let is_function = cx.state_of::<RuleObject>(self.element).is_some_and(|rule| rule.is_function());
+            let is_lax = self.node(cx).is_some_and(|node| is_quirky(&cx.world.document.borrow(), node));
             let value = match is_function {
                 // Nothing in there can be important.
                 true if important => None,
                 true => function_value_text(name, value),
+                false if is_lax => value_text(name, &value_without_quirks(name, value)),
                 false => value_text(name, value),
             };
             let Some(value) = value else { return Ok(()) };
@@ -522,10 +525,18 @@ impl Declaration {
     }
 }
 
+/// Whether the document of an element is in quirks mode, where styles can leave
+/// out some units.
+fn is_quirky(document: &Document, node: NodeId) -> bool {
+    document.kind(node).mode == Mode::Quirks
+}
+
 /// What the `style` attribute of an element says about a property.
 pub fn inline_value(cx: &Cx, element: NodeId, property: &str) -> Option<String> {
     let document = cx.world.document.borrow();
-    let list = declaration_texts(document.element(element)?.style_attribute()?);
+    let text = document.element(element)?.style_attribute()?;
+    let css = if is_quirky(&document, element) { without_quirks(text) } else { text.into() };
+    let list = declaration_texts(&css);
     find(&list, property).map(|known| known.value)
 }
 
@@ -594,6 +605,12 @@ pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
                 }
                 let list = match cx.state_of::<RuleObject>(state.element) {
                     Some(rule) => rule.read(&text),
+                    None if state
+                        .node(cx)
+                        .is_some_and(|node| is_quirky(&cx.world.document.borrow(), node)) =>
+                    {
+                        declaration_texts(&without_quirks(&text))
+                    }
                     None => declaration_texts(&text),
                 };
                 state.write(cx, &list);

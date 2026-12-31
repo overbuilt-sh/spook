@@ -40,6 +40,7 @@ pub use selectors::{
 pub use source_set::{SourceChoice, choose_source, choose_source_with_width, is_picture_type};
 pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
+    value_without_quirks, without_quirks,
 };
 pub use typed::{
     Base, ColorChannel, ColorExpr, MathExpr, NumericType, TransformExpr, UnparsedPart, canonical, convert,

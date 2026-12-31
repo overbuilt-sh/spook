@@ -5,6 +5,7 @@ mod import;
 mod media;
 mod navigation;
 mod parser;
+mod quirks;
 mod tokenizer;
 
 pub(crate) use condition::{Condition, eat_word};
@@ -22,5 +23,6 @@ pub use parser::{
     parse_stylesheet_at, scope_parts, scope_selectors, supports,
 };
 pub(crate) use parser::{is_supported, keyframes_name, layer_name, read_declaration};
+pub use quirks::{value_without_quirks, without_quirks};
 pub(crate) use tokenizer::tokenize_bounded;
 pub use tokenizer::{Cursor, Token, tokenize, tokenize_with_starts};

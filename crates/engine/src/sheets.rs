@@ -8,12 +8,13 @@ use spook_css::font::FontFace;
 use spook_css::registered::Registration;
 use spook_css::{
     Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, namespace_rules, parse_stylesheet,
-    supports,
+    supports, without_quirks,
 };
 use spook_dom::{Document, Namespace, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
 use spook_net::{Credentials, Mode, Request, Response, ResponseKind, Url};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -127,6 +128,8 @@ struct Loading {
     encoding: Encoding,
     /// Whether the document is in quirks mode.
     is_lax: bool,
+    /// Whether what it loads can leave out some units because of that.
+    has_quirks: bool,
     /// What the page is shown on, if it is not drawn before this is there.
     blocks_for: Option<Viewport>,
     /// How many more may be loaded for the same element.
@@ -175,7 +178,7 @@ impl Source {
     fn own_text(&self, css: &str, loading: &Loading) -> Option<StyleText> {
         // The page itself reports this, and once is enough.
         let may = loading.network.policies.would_allow_inline(Inline::Style, &self.nonce, css);
-        let (css, base) = (css.to_owned(), self.base.clone());
+        let (css, base) = (plain(css.to_owned(), self.is_lax), self.base.clone());
         may.then_some(StyleText { css, base, referrer: None, is_readable: true })
     }
 
@@ -187,7 +190,9 @@ impl Source {
     }
 
     fn load(self, loading: &Loading) -> Option<Loaded> {
-        let loading = &Loading { budget: budget(), has_failed: Arc::default(), ..loading.clone() };
+        let has_quirks = self.is_lax;
+        let loading =
+            &Loading { has_quirks, budget: budget(), has_failed: Arc::default(), ..loading.clone() };
         let mut main = None;
         let Gathered { texts, imports } = match &self.content {
             Content::Inline(css) => with_imports(self.own_text(css, loading)?, loading, &[]),
@@ -212,6 +217,14 @@ impl Source {
         let is_whole = !loading.has_failed.load(Relaxed);
         Some(Loaded { texts: wrap(texts, &[media_rule(&self.media)]), imports, main, is_whole })
     }
+}
+
+/// A style sheet as it would be written for a page that is not in quirks mode.
+fn plain(css: String, is_lax: bool) -> String {
+    if is_lax && let Cow::Owned(plain) = without_quirks(&css) {
+        return plain;
+    }
+    css
 }
 
 /// The style sheets a document asks for, in order.
@@ -314,7 +327,7 @@ pub fn inline(document: &Document) -> Vec<Rc<Stylesheet>> {
     let texts = sources.into_iter().filter(|(_, source)| !source.is_off).filter_map(|(_, source)| {
         let Content::Inline(css) = source.content else { return None };
         Some(wrap(
-            vec![StyleText { css, base: None, referrer: None, is_readable: true }],
+            vec![StyleText { css: plain(css, source.is_lax), base: None, referrer: None, is_readable: true }],
             &[media_rule(&source.media)],
         ))
     });
@@ -837,11 +850,12 @@ impl Sheets {
         let make = || {
             let source = &sheet.source;
             let (text, base, address) = match &source.content {
-                Content::Inline(css) => (css.as_str(), source.base.clone(), None),
+                Content::Inline(css) if source.is_lax => (without_quirks(css), source.base.clone(), None),
+                Content::Inline(css) => (css.into(), source.base.clone(), None),
                 Content::External(url) => {
                     let main = main.as_deref();
                     let base = main.and_then(|main| main.base.clone());
-                    (main.map_or("", |main| &main.css), base, Some(url.clone()))
+                    (main.map_or("", |main| &main.css).into(), base, Some(url.clone()))
                 }
             };
             let is_readable = main.as_ref().is_none_or(|main| main.is_readable);
@@ -1043,7 +1057,7 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
         return loading.fail();
     }
     let encoding = encoding(&response).unwrap_or(loading.encoding);
-    let css = spook_encoding::decode(&response.body, encoding);
+    let css = plain(spook_encoding::decode(&response.body, encoding), loading.has_quirks);
     // Sheets that this one imports are like it.
     let loading = &Loading { encoding, ..loading.clone() };
     let around = [around, std::slice::from_ref(&url)].concat();
@@ -1121,7 +1135,7 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Gathered
 
 fn loading(network: Network, encoding: Encoding) -> Loading {
     let (budget, has_failed) = (budget(), Arc::default());
-    Loading { network, encoding, is_lax: false, blocks_for: None, budget, has_failed }
+    Loading { network, encoding, is_lax: false, has_quirks: false, blocks_for: None, budget, has_failed }
 }
 
 fn budget() -> Arc<AtomicIsize> {
