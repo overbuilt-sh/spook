@@ -133,6 +133,13 @@ mod tests {
         assert_eq!(cut("b{padding:3%}", "some <b>text</b>"), 18);
         assert_eq!(cut("p{overflow-wrap:anywhere}", "some text"), 18);
         assert_eq!(cut("", "some\ttext"), 18);
+        // Nor if both the smallest and the largest width count.
+        let sized = |css: &str, text: &str| {
+            let css = format!("section{{width:150px}} p{{width:fit-content;min-width:min-content}} {css}");
+            count(Work::Text, &css, &page(text))
+        };
+        assert_eq!(sized("", "some text and <b>more</b> of it<br>here"), 9);
+        assert!(sized("p{overflow-wrap:anywhere}", "some text") > 9);
     }
 
     #[test]

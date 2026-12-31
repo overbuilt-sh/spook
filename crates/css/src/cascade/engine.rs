@@ -130,6 +130,8 @@ pub(super) struct Shared {
     styles: RefCell<FastMap<Source, StylePair>>,
     /// How long all that attributes say is together.
     said: Cell<usize>,
+    /// How many there were after those that nobody has were last let go.
+    used: Cell<usize>,
 }
 
 type Source = (*const ComputedStyle, Rc<Matches>, Option<Rc<str>>);
@@ -142,10 +144,15 @@ const MAX_SHARED: usize = 20_000;
 /// The same for the bytes that attributes have, of one element and of all.
 const MAX_SAID: [usize; 2] = [4 << 10, 4 << 20];
 
+/// How many more are kept, at least and at most, although maybe no element has
+/// them any more. The next one may get them again.
+const MAX_UNUSED: [usize; 2] = [1_000, 5_000];
+
 impl Shared {
     pub(super) fn clear(&self) {
         self.styles.borrow_mut().clear();
         self.said.set(0);
+        self.used.set(0);
     }
 
     fn add(&self, source: Source, styles: StylePair) {
@@ -156,9 +163,22 @@ impl Shared {
         }
     }
 
-    /// Lets go of old styles if there are many.
+    /// Lets go of old styles if there are many. Looking for those that nobody has
+    /// waits until many are new, so that it takes little for each.
     pub fn trim(&mut self) {
-        if self.styles.get_mut().len() > MAX_SHARED || self.said.get() > MAX_SAID[1] / 2 {
+        let styles = self.styles.get_mut();
+        let used = self.used.get();
+        if styles.len() < used + used.clamp(MAX_UNUSED[0], MAX_UNUSED[1])
+            && self.said.get() <= MAX_SAID[1] / 2
+        {
+            return;
+        }
+        // Those that only have others in here inside go the next time.
+        styles.retain(|_, (_, style)| Rc::strong_count(style) > 1);
+        self.used.set(styles.len());
+        let said = styles.keys().filter_map(|(_, _, said)| said.as_ref());
+        self.said.set(said.map(|said| said.len()).sum());
+        if self.used.get() > MAX_SHARED || self.said.get() > MAX_SAID[1] / 2 {
             self.clear();
         }
     }
