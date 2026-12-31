@@ -722,6 +722,15 @@ impl Vm {
                     Op::JumpIfConstant { op, when, left, constant } => {
                         jump_if!(op, when, get!(left), constant!(constant));
                     }
+                    Op::JumpIfSame { when, left, right } => {
+                        take_jump!(self.is_same(get!(left), get!(right)) == when);
+                    }
+                    Op::JumpIfSameConstant { when, left, constant } => {
+                        take_jump!(self.is_same(get!(left), constant!(constant)) == when);
+                    }
+                    Op::JumpIfLess { when, left, right } => {
+                        jump_if!(BinaryOp::Lt, when, get!(left), get!(right));
+                    }
                     Op::JumpIfNamed { when, object, site } => {
                         let site = &code.sites[usize::from(site)];
                         let object = get!(object);
@@ -804,6 +813,15 @@ impl Vm {
                 Some(object) => !self.heap.is_undetectable(object),
                 None => self.to_boolean(value.get()),
             },
+        }
+    }
+
+    /// `===`, which neither NaN nor zeros with different signs decide by their bits.
+    #[inline(always)]
+    fn is_same(&mut self, left: Packed, right: Packed) -> bool {
+        match (left.as_number(), right.as_number()) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.packed_equal(left, right),
         }
     }
 

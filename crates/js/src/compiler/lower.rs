@@ -385,8 +385,8 @@ impl Lowering<'_> {
         let constant = self.constant_operand();
         let left = self.operand(1);
         let compare = match constant {
-            Some(constant) => Op::JumpIfConstant { op, when, left, constant },
-            None => Op::JumpIfCompared { op, when, left, right: self.operand(0) },
+            Some(constant) => compare_with_constant(op, when, left, constant),
+            None => compare(op, when, left, self.operand(0)),
         };
         self.drop_entries(2);
         self.jump(compare, target, 0);
@@ -415,10 +415,10 @@ impl Lowering<'_> {
             }
             let compare = match self.ops[at] {
                 Op::Compute { op, left, right, .. } if op.is_comparison() => {
-                    Some(Op::JumpIfCompared { op, when, left, right })
+                    Some(compare(op, when, left, right))
                 }
                 Op::ComputeConstant { op, left, constant, .. } if op.is_comparison() => {
-                    Some(Op::JumpIfConstant { op, when, left, constant })
+                    Some(compare_with_constant(op, when, left, constant))
                 }
                 _ => None,
             };
@@ -807,6 +807,24 @@ impl Lowering<'_> {
         self.cut = (!leaves).then_some(self.stack.len());
         self.max_height = self.max_height.max(self.stack.len());
         true
+    }
+}
+
+/// The instruction that jumps if comparing two registers gives `when`.
+fn compare(op: BinaryOp, when: bool, left: u16, right: u16) -> Op {
+    match op {
+        BinaryOp::StrictEq => Op::JumpIfSame { when, left, right },
+        BinaryOp::StrictNe => Op::JumpIfSame { when: !when, left, right },
+        BinaryOp::Lt => Op::JumpIfLess { when, left, right },
+        _ => Op::JumpIfCompared { op, when, left, right },
+    }
+}
+
+fn compare_with_constant(op: BinaryOp, when: bool, left: u16, constant: u16) -> Op {
+    match op {
+        BinaryOp::StrictEq => Op::JumpIfSameConstant { when, left, constant },
+        BinaryOp::StrictNe => Op::JumpIfSameConstant { when: !when, left, constant },
+        _ => Op::JumpIfConstant { op, when, left, constant },
     }
 }
 

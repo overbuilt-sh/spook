@@ -814,6 +814,45 @@ fn conditions_look_at_properties() {
 }
 
 #[test]
+fn conditions_compare_values() {
+    // Each comparison as a condition, by hand and as a value.
+    let source = "
+        const object = {}, symbol = Symbol(), big = 10n ** 20n;
+        const values = [0, -0, 1, NaN, '', 'a', 'a' + '', '1', null, undefined, false, true, object, symbol, 1n, big, 10n ** 20n];
+        let wrong = 0, equal = 0;
+        for (const a of values) for (const b of values) {
+            const same = (a, b) => typeof a === typeof b && (Object.is(a, b) || (a === 0 && b === 0)) && !Object.is(a, NaN);
+            const results = [];
+            if (a === b) results.push(1); else results.push(0);
+            if (a !== b) results.push(0); else results.push(1);
+            if (!(a === b)) results.push(0); else results.push(1);
+            results.push(a === b ? 1 : 0, Number(a === b), Number(!(a !== b)));
+            const expected = Number(same(a, b));
+            equal += expected;
+            if (results.some(result => result !== expected)) wrong++;
+        }
+        const constants = values.map(v => {
+            const out = [];
+            if (v === 0) out.push('zero');
+            if (v !== null) out.push('some');
+            if (v === undefined) out.push('undefined');
+            if (v === 'a') out.push('a');
+            if (v !== true && v === false) out.push('false');
+            if (v === 1n) out.push('big');
+            return out.join('+');
+        });
+        let less = '';
+        for (const [a, b] of [[1, 2], [2, 1], [1, 1], [NaN, 1], [1, NaN], [-0, 0], ['a', 'b'], ['b', 'a'], ['2', 10], [1n, 2], [null, 1], [undefined, 1]]) {
+            if (a < b) less += 1; else less += 0;
+            if (!(a < b)) less += 'n'; else less += 'y';
+        }
+        [wrong, equal, constants.join(), less].join(' ')";
+    let expected = "0 22 zero+some,zero+some,some,some,some,some+a,some+a,some,,some+undefined,some+false,some,some,some,some+big,some,some \
+         1y0n0n0n0n0n1y0n1y1y1y0n";
+    check(&[(source, expected)]);
+}
+
+#[test]
 fn calls_give_functions_what_they_expect() {
     check(&[
         // Too few arguments, too many, and what earlier calls left behind.

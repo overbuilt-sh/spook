@@ -663,6 +663,23 @@ pub enum Op {
         left: u16,
         constant: u16,
     },
+    /// The same for `===`, and by numbers mostly for `<`, which are by far the
+    /// most common.
+    JumpIfSame {
+        when: bool,
+        left: u16,
+        right: u16,
+    },
+    JumpIfSameConstant {
+        when: bool,
+        left: u16,
+        constant: u16,
+    },
+    JumpIfLess {
+        when: bool,
+        left: u16,
+        right: u16,
+    },
     /// The same if a property of an object is true or not.
     JumpIfNamed {
         when: bool,
