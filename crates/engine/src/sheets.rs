@@ -82,6 +82,7 @@ pub struct LoadedSheet {
 
 /// The texts of a sheet and, before it, of those that it imports.
 struct Loaded {
+    /// Nothing if a server said that there is no such sheet.
     texts: Vec<StyleText>,
     imports: Arc<[Imported]>,
     /// Set for what came from elsewhere.
@@ -208,7 +209,18 @@ impl Source {
                     ..loading.network.request(url.clone())
                 };
                 let loading = &Loading { is_lax: self.is_lax, ..loading.clone() };
-                let found = load_stylesheet(request, loading, &[])?;
+                let found = match load_stylesheet(request, loading, &[]) {
+                    Ok(found) => found,
+                    Err(missing) => {
+                        let (texts, imports) = (Vec::new(), Arc::new([]));
+                        return missing.map(|main| Loaded {
+                            texts,
+                            imports,
+                            main: Some(main),
+                            is_whole: false,
+                        });
+                    }
+                };
                 let texts = (!self.media.is_empty()).then(|| found.texts.as_slice().into());
                 main = found.main().map(|main| Main { texts, ..main });
                 found
@@ -354,7 +366,10 @@ pub fn gather(
         choose(&mut sources, &mut preferred);
         let (off, on): (Vec<_>, Vec<_>) = sources.into_iter().partition(|(_, source)| source.is_off);
         all.extend(gather_these(document, on, &loading));
-        let is_there = |sheet: &LoadedSheet| !sheet.source.title.is_empty() && sheet.loaded.is_some();
+        let is_there = |sheet: &LoadedSheet| {
+            let is_loaded = sheet.loaded.as_ref().is_some_and(|loaded| !loaded.texts.is_empty());
+            !sheet.source.title.is_empty() && is_loaded
+        };
         if preferred.is_empty() || off.is_empty() || all.iter().any(is_there) {
             break;
         }
@@ -402,8 +417,14 @@ fn is_alternate(element: &spook_dom::Element) -> bool {
 
 enum State {
     Loading(Receiver<Option<Loaded>>),
-    Ready { rules: Rc<[Rc<Stylesheet>]>, imports: Arc<[Imported]>, main: Option<Box<Main>>, is_whole: bool },
-    Failed,
+    Ready {
+        rules: Rc<[Rc<Stylesheet>]>,
+        imports: Arc<[Imported]>,
+        main: Option<Box<Main>>,
+        is_whole: bool,
+    },
+    /// Scripts see an empty sheet if a server said that there is no such one.
+    Failed(Option<Box<Main>>),
 }
 
 struct Sheet {
@@ -426,7 +447,7 @@ struct Sheet {
 
 impl Sheet {
     fn new(node: NodeId, around: Option<NodeId>, shadow: Option<NodeId>, source: Source) -> Self {
-        let (state, script, former) = (State::Failed, None, None);
+        let (state, script, former) = (State::Failed(None), None, None);
         Self { node, around, shadow, source, state, script, former, is_stale: false, is_parsed: true }
     }
 
@@ -453,11 +474,15 @@ impl Sheet {
     /// What applies, if it is there.
     fn rules(&self) -> Option<Rc<[Rc<Stylesheet>]>> {
         let sheet = self.shown();
-        let State::Ready { rules, .. } = &sheet.state else { return None };
+        let rules = match &sheet.state {
+            State::Ready { rules, .. } => Some(rules),
+            State::Failed(Some(_)) => None,
+            _ => return None,
+        };
         match &sheet.script {
             Some(script) if script.is_changed() => Some(script.parsed()),
             _ if sheet.source.is_off => None,
-            _ => Some(rules.clone()),
+            _ => rules.cloned(),
         }
     }
 }
@@ -634,7 +659,7 @@ impl Sheets {
                     match sheet.state {
                         State::Loading(_) => sheet.former.map(|former| *former),
                         State::Ready { .. } => Some(sheet),
-                        State::Failed => None,
+                        State::Failed(_) => None,
                     }
                 }
                 None => None,
@@ -657,7 +682,7 @@ impl Sheets {
                 };
                 match thread::Builder::new().spawn(task) {
                     Ok(_) => State::Loading(result),
-                    Err(_) => State::Failed,
+                    Err(_) => State::Failed(None),
                 }
             };
             // The page has the rules of a `<style>` before those it imports.
@@ -697,7 +722,7 @@ impl Sheets {
                 sheet.state = match result.try_recv() {
                     Ok(loaded) => ready(loaded, &self.loading.network, &self.parsed),
                     Err(TryRecvError::Empty) => continue,
-                    Err(TryRecvError::Disconnected) => State::Failed,
+                    Err(TryRecvError::Disconnected) => State::Failed(None),
                 };
                 let former =
                     sheet.former.take().filter(|_| !matches!(sheet.source.content, Content::External(_)));
@@ -786,7 +811,7 @@ impl Sheets {
         }
         let can_decide = |sheet: &&Sheet| {
             let Source { title, is_alternate, .. } = &sheet.source;
-            !title.is_empty() && !is_alternate && !matches!(sheet.state, State::Failed)
+            !title.is_empty() && !is_alternate && !matches!(sheet.state, State::Failed(_))
         };
         let Some(next) = self.sheets.iter().find(can_decide) else { return false };
         self.preferred = next.source.title.clone();
@@ -837,7 +862,7 @@ impl Sheets {
     pub fn state(&self, node: NodeId) -> Option<bool> {
         match self.sheets.iter().find(|sheet| sheet.node == node).map(|sheet| &sheet.state) {
             Some(State::Loading(_)) => None,
-            Some(State::Failed) => Some(false),
+            Some(State::Failed(_)) => Some(false),
             Some(State::Ready { is_whole, .. }) => Some(*is_whole),
             // Those that are of another kind have nothing to wait for.
             None => Some(true),
@@ -848,14 +873,17 @@ impl Sheets {
     pub fn script(&mut self, node: NodeId) -> Option<Rc<ScriptSheet>> {
         let sheet = self.sheets.iter_mut().find(|sheet| sheet.node == node)?;
         let sheet = if sheet.is_loading() { sheet.former.as_deref_mut()? } else { sheet };
-        let State::Ready { rules, imports, main, .. } = &sheet.state else { return None };
+        let (rules, imports, main): (&[_], &[_], _) = match &sheet.state {
+            State::Ready { rules, imports, main, .. } => (rules, imports, main.as_deref()),
+            State::Failed(Some(main)) => (&[], &[], Some(&**main)),
+            _ => return None,
+        };
         let make = || {
             let source = &sheet.source;
             let (text, base, address) = match &source.content {
                 Content::Inline(css) if source.is_lax => (without_quirks(css), source.base.clone(), None),
                 Content::Inline(css) => (css.into(), source.base.clone(), None),
                 Content::External(url) => {
-                    let main = main.as_deref();
                     let base = main.and_then(|main| main.base.clone());
                     (main.map_or("", |main| &main.css).into(), base, Some(url.clone()))
                 }
@@ -876,8 +904,10 @@ impl Sheets {
 
     /// The elements in a tree that have a sheet.
     pub fn nodes(&self, shadow: Option<NodeId>) -> Vec<NodeId> {
-        let has_sheet =
-            |sheet: &&Sheet| sheet.shadow == shadow && matches!(sheet.shown().state, State::Ready { .. });
+        let has_sheet = |sheet: &&Sheet| {
+            sheet.shadow == shadow
+                && matches!(sheet.shown().state, State::Ready { .. } | State::Failed(Some(_)))
+        };
         self.sheets.iter().filter(has_sheet).map(|sheet| sheet.node).collect()
     }
 
@@ -992,7 +1022,10 @@ fn shadow_of(document: &Document, node: NodeId) -> Option<NodeId> {
 }
 
 fn ready(loaded: Option<Loaded>, network: &Network, parsed: &ParsedSheets) -> State {
-    let Some(Loaded { texts, imports, main, is_whole }) = loaded else { return State::Failed };
+    let Some(Loaded { texts, imports, main, is_whole }) = loaded else { return State::Failed(None) };
+    if texts.is_empty() {
+        return State::Failed(main.map(Box::new));
+    }
     let rules = texts.iter().map(|text| parsed.parse(text, network)).collect();
     State::Ready { rules, imports, main: main.map(Box::new), is_whole }
 }
@@ -1038,17 +1071,21 @@ fn encoding(response: &Response) -> Option<Encoding> {
 }
 
 /// Loads a style sheet and those it imports. `around` has the addresses of the
-/// ones that led to it.
-fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> Option<Gathered> {
+/// ones that led to it. An error can have an empty sheet in its place.
+fn load_stylesheet(
+    mut request: Request,
+    loading: &Loading,
+    around: &[Url],
+) -> Result<Gathered, Option<Main>> {
     let url = request.url.clone();
     request.destination = Destination::Style;
     if !around.is_empty() {
         request.initiator = "css";
     }
     if around.contains(&url) || loading.budget.fetch_sub(1, Relaxed) <= 0 {
-        return None;
+        return Err(None);
     }
-    let Ok(response) = loading.network.fetch_and_tell(request) else { return loading.fail() };
+    let Ok(response) = loading.network.fetch_and_tell(request) else { return Err(loading.fail()) };
     let is_readable = response.kind != ResponseKind::Opaque;
     let is_own = is_readable && response.kind != ResponseKind::Cors && url.scheme() != "data";
     // Old pages may call their own sheets anything.
@@ -1056,7 +1093,10 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
     // Service workers do not tell pages how another site answered.
     let is_there = response.is_ok() || response.status == 0;
     if !is_there || !is_css {
-        return loading.fail();
+        loading.fail::<()>();
+        let (base, texts) = (Some(response.url), None);
+        let main = Main { css: "".into(), base, referrer: None, is_readable, texts };
+        return Err((!is_there).then_some(main));
     }
     let encoding = encoding(&response).unwrap_or(loading.encoding);
     let css = plain(spook_encoding::decode(&response.body, encoding), loading.has_quirks);
@@ -1069,7 +1109,7 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
     // The page must not find out where others lead.
     let referrer = if is_readable { response.url.clone() } else { url };
     let style = StyleText { css, base: Some(response.url), referrer: Some((referrer, policy)), is_readable };
-    Some(with_imports(style, loading, &around))
+    Ok(with_imports(style, loading, &around))
 }
 
 /// Puts the style sheets that `style` imports before it.
@@ -1115,7 +1155,7 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Gathered
                 sheets.push(of_layers(&import.before));
             }
             let start = sheets.len();
-            let loaded = task.and_then(|(target, task)| Some((target, task.join().ok()??)));
+            let loaded = task.and_then(|(target, task)| Some((target, task.join().ok()?.ok()?)));
             let loaded = loaded.and_then(|(target, loaded)| {
                 let main = loaded.main()?;
                 sheets.extend(wrap(loaded.texts, &import.wrappers));
