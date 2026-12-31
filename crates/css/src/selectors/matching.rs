@@ -31,6 +31,9 @@ pub struct Tree<'a> {
     alone: Option<NodeId>,
     /// What `:scope` stands for, if not the root element.
     pub(super) scope: Cell<Option<NodeId>>,
+    /// Whether a script looks for elements. `:scope` is nothing then if it
+    /// starts from a shadow root, and not the host as in a style sheet.
+    is_query: bool,
     /// The scopes that elements are in.
     pub(super) scopes: RefCell<FastMap<Scoped, InScopes>>,
     /// What the styles of the document know about elements, by index.
@@ -104,6 +107,7 @@ impl<'a> Tree<'a> {
             host: Cell::new(None),
             alone: None,
             scope: Cell::new(None),
+            is_query: false,
             scopes: RefCell::default(),
             known: None,
         }
@@ -145,7 +149,7 @@ impl<'a> Tree<'a> {
         let scope = Cell::new(document.element(node).map(|_| node));
         let root = document.has_shadow_trees().then(|| document.root_of(node));
         let host = Cell::new(root.and_then(|root| document.host(root)));
-        Self { scope, host, ..Self::new(document) }
+        Self { scope, host, is_query: true, ..Self::new(document) }
     }
 
     /// The same if there is nothing around an element.
@@ -434,7 +438,7 @@ fn matches_host(compound: &Compound, document: &Tree, id: NodeId) -> bool {
         && compound.pseudo_classes.iter().all(|pseudo| match pseudo {
             PseudoClass::Host(None) => true,
             PseudoClass::Nesting(None) | PseudoClass::State(State::Scope) => {
-                document.scope.get().is_none_or(|scope| scope == id)
+                document.scope.get().map_or(!document.is_query, |scope| scope == id)
             }
             PseudoClass::Host(Some(list)) => outside(list, id),
             PseudoClass::HostContext(list) => {
