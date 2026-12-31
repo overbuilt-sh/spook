@@ -33,8 +33,25 @@ struct Found {
 enum Place {
     /// An area in a box that goes through a transform and is moved.
     Area { area: layout::Rect, matrix: [f32; 6], link: Link, style: Rc<ComputedStyle>, is_background: bool },
-    /// Right there in the window.
-    Window(Rect),
+    /// In a drawing that is part of the document.
+    Drawing,
+}
+
+impl Found {
+    fn picture(&self) -> Picture<'_> {
+        match (&self.address, &self.place) {
+            (Some(address), Place::Area { style, .. }) => Picture::of_style(address, style.turns_pictures()),
+            _ => Picture::Element(self.node),
+        }
+    }
+}
+
+/// The pictures that are drawings of a page that has not shown any yet.
+#[derive(Default)]
+pub(super) struct Unshown {
+    /// The numbers of the layout and pictures that these were found in.
+    state: Option<[u64; 3]>,
+    drawings: Vec<Found>,
 }
 
 struct Walk<'a> {
@@ -43,6 +60,8 @@ struct Walk<'a> {
     laid: &'a Laid,
     scroll: [f32; 2],
     is_known: &'a dyn Fn(NodeId, u64) -> bool,
+    /// Whether to look into elements without any opacity.
+    with_clear: bool,
     texts: HashMap<NodeId, Rect>,
     pictures: Vec<Found>,
     drawings: Vec<NodeId>,
@@ -93,7 +112,8 @@ impl Walk<'_> {
         if fragment.painted() == Painted::Layer {
             // This can change without another layout.
             let own = fragment.node.filter(|_| !style.is_part).and_then(|node| self.styles.get(&node));
-            if own.map_or(style.opacity, |own| own.opacity) <= 0.0 || is_cut_away(style) {
+            let is_clear = own.map_or(style.opacity, |own| own.opacity) <= 0.0;
+            if is_clear && !self.with_clear || is_cut_away(style) {
                 return;
             }
         }
@@ -197,44 +217,69 @@ fn scale_of(natural: &layout::Natural, drawn: f64) -> f64 {
 
 impl View {
     /// Whether a picture shows that is a drawing. In what is painted, those look
-    /// like the shapes of boxes.
+    /// like the shapes of boxes. Pages can stay without content for long, so this
+    /// only goes through all boxes when they or the pictures changed.
     pub(super) fn shows_drawing(&self) -> bool {
-        let is_there = |content: &ShownContent| content.rect.width > 0.0 && content.rect.height > 0.0;
-        // This leaves out texts.
-        self.find_pictures(&|_, key| key == 0, is_drawing).iter().any(is_there)
-    }
-
-    /// The texts and pictures that `is_known` is false for and that are at least
-    /// partly where the window is.
-    pub(super) fn find_content(&self, is_known: &dyn Fn(NodeId, u64) -> bool) -> Vec<ShownContent> {
-        self.find_pictures(is_known, |_| true)
-    }
-
-    /// The same with only those pictures that `counts` is true for.
-    fn find_pictures(
-        &self,
-        is_known: &dyn Fn(NodeId, u64) -> bool,
-        counts: fn(&Image) -> bool,
-    ) -> Vec<ShownContent> {
         let laid = self.laid();
-        let Some(root) = &laid.tree.root else { return Vec::new() };
-        let scroll = self.scroll.get();
+        let state = [laid.number, self.images.borrow().generation, self.shown_images.get()];
         let document = &*self.document.borrow();
-        let (texts, mut pictures, drawings) = {
-            let styles = self.styles.borrow();
-            let mut walk = Walk {
-                document,
-                styles: styles.map(),
-                laid: &laid,
-                scroll,
-                is_known,
-                texts: HashMap::new(),
-                pictures: Vec::new(),
-                drawings: Vec::new(),
-            };
-            walk.walk(root, Around::default(), None);
-            (walk.texts, walk.pictures, walk.drawings)
+        let known = self.unshown.take();
+        let drawings = if known.state == Some(state) {
+            known.drawings
+        } else {
+            #[cfg(test)]
+            super::tests::WALKED.set(super::tests::WALKED.get() + 1);
+            // This leaves out texts.
+            let (_, mut found) = self.walk(document, &laid, &|_, key| key == 0, true);
+            if !found.is_empty() {
+                self.with_scene(document, |_, find| {
+                    found.retain(|found| find(found.picture()).is_some_and(|image| is_drawing(&image)));
+                });
+            }
+            found
         };
+        let is_seen = |found: &&Found| !self.is_transparent(document, found.node);
+        let seen: Vec<&Found> = drawings.iter().filter(is_seen).collect();
+        let shows = !seen.is_empty()
+            && self
+                .placed(document, &laid, &seen)
+                .iter()
+                .any(|(_, rect, _)| rect.width > 0.0 && rect.height > 0.0);
+        self.unshown.replace(Unshown { state: Some(state), drawings });
+        shows
+    }
+
+    /// Whether an element or one around it lets everything behind it show.
+    fn is_transparent(&self, document: &Document, node: NodeId) -> bool {
+        let styles = self.styles.borrow();
+        let is_clear = |style: &Rc<ComputedStyle>| style.opacity <= 0.0 && style.display != Display::Contents;
+        document.flat_ancestors(node).any(|node| styles.map().get(&node).is_some_and(is_clear))
+    }
+
+    /// Goes through all boxes for the texts and pictures that `is_known` is false
+    /// for. Those in elements without any opacity only count if `with_clear`.
+    fn walk(
+        &self,
+        document: &Document,
+        laid: &Laid,
+        is_known: &dyn Fn(NodeId, u64) -> bool,
+        with_clear: bool,
+    ) -> (HashMap<NodeId, Rect>, Vec<Found>) {
+        let Some(root) = &laid.tree.root else { return Default::default() };
+        let styles = self.styles.borrow();
+        let mut walk = Walk {
+            document,
+            styles: styles.map(),
+            laid,
+            scroll: self.scroll.get(),
+            is_known,
+            with_clear,
+            texts: HashMap::new(),
+            pictures: Vec::new(),
+            drawings: Vec::new(),
+        };
+        walk.walk(root, Around::default(), None);
+        let (texts, mut pictures, drawings) = (walk.texts, walk.pictures, walk.drawings);
         for node in drawings.iter().flat_map(|svg| document.descendants(*svg)) {
             let Some(element) = document.element(node).filter(|element| element.name == "image") else {
                 continue;
@@ -244,54 +289,65 @@ impl View {
             if pictures.len() >= MAX_NEW {
                 break;
             }
-            let is_visible = self.styles.borrow().map().get(&node).is_some_and(|style| style.visible);
-            if is_visible
-                && !is_known(node, key)
-                && let Some(rect) = self.boxes(node).first()
-            {
-                pictures.push(Found { node, key, address: None, place: Place::Window(*rect) });
+            if styles.map().get(&node).is_some_and(|style| style.visible) && !is_known(node, key) {
+                pictures.push(Found { node, key, address: None, place: Place::Drawing });
             }
         }
-        let placed = self.with_scene(document, |_, find| {
-            let find = |picture: Picture| find(picture).filter(counts);
-            let placed = pictures.into_iter().filter_map(|found| {
-                let (rect, scale) = match &found.place {
-                    Place::Window(rect) => {
-                        let natural = size_of(&find(Picture::Element(found.node))?)?;
-                        (*rect, scale_of(&natural, rect.width * rect.height))
-                    }
-                    Place::Area { area, matrix, link, style, is_background } => {
-                        let picture = match &found.address {
-                            Some(address) => Picture::of_style(address, style.turns_pictures()),
-                            None => Picture::Element(found.node),
-                        };
-                        let natural = size_of(&find(picture)?)?;
-                        let object = match is_background {
-                            true => *area,
-                            false => backgrounds::object_area(style, natural.zoomed(style.scale), *area),
-                        };
-                        let on_page = |x: f32, y: f32, width: f32, height: f32| {
-                            let [a, b, c, d, e, f] = *matrix;
-                            bounds([a, b, c, d, a * x + c * y + e, b * x + d * y + f], width, height)
-                        };
-                        let drawn = on_page(object.x, object.y, object.width, object.height);
-                        let (x, y) = (object.x.max(area.x), object.y.max(area.y));
-                        let right = (object.x + object.width).min(area.x + area.width);
-                        let bottom = (object.y + object.height).min(area.y + area.height);
-                        let rect = on_page(x, y, (right - x).max(0.0), (bottom - y).max(0.0));
-                        let [dx, dy] = laid.movers.on_window(*link, scroll).map(f64::from);
-                        let rect = Rect { x: rect.x + dx, y: rect.y + dy, ..rect };
-                        (rect, scale_of(&natural, drawn.width * drawn.height))
-                    }
-                };
-                Some((found, rect, scale))
-            });
-            placed.collect::<Vec<_>>()
-        });
+        (texts, pictures)
+    }
+
+    fn is_near(&self, rect: &Rect) -> bool {
         let [width, height] = self.viewport();
-        let is_near = |rect: &Rect| {
-            rect.x < width && rect.y < height && rect.x + rect.width > 0.0 && rect.y + rect.height > 0.0
+        rect.x < width && rect.y < height && rect.x + rect.width > 0.0 && rect.y + rect.height > 0.0
+    }
+
+    /// Those pictures that are there and at least partly where the window is, with
+    /// where that is and how much their area counts.
+    fn placed<'a>(&self, document: &Document, laid: &Laid, all: &[&'a Found]) -> Vec<(&'a Found, Rect, f64)> {
+        let scroll = self.scroll.get();
+        let own = |found: &Found| match found.place {
+            Place::Drawing => self.boxes(found.node).first().copied(),
+            Place::Area { .. } => None,
         };
+        let boxes: Vec<Option<Rect>> = all.iter().map(|found| own(found)).collect();
+        let mut placed: Vec<_> = self.with_scene(document, |_, find| {
+            let placed = all.iter().zip(boxes).filter_map(|(found, own)| {
+                let natural = size_of(&find(found.picture())?)?;
+                let Place::Area { area, matrix, link, style, is_background } = &found.place else {
+                    let rect = own?;
+                    return Some((*found, rect, scale_of(&natural, rect.width * rect.height)));
+                };
+                let object = match is_background {
+                    true => *area,
+                    false => backgrounds::object_area(style, natural.zoomed(style.scale), *area),
+                };
+                let on_page = |x: f32, y: f32, width: f32, height: f32| {
+                    let [a, b, c, d, e, f] = *matrix;
+                    bounds([a, b, c, d, a * x + c * y + e, b * x + d * y + f], width, height)
+                };
+                let drawn = on_page(object.x, object.y, object.width, object.height);
+                let (x, y) = (object.x.max(area.x), object.y.max(area.y));
+                let right = (object.x + object.width).min(area.x + area.width);
+                let bottom = (object.y + object.height).min(area.y + area.height);
+                let rect = on_page(x, y, (right - x).max(0.0), (bottom - y).max(0.0));
+                let [dx, dy] = laid.movers.on_window(*link, scroll).map(f64::from);
+                let rect = Rect { x: rect.x + dx, y: rect.y + dy, ..rect };
+                Some((*found, rect, scale_of(&natural, drawn.width * drawn.height)))
+            });
+            placed.collect()
+        });
+        placed.retain(|(_, rect, _)| self.is_near(rect));
+        placed
+    }
+
+    /// The texts and pictures that `is_known` is false for and that are at least
+    /// partly where the window is.
+    pub(super) fn find_content(&self, is_known: &dyn Fn(NodeId, u64) -> bool) -> Vec<ShownContent> {
+        let laid = self.laid();
+        let document = &*self.document.borrow();
+        let (texts, pictures) = self.walk(document, &laid, is_known, false);
+        let pictures: Vec<&Found> = pictures.iter().collect();
+        let placed = self.placed(document, &laid, &pictures);
         let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         let address_of = |found: &Found| {
             if let Some(address) = &found.address {
@@ -306,11 +362,11 @@ impl View {
                 false => resolve(images::source(element)?),
             }
         };
-        let texts = texts.into_iter().filter(|(_, rect)| is_near(rect));
+        let texts = texts.into_iter().filter(|(_, rect)| self.is_near(rect));
         let mut all: Vec<ShownContent> =
             texts.map(|(node, rect)| ShownContent { node, key: 0, url: None, rect, scale: 1.0 }).collect();
-        for (found, rect, scale) in placed.into_iter().filter(|(_, rect, _)| is_near(rect)) {
-            let url = Some(address_of(&found).map(String::from).unwrap_or_default());
+        for (found, rect, scale) in placed {
+            let url = Some(address_of(found).map(String::from).unwrap_or_default());
             all.push(ShownContent { node: found.node, key: found.key, url, rect, scale });
         }
         // The first of several that are as large counts.

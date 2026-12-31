@@ -314,6 +314,7 @@ pub struct View {
     shown_images: Cell<u64>,
     /// When something was painted at first, and when text or a picture was.
     painted: Cell<[Option<Instant>; 2]>,
+    unshown: RefCell<content::Unshown>,
     /// When the last frame was painted, and how many there were.
     last_painted: Cell<(Option<Instant>, u64)>,
     /// The numbers of the frame, layout and places that were last searched for
@@ -535,6 +536,7 @@ impl View {
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
             painted: Cell::default(),
+            unshown: RefCell::default(),
             last_painted: Cell::default(),
             searched: Cell::default(),
             frame: RefCell::default(),
@@ -1643,6 +1645,8 @@ impl View {
 
     /// Remembers when there was something to see for the first time.
     fn note_painting(&self, painting: &Painting) {
+        #[cfg(test)]
+        tests::PAINTED.set(tests::PAINTED.get() + 1);
         let (known, now) = (self.painted.get(), Some(Instant::now()));
         self.last_painted.set((now, self.last_painted.get().1 + 1));
         if known[1].is_some() {
@@ -5059,6 +5063,10 @@ mod tests {
         pub static LAID: Cell<u64> = const { Cell::new(0) };
         /// How often a document was woken.
         pub static WOKEN: Cell<u64> = const { Cell::new(0) };
+        /// How often a document was painted.
+        pub static PAINTED: Cell<u64> = const { Cell::new(0) };
+        /// How often a layout was searched for drawings.
+        pub static WALKED: Cell<u64> = const { Cell::new(0) };
     }
 
     /// How often that is to print a page and to show it again, and how high an
@@ -5100,6 +5108,30 @@ mod tests {
         page.poll();
         page.scene(1.0);
         assert_eq!(LAID.get(), before);
+    }
+
+    #[test]
+    fn pages_without_content_are_not_searched_for_each_frame() {
+        const DRAWING: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'>\
+            <rect width='40' height='30' fill='red'/></svg>";
+        let hidden = format!("<div style='opacity: 0'><img src=\"{DRAWING}\"></div>");
+        for inside in ["", &hidden] {
+            let mut page = Page::new(200.0, 200.0);
+            let box_ = "<div style='width: 50px; height: 50px; background: red'></div>";
+            page.load_html(&format!("<!doctype html>{box_}{inside}"), None);
+            for _ in 0..4 {
+                page.wait();
+                page.scene(1.0);
+            }
+            let (painted, walked) = (PAINTED.get(), WALKED.get());
+            for index in 0..20 {
+                // Each of these is painted again without another layout.
+                page.find(["one", "two"][index % 2]);
+                page.scene(1.0);
+            }
+            assert!(PAINTED.get() - painted >= 20, "{} paintings", PAINTED.get() - painted);
+            assert_eq!(WALKED.get(), walked);
+        }
     }
 
     #[test]
