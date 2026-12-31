@@ -717,6 +717,8 @@ fn lines_end_between_words_without_spaces() {
     let words = "<p>ภาษาไทยภาษาไทย";
     assert_eq!(texts("p{width:115px}", words), lines);
     assert_eq!(texts("p{width:115px;word-break:keep-all}", words), lines);
+    let manual = texts("p{width:115px;word-break:manual}", words);
+    assert!(manual.iter().all(|text| text[1] == 0.0));
     // Elements in a word do not cut it.
     let cut = texts("p{width:45px}", "<p>ภาษาไทยภา<b>ษา</b>ไทย");
     assert_eq!(cut.iter().map(|text| text[1]).collect::<Vec<_>>(), [0.0, 20.0, 40.0, 40.0, 60.0]);

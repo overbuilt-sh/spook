@@ -161,6 +161,8 @@ pub enum WordBreak {
     Normal,
     BreakAll,
     KeepAll,
+    /// Words that have no spaces between them are not told apart.
+    Manual,
     /// Like `overflow-wrap: anywhere`.
     BreakWord,
 }

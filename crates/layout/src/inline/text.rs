@@ -620,7 +620,7 @@ impl Rules {
                 WordBreak::BreakAll => Some('中'),
                 // Digits keep rules of their own.
                 WordBreak::KeepAll => Some('a'),
-                WordBreak::Normal | WordBreak::BreakWord => None,
+                WordBreak::Normal | WordBreak::Manual | WordBreak::BreakWord => None,
             },
             every_letter: wraps && (*line_break == LineBreak::Anywhere || (smallest && cut)),
             every_space: wraps && spaces == Spaces::BreakSpaces,
@@ -759,7 +759,16 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
     // Even `keep-all` leaves these.
     let words = words::breaks(text);
     if !words.is_empty() {
-        found.extend(words.into_iter().map(|at| (at, false)));
+        let manual: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Text { range, style, .. } if style.text.word_break == WordBreak::Manual => Some(range),
+                _ => None,
+            })
+            .collect();
+        let is_manual = |at: &usize| manual.iter().any(|range| (range.start..=range.end).contains(at));
+        let words = words.into_iter().filter(|at| !is_manual(at));
+        found.extend(words.map(|at| (at, false)));
         tidy(&mut found);
     }
     found

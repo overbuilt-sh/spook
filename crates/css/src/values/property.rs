@@ -1628,6 +1628,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                     ("normal", word(WordBreak::Normal)),
                     ("break-all", word(WordBreak::BreakAll)),
                     ("keep-all", word(WordBreak::KeepAll)),
+                    ("manual", word(WordBreak::Manual)),
                     ("break-word", word(WordBreak::BreakWord)),
                 ],
             )?
