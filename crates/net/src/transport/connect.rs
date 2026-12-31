@@ -360,6 +360,24 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// A stream of messages can be silent for hours, and nobody would notice.
+    #[test]
+    fn systems_ask_silent_servers_whether_they_are_there() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = url::Url::parse(&format!("http://{address}/")).unwrap();
+        let key = Key::new(&url, Default::default()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let dialed = runtime.block_on(dial(&Names::default(), &key, &[address], encryption().streams));
+        let Ok((Wire::Plain(stream), _)) = dialed else { panic!("there is a connection") };
+        let socket = SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(socket.tcp_keepalive_time().unwrap(), PROBE);
+        assert_eq!(socket.tcp_keepalive_interval().unwrap(), PROBE_AGAIN);
+        // Systems ask up to ten times.
+        assert!(PROBE + PROBE_AGAIN * 10 < Duration::from_secs(120));
+    }
+
     #[test]
     fn a_lost_packet_costs_little() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

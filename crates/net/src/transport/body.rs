@@ -187,3 +187,57 @@ fn is_cut_off(error: &hyper::Error) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::pool::Group;
+    use super::super::{Message, PATIENCE, Transport, runtime};
+    use crate::{Error, Space};
+    use hyper::{HeaderMap, Method};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    use url::Url;
+
+    /// Some answers come in pieces, with minutes between them.
+    #[test]
+    fn only_silence_ends_an_answer_early() {
+        const SHORT: Duration = Duration::from_secs(1);
+        const PIECES: usize = 5;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(listener.accept().unwrap().0);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0);
+            }
+            let stream = reader.get_mut();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n").unwrap();
+            for _ in 0..PIECES {
+                std::thread::sleep(SHORT * 3 / 10);
+                stream.write_all(b"x").unwrap();
+            }
+            // The rest never comes, until the other side has enough.
+            let _ = reader.read_line(&mut head);
+        });
+        runtime().block_on(async {
+            let (method, headers) = (Method::GET, HeaderMap::new());
+            let message = Message { method, url, headers, body: None, urgency: 3 };
+            let transport = Transport::default();
+            let mut answer = transport.send(&message, &Group::default(), Space::Loopback).await.unwrap();
+            // As long as before the answer, and as in other browsers.
+            assert_eq!([answer.body.patience, PATIENCE], [Duration::from_secs(300); 2]);
+            answer.body.patience = SHORT;
+            let start = Instant::now();
+            for _ in 0..PIECES {
+                assert_eq!(answer.body.next().await.unwrap().as_deref(), Some(&b"x"[..]));
+            }
+            // All of them took longer than one may.
+            assert!(start.elapsed() > SHORT);
+            let start = Instant::now();
+            let end = answer.body.next().await;
+            assert!(matches!(end, Err(Error::Network(_))) && start.elapsed() >= SHORT * 9 / 10);
+        });
+    }
+}
