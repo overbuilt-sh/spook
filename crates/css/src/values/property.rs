@@ -639,8 +639,66 @@ const ALSO_WITH_PREFIX: [&str; 9] = [
     "user-select",
 ];
 
+/// Those that go by another name now, which Safari has and pages for it use.
+const RENAMED: [(&str, &str); 45] = [
+    ("hyphens", "hyphens"),
+    ("line-break", "line-break"),
+    ("opacity", "opacity"),
+    ("text-decoration", "text-decoration"),
+    ("text-decoration-line", "text-decoration-line"),
+    ("text-decoration-style", "text-decoration-style"),
+    ("text-decoration-color", "text-decoration-color"),
+    ("text-emphasis", "text-emphasis"),
+    ("text-emphasis-style", "text-emphasis-style"),
+    ("text-emphasis-color", "text-emphasis-color"),
+    ("text-emphasis-position", "text-emphasis-position"),
+    ("text-underline-position", "text-underline-position"),
+    ("font-feature-settings", "font-feature-settings"),
+    ("font-kerning", "font-kerning"),
+    ("font-variant-ligatures", "font-variant-ligatures"),
+    ("margin-start", "margin-inline-start"),
+    ("margin-end", "margin-inline-end"),
+    ("margin-before", "margin-block-start"),
+    ("margin-after", "margin-block-end"),
+    ("padding-start", "padding-inline-start"),
+    ("padding-end", "padding-inline-end"),
+    ("padding-before", "padding-block-start"),
+    ("padding-after", "padding-block-end"),
+    ("border-start", "border-inline-start"),
+    ("border-start-width", "border-inline-start-width"),
+    ("border-start-style", "border-inline-start-style"),
+    ("border-start-color", "border-inline-start-color"),
+    ("border-end", "border-inline-end"),
+    ("border-end-width", "border-inline-end-width"),
+    ("border-end-style", "border-inline-end-style"),
+    ("border-end-color", "border-inline-end-color"),
+    ("border-before", "border-block-start"),
+    ("border-before-width", "border-block-start-width"),
+    ("border-before-style", "border-block-start-style"),
+    ("border-before-color", "border-block-start-color"),
+    ("border-after", "border-block-end"),
+    ("border-after-width", "border-block-end-width"),
+    ("border-after-style", "border-block-end-style"),
+    ("border-after-color", "border-block-end-color"),
+    ("logical-width", "inline-size"),
+    ("logical-height", "block-size"),
+    ("min-logical-width", "min-inline-size"),
+    ("min-logical-height", "min-block-size"),
+    ("max-logical-width", "max-inline-size"),
+    ("max-logical-height", "max-block-size"),
+];
+
+/// What a property with `-webkit-` goes by now, if it is in [`RENAMED`].
+fn renamed(name: &str) -> Option<&'static str> {
+    let own = name.get(..8).filter(|start| start.eq_ignore_ascii_case("-webkit-")).map(|_| &name[8..])?;
+    RENAMED.iter().find(|(old, _)| own.eq_ignore_ascii_case(old)).map(|(_, new)| *new)
+}
+
 /// The name of a property without `-webkit-`, if both are the same property.
 pub(crate) fn without_prefix(name: &str) -> Option<&str> {
+    if let Some(new) = renamed(name) {
+        return Some(new);
+    }
     // These take other values, or set more.
     if matches!(name, "-webkit-mask-composite" | "-webkit-border-image") {
         return None;
@@ -660,6 +718,7 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// property or invalid value adds nothing.
 pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut Vec<Declaration>) {
     cursor.trim();
+    let name = renamed(name).unwrap_or(name);
     let logical = is_logical(name, cursor.tokens());
     let mut push = |property, value| out.push(Declaration { property, value, important, logical });
     if name.starts_with("--") {

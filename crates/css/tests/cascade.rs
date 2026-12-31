@@ -3007,3 +3007,33 @@ fn line_clamp_stands_for_three_properties() {
     new("line-clamp", "none").set_in(&mut list);
     assert_eq!(list, [new("line-clamp", "none")]);
 }
+
+#[test]
+fn properties_that_pages_for_safari_use_have_another_name() {
+    for (old, new, value) in [
+        ("-webkit-hyphens", "hyphens", "none"),
+        ("-webkit-line-break", "line-break", "anywhere"),
+        ("-webkit-opacity", "opacity", "0.5"),
+        ("-webkit-text-decoration-line", "text-decoration-line", "underline"),
+        ("-webkit-text-decoration-style", "text-decoration-style", "dotted"),
+        ("-webkit-text-emphasis-style", "text-emphasis-style", "triangle"),
+        ("-webkit-font-kerning", "font-kerning", "none"),
+        ("-webkit-margin-start", "margin-inline-start", "7px"),
+        ("-WEBKIT-Padding-after", "padding-block-end", "7px"),
+        ("-webkit-border-end-width", "border-inline-end-width", "7px"),
+        ("-webkit-max-logical-width", "max-inline-size", "70px"),
+    ] {
+        assert!(is_property(old), "{old}");
+        assert_eq!(current_name(&old.to_ascii_lowercase()), new);
+        let css = format!("p {{ border: 1px solid; {old}: {value} }}");
+        let style = style_of(&css, "<p id=t>");
+        assert_eq!(style.value_text(&style.placed_name(new)).as_deref(), Some(value), "{old}");
+    }
+    // They follow the direction of text too.
+    let style = style_of("p { margin: 0; -webkit-margin-start: 7px; direction: rtl }", "<p id=t>");
+    assert_eq!(style.value_text("margin-right").as_deref(), Some("7px"));
+    assert_eq!(style.value_text("margin-left").as_deref(), Some("0px"));
+    for unknown in ["-webkit-margin-inline-start", "-webkit-color", "-webkit-touch-callout"] {
+        assert!(!is_property(unknown), "{unknown}");
+    }
+}
