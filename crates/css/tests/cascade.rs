@@ -2802,6 +2802,21 @@ fn old_lists_marquees_and_searches_look_like_the_standard_says() {
 }
 
 #[test]
+fn offsets_of_underlines_are_written_without_lengths_that_are_nothing() {
+    let of = |value: &str| {
+        let css =
+            format!("#t {{ font-size: 16px; text-underline-offset: 3px; text-underline-offset: {value} }}");
+        style_of(&css, "<p id=t>").value_text("text-underline-offset").unwrap()
+    };
+    assert_eq!(of("calc(200% - 0px)"), "200%");
+    assert_eq!(of("calc(200% - 0.5em)"), "calc(200% - 8px)");
+    assert_eq!(of("calc(2em - 0px)"), "32px");
+    assert_eq!(of("auto"), "auto");
+    // Only the thickness can come from the font.
+    assert_eq!(of("from-font"), "3px");
+}
+
+#[test]
 fn no_picture_for_light_or_dark_is_one_that_shows_nothing() {
     let of =
         |css: &str, name: &str| style_of(&format!("#t {{ {css} }}"), "<p id=t>").value_text(name).unwrap();
@@ -2810,6 +2825,9 @@ fn no_picture_for_light_or_dark_is_one_that_shows_nothing() {
     assert_eq!(of("background-image: light-dark(none, url(a))", "background-image"), clear);
     assert_eq!(of("background-image: none", "background-image"), "none");
     assert_eq!(of("list-style-type: Mark", "list-style-type"), "Mark");
+    let picture = of("content: url(b)", "content");
+    assert_ne!(picture, "normal");
+    assert_eq!(of("color-scheme: dark; content: light-dark(url(a), url(b))", "content"), picture);
     assert_eq!(of("color: red; color: light-dark(none, none)", "color"), "rgb(255, 0, 0)");
 }
 

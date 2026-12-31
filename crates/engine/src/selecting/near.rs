@@ -3,10 +3,11 @@
 //! for each takes long. What is found this way knows where it ends, so that whoever
 //! needs more looks through everything instead.
 
-use super::{Paragraph, Point, TextStep, Texts, View, around};
+use super::{Paragraph, Point, TextStep, Texts, View, around, leads_to};
 use crate::geometry::{Around, bounds};
 use crate::laid::Laid;
 use crate::scroll::Tree;
+use crate::view::is_checking;
 use spook_css::Viewport;
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent};
@@ -39,7 +40,7 @@ impl Choice<'_> {
     pub fn way(&self, child: &Fragment, around: Around) -> Way {
         let is_in = match self {
             Self::All => true,
-            Self::Elements(elements) => child.node.is_none_or(|node| elements.contains(&node)),
+            Self::Elements(elements) => leads_to(child, elements),
             Self::Boxes(boxes) => boxes.contains(&std::ptr::from_ref(child)),
             Self::Band(near, side) => match is_of(child, near) {
                 Some(true) => true,
@@ -150,12 +151,15 @@ pub fn beside(laid: &Laid, near: &HashSet<NodeId>, more: usize) -> Option<Texts>
     let root = laid.tree.root.as_ref()?;
     let chosen = HashSet::new();
     let mut beside = Beside { near, movers: &laid.movers, chosen, left: [more; 2], has_gap: false };
-    if !beside.find(root) || more > 0 && beside.has_gap {
-        return None;
-    }
+    let has_any = beside.find(root);
     let mut texts = Texts { missing: beside.left.map(|left| left == 0), ..Texts::default() };
-    texts.walk(root, &laid.movers, Around::default(), &Choice::Boxes(&beside.chosen));
-    Some(texts)
+    if has_any {
+        texts.walk(root, &laid.movers, Around::default(), &Choice::Boxes(&beside.chosen));
+    }
+    if is_checking() {
+        texts.check(&Texts::of(root, &laid.movers), near);
+    }
+    (has_any && (more == 0 || !beside.has_gap)).then_some(texts)
 }
 
 /// The texts of one node.
@@ -182,6 +186,17 @@ pub fn subtrees(document: &Document, roots: &[NodeId]) -> Option<HashSet<NodeId>
 }
 
 impl Texts {
+    /// Makes sure that nothing of these nodes is missing.
+    fn check(&self, all: &Self, nodes: &HashSet<NodeId>) {
+        let runs = |texts: &Self, node: &NodeId| {
+            let own = texts.of_node.get(node).into_iter().flatten();
+            own.map(|run| texts.runs[*run].address).collect::<Vec<_>>()
+        };
+        for node in nodes {
+            assert_eq!(runs(self, node), runs(all, node), "not all text of {node:?} was found");
+        }
+    }
+
     /// The node at a place in the order, where `None` is before the first one.
     pub fn node_at(&self, index: Option<usize>) -> Option<NodeId> {
         let node = index.and_then(|index| self.order.get(index)).copied();
@@ -232,12 +247,36 @@ impl View {
             }
         }?;
         let to = texts.resolve(document, at)?;
-        (!texts.lacks.get()).then_some((texts, to))
+        if texts.lacks.get() {
+            return None;
+        }
+        if is_checking() {
+            let all = Texts::of(laid.tree.root.as_ref()?, &laid.movers);
+            assert_eq!(Some(to), all.resolve(document, at), "the caret at {at:?} shows somewhere else");
+        }
+        Some((texts, to))
     }
 
     /// Where a place in the text goes with a key, if the text next to it is enough to
     /// know that.
     pub(super) fn step_near(
+        &self,
+        laid: &Laid,
+        from: Point,
+        step: TextStep,
+        forward: bool,
+        window: Viewport,
+    ) -> Option<Option<Point>> {
+        let to = self.find_step(laid, from, step, forward, window)?;
+        if is_checking() {
+            let all = Texts::of(laid.tree.root.as_ref()?, &laid.movers);
+            let expected = self.step_through(laid, &all, from, step, forward);
+            assert_eq!(to, expected, "{step:?} from {from:?} goes somewhere else");
+        }
+        Some(to)
+    }
+
+    fn find_step(
         &self,
         laid: &Laid,
         from: Point,

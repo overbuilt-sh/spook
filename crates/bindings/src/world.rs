@@ -1485,6 +1485,9 @@ impl World {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::events::finish);
             }
         }
+        if self.document.borrow().has_animations() {
+            crate::svg::smil::look(self);
+        }
     }
 
     /// Whether the document can be drawn. Until then, the one before it may stay.
@@ -1516,6 +1519,9 @@ impl World {
         }
         if kind == "pointerrawupdate" {
             self.hears_raw_moves.set(true);
+        }
+        if kind == "repeatEvent" {
+            self.smil.hears_repeats.set(true);
         }
     }
 

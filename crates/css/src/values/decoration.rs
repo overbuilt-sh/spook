@@ -62,8 +62,7 @@ pub enum UnderlinePosition {
     Under,
 }
 
-/// The side of vertical text that has the underline. It is kept for scripts;
-/// lines do not follow it yet.
+/// The side of vertical text that has the underline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnderlineSide {
     Left,
@@ -83,6 +82,23 @@ pub(crate) fn underline_position_text(position: UnderlinePosition, side: Option<
     });
     let words: Vec<&str> = position.into_iter().chain(side).collect();
     if words.is_empty() { "auto".to_owned() } else { words.join(" ") }
+}
+
+impl AppliedDecoration {
+    /// Where underlines go in text whose letters stand on each other or lie on
+    /// their side, and whether that is where overlines are otherwise. These
+    /// change places with them then.
+    /// <https://drafts.csswg.org/css-text-decor-4/#text-underline-position-property>
+    pub fn beside(&self) -> (UnderlinePosition, bool) {
+        let is_upright = self.font.vertical.is_some();
+        match self.side {
+            Some(side) => (UnderlinePosition::Under, side == UnderlineSide::Right),
+            None if is_upright => {
+                (UnderlinePosition::Under, matches!(self.font.language.name(), "ja" | "ko"))
+            }
+            None => (self.position, false),
+        }
+    }
 }
 
 /// The lines that an element asks for.
@@ -106,6 +122,7 @@ pub struct AppliedDecoration {
     /// How far underlines are below the baseline.
     pub offset: Option<LengthPercentage>,
     pub position: UnderlinePosition,
+    pub side: Option<UnderlineSide>,
     /// Whether lines stop around letters that they would cross.
     pub skips_ink: bool,
     pub inset: Inset,

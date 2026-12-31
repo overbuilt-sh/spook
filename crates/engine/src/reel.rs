@@ -321,6 +321,8 @@ pub mod tests {
             (format!("{turning}{tall}{image}"), false),
             // This is in the window, but in a box that scrolls.
             (format!("{small}{image}</div>"), false),
+            (format!("<div style='visibility:hidden'>{image}</div>"), false),
+            (format!("<div style='opacity:0'>{image}</div>"), false),
         ] {
             let (new, made) = (NEW.get(), MADE.get());
             let mut page = Page::new(400.0, 600.0);
@@ -340,6 +342,32 @@ pub mod tests {
         }
     }
 
+    /// Fading needs no new painting.
+    #[test]
+    fn pictures_move_again_once_they_show() {
+        for (hidden, shown) in [
+            ("opacity: 0", "opacity: 1"),
+            ("opacity: 0", "opacity: 1; transition: opacity 0.1s"),
+            ("visibility: hidden", "visibility: visible"),
+            ("margin-top: 3000px", "margin-top: 0"),
+        ] {
+            let mut page = Page::new(400.0, 600.0);
+            let image = format!("<img src='{}' style='width:9px;height:9px'>", gif(true));
+            page.load_html(&format!("<!doctype html><script></script><div id=box>{image}</div>"), None);
+            for _ in 0..2 {
+                let made = MADE.get();
+                show(&mut page, LONG, || MADE.get() >= made + 3);
+                assert!(MADE.get() >= made + 3, "{shown}");
+                page.evaluate(&format!("box.style.cssText = '{hidden}'")).unwrap();
+                show(&mut page, Duration::from_millis(100), || false);
+                let made = MADE.get();
+                show(&mut page, Duration::from_millis(100), || false);
+                assert_eq!(MADE.get(), made, "{hidden}");
+                page.evaluate(&format!("box.style.cssText = '{shown}'")).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn drawings_out_of_sight_wake_nothing() {
         let image = "<img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>\
@@ -354,6 +382,7 @@ pub mod tests {
             assert_eq!(page.is_at_rest(), !moves, "{html}");
         }
     }
+
     #[test]
     fn frames_that_nobody_sees_are_let_go() {
         for is_endless in [true, false] {

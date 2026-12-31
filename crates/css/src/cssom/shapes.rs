@@ -13,7 +13,7 @@ use crate::values::shape::{Argument, BasicShape, ClipPath, Radius, ShapeBox};
 type Shape = BasicShape<LengthPercentage>;
 
 /// Without a length that is nothing.
-fn length(value: &LengthPercentage) -> String {
+pub fn length(value: &LengthPercentage) -> String {
     let fixed = value.resolve(0.0);
     match value {
         LengthPercentage::Calc(_) if fixed == 0.0 => format!("{}%", number(value.resolve(100.0))),

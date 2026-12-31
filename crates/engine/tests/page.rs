@@ -2068,6 +2068,37 @@ fn letters_are_closer_to_spaces_after_the_end_of_an_element() {
 }
 
 #[test]
+fn underlines_of_vertical_text_go_to_the_side_they_ask_for() {
+    let draw = |mode: &str, language: &str, line: &str, more: &str| {
+        let mut page = Page::new(100.0, 100.0);
+        let html = format!(
+            "<body lang={language} style='writing-mode:{mode};margin:30px;font:20px/1 sans-serif;color:transparent;\
+             text-decoration:{line} 2px black;text-decoration-skip-ink:none;{more}'>xxx"
+        );
+        page.load_html(&html, None);
+        page.wait();
+        let mut pixels = vec![0; 100 * 100 * 4];
+        assert!(page.render(&mut pixels, 100, 100, 1.0));
+        pixels
+    };
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let [under, over] = ["underline", "overline"].map(|line| draw(mode, "en", line, ""));
+        assert!(under != over, "{mode}");
+        let on = |line, side: &str| draw(mode, "en", line, &format!("text-underline-position:{side}"));
+        assert!(on("underline", "left") == under, "{mode}");
+        assert!(on("underline", "right") == over, "{mode}");
+        assert!(on("overline", "right") == under, "{mode}");
+        assert!(on("overline", "under left") == over, "{mode}");
+        // Japanese has them on the right.
+        let over = draw(mode, "ja", "overline", "text-underline-position:left");
+        assert!(draw(mode, "ja", "underline", "") == over, "{mode}");
+    }
+    // Horizontal text has no such sides.
+    let flat = |more: &str| draw("horizontal-tb", "en", "underline", more);
+    assert!(flat("text-underline-position:right") == flat(""));
+}
+
+#[test]
 fn nobody_scrolls_to_what_a_block_leaves_of_the_inline_element_around_it() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

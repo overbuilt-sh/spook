@@ -1176,6 +1176,12 @@ pub trait Embedder {
     // SVG, which workers do not have. All of these are in the units of the
     // element.
 
+    /// Whether an outermost `<svg>` does not show at all, until the page changes or
+    /// something is scrolled.
+    fn is_out_of_sight(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// How many pixels a unit such as `em` or `%` is for an element, or for
     /// none in particular.
     fn svg_unit(&self, _node: Option<NodeId>, _unit: &str, _side: Side) -> f64 {

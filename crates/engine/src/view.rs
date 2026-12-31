@@ -449,7 +449,7 @@ pub struct Frame {
     finds: Option<Rc<Finds>>,
     selected: Shown,
     /// What that comes to in the boxes.
-    marks: Option<Rc<Selected>>,
+    pub marks: Option<Rc<Selected>>,
     /// How often boxes had turned.
     turns: u64,
     /// See [`View::restyled`]. Unset if nothing is highlighted.
@@ -1367,11 +1367,12 @@ impl View {
                 || self.children().iter().any(|child| child.is_making_frames()))
     }
 
-    /// Finds out which pictures anyone can see.
-    fn look_at_pictures(&self) {
+    /// Finds out which pictures anyone can see. Returns whether some can be seen
+    /// better than before.
+    fn look_at_pictures(&self) -> bool {
         let nodes = self.images.borrow().watched();
         let sights = nodes.into_iter().map(|node| (node, self.sight(node))).collect();
-        self.images.borrow_mut().look(&sights);
+        self.images.borrow_mut().look(&sights)
     }
 
     /// Lets go of the frames of pictures that move, here and in documents inside.
@@ -1705,13 +1706,13 @@ impl View {
         let (frame, is_new) = self.painted_frame();
         if is_new {
             self.note_painting(&frame);
-            // What moves in it may be somewhere else now.
-            if !self.tabs.is_hidden.get() {
-                self.look_at_pictures();
-                let due = self.images.borrow().next_move();
-                if let Some(due) = due {
-                    self.wake_at(due);
-                }
+        }
+        // What moves in it may be somewhere else now, and boxes can also turn or fade
+        // without being painted.
+        if !self.tabs.is_hidden.get() && (self.look_at_pictures() || is_new) {
+            let due = self.images.borrow().next_move();
+            if let Some(due) = due {
+                self.wake_at(due);
             }
         }
         frame
@@ -4765,6 +4766,10 @@ impl Embedder for View {
         }
         let fragment = laid.find(&self.document.borrow(), node);
         fragment.map_or([0.0; 2], |fragment| geometry::scroll_size(fragment).map(f64::from))
+    }
+
+    fn is_out_of_sight(&self, node: NodeId) -> bool {
+        self.is_out_of_sight(node)
     }
 
     fn svg_unit(&self, node: Option<NodeId>, unit: &str, side: Side) -> f64 {

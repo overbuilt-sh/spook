@@ -253,6 +253,25 @@ mod tests {
         (scene, take().count)
     }
 
+    /// How often something new is to be drawn in some time.
+    fn frames(page: &mut Page, millis: u64) -> usize {
+        let is_woken = Arc::new(AtomicBool::new(true));
+        let waker = is_woken.clone();
+        page.set_waker(Arc::new(move || waker.store(true, Ordering::Release)));
+        let (start, mut count) = (Instant::now(), 0);
+        while start.elapsed() < Duration::from_millis(millis) {
+            if is_woken.swap(false, Ordering::AcqRel) {
+                page.poll();
+            }
+            if page.needs_drawing() {
+                count += 1;
+                page.played_scene(1.0);
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        count
+    }
+
     fn open(html: &str) -> Page {
         let mut page = Page::new(60.0, 60.0);
         page.load_html(&format!("{RULES}{html}"), None);
@@ -276,6 +295,85 @@ mod tests {
             // Whatever else wakes the page has it look at the time.
             assert!(count[Stage::Style as usize] < 4, "{html}: {count:?}");
             assert_eq!(scene.tracks.len(), usize::from(is_seen), "{html}");
+        }
+    }
+
+    /// Signs that something loads are often there all the time, but do not show.
+    #[test]
+    fn hidden_boxes_start_to_move_once_they_show() {
+        for (hidden, shown) in [
+            ("visibility: hidden", "visibility: visible"),
+            ("opacity: 0", "opacity: 1"),
+            ("opacity: 0", "opacity: 1; transition: opacity 1s"),
+        ] {
+            let html =
+                format!("<script></script><div id=sign style='{hidden}'><div id=t class=pulse></div></div>");
+            let mut page = open(&html);
+            let (scene, count) = show(&mut page, 1000);
+            assert_eq!(scene.tracks.len(), 0, "{hidden}");
+            let work = [Stage::Style, Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]);
+            assert!(work[0] < 4 && work[1..] == [0; 2], "{hidden}: {work:?}");
+            page.evaluate(&format!("sign.style.cssText = '{shown}'")).unwrap();
+            let (scene, _) = show(&mut page, 600);
+            assert!(!scene.tracks.is_empty(), "{shown}");
+            assert!(scene.tracks.iter().any(|track| track.looks.len() > 100), "{shown}");
+            page.evaluate(&format!("sign.style.cssText = '{hidden}'")).unwrap();
+            assert_eq!(show(&mut page, 600).0.tracks.len(), 0, "{hidden}");
+        }
+    }
+
+    /// The same for those that are drawings, which move with the page.
+    #[test]
+    fn hidden_drawings_rest_until_they_show() {
+        let drawing = "<svg width=20 height=20><g><rect width=9 height=9><animate attributeName=x dur=1s
+            values='0;10' repeatCount=indefinite /></rect></g></svg>";
+        for (hidden, shown) in [
+            ("display: none", "display: block"),
+            ("visibility: hidden", "visibility: visible"),
+            ("opacity: 0", "opacity: 1"),
+            ("margin-top: 3000px", "margin-top: 0"),
+        ] {
+            let mut page = open(&format!("<script></script><div id=sign style='{hidden}'>{drawing}</div>"));
+            frames(&mut page, 400);
+            assert_eq!(frames(&mut page, 600), 0, "{hidden}");
+            // Scripts still see where it is.
+            let is_right = "(() => { const at = document.querySelector('svg').getCurrentTime() % 1 * 10;
+                return Math.abs(document.querySelector('rect').x.animVal.value - at) < 2 })()";
+            assert_eq!(page.evaluate(is_right).as_deref(), Ok("true"), "{hidden}");
+            page.evaluate(&format!("sign.style.cssText = '{shown}'")).unwrap();
+            let count = frames(&mut page, 1000);
+            assert!(count > 5, "{shown}: {count}");
+            page.evaluate(&format!("sign.style.cssText = '{hidden}'")).unwrap();
+            frames(&mut page, 200);
+            assert_eq!(frames(&mut page, 600), 0, "{hidden} again");
+        }
+    }
+
+    /// Drawings that another one shows a part of go on.
+    #[test]
+    fn hidden_drawings_go_on_for_others() {
+        let mut page = open(
+            "<script></script><svg style='display: none'><g id=part><rect width=9 height=9><animate
+                attributeName=x dur=1s values='0;10' repeatCount=indefinite /></rect></g></svg>
+            <svg width=20 height=20><use href='#part' /></svg>",
+        );
+        let count = frames(&mut page, 1000);
+        assert!(count > 5, "{count}");
+    }
+
+    #[test]
+    fn pictures_with_moving_drawings_rest_far_away() {
+        let picture =
+            "<img id=sign src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20'
+            height='20'><rect width='9' height='9'><animate attributeName='x' dur='1s' values='0;10'
+            repeatCount='indefinite'/></rect></svg>\">";
+        for script in ["", "<script></script>"] {
+            let mut page = open(&format!("{script}<div class=far></div>{picture}"));
+            frames(&mut page, 400);
+            assert_eq!(frames(&mut page, 600), 0, "{script}");
+            page.wheel_turned(30.0, 30.0, [0.0, 5000.0], crate::Modifiers::default());
+            let count = frames(&mut page, 1000);
+            assert!(count > 5, "{script}: {count}");
         }
     }
 

@@ -252,6 +252,8 @@ pub struct Selected {
     caret: Option<(*const Fragment, f32)>,
     /// Parts that an input method is changing.
     composing: HashMap<*const Fragment, [f32; 2]>,
+    /// The nodes that all of this is in, with all around them, if that is known.
+    pub around: Option<HashSet<NodeId>>,
 }
 
 /// What one can see of the selection.
@@ -261,6 +263,21 @@ pub struct Shown {
     pub caret: Option<Point>,
     pub composing: Option<(Point, Point)>,
     pub custom: Option<u64>,
+}
+
+impl Shown {
+    /// The nodes with all text that is selected or being composed.
+    fn nodes(&self, document: &Document) -> HashSet<NodeId> {
+        let mut nodes = HashSet::new();
+        for (start, end) in self.range.into_iter().chain(self.composing) {
+            visit(document, start, end, &mut |visit| {
+                if let Visit::Text(node, _) = visit {
+                    nodes.insert(node);
+                }
+            });
+        }
+        nodes
+    }
 }
 
 impl Selected {
@@ -663,8 +680,8 @@ impl Texts {
         texts
     }
 
-    /// Only those in the boxes of these elements.
-    pub fn among(root: &Fragment, movers: &Tree, elements: &HashSet<NodeId>) -> Self {
+    /// Those in the boxes of some elements.
+    pub fn within(root: &Fragment, movers: &Tree, elements: &HashSet<NodeId>) -> Self {
         let mut texts = Self::default();
         texts.walk(root, movers, Around::default(), &Choice::Elements(elements));
         texts
@@ -880,6 +897,11 @@ impl Texts {
         let ([top, bottom], [from, to]) = (across(own), across(before));
         to.min(bottom) - from.max(top) < (bottom - top).min(to - from) / 2.0
     }
+}
+
+/// Whether a box is that of one of some elements, or of none.
+pub fn leads_to(fragment: &Fragment, around: &HashSet<NodeId>) -> bool {
+    fragment.node.is_none_or(|node| around.contains(&node))
 }
 
 /// What one comes across on the way from one place in a document to another.
@@ -1150,8 +1172,7 @@ impl View {
             return self.allows_selecting(node);
         }
         let Some(root) = &laid.tree.root else { return false };
-        let ancestors = around(&document, node);
-        let texts = Texts::among(root, &laid.movers, &ancestors);
+        let texts = Texts::within(root, &laid.movers, &around(&document, node));
         texts.runs.iter().filter(|run| run.element == Some(node) && run.is_selectable()).any(|run| {
             run.local(point, self.moved(&laid, run.link)).is_some_and(|[along, across]| {
                 let [length, height] = run.sides();
@@ -1251,7 +1272,18 @@ impl View {
         if let Some(to) = self.step_near(&laid, from, step, forward, window) {
             return to;
         }
-        let texts = laid.texts();
+        self.step_through(&laid, laid.texts(), from, step, forward)
+    }
+
+    /// The same with all texts of the page.
+    fn step_through(
+        &self,
+        laid: &Laid,
+        texts: &Texts,
+        from: Point,
+        step: TextStep,
+        forward: bool,
+    ) -> Option<Point> {
         let document = &*self.document.borrow();
         // Those next to nodes that are not text start from the text there.
         let from = texts.resolve(document, from).or_else(|| {
@@ -1260,7 +1292,7 @@ impl View {
             let mut after = std::iter::successors(next, |node| document.next_in_tree(*node));
             Some((after.find(|node| texts.of_node.contains_key(node))?, 0))
         })?;
-        self.step_among(&laid, texts, from, step, forward)
+        self.step_among(laid, texts, from, step, forward)
     }
 
     /// Where the box of a part of a run is in the window.
@@ -1463,7 +1495,8 @@ impl View {
     pub fn text_areas(&self, node: NodeId, part: Range<u32>) -> Vec<Rect> {
         let laid = self.laid_for(node);
         let document = &*self.document.borrow();
-        let near = (!laid.has_texts()).then(|| near::only(&laid, document, node).unwrap_or_default());
+        // Scripts can ask for thousands.
+        let near = laid.takes_glance().then(|| near::only(&laid, document, node).unwrap_or_default());
         let texts = near.as_ref().unwrap_or_else(|| laid.texts());
         let on_window = |run: &Run, extent: [f32; 2]| {
             let ([x, y], rect) = (self.moved(&laid, run.link).map(f64::from), run.rect(extent));
@@ -1683,20 +1716,16 @@ impl View {
             };
             let (run, at) = texts.run_of(document, at)?;
             let run = &texts.runs[run];
-            Some((run.address, run.extent(&self.fonts, at..at)[0]))
+            Some((run.origin.node, (run.address, run.extent(&self.fonts, at..at)[0])))
         });
-        selected.caret = caret;
+        selected.caret = caret.map(|(_, caret)| caret);
         // Only the text that is part of it matters.
-        let near = (shown.custom.is_none() && !laid.has_texts()).then(|| {
-            let mut nodes = HashSet::new();
-            for (start, end) in shown.range.into_iter().chain(shown.composing) {
-                visit(document, start, end, &mut |visit| {
-                    if let Visit::Text(node, _) = visit {
-                        nodes.insert(node);
-                    }
-                });
-            }
-            near::beside(laid, &all_around(document, &nodes), 0).unwrap_or_default()
+        let around = shown.custom.is_none().then(|| all_around(document, &shown.nodes(document)));
+        let near = around.as_ref().filter(|_| !laid.has_texts());
+        let near = near.map(|around| near::beside(laid, around, 0).unwrap_or_default());
+        selected.around = around.map(|mut around| {
+            around.extend(caret.iter().flat_map(|(node, _)| document.flat_ancestors(*node)));
+            around
         });
         let texts = near.as_ref().unwrap_or_else(|| laid.texts());
         if shown.custom.is_some() {
@@ -2024,6 +2053,7 @@ impl Paragraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::is_checking;
     use crate::{Key, Modifiers, Page};
 
     thread_local! {
@@ -2053,7 +2083,8 @@ mod tests {
         };
         let few = found(20);
         assert!(few > 0);
-        assert_eq!(found(3000), few);
+        let many = found(3000);
+        assert!(many == few || is_checking(), "{many} and not {few}");
     }
 
     /// Does something in an editor with so many paragraphs, some of them empty, and
@@ -2105,10 +2136,56 @@ mod tests {
         ] {
             let act = |page: &mut Page| keys.iter().for_each(|key| press(page, key, modifiers));
             let (few, end) = gathered(60, &act);
-            assert!(few > 0 && few < 100 * keys.len() as u64, "{keys:?} {few}");
-            assert_eq!(gathered(2000, &act), (few, end.clone()), "{keys:?}");
+            let (many, other_end) = gathered(2000, &act);
+            assert_eq!(other_end, end, "{keys:?}");
+            let is_few = few > 0 && few < 100 * keys.len() as u64 && many == few;
+            assert!(is_few || is_checking(), "{keys:?} {few} {many}");
             let ends = [format!("{place} "), format!(" {is_caret}")];
             assert!(end.starts_with(&ends[0]) && end.ends_with(&ends[1]), "{keys:?} {end}");
+        }
+    }
+
+    /// One letter in a long page, or a few words at the end of a chat.
+    #[test]
+    fn only_the_text_at_the_caret_is_read() {
+        let mut page = Page::new(300.0, 400.0);
+        let line = "<p>some <b>text</b> on a line</p>";
+        let html = format!(
+            "<!doctype html><body><div id=before>{0}</div><div id=editor contenteditable><p id=own>one <i>two</i></p>\
+            <p id=empty><br></p>{0}</div><div id=after>{0}</div><script></script>",
+            line.repeat(100)
+        );
+        page.load_html(&html, None);
+        page.wait();
+        page.evaluate("getSelection().collapse(own.firstChild, 2)").unwrap();
+        page.scene(1.0);
+        for (step, is_drawn) in [
+            ("own.firstChild.data = 'ones '", true),
+            ("after.append('more')", true),
+            ("own.firstChild.data = 'one '; getSelection().modify('move', 'forward', 'character')", true),
+            ("own.firstChild.appendData('s'); getSelection().modify('move', 'backward', 'word')", true),
+            ("getSelection().collapse(empty, 0)", true),
+            ("after.append('more')", true),
+            (
+                "getSelection().setBaseAndExtent(own.firstChild, 1, own.lastChild, 1); after.append('more')",
+                true,
+            ),
+            (
+                "after.append('more'); range = new Range(); range.selectNodeContents(own.firstChild);
+                range.getBoundingClientRect()",
+                false,
+            ),
+        ] {
+            FOUND.set(0);
+            page.evaluate(step).unwrap();
+            if is_drawn {
+                page.scene(1.0);
+                let frame = page.frame();
+                let selected = frame.marks.as_ref().expect("a caret or a selection shows");
+                assert!(!selected.shown().is_empty(), "after {step}");
+            }
+            let is_few = (1..40).contains(&FOUND.get()) || is_checking();
+            assert!(is_few, "{} after {step}", FOUND.get());
         }
     }
 

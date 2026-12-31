@@ -62,6 +62,15 @@ pub struct Shot {
     pub asked: Option<Asked>,
     /// Whether it shows what the user did, so that others must not hold it up.
     pub is_answer: bool,
+    /// Whether the window needs a frame even if nothing in it is new, as it had
+    /// another page or size before.
+    pub is_needed: bool,
+}
+
+impl Shot {
+    fn painted(&self, size: (u32, u32)) -> Painted {
+        Painted { tab: self.tab, area: self.area, scene: self.scene.clone(), scale: self.scale, size }
+    }
 }
 
 #[derive(Default)]
@@ -86,6 +95,8 @@ struct Easel {
 
 /// What a buffer has on it.
 struct Painted {
+    tab: TabId,
+    area: Area,
     scene: Scene,
     scale: f32,
     size: (u32, u32),
@@ -108,6 +119,7 @@ impl Easel {
             // What that one was for is in this one as well.
             shot.asked = old.asked.or(shot.asked);
             shot.is_answer |= old.is_answer;
+            shot.is_needed |= old.is_needed;
         }
         if let Some(turned) = shot.turned {
             self.turns.retain(|turn| turn.id > turned);
@@ -330,6 +342,15 @@ impl Painter {
         if is_due && !is_new && !is_moved && !easel.last.as_ref().is_none_or(is_seen) {
             return;
         }
+        // Scripts often change something that does not show.
+        let is_free = !shot.is_needed && !shot.is_answer && asked.is_none();
+        if is_new && !is_moved && is_free && !shot.scene.moment.has_films() {
+            let is_other = |old: &Painted| old.tab != shot.tab || old.area != shot.area || is_seen(old);
+            if !easel.sent.as_ref().is_none_or(is_other) {
+                return;
+            }
+        }
+        shot.is_needed = false;
         let mut pixels = easel.buffers.pop().unwrap_or_else(|| {
             easel.given += 1;
             Vec::new()
@@ -364,7 +385,7 @@ impl Painter {
             easel.buffers.push(pixels);
             easel.is_new = true;
             if let Some(shot) = &mut easel.shot {
-                shot.asked = asked;
+                (shot.asked, shot.is_needed) = (asked, true);
             }
             return;
         }
@@ -375,7 +396,7 @@ impl Painter {
             if easel.pictures.len() >= FRAMES {
                 easel.pictures.clear();
             }
-            let painted = Painted { scene: shot.scene.clone(), scale: shot.scale, size: (width, height) };
+            let painted = shot.painted((width, height));
             easel.pictures.insert(pixels.as_ptr().addr(), painted);
         }
         let size = (width, height);
@@ -385,14 +406,10 @@ impl Painter {
                 self.rasterizer.difference(&old.scene, &shot.scene, [width, height], shot.scale)
             });
         // Those with a lot in them are not kept for this either.
-        easel.sent = (!is_heavy).then(|| Painted { scene: shot.scene.clone(), scale: shot.scale, size });
+        easel.sent = (!is_heavy).then(|| shot.painted(size));
         let has_films = shot.scene.moment.has_films();
         let plays = easel.next_look.is_some();
-        easel.last = (plays && !is_broken).then(|| Painted {
-            scene: shot.scene.clone(),
-            scale: shot.scale,
-            size: (width, height),
-        });
+        easel.last = (plays && !is_broken).then(|| shot.painted(size));
         if is_broken || !has_films && !plays && (shot.ahead.is_none() || is_heavy) {
             (easel.shot, easel.next_look) = (None, None);
         }
@@ -427,6 +444,7 @@ mod tests {
             turned,
             asked: None,
             is_answer: false,
+            is_needed: true,
         }
         .into()
     }
@@ -479,6 +497,35 @@ mod tests {
         jobs.send(Job::Forget(1)).unwrap();
         wheel(3, 50.0);
         assert!(news.recv_timeout(PATIENCE * 5).is_err());
+    }
+
+    #[test]
+    fn frames_with_nothing_new_are_not_drawn() {
+        let mut page = Page::new(40.0, 40.0);
+        page.load_html("<body id=body style='background: red'><p>text", None);
+        page.wait();
+        let ((orders, inbox), (window, news)) = (channel(), channel());
+        let jobs = start(page.rasterizer(), orders, window, Arc::new(|| {}), Arc::default(), Arc::default())
+            .unwrap();
+        let show = |page: &mut Page, tab, is_needed| {
+            jobs.send(Job::Show(7, Shot { tab, is_needed, ..*shot(page, None) }.into())).unwrap();
+            // The page can go on in any case.
+            assert!(matches!(inbox.recv_timeout(Duration::from_secs(20)), Ok(Order::Taken(7))));
+        };
+        let (red, lime) = ([255, 0, 0], [0, 255, 0]);
+        show(&mut page, 1, false);
+        assert_eq!(next(&jobs, &news), red);
+        page.evaluate("body.dataset.time = 5").unwrap();
+        show(&mut page, 1, false);
+        assert!(news.recv_timeout(PATIENCE * 5).is_err());
+        // The window may have forgotten the one before, or shown something else.
+        show(&mut page, 1, true);
+        assert_eq!(next(&jobs, &news), red);
+        show(&mut page, 2, false);
+        assert_eq!(next(&jobs, &news), red);
+        page.evaluate("body.style.background = 'lime'").unwrap();
+        show(&mut page, 2, false);
+        assert_eq!(next(&jobs, &news), lime);
     }
 
     #[test]

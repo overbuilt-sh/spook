@@ -349,6 +349,29 @@ impl Timeline {
         next.map_or(Next::Never, |next| Next::After(next.minus(self.now).seconds()))
     }
 
+    /// The same for what matters to others or to scripts, while nobody sees how the
+    /// elements look.
+    pub fn next_unseen(&self) -> Next {
+        let next = self.animations.iter().filter_map(|one| one.timing.next_change(self.now)).min();
+        next.map_or(Next::Never, |next| Next::After(next.minus(self.now).seconds()))
+    }
+
+    /// Whether nothing outside of the `<svg>` can show what is animated in it, such
+    /// as a `<use>` elsewhere, and none of it is the size of the `<svg>`.
+    pub fn is_on_its_own(&self, document: &Document) -> bool {
+        let has_name = |node: NodeId| {
+            document.element(node).is_some_and(|element| element.attr("id").is_some_and(|id| !id.is_empty()))
+        };
+        let is_own = |target: NodeId| {
+            let mut around = std::iter::once(target).chain(document.ancestors(target));
+            target != self.root && !has_name(self.root) && {
+                let mut inside = around.by_ref().take_while(|node| *node != self.root);
+                !inside.any(has_name)
+            }
+        };
+        self.animations.iter().filter_map(|animation| animation.target).all(is_own)
+    }
+
     /// Changes what the elements look like. Shapes that others move along
     /// come before those.
     pub fn show(&mut self, document: &std::cell::RefCell<Document>, around: &dyn Around) {

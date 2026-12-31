@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Finding this many single elements is about as much work as finding all.
 const MAX_SEARCHES: u32 = 16;
+/// The same for texts.
+const MAX_GLANCES: u32 = 16;
 /// How many elements a layout remembers for the next one.
 const MAX_ASKED: usize = 1000;
 
@@ -44,6 +46,8 @@ pub struct Laid {
     asked: RefCell<Asked>,
     /// Only made once somebody selects text.
     texts: OnceCell<Texts>,
+    /// How often some of these were looked for.
+    glances: Cell<u32>,
     /// The boxes that only count while they are near, once somebody looked.
     pub nearby: RefCell<Option<Rc<Nearby>>>,
 }
@@ -62,6 +66,7 @@ impl Laid {
             searches: Cell::new(0),
             asked: RefCell::default(),
             texts: OnceCell::new(),
+            glances: Cell::new(0),
             nearby: RefCell::default(),
         }
     }
@@ -90,6 +95,11 @@ impl Laid {
     /// Whether somebody asked for all of them already.
     pub fn has_texts(&self) -> bool {
         self.texts.get().is_some()
+    }
+
+    /// Whether to look only for some of them, for one of maybe many questions.
+    pub fn takes_glance(&self) -> bool {
+        !self.has_texts() && self.glances.replace(self.glances.get() + 1) < MAX_GLANCES
     }
 
     /// The pieces of the box of an element.

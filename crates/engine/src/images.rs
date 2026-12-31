@@ -594,13 +594,15 @@ impl Images {
         self.onlookers().flat_map(Onlookers::nodes).collect()
     }
 
-    /// Finds out which pictures to move, from how well those can be seen.
-    pub fn look(&mut self, sights: &HashMap<NodeId, Sight>) {
+    /// Finds out which pictures to move, from how well those can be seen. Returns
+    /// whether some can be seen better than before.
+    pub fn look(&mut self, sights: &HashMap<NodeId, Sight>) -> bool {
         let sight = |node: NodeId| sights.get(&node).copied().unwrap_or_default();
         let better = self.onlookers().filter(|all| all.look(sight)).count();
         if better > 0 {
             self.due = None;
         }
+        better > 0
     }
 
     /// Whether one of them soon goes on without being asked.

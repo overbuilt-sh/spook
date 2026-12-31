@@ -15,7 +15,7 @@ use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
 use crate::insets::{self, Spans};
 use crate::scroll::Tree;
-use crate::selecting::{Mark, OwnLines, SELECTION, Selected};
+use crate::selecting::{Mark, OwnLines, SELECTION, Selected, leads_to};
 use crate::shapes;
 use crate::turning::{Group, Groups, Turning, on_page};
 use spook_css::background::{Attachment, BackgroundStyle, BoxArea, Composite, MaskMode, Shadow};
@@ -46,6 +46,7 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::kept_parts::{Parts, Pass, Places, Setting};
+use crate::laid::around;
 use crate::responsive;
 
 /// Finds a picture, if it has loaded.
@@ -149,6 +150,11 @@ impl Painting {
         self.parts.copied
     }
 
+    #[cfg(test)]
+    pub fn count_drawings(&self) -> usize {
+        self.drawings.len()
+    }
+
     /// Whether this looks the same as another one, to check one that has parts of
     /// an older one.
     pub fn is_like(&self, other: &Self) -> bool {
@@ -161,6 +167,7 @@ impl Painting {
     /// Draws some `<svg>` elements again, or all, and the controls of films. Returns whether that could be
     /// done without the rest of the page.
     pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>, decks: &Decks, fonts: &Fonts) -> bool {
+        self.parts.animated = scene.document.animation_version();
         // Another thread can still be drawing the old list.
         let list = Arc::make_mut(&mut self.list);
         let mut moved = 0;
@@ -282,13 +289,8 @@ pub fn paint(
     let editing = controls::editing(document, root, fonts);
     // Only pages that somebody looks at get painted again.
     let keeps = turning.is_some() && finds.is_none() && paper.is_none();
-    let setting = Setting {
-        viewport,
-        scale: loaded.1,
-        canvas: source.and_then(|source| source.node),
-        editing: editing.as_ref().map(|editing| editing.node),
-    };
-    let parts = Parts::new(keeps.then_some(setting), loaded.0);
+    let setting = Setting { viewport, scale: loaded.1, canvas: source.and_then(|source| source.node) };
+    let parts = Parts::new(keeps.then_some(setting), [loaded.0, document.animation_version()]);
     let old = old.filter(|old| keeps && old.parts.setting == parts.setting);
     let (odd, waiting) = (Cell::new(0), Cell::new(0));
     let pictures = |picture: Picture| {
@@ -307,6 +309,14 @@ pub fn paint(
         list.items.reserve(old.list.items.len());
         hits.reserve(&old.hits);
     }
+    let mut marked = selected
+        .map(|selected| holders(root, &selected.shown(), selected.around.as_ref()))
+        .unwrap_or_default();
+    if let Some(editing) = &editing {
+        // Its text moves with the caret, and was maybe not the one that the user is
+        // in before.
+        hold(root, &around(document, editing.node), editing.node, &mut marked);
+    }
     let mut painter = Painter {
         document,
         scene,
@@ -323,8 +333,7 @@ pub fn paint(
         hits,
         parts,
         old: old.map(|old| (old, old.parts.places())),
-        marked: selected.map(|selected| holders(root, &selected.shown())).unwrap_or_default(),
-        loaded: loaded.0,
+        marked,
         odd: &odd,
         waiting: &waiting,
         linked: 0,
@@ -377,11 +386,22 @@ pub fn paint(
 }
 
 /// The addresses of all fragments that have some others in them, however deep.
-fn holders(root: &Fragment, others: &HashSet<*const Fragment>) -> HashSet<usize> {
-    fn walk(fragment: &Fragment, others: &HashSet<*const Fragment>, found: &mut HashSet<usize>) -> bool {
+/// These are only in boxes of the elements in `around`, if that is known.
+fn holders(
+    root: &Fragment,
+    others: &HashSet<*const Fragment>,
+    around: Option<&HashSet<NodeId>>,
+) -> HashSet<usize> {
+    fn walk(
+        fragment: &Fragment,
+        others: &HashSet<*const Fragment>,
+        around: Option<&HashSet<NodeId>>,
+        found: &mut HashSet<usize>,
+    ) -> bool {
         let mut has_any = false;
-        for child in &fragment.children {
-            has_any |= walk(child, others, found) || others.contains(&std::ptr::from_ref(child));
+        let leads = |child: &&Fragment| around.is_none_or(|around| leads_to(child, around));
+        for child in fragment.children.iter().filter(leads) {
+            has_any |= walk(child, others, around, found) || others.contains(&std::ptr::from_ref(child));
         }
         if has_any {
             found.extend(fragment.children.address());
@@ -390,9 +410,22 @@ fn holders(root: &Fragment, others: &HashSet<*const Fragment>) -> HashSet<usize>
     }
     let mut found = HashSet::new();
     if !others.is_empty() {
-        walk(root, others, &mut found);
+        walk(root, others, around, &mut found);
     }
     found
+}
+
+/// Adds the addresses of the fragments with the boxes of a node, and of those in
+/// them. `around` has the node and all that it is in.
+fn hold(fragment: &Fragment, around: &HashSet<NodeId>, node: NodeId, found: &mut HashSet<usize>) -> bool {
+    let mut has_any = fragment.node == Some(node);
+    for child in fragment.children.iter().filter(|child| leads_to(child, around)) {
+        has_any |= hold(child, around, node, found);
+    }
+    if has_any {
+        found.extend(fragment.children.address());
+    }
+    has_any
 }
 
 /// Larger than any window.
@@ -420,8 +453,13 @@ fn on_top<'a>(document: &Document, root: &'a Fragment, movers: &Tree) -> Vec<Pla
             found.push((at, Placed { fragment, x, y, around: Around::default() }));
             inside = Some(at);
         }
+        #[cfg(test)]
+        crate::kept_parts::tests::LOOKED.set(crate::kept_parts::tests::LOOKED.get() + 1);
+        // Most of a long page has none of these.
+        let children = Some(&fragment.children).filter(|children| children.summary().has_layers);
         let Rect { x, y, .. } = fragment.rect.translate(x, y);
-        open.extend(fragment.children.iter().rev().map(|child| (child, x, y, inside)));
+        let children = children.into_iter().flat_map(|children| children.iter().rev());
+        open.extend(children.map(|child| (child, x, y, inside)));
     }
     // The sort is stable, so backdrops stay first.
     found.sort_by_key(|(at, _)| *at);
@@ -510,7 +548,6 @@ struct Painter<'a, 's> {
     odd: &'a Cell<u32>,
     /// Counts pictures that are missing, or may become others once more load.
     waiting: &'a Cell<u32>,
-    loaded: u64,
     /// How many items there were after the last change of the links in effect.
     linked: usize,
     /// Links made so far, by the address of their fragment.
@@ -673,21 +710,28 @@ impl<'a> Painter<'a, '_> {
         let (at, Around { flow: link, .. }) = self.inside(parent);
         if let Some((old, places)) = &self.old
             && let Some(index) = places.get(&(address, pass)).copied()
-            && let Some([items, areas]) = old.parts.find(index, at, self.loaded)
+            && let Some([items, areas, drawings]) = old.parts.find(index, at, &self.parts)
             && !self.marked.contains(&address)
         {
             let old = *old;
             if !items.is_empty() {
                 self.use_link(link);
             }
-            self.parts.copy(&old.parts, index, [self.list.items.len(), self.hits.count()]);
+            let start = self.list.items.len();
+            self.parts.copy(&old.parts, index, [start, self.hits.count(), self.drawings.len()]);
+            self.drawings.extend(old.drawings[drawings].iter().map(|old| {
+                let moved = |at: usize| at - items.start + start;
+                let own = moved(old.items.start)..moved(old.items.end);
+                // Films are not kept.
+                Drawing { node: old.node, deck: None, area: old.area, items: own }
+            }));
             self.list.items.extend_from_slice(&old.list.items[items]);
             self.hits.copy(&old.hits, areas, link, self.space);
             return;
         }
         let open = self.parts.open(
             at,
-            [self.list.items.len(), self.hits.count()],
+            [self.list.items.len(), self.hits.count(), self.drawings.len()],
             [self.odd.get(), self.waiting.get()],
         );
         let is_linked = self.used == link;
@@ -696,8 +740,8 @@ impl<'a> Painter<'a, '_> {
             let end = self.list.items.len();
             // The links that the first item needed are not part of this.
             let start = if is_linked || end == open.items { open.items } else { self.linked };
-            let areas = self.hits.count();
-            self.parts.close(&open, (children, pass), start..end, areas, self.waiting.get());
+            let counts = [self.hits.count(), self.drawings.len()];
+            self.parts.close(&open, (children, pass), start..end, counts, self.waiting.get());
         }
     }
 
@@ -1410,8 +1454,11 @@ impl<'a> Painter<'a, '_> {
     fn picture(&mut self, placed: Placed<'a>, content: Rect, address: Option<&str>) {
         let Placed { fragment, around, .. } = placed;
         let Some(node) = fragment.node.filter(|_| !fragment.style.skips_picture()) else { return };
+        let is_svg = address.is_none() && self.scene.svg(node).is_some_and(|element| element.name == "svg");
         if address.is_none() {
             match self.document.element(node) {
+                // Drawing it shows whether that can stay.
+                _ if is_svg => {}
                 Some(element) if element.is_html("img") => {
                     if responsive::has_choice(self.document, node, element) {
                         self.waiting.set(self.waiting.get() + 1);
@@ -1424,9 +1471,12 @@ impl<'a> Painter<'a, '_> {
         let mut film = None;
         self.use_link(around.flow);
         let items = &mut self.list.items;
-        if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), |address| {
+        let picture = address.map_or(Picture::Element(node), |address| {
             Picture::of_style(address, fragment.style.turns_pictures())
-        })) {
+        });
+        // Nobody waits for one in there.
+        let image = (!is_svg).then(|| (self.pictures)(picture)).flatten();
+        if let Some(image) = image {
             let object = {
                 let natural = image.natural_size().zoomed(fragment.style.scale);
                 backgrounds::object_area(&fragment.style, natural, content)
@@ -1477,7 +1527,8 @@ impl<'a> Painter<'a, '_> {
             items.extend([clip, DisplayItem::Embedded(node.to_bits(), area), DisplayItem::Pop]);
         } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
             // Nothing shows around one that is a whole document.
-            let clip = match self.scene.is_whole(node) {
+            let is_whole = self.scene.is_whole(node);
+            let clip = match is_whole {
                 true => Some((area, Radii::default())),
                 false => {
                     fragment.clip().map(|clip| (sides(clip.rect.translate(placed.x, placed.y)), clip.radii))
@@ -1485,10 +1536,18 @@ impl<'a> Painter<'a, '_> {
             };
             items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             let start = items.len();
+            self.scene.reached_out();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
+            let depends = is_whole || !is_svg || self.scene.reached_out();
             // Blending reaches out of this unless it is a group by itself.
-            self.blends |= blends(&items[start..]);
-            self.backdrops |= items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
+            let has_blends = blends(&items[start..]);
+            let has_backdrops =
+                items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
+            self.blends |= has_blends;
+            self.backdrops |= has_backdrops;
+            if depends || has_blends || has_backdrops || !fragment.children.is_empty() {
+                self.odd.set(self.odd.get() + 1);
+            }
             if fragment.children.is_empty() {
                 self.drawings.push(Drawing { node, deck: None, area, items: start..items.len() });
             } else {
@@ -1567,7 +1626,11 @@ impl<'a> Painter<'a, '_> {
             }
         }
         if fragment.style.appearance || fragment.style.gauge != Gauge::None {
-            self.note_odd();
+            // Whatever else changes how it looks gives it another box.
+            let is_set = |node| self.document.element(node).is_some_and(|e| e.is_html("fieldset"));
+            if self.document.ancestors(node).any(is_set) {
+                self.note_odd();
+            }
             self.use_link(around.flow);
             controls::draw(self.document, node, rect, fragment, &mut self.list.items);
         }
