@@ -43,7 +43,7 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("getOwnPropertyDescriptor", 2, |vm, call| {
                 let object = target(vm, call)?;
                 let key = vm.to_property_key(call.arg(vm, 1))?;
-                Ok(match vm.get_own_property(object, key)? {
+                Ok(match vm.describe_property(object, key)? {
                     Some(property) => vm.from_descriptor(property.into()),
                     None => Value::Undefined,
                 })

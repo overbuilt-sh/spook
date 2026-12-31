@@ -168,6 +168,11 @@ impl Object {
         self.kind.rules() != Rules::Own
     }
 
+    /// Whether nothing but index keys is special.
+    pub fn has_only_usual_names(&self) -> bool {
+        matches!(self.kind.rules(), Rules::Usual | Rules::OwnIndexes)
+    }
+
     /// Whether it may still know names that are not found.
     pub fn answers_for_missing(&self) -> bool {
         self.kind.rules() == Rules::OwnMissing

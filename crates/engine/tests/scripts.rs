@@ -759,6 +759,49 @@ fn event_sources_are_in_the_encoding_of_the_document() {
 }
 
 #[test]
+fn a_referrer_policy_is_for_what_is_asked_for_after_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let lines: Vec<String> =
+                reader.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+            let path = lines.first().and_then(|line| line.split(' ').nth(1)).unwrap_or("").to_owned();
+            let referrer = lines
+                .iter()
+                .find_map(|line| {
+                    line.split_once(": ").filter(|(name, _)| name.eq_ignore_ascii_case("referer"))
+                })
+                .map_or("none", |(_, value)| value);
+            let _ = tell.send(format!("{path} {referrer}"));
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntext"
+            );
+        }
+    });
+    let mut page = load(url.clone());
+    page.evaluate(
+        "{ const add = (name, rest) => Object.assign(document.createElement(name), rest);
+           const all = new DocumentFragment;
+           all.append(add('script', {text: `fetch('/before')`}), add('meta', {name: 'referrer', content: 'no-referrer'}),
+               add('script', {text: `fetch('/after')`}));
+           document.head.append(all) } 0",
+    )
+    .unwrap();
+    page.wait();
+    let mut heard = Vec::new();
+    while heard.len() < 2 {
+        let next = told.recv_timeout(Duration::from_secs(10)).unwrap();
+        heard.extend(Some(next).filter(|next| next.starts_with("/before") || next.starts_with("/after")));
+    }
+    heard.sort();
+    assert_eq!(heard, ["/after none".to_owned(), format!("/before {url}")]);
+}
+
+#[test]
 fn servers_hear_of_followed_links() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -932,6 +975,12 @@ fn imports_that_scripts_insert_load_while_the_page_stays() {
         ("empty.sheet.insertRule('@import \"deep/outer.css\"')", "1,2,0,0", "1,2,0,4"),
         // The address is relative to the sheet that has the rule.
         ("empty.sheet.cssRules[0].styleSheet.insertRule('@import \"slow.css\"')", "1,2,0,4", "1,2,3,4"),
+        // This one lacks its end, but those behind it still count.
+        (
+            "s = empty.sheet.cssRules[0].styleSheet; s.insertRule('p { color: red', s.cssRules.length - 1)",
+            "1,2,3,4",
+            "1,2,3,4",
+        ),
         ("sheet.media.mediaText = 'print'", "16,0,3,4", "16,0,3,4"),
         ("sheet.media.mediaText = ''", "1,2,3,4", "1,2,3,4"),
     ] {
@@ -1438,9 +1487,9 @@ fn scripts_load_fonts() {
 #[test]
 fn every_document_has_its_own_target_before_it_is_loaded() {
     const INSIDE: &str = "<style>:target { width: 7px }</style><script>onload = () => parent.log.push(
-        document.querySelectorAll(':target').length + document.querySelector(':target')?.id)</script>
+        String(document.querySelectorAll(':target').length) + document.querySelector(':target')?.id)</script>
         <div id=a></div><div id=b></div>";
-    const SOURCE: &str = "<script>const log = []; onload = () => log.push(document.querySelector(':target')?.id)</script>
+    const SOURCE: &str = "<script>var log = []; onload = () => log.push(document.querySelector(':target')?.id)</script>
         <p id=own></p><iframe src=/inside#a></iframe><iframe src=/inside#b></iframe><iframe src=/inside></iframe>";
     let server = serve(&[("/", HTML, SOURCE), ("/inside", HTML, INSIDE)]);
     let mut page = load(server.join("#own").unwrap());
@@ -1573,6 +1622,18 @@ fn load_waits_for_style_pictures_in_each_request_mode() {
     page.run_until(Duration::from_secs(5), &mut |page| page.is_at_rest());
     assert_eq!(page.title(), "css,css");
     assert_eq!(page.evaluate("entries().length").unwrap(), "2");
+}
+
+#[test]
+fn documents_in_embeds_and_objects_say_what_asked_for_them() {
+    let source = "<script>const said = () => performance.getEntriesByType('resource')
+            .map(e => new URL(e.name).pathname + ' ' + e.initiatorType).sort().join()</script>
+        <embed src=/a type=text/html><object data=/b type=text/html></object><iframe src=/c></iframe>";
+    let mut page =
+        load(serve(&[("/", HTML, source), ("/a", HTML, "a"), ("/b", HTML, "b"), ("/c", HTML, "c")]));
+    let expected = "/a embed,/b object,/c iframe";
+    page.run_until(Duration::from_secs(10), &mut |page| page.evaluate("said()").as_deref() == Ok(expected));
+    assert_eq!(page.evaluate("said()").as_deref(), Ok(expected));
 }
 
 #[test]
@@ -2409,10 +2470,10 @@ fn mouse_events_are_events_of_the_user_interface() {
 
 #[test]
 fn old_lists_and_controls_have_the_styles_of_the_standard() {
-    let html = "<div style=text-align:right><dir><li>a<ul id=u><li><menu id=m></menu></ul></dir>\
+    const LISTS: &str = "<div style=text-align:right><dir><li>a<ul id=u><li><menu id=m></menu></ul></dir>\
                 <ol id=o start=10x><li id=l value=' 7'>b</ol><ol id=r reversed start=20></ol>\
                 <input id=s type=search><marquee id=q></marquee></div>";
-    let mut page = load(serve(&[("/", HTML, html)]));
+    let mut page = load(serve(&[("/", HTML, LISTS)]));
     page.evaluate("const of = (e, ...names) => names.map(name => getComputedStyle(e)[name]).join()").unwrap();
     let mut style = |ask: &str| page.evaluate(&format!("of({ask})")).unwrap();
     let list = "'display', 'marginTop', 'paddingLeft', 'listStyleType'";

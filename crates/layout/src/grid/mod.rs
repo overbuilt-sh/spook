@@ -727,7 +727,7 @@ impl Layout<'_> {
             spans.push(own.span);
         }
         let axis = grid.axis(0, &style.grid.auto_rows, &spans);
-        let asked: Vec<_> = spans.iter().map(|span| axis.entries(span)).collect();
+        let entries: Vec<_> = spans.iter().map(|span| axis.entries(span)).collect();
         let rows_in = |room: Room| {
             let known = if let Room::Exactly(size) = room { Some(size) } else { None };
             let demand = |index: usize, demand: Demand| {
@@ -757,10 +757,10 @@ impl Layout<'_> {
                     return min + vertical + around;
                 }
                 let scrolls = style.overflow_y.scrolls() && node.replaced.is_none();
-                if scrolls || !axis.needs_content(&asked[index]) {
+                if scrolls || !axis.needs_content(&entries[index]) {
                     return vertical + around;
                 }
-                content.min(axis.fixed_limit(&asked[index], known).max(vertical + around))
+                content.min(axis.fixed_limit(&entries[index], known).max(vertical + around))
             };
             let gap = flex.row_gap.resolve(known.unwrap_or(0.0));
             let stretch = flex.align_content.stretches();
@@ -768,9 +768,9 @@ impl Layout<'_> {
                 size_tracks(&axis, room, gap, stretch, items, ask)
             };
             let sizes = if across && axis.tracks.iter().any(|t| t.max == Breadth::Auto) {
-                grid.lane_demands(0, &asked, &axis.hidden, &demand, size)
+                grid.lane_demands(0, &entries, &axis.hidden, &demand, size)
             } else {
-                size(&asked, &demand)
+                size(&entries, &demand)
             };
             (sizes, gap)
         };

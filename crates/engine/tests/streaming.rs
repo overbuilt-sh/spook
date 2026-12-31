@@ -131,6 +131,17 @@ impl Server {
     fn has_seen(&self, path: &str) -> bool {
         self.seen.lock().unwrap().iter().any(|seen| seen == path)
     }
+
+    /// Waits for requests while the page's own thread does nothing, so that it
+    /// cannot be the one that asks.
+    #[track_caller]
+    fn wait_for_early(&self, paths: &[&str]) {
+        let start = std::time::Instant::now();
+        while !paths.iter().all(|path| self.has_seen(path)) {
+            assert!(start.elapsed() < Duration::from_secs(5), "only {:?}", self.seen.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 fn run(page: &mut Page, script: &str) -> String {
@@ -1896,9 +1907,9 @@ fn what_a_style_imports_is_asked_for_ahead_of_scripts() {
     send("<!doctype html><script src=/slow.js></script><script>self.ended = true</script>");
     send("<style type=text/less>@import '/less.css';</style><style>p {} @import '/late.css';</style>");
     send("<template><style>@import '/template.css';</style></template><style>@import url(/hal");
-    wait_for(&mut page, |_| server.has_seen("/slow.js"));
+    server.wait_for_early(&["/slow.js"]);
     send("f.css); @import '/other.css' print;</style><p>");
-    wait_for(&mut page, |_| server.has_seen("/half.css") && server.has_seen("/other.css"));
+    server.wait_for_early(&["/half.css", "/other.css"]);
     assert_eq!(run(&mut page, "String(self.ended)"), "undefined");
     send("");
     wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
@@ -2109,7 +2120,7 @@ fn a_page_can_have_the_next_one_loaded_ahead() {
     let rules = r#"<script type=speculationrules>{"prefetch": [
         {"urls": ["/now.js", "http://127.0.0.1:1/elsewhere"]},
         {"where": {"and": [{"href_matches": "/*"}, {"not": {"href_matches": "/logout*"}}]}, "eagerness": "moderate"},
-        {"urls": ["/unknown.js"], "limits": 1}]}</script>
+        {"urls": ["/unknown.js"], "limits": 1}, {"urls": ["/hint.js"], "expects_no_vary_search": 0}]}</script>
         <body style=margin:0><a href=/next.js>next page</a><div style=height:30px></div><a href=/logout>logout</a>"#;
     server.page.send(rules).unwrap();
     server.page.send("").unwrap();
@@ -2120,6 +2131,7 @@ fn a_page_can_have_the_next_one_loaded_ahead() {
     assert_eq!(page.link_at(10.0, 60.0).unwrap().path(), "/logout");
     rest(&mut page);
     assert!(!server.has_seen("/logout") && !server.has_seen("/unknown.js") && !server.has_seen("/next.js"));
+    assert!(!server.has_seen("/hint.js"));
     page.mouse_moved(10.0, 5.0, Default::default());
     rest(&mut page);
     assert!(server.has_seen("/next.js"));

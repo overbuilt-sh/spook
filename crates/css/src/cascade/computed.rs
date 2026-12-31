@@ -965,10 +965,12 @@ impl ComputedStyle {
         }
     }
 
-    /// The color for controls, or `None` for the usual one.
+    /// The color for controls, or `None` for the usual one. Nothing shines
+    /// through, as it goes by what is behind a page:
+    /// <https://drafts.csswg.org/css-ui-4/#widget-accent>
     pub fn accent(&self) -> Option<Color> {
         match self.svg.get(SvgProperty::AccentColor)? {
-            SvgValue::Color(color) => color.resolve(self.color),
+            SvgValue::Color(color) => Some(color.resolve(self.color)?.over(canvas(self.dark)[0])),
             _ => None,
         }
     }

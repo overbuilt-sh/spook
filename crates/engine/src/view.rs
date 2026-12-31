@@ -217,6 +217,9 @@ pub struct View {
     pub deferred_traversal: Cell<bool>,
     /// A fragment may wait for parser input, including across a script turn.
     pub fragment_pending: Cell<bool>,
+    /// Set if the page only replaced its entry while that was so, with the count of
+    /// [`Self::viewport_requests`] then.
+    pub fragment_kept: Cell<Option<u64>>,
     /// Whether the user asked for this document, and its address named no text
     /// to go to, so that one that it goes on to by itself still may, once.
     pub carries_text: Cell<bool>,
@@ -513,6 +516,7 @@ impl View {
             traversal_scroll: Cell::default(),
             deferred_traversal: Cell::default(),
             fragment_pending: Cell::new(true),
+            fragment_kept: Cell::default(),
             offsets: RefCell::default(),
             skipped_boxes: RefCell::default(),
             remembered: RefCell::default(),
@@ -3961,7 +3965,12 @@ impl Embedder for View {
                 self.set_box_entry(&entry.id);
             }
             self.set_url(entry.url.clone());
-            self.fragment_pending.set(*scrolls);
+            let was_pending = self.fragment_pending.replace(*scrolls);
+            if *scrolls || !*replace {
+                self.fragment_kept.set(None);
+            } else if was_pending {
+                self.fragment_kept.set(Some(self.viewport_requests.get()));
+            }
             if self.around.is_some() {
                 return;
             }
@@ -5105,8 +5114,8 @@ impl Embedder for View {
         engine.navigation_types(self.current_viewport())
     }
 
-    fn capture_for_next(&self) -> bool {
-        View::capture_for_next(self)
+    fn capture_for_next(&self, since: Instant) -> bool {
+        View::capture_for_next(self, since)
     }
 
     fn take_captured(&self) -> Option<Box<dyn Any>> {
@@ -5545,17 +5554,18 @@ mod tests {
     #[test]
     fn highlights_do_not_have_the_page_painted_wherever_the_mouse_is() {
         let mut page = Page::new(200.0, 200.0);
-        page.load_html(
+        let html = format!(
             "<!doctype html><style>
-            * { margin: 0 } p { height: 20px } ::highlight(note) { background: lime }
-            </style><script>
-                document.write('<p>text</p>'.repeat(9) + '<p class=other>text</p>');
+            * {{ margin: 0 }} p {{ height: 20px }} ::highlight(note) {{ background: lime }}
+            </style>{}<p class=other>text</p><script>
                 const range = new Range();
                 range.selectNodeContents(document.body);
                 CSS.highlights.set('note', new Highlight(range));
             </script>",
-            None,
+            "<p>text</p>".repeat(9)
         );
+        page.load_html(&html, None);
+        page.wait();
         let mut paintings = |rule: &str| {
             page.evaluate(&format!("document.querySelector('style').append('{rule}'); 0")).unwrap();
             let mut look = |y: f32| {

@@ -362,6 +362,8 @@ impl Load {
             Destination::Font => "css",
             Destination::Iframe => "iframe",
             Destination::Frame => "frame",
+            Destination::Embed => "embed",
+            Destination::Object => "object",
             _ => "other",
         };
         let url = request.url.clone();
@@ -386,7 +388,8 @@ impl Load {
     pub fn answered(self, response: &Response) -> Self {
         let kind = MimeType::of(&response.headers);
         // What is in a frame is not for the page around it.
-        let is_hidden = matches!(self.initiator, "iframe" | "frame") && !response.times.is_open;
+        let is_hidden =
+            matches!(self.initiator, "iframe" | "frame" | "embed" | "object") && !response.times.is_open;
         let loaded = Loaded {
             status: response.status,
             kind: if is_hidden { ResponseKind::Opaque } else { response.kind },

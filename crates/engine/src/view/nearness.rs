@@ -360,7 +360,7 @@ mod tests {
             "<!doctype html><style>
             body { margin: 0 } main { height: 200px; overflow: auto }
             p { margin: 0; height: 100px; content-visibility: auto }
-            i { display: block; width: 9px; height: 9px; background: red }
+            i { display: block; margin: 9px; width: 9px; height: 9px; background: red }
             </style><i id=turns></i><main id=list></main><section id=rest></section><script>
                 const row = '<p>row</p>'.repeat(1500);
                 list.innerHTML = rest.innerHTML = row;
@@ -378,7 +378,8 @@ mod tests {
         };
         show(&mut page);
         page.evaluate("scrollTo(0, 1); list.scrollTop = 1; 0").unwrap();
-        // The first times that something turns, the page is still laid out.
+        // The first times that something turns, the page is still laid out. It
+        // stays inside of the page, as that could scroll further otherwise.
         for by in 1..4 {
             page.evaluate(&format!("turns.style.transform = 'rotate({by}deg)'; 0")).unwrap();
             show(&mut page);

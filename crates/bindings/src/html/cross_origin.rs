@@ -53,6 +53,37 @@ const WINDOW_NAMES: [&str; 13] = [
     "postMessage",
 ];
 
+/// Those that are read by a function, with its name and what it does.
+const WINDOW_GETTERS: [(&str, &str, Op); 9] = [
+    ("window", "get window", |cx| read_from_this(cx, "window")),
+    ("self", "get self", |cx| read_from_this(cx, "self")),
+    ("location", "get location", |cx| read_from_this(cx, "location")),
+    ("closed", "get closed", |cx| read_from_this(cx, "closed")),
+    ("frames", "get frames", |cx| read_from_this(cx, "frames")),
+    ("length", "get length", |cx| read_from_this(cx, "length")),
+    ("top", "get top", |cx| read_from_this(cx, "top")),
+    ("opener", "get opener", |cx| read_from_this(cx, "opener")),
+    ("parent", "get parent", |cx| read_from_this(cx, "parent")),
+];
+
+/// Reads a property of the window that a getter was called on.
+fn read_from_this(cx: &mut Cx, name: &str) -> JsResult {
+    let window = match navigable_of(cx, cx.this) {
+        Some(navigable) => navigable.value(cx),
+        None => return cx.type_error("Illegal invocation"),
+    };
+    let key = cx.vm.key(name);
+    cx.vm.get_value(window, key)
+}
+
+/// `location = address`, for a window that this may not look into.
+fn set_location(cx: &mut Cx) -> JsResult {
+    match navigable_of(cx, cx.this) {
+        Some(navigable) => go(cx, &navigable, cx.arg(0), false).map(|()| Value::Undefined),
+        None => cx.type_error("Illegal invocation"),
+    }
+}
+
 fn denied<T>(cx: &mut Cx) -> JsResult<T> {
     cx.throw("SecurityError", "The page may not look into a window of another origin")
 }
@@ -208,6 +239,15 @@ fn go(cx: &mut Cx, navigable: &Rc<Navigable>, address: Value, replace: bool) -> 
     navigable::navigate_or_throw(cx, navigable, url, replace)
 }
 
+/// Goes to an address, for functions of a location that this may not look into.
+fn go_from_this(cx: &mut Cx, replace: bool) -> JsResult {
+    let target = cx.vm.host_object_data::<Elsewhere>(cx.this).map(|elsewhere| elsewhere.0.clone());
+    match target {
+        Some(target) => go(cx, &target, cx.arg(0), replace).map(|()| Value::Undefined),
+        None => cx.type_error("Illegal invocation"),
+    }
+}
+
 const READABLE: Flags = Flags::CONFIGURABLE;
 
 impl HostClass for WindowProxy {
@@ -243,6 +283,18 @@ impl HostClass for WindowProxy {
         denied(&mut cx)
     }
 
+    fn accessors(&self, vm: &mut Vm, _: ObjectId, key: PropertyKey) -> Option<[Value; 2]> {
+        let (world, proxy) = (world_of(vm)?, self.navigable()?.proxy);
+        let mut cx = Cx::new(vm, &world);
+        let (own, name, get) = WINDOW_GETTERS.into_iter().find(|(name, ..)| cx.vm.key(name) == key)?;
+        let get = function(&mut cx, proxy, name, 0, get);
+        let set = match own {
+            "location" => function(&mut cx, proxy, "set location", 1, set_location),
+            _ => Value::Undefined,
+        };
+        Some([get, set])
+    }
+
     fn set(&self, vm: &mut Vm, _: ObjectId, key: PropertyKey, value: Value) -> JsResult<Option<bool>> {
         let (Some(world), Some(navigable)) = (world_of(vm), self.navigable()) else { return Ok(None) };
         let mut cx = Cx::new(vm, &world);
@@ -276,20 +328,22 @@ impl HostClass for Elsewhere {
         let Some(world) = world_of(vm) else { return Ok(None) };
         let mut cx = Cx::new(vm, &world);
         if key == cx.vm.key("replace") {
-            let replace = function(&mut cx, object, "replace", 1, |cx| {
-                let target =
-                    cx.vm.host_object_data::<Elsewhere>(cx.this).map(|elsewhere| elsewhere.0.clone());
-                match target {
-                    Some(target) => go(cx, &target, cx.arg(0), true).map(|()| Value::Undefined),
-                    None => cx.type_error("Illegal invocation"),
-                }
-            });
+            let replace = function(&mut cx, object, "replace", 1, |cx| go_from_this(cx, true));
             return Ok(Some((replace, READABLE)));
         }
         if is_harmless(cx.vm, key) {
             return Ok(Some((Value::Undefined, READABLE)));
         }
         denied(&mut cx)
+    }
+
+    fn accessors(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> Option<[Value; 2]> {
+        let world = world_of(vm)?;
+        let mut cx = Cx::new(vm, &world);
+        // Nobody can read where it is.
+        (key == cx.vm.key("href")).then(|| {
+            [Value::Undefined, function(&mut cx, object, "set href", 1, |cx| go_from_this(cx, false))]
+        })
     }
 
     fn set(&self, vm: &mut Vm, _: ObjectId, key: PropertyKey, value: Value) -> JsResult<Option<bool>> {
