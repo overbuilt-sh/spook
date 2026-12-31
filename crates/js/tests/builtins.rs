@@ -415,6 +415,47 @@ fn own_properties_are_listed_and_copied() {
 }
 
 #[test]
+fn arrays_are_searched_and_filled() {
+    check(&[
+        (
+            "const o = {}, a = [1, 'x', null, undefined, true, o, NaN, -0, 2n]; [a.indexOf(1), a.indexOf('x'), a.indexOf(null), a.indexOf(undefined), a.indexOf(true), a.indexOf(o), a.indexOf(NaN), a.indexOf(0), a.indexOf(2n), a.indexOf({})].join()",
+            "0,1,2,3,4,5,-1,7,8,-1",
+        ),
+        (
+            "const a = [1, NaN, -0, 'a' + 'b']; [a.includes(NaN), a.includes(0), a.includes('ab'), a.includes('1'), a.includes(undefined)].join()",
+            "true,true,true,false,false",
+        ),
+        (
+            "const o = {}, a = [o, o, o]; [a.indexOf(o, 1), a.indexOf(o, -1), a.indexOf(o, 3), a.includes(o, 9)].join()",
+            "1,2,-1,false",
+        ),
+        ("const a = [1, , 3]; [a.indexOf(undefined), a.includes(undefined)].join()", "-1,true"),
+        // The array gets shorter while the start is converted.
+        ("const a = [1, 2, 3]; a.includes(undefined, { valueOf() { a.length = 1; return 0 } })", "true"),
+        ("const a = [1, 2, 3]; a.indexOf(3, { valueOf() { a.length = 1; return 0 } })", "-1"),
+        ("const a = [1, 2, 3, 4].filter(x => x % 2); a.push(5); [a.length, a].join(';')", "3;1,3,5"),
+        (
+            "class A extends Array {} const a = A.from([1, 2, 3]).filter(x => x > 1); [a instanceof A, a.length, a].join(';')",
+            "true;2;2,3",
+        ),
+        (
+            "Array.from({ length: 3 }, (_, i) => i * 2).join() + Array.from(new Set([1, 1, 2])).length",
+            "0,2,42",
+        ),
+        (
+            "Array.from.call(function () { return Object.freeze([]) }, [1])",
+            "throws TypeError: Cannot add property 0, [object Array] is not extensible",
+        ),
+        ("[[1, [2, [3]]], 4].flat().length + ',' + [1, 2].flatMap(x => [x, [x]]).length", "3,4"),
+        // The result can be changed by the callback.
+        (
+            "let made; class A extends Array { constructor(...a) { super(...a); made = this } } const a = new A(1, 2, 3).filter((x, i) => { if (i == 1) made.length = 0; return true }); [a.length, 0 in a, a[1], a[2]].join()",
+            "3,false,2,3",
+        ),
+    ]);
+}
+
+#[test]
 fn promises_are_combined_by_name() {
     check(&[
         ("Promise.allKeyed({ b: 1, a: Promise.resolve(2) }).then(JSON.stringify)", r#"{"b":1,"a":2}"#),

@@ -146,6 +146,36 @@ impl Vm {
         }
     }
 
+    /// Where a value is between two positions of a plain array, if it is there.
+    /// `None` if the array is not plain, or shorter by now.
+    fn find_plain(
+        &mut self,
+        object: ObjectId,
+        wanted: Value,
+        start: f64,
+        end: f64,
+        is_equal: fn(&mut Self, Value, Value) -> bool,
+    ) -> Option<Option<usize>> {
+        if (self.plain_elements(object)?.len() as f64) < end {
+            return None;
+        }
+        let (start, end) = (start as usize, end as usize);
+        for index in start..end {
+            let Elements::Dense(values, _) = &self.heap[object].elements else { return None };
+            // Only these have to be looked into.
+            if matches!(wanted, Value::Number(_) | Value::String(_) | Value::BigInt(_)) {
+                let value = values[index].get();
+                if is_equal(self, value, wanted) {
+                    return Some(Some(index));
+                }
+            } else {
+                let wanted = Packed::new(wanted);
+                return Some(values[start..end].iter().position(|v| *v == wanted).map(|at| start + at));
+            }
+        }
+        Some(None)
+    }
+
     /// Writes the length of an array back after its elements were changed directly.
     fn sync_length(&mut self, object: ObjectId) {
         let data = &mut self.heap[object];
@@ -371,8 +401,7 @@ fn from(vm: &mut Vm, call: &Call) -> JsResult {
             if !function.is_undefined() {
                 value = vm.call(function, this, &[value, Value::Number(position)])?;
             }
-            let key = vm.position_key(position);
-            vm.create_property_or_throw(target, key, value)?;
+            vm.fill_position(target, position, value.into())?;
             position += 1.0;
         }
         vm.set_length(target, length)?;
@@ -390,8 +419,7 @@ fn from(vm: &mut Vm, call: &Call) -> JsResult {
         if !function.is_undefined() {
             value = vm.call(function, this, &[value, Value::Number(position)])?;
         }
-        let key = vm.position_key(position);
-        vm.create_property_or_throw(target, key, value)?;
+        vm.append(target, position, value.into())?;
         position += 1.0;
         Ok(())
     })?;
@@ -659,8 +687,7 @@ fn filter(vm: &mut Vm, call: &Call) -> JsResult {
     let mut to = 0.0;
     visit(vm, call, object, length, |vm, _, value, result| {
         if vm.is_truthy(result) {
-            let key = vm.position_key(to);
-            vm.create_property_or_throw(target, key, value.get())?;
+            vm.append(target, to, value)?;
             to += 1.0;
         }
         Ok(())
@@ -696,8 +723,7 @@ fn flatten(
                 if to >= MAX_LENGTH {
                     return vm.throw_type("Array is too long");
                 }
-                let key = vm.position_key(to);
-                vm.create_property_or_throw(target, key, value)?;
+                vm.append(target, to, value.into())?;
                 to += 1.0;
             }
         }
@@ -734,6 +760,9 @@ fn includes(vm: &mut Vm, call: &Call) -> JsResult {
     }
     let wanted = call.arg(vm, 0);
     let mut position = vm.relative_index(call.arg(vm, 1), length, 0.0)?;
+    if let Some(found) = vm.find_plain(object, wanted, position, length, Vm::same_value_zero) {
+        return Ok(found.is_some().into());
+    }
     while position < length {
         vm.tick()?;
         let value = vm.get_position(object, position)?;
@@ -753,6 +782,9 @@ fn index_of(vm: &mut Vm, call: &Call) -> JsResult {
     }
     let wanted = call.arg(vm, 0);
     let mut position = vm.relative_index(call.arg(vm, 1), length, 0.0)?;
+    if let Some(found) = vm.find_plain(object, wanted, position, length, Vm::strict_equals) {
+        return Ok(found.map_or(Value::Number(-1.0), Value::from));
+    }
     while position < length {
         vm.tick()?;
         if let Some(value) = vm.get_if_present(object, position)?
