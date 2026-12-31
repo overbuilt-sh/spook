@@ -1194,7 +1194,7 @@ const MEMBERS: &[Member] = &[
         "shadowColor",
         |cx| {
             let color = setting(cx, |s| s.shadow_color)?;
-            cx.new_string(&color.function_text())
+            cx.new_string(&color.text())
         },
         |cx| {
             let (text, context) = (cx.string(0)?, cx.state::<Context>()?);

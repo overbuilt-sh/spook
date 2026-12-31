@@ -50,7 +50,7 @@ impl Tint {
 
     /// <https://html.spec.whatwg.org/multipage/canvas.html#serialisation-of-a-color>
     pub fn text(self) -> String {
-        if self.written.legacy { serialize(self.shown) } else { self.written.text() }
+        if self.written.legacy { serialize(self.shown) } else { self.written.function_text() }
     }
 }
 
@@ -71,7 +71,7 @@ impl Style {
 
     pub fn value(&self, cx: &mut Cx) -> JsResult {
         match self {
-            Self::Color(color) => cx.new_string(&color.function_text()),
+            Self::Color(color) => cx.new_string(&color.text()),
             Self::Gradient(object, _) | Self::Pattern(object, _) => Ok(*object),
         }
     }
