@@ -370,6 +370,27 @@ fn rejected_handlers_end_a_navigation_before_scripts_that_come_later() {
 }
 
 #[test]
+fn frames_load_before_their_document_is_shown() {
+    let mut page = at(serve(|path| {
+        let script = "<script>onload = () => parent.log.push('load');
+            onpageshow = () => parent.log.push('pageshow')</script>";
+        html(path, if path == "/child" { script } else { "" })
+    }));
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/child';
+         frame.onload = () => log.push('frame'); document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "load,frame,pageshow");
+    // What a listener takes away is not shown anymore.
+    page.evaluate("frame.onload = () => { log.push('gone'); frame.remove() }; log.length = 0; 0").unwrap();
+    page.evaluate("frame.src = '/child'; 0").unwrap();
+    expect(&mut page, "log.join()", "load,gone");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "load,gone");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');
