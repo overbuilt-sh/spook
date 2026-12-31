@@ -746,6 +746,11 @@ impl Builder<'_> {
                         continue;
                     }
                     if let Some(text) = document.text(child) {
+                        // Between options are no lines, although their spaces count.
+                        let is_list = |e: &Element| ["select", "optgroup"].iter().any(|name| e.is_html(name));
+                        if is_blank(text) && document.element(id).is_some_and(is_list) {
+                            continue;
+                        }
                         self.text(text, (id, Some(child)), style, items);
                     } else if let Some(style) = self.styles.get(&child) {
                         let group = style.scroll.marker_group;
