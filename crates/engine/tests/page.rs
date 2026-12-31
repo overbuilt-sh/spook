@@ -4673,6 +4673,28 @@ fn pages_are_printed() {
 }
 
 #[test]
+fn animations_do_not_follow_the_page_on_paper() {
+    let html = "<style>@page{size:200px 100px;margin:0} body{margin:0;height:1000px}
+        @keyframes move{to{transform:translateY(50px)}}
+        p{margin:0;height:20px;background:lime;animation:move linear;animation-timeline:scroll()}</style><p></p>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    page.wait();
+    page.evaluate("scrollTo(0, 450)").unwrap();
+    page.wait();
+    let moved = "getComputedStyle(document.querySelector('p')).transform";
+    assert_eq!(page.evaluate(moved).unwrap(), "matrix(1, 0, 0, 1, 0, 25)");
+    let mut rasterizer = page.rasterizer();
+    let sheets = page.print([200.0, 100.0]);
+    let mut pixels = vec![0; 200 * 100 * 4];
+    let scene = spook_engine::Scene::new(sheets[0].list.clone(), spook_css::Color::WHITE, [0.0; 2]);
+    assert!(rasterizer.draw(&scene, &mut pixels, 200, 100, 1.0));
+    let at = |y: usize| [0, 1, 2].map(|part| pixels[(y * 200 + 50) * 4 + part]);
+    assert_eq!((at(10), at(35)), ([0, 255, 0], [255; 3]));
+    assert_eq!(page.evaluate(moved).unwrap(), "matrix(1, 0, 0, 1, 0, 25)");
+}
+
+#[test]
 fn margins_of_printed_pages_have_boxes() {
     let html = "<style>@page{size:200px 100px;margin:20px;
             @top-left{content:'';background:red;width:10px;height:10px}
