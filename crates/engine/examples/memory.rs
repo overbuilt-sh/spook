@@ -8,16 +8,22 @@
 //! Steps: `again=count` closes the page and opens it in a new tab, `reload=count`
 //! does that in the same tab, `visit=count` goes to the addresses in turn,
 //! `back=count` goes back and forward again, `tabs=count` opens that many and
-//! closes them, `idle=seconds` lets the page run, `tidy=count` does what the
-//! browser does while nobody uses it, `hide=1` puts another tab in front of it
-//! and `hide=0` ends that, `run=script`, `close`, and `stop`, which ends the
-//! process with everything still there, for tools that list what a program did
-//! not free.
+//! closes them, `rounds=count` opens each address in a tab of its own and closes
+//! it, that many times, `apart=count` does so with cookies, answers and stored
+//! data for each tab alone, as the tests of the web platform do, `idle=seconds`
+//! lets the page run, `tidy=count` does what the browser does while nobody uses
+//! it, `hide=1` puts another tab in front of it and `hide=0` ends that,
+//! `run=script`, `close`, and `stop`, which ends the process with everything
+//! still there, for tools that list what a program did not free.
+//!
+//! After each step it also says how many pages, views, documents and decoded
+//! pictures there are. Some may still go in other threads by then, but none may
+//! be more after each round than after the one before.
 //!
 //! Only Linux says how much memory a process has. With `SPOOK_TRUST_ONLY`, only
 //! that certificate authority is trusted, as in `benchmarks/`.
 
-use spook_engine::{Page, Url, parse_address};
+use spook_engine::{Counts, Page, Url, parse_address};
 use std::error::Error;
 use std::time::{Duration, Instant};
 
@@ -46,7 +52,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
         spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
     }
-    let names = ["again", "reload", "visit", "back", "tabs", "idle", "tidy", "hide", "run", "close", "stop"];
+    let names = [
+        "again", "reload", "visit", "back", "tabs", "rounds", "apart", "idle", "tidy", "hide", "run",
+        "close", "stop",
+    ];
     let (steps, addresses): (Vec<String>, Vec<String>) =
         std::env::args().skip(1).partition(|arg| names.contains(&arg.split('=').next().unwrap_or_default()));
     let addresses: Option<Vec<Url>> = addresses.iter().map(|text| parse_address(text)).collect();
@@ -76,6 +85,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                 tabs.tell("all tabs", "");
                 drop(all);
                 tabs.tell("closed them", "");
+            }
+            "rounds" | "apart" => {
+                for at in 1..=count {
+                    for address in &tabs.addresses {
+                        let mut page =
+                            if kind == "apart" { tabs.first.private_sibling() } else { tabs.first.sibling() };
+                        page.navigate(address.clone());
+                        show(&mut page);
+                    }
+                    tabs.tell(kind, &at.to_string());
+                }
             }
             "idle" => {
                 if let Some(page) = &mut page {
@@ -148,10 +168,13 @@ impl Tabs {
             let line = text.lines().find(|line| line.starts_with(name));
             line.and_then(|line| line.split_whitespace().nth(1)?.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
         };
+        let Counts { pages, views, documents, pictures } = Counts::now();
         println!(
-            "{:7.1} s {:7.1} MB of its own, {:7.1} at most  {step} {more}",
+            "{:7.1} s {:7.1} MB of its own, {:7.1} resident, {:7.1} at most, {pages} pages, {views} views, \
+             {documents} documents, {pictures} pictures  {step} {more}",
             self.start.elapsed().as_secs_f64(),
             of(&status, "Pss_Anon:"),
+            of(&peak, "VmRSS:"),
             of(&peak, "VmHWM:"),
         );
     }

@@ -26,6 +26,7 @@ mod backgrounds;
 mod bars;
 mod border_images;
 mod controls;
+mod counts;
 mod deck;
 mod downloads;
 mod find;
@@ -70,6 +71,7 @@ mod view;
 mod web_fonts;
 
 pub use ahead::Ahead;
+pub use counts::Counts;
 pub use downloads::Download;
 pub use page::{
     Arrivals, Asker, BlockKey, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture,

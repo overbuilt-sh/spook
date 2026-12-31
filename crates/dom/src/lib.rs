@@ -6,6 +6,7 @@
 //!
 //! Reference: <https://dom.spec.whatwg.org/>
 
+mod alive;
 mod changes;
 mod direction;
 mod document;
@@ -18,6 +19,7 @@ mod node;
 mod registry;
 mod selects;
 
+pub use alive::{Alive, DOCUMENTS};
 pub use changes::Change;
 pub use direction::first_strong;
 pub use document::{Ancestors, Children, Descendants, Document, Interaction};

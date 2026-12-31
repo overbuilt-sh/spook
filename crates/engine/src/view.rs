@@ -18,6 +18,7 @@ use crate::anchor;
 use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
+use crate::counts::VIEWS;
 use crate::deck::{self, Deck, Decks};
 use crate::find::{self, Finds, Search};
 use crate::first_paint::Seen;
@@ -66,7 +67,7 @@ use spook_css::{
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
     join_values, media_matches, side_names,
 };
-use spook_dom::{Document, Element, Interaction, Namespace, NodeId};
+use spook_dom::{Alive, Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
@@ -370,6 +371,7 @@ pub struct View {
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
     nested: RefCell<nested::History>,
+    _alive: Alive,
 }
 
 impl Drop for View {
@@ -602,6 +604,7 @@ impl View {
             has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
+            _alive: Alive::new(&VIEWS),
         }
     }
 
