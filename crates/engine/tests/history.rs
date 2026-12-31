@@ -343,6 +343,33 @@ fn a_navigation_from_a_finished_traversal_keeps_both_history_events_and_the_newe
 }
 
 #[test]
+fn rejected_handlers_end_a_navigation_before_scripts_that_come_later() {
+    let expected = [
+        ("navigation.navigate('#next')", "handler,abort,error,committed,microtask,finished"),
+        ("navigation.reload()", "handler,abort,error,committed,microtask,finished"),
+        ("(location.hash = 'next', null)", "handler,abort,error,microtask"),
+    ];
+    for (action, expected) in expected {
+        let mut page = load("/start");
+        page.evaluate(&format!(
+            "const reason = new Error('no');
+             navigation.onnavigate = e => {{
+                 e.signal.onabort = () => log.push(e.signal.reason === reason && 'abort');
+                 e.intercept({{handler() {{ log.push('handler'); return Promise.reject(reason) }}}});
+             }};
+             navigation.onnavigateerror = e => log.push(e.error === reason && 'error');
+             const result = {action};
+             result?.committed.then(() => log.push('committed'));
+             result?.finished.catch(e => log.push(e === reason && 'finished'));
+             queueMicrotask(() => log.push('microtask')); 0"
+        ))
+        .unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("log.join()").unwrap(), expected, "{action}");
+    }
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');

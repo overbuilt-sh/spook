@@ -369,7 +369,15 @@ fn invoke_handler(cx: &mut Cx, handler: Value, arguments: &[Value]) -> Value {
     } else {
         cx.vm.call(handler, Value::Undefined, arguments)
     };
-    let promise = promise_of(cx, result);
+    // A promise is taken as it is. One around it would hear of it later.
+    let promise = result.and_then(|value| {
+        cx.hold(&[value]);
+        cx.vm.promise_for(value)
+    });
+    let promise = match promise {
+        Ok(promise) => promise.into(),
+        Err(error) => promise_of(cx, Err(error)),
+    };
     cx.hold(&[promise]);
     promise
 }
