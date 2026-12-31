@@ -1806,6 +1806,23 @@ fn overflow_controls_keep_their_full_value() {
 }
 
 #[test]
+fn client_sizes_of_tables_include_their_borders() {
+    let mut page = Page::new(800.0, 600.0);
+    let html = "<style>.t{border:8px solid;width:100px;height:50px;box-sizing:border-box}</style>
+        <table id=a class=t><tr><td>a</table><table id=b class=t style='border-collapse:collapse'><tr><td>a</table>
+        <div id=c class=t style='display:inline-table'></div><div id=d class=t></div>";
+    page.load_html(html, None);
+    let sizes =
+        |e: &str| format!("[{e}.clientWidth, {e}.clientHeight, {e}.scrollWidth, {e}.scrollHeight].join()");
+    for (id, wanted) in
+        [("a", "100,50,100,50"), ("b", "100,50,100,50"), ("c", "100,50,100,50"), ("d", "84,34,84,34")]
+    {
+        assert_eq!(page.evaluate(&sizes(id)).as_deref(), Ok(wanted), "{id}");
+    }
+    assert_eq!(page.evaluate("[a.clientLeft, d.clientLeft].join()").as_deref(), Ok("8,8"));
+}
+
+#[test]
 fn overflow_is_known_from_its_parts() {
     let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
     let script = "const s=g.style, seen=[]; s.overflowX='auto'; seen.push(s.overflow);

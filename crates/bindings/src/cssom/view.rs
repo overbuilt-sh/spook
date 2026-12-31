@@ -94,12 +94,18 @@ pub fn style(cx: &Cx, node: NodeId, property: &str) -> String {
 
 /// The part inside of an element's borders, without the viewport's meaning
 /// that some elements have. Inline boxes have none.
+/// Those of tables are as large as the whole table in all browsers, as its
+/// borders belong to a box inside of the one that is around the caption.
 fn client_rect(cx: &Cx, node: NodeId) -> Rect {
     let Some(first) = boxes(cx, node).first().copied() else { return Rect::default() };
-    if style(cx, node, "display") == "inline" && !is_replaced(cx, node) {
+    let display = style(cx, node, "display");
+    if display == "inline" && !is_replaced(cx, node) {
         return Rect::default();
     }
     let [top, right, bottom, left] = cx.view_of(node).borders(node);
+    if matches!(display.as_str(), "table" | "inline-table") && !is_replaced(cx, node) {
+        return unzoomed(cx, node, Rect { x: left, y: top, ..first });
+    }
     let (width, height) = ((first.width - left - right).max(0.0), (first.height - top - bottom).max(0.0));
     unzoomed(cx, node, Rect { x: left, y: top, width, height })
 }
