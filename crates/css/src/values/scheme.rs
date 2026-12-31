@@ -105,6 +105,8 @@ const SYSTEM: &[(&str, u32, u32)] = &[
     ("threedhighlight", 0x767676, 0x858585), ("threedlightshadow", 0x767676, 0x858585),
     ("threedshadow", 0x767676, 0x858585), ("window", 0xffffff, 0x121212),
     ("windowframe", 0x767676, 0x858585), ("windowtext", 0x000000, 0xffffff),
+    ("-webkit-link", 0x0000ee, 0x9e9eff), ("-webkit-activelink", 0xff0000, 0xff9e9e),
+    ("-webkit-text", 0x000000, 0xffffff),
 ];
 
 /// What the colors of the system go by in an element.

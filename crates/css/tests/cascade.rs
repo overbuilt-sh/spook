@@ -3069,3 +3069,14 @@ fn values_with_a_prefix_are_the_same_as_others() {
     let style = style_of(css, "<div><p id=t></div>");
     assert_eq!(style.value_text("text-align").as_deref(), Some("right"));
 }
+
+#[test]
+fn outlines_can_have_the_color_of_the_focus() {
+    // Many style sheets have this, and without the color there was no outline.
+    let style = style_of("p { outline: 5px auto -webkit-focus-ring-color }", "<p id=t>");
+    let outline = style.outline.as_ref().unwrap();
+    assert_eq!((outline.width, outline.is_auto), (5.0, true));
+    assert_eq!(outline.color, Some(Color::rgb(0x4c, 0x9f, 0xfe)));
+    let style = style_of("p { color-scheme: dark; color: -webkit-link }", "<p id=t>");
+    assert_eq!(style.color, style_of("p { color-scheme: dark; color: LinkText }", "<p id=t>").color);
+}
