@@ -4806,6 +4806,120 @@ fn menus_in_empty_elements_beside_blocks_can_be_scrolled_to() {
     );
 }
 
+/// How much further than the window a page scrolls, to the side and down.
+fn page_room(root: &str, body: &str) -> String {
+    let mut page = Page::new(200.0, 200.0);
+    let html = format!(
+        "<!DOCTYPE html><html {root}><style>body, p {{ margin: 0 }} p {{ height: 20px }}
+        .a {{ position: absolute }} .r {{ position: relative }}
+        .off {{ position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+        clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0 }}</style><body>{body}"
+    );
+    page.load_html(&html, None);
+    let room = "(e => [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight].join())\
+        (document.documentElement)";
+    page.evaluate(room).unwrap()
+}
+
+#[test]
+fn what_is_hidden_beside_a_page_leaves_nothing_to_scroll_to() {
+    // As long texts that are measured, and what only screen readers get.
+    for hidden in [
+        "<div class=a style='left: -9999px'>Skip</div>",
+        "<div class=a style='left: -9999px; width: 100px; height: 900px'></div>",
+        "<div class=a style='left: -9999px; width: 100px'><div style='height: 900px'></div></div>",
+        "<div class=a style='left: -9999px'><div class=a style='width: 100px; height: 900px'></div></div>",
+        "<div class=a style='left: -9999px; width: 100px; height: 900px; overflow: hidden'></div>",
+        "<div class=a style='top: -9999px; left: 0; width: 900px; height: 20px'></div>",
+        "<span class=off>Some text that is longer than the window is wide</span>",
+        "<p><a href=x><span class=off>Some text that is longer than the window is wide</span></a></p>",
+        "<div class=r><span class=off style='margin: 0; right: 0; bottom: 0'>Text</span></div>",
+    ] {
+        assert_eq!(page_room("", &format!("<p></p>{hidden}<p></p>")), "0,0", "{hidden}");
+        // Others do not make it count.
+        let menu = "<div class=a style='top: 9px; left: 9px; width: 50px; height: 50px'></div>";
+        assert_eq!(page_room("", &format!("{menu}{hidden}{menu}")), "0,0", "{hidden}");
+        // Neither do empty elements around it.
+        let empty = format!("<p></p><span class=r>{hidden}</span><p></p>");
+        if !hidden.contains("900px") && !hidden.starts_with("<p>") {
+            assert_eq!(page_room("", &empty), "0,0", "{empty}");
+        }
+    }
+    // What reaches into the window counts, as does what is in it.
+    let partly = "<div class=a style='left: -50px; width: 100px; height: 300px'></div>";
+    assert_eq!(page_room("", partly), "0,100");
+    let inside = "<div class=a style='left: -99px; width: 9px'><div class=a style='left: 150px; width: 9px;
+        height: 300px'></div></div>";
+    assert_eq!(page_room("", inside), "0,100");
+}
+
+#[test]
+fn boxes_are_not_wider_for_what_is_relative_to_others() {
+    // As tooltips in labels, which scripts measure to see if they are cut off.
+    let size = |label: &str| {
+        let mut page = Page::new(200.0, 200.0);
+        let html = format!(
+            "<!DOCTYPE html><style>#a {{ width: 50px; height: 10px }} i {{ position: absolute; left: 0; top: 0;
+            width: 90px; height: 30px }} b {{ display: block; width: 60px }}</style>{label}"
+        );
+        page.load_html(&html, None);
+        page.evaluate("[a.scrollWidth, a.scrollHeight].join()").unwrap()
+    };
+    assert_eq!(size("<div id=a><i></i></div>"), "50,10");
+    assert_eq!(size("<div id=a><b><i></i></b></div>"), "60,10");
+    assert_eq!(size("<div id=a style='position: relative'><b><i></i></b></div>"), "90,30");
+    assert_eq!(size("<div id=a><b style='position: relative'><i></i></b></div>"), "90,30");
+}
+
+#[test]
+fn pages_from_right_to_left_hide_things_on_the_right() {
+    let tall = |side: &str| format!("<div class=a style='{side}: -999px; width: 99px; height: 300px'></div>");
+    assert_eq!(page_room("dir=rtl", &tall("right")), "0,0");
+    // This is where they scroll to.
+    assert_eq!(page_room("dir=rtl", &tall("left")), "999,100");
+    assert_eq!(page_room("dir=rtl", "<p></p><span class=off>Text</span>"), "0,0");
+}
+
+#[test]
+fn only_menus_that_are_not_there_leave_no_room() {
+    for (how, expected) in [
+        ("visibility: hidden", "50,30"),
+        ("opacity: 0", "50,30"),
+        ("pointer-events: none", "50,30"),
+        ("display: none", "0,0"),
+        ("position: fixed", "0,0"),
+    ] {
+        let menu = |height: u32| {
+            format!("<i class=a style='left: 150px; width: 100px; height: {height}px; {how}'></i>")
+        };
+        for body in [
+            menu(230),
+            format!("<div class=r>{}</div>", menu(230)),
+            format!("<p></p><span class=r>{}</span><p></p>", menu(210)),
+        ] {
+            assert_eq!(page_room("", &body), expected, "{body}");
+        }
+    }
+}
+
+#[test]
+fn badges_over_corners_leave_room_only_after_the_end() {
+    let card = |width: u32, at: &str| {
+        format!(
+            "<div class=r style='width: {width}px; height: 50px'><i class=a style='{at}; width: 16px; height: 16px'></i></div>"
+        )
+    };
+    assert_eq!(page_room("", &card(100, "top: -8px; right: -8px")), "0,0");
+    assert_eq!(page_room("", &card(200, "top: -8px; right: -8px")), "8,0");
+    assert_eq!(page_room("", &card(200, "top: -8px; left: -8px")), "0,0");
+    // The room is there without scrollbars too.
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<!DOCTYPE html><style>body { margin: 0; overflow: hidden } p { height: 900px; margin: 0 }</style><p></p>";
+    page.load_html(html, None);
+    assert!(!wheel(&mut page, 50.0, 50.0, 40.0));
+    assert_eq!(page.evaluate("[scrollY, document.documentElement.scrollHeight].join()").unwrap(), "0,900");
+}
+
 #[test]
 fn frames_hear_that_scrolling_ended() {
     let mut page = Page::new(300.0, 300.0);

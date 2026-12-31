@@ -249,11 +249,30 @@ pub struct Reach {
     fixed_to_window: bool,
     /// Whether this stays put when the page scrolls.
     pinned: bool,
+    /// Between what the window can scroll, from left to right. Only for boxes that
+    /// are placed relative to it.
+    window: [f32; 2],
 }
+
+impl Reach {
+    /// For a window of this width, which starts at its left side or at the right.
+    pub fn of_window(width: f32, from_right: bool) -> Self {
+        let window = if from_right { [f32::NEG_INFINITY, width] } else { [0.0, f32::INFINITY] };
+        Self { window, ..Self::default() }
+    }
+}
+
+const ANYWHERE: [f32; 2] = [f32::NEG_INFINITY, f32::INFINITY];
 
 impl Default for Reach {
     fn default() -> Self {
-        Self { absolute: f32::INFINITY, flow: f32::INFINITY, fixed_to_window: true, pinned: false }
+        Self {
+            absolute: f32::INFINITY,
+            flow: f32::INFINITY,
+            fixed_to_window: true,
+            pinned: false,
+            window: ANYWHERE,
+        }
     }
 }
 
@@ -290,6 +309,28 @@ fn reach(fragment: &Fragment, area: Rect, [x, y]: [f32; 2]) -> Rect {
     Rect { x: left, y: top, width: right - left, height: bottom - top }
 }
 
+/// Whether anything in a fragment, whose parent is at `x`, can be between two
+/// places. Without that nobody can scroll there, as to what pages hide far to the
+/// left: <https://drafts.csswg.org/css-overflow-3/#unreachable-scrollable-overflow-region>
+fn is_between(fragment: &Fragment, x: f32, [from, to]: [f32; 2]) -> bool {
+    let is_there = |left: f32, right: f32| right > from && left < to;
+    if fragment.transform().is_some() {
+        return true;
+    }
+    let left = x + fragment.rect.x;
+    if is_there(left, left + fragment.rect.width) {
+        return true;
+    }
+    if fragment.clip().is_some_and(|clip| !is_there(x + clip.rect.x, x + clip.rect.x + clip.rect.width)) {
+        return false;
+    }
+    let inside = fragment.children.summary();
+    if inside.is_simple {
+        return is_there(left + inside.reach[0], left + inside.reach[2]);
+    }
+    fragment.children.iter().any(|child| is_between(child, left, [from, to]))
+}
+
 /// How far down the page anything in a fragment goes, whose parent is at `x`,
 /// `y`.
 pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
@@ -299,6 +340,9 @@ pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
     }
     match style.position {
         Position::Fixed => around.pinned |= around.fixed_to_window,
+        Position::Absolute if around.window != ANYWHERE && !is_between(fragment, x, around.window) => {
+            return 0.0;
+        }
         Position::Absolute => around.flow = around.absolute,
         _ => {}
     }
@@ -314,6 +358,7 @@ pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
     if matches!(fragment.content, FragmentContent::Box | FragmentContent::Track(_)) {
         if style.contains_absolute() {
             around.absolute = around.flow;
+            around.window = ANYWHERE;
         }
         if style.contains_fixed() {
             around.fixed_to_window = false;

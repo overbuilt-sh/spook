@@ -374,6 +374,19 @@ struct Around {
     /// Whether this is on a line that is not there, see
     /// [`Fragment::is_empty_line`].
     hollow: bool,
+    /// What positioned boxes scroll with, if that is all that contains them, and
+    /// where it starts.
+    port: Option<(Bounds, [bool; 2])>,
+}
+
+/// Leaves out what is wholly before the start of what scrolls, as nobody gets
+/// there: <https://drafts.csswg.org/css-overflow-3/#unreachable-scrollable-overflow-region>
+fn reachable(shown: Bounds, port: Option<(Bounds, [bool; 2])>) -> Bounds {
+    let is_beyond = |([left, top, right, bottom], ends): (Bounds, [bool; 2])| {
+        (if ends[0] { shown[0] >= right } else { shown[2] <= left })
+            || (if ends[1] { shown[1] >= bottom } else { shown[3] <= top })
+    };
+    if port.is_some_and(is_beyond) { NOTHING } else { shown }
 }
 
 impl Tree {
@@ -390,7 +403,8 @@ impl Tree {
         let Some(root) = &layout.root else { return tree };
         let content = Rect { x: 0.0, y: 0.0, width, height: layout.height };
         let linear = [1.0, 0.0, 0.0, 1.0];
-        let around = Around { content, fills: None, table: None, linear, rtl: false, hollow: false };
+        let port = Some(([0.0, 0.0, width, height], [root.style.rtl, false]));
+        let around = Around { content, fills: None, table: None, linear, rtl: false, hollow: false, port };
         let reach = tree.walk(document, root, [0.0; 2], Links::default(), around);
         let mut hiding = std::mem::take(&mut tree.hiding);
         hiding.follow(root, &tree);
@@ -524,16 +538,12 @@ impl Tree {
         let mut areas = Vec::new();
         let (absolute, fixed) = (style.contains_absolute(), style.contains_fixed());
         let is_box = fragment.is_box();
-        let ends = scroller.map(|_| ends(style));
-        // Nobody can scroll to what is before the start.
-        let reachable = |shown: Bounds| {
-            let [left, top, right, bottom] = bounds(port);
-            let is_beyond = |ends: [bool; 2]| {
-                (if ends[0] { shown[0] >= right } else { shown[2] <= left })
-                    || (if ends[1] { shown[1] >= bottom } else { shown[3] <= top })
-            };
-            if ends.is_some_and(is_beyond) { NOTHING } else { shown }
-        };
+        let own_port = scroller.map(|_| (bounds(port), ends(style)));
+        // Each box counts by itself, before it is joined with others.
+        let port_around = around.port;
+        if is_box && absolute {
+            around.port = own_port;
+        }
         let summary = fragment.children.summary();
         let is_simple =
             summary.is_simple && !summary.has_hollow && !around.hollow && fragment.legend().is_none();
@@ -550,7 +560,7 @@ impl Tree {
             if fragment.is_legend(child) {
                 legend = inner.flow;
             } else {
-                content = join(content, reachable(inner.flow));
+                content = join(content, reachable(inner.flow, own_port));
             }
             let [flow, absolutes, fixeds] = inner.snaps;
             areas.extend(flow);
@@ -560,7 +570,8 @@ impl Tree {
                 (inner.absolute, &mut reach.absolute, is_box && absolute),
                 (inner.fixed, &mut reach.fixed, is_box && fixed),
             ] {
-                let (target, inner) = if stays { (&mut content, reachable(inner)) } else { (outer, inner) };
+                let (target, inner) =
+                    if stays { (&mut content, reachable(inner, own_port)) } else { (outer, inner) };
                 *target = join(*target, inner);
             }
         }
@@ -616,6 +627,7 @@ impl Tree {
             Position::Fixed => (&mut reach.fixed, 2),
             _ => (&mut reach.flow, 0),
         };
+        let shown = if kind == 1 { reachable(shown, port_around) } else { shown };
         *target = join(*target, shown);
         reach.snaps[kind].append(&mut areas);
         reach
