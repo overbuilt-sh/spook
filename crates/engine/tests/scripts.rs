@@ -2470,10 +2470,10 @@ fn mouse_events_are_events_of_the_user_interface() {
 
 #[test]
 fn old_lists_and_controls_have_the_styles_of_the_standard() {
-    let html = "<div style=text-align:right><dir><li>a<ul id=u><li><menu id=m></menu></ul></dir>\
+    const LISTS: &str = "<div style=text-align:right><dir><li>a<ul id=u><li><menu id=m></menu></ul></dir>\
                 <ol id=o start=10x><li id=l value=' 7'>b</ol><ol id=r reversed start=20></ol>\
                 <input id=s type=search><marquee id=q></marquee></div>";
-    let mut page = load(serve(&[("/", HTML, html)]));
+    let mut page = load(serve(&[("/", HTML, LISTS)]));
     page.evaluate("const of = (e, ...names) => names.map(name => getComputedStyle(e)[name]).join()").unwrap();
     let mut style = |ask: &str| page.evaluate(&format!("of({ask})")).unwrap();
     let list = "'display', 'marginTop', 'paddingLeft', 'listStyleType'";
