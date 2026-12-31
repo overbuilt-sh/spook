@@ -483,6 +483,11 @@ impl Vm {
                         let object = self.heap.new_object_with(Some(prototype), Kind::Ordinary, slots);
                         set!(to, Packed::object(object));
                     }
+                    Op::JoinRegisters { to, first, count } => {
+                        let first = registers + usize::from(first);
+                        let value = check!(self.join_strings(first, usize::from(count)));
+                        set!(to, value);
+                    }
                     Op::NewArrayTo { to, count } => {
                         let prototype = self.intrinsics().array_prototype;
                         let array = self.heap.new_array(prototype, 0, count.into());

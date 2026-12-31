@@ -14,6 +14,9 @@ fn has_spread(arguments: &[Element]) -> bool {
     arguments.iter().any(|a| matches!(a, Element::Spread(_)))
 }
 
+/// How many pieces of a template are on the stack before they are joined.
+const MOST_PIECES: u32 = 32;
+
 impl Compiler<'_> {
     /// Evaluates an expression for its effects only.
     pub(super) fn expr_void(&mut self, id: ExprId) -> Result<()> {
@@ -110,15 +113,28 @@ impl Compiler<'_> {
                 let TemplateParts { quasis, exprs } = &**parts;
                 // The parser only lets tagged ones have no cooked text.
                 let mut texts = quasis.iter().map(|(cooked, raw)| cooked.unwrap_or(*raw));
-                texts.next().into_iter().for_each(|text| self.push_string(text));
+                let mut count = 0;
+                if let Some(text) = texts.next()
+                    && (exprs.is_empty() || !self.text(text).is_empty())
+                {
+                    self.push_string(text);
+                    count += 1;
+                }
                 for (e, quasi) in exprs.iter().zip(texts) {
                     self.expr(*e)?;
                     self.emit(Op::ToString);
-                    self.emit(Op::Add);
+                    count += 1;
                     if !self.text(quasi).is_empty() {
                         self.push_string(quasi);
-                        self.emit(Op::Add);
+                        count += 1;
                     }
+                    if count >= MOST_PIECES {
+                        self.emit(Op::JoinStrings(count));
+                        count = 1;
+                    }
+                }
+                if count > 1 {
+                    self.emit(Op::JoinStrings(count));
                 }
             }
             Expr::TaggedTemplate(tag, parts) => {

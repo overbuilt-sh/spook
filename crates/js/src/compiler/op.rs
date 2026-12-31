@@ -114,6 +114,8 @@ pub enum Op {
     GetMethod(u32),
     /// `object value -> value`
     SetProperty(u32),
+    /// `string... -> string`
+    JoinStrings(u32),
     /// `object key -> value`
     GetIndex,
     /// `object key -> function object`
@@ -497,6 +499,12 @@ pub enum Op {
         to: u16,
         count: u16,
     },
+    /// Joins the strings in as many registers.
+    JoinRegisters {
+        to: u16,
+        first: u16,
+        count: u16,
+    },
     NewArrayTo {
         to: u16,
         count: u16,
@@ -709,6 +717,7 @@ impl Op {
             | Self::LoadArgument { to, .. }
             | Self::GetPrivateTo { to, .. }
             | Self::NewObjectTo { to, .. }
+            | Self::JoinRegisters { to, .. }
             | Self::NewArrayTo { to, .. }
             | Self::NewFunction { to, .. }
             | Self::NotRegister { to, .. }

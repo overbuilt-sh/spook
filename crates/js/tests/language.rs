@@ -123,6 +123,37 @@ fn joined_strings() {
 }
 
 #[test]
+fn templates() {
+    let long = format!("const a = 1; `{}`.length", "${a}-".repeat(200));
+    check(&[
+        (
+            "const a = 1, b = ''; [`${a}`, `${b}`, `${b}${b}`, ``, `x`, `${a}${b}x`, `${b}${a}`, `<${a}>${null}${undefined}${true}`].map(s => typeof s + s).join()",
+            "string1,string,string,string,stringx,string1x,string1,string<1>nullundefinedtrue",
+        ),
+        (&long, "400"),
+        (
+            "const s = 'x'.repeat(200); [`${s}${s}`.length, `a${s}b${s}c`.at(-1), `${s}` === s, `é${1}\\u4e00${s}`.length].join()",
+            "400,c,true,203",
+        ),
+        (
+            "const log = [], o = n => ({ toString() { log.push(n); return n } }); `${o(1)}${(log.push('x'), o(2))}` + log.join()",
+            "121,x,2",
+        ),
+        ("`a${Symbol()}`", "throws TypeError: Cannot convert a Symbol value to a string"),
+        ("let s = 'q'; for (let i = 0; i < 5; i++) s = `${s}${i}${s}`; s.length", "63"),
+        ("const f = (a, b) => `${a}${`(${b}${`[${a}]`})`}`; f(1, 2)", "1(2[1])"),
+        (
+            "function* g() { return `${yield 1}-${yield 2}` } const i = g(); i.next(); i.next('a'); i.next('b').value",
+            "a-b",
+        ),
+        (
+            "let big = 'x'.repeat(2 ** 20); for (let i = 0; i < 8; i++) big += big; try { `${big}${big}` } catch (e) { e.name + ': ' + e.message }",
+            "RangeError: Invalid string length",
+        ),
+    ]);
+}
+
+#[test]
 fn arguments_passed_on() {
     check(&[
         (

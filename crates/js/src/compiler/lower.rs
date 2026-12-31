@@ -604,6 +604,13 @@ impl Lowering<'_> {
             }
 
             Op::NewObject(count) => self.define(|to| Op::NewObjectTo { to, count }),
+            Op::JoinStrings(count) => {
+                let first = height - count as usize;
+                (first..height).for_each(|place| self.bring_home(place));
+                self.drop_entries(count as usize);
+                let (first, count) = (self.home(first), count as u16);
+                self.define(|to| Op::JoinRegisters { to, first, count });
+            }
             Op::NewArray(count) => self.define(|to| Op::NewArrayTo { to, count }),
             Op::DefineField(site) if let Ok(site) = u16::try_from(site) => {
                 let (object, value) = (self.operand(1), self.operand(0));
