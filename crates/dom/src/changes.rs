@@ -94,6 +94,14 @@ impl Document {
         (!journal.is_full).then_some(journal.changes)
     }
 
+    /// Shows the changes to a document that `take_changes` would return, or
+    /// returns `None` if that would.
+    pub fn with_changes<T>(&self, document: NodeId, look: impl FnOnce(&[Change]) -> T) -> Option<T> {
+        let journals = self.journals.lock();
+        let journal = journals.get(&document).filter(|journal| !journal.is_full)?;
+        Some(look(&journal.changes))
+    }
+
     fn note(&self, id: NodeId, change: impl FnOnce() -> Change) {
         // Nobody asks about documents that are not shown.
         let mut journals = self.journals.lock();

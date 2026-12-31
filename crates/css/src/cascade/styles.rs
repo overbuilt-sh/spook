@@ -433,6 +433,24 @@ pub struct Styles {
     affected: Vec<NodeId>,
     containers: Containers,
     nearness: Nearness,
+    waiting: RefCell<Waiting>,
+}
+
+/// With more changes than this it is time for an update, which none of them
+/// makes much longer.
+const MAX_WAITING: usize = 4_000;
+
+/// What the changes that no update took in yet may matter to.
+#[derive(Default)]
+struct Waiting {
+    /// How many of them this is about.
+    count: usize,
+    anywhere: bool,
+    /// All that is in these.
+    places: FastSet<NodeId>,
+    /// The places in the list of fields where maybe only the value is another
+    /// one. They can go on changing.
+    fields: Vec<usize>,
 }
 
 /// All that has to happen to an element before anything is matched.
@@ -535,6 +553,7 @@ impl Styles {
     pub fn update(&mut self, input: &StyleInput) -> Changes {
         let StyleInput { engine, document, root, container, viewport, fonts, .. } = *input;
         let changes = document.take_changes(root);
+        self.waiting = RefCell::default();
         self.having = Having::default();
         let margins = ["marginheight", "marginwidth"]
             .map(|name| Some(document.element(container?)?.attr(name)?.to_owned()));
@@ -599,6 +618,126 @@ impl Styles {
         }
         self.having = Having::default();
         result
+    }
+
+    /// Whether an element certainly has the style that an update would give it,
+    /// though the document changed since the last one. Scripts often ask about
+    /// one element while they fill another.
+    pub fn keeps(&self, document: &Document, root: NodeId, node: NodeId) -> bool {
+        // With any of these a change can matter somewhere else.
+        if self.engine.as_ref().is_none_or(|engine| engine.has_having())
+            || self.containers.is_used()
+            || self.containers.has_counts()
+            || document.has_shadow_trees()
+            || document.has_scattered_schemes(root)
+            || !self.affected.is_empty()
+            || !self.marks.validity_groups.borrow().is_empty()
+            || !self.marks.submitters.borrow().is_empty()
+        {
+            return false;
+        }
+        let look = |changes: &[Change]| {
+            let waiting = &mut *self.waiting.borrow_mut();
+            if waiting.anywhere || changes.len() > MAX_WAITING || changes.len() < waiting.count {
+                return false;
+            }
+            for (index, change) in changes.iter().enumerate().skip(waiting.count) {
+                match change {
+                    Change::Added { parent, .. }
+                    | Change::Removed { parent, .. }
+                    | Change::Text { parent } => {
+                        self.wait_in(document, *parent, waiting);
+                    }
+                    Change::Moved(id) | Change::TopLayer(id) => {
+                        if let Some(parent) = document.parent(*id) {
+                            self.wait_in(document, parent, waiting);
+                        }
+                    }
+                    Change::Data(..) => waiting.fields.push(index),
+                    Change::Whole(_) | Change::Slots { .. } => waiting.anywhere = true,
+                    Change::Gone(_) => {}
+                }
+            }
+            waiting.count = changes.len();
+            let mut fields = std::mem::take(&mut waiting.fields);
+            fields.retain(|index| {
+                let Change::Data(id, old) = &changes[*index] else { return false };
+                let (NodeData::Element(old), Some(new)) = (&**old, document.element(*id)) else {
+                    return false;
+                };
+                let is_same = self.is_same_but_value(old, new);
+                if !is_same && let Some(parent) = document.parent(*id) {
+                    self.wait_in(document, parent, waiting);
+                }
+                is_same
+            });
+            waiting.fields = fields;
+            let mut top = node;
+            for around in document.ancestors(node) {
+                if waiting.places.contains(&around) {
+                    return false;
+                }
+                top = around;
+            }
+            top == root && !waiting.anywhere
+        };
+        document.with_changes(root, look).unwrap_or(false)
+    }
+
+    /// Something in an element is another one. That matters at most to all that
+    /// is next to it and in that, but some elements pass more on.
+    fn wait_in(&self, document: &Document, parent: NodeId, waiting: &mut Waiting) {
+        if !waiting.places.insert(parent) {
+            return;
+        }
+        let mut place = Some(parent);
+        if self.marks.of(parent) & (mark::EMPTY | mark::AROUND) != 0 {
+            place = document.parent(parent);
+        }
+        for id in std::iter::once(parent).chain(document.ancestors(parent)) {
+            // The direction of text goes any way up, and what is in the head is
+            // about the whole page.
+            waiting.anywhere |= document.follows_text(id);
+            match document.element(id).filter(|element| element.namespace == Namespace::Html) {
+                Some(element) if matches!(&*element.name, "head" | "html") => {
+                    waiting.anywhere |= id == parent;
+                }
+                Some(element) if matches!(&*element.name, "select" | "fieldset" | "textarea") => {
+                    place = document.parent(id);
+                }
+                _ => {}
+            }
+        }
+        waiting.places.extend(place);
+    }
+
+    /// Whether nothing about an element is different that a style can depend on:
+    /// at most the text in a field.
+    fn is_same_but_value(&self, old: &Element, new: &Element) -> bool {
+        const STATES: [State; 7] = [
+            State::PlaceholderShown,
+            State::InRange,
+            State::OutOfRange,
+            State::Valid,
+            State::Invalid,
+            State::UserValid,
+            State::UserInvalid,
+        ];
+        let is_same =
+            (&old.name, old.namespace, &old.attributes) == (&new.name, new.namespace, &new.attributes);
+        if !is_same
+            || new.attr("dir").is_some()
+            || STATES.iter().any(|state| self.uses(Feature::State(*state)))
+        {
+            return false;
+        }
+        let without_value = |element: &Element| {
+            let mut extra = element.extra.as_deref().cloned().unwrap_or_default();
+            (extra.value, extra.value_from_type) = (None, false);
+            (extra.selection, extra.selection_direction) = Default::default();
+            extra
+        };
+        without_value(old) == without_value(new)
     }
 
     /// Lets go of the style engine, so that it can change before the next

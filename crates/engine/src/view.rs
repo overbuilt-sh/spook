@@ -1353,6 +1353,45 @@ impl View {
         self.styles.borrow().map().get(&node).cloned()
     }
 
+    /// The same without an update of all others, if nothing that changed since
+    /// the last one can matter to this element.
+    fn kept_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        let before = self.basis.get()?;
+        let style = {
+            let document = self.document.borrow();
+            let is_parsed = !self.is_parsing.get() || self.sheets_seen.get() == document.version();
+            if self.sheets_changed.get() || !is_parsed {
+                return None;
+            }
+            let now = Basis {
+                document: before.document,
+                animated: document.animation_version(),
+                interaction: document.interaction(),
+                sheets: self.sheets.borrow().generation,
+                fonts: self.web_fonts.borrow().generation,
+                viewport: self.current_viewport(),
+                motion: self.motion.version(),
+                containers: self.container_changes.get(),
+            };
+            let styles = self.styles.borrow();
+            let is_kept = now == before
+                && !styles.map().has_marker_groups()
+                && styles.keeps(&document, self.root, node);
+            styles.map().get(&node).filter(|_| is_kept).cloned()?
+        };
+        if is_checking() {
+            self.update_styles();
+            let styles = self.styles.borrow();
+            assert!(styles.map().get(&node) == Some(&style), "a style that was kept is out of date");
+        }
+        Some(style)
+    }
+
+    /// The style of an element, and as little else as possible.
+    fn own_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        self.kept_style(node).or_else(|| self.style_of(node))
+    }
+
     /// The last frame with other drawings in its SVG elements, if nothing else
     /// is different.
     fn redrawn(&self, old: Rc<Frame>) -> Option<Rc<Frame>> {
@@ -4524,6 +4563,17 @@ impl Embedder for View {
     }
 
     fn hides(&self, node: NodeId) -> bool {
+        self.own_style(node);
+        // Only boxes that are next to an anchor may not show.
+        let is_placed = {
+            let styles = self.styles.borrow();
+            let anchor = |id| styles.map().get(&id)?.anchor.as_ref();
+            let document = self.document.borrow();
+            document.flat_ancestors(node).filter_map(anchor).any(|anchor| anchor.is_placed())
+        };
+        if !is_placed {
+            return false;
+        }
         let laid = self.laid();
         laid.hides(&self.document.borrow(), node)
     }
@@ -5062,7 +5112,8 @@ impl Embedder for View {
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
-        let style = &self.style_of(node)?;
+        // What is about a part of it goes by more than its own style.
+        let style = &if pseudo.is_none() { self.own_style(node) } else { self.style_of(node) }?;
         let has_used = |sides: &Vec<String>| {
             // What layout makes of these is known for each side.
             sides.len() == 2 || matches!(property, "margin" | "padding" | "inset")
@@ -5224,7 +5275,7 @@ impl Embedder for View {
     }
 
     fn layout_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
-        self.style_of(node)
+        self.own_style(node)
     }
 
     fn uses_base_select(&self) -> bool {
@@ -5233,7 +5284,8 @@ impl Embedder for View {
     }
 
     fn is_skipped(&self, node: NodeId) -> bool {
-        self.update_styles();
+        // Those around it are kept if it is.
+        self.own_style(node);
         self.styles.borrow().map().is_skipped(&self.document.borrow(), node)
     }
 
@@ -5646,6 +5698,7 @@ impl Embedder for View {
 
 #[cfg(test)]
 mod tests {
+    use super::is_checking;
     use crate::Page;
     use std::cell::Cell;
     use std::sync::Arc;
@@ -5772,6 +5825,105 @@ mod tests {
     }
 
     #[test]
+    fn asking_about_an_element_leaves_what_is_filled_elsewhere_for_later() {
+        let mut page = Page::new(300.0, 200.0);
+        let html = "<!doctype html><style>li:last-child { color: red } input + p { margin: 0 }</style>
+            <div><input id=field placeholder=a></div><section id=part><p>a</p><ul id=list></ul></section>
+            <footer id=end style='display: none'></footer>";
+        page.load_html(html, None);
+        page.wait();
+        page.scene(1.0);
+        page.evaluate("field.focus(); part.offsetHeight").unwrap();
+        let view = page.view().clone();
+        let before = (view.restyled.get(), LAID.get());
+        let script = "let shown = 0;
+            for (let count = 1; count <= 20; count++) {
+                field.value = 'text ' + count;
+                list.innerHTML = '<li><b>a</b> b'.repeat(count);
+                shown += getComputedStyle(part).display === 'block';
+                shown += getComputedStyle(end).display === 'none';
+                field.value = '';
+                field.focus();
+                shown += document.activeElement === field;
+            }
+            shown";
+        assert_eq!(page.evaluate(script).unwrap(), "60");
+        if !is_checking() {
+            assert_eq!((view.restyled.get(), LAID.get()), before);
+        }
+        // All of it is there once something asks.
+        assert_eq!(page.evaluate("getComputedStyle(list.lastChild).color").unwrap(), "rgb(255, 0, 0)");
+        assert!(view.restyled.get() > before.0);
+    }
+
+    #[test]
+    fn asking_about_an_element_shows_what_others_did_to_it() {
+        let ask = |css: &str, script: &str| {
+            let mut page = Page::new(300.0, 200.0);
+            let html = format!(
+                "<!doctype html><style>{css}</style><main id=main><p id=other></p><form id=form>
+                <fieldset id=set><input id=field></fieldset></form><div id=box><b id=b>a</b></div>
+                <i id=i>a</i></main><details id=more><summary>a</summary><u id=u>a</u></details>"
+            );
+            page.load_html(&html, None);
+            page.wait();
+            page.scene(1.0);
+            page.evaluate(&format!("getComputedStyle(i).color; {script}")).unwrap()
+        };
+        let red = "rgb(255, 0, 0)";
+        for (css, script) in [
+            (
+                "p:empty ~ div { color: red }",
+                "other.append('a'); other.textContent = ''; getComputedStyle(b).color",
+            ),
+            ("p:not(:empty) ~ div { color: red }", "other.append('a'); getComputedStyle(b).color"),
+            (".x ~ div b { color: red }", "other.className = 'x'; getComputedStyle(b).color"),
+            (
+                "main { color: red }",
+                "const s = document.createElement('main'); s.append(i); u.after(s); getComputedStyle(i).color",
+            ),
+            ("main:has(.x) { color: red }", "b.className = 'x'; getComputedStyle(main).color"),
+            (
+                "div:last-of-type { color: red }",
+                "box.after(document.createElement('div')); box.nextSibling.id = 'n'; getComputedStyle(n).color",
+            ),
+            ("form:invalid + div { color: red }", "field.required = true; getComputedStyle(b).color"),
+            (
+                "input:placeholder-shown { color: red }",
+                "field.placeholder = 'a'; getComputedStyle(field).color",
+            ),
+            (
+                "main:dir(rtl) { color: red }",
+                "main.dir = 'auto'; other.textContent = '\u{5d0}'; getComputedStyle(main).color",
+            ),
+            (
+                "i:nth-last-child(2) { color: red }",
+                "main.append(document.createElement('s')); getComputedStyle(i).color",
+            ),
+            (
+                "",
+                "document.head.append(Object.assign(document.createElement('style'), {textContent: 'i{color:red}'})); getComputedStyle(i).color",
+            ),
+            ("", "main.style.color = 'red'; getComputedStyle(b).color"),
+            (
+                "input:not(:placeholder-shown) { color: red }",
+                "field.value = 'a'; getComputedStyle(field).color",
+            ),
+        ] {
+            assert_eq!(ask(css, script), red, "{css} {script}");
+        }
+        let hidden = "u.tabIndex = 0; u.focus(); document.activeElement === u";
+        assert_eq!(ask("", hidden), "false");
+        assert_eq!(ask("", &format!("more.open = true; {hidden}")), "true");
+        assert_eq!(ask("", &format!("more.open = true; main.hidden = true; {hidden}")), "true");
+        assert_eq!(
+            ask("", "i.tabIndex = 0; main.hidden = true; i.focus(); document.activeElement === i"),
+            "false"
+        );
+        assert_eq!(ask("", "i.remove(); getComputedStyle(i).color"), "");
+    }
+
+    #[test]
     fn highlights_do_not_have_the_page_painted_wherever_the_mouse_is() {
         let mut page = Page::new(200.0, 200.0);
         let html = format!(
@@ -5866,11 +6018,11 @@ mod tests {
     fn printing_keeps_the_boxes_on_the_screen() {
         let (count, height) = laid_for_print("1");
         // Checks lay everything out once more.
-        assert!((count == 0 || super::is_checking()) && height == "20 ", "{count} {height}");
+        assert!((count == 0 || is_checking()) && height == "20 ", "{count} {height}");
         // What scripts change is seen, on paper and afterwards.
         let change = "onafterprint = () => document.querySelector('p').style.height = '30px'";
         let (count, height) = laid_for_print(change);
-        assert!(((1..=2).contains(&count) || super::is_checking()) && height == "30 ", "{count} {height}");
+        assert!(((1..=2).contains(&count) || is_checking()) && height == "30 ", "{count} {height}");
         // Those that ask can prepare the page for paper.
         let listen = "matchMedia('print').onchange = e => heard.push(e.matches, high())";
         assert_eq!(laid_for_print(listen).1, "20 true,70");

@@ -564,6 +564,11 @@ impl StyleEngine {
         std::iter::once(&self.dependencies).chain(self.uses_base().then_some(&self.base_dependencies))
     }
 
+    /// Whether anything can depend on what is in it or after it by a `:has()`.
+    pub(super) fn has_having(&self) -> bool {
+        self.all_dependencies().any(|dependencies| !dependencies.having.is_empty())
+    }
+
     /// Whether any rule asks for this.
     pub(super) fn asks_for(&self, feature: Feature) -> bool {
         self.all_dependencies().any(|dependencies| dependencies.contains(feature))
