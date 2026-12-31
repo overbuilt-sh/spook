@@ -62,6 +62,52 @@ fn boxes_follow_an_anchor_that_scrolls() {
 }
 
 #[test]
+fn boxes_do_not_show_without_their_anchor() {
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    let mut page = open(
+        "#t { top: anchor(bottom); left: anchor(left) } #i { position: relative; z-index: 1; height: 5px }
+        #box { margin-top: 50px; height: 100px; overflow: auto } #box p { height: 400px }
+        #u { position: absolute; top: anchor(--b bottom); left: 100px; width: 10px; height: 10px;
+             background: #0f0; position-anchor: --b } #t { anchor-name: --b }",
+        "<div id=box><div id=a></div><p></p></div><div id=t><div id=i></div></div><div id=u></div>",
+    );
+    assert_eq!(color(&mut page, 5, 77), GREEN);
+    assert_eq!(color(&mut page, 105, 85), GREEN);
+    page.evaluate("box.scrollTop = 15; ''").unwrap();
+    assert_eq!(color(&mut page, 5, 62), GREEN);
+    // Nothing of the anchor is left, so what is next to the box goes as well.
+    page.evaluate("box.scrollTop = 30; ''").unwrap();
+    assert_ne!(color(&mut page, 5, 45), GREEN);
+    assert_ne!(color(&mut page, 105, 55), GREEN);
+    assert_ne!(page.element_id_at(5.0, 45.0).as_deref(), Some("t"));
+    page.evaluate("t.style.positionVisibility = 'always'; ''").unwrap();
+    assert_eq!(color(&mut page, 5, 45), GREEN);
+    assert_eq!(color(&mut page, 105, 55), GREEN);
+    page.evaluate("t.style.positionVisibility = ''; box.scrollTop = 0; ''").unwrap();
+    assert_eq!(color(&mut page, 5, 77), GREEN);
+    page.evaluate("a.style.visibility = 'hidden'; ''").unwrap();
+    assert_ne!(color(&mut page, 5, 77), GREEN);
+    // What cuts off both of them does not count.
+    page.evaluate("a.style.visibility = ''; box.style.position = 'relative'; box.append(t); ''").unwrap();
+    page.evaluate("box.scrollTop = 20; t.style.height = '40px'; ''").unwrap();
+    assert_eq!(color(&mut page, 5, 77), GREEN);
+
+    let mut page =
+        open("#t { position-visibility: anchor-valid; top: anchor(bottom, 50px) }", "<div id=t></div>");
+    assert_ne!(color(&mut page, 5, 55), GREEN);
+    page.evaluate("t.style.top = '50px'; ''").unwrap();
+    assert_eq!(color(&mut page, 5, 55), GREEN);
+
+    let mut page = open(
+        "#t { position-visibility: no-overflow; left: 0; top: 50px } #c { position: relative; height: 60px }",
+        "<div id=c><div id=t></div></div>",
+    );
+    assert_eq!(color(&mut page, 5, 55), GREEN);
+    page.evaluate("t.style.height = '11px'; ''").unwrap();
+    assert_ne!(color(&mut page, 5, 55), GREEN);
+}
+
+#[test]
 fn names_have_scopes() {
     let mut page = open(
         "li { anchor-scope: --i; height: 30px; display: block } i { anchor-name: --i; display: block }

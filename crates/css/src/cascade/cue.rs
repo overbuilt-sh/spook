@@ -7,7 +7,7 @@ use crate::Viewport;
 use crate::background::{Shadow, ShadowValue};
 use crate::selectors::{CueSelector, PseudoElement, parse_selectors};
 use crate::syntax::{Cursor, MediaQueryList, Token, layer_name, read_declaration, tokenize_bounded};
-use crate::values::{Declaration, Length, Longhand, Value};
+use crate::values::{Color, Declaration, Length, Longhand, Value};
 use std::rc::Rc;
 
 pub(super) type PageLayers = std::collections::HashMap<Vec<String>, u32>;
@@ -109,6 +109,12 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle, Shadows)> {
                 (Longhand::Opacity, Value::Number(n)) => style.opacity = Some(n.clamp(0.0, 1.0)),
                 (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => style.spaces = Some(space.spaces),
                 (Longhand::TextWrapMode, Value::Flag(wraps)) => style.wraps = Some(wraps),
+                (Longhand::Color, Value::MixedColor(tokens)) => {
+                    style.color = Color::parse(&mut Cursor::new(&tokens)).or(style.color);
+                }
+                (Longhand::BackgroundColor, Value::MixedColor(tokens)) => {
+                    style.background = Color::parse(&mut Cursor::new(&tokens)).or(style.background);
+                }
                 (Longhand::Color, Value::Color(c)) => style.color = Some(c),
                 (Longhand::BackgroundColor, Value::Color(c)) => style.background = Some(c),
                 // A valid background shorthand without a color resets it.

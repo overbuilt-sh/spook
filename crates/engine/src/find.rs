@@ -2,6 +2,7 @@
 
 use crate::geometry::{Around, Placed};
 use crate::scroll::{Link, Tree};
+use crate::selecting::ends;
 use spook_css::Color;
 use spook_css::{ComputedStyle, Display, StyleMap, WritingMode};
 use spook_dom::{Document, Element, Namespace, NodeId};
@@ -498,10 +499,16 @@ impl<'a> Finder<'a> {
     /// Where a part of a text starts and ends along its line.
     fn extent(&self, run: &Run, part: Range<usize>) -> (f32, f32) {
         let FragmentContent::Text { shaped, rtl, .. } = &run.fragment.content else { return (0.0, 0.0) };
-        let font = run.fragment.style.font();
+        let style = &run.fragment.style;
+        let font = style.font();
+        // Text that was shaped with what is around it.
+        let ends = shaped.clusters.as_ref().map(|_| ends(self.fonts, style, Some(shaped), &run.text, *rtl));
         let until = |at: usize| match at {
             0 => 0.0,
             at if at == run.text.len() => shaped.width,
+            at if let Some(ends) = &ends => {
+                ends.get(run.text[..at].chars().count() - 1).copied().unwrap_or(0.0)
+            }
             at => self.fonts.shape(&font, &run.text[..at]).width,
         };
         let (from, to) = (until(part.start), until(part.end));

@@ -4,6 +4,7 @@
 //! Colors outside of sRGB are clipped to it in the end.
 
 use super::Color;
+use crate::cssom::number;
 use std::f64::consts::TAU;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +227,13 @@ fn from_xyz(space: Space, xyz: Vector) -> Vector {
             let (hue, most, least) = hue(from_xyz(Space::Srgb, xyz));
             let light = f64::midpoint(most, least);
             let room = light.min(1.0 - light);
-            [hue, if room == 0.0 { 0.0 } else { (most - light) / room }, light]
+            let saturation = if room == 0.0 { 0.0 } else { (most - light) / room };
+            // Too bright for sRGB: the same color from the other side.
+            if saturation < 0.0 {
+                [(hue + 180.0) % 360.0, -saturation, light]
+            } else {
+                [hue, saturation, light]
+            }
         }
         Space::Hwb => {
             let (hue, most, least) = hue(from_xyz(Space::Srgb, xyz));
@@ -297,12 +304,43 @@ impl AnyColor {
             Space::Oklab | Space::Oklch => self.values[0],
             _ => 0.5,
         };
-        if !(1e-5..1.0 - 1e-5).contains(&light) && !light.is_nan() {
+        // Missing values are shown as nothing.
+        let light = if light.is_nan() { 0.0 } else { light };
+        if !(1e-5..1.0 - 1e-5).contains(&light) {
             let n = if light < 0.5 { 0 } else { 255 };
             return Color { r: n, g: n, b: n, a: byte(if self.alpha.is_nan() { 0.0 } else { self.alpha }) };
         }
         let [r, g, b] = self.convert(Space::Srgb).values.map(byte);
         Color { r, g, b, a: byte(if self.alpha.is_nan() { 0.0 } else { self.alpha }) }
+    }
+
+    /// How this is written, unless it is one of the old ways to write a color
+    /// of sRGB: <https://drafts.csswg.org/css-color-4/#serializing-color-values>
+    pub(crate) fn text(self) -> Option<String> {
+        let is_missing = self.alpha.is_nan() || self.values.iter().any(|n| n.is_nan());
+        if self.legacy && !is_missing {
+            return None;
+        }
+        let write = |n: f64| if n.is_nan() { "none".to_owned() } else { number(n as f32) };
+        let color = match self.space {
+            Space::Hsl | Space::Hwb if !self.legacy => self.convert(Space::Srgb),
+            _ => self,
+        };
+        let name = color.space.name();
+        let [a, b, c] = color.values;
+        let percent = |n: f64| if n.is_nan() { write(n) } else { write(n * 100.0) + "%" };
+        let mut text = match color.space {
+            Space::Hsl | Space::Hwb => format!("{name}({} {} {}", write(a), percent(b), percent(c)),
+            Space::Lab | Space::Oklab | Space::Lch | Space::Oklch => {
+                format!("{name}({} {} {}", write(a), write(b), write(c))
+            }
+            _ => format!("color({name} {} {} {}", write(a), write(b), write(c)),
+        };
+        if color.alpha.is_nan() || color.alpha < 1.0 {
+            text += " / ";
+            text += &write(color.alpha);
+        }
+        Some(text + ")")
     }
 
     /// The same color in another space. Nothing is missing afterwards.
@@ -367,7 +405,7 @@ impl AnyColor {
                 0.0
             };
         }
-        Self { space, values, alpha, legacy: self.legacy && other.legacy && space == Space::Srgb }
+        Self { space, values, alpha, legacy: false }
     }
 }
 

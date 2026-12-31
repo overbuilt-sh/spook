@@ -3,11 +3,13 @@
 
 use super::custom_map::Tokens;
 use crate::Viewport;
+use crate::hash::FastHasher;
 use crate::syntax::container::{Feature, Numeric, OwnStyle, style_query};
 use crate::syntax::{Condition, Cursor, MediaQueryList, Token, is_supported, tokenize};
 use crate::values::registered::Syntax;
-use crate::values::wide_keyword;
+use crate::values::{Value, property, wide_keyword};
 use std::cell::{Cell, RefCell};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 /// The most tokens a value may grow to. A few properties that each use the
@@ -26,6 +28,11 @@ pub struct Facts<'a> {
     /// Which of its siblings it is, from 1, and how many there are.
     pub place: Option<&'a dyn Fn() -> [usize; 2]>,
     pub viewport: Option<Viewport>,
+    /// Where random choices start: the same for all of a document, or only for
+    /// this element if the argument is set.
+    pub chance: Option<&'a dyn Fn(bool) -> u64>,
+    /// Set once a value depends on what the element around has.
+    pub asks_parent: Option<&'a Cell<bool>>,
 }
 
 /// Knows the properties of an element.
@@ -33,6 +40,11 @@ pub trait Properties {
     fn get(&mut self, name: &str) -> Option<Tokens>;
     /// What the element around has.
     fn inherited(&self, name: &str) -> Option<Tokens>;
+    /// Whether the value that `inherited` gave is from an attribute.
+    fn inherits_attribute(&self, name: &str) -> bool;
+    /// Which of its siblings the element is and how many there are, even where
+    /// that is usually kept for later.
+    fn place(&self) -> Option<[usize; 2]>;
     fn facts(&self) -> Facts<'_>;
     /// The initial value of a property, if it is registered with one.
     fn initial(&self, name: &str) -> Option<Tokens>;
@@ -46,7 +58,10 @@ pub trait Properties {
 
 /// Which functions there are, without the ones that only `content` has.
 fn is_function(name: &str) -> bool {
-    ["var", "env", "if", "attr"].iter().any(|own| name.eq_ignore_ascii_case(own)) || is_count(name)
+    ["var", "env", "if", "attr", "ident", "inherit", "random-item"]
+        .iter()
+        .any(|own| name.eq_ignore_ascii_case(own))
+        || is_count(name)
 }
 
 fn is_count(name: &str) -> bool {
@@ -92,8 +107,12 @@ pub fn is_own(tokens: &[Token]) -> bool {
     let has = |test: &dyn Fn(&str) -> bool| {
         tokens.iter().any(|token| matches!(token, Token::Function(word) | Token::Ident(word) if test(word)))
     };
+    let calls =
+        |name: &str| tokens.iter().any(|token| matches!(token, Token::Function(word) if is(word, name)));
     // An `if()` may ask what the element around has.
     has(&|word| is(word, "attr") || is_count(word))
+        || calls("inherit")
+        || calls("random-item")
         || has(&|word| is(word, "if")) && has(&|word| is(word, "inherit") || is(word, "unset"))
 }
 
@@ -120,13 +139,20 @@ pub fn is_valid(tokens: &[Token], depth: usize) -> bool {
     let mut cursor = Cursor::new(tokens);
     while let Some(token) = cursor.next() {
         let Token::Function(function) = token else { continue };
-        let is_var = function.eq_ignore_ascii_case("var");
-        if !is_var && !function.eq_ignore_ascii_case("if") && !function.eq_ignore_ascii_case("attr") {
+        let is = |name: &str| function.eq_ignore_ascii_case(name);
+        if !["var", "if", "attr", "ident", "inherit", "random-item"].into_iter().any(is) {
             continue;
         }
         let mut body = cursor.block(&Token::CloseParen);
         if depth > MAX_DEPTH {
             return false;
+        }
+        if is("ident") || is("random-item") {
+            let is_right = if is("ident") { is_one_value(body) } else { has_items(body) };
+            if !is_right || !is_valid(body.tokens(), depth + 1) {
+                return false;
+            }
+            continue;
         }
         if function.eq_ignore_ascii_case("if") {
             if !branches(body)
@@ -139,19 +165,80 @@ pub fn is_valid(tokens: &[Token], depth: usize) -> bool {
         // The name may turn out not to be one, which leaves the fallback.
         let mut name = body.take_until(|t| *t == Token::Comma);
         name.trim();
-        if name.is_empty() {
+        if name.is_empty() || has_broken(name) {
             return false;
         }
         body.next();
-        let bad =
-            |t: &Token| matches!(t, Token::Semicolon | Token::Delim('!') | Token::BadString | Token::BadUrl);
-        let mut rest = body;
-        rest.take_until(bad);
-        if !rest.is_empty() || !is_valid(body.tokens(), depth + 1) {
+        if has_broken(body) || !is_valid(body.tokens(), depth + 1) {
             return false;
         }
     }
     true
+}
+
+/// Whether anything outside of brackets may not be part of a value.
+fn has_broken(mut value: Cursor) -> bool {
+    value.take_until(is_broken);
+    !value.is_empty()
+}
+
+/// Whether all brackets that are closed were opened before. The end of a style
+/// sheet closes those that are left.
+fn is_balanced(value: Cursor) -> bool {
+    let mut open = Vec::new();
+    value.tokens().iter().all(|token| {
+        match token {
+            Token::Function(_) | Token::OpenParen => open.push(Token::CloseParen),
+            Token::OpenSquare => open.push(Token::CloseSquare),
+            Token::OpenCurly => open.push(Token::CloseCurly),
+            Token::CloseParen | Token::CloseSquare | Token::CloseCurly => {
+                return open.pop().as_ref() == Some(token);
+            }
+            _ => {}
+        }
+        true
+    })
+}
+
+/// Whether there is something without commas, semicolons or braces.
+fn is_one_value(mut value: Cursor) -> bool {
+    value.trim();
+    let is_right = !value.is_empty() && is_balanced(value) && !has_broken(value);
+    value.take_until(|token| matches!(token, Token::Comma | Token::OpenCurly));
+    is_right && value.is_empty()
+}
+
+/// What is in the braces around a whole argument, or the argument. `None` if
+/// the braces are only around a part of it.
+fn unwrapped(mut argument: Cursor) -> Option<Cursor> {
+    argument.trim();
+    let mut rest = argument;
+    if !rest.eat(&Token::OpenCurly) {
+        rest.take_until(|token| *token == Token::OpenCurly);
+        return rest.is_empty().then_some(argument);
+    }
+    let mut inside = rest.block(&Token::CloseCurly);
+    inside.trim();
+    rest.is_empty().then_some(inside)
+}
+
+/// Whether these are a key and what to choose from. Only the key has to be
+/// something.
+fn has_items(body: Cursor) -> bool {
+    let parts = body.split_commas();
+    let mut key = parts[0];
+    key.trim();
+    parts.len() > 1
+        && !key.is_empty()
+        && is_balanced(body)
+        && parts.iter().all(|part| unwrapped(*part).is_some_and(|inside| !has_broken(inside)))
+}
+
+/// How many random choices there are in a value.
+fn choices(value: Cursor) -> usize {
+    let is_choice =
+        |token: &&Token| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("random-item"));
+    value.tokens().iter().filter(is_choice).count()
 }
 
 /// The conditions in an `if()` and what they lead to. `None` for something
@@ -176,10 +263,15 @@ fn branches(mut body: Cursor) -> impl Iterator<Item = Option<(Cursor, Cursor)>> 
     })
 }
 
-/// A value with something else in the place of all functions, and whether any
-/// of that is from an attribute.
-pub fn substitute(tokens: &[Token], properties: &mut dyn Properties) -> Option<(Vec<Token>, bool)> {
-    let mut out = Substitution { properties, tokens: Vec::new(), has_attributes: false };
+/// The value of a property, which may be a shorthand, with something else in the
+/// place of all functions, and whether any of that is from an attribute.
+pub fn substitute(
+    property: &str,
+    tokens: &[Token],
+    properties: &mut dyn Properties,
+) -> Option<(Vec<Token>, bool)> {
+    let mut out =
+        Substitution { property, properties, tokens: Vec::new(), has_attributes: false, choices: 0 };
     if !out.expand(Cursor::new(tokens), 0) {
         return None;
     }
@@ -220,10 +312,21 @@ fn has_addresses(tokens: &[Token]) -> bool {
     false
 }
 
+/// Where the value of a name is from.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Own,
+    Parent,
+    Environment,
+}
+
 struct Substitution<'a> {
+    property: &'a str,
     properties: &'a mut dyn Properties,
     tokens: Vec<Token>,
     has_attributes: bool,
+    /// How many random choices there were before.
+    choices: usize,
 }
 
 impl Substitution<'_> {
@@ -261,19 +364,28 @@ impl Substitution<'_> {
             valid &= match name.as_str() {
                 "if" => self.choose(body, depth + 1),
                 "attr" => self.attribute(body, depth + 1),
-                name => self.property(body, name == "env", depth),
+                "ident" => self.name(body, depth + 1),
+                "random-item" => self.random_item(body, depth + 1),
+                "inherit" => self.property(body, Source::Parent, depth),
+                "env" => self.property(body, Source::Environment, depth),
+                _ => self.property(body, Source::Own, depth),
             };
         }
         valid && self.tokens.len() <= MAX_TOKENS
     }
 
-    /// `var()` and `env()`
-    fn property(&mut self, mut body: Cursor, environment: bool, depth: usize) -> bool {
+    /// `var()`, `env()` and `inherit()`
+    fn property(&mut self, mut body: Cursor, source: Source, depth: usize) -> bool {
         let mut name = body.take_until(|t| *t == Token::Comma);
         name.trim();
         let replaced;
+        let mut is_told = false;
         if has_references(name.tokens()) {
-            let Some(tokens) = self.apart(name, depth + 1) else { return false };
+            let had_attributes = std::mem::take(&mut self.has_attributes);
+            let tokens = self.apart(name, depth + 1);
+            is_told = self.has_attributes;
+            self.has_attributes |= had_attributes;
+            let Some(tokens) = tokens else { return false };
             replaced = tokens;
             name = Cursor::new(&replaced);
             name.trim();
@@ -282,8 +394,12 @@ impl Substitution<'_> {
         let value = match name.tokens() {
             // What a page passes to its pictures is kept with a name that no
             // property has.
-            [Token::Ident(name)] if environment => safe_area(name)
+            [Token::Ident(name)] if source == Source::Environment => safe_area(name)
                 .or_else(|| self.properties.get(&format!("env({name}")).filter(|_| name.starts_with("--"))),
+            [Token::Ident(name)] if source == Source::Parent && name.starts_with("--") => {
+                is_from_attribute = self.properties.inherits_attribute(name);
+                self.properties.inherited(name)
+            }
             [Token::Ident(name)] if name.starts_with("--") => {
                 let value = self.properties.get(name);
                 is_from_attribute = self.properties.is_from_attribute(name);
@@ -296,6 +412,10 @@ impl Substitution<'_> {
         let (start, had_attributes) = (self.tokens.len(), self.has_attributes);
         let usable = !fallback || self.expand(body, depth + 1);
         let Some(value) = value else { return fallback && usable };
+        // Which address a page asks for could tell what is in the attribute.
+        if is_told && names_addresses(&value) {
+            return false;
+        }
         self.tokens.truncate(start);
         self.has_attributes = had_attributes || is_from_attribute;
         let place = self.properties.facts().place;
@@ -307,6 +427,102 @@ impl Substitution<'_> {
             None => self.tokens.extend(value.iter().cloned()),
         }
         true
+    }
+
+    /// A name made of parts: <https://drafts.csswg.org/css-values-5/#ident>
+    fn name(&mut self, body: Cursor, depth: usize) -> bool {
+        let Some(mut tokens) = self.apart(body, depth) else { return false };
+        if has_counts(&tokens) {
+            let Some(place) = self.properties.place() else { return false };
+            tokens = with_counts(&tokens, place);
+        }
+        let (mut name, mut parts) = (String::new(), Cursor::new(&tokens));
+        parts.trim();
+        while let Some(token) = parts.peek() {
+            if let Token::Ident(text) | Token::String(text) = token {
+                name.push_str(text);
+                parts.next();
+            } else if let Some(Value::Number(number)) = property::integer(&mut parts) {
+                name.push_str(&(number as i64).to_string());
+            } else {
+                return false;
+            }
+            parts.skip_whitespace();
+        }
+        if name.is_empty() {
+            return false;
+        }
+        self.tokens.push(Token::Ident(name));
+        true
+    }
+
+    /// One of several values: <https://drafts.csswg.org/css-values-5/#random-item>
+    fn random_item(&mut self, body: Cursor, depth: usize) -> bool {
+        self.choices += 1;
+        let (index, all) = (self.choices, choices(body));
+        let parts = body.split_commas();
+        let had_attributes = std::mem::take(&mut self.has_attributes);
+        let key = unwrapped(parts[0]).and_then(|key| self.apart(key, depth));
+        let is_told = self.has_attributes;
+        self.has_attributes |= had_attributes;
+        let Some(at) = key.and_then(|key| self.chance(Cursor::new(&key), index)) else { return false };
+        let items = &parts[1..];
+        let chosen = ((at * items.len() as f64) as usize).min(items.len().saturating_sub(1));
+        let Some(item) = items.get(chosen).and_then(|item| unwrapped(*item)) else { return false };
+        // Others keep their numbers, whichever is chosen here.
+        self.choices = index + parts[..=chosen].iter().map(|part| choices(*part)).sum::<usize>();
+        let start = self.tokens.len();
+        let is_valid = self.expand(item, depth);
+        self.choices = index + all;
+        is_valid && !(is_told && names_addresses(&self.tokens[start..]))
+    }
+
+    /// A number from 0 to 1 that is always the same for the same key:
+    /// <https://drafts.csswg.org/css-values-5/#random-caching>
+    fn chance(&self, mut key: Cursor, index: usize) -> Option<f64> {
+        let (mut name, mut property, mut is_own) = (None, None, false);
+        key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let mut is_first = true;
+        while let Some(token) = key.next() {
+            let Token::Ident(word) = token else { return None };
+            let is = |other: &str| word.eq_ignore_ascii_case(other);
+            key.skip_whitespace();
+            if is_first && is("auto") && key.is_empty() {
+                is_own = true;
+                property = Some(format!("ua-early-{}-{index}", self.property));
+            } else if is_first && is("fixed") {
+                let number = property::number(&mut key)?;
+                key.skip_whitespace();
+                return (key.is_empty() && (0.0..=1.0).contains(&number)).then_some(number.into());
+            } else if word.starts_with("--") && name.is_none() {
+                name = Some(word.as_str());
+            } else if is("element-scoped") && !is_own {
+                is_own = true;
+            } else if property.is_some() {
+                return None;
+            } else if is("property-scoped") {
+                property = Some(format!("ua-early-{}", self.property));
+            } else if is("property-index-scoped") {
+                property = Some(format!("ua-early-{}-{index}", self.property));
+            } else if word.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("ua-")) {
+                property = Some(word.clone());
+            } else {
+                return None;
+            }
+            is_first = false;
+        }
+        let start = self.properties.facts().chance.map_or(0, |chance| chance(is_own));
+        let mut hasher = FastHasher::default();
+        (start, name, property).hash(&mut hasher);
+        // The hasher leaves some bits that hardly change.
+        let mut bits = hasher.finish();
+        bits = (bits ^ bits >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        bits = (bits ^ bits >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        bits ^= bits >> 31;
+        Some((bits >> 11) as f64 / (1_u64 << 53) as f64)
     }
 
     /// The value of something that is not a part of this one.

@@ -1390,21 +1390,40 @@ fn text_controls_are_edited() {
 /// A WOFF file, percent-encoded, in which `a` is a black square of one em. `0`
 /// is as wide but empty, and has half an em after it due to kerning.
 fn square_font() -> String {
-    let words = |words: &[i32]| words.iter().flat_map(|w| (*w as i16).to_be_bytes()).collect::<Vec<u8>>();
-    let tables: [(&str, Vec<u8>); 8] = [
-        (
-            "GPOS",
-            [
-                words(&[1, 0, 10, 30, 44]),
-                // For any script, use the only feature.
-                words(&[1, 0x4446, 0x4c54, 8, 4, 0, 0, -1, 1, 0]),
-                // It is `kern`, and uses the only lookup.
-                words(&[1, 0x6b65, 0x726e, 8, 0, 1, 0]),
-                // That one makes glyph 2 wider by 50.
-                words(&[1, 4, 1, 0, 1, 8, 1, 8, 4, 50, 1, 1, 2]),
-            ]
-            .concat(),
-        ),
+    // The lookup makes glyph 2 wider by 50.
+    font_with(vec![("GPOS", font_feature(b"kern", &[1, 0, 1, 8, 1, 8, 4, 50, 1, 1, 2]))])
+}
+
+/// The same, but two `a` are closer by half an em, and two `0` become a square.
+fn joining_font() -> String {
+    font_with(vec![
+        ("GPOS", font_feature(b"kern", &[2, 0, 1, 8, 1, 18, 4, 0, 1, 12, 1, 1, -50, 1, 1, 1])),
+        ("GSUB", font_feature(b"liga", &[4, 0, 1, 8, 1, 18, 1, 8, 1, 4, 1, 2, 2, 1, 1, 2])),
+    ])
+}
+
+fn words(words: &[i32]) -> Vec<u8> {
+    words.iter().flat_map(|w| (*w as i16).to_be_bytes()).collect()
+}
+
+/// A table for layout with one feature, which uses the only lookup for any
+/// script.
+fn font_feature(name: &[u8; 4], lookup: &[i32]) -> Vec<u8> {
+    [
+        words(&[1, 0, 10, 30, 44]),
+        words(&[1, 0x4446, 0x4c54, 8, 4, 0, 0, -1, 1, 0]),
+        words(&[1]),
+        name.to_vec(),
+        words(&[8, 0, 1, 0]),
+        words(&[1, 4]),
+        words(lookup),
+    ]
+    .concat()
+}
+
+/// The font with these tables in front, whose names have to be in order.
+fn font_with(mut tables: Vec<(&str, Vec<u8>)>) -> String {
+    tables.extend([
         // Two segments, which map `0` to glyph 2 and `a` to 1, and the last one.
         (
             "cmap",
@@ -1424,7 +1443,7 @@ fn square_font() -> String {
         ("hmtx", words(&[100, 0, 0, 0])),
         ("loca", words(&[0, 0, 17, 17])),
         ("maxp", words(&[1, 0, 3, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
-    ];
+    ]);
     let long = |n: usize| (n as u32).to_be_bytes();
     let mut directory = Vec::new();
     let mut data = Vec::new();
@@ -1462,6 +1481,143 @@ fn loads_web_fonts() {
     assert_eq!(drawn("size-adjust:50%;ascent-override:200%", ""), [false, false, false]);
     assert_eq!(drawn("unicode-range:u+62", ""), [false, false, false]);
     assert_eq!(drawn("", "font-family:other"), [false, false, false]);
+}
+
+#[test]
+fn font_size_adjust_makes_letters_as_large_in_all_fonts() {
+    let mut page = Page::new(200.0, 100.0);
+    // Small letters are half an em high, as the font does not say, and large
+    // ones, digits and signs are as large as an em.
+    let html = format!(
+        "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         p{{margin:0;font:20px/1 square}} i{{display:block;width:1ch;height:1ex}}</style>\
+         <p id=p><b style='font-weight:400'>a</b><i></i></p>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let mut sizes = |css: &str| {
+        let script = format!(
+            "p.style.fontSizeAdjust = 'none'; p.style.fontSizeAdjust = '{css}';\
+             w = p.firstChild.getBoundingClientRect().width; u = p.lastChild.getBoundingClientRect();\
+             [getComputedStyle(p).fontSizeAdjust, w, u.width, u.height].join()"
+        );
+        page.evaluate(&script).unwrap()
+    };
+    assert_eq!(sizes("none"), "none,20,20,10");
+    assert_eq!(sizes("1"), "1,40,40,20");
+    assert_eq!(sizes("ex-height 0.25"), "0.25,10,10,5");
+    assert_eq!(sizes("cap-height 2"), "cap-height 2,40,40,20");
+    assert_eq!(sizes("ch-width 0.5"), "ch-width 0.5,10,10,5");
+    assert_eq!(sizes("ic-width calc(1 + 1)"), "ic-width 2,40,40,20");
+    assert_eq!(sizes("from-font"), "0.5,20,20,10");
+    assert_eq!(sizes("0"), "0,0,0,0");
+    assert_eq!(sizes("-1"), "none,20,20,10");
+    assert_eq!(sizes("1 ex-height"), "none,20,20,10");
+    let script = "p.style.fontSizeAdjust = 'ex-height from-font'; t = p.style.fontSizeAdjust;\
+         a = p.animate([{fontSizeAdjust: '1'}, {fontSizeAdjust: '2'}], 1000); a.pause(); a.currentTime = 500;\
+         t + ' ' + getComputedStyle(p).fontSizeAdjust";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("from-font 1.5"));
+}
+
+#[test]
+fn text_is_shaped_across_the_edges_of_elements() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Joining;src:url('data:font/woff,{}')}}\
+         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p id=p></p>",
+        joining_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let mut places = |inner: &str| {
+        let script = format!(
+            "p.innerHTML = `{inner}`; [...p.querySelectorAll('.s')].flatMap(s => [...s.getClientRects()])\
+             .map(r => `${{r.left}}-${{r.right}}`).join()"
+        );
+        page.evaluate(&script).unwrap()
+    };
+    assert_eq!(places("<span class=s>aa</span>"), "0-60");
+    assert_eq!(places("a<span class=s>a</span>"), "20-60");
+    assert_eq!(
+        places("a<i style='font-style:normal'><span class=s style='color:red'>a</span></i>a"),
+        "20-40"
+    );
+    // Spaces at the end of a line are not in the way.
+    assert_eq!(places("a<span class=s>a </span>"), "20-60");
+    // These are apart.
+    assert_eq!(places("a<span class=s style='padding-left:1px'>a</span>"), "40-81");
+    assert_eq!(places("a<span class=s style='vertical-align:super'>a</span>"), "40-80");
+    assert_eq!(places("a<bdi class=s>a</bdi>"), "40-80");
+    assert_eq!(places("a<span class=s style='font-size:20px'>a</span>"), "40-60");
+    assert_eq!(places("a<span class=s> a</span>").split('-').next(), Some("40"));
+    // Both have a part of the glyph, but it cannot have two colors.
+    assert_eq!(places("0<span class=s>0</span>"), "20-40");
+    assert_eq!(places("0<span class=s style='color:red'>0</span>"), "40-80");
+    // Where a word is cut, each line is shaped on its own.
+    let cut = "<div style='width:60px;overflow-wrap:anywhere'>a<span class=s>aa</span></div>";
+    assert_eq!(places(cut), "20-60,0-40");
+    // Letters keep their colors, and ranges find them.
+    assert_eq!(places("a<span class=s style='color:red'>a</span>"), "20-60");
+    assert_eq!(pixel(&mut page, 10, 20)[..3], [0, 0, 0]);
+    assert_eq!(pixel(&mut page, 50, 20)[..3], [255, 0, 0]);
+    let range = "p.innerHTML = 'a<span id=s>aaa</span>'; r = new Range(); r.setStart(s.firstChild, 1);\
+                 r.setEnd(s.firstChild, 2); r = r.getBoundingClientRect(); r.left + '-' + r.right";
+    assert_eq!(page.evaluate(range).as_deref(), Ok("40-60"));
+}
+
+#[test]
+fn lines_on_text_start_and_end_elsewhere() {
+    let mut page = Page::new(200.0, 100.0);
+    let font = square_font();
+    // Where the lines are on two lines of text, each from 20 to 100.
+    let mut lines = |css: &str, html: &str| {
+        page.load_html(
+            &format!(
+                "<!doctype html><style>@font-face{{font-family:Square;src:url('data:font/woff,{font}')}}\
+                 body{{margin:0}} p{{margin:0 20px;width:80px;font:20px/2 square;color:transparent}}\
+                 .d{{text-decoration:underline 4px black;text-decoration-skip-ink:none;\
+                 text-underline-offset:0;text-decoration-inset:{css}}}</style>{html}"
+            ),
+            None,
+        );
+        page.wait();
+        let pixels = drawn(&mut page, 200, 100);
+        [32, 72].map(|y| {
+            let row = &pixels[y * 200 * 4..][..200 * 4];
+            let dark: Vec<usize> = (0..200).filter(|x| row[x * 4] < 128).collect();
+            dark.first().map(|first| (*first, dark[dark.len() - 1] + 1, dark.len()))
+        })
+    };
+    let one = "<p><u class=d>aaaa</u></p>";
+    assert_eq!(lines("0", one), [Some((20, 100, 80)), None]);
+    assert_eq!(lines("10px -10px", one), [Some((30, 110, 80)), None]);
+    assert_eq!(lines("25%", one), [Some((40, 80, 40)), None]);
+    assert_eq!(lines("50px", one), [None, None]);
+    assert_eq!(
+        lines("100px -120px", "<p style='margin:0'><u class=d>aaaa</u></p>")[0],
+        Some((100, 200, 100))
+    );
+    assert_eq!(
+        lines("10px", "<p><u class=d>a<b style='font-weight:400'>aa</b>a</u></p>")[0],
+        Some((30, 90, 60))
+    );
+    let two = "<p><u class=d>aaaa<br>aaaa</u></p>";
+    assert_eq!(lines("25%", two), [Some((60, 100, 40)), Some((20, 60, 40))]);
+    assert_eq!(lines("75% 0", two), [None, Some((60, 100, 40))]);
+    assert_eq!(lines("25%;box-decoration-break:clone", two), [Some((40, 80, 40)); 2]);
+    let block = "<p class=d>aaaa<br>aaaa</p>";
+    assert_eq!(lines("10px -10px", block), [Some((30, 100, 70)), Some((20, 110, 90))]);
+    assert_eq!(lines("10px -10px", "<p dir=rtl><u class=d>aaaa</u></p>")[0], Some((10, 90, 80)));
+    // Those of an element further out go on.
+    let nested = "<p class=d style='text-decoration-inset:0'><u class=d>aaaa</u></p>";
+    assert_eq!(lines("30px", nested)[0], Some((20, 100, 80)));
+    let script = "e = document.querySelector('p');\
+        ['1em 1em', '0 -10%', 'auto', 'auto 1px'].map(v => { e.style.textDecorationInset = ''; \
+        e.style.textDecorationInset = v; \
+        return e.style.textDecorationInset + '|' + getComputedStyle(e).textDecorationInset }).join()";
+    let values = "1em|20px,0px -10%|0px -10%,auto|auto,|30px";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(values));
 }
 
 #[test]

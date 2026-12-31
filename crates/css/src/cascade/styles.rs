@@ -1022,10 +1022,10 @@ impl Styles {
         self.nearness.autos()
     }
 
-    /// Takes in which of these are near. Those that were stay so unless
-    /// `can_leave`. Returns whether any style has to change.
-    pub fn set_near(&mut self, found: Vec<(NodeId, bool)>, can_leave: bool) -> bool {
-        let changed = self.nearness.set(found, can_leave);
+    /// Takes in which of these are near. Returns whether any style has to
+    /// change.
+    pub fn set_near(&mut self, found: Vec<(NodeId, bool)>) -> bool {
+        let changed = self.nearness.set(found);
         let has_changed = !changed.is_empty();
         self.affected.extend(changed);
         has_changed

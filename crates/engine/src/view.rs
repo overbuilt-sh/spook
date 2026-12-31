@@ -115,6 +115,17 @@ type ScrolledArea = ([f32; 4], [f32; 4], [[f32; 2]; 2], [f32; 2], Rc<ComputedSty
 
 type Answer = (u64, Result<Response, String>);
 
+/// An element that something glides to.
+#[derive(Clone, Copy)]
+struct Seek {
+    node: NodeId,
+    placement: Placement,
+    /// How many boxes glide for it, with the page.
+    count: usize,
+    /// The layout that says where it is.
+    layout: u64,
+}
+
 #[derive(Clone, Copy)]
 enum Placement {
     /// Across and down, for search results and the caret.
@@ -126,6 +137,12 @@ enum Placement {
 }
 
 impl Placement {
+    /// Whether this asks for the same place when some of the way is done.
+    fn is_steady(&self) -> bool {
+        let (Self::Physical(place) | Self::Logical(place) | Self::NearestContainer(place)) = self;
+        !place.iter().any(|along| matches!(along, Alignment::CenterIfHidden | Alignment::Focus))
+    }
+
     fn physical(&self, style: Option<&ComputedStyle>) -> [Alignment; 2] {
         let [inline, block] = match *self {
             Self::Physical(place) => return place,
@@ -263,6 +280,10 @@ pub struct View {
     looked_near: Cell<Option<nearness::Look>>,
     /// What something was scrolled to, until it is there.
     sought: Cell<Option<NodeId>>,
+    /// The element that is being brought into view right now.
+    seeking: Cell<Option<NodeId>>,
+    /// What the last glides to an element go by.
+    seek: Cell<Option<Seek>>,
     /// The last layout whose sizes boxes remember.
     sized: Cell<u64>,
     marker_stamp: Cell<Option<(u64, u64, u64)>>,
@@ -486,6 +507,8 @@ impl View {
             contained: Cell::default(),
             looked_near: Cell::default(),
             sought: Cell::default(),
+            seeking: Cell::default(),
+            seek: Cell::default(),
             sized: Cell::default(),
             marker_stamp: Cell::default(),
             marker_targets: RefCell::default(),
@@ -2171,11 +2194,21 @@ impl View {
             self.nested.borrow_mut().requested(node);
         }
         let mut glides = self.glides.borrow_mut();
+        let seeks = self.seeking.get();
         match glides.iter_mut().find(|glide| glide.node == node) {
-            Some(glide) if glide.to == to => return true,
-            Some(glide) => glide.turn(to, now),
+            Some(glide) => {
+                glide.seeks = seeks;
+                if glide.to == to {
+                    return true;
+                }
+                glide.turn(to, now);
+            }
             None if from == to => return false,
-            None => glides.push(Glide::new(node, from, to, now)),
+            None => {
+                let mut glide = Glide::new(node, from, to, now);
+                glide.seeks = seeks;
+                glides.push(glide);
+            }
         }
         self.marker_stamp.set(None);
         self.wake_at(now);
@@ -2291,6 +2324,7 @@ impl View {
         if self.glides.borrow().is_empty() {
             return;
         }
+        self.follow_sought();
         let (now, scale) = (Instant::now(), self.scale.get());
         let places: Vec<_> =
             self.glides.borrow().iter().map(|glide| (glide.node, glide.place(now, scale))).collect();
@@ -2306,6 +2340,29 @@ impl View {
         }
         // At the end, scripts still have to hear about it.
         self.wake_at(now + STEP);
+    }
+
+    /// Turns what glides to an element if a new layout has that elsewhere, as when
+    /// boxes on the way get their real size.
+    fn follow_sought(&self) {
+        let Some(seek) = self.seek.get() else { return };
+        // Whoever scrolls one of the boxes elsewhere ends this.
+        if self.glides_to(seek.node) != seek.count {
+            return self.seek.set(None);
+        }
+        if self.laid.borrow().as_ref().is_none_or(|laid| laid.number == seek.layout) {
+            return;
+        }
+        // This is still the same request.
+        let (requests, is_pending) = (self.viewport_requests.get(), self.fragment_pending.get());
+        self.bring_into_view(seek.node, seek.placement, Behavior::Smooth, &[]);
+        self.viewport_requests.set(requests);
+        self.fragment_pending.set(is_pending);
+    }
+
+    /// How many boxes glide to bring an element into view.
+    fn glides_to(&self, node: NodeId) -> usize {
+        self.glides.borrow().iter().filter(|glide| glide.seeks == Some(node)).count()
     }
 
     fn range_of(&self, node: Option<NodeId>) -> Option<[[f32; 2]; 2]> {
@@ -2762,6 +2819,20 @@ impl View {
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
     fn bring_into_view(&self, node: NodeId, placement: Placement, behavior: Behavior, frames: &[NodeId]) {
+        self.seeking.set(Some(node));
+        self.bring_with_frames(node, placement, behavior, frames);
+        self.seeking.set(None);
+        // Known gap: frames around this document only go where it was at first.
+        let count = self.glides_to(node);
+        if count > 0
+            && placement.is_steady()
+            && let Some(layout) = self.laid.borrow().as_ref().map(|laid| laid.number)
+        {
+            self.seek.set(Some(Seek { node, placement, count, layout }));
+        }
+    }
+
+    fn bring_with_frames(&self, node: NodeId, placement: Placement, behavior: Behavior, frames: &[NodeId]) {
         self.bring_near(node);
         let style = self.style_of(node);
         let snaps = style.as_ref().is_some_and(|style| style.scroll.snap_align != [None; 2]);

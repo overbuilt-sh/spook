@@ -762,10 +762,14 @@ impl Layout<'_> {
 
         // The functions are about the containing block that all this leaves.
         let follow = Cell::new([false; 2]);
+        let is_lost = Cell::new(asking.style.area.is_some() && default.is_none());
         style.resolve_anchors(|of, function| {
             let (found, mut anchor) = match &function.name {
                 Some(name) => self.anchors.named(self.document, name, asking.tree, asking)?,
-                None => default?,
+                None => {
+                    is_lost.set(is_lost.get() || default.is_none());
+                    default?
+                }
             };
             if let AnchorUse::Inset(side) = of
                 && matches!(function.ask, AnchorAsk::Place(_))
@@ -790,6 +794,7 @@ impl Layout<'_> {
             let is_block = (axis == 0) == asking.around.writing.is_vertical();
             let how = if is_block { style.flex.align_self } else { style.flex.justify_self };
             let centers = how.place == Place::AnchorCenter && default.is_some();
+            is_lost.set(is_lost.get() || how.place == Place::AnchorCenter && default.is_none());
             *follows |= centers;
             if centers || asking.style.area.is_some() && default.is_some() {
                 let sides: [u8; 2] = if axis == 0 { [3, 1] } else { [0, 2] };
@@ -811,8 +816,10 @@ impl Layout<'_> {
             fragment.style = node.style.clone();
         }
         let anchor = default.map(|(anchor, _)| anchor).filter(|_| follows.contains(&true));
+        let hides = asking.style.hides;
+        let needs = default.map(|(anchor, _)| anchor).filter(|_| hides.with_anchor);
         let mut used = self.anchors.used.borrow_mut();
-        if let Some(anchor) = anchor.filter(|anchor| !used.contains(anchor)) {
+        if let Some(anchor) = anchor.or(needs).filter(|anchor| !used.contains(anchor)) {
             used.push(anchor);
         }
         let around = [area.width, area.height];
@@ -821,9 +828,19 @@ impl Layout<'_> {
             .map_or([0.0; 2], |((anchor, _), key)| self.anchors.known_way(key, anchor));
         let room = Room::new(&style, area, frame.to_page(fragment.rect), self.shift(asking, follows, moved));
         let has_tries = asking.style.tries.is_some();
-        let room_left = has_tries.then_some(room.left);
-        fragment.scrolling.get_or_insert_default().anchored =
-            Some(Anchored { anchor, axes: follows, moved, style, around, room: room_left, fallback: None });
+        let room_left = (has_tries || hides.when_too_large).then_some(room.left);
+        fragment.scrolling.get_or_insert_default().anchored = Some(Anchored {
+            anchor,
+            axes: follows,
+            moved,
+            style,
+            around,
+            room: room_left,
+            fallback: None,
+            needs_room: hides.when_too_large,
+            needs,
+            is_lost: hides.without_anchor && is_lost.get(),
+        });
         (fragment, room)
     }
 }

@@ -16,14 +16,16 @@ use crate::breaks::{Breaking, LineSpan};
 use crate::clamp::{Clamp, Escaped, Held};
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
-use crate::{Emphasis, Fragment, FragmentContent, Fragments, Origin, Rect};
+use crate::{Emphasis, Fragment, FragmentContent, Fragments, Origin, Rect, TextLines};
 use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
 use spook_css::text::{Justify, TabSize};
-use spook_css::{Clear, ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
+use spook_css::{
+    Clear, ComputedStyle, Display, Edges, LineHeight, Position, TextAlign, UnicodeBidi, VerticalAlign,
+};
 use spook_dom::NodeId;
-use spook_text::{FontMetrics, ShapedText};
+use spook_text::{Contact, FontMetrics, ShapedText};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -89,6 +91,8 @@ enum Piece {
         origin: Option<Origin>,
         /// Extra space after it, unless the line ends there.
         space: f32,
+        /// Whether it is shaped together with the text before it.
+        joined: bool,
     },
     Open {
         node: NodeId,
@@ -405,7 +409,131 @@ impl Layout<'_> {
             }
         }
         chunks.push(chunk);
+        for chunk in &mut chunks {
+            if chunk.pieces.len() > 1 && self.join(&mut chunk.pieces, basis) {
+                chunk.width += self.shape_joined(&mut chunk.pieces, false);
+            }
+        }
         chunks
+    }
+
+    /// Finds text that goes on as if there were nothing between, across the
+    /// edges of boxes that take no room and across nodes. Returns whether
+    /// there is any: <https://drafts.csswg.org/css-text/#boundary-shaping>
+    fn join(&self, pieces: &mut [Piece], basis: f32) -> bool {
+        // The last text and how long all that is joined to it is, and whether
+        // it is moved or seen through in another way.
+        let mut last: Option<(usize, usize)> = None;
+        let mut apart = false;
+        let mut some = false;
+        for index in 0..pieces.len() {
+            let (before, rest) = pieces.split_at_mut(index);
+            let (style, edge) = match &mut rest[0] {
+                Piece::Text { text, .. } if text.is_empty() => continue,
+                Piece::Text { text, style, level, joined, .. } => {
+                    let mut length = text.len();
+                    if let Some((at, all)) = last
+                        && let Piece::Text { text: first, style: own, level: side, space, .. } = &before[at]
+                        && *side == *level
+                        && *space == 0.0
+                        && all + length <= MAX_CUT
+                        && *text != "\t"
+                        && *first != "\t"
+                    {
+                        let font = own.font();
+                        let is_same = Rc::ptr_eq(own, style) || font == style.font();
+                        let contact = match is_same {
+                            true => {
+                                self.shaper.contact(&font, [first.as_str(), text.as_str()], *level % 2 == 1)
+                            }
+                            false => Contact::None,
+                        };
+                        // A glyph has one color.
+                        let looks_same = !apart
+                            && own.color == style.color
+                            && own.visible == style.visible
+                            && own.text_shadows == style.text_shadows;
+                        *joined = contact == Contact::Near || (contact == Contact::Merged && looks_same);
+                        if *joined {
+                            some = true;
+                            length += all;
+                        }
+                    }
+                    (last, apart) = (Some((index, length)), false);
+                    continue;
+                }
+                Piece::Atomic(_) => {
+                    last = None;
+                    continue;
+                }
+                Piece::OutOfFlow { .. } => continue,
+                Piece::Open { style, start, .. } => (&*style, start_edge(&**style, basis, *start)),
+                Piece::Close { style, end, .. } => (&*style, end_edge(&**style, basis, *end)),
+            };
+            let is_isolated = matches!(
+                style.unicode_bidi,
+                UnicodeBidi::Isolate | UnicodeBidi::IsolateOverride | UnicodeBidi::Plaintext
+            );
+            if edge.margin != 0.0
+                || edge.inset != 0.0
+                || is_isolated
+                || style.vertical_align != VerticalAlign::default()
+            {
+                last = None;
+            }
+            apart |= style.position != Position::Static || style.opacity < 1.0;
+        }
+        some
+    }
+
+    /// Shapes the text that belongs together, and returns how much wider it
+    /// got. `seen` is whether the pieces are in the order in which they are
+    /// seen.
+    fn shape_joined(&self, pieces: &mut [Piece], seen: bool) -> f32 {
+        let texts: Vec<usize> = (0..pieces.len())
+            .filter(|index| matches!(&pieces[*index], Piece::Text { text, .. } if !text.is_empty()))
+            .collect();
+        let state = |index: usize| match &pieces[index] {
+            Piece::Text { level, joined, .. } => (*level, *joined),
+            _ => (0, false),
+        };
+        let goes_on = |a: &usize, b: &usize| {
+            let ((first, own), (second, next)) = (state(*a), state(*b));
+            first == second && if seen && first % 2 == 1 { own } else { next }
+        };
+        let groups: Vec<Vec<usize>> =
+            texts.chunk_by(goes_on).filter(|group| group.len() > 1).map(<[usize]>::to_vec).collect();
+        let mut wider = 0.0;
+        for mut group in groups {
+            let mut whole = String::new();
+            let mut ends = Vec::with_capacity(group.len());
+            let mut font = None;
+            if seen && matches!(&pieces[group[0]], Piece::Text { level, .. } if level % 2 == 1) {
+                group.reverse();
+            }
+            for index in &group {
+                if let Piece::Text { text, style, level, .. } = &pieces[*index] {
+                    whole.push_str(text);
+                    ends.push(whole.len());
+                    font.get_or_insert_with(|| (style.font(), *level % 2 == 1));
+                }
+            }
+            let Some((font, rtl)) = font else { continue };
+            let parts = self.shaper.shape_parts(&font, &whole, rtl, &ends);
+            for (index, part) in group.iter().zip(parts.iter()) {
+                let Piece::Text { text, shaped, style, level, .. } = &mut pieces[*index] else { continue };
+                let trimmed = text.trim_end_matches(text::hangs);
+                if trimmed.len() < text.len() {
+                    // The spaces are as wide as without the rest.
+                    let own = self.shape(style, text, *level);
+                    let kept = self.kept_width(&own, || self.shape(style, trimmed, *level));
+                    part.kept.get_or_init(|| part.width - (own.width - kept));
+                }
+                wider += part.width - shaped.width;
+                *shaped = part.clone();
+            }
+        }
+        wider
     }
 
     /// Adds text that has no break before its end, cut where its direction
@@ -483,6 +611,7 @@ impl Layout<'_> {
                 level,
                 origin: origin(first + at),
                 space: 0.0,
+                joined: false,
             });
         };
         if cuts && text.len() > MAX_CUT {
@@ -605,7 +734,9 @@ impl Layout<'_> {
         }
         let (index, at) = found?;
         let mut rest = chunk.pieces.split_off(index);
-        if let Some(Piece::Text { text, shaped, node, style, level, origin, .. }) = rest.first_mut()
+        let is_joined = |piece: &Piece| matches!(piece, Piece::Text { joined: true, .. });
+        let is_shaped_again = chunk.pieces.iter().chain(&rest).any(is_joined);
+        if let Some(Piece::Text { text, shaped, node, style, level, origin, joined, .. }) = rest.first_mut()
             && at > 0
         {
             let level = *level;
@@ -616,7 +747,9 @@ impl Layout<'_> {
             let shaped = self.shape(style, &kept, level);
             let (node, style, start) = (*node, style.clone(), *origin);
             *origin = moved(start, at);
-            let kept = Piece::Text { text: kept, shaped, node, style, level, origin: start, space: 0.0 };
+            let joined = std::mem::take(joined);
+            let kept =
+                Piece::Text { text: kept, shaped, node, style, level, origin: start, space: 0.0, joined };
             chunk.pieces.push(kept);
             if whole {
                 rest.remove(0);
@@ -628,6 +761,15 @@ impl Layout<'_> {
         if !rest.iter().any(|piece| matches!(piece, Piece::Text { .. } | Piece::Atomic(_))) {
             chunk.pieces.append(&mut rest);
             return None;
+        }
+        if is_shaped_again {
+            let first = rest.iter_mut().find_map(|piece| match piece {
+                Piece::Text { text, joined, .. } if !text.is_empty() => Some(joined),
+                _ => None,
+            });
+            first.into_iter().for_each(|joined| *joined = false);
+            self.shape_joined(&mut chunk.pieces, false);
+            self.shape_joined(&mut rest, false);
         }
         let kept: f32 = chunk.pieces.iter().map(|piece| advance(piece, basis)).sum();
         let rest = Chunk {
@@ -1359,6 +1501,10 @@ impl Lines<'_> {
         if hyphen {
             self.hyphenate(&mut pieces);
         }
+        let has_joined = pieces.iter().any(|piece| matches!(piece, Piece::Text { joined: true, .. }));
+        if has_joined {
+            self.layout.shape_joined(&mut pieces, false);
+        }
         // The boxes that go on in the next line, once the pieces are in the order
         // in which they are seen.
         let mut going_on = None;
@@ -1377,8 +1523,14 @@ impl Lines<'_> {
                 going_on = Some(boxes);
             }
             mark = Some(self.truncate(&mut pieces, base));
+            if has_joined {
+                self.layout.shape_joined(&mut pieces, going_on.is_some());
+            }
         } else if let Some(ellipsis) = self.ellipsis.take() {
             self.drop_spaces(&mut pieces);
+            if has_joined {
+                self.layout.shape_joined(&mut pieces, false);
+            }
             mark = Some(ellipsis);
         }
         // Nothing hangs in front of a mark.
@@ -1477,7 +1629,7 @@ impl Lines<'_> {
                 None => &mut fragments,
             };
             match piece {
-                Piece::Text { text, mut shaped, node, style, level, origin, space } => {
+                Piece::Text { text, mut shaped, node, style, level, origin, space, .. } => {
                     let gap = gap + space;
                     if gap > 0.0 && level % 2 == 1 {
                         // The space is to the left of the letters.
@@ -1494,7 +1646,8 @@ impl Lines<'_> {
                     let mut lines = style.decorations.as_ref().map(|list| {
                         let block = (&**self.block, own_baseline);
                         let text = (baseline, &metrics);
-                        decoration::lines(list, &open, block, text, self.layout.shaper)
+                        let lines = decoration::lines(list, &open, block, text, self.layout.shaper);
+                        TextLines { line: top, ..lines }
                     });
                     if let Some((_, mark)) = marks.next_if(|(at, _)| *at == index) {
                         lines.get_or_insert_default().emphasis = Some(mark);
@@ -1809,9 +1962,18 @@ impl Lines<'_> {
                 *shaped = self.layout.shape(style, text, *level);
                 let shaped = self.layout.shape(style, &spaces, base);
                 let (node, style, origin) = (*node, style.clone(), moved(*origin, kept));
-                let spaces =
-                    Piece::Text { text: spaces, shaped, node, style, level: base, origin, space: 0.0 };
+                let spaces = Piece::Text {
+                    text: spaces,
+                    shaped,
+                    node,
+                    style,
+                    level: base,
+                    origin,
+                    space: 0.0,
+                    joined: false,
+                };
                 pieces.insert(index + 1, spaces);
+                self.layout.shape_joined(pieces, false);
                 if index < gaps.len() {
                     gaps.insert(index + 1, 0.0);
                 }

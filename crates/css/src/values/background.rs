@@ -3,7 +3,7 @@
 
 use super::filter::{BlendMode, blend_mode};
 use super::image::{Image, background_position, image, offset, position};
-use super::property::{Longhand, Value, color, keyword, length, non_negative_length};
+use super::property::{Longhand, Value, color, exact_color, keyword, length, non_negative_length};
 use super::{Color, Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -533,7 +533,7 @@ fn read_shorthand<'a>(cursor: Cursor<'a>, mut record: impl FnMut(LayerTokens<'a>
                 areas.push(value);
             } else if shade.is_none()
                 && index + 1 == count
-                && let Some(value) = color(&mut part)
+                && let Some(value) = exact_color(&mut part)
             {
                 layer.color = used(part);
                 shade = Some(value);

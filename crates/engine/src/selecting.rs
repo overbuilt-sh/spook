@@ -17,11 +17,12 @@ use spook_css::{
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, Origin};
 use spook_svg::{Highlight, Highlights};
-use spook_text::{Fonts, TextShaper, words};
+use spook_text::{Fonts, ShapedText, TextShaper, words};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Behind selected text, unless the page wants something else.
@@ -234,6 +235,7 @@ struct Run {
     /// Whether it only is the place of a line break.
     is_break: bool,
     text: Rc<str>,
+    shaped: Arc<ShapedText>,
     rtl: bool,
     style: Rc<ComputedStyle>,
     size: [f32; 2],
@@ -289,7 +291,8 @@ impl Run {
             0 => 0.0,
             at if at >= self.text.len() => self.sides()[0],
             at => {
-                let (shaped, clusters) = &*fonts.clusters(&self.style.font(), &self.text, Some(self.rtl));
+                let (shaped, clusters) =
+                    &*fonts.clusters_of(&self.style.font(), &self.shaped, &self.text, self.rtl);
                 let start = clusters.iter().map(|own| own.start).filter(|start| *start <= at).max();
                 let next = clusters.iter().map(|own| own.start).filter(|start| *start > at).min();
                 // Several glyphs can stand for the same letters.
@@ -309,7 +312,7 @@ impl Run {
 
     /// How far each letter goes, in the direction that the text runs.
     fn ends(&self, fonts: &Fonts) -> Vec<f32> {
-        ends(fonts, &self.style, &self.text, self.rtl)
+        ends(fonts, &self.style, Some(&self.shaped), &self.text, self.rtl)
     }
 
     /// Where a part of it starts and ends along the line.
@@ -399,9 +402,19 @@ impl Run {
     }
 }
 
-/// How far each letter of a text on a line goes from where it starts.
-pub fn ends(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool) -> Vec<f32> {
-    let (shaped, clusters) = &*fonts.clusters(&style.font(), text, Some(rtl));
+/// How far each letter of a text on a line goes from where it starts. `known`
+/// is how the line shows it.
+pub fn ends(
+    fonts: &Fonts,
+    style: &ComputedStyle,
+    known: Option<&Arc<ShapedText>>,
+    text: &str,
+    rtl: bool,
+) -> Vec<f32> {
+    let (shaped, clusters) = &*match known {
+        Some(known) => fonts.clusters_of(&style.font(), known, text, rtl),
+        None => fonts.clusters(&style.font(), text, Some(rtl)),
+    };
     // Several glyphs can stand for the same letters.
     let mut parts: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
     for own in clusters {
@@ -463,7 +476,7 @@ fn sources(text: &str, source: &str) -> Vec<(usize, usize)> {
 /// Index the same positions as Run::until at displayed grapheme boundaries.
 /// Multiple ranges and layers share the shaping and cluster traversal.
 fn highlight_positions(run: &Run, fonts: &Fonts) -> BTreeMap<usize, f32> {
-    let (shaped, clusters) = &*fonts.clusters(&run.style.font(), &run.text, Some(run.rtl));
+    let (shaped, clusters) = &*fonts.clusters_of(&run.style.font(), &run.shaped, &run.text, run.rtl);
     let mut bounds = BTreeMap::new();
     for own in clusters {
         let [left, right] = bounds.entry(own.start).or_insert([own.left, own.right]);
@@ -574,7 +587,7 @@ impl Texts {
     ) {
         let link = around.enter(movers, fragment);
         let first = self.runs.len();
-        if let FragmentContent::Text { text, rtl, origin, .. } = &fragment.content {
+        if let FragmentContent::Text { text, shaped, rtl, origin, .. } = &fragment.content {
             let Some(origin) = *origin else { return };
             if !fragment.style.visible {
                 if fragment.node == Some(origin.node) {
@@ -593,6 +606,7 @@ impl Texts {
                 origin,
                 is_break: fragment.node == Some(origin.node),
                 text: text.clone(),
+                shaped: shaped.clone(),
                 rtl: *rtl,
                 style: fragment.style.clone(),
                 size: [fragment.rect.width, fragment.rect.height],

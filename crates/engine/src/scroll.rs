@@ -8,6 +8,7 @@
 //! any scrolling. Drawing, hit testing and geometry look up the shifts here, so
 //! that scrolling needs none of the work before.
 
+use crate::hiding::Hiding;
 use crate::snaps::{Area, Snaps};
 use spook_css::hash::FastMap;
 use spook_css::scroll::Overscroll;
@@ -35,7 +36,7 @@ pub type Bounds = [f32; 4];
 
 /// How many boxes in a row can be placed next to each other and still move
 /// along.
-const MAX_CHAIN: usize = 8;
+pub const MAX_CHAIN: usize = 8;
 
 const NOTHING: Bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
 
@@ -309,11 +310,13 @@ pub struct Tree {
     /// What moves boxes that are next to others, and how much room they have if
     /// they would go somewhere else without it.
     placed: Vec<(usize, Option<[f32; 4]>)>,
+    /// Which of those do not show.
+    hiding: Hiding,
     /// How far what is on top of the page reaches.
     top: Option<Bounds>,
 }
 
-fn address(fragment: &Fragment) -> usize {
+pub fn address(fragment: &Fragment) -> usize {
     std::ptr::from_ref(fragment).addr()
 }
 
@@ -353,6 +356,9 @@ impl Tree {
         let content = Rect { x: 0.0, y: 0.0, width, height: layout.height };
         let around = Around { content, fills: None, table: None, linear: [1.0, 0.0, 0.0, 1.0], rtl: false };
         let reach = tree.walk(document, root, [0.0; 2], Links::default(), around);
+        let mut hiding = std::mem::take(&mut tree.hiding);
+        hiding.follow(root, &tree);
+        tree.hiding = hiding;
         let [flow, absolute, _] = reach.snaps;
         let [left, _, right, _] = join(join(reach.flow, reach.absolute), tree.top.unwrap_or(NOTHING));
         let across = if root.style.rtl { [left.min(0.0), 0.0] } else { [0.0, (right - width).max(0.0)] };
@@ -419,12 +425,14 @@ impl Tree {
         {
             let link = links.of(self, fragment);
             self.single.insert(address(fragment), self.movers.len() as u32);
-            self.placed.push((self.movers.len(), anchored.room));
+            let has_others = anchored.style.anchor.as_ref().is_some_and(|anchor| anchor.tries.is_some());
+            self.placed.push((self.movers.len(), anchored.room.filter(|_| has_others)));
             self.add(fragment, link, around.linear, Kind::Anchored(anchor, anchored.axes, anchored.moved));
         }
         if style.is_on_top {
             around.linear = [1.0, 0.0, 0.0, 1.0];
         }
+        self.hiding.watch(fragment, self.single(fragment));
         let own = links.of(self, fragment);
         self.note_anchor(fragment, own);
         let transform = fragment.transform();
@@ -742,9 +750,17 @@ impl Tree {
 
     /// Puts everything where it belongs after something scrolled.
     pub fn place(&self, page: [f32; 2], offsets: &mut Offsets) {
-        for (mover, shift) in self.movers.iter().zip(self.shifts(page, offsets)) {
+        let shifts = self.shifts(page, offsets);
+        self.hiding.settle(&shifts);
+        for (mover, shift) in self.movers.iter().zip(shifts) {
             mover.shift.set(shift);
         }
+    }
+
+    /// Whether neither a box nor anything in it shows for now, because of where
+    /// it is.
+    pub fn hides(&self, fragment: &Fragment) -> bool {
+        self.hiding.hides(fragment)
     }
 
     /// Where everything belongs, in the order of [`Self::movers`].
@@ -799,15 +815,17 @@ impl Tree {
 
     /// Whether boxes are placed next to others.
     pub fn has_placed(&self) -> bool {
-        !self.placed.is_empty()
+        !self.placed.is_empty() || !self.hiding.is_empty()
     }
 
-    /// Whether one of those has moved, and whether one does not fit any more.
+    /// Whether one of those has moved, and whether one does not fit any more or
+    /// shows when it should not.
     pub fn have_moved(&self, page: [f32; 2], offsets: &mut Offsets) -> [bool; 2] {
         let shifts = self.shifts(page, offsets);
         let has_moved = self.placed.iter().any(|(mover, _)| shifts[*mover] != [0.0; 2]);
         let mut rooms = self.placed.iter().filter_map(|(mover, room)| Some(((*room)?, shifts[*mover])));
-        [has_moved, rooms.any(|(room, shift)| !has_room(room, shift))]
+        let is_other = rooms.any(|(room, shift)| !has_room(room, shift)) || self.hiding.is_outdated(&shifts);
+        [has_moved, is_other]
     }
 
     /// Whether something moves across and down when the page scrolls, by itself

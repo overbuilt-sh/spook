@@ -227,7 +227,7 @@ impl Container for Found<'_> {
 }
 
 impl Found<'_> {
-    fn substituted(&self, value: &[Token], typed: bool) -> Option<Vec<Token>> {
+    fn substituted(&self, property: &str, value: &[Token], typed: bool) -> Option<Vec<Token>> {
         let place = || self.sibling_counts();
         let facts = Facts {
             viewport: Some(self.lookup.context.viewport),
@@ -235,7 +235,7 @@ impl Found<'_> {
             ..Facts::default()
         };
         let mut known = Known { custom: &self.style.custom, parent: None, facts };
-        Some(substitute(value, &mut known)?.0)
+        Some(substitute(property, value, &mut known)?.0)
     }
 }
 
@@ -247,7 +247,7 @@ impl OwnStyle for Found<'_> {
         };
         let replaced;
         let value = if has_references(value) {
-            replaced = self.substituted(value, true)?;
+            replaced = self.substituted("", value, true)?;
             &replaced[..]
         } else {
             value
@@ -267,7 +267,9 @@ impl OwnStyle for Found<'_> {
                 let replaced;
                 let mut value = value;
                 if has_references(value) {
-                    let Some(known) = self.substituted(value, typed.is_some()) else { return own.is_none() };
+                    let Some(known) = self.substituted(property, value, typed.is_some()) else {
+                        return own.is_none();
+                    };
                     replaced = known;
                     value = trimmed(&replaced);
                 }

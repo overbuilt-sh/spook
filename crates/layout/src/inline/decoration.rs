@@ -1,12 +1,14 @@
 //! Placing the lines on a text:
 //! <https://drafts.csswg.org/css-text-decor-4/#line-position>
 //!
-//! Known gaps: `text-decoration-inset` and `text-decoration-skip-spaces`.
+//! Known gap: `text-decoration-skip-spaces`.
 
 use super::{Group, Level, OpenBox};
 use crate::{Emphasis, TextLine, TextLines};
 use spook_css::ComputedStyle;
-use spook_css::decoration::{AppliedDecoration, LineStyle, TextDecoration, Thickness, UnderlinePosition};
+use spook_css::decoration::{
+    AppliedDecoration, Inset, LineStyle, TextDecoration, Thickness, UnderlinePosition,
+};
 use spook_css::emphasis::Position;
 use spook_css::font::{self, FeatureGroup};
 use spook_css::writing::Orientation;
@@ -71,6 +73,7 @@ pub fn highlight_lines(
         offset: style.text.underline_offset.clone(),
         position: style.text.underline_position,
         skips_ink: style.text.skips_ink,
+        inset: Inset::default(),
         font,
     };
     lines(&[line], &[], (style, 0.0), (0.0, &metrics), shaper)
@@ -120,6 +123,7 @@ pub fn lines(
                 thickness,
                 style,
                 color: decoration.color,
+                inset: (decoration.inset != Inset::default()).then_some(index),
                 // Lines through the letters never stop around them.
                 skips_ink: away != 0.0 && decoration.skips_ink,
             };

@@ -94,6 +94,9 @@ pub struct ShapedText {
     pub runs: Vec<GlyphRun>,
     /// The width without the spaces at the end, for layout to remember.
     pub kept: OnceLock<f32>,
+    /// The clusters of what was shaped together with the text around it, as
+    /// its letters alone do not tell.
+    pub clusters: Option<Arc<[Cluster]>>,
     pub mark: Mark,
 }
 
@@ -140,6 +143,16 @@ pub struct Cluster {
 /// each glyph; those of the same cluster are the same.
 pub type Clustered = (Arc<ShapedText>, Vec<Cluster>);
 
+/// What the letters on both sides of a place do to each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contact {
+    None,
+    /// They move closer, or get other forms.
+    Near,
+    /// They become one glyph.
+    Merged,
+}
+
 pub trait TextShaper {
     /// Those that lines are made with, in whole pixels where fonts are real.
     fn metrics(&self, font: &FontRequest) -> FontMetrics;
@@ -156,6 +169,24 @@ pub trait TextShaper {
 
     fn shape(&self, font: &FontRequest, text: &str) -> Arc<ShapedText> {
         self.shape_in(font, text, None)
+    }
+
+    fn contact(&self, _font: &FontRequest, _around: [&str; 2], _rtl: bool) -> Contact {
+        Contact::None
+    }
+
+    /// Shapes text as a whole, and cuts it into parts that end at `ends`. If
+    /// letters of several parts share a glyph, the first part has it, and the
+    /// others have the room for their letters.
+    fn shape_parts(
+        &self,
+        font: &FontRequest,
+        text: &str,
+        rtl: bool,
+        ends: &[usize],
+    ) -> Rc<[Arc<ShapedText>]> {
+        let starts = std::iter::once(0).chain(ends.iter().copied());
+        starts.zip(ends).map(|(start, end)| self.shape_in(font, &text[start..*end], Some(rtl))).collect()
     }
 
     /// What a font says about the layout of formulas, in pixels or as a part of

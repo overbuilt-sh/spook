@@ -230,18 +230,14 @@ struct Sign<'a> {
     glyph: GlyphId,
     /// The size of a font unit.
     scale: f32,
+    /// How much larger the letters are than the page asks for.
+    adjust: f32,
 }
 
 impl Sign<'_> {
     fn shaped(&self, [width, above, below]: [f32; 3], glyphs: Vec<Glyph>) -> Arc<ShapedText> {
-        let runs = vec![GlyphRun {
-            face: self.id,
-            // Emoji, the only ones where the size matters, are no signs.
-            scale: self.face.adjust(f32::INFINITY),
-            upright: false,
-            reversed: false,
-            glyphs,
-        }];
+        let runs =
+            vec![GlyphRun { face: self.id, scale: self.adjust, upright: false, reversed: false, glyphs }];
         let text = (*self.letter.encode_utf8(&mut [0; 4])).into();
         Arc::new(ShapedText { text, width, tall: above.max(below), runs, ..ShapedText::default() })
     }
@@ -307,16 +303,18 @@ impl Fonts {
         let [GlyphRun { face, glyphs, .. }] = &shaped.runs[..] else { return None };
         let [glyph] = &glyphs[..] else { return None };
         self.with_first(request, |own, id| {
-            let scale = request.size * own.adjust(request.size) / f32::from(own.font.units_per_em());
+            let adjust = own.scale_for(request);
+            let scale = request.size * adjust / f32::from(own.font.units_per_em());
             let is_known = *face == id && glyph.id != 0;
-            is_known.then(|| run(&Sign { face: own, id, letter: c, glyph: glyph.id.into(), scale }))?
+            is_known
+                .then(|| run(&Sign { face: own, id, letter: c, glyph: glyph.id.into(), scale, adjust }))?
         })?
     }
 
     pub(crate) fn constant(&self, request: &FontRequest, constant: MathConstant) -> f32 {
         use MathConstant as C;
         let own = self.with_first(request, |face, _| {
-            let scale = request.size * face.adjust(request.size) / f32::from(face.font.units_per_em());
+            let scale = request.size * face.scale_for(request) / f32::from(face.font.units_per_em());
             let percent = matches!(
                 constant,
                 C::ScriptPercentScaleDown

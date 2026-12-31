@@ -13,6 +13,7 @@ use crate::first_paint::{self, Seen};
 use crate::geometry::invert;
 use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
+use crate::insets::{self, Spans};
 use crate::scroll::Tree;
 use crate::selecting::{Mark, OwnLines, SELECTION, Selected};
 use crate::shapes;
@@ -37,7 +38,7 @@ use spook_layout::{
 };
 use spook_svg::Scene;
 use spook_text::{Clustered, Fonts, GlyphRun, ShapedText, takes_emphasis};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -277,7 +278,7 @@ pub fn paint(
             .filter(is_body)
             .filter_map(|body| body.node)
             .all(|body| document.children(body).next().is_none());
-    let tops = on_top(document, root);
+    let tops = on_top(document, root, movers);
     let editing = controls::editing(document, root, fonts);
     // Only pages that somebody looks at get painted again.
     let keeps = turning.is_some() && finds.is_none() && paper.is_none();
@@ -343,6 +344,7 @@ pub fn paint(
         decks,
         fonts,
         editing,
+        insets: OnceCell::new(),
         root,
         tops: tops.iter().map(|top| std::ptr::from_ref(top.fragment)).collect(),
         gap: None,
@@ -399,11 +401,14 @@ const EVERYTHING: Rect = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 
 /// The boxes of the elements on top of the page, in the order to paint them,
 /// each after its backdrop:
 /// <https://drafts.csswg.org/css-position-4/#painting-top-layer>
-fn on_top<'a>(document: &Document, root: &'a Fragment) -> Vec<Placed<'a>> {
+fn on_top<'a>(document: &Document, root: &'a Fragment, movers: &Tree) -> Vec<Placed<'a>> {
     let top_layer = document.top_layer();
     let mut found: Vec<(usize, Placed<'a>)> = Vec::new();
     let mut open = if top_layer.is_empty() { Vec::new() } else { vec![(root, 0.0, 0.0, None)] };
     while let Some((fragment, x, y, mut inside)) = open.pop() {
+        if movers.hides(fragment) {
+            continue;
+        }
         if fragment.painted() == Painted::Layer
             && let Some(at) = top_layer.iter().position(|top| fragment.node == Some(*top))
             // Generated content belongs to the same element.
@@ -532,6 +537,8 @@ struct Painter<'a, 's> {
     decks: &'a Decks,
     fonts: &'a Fonts,
     editing: Option<Editing>,
+    /// Where lines on text go whose ends are moved, once there are any.
+    insets: OnceCell<Spans>,
     /// These are painted on their own, after the page.
     tops: Vec<*const Fragment>,
     /// Where the border of the next box does not show, as its legend is there.
@@ -756,7 +763,10 @@ impl<'a> Painter<'a, '_> {
     fn layers(&mut self, placed: Placed<'a>, out: &mut Vec<Placed<'a>>) {
         for mut child in self.children(placed) {
             let layer = child.fragment.painted() == Painted::Layer;
-            if layer && self.tops.contains(&std::ptr::from_ref(child.fragment)) {
+            if layer
+                && (self.movers.hides(child.fragment)
+                    || self.tops.contains(&std::ptr::from_ref(child.fragment)))
+            {
                 continue;
             }
             if layer {
@@ -1706,14 +1716,15 @@ impl<'a> Painter<'a, '_> {
                 let baseline = rect.y + ascent;
                 let run =
                     TextRun { shaped: shaped.clone(), origin: [rect.x, baseline], size: style.font_size };
-                let across = [rect.x, rect.width];
+                let across = Across { text: fragment, x: rect.x, width: rect.width };
+                let whole = [0.0, rect.width];
                 let (below, overlines, above) = match lines.as_deref() {
                     Some(lines) => (&*lines.below, &*lines.overlines, &*lines.above),
                     None => Default::default(),
                 };
                 let mark = lines.as_ref().and_then(|lines| lines.emphasis.as_ref());
                 let centers = mark
-                    .map(|_| emphasis_centers(self.fonts, style, text, *rtl, rect.width))
+                    .map(|_| emphasis_centers(self.fonts, style, (shaped, &**text), *rtl, rect.width))
                     .unwrap_or_default();
                 let draw_marks = |items: &mut Vec<DisplayItem>,
                                   shadow: Option<&Shadow>,
@@ -1743,9 +1754,9 @@ impl<'a> Painter<'a, '_> {
                 let everywhere = [f32::NEG_INFINITY, f32::INFINITY];
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
                     let shadow = &seen_from(style.writing, *shadow);
-                    self.text_lines(below, across, &run, Some(shadow));
-                    self.text_lines(overlines, across, &run, Some(shadow));
-                    self.text_lines(above, across, &run, Some(shadow));
+                    self.text_lines(below, across, whole, &run, Some(shadow));
+                    self.text_lines(overlines, across, whole, &run, Some(shadow));
+                    self.text_lines(above, across, whole, &run, Some(shadow));
                     draw_marks(&mut self.list.items, Some(shadow), &[], everywhere);
                     self.list.items.push(DisplayItem::Text {
                         shaped: shaped.clone(),
@@ -1795,21 +1806,21 @@ impl<'a> Painter<'a, '_> {
                             for &(from, to, below_it) in parts.map_or(&whole[..], Vec::as_slice) {
                                 let color = shadow.color.or(below_it).unwrap_or(*ink);
                                 let shadow = Shadow { color: Some(color), ..shadow };
-                                let span = [rect.x + from, to - from];
+                                let span = [from, to];
                                 for lines in [below, overlines, above] {
-                                    painter.text_lines(lines, span, &run, Some(&shadow));
+                                    painter.text_lines(lines, across, span, &run, Some(&shadow));
                                 }
                                 if let Some(id) = mark.decoration {
                                     let TextLines { below, overlines, above, .. } = &decorations[id];
                                     for lines in [below, overlines, above] {
-                                        painter.text_lines(lines, span, &run, Some(&shadow));
+                                        painter.text_lines(lines, across, span, &run, Some(&shadow));
                                     }
                                 }
                                 let items = &mut painter.list.items;
                                 draw_marks(items, Some(&shadow), &[], [from, to]);
                                 let covers_all = from <= 0.0 && to >= rect.width;
                                 let clusters = (!covers_all)
-                                    .then(|| painter.fonts.clusters(&style.font(), text, Some(*rtl)));
+                                    .then(|| painter.fonts.clusters_of(&style.font(), shaped, text, *rtl));
                                 letters_shadow(items, &run, clusters.as_deref(), [from, to], &shadow, color);
                             }
                         }
@@ -1841,7 +1852,7 @@ impl<'a> Painter<'a, '_> {
                 // The lines of the text itself have the ink of the top layer.
                 let own_lines = |painter: &mut Self, lines: &[TextLine]| {
                     if recolored.is_empty() {
-                        painter.text_lines(lines, across, &run, None);
+                        painter.text_lines(lines, across, whole, &run, None);
                         return;
                     }
                     for &line in lines {
@@ -1850,7 +1861,7 @@ impl<'a> Painter<'a, '_> {
                         for parts in recolored.chunk_by(|a, b| color(a.2) == color(b.2)) {
                             let (from, to, ink) = (parts[0].0, parts[parts.len() - 1].1, parts[0].2);
                             let line = TextLine { color: color(ink), ..line };
-                            painter.text_lines(&[line], [rect.x + from, to - from], &run, None);
+                            painter.text_lines(&[line], across, [from, to], &run, None);
                         }
                     }
                 };
@@ -1858,12 +1869,12 @@ impl<'a> Painter<'a, '_> {
                 let decorate = |painter: &mut Self, group: fn(&TextLines) -> &[TextLine]| {
                     for (index, mark) in layers.iter().enumerate() {
                         let Some(id) = mark.decoration else { continue };
-                        let span = [rect.x + mark.from, mark.to - mark.from];
+                        let span = [mark.from, mark.to];
                         let lines = group(&decorations[id]);
                         let Some(parts) =
                             colors.get(index).filter(|parts| mark.follows_ink && !parts.is_empty())
                         else {
-                            painter.text_lines(lines, span, &run, None);
+                            painter.text_lines(lines, across, span, &run, None);
                             continue;
                         };
                         // Dashes and waves go by their place on the page, so
@@ -1871,8 +1882,8 @@ impl<'a> Painter<'a, '_> {
                         for &line in lines {
                             for &(from, to, ink) in parts {
                                 let color = ink.unwrap_or(line.color);
-                                let part = [rect.x + from, to - from];
-                                painter.text_lines(&[TextLine { color, ..line }], part, &run, None);
+                                let line = TextLine { color, ..line };
+                                painter.text_lines(&[line], across, [from, to], &run, None);
                             }
                         }
                     }
@@ -2000,15 +2011,30 @@ impl<'a> Painter<'a, '_> {
     }
 
     /// Draws underlines and the like, or their shadow.
+    /// `part` is where it starts and ends on the text.
     fn text_lines(
         &mut self,
         lines: &[TextLine],
-        [x, width]: [f32; 2],
+        across: Across,
+        part: [f32; 2],
         run: &TextRun,
         shadow: Option<&Shadow>,
     ) {
         for line in lines {
-            let mut rect = [x, run.origin[1] + line.y, width, line.thickness];
+            let [mut from, mut to] = part;
+            if let Some(index) = line.inset {
+                // The rest of the box may change without this text.
+                self.note_odd();
+                let spans = self.insets.get_or_init(|| insets::spans(self.root));
+                let span = spans.get(&(std::ptr::from_ref(across.text), index));
+                let [start, end] = span.copied().unwrap_or([0.0, across.width]);
+                from = if from <= 0.0 { start } else { from.max(start) };
+                to = if to >= across.width { end } else { to.min(end) };
+                if from >= to {
+                    continue;
+                }
+            }
+            let mut rect = [across.x + from, run.origin[1] + line.y, to - from, line.thickness];
             let Some(shadow) = shadow else {
                 let skip = line.skips_ink.then(|| run.clone());
                 let (style, color) = (line.style, line.color);
@@ -2032,9 +2058,23 @@ impl<'a> Painter<'a, '_> {
     }
 }
 
+/// A text, and where it is along its line.
+#[derive(Clone, Copy)]
+struct Across<'a> {
+    text: &'a Fragment,
+    x: f32,
+    width: f32,
+}
+
 /// Cluster advances include ligatures, fallback fonts and changes of direction.
 /// A grapheme spanning several code points still takes only one mark.
-fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool, width: f32) -> Vec<f32> {
+fn emphasis_centers(
+    fonts: &Fonts,
+    style: &ComputedStyle,
+    (shaped, text): (&Arc<ShapedText>, &str),
+    rtl: bool,
+    width: f32,
+) -> Vec<f32> {
     let spacing = style.text.letter_spacing.resolve(style.font_size);
     let center = |from, to| {
         let at = (from + to - spacing) / 2.0;
@@ -2045,7 +2085,7 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
     if text.graphemes(true).nth(1).is_none() {
         return vec![center(0.0, width)];
     }
-    let mut ends = crate::selecting::ends(fonts, style, text, rtl).into_iter();
+    let mut ends = crate::selecting::ends(fonts, style, Some(shaped), text, rtl).into_iter();
     let mut from = 0.0;
     let mut positions = Vec::new();
     for unit in text.graphemes(true) {

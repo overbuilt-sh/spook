@@ -8,6 +8,7 @@ use super::background::{self, BoxArea, LayerPart, LayerValues, ShadowValue};
 use super::border_image::{self, BorderImagePart, BorderImageValue};
 use super::calc;
 use super::clamp::{self, Continue};
+use super::color::parse_any;
 use super::columns::{self, Break, ColumnFill, ColumnWrap};
 use super::contain::{self, Containment, ContentVisibility};
 use super::container::{self, ContainerNames, ContainerType};
@@ -79,6 +80,7 @@ pub enum Longhand {
     FontLanguage,
     FontSynthesis(Synthesis),
     FontOpticalSizing,
+    FontSizeAdjust,
     FontSmoothing,
     LineHeight,
     TextAlign,
@@ -86,6 +88,7 @@ pub enum Longhand {
     DecorationStyle,
     DecorationColor,
     DecorationThickness,
+    DecorationInset,
     UnderlineOffset,
     UnderlinePosition,
     SkipInk,
@@ -313,7 +316,8 @@ pub enum Value {
     /// Resolved from a system keyword, which survives forced color adjustment.
     SystemColor(Color),
     CurrentColor,
-    /// Made from `currentcolor`, so only an element can tell.
+    /// Made from `currentcolor`, so only an element can tell, or in a color
+    /// space of its own.
     MixedColor(Rc<[Token]>),
     Display(Display),
     BorderStyle(BorderStyle),
@@ -335,6 +339,7 @@ pub enum Value {
     FontAlternates(Vec<Alternate>),
     FontPalette(Palette),
     FontLanguage(Option<[u8; 4]>),
+    FontSizeAdjust(Option<(font::Basis, Option<f32>)>),
     FontSmoothing(Smoothing),
     Bolder,
     /// What the parent has, as a side that does not depend on the direction.
@@ -699,12 +704,12 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "padding-inline" | "padding-block" => start_and_end(cursor, &targets, non_negative),
         "border-inline-width" | "border-block-width" => start_and_end(cursor, &targets, border_width),
         "border-inline-style" | "border-block-style" => start_and_end(cursor, &targets, border_style),
-        "border-inline-color" | "border-block-color" => start_and_end(cursor, &targets, color),
+        "border-inline-color" | "border-block-color" => start_and_end(cursor, &targets, exact_color),
         "margin" => sides(cursor, Longhand::Margin, length_or_auto),
         "padding" => sides(cursor, Longhand::Padding, non_negative),
         "border-width" => sides(cursor, Longhand::BorderWidth, border_width),
         "border-style" => sides(cursor, Longhand::BorderStyle, border_style),
-        "border-color" => sides(cursor, Longhand::BorderColor, color),
+        "border-color" => sides(cursor, Longhand::BorderColor, exact_color),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline"
         | "border-block" => border(cursor, &targets),
         "flex" => flex(cursor),
@@ -985,6 +990,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "font-synthesis-style" => vec![Longhand::FontSynthesis(Synthesis::Style)],
         "font-synthesis-small-caps" => vec![Longhand::FontSynthesis(Synthesis::SmallCaps)],
         "font-optical-sizing" => vec![Longhand::FontOpticalSizing],
+        "font-size-adjust" => vec![Longhand::FontSizeAdjust],
         "-webkit-font-smoothing" => vec![Longhand::FontSmoothing],
         "line-height" => vec![Longhand::LineHeight],
         "font" => [
@@ -998,6 +1004,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             Longhand::FontPalette,
             Longhand::FontLanguage,
             Longhand::FontOpticalSizing,
+            Longhand::FontSizeAdjust,
         ]
         .into_iter()
         .chain(FeatureGroup::ALL.map(Longhand::FontFeatures))
@@ -1013,6 +1020,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-decoration-style" => vec![Longhand::DecorationStyle],
         "text-decoration-color" => vec![Longhand::DecorationColor],
         "text-decoration-thickness" => vec![Longhand::DecorationThickness],
+        "text-decoration-inset" => vec![Longhand::DecorationInset],
         "text-underline-offset" => vec![Longhand::UnderlineOffset],
         "text-underline-position" => vec![Longhand::UnderlinePosition],
         "text-decoration-skip-ink" => vec![Longhand::SkipInk],
@@ -1329,6 +1337,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::FontFeatures(group) => font::features(&mut cursor, group).map(Value::FontSettings)?,
         Longhand::FontLanguage => Value::FontLanguage(font::language_override(&mut cursor)?),
+        Longhand::FontSizeAdjust => Value::FontSizeAdjust(font::size_adjust(&mut cursor)?),
         Longhand::FontPalette => Value::FontPalette(font::palette(&mut cursor)?),
         Longhand::FontStretch => Value::FontStretch(font::stretch(&mut cursor)?),
         Longhand::FontVariations => font::variations(&mut cursor).map(Value::FontSettings)?,
@@ -1351,6 +1360,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::EmphasisStyle => Value::EmphasisStyle(emphasis::style(&mut cursor)?),
         Longhand::EmphasisPosition => Value::EmphasisPosition(emphasis::position(&mut cursor)?),
         Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
+        Longhand::DecorationInset => decoration::inset(&mut cursor)?,
         Longhand::UnderlinePosition => return decoration::underline_position(&mut cursor),
         Longhand::SkipInk => {
             keyword(&mut cursor, &[("auto", true), ("all", true), ("none", false)]).map(Value::Flag)?
@@ -1362,7 +1372,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::ViewTransitionClass => return content::view_names(cursor, true).map(Value::ViewNames),
         Longhand::CounterSet => return content::counter_changes(cursor, 0).map(Value::Counters),
         Longhand::CounterIncrement => return content::counter_changes(cursor, 1).map(Value::Counters),
-        Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => color(&mut cursor)?,
+        Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => exact_color(&mut cursor)?,
         Longhand::Background(part) => return background::longhand(cursor, part, false),
         Longhand::Mask(part) => return background::longhand(cursor, part, true),
         Longhand::Motion(part) => return motion::longhand(cursor, part),
@@ -1849,7 +1859,7 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
     )
 }
 
-pub(super) fn integer(cursor: &mut Cursor) -> Option<Value> {
+pub(crate) fn integer(cursor: &mut Cursor) -> Option<Value> {
     // A calculation in an integer context rounds to nearest, ties toward
     // positive infinity. A literal must already be integral.
     let plain = matches!(cursor.peek(), Some(Token::Number(_)));
@@ -2151,6 +2161,20 @@ fn overflow(cursor: &mut Cursor) -> Option<Value> {
 
 fn length_or_auto(cursor: &mut Cursor) -> Option<Value> {
     length(cursor).map(Value::Length).or_else(|| keyword(cursor, &[("auto", Value::Auto)]))
+}
+
+/// Reads a color and keeps how it is written, if scripts get to see that.
+pub(super) fn exact_color(cursor: &mut Cursor) -> Option<Value> {
+    let before = *cursor;
+    let value = color(cursor)?;
+    if matches!(value, Value::Color(_))
+        && matches!(before.tokens().first(), Some(Token::Function(_)))
+        && parse_any(&mut { before }, None, 0).is_some_and(|color| color.text().is_some())
+    {
+        let tokens = before.tokens();
+        return Some(Value::MixedColor(tokens[..tokens.len() - cursor.tokens().len()].into()));
+    }
+    Some(value)
 }
 
 pub(super) fn color(cursor: &mut Cursor) -> Option<Value> {
@@ -2832,8 +2856,10 @@ fn will_change(cursor: Cursor) -> Option<Value> {
 pub(super) fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
     let color = if matches!(targets[0], Longhand::ColumnRuleWidth | Longhand::RowRuleWidth) {
         columns::gaps::color
-    } else {
+    } else if targets[0] == Longhand::OutlineWidth {
         color
+    } else {
+        exact_color
     };
     let (mut width, mut style, mut line_color) = (None, None, None);
     if cursor.is_empty() {
@@ -2949,6 +2975,7 @@ fn font(mut cursor: Cursor) -> Parsed {
         (Longhand::FontPalette, Value::Initial),
         (Longhand::FontLanguage, Value::Initial),
         (Longhand::FontOpticalSizing, Value::Initial),
+        (Longhand::FontSizeAdjust, Value::Initial),
     ];
     values.extend(FeatureGroup::ALL.map(|group| {
         let value = if group == FeatureGroup::Caps { caps.clone() } else { Value::Initial };

@@ -237,16 +237,88 @@ fn explicit_and_animated_initial_positions_compare_equal() {
 }
 
 #[test]
+fn math_is_written_back_in_few_terms() {
+    let is = |name: &str, value: &str, right: &str| {
+        assert_eq!(value_text(name, value).as_deref(), Some(right), "{name}: {value}");
+    };
+    is("opacity", "min(.1, .2)", "calc(0.1)");
+    is("opacity", "calc(1 * NaN)", "calc(NaN)");
+    is("transform", "rotate(acos(0.5))", "rotate(calc(60deg))");
+    is("width", "min(180px, calc(80vw - 24px))", "min(180px, -24px + 80vw)");
+    is("margin-top", "clamp(1em, 2px, none)", "max(1em, 2px)");
+}
+
+#[test]
+fn computed_colors_keep_their_space() {
+    for (value, right) in [
+        ("lab(50% 50% -20% / 50%)", "lab(50 62.5 -25 / 0.5)"),
+        ("lch(10 20 -700deg)", "lch(10 20 20)"),
+        ("color(xyz 20% none 10)", "color(xyz-d65 0.2 none 10)"),
+        ("rgb(20% none none / none)", "color(srgb 0.2 none none / none)"),
+        ("hsl(120 80 none)", "hsl(120 80% none)"),
+        ("hsl(calc(infinity) 100% 50%)", "rgb(255, 0, 0)"),
+        ("rgb(1 2 3 / 0.5)", "rgba(1, 2, 3, 0.5)"),
+        ("color-mix(in srgb, black, white)", "color(srgb 0.5 0.5 0.5)"),
+        ("alpha(from rgba(255, 0, 0, 0.8) / calc(alpha + 0.1))", "color(srgb 1 0 0 / 0.9)"),
+        ("alpha(from lab(50 20 -30) / none)", "lab(50 20 -30 / none)"),
+        ("color(srgb calc(0.5 + sign(1em - 10px) * 0.1) 0 0)", "color(srgb 0.6 0 0)"),
+    ] {
+        let css =
+            format!("div {{ color: {value} }} #t {{ background: currentcolor; border-color: {value} }}");
+        let style = style_of(&css, "<div><p id=t></p></div>");
+        for name in ["color", "background-color", "border-top-color"] {
+            assert_eq!(style.value_text(name).as_deref(), Some(right), "{name}: {value}");
+        }
+    }
+    // Colors that are brighter than sRGB stay so.
+    let color = "hsl(from color(srgb 1.6 0.8 1.4) h s l)";
+    let style = style_of(&format!("#t {{ color: {color} }}"), "<p id=t>");
+    assert_eq!(style.value_text("color").as_deref(), Some("color(srgb 1.6 0.8 1.4)"));
+    assert_eq!(Color::from_css("lab(none 50 50)"), Color::from_css("lab(0 50 50)"));
+}
+
+#[test]
+fn inherited_colors_are_made_of_the_color_of_their_own_text() {
+    let text = |own: &str, name: &str| {
+        let css = format!("div {{ color: red; {own} }} #t {{ color: #0f0; {name}: inherit }}");
+        style_of(&css, "<div><p id=t></p></div>").value_text(name).unwrap()
+    };
+    for name in ["background-color", "border-left-color"] {
+        let is =
+            |value: &str, right: &str| assert_eq!(text(&format!("{name}: {value}"), name), right, "{value}");
+        is("currentcolor", "rgb(0, 255, 0)");
+        is("rgb(from currentcolor g r b)", "color(srgb 1 0 0)");
+        is("contrast-color(currentcolor)", "rgb(0, 0, 0)");
+        is("color-mix(in srgb, color-mix(in srgb, currentcolor, #0f0), #0f0)", "color(srgb 0 1 0)");
+        is("blue", "rgb(0, 0, 255)");
+    }
+    // All the way down, also past a box with a color of its own.
+    let css =
+        "main { color: red; background: currentcolor } div, p { background: inherit } #t { color: blue }";
+    let style = style_of(css, "<main><div><p id=t></p></div></main>");
+    assert_eq!(style.background_color, Color::rgb(0, 0, 255));
+}
+
+#[test]
 fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
-    let radius = |css: &str, html: &str| {
-        style_of(&format!("#t {{ {css} }}"), html).value_text("border-top-left-radius").unwrap()
+    let styled = |css: &str, html: &str| style_of(&format!("#t {{ {css} }}"), html);
+    let radius = |css: &str, html: &str| styled(css, html).value_text("border-top-left-radius").unwrap();
+    let is_round = |css: &str, html: &str| {
+        let style = styled(css, html);
+        style.border_radius.iter().all(|corner| corner[0].resolve(0.0) == 4.0)
     };
     for html in
         ["<textarea id=t></textarea>", "<input id=t>", "<button id=t></button>", "<select id=t></select>"]
     {
-        assert_eq!(radius("", html), "4px", "{html}");
-        assert_eq!(radius("color: red; padding: 0", html), "4px", "{html}");
-        assert_eq!(radius("background: revert", html), "4px", "{html}");
+        for css in ["", "color: red; padding: 0", "background: revert", "border-radius: revert"] {
+            // Scripts do not hear of what is only part of the native look.
+            assert_eq!((is_round(css, html), radius(css, html).as_str()), (true, "0px"), "{html} {css}");
+        }
+        for css in ["appearance: none", "appearance: menulist-button", "border-top-left-radius: 0"] {
+            let corners = styled(css, html).border_radius.clone();
+            assert!(corners.iter().flatten().all(|length| length.resolve(0.0) == 0.0), "{html} {css}");
+        }
+        assert_eq!(radius("appearance: none; border-radius: 5px", html), "5px", "{html}");
         assert_eq!(radius("border: none", html), "0px", "{html}");
         assert_eq!(radius("background: red", html), "0px", "{html}");
         assert_eq!(radius("border-color: red !important", html), "0px", "{html}");
@@ -261,7 +333,10 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
         assert_eq!(radius("background-blend-mode: normal", html), "4px", "{html}");
     }
     let inline = "<textarea id=t style='background-color: red'></textarea>";
-    assert_eq!(radius("", inline), "0px");
+    assert_eq!((is_round("", inline), radius("", inline).as_str()), (false, "0px"));
+    let list = styled("appearance: none; appearance: menulist-button", "<select id=t></select>");
+    assert_eq!(list.value_text("appearance").as_deref(), Some("menulist-button"));
+    assert!(list.appearance);
 }
 
 #[test]
@@ -574,6 +649,99 @@ fn white_space_and_wrapping() {
     let preserve_breaks = style("white-space: preserve-breaks nowrap");
     assert_eq!(preserve_breaks.white_space.spaces, Spaces::PreserveBreaks);
     assert!(!preserve_breaks.white_space.wraps);
+}
+
+#[test]
+fn names_are_made_of_parts() {
+    let html = "<div id=p data-part=name><b></b><b></b><p id=t data-part=name data-n=2></div>";
+    let name = |css: &str| {
+        let css = format!("#t{{view-transition-name:old;{css}}}");
+        style_of(&css, html).value_text("view-transition-name").unwrap()
+    };
+    for (value, right) in [
+        ("ident(my 'ident')", "myident"),
+        ("ident( -- my 3 calc(1 + 1) )", "--my32"),
+        ("ident('a' sibling-index())", "a3"),
+        ("ident(ident('a') ident(b))", "ab"),
+        ("ident('a' attr(data-part type(*)))", "aname"),
+        // Those show only once it is too late for the value before.
+        ("ident('')", "none"),
+        ("ident(5px)", "none"),
+        ("ident(1.5)", "none"),
+        ("ident(var(--none))", "none"),
+        // Those are no values at all.
+        ("ident()", "old"),
+        ("ident(a, b)", "old"),
+        ("ident(a {})", "old"),
+    ] {
+        assert_eq!(name(&format!("view-transition-name:{value}")), right, "{value}");
+    }
+    assert_eq!(name("--a:ident('n' sibling-index());view-transition-name:var(--a)"), "n3");
+    // A name from an attribute does not lead to addresses.
+    let image = |name: &str| {
+        let css = format!("#t{{--name:url(x);background-image:var(ident('--' {name}))}}");
+        style_of(&css, html).value_text("background-image").unwrap()
+    };
+    assert_eq!(image("attr(data-part type(*))"), "none");
+    assert_ne!(image("name"), "none");
+}
+
+#[test]
+fn values_can_be_taken_from_the_parent() {
+    let html = "<div id=p><p id=t></div>";
+    let index = |css: &str| style_of(css, html).value_text("z-index").unwrap();
+    assert_eq!(index("#p{--z:2} #t{--z:13;z-index:inherit(--z)}"), "2");
+    assert_eq!(index("#p{--z:2} #t{--z:calc(inherit(--z) + 1);z-index:var(--z)}"), "3");
+    assert_eq!(index("#t{--z:13;z-index:inherit(--z, 4)}"), "4");
+    assert_eq!(index("#t{--z:13;z-index:1;z-index:inherit(--z)}"), "auto");
+    assert_eq!(index("#t{z-index:1;z-index:inherit(!, 2)}"), "1");
+}
+
+#[test]
+fn values_can_be_chosen_at_random() {
+    let html = format!("<div>{}<p id=t></div>", "<b></b>".repeat(20));
+    let index = |css: &str| style_of(&format!("#t{{z-index:9;{css}}}"), &html).value_text("z-index").unwrap();
+    for (value, right) in [
+        ("random-item(fixed 0, 1, 2, 3)", "1"),
+        ("random-item(fixed calc(1 / 2), 1, 2, 3)", "2"),
+        ("random-item({fixed 1}, 1, 2, {3})", "3"),
+        ("random-item(fixed 0, var(--none, 4), var(--none))", "4"),
+        ("random-item(fixed 0, random-item(fixed 1, 5, 6), 7)", "6"),
+        ("random-item(auto, 8)", "8"),
+        // Those show only once it is too late for the value before.
+        ("random-item(fixed 2, 1, 2)", "auto"),
+        ("random-item(other, 1, 2)", "auto"),
+        ("random-item(fixed 0, , 2)", "auto"),
+        // Those are no values at all.
+        ("random-item(auto)", "9"),
+        ("random-item(, 1)", "9"),
+        ("random-item(auto, {1} 2)", "9"),
+        ("random-item(auto, 1})", "9"),
+    ] {
+        assert_eq!(index(&format!("z-index:{value}")), right, "{value}");
+    }
+    let css = "b { order: random-item(auto, 1, 2, 3, 4); flex-grow: random-item(--same, 1, 2, 3, 4);
+                   padding: random-item(property-scoped, 1px, 2px, 3px, 4px) }";
+    let document = spook_html::parse(&html);
+    let styles = StyleEngine::new([parse_stylesheet(css).into()]).style(
+        &document,
+        (document.root(), None),
+        VIEWPORT,
+        &|font, _| font.size / 2.0,
+    );
+    let all = document.descendants(document.root());
+    let items = all.filter(|node| document.element(*node).is_some_and(|e| e.is_html("b")));
+    let texts = |name: &str, items: &[spook_dom::NodeId]| -> std::collections::HashSet<String> {
+        items.iter().map(|node| styles[node].value_text(name).unwrap()).collect()
+    };
+    let items: Vec<_> = items.collect();
+    assert_eq!(items.len(), 20);
+    // Twenty times the same out of four would be very unlikely.
+    assert!(texts("order", &items).len() > 1);
+    assert_eq!(texts("flex-grow", &items).len(), 1);
+    for item in &items {
+        assert_eq!(texts("padding-top", &[*item]), texts("padding-left", &[*item]));
+    }
 }
 
 #[test]
@@ -940,6 +1108,13 @@ fn math_functions() {
     assert_eq!(width("calc(2 * (3px + 1px) - -1px)"), Some(9.0));
     assert_eq!(width("min(50%, 80px, 9em)"), Some(80.0));
     assert_eq!(width("max(50%, 80px)"), Some(100.0));
+    assert_eq!(width("clamp(none, 90px, 80px)"), Some(80.0));
+    assert_eq!(width("clamp(90px, 80px, none)"), Some(90.0));
+    assert_eq!(width("hypot(3px, 4px)"), Some(5.0));
+    assert_eq!(width("round(up, 7px, -5px)"), Some(10.0));
+    assert_eq!(width("calc(8px * progress(3px, 1px, 5px))"), Some(4.0));
+    assert_eq!(width("calc(8px * progress(no-clamp 9px, 1px, 5px))"), Some(16.0));
+    assert_eq!(width("calc(8px * sin(atan2(1px, 0px)))"), Some(8.0));
     assert_eq!(width("clamp(10px, 50vw, 30px)"), Some(30.0));
     assert_eq!(width("clamp(50px, 1px, 30px)"), Some(50.0));
     assert_eq!(width("round(up, 14px, 10px)"), Some(20.0));

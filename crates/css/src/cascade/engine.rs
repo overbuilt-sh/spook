@@ -15,7 +15,7 @@ use super::functions::Facts as OwnFacts;
 use super::registry::Registry;
 use super::rollback::{self, Cascaded, Whole};
 use crate::decoration::{LineStyle, Lines, Thickness};
-use crate::hash::{FastMap, FastSet};
+use crate::hash::{FastHasher, FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
@@ -37,6 +37,7 @@ use crate::values::{Color, Declaration, Gauge, Language, LengthPercentage, Longh
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use spook_encoding::Encoding;
 use std::cell::{Cell, RefCell};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -311,7 +312,8 @@ fn is_look(property: Longhand) -> bool {
         | Longhand::BorderWidth(_)
         | Longhand::BorderStyle(_)
         | Longhand::BorderColor(_)
-        | Longhand::BorderImage(_) => true,
+        | Longhand::BorderImage(_)
+        | Longhand::BorderRadius(_) => true,
         _ => false,
     }
 }
@@ -903,7 +905,7 @@ impl StyleEngine {
         let own = |d| key(Origin::Author, d, depth, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
         // Round corners are part of the native look of controls, which goes away
-        // with a border or background from the page:
+        // with a border, corners or background from the page:
         // <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
         let is_gauge = ["meter", "progress"].iter().any(|name| element.is_html(name));
         let is_control = ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name));
@@ -911,8 +913,6 @@ impl StyleEngine {
         // Those that draw what they are set to, whatever their look is.
         let is_drawn =
             is_gauge || element.is_html("input") && matches!(element.input_type(), "range" | "color");
-        let has_own_corners = is_control
-            && matched.iter().any(|(key, d)| key.0 != 0 && matches!(d.property, Longhand::BorderRadius(_)));
         if is_restyled && !is_gauge {
             matched.retain(|(key, d)| key.0 != 0 || !matches!(d.property, Longhand::BorderRadius(_)));
         }
@@ -942,9 +942,6 @@ impl StyleEngine {
                 return;
             }
             super::mathml::settle(style, element);
-            if is_control && !style.appearance && !has_own_corners {
-                style.border_radius = [const { [LengthPercentage::ZERO; 2] }; 4];
-            }
             if is_drawn {
                 style.gauge = if style.appearance && !is_restyled { Gauge::Native } else { Gauge::Plain };
             }
@@ -959,6 +956,17 @@ impl StyleEngine {
                 style.lift();
             }
         };
+        // The same for corners, which are as in the default styles unless an
+        // animation changes them.
+        let settle_corners = |style: &mut ComputedStyle, usual: &[[LengthPercentage; 2]; 4]| {
+            if !is_control || is_restyled || style.border_radius != *usual {
+                return;
+            }
+            style.has_native_corners = style.appearance && style.appearance_name != "menulist-button";
+            if !style.has_native_corners {
+                style.border_radius = [const { [LengthPercentage::ZERO; 2] }; 4];
+            }
+        };
         let (asks_attributes, counts_siblings) = (Cell::new(false), Cell::new(false));
         let attribute = |name: &str| {
             asks_attributes.set(true);
@@ -968,13 +976,29 @@ impl StyleEngine {
             counts_siblings.set(true);
             document.sibling_counts(id)
         };
-        let facts = OwnFacts { attribute: Some(&attribute), place: Some(&place), viewport: None };
+        let (asks_parent, asks_chance) = (Cell::new(false), Cell::new(false));
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
                        own: Option<&ComputedStyle>,
                        parent: &ComputedStyle,
                        root: Option<&ComputedStyle>,
                        effects: &[Effect],
                        part: Option<PseudoElement>| {
+            let chance = |is_own: bool| {
+                let mut hasher = FastHasher::default();
+                substitutions.seed.hash(&mut hasher);
+                if is_own {
+                    asks_chance.set(true);
+                    (id, part).hash(&mut hasher);
+                }
+                hasher.finish()
+            };
+            let facts = OwnFacts {
+                attribute: Some(&attribute),
+                place: Some(&place),
+                viewport: None,
+                chance: Some(&chance),
+                asks_parent: Some(&asks_parent),
+            };
             let mut declarations = cascade(matched);
             if is_in_svg {
                 declarations.retain(|d| d.property != Longhand::Zoom);
@@ -1062,6 +1086,9 @@ impl StyleEngine {
                     overlay.apply(&mut style, |_| true);
                     overlay.announce(&mut style);
                     settle(&mut style, part);
+                    if part.is_none() {
+                        settle_corners(&mut style, &base.border_radius);
+                    }
                     style
                 };
                 samples.styles.borrow_mut().extend(samples.effects.iter().map(sample));
@@ -1087,7 +1114,11 @@ impl StyleEngine {
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
         let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects, None);
-        std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
+        let usual = base.as_ref().unwrap_or(&style).border_radius.clone();
+        for style in std::iter::once(&mut style).chain(&mut base) {
+            settle(style, None);
+            settle_corners(style, &usual);
+        }
 
         let cue_defaults = std::cell::OnceCell::new();
         let mut rules: Vec<super::cue::Rule> = Vec::new();
@@ -1332,9 +1363,11 @@ impl StyleEngine {
             }
             style.asks_attributes = asks_attributes.get();
             style.counts_siblings = counts_siblings.get();
+            style.copies_parent |= asks_parent.get();
         }
         let style = Rc::new(style);
-        if is_shared && !asks.get() && !asks_attributes.get() && !counts_siblings.get() {
+        if is_shared && !asks.get() && !asks_attributes.get() && !counts_siblings.get() && !asks_chance.get()
+        {
             shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
         }
         (style, base.map(Rc::new))

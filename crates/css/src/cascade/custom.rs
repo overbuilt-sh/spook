@@ -22,6 +22,7 @@ use crate::values::{
 };
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 /// What the values of registered properties are relative to.
@@ -239,7 +240,7 @@ impl<'a> Resolver<'a> {
         let unset = || typed.and_then(|_| self.around.get(name).cloned());
         let mut tokens = tokens.clone();
         if has_references(&tokens) {
-            let Some((replaced, has)) = substitute(&tokens, self) else { return unset() };
+            let Some((replaced, has)) = substitute(name, &tokens, self) else { return unset() };
             *has_attributes |= has;
             if let Some(word) = wide_keyword(Cursor::new(&replaced)) {
                 return self.word(name, &word);
@@ -326,7 +327,7 @@ impl<'a> Resolver<'a> {
             };
             self.facts.place = self.place;
             let before = self.path[start].1.take();
-            let result = substitute(&unparsed.tokens, self);
+            let result = substitute(&unparsed.property, &unparsed.tokens, self);
             self.facts = facts;
             let is_cyclic = self.path[start].1.is_some();
             if is_cyclic {
@@ -416,7 +417,18 @@ impl Properties for Resolver<'_> {
     }
 
     fn inherited(&self, name: &str) -> Option<Tokens> {
+        if let Some(asks_parent) = self.facts.asks_parent {
+            asks_parent.set(true);
+        }
         self.ground.parent.custom.get(name).cloned()
+    }
+
+    fn inherits_attribute(&self, name: &str) -> bool {
+        self.ground.parent.custom.is_from_attribute(name)
+    }
+
+    fn place(&self) -> Option<[usize; 2]> {
+        self.place.map(|place| place())
     }
 
     fn facts(&self) -> Facts<'_> {
@@ -458,7 +470,18 @@ impl Properties for Known<'_> {
     }
 
     fn inherited(&self, name: &str) -> Option<Tokens> {
+        if let Some(asks_parent) = self.facts.asks_parent {
+            asks_parent.set(true);
+        }
         self.parent?.get(name).cloned()
+    }
+
+    fn inherits_attribute(&self, name: &str) -> bool {
+        self.parent.is_some_and(|parent| parent.is_from_attribute(name))
+    }
+
+    fn place(&self) -> Option<[usize; 2]> {
+        self.facts.place.map(|place| place())
     }
 
     fn facts(&self) -> Facts<'_> {
@@ -498,9 +521,17 @@ type Parsed = (Rc<Unparsed>, CustomProperties, Rc<[Declaration]>);
 
 /// Parses declarations again once their `var()`s and the scheme are known. Elements that
 /// share custom properties and rules share the result.
-#[derive(Default)]
 pub struct Substitutions {
     parsed: RefCell<FastMap<(*const Unparsed, *const (), bool), Parsed>>,
+    /// Another number each time, for random choices.
+    pub seed: u64,
+}
+
+impl Default for Substitutions {
+    fn default() -> Self {
+        let seed = std::collections::hash_map::RandomState::new().hash_one(0);
+        Self { parsed: RefCell::default(), seed }
+    }
 }
 
 /// More results than this are not worth their memory.
@@ -541,7 +572,7 @@ impl Substitutions {
         };
         let mut longhands = Vec::new();
         let facts = Facts { place: Some(&place), ..known.facts };
-        let result = substitute(&unparsed.tokens, &mut Known { facts, ..*known });
+        let result = substitute(&unparsed.property, &unparsed.tokens, &mut Known { facts, ..*known });
         if let Some((tokens, _)) = result {
             let system = matches!(
                 unparsed.property.as_str(),

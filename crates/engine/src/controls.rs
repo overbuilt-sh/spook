@@ -267,7 +267,7 @@ pub fn lines(document: &Document, fragment: &Fragment, fonts: &Fonts) -> Option<
     let shift = if is_focused { control.shift(shown_offset(document, node, &value, end)) } else { [0.0; 2] };
     let line = |run: &Run| {
         let text = control.text[run.start..run.end].to_owned();
-        let ends = ends(fonts, run.style, &text, run.reversed.is_some());
+        let ends = ends(fonts, run.style, None, &text, run.reversed.is_some());
         let width = ends.last().copied().unwrap_or(0.0);
         let area = [run.x - shift[0], run.y - shift[1], width, run.height];
         let way = if run.reversed.is_some() { Way::Left } else { Way::Right };

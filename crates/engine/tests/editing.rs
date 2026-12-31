@@ -525,9 +525,11 @@ fn range_slider_native_paint_moves_with_the_value_and_respects_appearance() {
     assert_ne!(pixel(&disabled, 122, 2), [255; 3]);
     run(&mut page, "q.disabled=false; q.style.appearance='none'; q.style.background='#334455'");
     let custom = drawn(&mut page);
-    for x in [8, 65, 122] {
+    // The track is that of the page, but the thumb has a look of its own.
+    for x in [8, 65, 105] {
         assert_eq!(pixel(&custom, x, 8), [51, 68, 85]);
     }
+    assert_eq!(pixel(&custom, 122, 8), accent);
     page.click(32.5, 8.0);
     assert_eq!(run(&mut page, "q.value"), "25");
     for width in [390.0, 1024.0] {

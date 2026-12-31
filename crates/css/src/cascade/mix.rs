@@ -6,7 +6,7 @@ use crate::values::background::{BackgroundStyle, LayerPart};
 use crate::values::border_image::{self, BorderImagePart, EdgeSize};
 use crate::values::columns::ColumnStyle;
 use crate::values::contain::ContentVisibility;
-use crate::values::decoration::Thickness;
+use crate::values::decoration::{Inset, Thickness};
 use crate::values::filter::Filter;
 use crate::values::font::{self, Setting};
 use crate::values::grid::{Breadth, Run, Section, Sections, Template, Track};
@@ -151,23 +151,37 @@ impl ComputedStyle {
         let color = |a: &_, b: &_| Some(how.color(*a, *b));
         let currents = [a.color, b.color];
         match property {
-            L::Color => put(&mut self.color, &a.color, &b.color, how, color),
+            L::Color => {
+                let same = a.written_color == b.written_color;
+                self.written_color = a.written_color.clone().filter(|_| same && a.color == b.color);
+                put(&mut self.color, &a.color, &b.color, how, color)
+            }
             // They follow the color of the text by themselves.
+            L::BackgroundColor | L::BorderColor(_)
+                if a.made(property).is_some() && a.made(property) == b.made(property) =>
+            {
+                self.copy(property, a);
+                Mixed::Same
+            }
             L::BackgroundColor if a.background_follows && b.background_follows => {
                 (self.background_color, self.background_follows) = (self.color, true);
+                self.set_made(property, None);
                 Mixed::Same
             }
             L::BorderColor(side) if *a.borders_follow.get(side) && *b.borders_follow.get(side) => {
                 *self.border_color.side(side) = self.color;
                 *self.borders_follow.side(side) = true;
+                self.set_made(property, None);
                 Mixed::Same
             }
             L::BackgroundColor => {
                 self.background_follows = false;
+                self.set_made(property, None);
                 put(&mut self.background_color, &a.background_color, &b.background_color, how, color)
             }
             L::BorderColor(side) => {
                 *self.borders_follow.side(side) = false;
+                self.set_made(property, None);
                 let ends = [a.border_color.get(side), b.border_color.get(side)];
                 put(self.border_color.side(side), ends[0], ends[1], how, color)
             }
@@ -320,7 +334,9 @@ impl ComputedStyle {
                 how,
                 |a, b| Some(Some(how.length(a.as_ref()?, b.as_ref()?))),
             ),
-            L::DecorationColor | L::DecorationThickness => self.mix_decoration(property, a, b, how),
+            L::DecorationColor | L::DecorationThickness | L::DecorationInset => {
+                self.mix_decoration(property, a, b, how)
+            }
             L::EmphasisColor => {
                 let ends = [a.text.emphasis_color, b.text.emphasis_color];
                 put_color(&mut self.text.emphasis_color, ends, currents, how)
@@ -545,6 +561,19 @@ impl ComputedStyle {
                 put(grid_edge(self.grid_mut(), edge), &a, &b, how, |_, _| None)
             }
             L::FontVariations => self.mix_variations(a, b, how),
+            L::FontSizeAdjust => {
+                let adjust = |style: &Self| style.font_options.as_ref().and_then(|options| options.adjust);
+                let mut slot = None;
+                let mixed = put(&mut slot, &adjust(a), &adjust(b), how, |a, b| match (a, b) {
+                    (Some((basis, a)), Some((other, b))) if basis == other => {
+                        let size = how.number(f32::from_bits(*a), f32::from_bits(*b)).max(0.0);
+                        Some(Some((*basis, size.to_bits())))
+                    }
+                    _ => None,
+                });
+                font::change(&mut self.font_options, |own| own.adjust = slot);
+                mixed
+            }
             L::Named(id) => {
                 let Some(name) = id.name() else { return Mixed::Same };
                 let (from, to) = (a.custom.get(&name), b.custom.get(&name));
@@ -656,6 +685,14 @@ impl ComputedStyle {
         if property == Longhand::DecorationThickness {
             return put(&mut own.thickness, &first.thickness, &second.thickness, how, |a, b| match (a, b) {
                 (Thickness::Length(a), Thickness::Length(b)) => Some(Thickness::Length(how.length(a, b))),
+                _ => None,
+            });
+        }
+        if property == Longhand::DecorationInset {
+            return put(&mut own.inset, &first.inset, &second.inset, how, |a, b| match (a, b) {
+                (Inset::By([a, b]), Inset::By([c, d])) => {
+                    Some(Inset::By([how.length(a, c), how.length(b, d)]))
+                }
                 _ => None,
             });
         }

@@ -2,6 +2,8 @@
 //! queries. <https://drafts.csswg.org/cssom/>
 
 mod border_image;
+mod calculation;
+mod colors;
 mod filters;
 mod flexes;
 mod generated;
@@ -15,6 +17,7 @@ mod shapes;
 mod sums;
 mod transforms;
 
+pub(crate) use calculation::simplify as simplify_sums;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
@@ -22,7 +25,6 @@ pub use rules::{
     inner_rule_text, keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text,
     selector_text, unquoted, write_declarations, write_rule,
 };
-pub(crate) use sums::simplify as simplify_sums;
 pub(crate) use transforms::functions as transform_functions;
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
@@ -34,7 +36,7 @@ use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
 use crate::values::contain;
 use crate::values::container::ContainerType;
-use crate::values::decoration::{self, LineStyle, Thickness};
+use crate::values::decoration::{self, Inset, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
 use crate::values::font::{Alternate, FeatureGroup, Smoothing, Synthesis};
 use crate::values::grid::GridLine;
@@ -370,7 +372,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if has_references {
         let mut tokens = value.tokens().to_vec();
         close(&mut tokens);
-        return Some(write_tokens(&tokens));
+        return Some(write_all(&tokens, true));
     }
     if (name.ends_with("opacity") || name.ends_with("shape-image-threshold"))
         && let [Token::Percentage(percent)] = value.tokens()
@@ -391,10 +393,8 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 || matches!(t,Token::Ident(s) if s=="from")
         });
     if !functional_rule && (name.contains("color") || matches!(name, "fill" | "stroke")) {
-        let is_keyword = matches!(value.tokens(), [Token::Ident(_)]);
-        let mut cursor = value;
-        if let Some(color) = Color::parse(&mut cursor).filter(|_| cursor.is_empty() && !is_keyword) {
-            return Some(color_text(color));
+        if let Some(text) = colors::specified(value) {
+            return Some(text);
         }
     }
     // Names that authors make up keep their capitals.
@@ -421,7 +421,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
     close(&mut tokens);
-    tokens = sums::simplify(&tokens);
+    tokens = calculation::simplify(&tokens);
     simplify_alignment(name, &mut tokens);
     if !has_references {
         anchor::order_functions(&mut tokens);
@@ -591,6 +591,15 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
         [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
         [Value::MarginTrim(trims)] => return Some(inline::margin_trim(*trims).to_owned()),
+        [Value::Spacing(_)] if name == "text-decoration-inset" => {
+            if let [first, second] = parts::words(&text)[..] {
+                return Some(two(first.to_owned(), second.to_owned()));
+            }
+        }
+        [Value::FontSizeAdjust(_)] => {
+            let short = text.strip_prefix("ex-height ").map(str::to_owned);
+            return Some(short.unwrap_or(text));
+        }
         _ if name == "vertical-align" => {
             let [source, line, shift] = inline::vertical_align_parts(&parts::words(&text));
             return Some(inline::vertical_align(source, line, shift));
@@ -731,6 +740,11 @@ fn write_string(text: &str, out: &mut String) {
 }
 
 pub(crate) fn write_tokens(tokens: &[Token]) -> String {
+    write_all(tokens, false)
+}
+
+/// Keeps white space as it is around commas and in parentheses if `exact`.
+fn write_all(tokens: &[Token], exact: bool) -> String {
     let mut out = String::new();
     for token in tokens {
         match token {
@@ -755,6 +769,8 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
             Token::Whitespace => out.push(' '),
             Token::Colon => out.push(':'),
             Token::Semicolon => out.push(';'),
+            Token::Comma if exact => out.push(','),
+            Token::CloseParen if exact => out.push(')'),
             Token::Comma => {
                 out.truncate(out.trim_end().len());
                 out.push_str(", ");
@@ -770,7 +786,7 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
             Token::CloseCurly => out.push('}'),
             Token::Delim(c) => out.push(*c),
         }
-        while out.ends_with("  ") || out.ends_with("( ") {
+        while !exact && (out.ends_with("  ") || out.ends_with("( ")) {
             out.pop();
         }
     }
@@ -1263,8 +1279,8 @@ impl ComputedStyle {
             "backdrop-filter" | "-webkit-backdrop-filter" => {
                 filters::computed(self.backdrop_filters.as_deref(), self.color)
             }
-            "color" => color_text(self.color),
-            "background-color" => color_text(self.background_color),
+            "color" => self.text_color_text(),
+            "background-color" => self.made_color_text(Longhand::BackgroundColor),
             _ if let Some(part) = name.strip_prefix("background-") => {
                 return layers::computed(&self.background, part);
             }
@@ -1478,6 +1494,10 @@ impl ComputedStyle {
                 let is_same = self.font_options.as_ref().is_some_and(|options| options.same_at_sizes);
                 word(if is_same { "none" } else { "auto" })
             }
+            "font-size-adjust" => match self.font_options.as_ref().and_then(|options| options.adjust) {
+                Some((basis, size)) => format!("{}{}", basis.prefix(), number(f32::from_bits(size))),
+                None => word("none"),
+            },
             "-webkit-font-smoothing" => {
                 word(match self.font_options.as_ref().map(|options| options.smoothing).unwrap_or_default() {
                     Smoothing::Auto => "auto",
@@ -1656,16 +1676,7 @@ impl ComputedStyle {
                     let Some(c) = c else {
                         return color_text(self.color);
                     };
-                    if !c.legacy && c.space == crate::values::color_space::Space::Srgb {
-                        let component =
-                            |v: f64| if v.is_nan() { "none".to_owned() } else { number(v as f32) };
-                        let [r, g, b] = c.values.map(component);
-                        let alpha =
-                            if c.alpha == 1. { String::new() } else { format!(" / {}", component(c.alpha)) };
-                        format!("color(srgb {r} {g} {b}{alpha})")
-                    } else {
-                        color_text(c.to_srgb())
-                    }
+                    c.text().unwrap_or_else(|| color_text(c.to_srgb()))
                 };
                 match part {
                     "rule-width" => rule.width.text(|w| px(*w)),
@@ -1770,6 +1781,11 @@ impl ComputedStyle {
                 Some(Thickness::Length(thickness)) => length(thickness),
                 Some(Thickness::FromFont) => word("from-font"),
                 _ => word("auto"),
+            },
+            "text-decoration-inset" => match self.decoration.as_ref().map(|own| &own.inset) {
+                Some(Inset::Auto) => word("auto"),
+                Some(Inset::By([start, end])) => two(length(start), length(end)),
+                None => word("0px"),
             },
             "font-variation-settings" => {
                 let axes = self.font_options.as_ref().map(|options| options.variations.as_slice());
@@ -1945,7 +1961,8 @@ impl ComputedStyle {
         };
         let line = |side: u8| {
             let (width, style) = (self.border_width.get(side), self.border_style.get(side));
-            [px(*width), border_style(*style).to_owned(), color_text(*self.border_color.get(side))].join(" ")
+            [px(*width), border_style(*style).to_owned(), self.made_color_text(Longhand::BorderColor(side))]
+                .join(" ")
         };
         if name == "border" {
             // Borders that are not all the same have no common text.
@@ -1965,6 +1982,9 @@ impl ComputedStyle {
         }
         if let Some(corner) = name.strip_prefix("border-").and_then(|n| n.strip_suffix("radius")) {
             let one = |corner: usize| {
+                if self.has_native_corners {
+                    return "0px".to_owned();
+                }
                 two(length(&self.border_radius[corner][0]), length(&self.border_radius[corner][1]))
             };
             if corner.is_empty() {
@@ -1978,7 +1998,7 @@ impl ComputedStyle {
             .or_else(|| {
                 sides("border", "style", &|side| border_style(*self.border_style.get(side)).to_owned())
             })
-            .or_else(|| sides("border", "color", &|side| color_text(*self.border_color.get(side))))
+            .or_else(|| sides("border", "color", &|side| self.made_color_text(Longhand::BorderColor(side))))
     }
 
     fn features_text(&self, group: FeatureGroup) -> String {
@@ -2031,6 +2051,15 @@ mod tests {
             .map(|d| format!("{}={}{}", d.name, d.value, if d.important { "!" } else { "" }))
             .collect();
         assert_eq!(text, ["margin=0px 1px!", "--a={ b }", "color=rgb(255, 255, 255)"]);
+    }
+
+    #[test]
+    fn values_with_references_are_kept_as_they_are() {
+        for value in ["inherit(--x , )", "ident( my 'a')", "random-item(auto ,1px,{2px} )", "var(--A,1px)"] {
+            let right = value.replace('\'', "\"");
+            assert_eq!(value_text("width", value).as_deref(), Some(&*right));
+        }
+        assert_eq!(value_text("width", "random-item(auto, {1px)"), None);
     }
 
     #[test]

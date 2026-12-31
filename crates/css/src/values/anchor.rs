@@ -144,6 +144,7 @@ impl AnchorStyle {
         self.has_functions
             || self.area.is_some()
             || self.tries.is_some()
+            || self.hides.when_too_large
             || !matches!(self.anchor, DefaultAnchor::Normal)
     }
 
