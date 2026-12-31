@@ -928,7 +928,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
 /// The tokenizer splits `2n+1` and `2n-1` differently, so the tokens are
 /// written back out as text and read from that. Stops after `of`, and returns
 /// whether that was there.
-fn parse_nth(cursor: &mut Cursor) -> Option<(i32, i32, bool)> {
+pub(crate) fn parse_nth(cursor: &mut Cursor) -> Option<(i32, i32, bool)> {
     let mut text = String::new();
     let mut has_list = false;
     while let Some(token) = cursor.next() {
@@ -951,12 +951,18 @@ fn parse_nth(cursor: &mut Cursor) -> Option<(i32, i32, bool)> {
         "odd" => return Some((2, 1, has_list)),
         _ => {}
     }
-    let Some((a, b)) = text.split_once('n') else { return Some((0, text.parse().ok()?, has_list)) };
+    // Numbers that the tokenizer has cut off are as large as they get.
+    let whole = |text: &str| match text.parse::<i32>().ok()? {
+        1_000_000_000 => Some(i32::MAX),
+        -1_000_000_000 => Some(i32::MIN),
+        number => Some(number),
+    };
+    let Some((a, b)) = text.split_once('n') else { return Some((0, whole(&text)?, has_list)) };
     let a = match a {
         "" | "+" => 1,
         "-" => -1,
-        _ => a.parse().ok()?,
+        _ => whole(a)?,
     };
-    let b = if b.is_empty() { 0 } else { b.trim_start_matches('+').parse().ok()? };
+    let b = if b.is_empty() { 0 } else { whole(b.trim_start_matches('+'))? };
     Some((a, b, has_list))
 }

@@ -6,7 +6,8 @@ use super::{
 };
 use crate::cascade::CounterStyles;
 use crate::selectors::{
-    Namespaces, SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
+    Namespaces, SelectorList, parse_nested_selectors, parse_nth, parse_scoped_selectors, parse_selectors,
+    uses_has,
 };
 use crate::syntax::function::{Function, Parameter, descriptor};
 use crate::syntax::{
@@ -1014,14 +1015,21 @@ fn write_selector(mut cursor: Cursor, types: Types, out: &mut String) {
                             if is_single { ":" } else { "::" },
                             name.to_ascii_lowercase()
                         );
-                        let inside = cursor.block(&Token::CloseParen);
-                        if name.to_ascii_lowercase().starts_with("nth-") {
-                            out.push_str(&write_tokens(inside.tokens()));
-                        } else {
+                        let mut inside = cursor.block(&Token::CloseParen);
+                        let is_nth = name.to_ascii_lowercase().starts_with("nth-");
+                        let nth = is_nth.then(|| parse_nth(&mut inside)).flatten();
+                        if let Some((a, b, _)) = nth {
+                            write_nth(a, b, out);
+                        }
+                        if nth.is_none_or(|(.., has_list)| has_list) {
+                            if nth.is_some() {
+                                out.push_str(" of ");
+                            }
                             let has_selectors =
                                 ["is", "where", "not", "has", "host", "host-context", "slotted"]
                                     .iter()
-                                    .any(|own| name.eq_ignore_ascii_case(own));
+                                    .any(|own| name.eq_ignore_ascii_case(own))
+                                    || is_nth;
                             let types = match types {
                                 Types::Outer(names) | Types::Inner(names) if has_selectors => {
                                     Types::Inner(names)
@@ -1049,8 +1057,26 @@ fn write_selector(mut cursor: Cursor, types: Types, out: &mut String) {
     }
 }
 
+/// <https://drafts.csswg.org/css-syntax/#serialize-an-anb-value>
+fn write_nth(a: i32, b: i32, out: &mut String) {
+    _ = match a {
+        0 => write!(out, "{b}"),
+        1 => write!(out, "n"),
+        -1 => write!(out, "-n"),
+        _ => write!(out, "{a}n"),
+    };
+    if a != 0 && b != 0 {
+        _ = write!(out, "{b:+}");
+    }
+}
+
 fn write_attribute(mut inside: Cursor, out: &mut String) {
     out.push('[');
+    inside.trim();
+    // Attributes have no namespace unless there is one.
+    if let [Token::Delim('|'), Token::Ident(_), ..] = inside.tokens() {
+        inside.next();
+    }
     let mut has_operator = false;
     while let Some(token) = inside.next() {
         match token {
@@ -1282,6 +1308,30 @@ mod tests {
 
     /// Tools that raise the weight of selectors repeat `:not(#\\#)`.
     #[test]
+    fn steps_of_children_are_written_in_one_way() {
+        for (given, text) in [
+            ("even", "2n"),
+            ("ODD", "2n+1"),
+            ("+n", "n"),
+            ("1N + 0", "n"),
+            ("-n+0", "-n"),
+            ("0n - 1", "-1"),
+            ("+5", "5"),
+            ("3n - 2", "3n-2"),
+            ("2n+99999999999", "2n+2147483647"),
+            ("99999999999n", "2147483647n"),
+            ("even of .a,b", "2n of .a, b"),
+        ] {
+            let selector = format!("a:nth-child({given})");
+            assert_eq!(
+                selector_text(&selector, None, "").unwrap(),
+                format!("a:nth-child({text})"),
+                "{given}"
+            );
+        }
+    }
+
+    #[test]
     fn names_in_selectors_are_escaped() {
         for selector in ["a:not(#\\#)", "#\\31 x", ".b\\:c", "#plain"] {
             assert_eq!(selector_text(selector, None, "").as_deref(), Some(selector));
@@ -1383,7 +1433,7 @@ mod tests {
         for (css, text) in [
             ("a>b , C  d{COLOR:red}", "a > b, C d { color: red; }"),
             ("a[href=x i]:HOVER:before{}", "a[href=\"x\" i]:hover::before { }"),
-            ("a:not( .b , .c ):nth-child( 2n + 1 ) {}", "a:not(.b, .c):nth-child(2n + 1) { }"),
+            ("a:not( .b , .c ):nth-child( 2n + 1 ) {}", "a:not(.b, .c):nth-child(2n+1) { }"),
             ("@media (MIN-width:1px){a{top:0}}", "@media (min-width: 1px) {\n  a { top: 0px; }\n}"),
             ("@layer a,b;", "@layer a, b;"),
             ("@font-face{src:url('a' integrity('b'))}", "@font-face { src: url(\"a\" integrity(\"b\")); }"),
@@ -1478,6 +1528,7 @@ mod tests {
         assert_eq!(selector_text("d|e d|*.c, o|e", None, default).as_deref(), Some("e .c, |e"));
         assert_eq!(selector_text("d|e", None, named), None);
         assert_eq!(selector_text("[d|e] [*|e]", None, default).as_deref(), Some("[d|e] [*|e]"));
+        assert_eq!(selector_text("[|e]", None, default).as_deref(), Some("[e]"));
     }
 
     #[test]

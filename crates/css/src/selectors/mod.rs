@@ -11,6 +11,7 @@ pub use matching::{
     Facts, Having, Known, Sought, Tree, having_state, matches, matches_around, matches_states,
 };
 pub(crate) use matching::{speaks, work};
+pub(crate) use parser::parse_nth;
 pub use parser::{
     named_view_pseudo, parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors,
     pseudo_element_name, supports_selector, uses_has, valid_view_type,
