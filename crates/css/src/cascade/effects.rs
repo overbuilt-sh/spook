@@ -367,6 +367,7 @@ impl Overlay {
             };
             let [from, to] = [value(&ends[0]), value(&ends[1])];
             style.mix(*property, &from, &to, How::Between(*at));
+            style.note_anchors(*property);
             style.settle(*property);
         }
     }
