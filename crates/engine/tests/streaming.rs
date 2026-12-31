@@ -1848,6 +1848,30 @@ fn a_page_shows_before_it_is_complete() {
     wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
 }
 
+/// Without waiting for what comes before it, as long as the rule is complete.
+#[test]
+fn what_a_style_imports_is_asked_for_ahead_of_scripts() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    let send = |text: &'static str| server.page.send(text).unwrap();
+    send("<!doctype html><script src=/slow.js></script><script>self.ended = true</script>");
+    send("<style type=text/less>@import '/less.css';</style><style>p {} @import '/late.css';</style>");
+    send("<template><style>@import '/template.css';</style></template><style>@import url(/hal");
+    wait_for(&mut page, |_| server.has_seen("/slow.js"));
+    send("f.css); @import '/other.css' print;</style><p>");
+    wait_for(&mut page, |_| server.has_seen("/half.css") && server.has_seen("/other.css"));
+    assert_eq!(run(&mut page, "String(self.ended)"), "undefined");
+    send("");
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    let color = "getComputedStyle(document.body).backgroundColor";
+    assert_eq!(run(&mut page, color), "rgb(0, 255, 0)");
+    let mut seen = server.seen.lock().unwrap().clone();
+    seen.retain(|path| path.ends_with(".css"));
+    seen.sort();
+    assert_eq!(seen, ["/half.css", "/other.css"]);
+}
+
 #[test]
 fn a_slow_page_without_scripts_shows_too() {
     let server = serve("");
