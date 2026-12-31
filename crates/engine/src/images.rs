@@ -317,7 +317,8 @@ pub fn source(element: &Element) -> Option<&str> {
             return spook_svg::href(element).filter(|address| !address.trim().starts_with('#'));
         }
         "image" => return spook_svg::href(element),
-        "object" => "data",
+        // Those that are to be documents have windows instead.
+        "object" if element.object_document().is_none() => "data",
         "video" => "poster",
         "input" if element.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => "src",
         _ => return None,

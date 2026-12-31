@@ -60,6 +60,7 @@ fn is_control(document: &Document, node: NodeId) -> bool {
         "input" => element.input_type() != "hidden",
         "button" | "select" | "textarea" | "iframe" => true,
         "audio" | "video" => element.attr("controls").is_some(),
+        "object" => element.holds_document(),
         "summary" => is_details_summary(document, node),
         _ => element.attr("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),
     }
@@ -866,7 +867,7 @@ impl Order<'_, '_> {
             }
             let document = self.cx.world.document.borrow();
             if let Some(element) = document.element(node) {
-                let frame = element.is_html("iframe") || element.is_html("frame");
+                let frame = element.is_html("iframe") || element.is_html("frame") || element.holds_document();
                 items.push((index_of(&document, node).unwrap_or(0), Some(node), frame));
                 if frame {
                     continue;

@@ -165,6 +165,9 @@ pub fn embedded_size(element: &Element) -> Option<Natural> {
     match element.name.as_str() {
         "svg" => Some(svg_size(element)),
         "iframe" => Some(Natural { width: Some(300.0), height: Some(150.0), ratio: None }),
+        "object" if element.holds_document() => {
+            Some(Natural { width: Some(300.0), height: Some(150.0), ratio: None })
+        }
         // Only shows with controls.
         "audio" => Some(Natural { width: Some(300.0), height: Some(40.0), ratio: None }),
         "video" | "canvas" => {

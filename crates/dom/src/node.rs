@@ -241,6 +241,9 @@ pub struct Extra {
     /// Whether this is a dialog that blocks the rest of the page.
     pub modal: bool,
     pub fullscreen: bool,
+    /// Whether this `<object>` shows a document in a window of its own, and
+    /// not what is inside of it.
+    pub holds_document: bool,
 }
 
 impl Element {
@@ -394,6 +397,32 @@ impl Element {
     pub fn access_key_label(&self) -> String {
         let held = if cfg!(target_os = "macos") { "⌃⌥" } else { "Alt+" };
         self.access_key().map(|letter| format!("{held}{}", letter.to_uppercase())).unwrap_or_default()
+    }
+
+    /// Whether this is an `<object>` that shows a document now.
+    pub fn holds_document(&self) -> bool {
+        self.extra.as_ref().is_some_and(|extra| extra.holds_document)
+    }
+
+    /// The address of what an `<object>` shows if that is to be a document,
+    /// going by the type it has or else by the address. Others may be pictures:
+    /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>
+    pub fn object_document(&self) -> Option<&str> {
+        let address = self.attr("data").filter(|_| self.is_html("object"))?.trim();
+        let first = |text: &str, ends: &[char]| {
+            text.split(ends).next().unwrap_or_default().trim().to_ascii_lowercase()
+        };
+        let is_document = |kind: &str| matches!(kind, "text/html" | "application/xhtml+xml");
+        let kind = first(self.attr("type").unwrap_or_default(), &[';']);
+        let is_wanted = if !kind.is_empty() {
+            is_document(&kind)
+        } else if address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+            is_document(&first(&address[5..], &[';', ',']))
+        } else {
+            let path = first(address, &['?', '#']);
+            [".html", ".htm", ".xhtml", ".xht"].iter().any(|ending| path.ends_with(ending))
+        };
+        (is_wanted && !address.is_empty()).then_some(address)
     }
 
     /// The kind of an `<input>`, in lower case, or "text" if there is no such kind:
