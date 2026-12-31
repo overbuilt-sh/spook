@@ -4110,6 +4110,23 @@ fn view_transitions_go_from_one_document_to_the_next() {
 }
 
 #[test]
+fn view_transitions_do_not_go_to_typed_addresses() {
+    let site = transition_site();
+    let mut page = at(site.join("/a").unwrap());
+    page.evaluate("onpageswap = e => sessionStorage.swap = `${e.viewTransition}`; 0").unwrap();
+    page.navigate(site.join("/b").unwrap());
+    page.wait();
+    expect(&mut page, "location.pathname + log.length + log.join() + sessionStorage.swap", "/b1null");
+    // The way back is not an address, no matter how the user got here.
+    page.go_back();
+    page.wait();
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("location.pathname + log.includes('here')").as_deref() == Ok("/atrue")
+    });
+    assert_eq!(page.evaluate("location.pathname + log.includes('here')").as_deref(), Ok("/atrue"));
+}
+
+#[test]
 fn view_transitions_go_from_one_document_to_the_next_in_frames() {
     let site = transition_site();
     let mut page = at(site.join("/a").unwrap());

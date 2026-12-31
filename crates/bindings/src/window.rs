@@ -788,12 +788,13 @@ pub fn may_traverse(vm: &mut Vm, world: &Rc<World>, entry: &Entry) -> bool {
 }
 
 /// The document is left for one at an address, or for what it may not know. It
-/// may come back as it was.
-pub fn left(vm: &mut Vm, world: &Rc<World>, to: Option<(Url, Kind)>) {
+/// may come back as it was. There is no view transition to an address that the
+/// user typed.
+pub fn left(vm: &mut Vm, world: &Rc<World>, to: Option<(Url, Kind)>, is_typed: bool) {
     world.task(vm, |cx| {
         let window = cx.window();
         let to = to.filter(|(url, _)| url.origin() == window.origin);
-        navigation::swap(cx, &window, to);
+        navigation::swap(cx, &window, to, is_typed);
         page_transition(cx, false);
         cx.in_realm(window.realm, |cx| view_transition::left(cx, &window));
     });

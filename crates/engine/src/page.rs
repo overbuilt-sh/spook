@@ -567,7 +567,8 @@ impl Page {
         let mut network = Network::new(&self.session);
         network.screen = Some(self.screen());
         let id = next_serial();
-        self.show(loader::parse(html.to_owned(), base, Encoding::Utf8, network), id, Coming::default());
+        let loaded = loader::parse(html.to_owned(), base, Encoding::Utf8, network);
+        self.show(loaded, id, Coming::default(), false);
         self.previous = None;
     }
 
@@ -661,7 +662,7 @@ impl Page {
         let past = self.past(from);
         if let Some(shown) = self.kept.take(document) {
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
-            self.replace(shown, Some((url.clone(), Kind::Traverse(place.id.clone()))));
+            self.replace(shown, Some((url.clone(), Kind::Traverse(place.id.clone()))), false);
             self.shown.view.viewport.set(self.viewport);
             self.shown.view.scale.set(self.scale);
             self.previous = None;
@@ -1259,6 +1260,7 @@ impl Page {
         };
         let coming = Coming { kind, own: None, past: Some(self.past(from)) };
         let TextRequest { directives, is_by_user, asker } = navigation.text;
+        let is_typed = is_by_user && asker.is_none();
         let directives = loaded.text.clone().or(directives);
         let carries_text = is_by_user && directives.is_none();
         let may = is_by_user
@@ -1268,7 +1270,7 @@ impl Page {
             && loaded.network.policies.sandbox().allows(spook_net::policies::Sandbox::SAME_ORIGIN);
         let text = directives.filter(|_| may).and_then(|text| Search::directives(&text));
         let starts_at_top = loaded.network.policies.starts_at_top();
-        self.show(loaded, id, coming);
+        self.show(loaded, id, coming, is_typed);
         self.shown.view.carries_text.set(carries_text);
         if let Some(text) = text {
             let is_own = asker == Some(url.origin());
@@ -1382,7 +1384,7 @@ impl Page {
         }
     }
 
-    fn show(&mut self, loaded: Loaded, id: u64, coming: Coming) {
+    fn show(&mut self, loaded: Loaded, id: u64, coming: Coming, is_typed: bool) {
         let Loaded {
             allows_text: _,
             text: _,
@@ -1475,14 +1477,15 @@ impl Page {
         }
         shown.view.shows_bars.set(self.shows_bars);
         shown.view.has_caret.set(self.has_caret);
-        self.replace(shown, to);
+        self.replace(shown, to, is_typed);
         self.note_challenge(realm);
         self.signal.wake();
     }
 
     /// Shows a document, keeping the previous one if history may return to it.
-    /// The old one hears where this goes, if that is of the same origin.
-    fn replace(&mut self, new: Shown, to: Option<(Url, Kind)>) {
+    /// The old one hears where this goes, if that is of the same origin. It has
+    /// no view transition to an address that the user typed.
+    fn replace(&mut self, new: Shown, to: Option<(Url, Kind)>, is_typed: bool) {
         (self.dragged, self.gesture, self.pressed_at) = (None, None, None);
         self.held = None;
         let mut old = std::mem::replace(&mut self.shown, new);
@@ -1491,14 +1494,14 @@ impl Page {
             old.goal = None;
         }
         // Documents without scripts can have view transitions too.
-        if to.is_some() && old.scripts.is_none() && old.view.navigation_types().is_some() {
+        if to.is_some() && !is_typed && old.scripts.is_none() && old.view.navigation_types().is_some() {
             let Scripts { vm, world } = old.scripts();
             // Only what was seen can go over into something else.
             world.run_frame(vm);
         }
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
-            left(vm, world, to);
+            left(vm, world, to, is_typed);
             // A sandbox makes the new one of another origin.
             let sandbox = self.shown.view.policies().sandbox();
             let is_own = sandbox.allows(spook_net::policies::Sandbox::SAME_ORIGIN);
