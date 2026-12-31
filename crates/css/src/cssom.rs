@@ -1476,7 +1476,7 @@ impl ComputedStyle {
             "offset-distance" => sums::coordinates([[&self.origins().distance]])?,
             "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,
             "font-size" => px(self.font_size),
-            "font-weight" => self.font_weight.to_string(),
+            "font-weight" => number(self.font_weight),
             "font-style" => match self.font_style {
                 FontStyle::Normal => word("normal"),
                 FontStyle::Italic => word("italic"),
@@ -1847,11 +1847,7 @@ impl ComputedStyle {
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
             "outline-offset" => px(self.outline.as_ref().map_or(0.0, |o| o.offset)),
-            "font-stretch" => match self.font_stretch {
-                // Some have half a percent more.
-                n @ (62 | 87 | 112) => format!("{n}.5%"),
-                n => format!("{n}%"),
-            },
+            "font-stretch" => format!("{}%", number(self.font_stretch)),
             "font-variant" => variant_text(FeatureGroup::VARIANTS.map(|group| self.features_text(group))),
             "font-kerning" => self.features_text(FeatureGroup::Kerning),
             "font-feature-settings" => {

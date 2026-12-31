@@ -114,7 +114,7 @@ fn angle_factors_cancel_across_products_and_quotients() {
     );
     assert_eq!(style.width.resolve(100.0), Some(60.0));
     assert_eq!(style.width.resolve(200.0), Some(135.0));
-    assert_eq!(style.font_weight, 600);
+    assert_eq!(style.font_weight, 600.0);
     assert_eq!(style.opacity, 0.5);
     assert_eq!(style.transform, style_of("#t { transform: rotate(1.5rad) }", html).transform);
 }
@@ -1695,10 +1695,10 @@ fn oblique_letters_keep_their_angle() {
         assert_eq!(style.value_text("font-style").as_deref(), Some(wanted), "{value}");
     }
     for (value, wanted) in [
-        ("oblique 10deg 500", ("oblique 10deg", 500)),
-        ("oblique 50", ("oblique", 50)),
-        ("calc(200 + 300) oblique 45deg", ("oblique 45deg", 500)),
-        ("oblique 100deg", ("normal", 400)),
+        ("oblique 10deg 500", ("oblique 10deg", 500.0)),
+        ("oblique 50", ("oblique", 50.0)),
+        ("calc(200 + 300) oblique 45deg", ("oblique 45deg", 500.0)),
+        ("oblique 100deg", ("normal", 400.0)),
     ] {
         let style = style_of(&format!("p {{ font: {value} 24px a }}"), "<p id=t>");
         assert_eq!(
@@ -2628,4 +2628,25 @@ fn pages_can_use_the_fonts_of_the_system() {
     // A font can have such a name, too.
     let style = style_of("p { font: 20px menu }", "<p id=t>");
     assert_eq!(style.value_text("font-family").as_deref(), Some("menu"));
+}
+
+#[test]
+fn weights_and_widths_of_fonts_can_have_fractions() {
+    for (name, value, expected) in [
+        ("font-weight", "150.25", "150.25"),
+        ("font-weight", "calc(100.5 * 3 + 50.5)", "352"),
+        ("font-weight", "0.9", "400"),
+        ("font", "700.5 24px a", "700.5"),
+        ("font-stretch", "semi-condensed", "87.5%"),
+        ("font-stretch", "33.5%", "33.5%"),
+        ("font-stretch", "calc(50% * 2 - 20%)", "80%"),
+        ("font-stretch", "calc(-1%)", "0%"),
+        ("font-stretch", "calc(sign(2rem - 1px) * 180%)", "180%"),
+        ("font-stretch", "calc(10px)", "100%"),
+        ("font-stretch", "calc(100%) 100%", "100%"),
+    ] {
+        let style = style_of(&format!("p {{ {name}: {value} }}"), "<p id=t>");
+        let name = if name == "font" { "font-weight" } else { name };
+        assert_eq!(style.value_text(name).as_deref(), Some(expected), "{value}");
+    }
 }

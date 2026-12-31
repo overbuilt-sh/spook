@@ -1645,7 +1645,7 @@ impl StyleEngine {
                         Longhand::Visibility => value.visible = Some(computed.visible),
                         Longhand::Color => value.color = Some(computed.color),
                         Longhand::BackgroundColor => value.background = Some(computed.background_color),
-                        Longhand::FontWeight => value.weight = Some(computed.font_weight),
+                        Longhand::FontWeight => value.weight = Some(computed.font_weight as u16),
                         Longhand::FontStyle => value.slant = Some(computed.font_style),
                         _ => value.underline = Some(computed.own_decoration().is_some_and(|d| d.lines.under)),
                     }
@@ -1993,7 +1993,7 @@ const CUE_DEFAULTS: [Declaration; 6] = [
     },
     Declaration {
         property: Longhand::FontWeight,
-        value: Value::FontWeight(400),
+        value: Value::FontWeight(400.0),
         important: false,
         logical: false,
     },

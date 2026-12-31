@@ -126,9 +126,9 @@ pub struct ComputedStyle {
     pub font_size: f32,
     /// Whether the size comes from a keyword, however far up.
     pub keyword_size: bool,
-    pub font_weight: u16,
+    pub font_weight: f32,
     /// In percent.
-    pub font_stretch: u16,
+    pub font_stretch: f32,
     /// `None` is the default.
     pub font_options: Option<Rc<FontOptions>>,
     pub font_style: FontStyle,
@@ -578,8 +578,8 @@ impl Default for ComputedStyle {
             color: Color::BLACK,
             font_size: 16.0,
             keyword_size: true,
-            font_weight: 400,
-            font_stretch: 100,
+            font_weight: 400.0,
+            font_stretch: 100.0,
             font_options: None,
             font_style: FontStyle::Normal,
             font_family,
@@ -1919,9 +1919,9 @@ impl ComputedStyle {
     pub fn font(&self) -> FontRequest {
         FontRequest {
             families: self.font_family.clone(),
-            weight: self.font_weight,
+            weight: self.font_weight as u16,
             style: self.font_style,
-            stretch: self.font_stretch,
+            stretch: self.font_stretch as u16,
             options: self.font_options.clone(),
             language: self.text.language,
             size: self.font_size,
@@ -2284,17 +2284,17 @@ impl ComputedStyle {
             (Longhand::FontWeight, Value::FontWeight(weight)) => self.font_weight = *weight,
             (Longhand::FontWeight, Value::Bolder) => {
                 self.font_weight = match context.parent.font_weight {
-                    0..350 => 400,
-                    350..550 => 700,
-                    weight => weight.max(900),
+                    ..350.0 => 400.0,
+                    350.0..550.0 => 700.0,
+                    weight => weight.max(900.0),
                 };
             }
             (Longhand::FontWeight, Value::Lighter) => {
                 self.font_weight = match context.parent.font_weight {
-                    weight @ 0..100 => weight,
-                    100..550 => 100,
-                    550..750 => 400,
-                    _ => 700,
+                    weight @ ..100.0 => weight,
+                    100.0..550.0 => 100.0,
+                    550.0..750.0 => 400.0,
+                    _ => 700.0,
                 };
             }
             (Longhand::FontStretch, Value::FontStretch(stretch)) => self.font_stretch = *stretch,

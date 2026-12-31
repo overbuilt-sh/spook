@@ -12,7 +12,7 @@ pub use alternates::{
 
 use super::calc;
 use super::property::{keyword, non_negative_number, number};
-use super::{Color, FontFamily, FontStyle, WIDE_KEYWORDS, link};
+use super::{Color, FontFamily, FontStyle, Length, WIDE_KEYWORDS, link};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -669,7 +669,7 @@ impl FontFace {
                 whole(value)?;
             }
             "font-stretch" | "font-width" => {
-                self.stretch = range(&mut value, stretch)?;
+                self.stretch = range(&mut value, |value| stretch(value).map(|percent| percent as u16))?;
                 whole(value)?;
             }
             "font-style" => {
@@ -713,24 +713,36 @@ fn range(cursor: &mut Cursor, one: fn(&mut Cursor) -> Option<u16>) -> Option<Opt
     Some(Some([start.min(end), start.max(end)]))
 }
 
-pub const STRETCHES: [(&str, u16); 8] = [
-    ("ultra-condensed", 50),
-    ("extra-condensed", 62),
-    ("condensed", 75),
-    ("semi-condensed", 87),
-    ("semi-expanded", 112),
-    ("expanded", 125),
-    ("extra-expanded", 150),
-    ("ultra-expanded", 200),
+pub const STRETCHES: [(&str, f32); 8] = [
+    ("ultra-condensed", 50.0),
+    ("extra-condensed", 62.5),
+    ("condensed", 75.0),
+    ("semi-condensed", 87.5),
+    ("semi-expanded", 112.5),
+    ("expanded", 125.0),
+    ("extra-expanded", 150.0),
+    ("ultra-expanded", 200.0),
 ];
 
+/// Nobody has fonts that are wider, in percent.
+const MAX_STRETCH: f32 = 1000.0;
+
 /// How wide letters are, in percent.
-pub fn stretch(cursor: &mut Cursor) -> Option<u16> {
+pub fn stretch(cursor: &mut Cursor) -> Option<f32> {
     if let Some(Token::Percentage(n)) = cursor.peek() {
         cursor.next();
-        return (*n >= 0.0).then_some(n.min(1000.0) as u16);
+        return (*n >= 0.0).then_some(n.min(MAX_STRETCH));
     }
-    keyword(cursor, &[("normal", 100)]).or_else(|| keyword(cursor, &STRETCHES))
+    if let Some(Token::Function(_)) = cursor.peek() {
+        let percent = |leaf: &Length| if let Length::Percent(percent) = leaf { *percent } else { 0.0 };
+        let percent = match calc::parse_length(cursor)? {
+            Length::Percent(percent) => percent,
+            Length::Calc(calc) if calc.is_percentage() => calc.evaluate(&percent),
+            _ => return None,
+        };
+        return Some(percent.clamp(0.0, MAX_STRETCH));
+    }
+    keyword(cursor, &[("normal", 100.0)]).or_else(|| keyword(cursor, &STRETCHES))
 }
 
 fn weight(cursor: &mut Cursor) -> Option<u16> {

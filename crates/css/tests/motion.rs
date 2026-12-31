@@ -161,6 +161,8 @@ fn values_have_others_between_them() {
     between("text-align", "left", "right", 0.4, "left");
     between("text-align", "left", "right", 0.5, "right");
     between("font-weight", "400", "700", 0.5, "550");
+    between("font-weight", "400", "401", 0.5, "400.5");
+    between("font-stretch", "normal", "ultra-expanded", 0.125, "112.5%");
     between("text-indent", "0px hanging", "2em hanging", 0.5, "10px hanging");
     between("text-indent", "10px each-line", "50px hanging", 0.4, "10px each-line");
     between("text-indent", "10px each-line", "50px hanging", 0.6, "50px hanging");
@@ -881,7 +883,7 @@ fn cue_typography_uses_its_own_defaults_and_decoration() {
     let page = Page::new(css, "<video></video>");
     let video = page.styles.map().get(&page.node("video")).unwrap();
     let cue = video.parts.as_ref().unwrap().cue.as_ref().unwrap();
-    assert_eq!((cue.font_weight, cue.font_style), (400, FontStyle::Normal));
+    assert_eq!((cue.font_weight, cue.font_style), (400.0, FontStyle::Normal));
     assert!(cue.own_decoration().is_none());
 
     let css = "video::cue { font-weight: 800; font-style: italic;
@@ -892,7 +894,7 @@ fn cue_typography_uses_its_own_defaults_and_decoration() {
     let parts = video.parts.as_ref().unwrap();
     assert!(!parts.cue_sized);
     let cue = parts.cue.as_ref().unwrap();
-    assert_eq!((cue.font_weight, cue.font_style), (800, FontStyle::Italic));
+    assert_eq!((cue.font_weight, cue.font_style), (800.0, FontStyle::Italic));
     let d = cue.own_decoration().unwrap();
     assert!(d.lines.over && d.lines.through && !d.lines.under);
     assert_eq!(d.style, LineStyle::Double);

@@ -304,7 +304,7 @@ fn matching(cx: &mut Cx) -> JsResult<Vec<Value>> {
         }
         let distance = |rule: &FontFace| {
             let [light, heavy] = rule.weight.unwrap_or([400, 400]);
-            let weight = style.font_weight;
+            let weight = style.font_weight as u16;
             (rule.style_distance(style.font_style), weight.clamp(light, heavy.max(light)).abs_diff(weight))
         };
         let nearest = faces.iter().map(|(_, rule)| distance(rule)).min();

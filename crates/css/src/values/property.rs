@@ -335,8 +335,8 @@ pub enum Value {
     /// Any property that is either on or off.
     Flag(bool),
     FontStyle(FontStyle),
-    FontWeight(u16),
-    FontStretch(u16),
+    FontWeight(f32),
+    FontStretch(f32),
     FontSettings(Vec<Setting<u32>>),
     FontAlternates(Vec<Alternate>),
     FontPalette(Palette),
@@ -3069,19 +3069,19 @@ fn font_weight(cursor: &mut Cursor) -> Option<Value> {
             return None;
         }
         cursor.next();
-        return Some(Value::FontWeight(*n as u16));
+        return Some(Value::FontWeight(*n));
     }
     // In the font shorthand a length calculation can be the size instead.
     let mut ahead = *cursor;
     if let Some(n) = calc::parse_number(&mut ahead) {
         *cursor = ahead;
-        return Some(Value::FontWeight(n.clamp(1.0, 1000.0) as u16));
+        return Some(Value::FontWeight(n.clamp(1.0, 1000.0)));
     }
     keyword(
         cursor,
         &[
-            ("normal", Value::FontWeight(400)),
-            ("bold", Value::FontWeight(700)),
+            ("normal", Value::FontWeight(400.0)),
+            ("bold", Value::FontWeight(700.0)),
             ("bolder", Value::Bolder),
             ("lighter", Value::Lighter),
         ],

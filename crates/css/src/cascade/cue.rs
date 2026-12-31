@@ -122,7 +122,7 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle, Shadows)> {
                 (Longhand::BackgroundColor, Value::Initial | Value::Unset) => {
                     style.background = Some(crate::Color::TRANSPARENT)
                 }
-                (Longhand::FontWeight, Value::FontWeight(w)) => style.weight = Some(w),
+                (Longhand::FontWeight, Value::FontWeight(w)) => style.weight = Some(w as u16),
                 (Longhand::FontStyle, Value::FontStyle(s)) => style.slant = Some(s),
                 (Longhand::DecorationLine, Value::DecorationLines(lines)) => {
                     style.underline = Some(lines.under)

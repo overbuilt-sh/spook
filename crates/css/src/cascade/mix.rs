@@ -304,14 +304,14 @@ impl ComputedStyle {
                 mixed
             }
             L::FontWeight => put(&mut self.font_weight, &a.font_weight, &b.font_weight, how, |a, b| {
-                Some(how.number(f32::from(*a), f32::from(*b)).round().clamp(1.0, 1000.0) as u16)
+                Some(how.number(*a, *b).clamp(1.0, 1000.0))
             }),
             L::FontStyle => put(&mut self.font_style, &a.font_style, &b.font_style, how, |a, b| {
                 let is_italic = [a, b].contains(&&FontStyle::Italic);
                 (!is_italic).then(|| FontStyle::leaning(how.number(a.angle(), b.angle())))
             }),
             L::FontStretch => put(&mut self.font_stretch, &a.font_stretch, &b.font_stretch, how, |a, b| {
-                Some(how.number(f32::from(*a), f32::from(*b)).round().max(0.0) as u16)
+                Some(how.number(*a, *b).max(0.0))
             }),
             L::LineHeight => put(&mut self.line_height, &a.line_height, &b.line_height, how, |a, b| {
                 Some(match (a, b) {
