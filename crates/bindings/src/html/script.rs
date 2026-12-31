@@ -457,15 +457,15 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     let language = attr("language").filter(|_| !is_svg(cx, node));
     let kind = match (attr("type"), language) {
         (Some(kind), _) if kind.is_empty() => "text/javascript".to_owned(),
-        (Some(kind), _) => kind.trim_ascii().to_owned(),
+        (Some(kind), _) => kind,
         (None, Some(language)) if !language.is_empty() => format!("text/{language}"),
         _ => "text/javascript".to_owned(),
     };
     let is_module = kind.eq_ignore_ascii_case("module");
     let is_map = kind.eq_ignore_ascii_case("importmap");
     let is_speculation = kind.eq_ignore_ascii_case("speculationrules");
-    // Languages count only without any space around them.
-    let is_classic = kind.trim_ascii() == kind && is_javascript(&kind);
+    // Space around it is fine only in a type, and only in one of JavaScript.
+    let is_classic = is_javascript(&kind) && (attr("type").is_some() || kind.trim_ascii() == kind);
     if !is_module && !is_map && !is_speculation && !is_classic {
         return;
     }
