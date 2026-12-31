@@ -3282,6 +3282,26 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether the user can change the width and the height, if the box cuts off
+    /// what does not fit: <https://drafts.csswg.org/css-ui/#resize>
+    pub fn resizes(&self) -> [bool; 2] {
+        let is_vertical = self.writing.is_vertical();
+        match self.resize {
+            "both" => [true; 2],
+            "horizontal" => [true, false],
+            "vertical" => [false, true],
+            "block" => [is_vertical, !is_vertical],
+            "inline" => [!is_vertical, is_vertical],
+            _ => [false; 2],
+        }
+    }
+
+    /// Whether the corner for that is at the bottom left, where lines end or the
+    /// last of them is.
+    pub fn resizes_on_left(&self) -> bool {
+        if self.writing.is_vertical() { self.writing.side(2) == 3 } else { self.rtl }
+    }
+
     /// Sets the width of a border before it is known whether that shows.
     pub(super) fn set_border_width(&mut self, side: u8, width: f32) {
         *self.told_border_width.side(side) = width;

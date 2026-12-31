@@ -96,6 +96,13 @@ fn turned([a, b, c, d, e, f]: [f32; 6], [x, y]: [f32; 2]) -> [f32; 2] {
     [a * x + c * y + e, b * x + d * y + f]
 }
 
+/// What two transforms do to a direction, of which `first` comes first.
+pub fn compose([a, b, c, d]: [f32; 4], first: [f32; 4]) -> [f32; 4] {
+    let [across, down] =
+        [[first[0], first[1]], [first[2], first[3]]].map(|[x, y]| [a * x + c * y, b * x + d * y]);
+    [across[0], across[1], down[0], down[1]]
+}
+
 fn contains([x, y, width, height]: Rect, point: [f32; 2]) -> bool {
     point[0] >= x && point[1] >= y && point[0] < x + width && point[1] < y + height
 }
@@ -111,13 +118,15 @@ pub enum MarkerHit {
     Marker(NodeId, Option<usize>),
     /// The summary that a `<details>` without one has.
     Summary,
+    /// What the mouse can resize the box with.
+    Corner,
 }
 
 impl MarkerHit {
     pub fn host(self) -> Option<NodeId> {
         match self {
             Self::Group(host) | Self::Marker(host, _) => Some(host),
-            Self::Summary => None,
+            Self::Summary | Self::Corner => None,
         }
     }
 }
@@ -182,6 +191,26 @@ impl HitMap {
             link = *parent;
         }
         None
+    }
+
+    /// How to get from a direction in the window to one in the box of a node, as
+    /// if nothing was transformed. `turn` is the transform of a group.
+    pub fn turn_of(&self, node: NodeId, turn: impl Fn(&Live) -> [f32; 6]) -> [f32; 4] {
+        let mut all = [1.0, 0.0, 0.0, 1.0];
+        let mut next = self.areas.iter().rfind(|area| area.node == node).and_then(|area| area.space);
+        while let Some(index) = next {
+            let (around, inverse) = match &self.spaces[index as usize].kind {
+                SpaceKind::Fixed => break,
+                SpaceKind::Transformed { around, inverse } => (*around, Some(*inverse)),
+                SpaceKind::Live { around, live } => (*around, invert(turn(live))),
+                SpaceKind::Clipped { around, .. } => (*around, None),
+            };
+            if let Some([a, b, c, d, ..]) = inverse {
+                all = compose(all, [a, b, c, d]);
+            }
+            next = around;
+        }
+        all
     }
 
     /// The topmost thing at a point in the window. `shifts` says how far a

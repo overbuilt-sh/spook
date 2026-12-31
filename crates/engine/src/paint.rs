@@ -11,13 +11,14 @@ use crate::deck::Decks;
 use crate::find::{self, Finds};
 use crate::first_paint::{self, Seen};
 use crate::geometry::invert;
-use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
+use crate::hits::{HitMap, Link, LinkKind, MarkerHit, Space, SpaceKind};
 use crate::images::Image;
 use crate::insets::{self, Spans};
 use crate::scroll::Tree;
 use crate::selecting::{Mark, OwnLines, SELECTION, Selected, leads_to};
 use crate::shapes;
 use crate::turning::{Group, Groups, Turning, on_page};
+use crate::view::resizing::Grip;
 use spook_css::background::{Attachment, BackgroundStyle, BoxArea, Composite, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::hash::FastMap;
@@ -1090,6 +1091,9 @@ impl<'a> Painter<'a, '_> {
             self.paint_outlines();
         }
         self.paint_layers(&layers[below..]);
+        if !is_away {
+            self.grip(placed);
+        }
         self.outlines = outlines;
 
         self.pop_links(self.kept);
@@ -1190,6 +1194,26 @@ impl<'a> Painter<'a, '_> {
         self.blocks(placed);
         self.floats(placed);
         self.inlines(placed);
+        self.grip(placed);
+    }
+
+    /// The corner that the user can resize a box with, above what is in it.
+    fn grip(&mut self, placed: Placed<'a>) {
+        let Placed { fragment, x, y, around } = placed;
+        // There is nothing to drag on paper.
+        if self.shows_all {
+            return;
+        }
+        let (Some(node), Some(grip)) = (fragment.node, Grip::of(self.document, fragment)) else { return };
+        let (rect, style) = (fragment.rect.translate(x, y), &fragment.style);
+        self.use_link(around.flow);
+        self.list.items.push(grip.drawing(style, [rect.x, rect.y]));
+        if !style.is_inert() && style.pointer_events != PointerEvents::None {
+            let [left, top, width, height] = grip.area;
+            let area = [rect.x + left, rect.y + top, width, height];
+            let corner = Some(MarkerHit::Corner);
+            self.hits.add(area, Radii::default(), node, corner, around.flow, self.space);
+        }
     }
 
     /// The backgrounds and borders of blocks.
@@ -1230,7 +1254,10 @@ impl<'a> Painter<'a, '_> {
         self.part(parent, Pass::Inlines, |painter| {
             for child in painter.children(parent) {
                 match child.fragment.painted() {
-                    Painted::Block => painter.inlines(child),
+                    Painted::Block => {
+                        painter.inlines(child);
+                        painter.grip(child);
+                    }
                     Painted::Inline => {
                         painter.decorate(child);
                         painter.inlines(child);
@@ -1768,7 +1795,6 @@ impl<'a> Painter<'a, '_> {
             }
         } else if let Some(node) = hit {
             let radii = fragment.corner_radii();
-            use crate::hits::MarkerHit;
             let marker = if style.generated.is_marker_group {
                 Some(MarkerHit::Group(node))
             } else if style.generated.is_default_summary {

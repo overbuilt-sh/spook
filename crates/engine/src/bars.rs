@@ -2,6 +2,7 @@
 //! can be dragged: <https://drafts.csswg.org/css-scrollbars-1/>
 
 use crate::view::View;
+use crate::view::resizing::GRIP;
 use spook_css::Color;
 use spook_css::scroll::BarWidth;
 use spook_dom::NodeId;
@@ -101,7 +102,14 @@ impl Bar {
         }
         // Two of them do not share the corner.
         let corner = if range[1 - axis][1] > range[1 - axis][0] { REACH } else { GAP };
-        let track = [port[axis] + GAP, (port[axis + 2] - GAP - corner).max(0.0)];
+        // Nor do they cover the one that the box can be resized with.
+        let grip = if style.resizes() == [false; 2] { 0.0 } else { GRIP * style.scale };
+        let (before, after) = match (style.resizes_on_left(), axis) {
+            (false, _) => (GAP, corner.max(grip)),
+            (true, 0) => (GAP.max(grip), corner),
+            (true, _) => (GAP, corner),
+        };
+        let track = [port[axis] + before, (port[axis + 2] - before - after).max(0.0)];
         let size = port[axis + 2];
         let length = (track[1] * size / (size + most - least)).max(SHORTEST).min(track[1]);
         let share = (offset[axis] - least) / (most - least);

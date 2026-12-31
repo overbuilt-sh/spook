@@ -1658,6 +1658,16 @@ pub fn cancel_key(world: &World) -> Option<NodeId> {
     Some(held)
 }
 
+/// The user resizes an element with the mouse, which sets these properties in its
+/// `style` attribute: <https://drafts.csswg.org/css-ui/#resize>
+pub fn resized(vm: &mut Vm, world: &Rc<World>, node: NodeId, values: &[(String, String)]) {
+    world.task(vm, |cx| {
+        if let Ok(element) = cx.wrap(node) {
+            _ = crate::cssom::declaration::set_inline(cx, element, values);
+        }
+    });
+}
+
 fn is_button(cx: &Cx, node: NodeId) -> bool {
     cx.world.document.borrow().element(node).is_some_and(|e| {
         e.is_html("button")
