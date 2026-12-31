@@ -238,3 +238,12 @@ fn a_retained_list_or_cue_keeps_the_track_alive() {
     }
     assert!(page.world.document.borrow().loose_roots().count() <= 1);
 }
+
+#[test]
+fn cues_without_an_id_are_not_found_by_one() {
+    let mut page = Page::new("<video id=v></video>", &[]);
+    let script = "const t = v.addTextTrack('subtitles'), c = new VTTCue(0, 1, 'x'); t.addCue(c);
+        console.log(t.cues.getCueById('')); c.id = 'a';
+        console.log(t.cues.getCueById(''), t.cues.getCueById('a') === c)";
+    assert_eq!(page.run(script), "null\nnull true");
+}
