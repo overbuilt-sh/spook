@@ -421,6 +421,24 @@ fn observers_hear_each_step_of_joined_texts_and_of_children_that_replace_others(
 }
 
 #[test]
+fn only_html_and_svg_documents_take_a_title() {
+    let mut page = page("");
+    let log = page.run(
+        "const SVG = 'http://www.w3.org/2000/svg', HTML = 'http://www.w3.org/1999/xhtml';
+         const titles = (namespace, name, of) => {
+             const doc = document.implementation.createDocument(namespace, name, null), log = [];
+             if (of) doc.documentElement.append(doc.createElementNS(of, 'title'));
+             if (of) doc.documentElement.firstChild.textContent = 'old';
+             log.push(doc.title); doc.title = 'new'; log.push(doc.title, doc.documentElement.childNodes.length);
+             return log.join();
+         };
+         console.log([titles(SVG, 'svg'), titles(SVG, 'svg', SVG), titles(SVG, 'SVG'), titles(SVG, 'SVG', SVG),
+             titles(SVG, 'SVG', HTML), titles(null, 'foo'), titles(null, 'foo', HTML)].join(' '))",
+    );
+    assert_eq!(log, ",new,1 old,new,1 ,,0 ,,1 old,old,1 ,,0 old,old,1");
+}
+
+#[test]
 fn move_before_preserves_focus_and_dispatches_move_reactions() {
     let mut page = page("<div><input></div><section></section>");
     let log = page.run(

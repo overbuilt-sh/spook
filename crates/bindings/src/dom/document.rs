@@ -683,10 +683,15 @@ fn element_ns(cx: &mut Cx, namespace: Option<String>, name: &str) -> JsResult<El
     })
 }
 
+/// Whether an element makes its document an SVG image.
+fn is_svg_root(root: &Element) -> bool {
+    root.namespace == Namespace::Svg && root.name == "svg"
+}
+
 /// The element that holds the title: <https://html.spec.whatwg.org/multipage/dom.html#document.title>
 pub fn title_element(document: &Document, node: NodeId) -> Option<NodeId> {
     let root = root_element(document, node)?;
-    if document.element(root)?.namespace == Namespace::Svg {
+    if document.element(root).is_some_and(is_svg_root) {
         let is_title = |e: &Element| e.namespace == Namespace::Svg && e.name == "title";
         return document.children(root).find(|n| document.element(*n).is_some_and(is_title));
     }
@@ -707,8 +712,13 @@ fn set_title(cx: &mut Cx) -> JsResult {
     let (node, value) = (cx.this_node()?, cx.string(0)?);
     let (known, head, svg) = {
         let document = cx.world.document.borrow();
-        let svg = root_element(&document, node)
-            .filter(|r| document.element(*r).is_some_and(|e| e.namespace == Namespace::Svg));
+        let root = root_element(&document, node);
+        let svg = root.filter(|r| document.element(*r).is_some_and(is_svg_root));
+        let is_html = |r| document.element(r).is_some_and(|e| e.namespace == Namespace::Html);
+        // Others have no place for it.
+        if svg.is_none() && !root.is_some_and(is_html) {
+            return Ok(Value::Undefined);
+        }
         (title_element(&document, node), head(&document, node), svg)
     };
     let title = match (known, svg, head) {
