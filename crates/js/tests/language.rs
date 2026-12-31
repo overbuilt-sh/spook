@@ -34,7 +34,7 @@ fn bound_functions_put_their_arguments_first() {
             "function F(a, b) { this.s = a + b; this.t = new.target === F } const b = F.bind(null, 'x'); const o = new b('y'); [o.s, o.t, o instanceof b].join()",
             "xy,true,true",
         ),
-        ("[3, 1, 2].map(Math.max.bind(null, 2)).join()", "3,2,2"),
+        ("[3, 1, 2].map(x => Math.max.bind(null, 2)(x)).join()", "3,2,2"),
     ]);
 }
 

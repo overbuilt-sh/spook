@@ -444,7 +444,7 @@ fn arrays_are_searched_and_filled() {
         ),
         (
             "Array.from.call(function () { return Object.freeze([]) }, [1])",
-            "throws TypeError: Cannot add property 0, [object Array] is not extensible",
+            "throws TypeError: Cannot define property 0",
         ),
         ("[[1, [2, [3]]], 4].flat().length + ',' + [1, 2].flatMap(x => [x, [x]]).length", "3,4"),
         // The result can be changed by the callback.
