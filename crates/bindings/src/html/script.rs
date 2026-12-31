@@ -1420,6 +1420,8 @@ fn finish(cx: &mut Cx) {
     window.view.page_loaded();
     // Every browser tells the element around it before `pageshow`, unlike HTML.
     let stream = scripts.rewrites.get();
+    // Listeners may have stopped that just now.
+    let is_leaving = is_leaving && window.navigable.is_leaving();
     super::navigable::loaded(cx, &window.navigable, is_leaving);
     if window.is_closed.get() || window.document.get() != document || scripts.rewrites.get() != stream {
         return;

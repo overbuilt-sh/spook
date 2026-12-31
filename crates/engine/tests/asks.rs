@@ -268,6 +268,95 @@ fn files_are_saved_while_the_page_stays() {
 }
 
 #[test]
+fn pages_load_however_what_they_ask_of_their_frames_ends() {
+    const ATTACHED: &str =
+        "200 OK\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=a.html";
+    const REFUSED: &str = "200 OK\r\nContent-Type: text/html\r\nX-Frame-Options: DENY";
+    const HELPER: &str = "<form id=s target=f action=/text></form><script>
+        var send = () => s.submit(), write = () => parent.e.srcdoc = 'markup'</script>";
+    let url = serve(&[
+        ("/text", HTML, "text"),
+        ("/text?", HTML, "text"),
+        ("/helper", HTML, HELPER),
+        ("/nothing?", "204 None", ""),
+        ("/file?", ATTACHED, "file"),
+        ("/refused?", REFUSED, "refused"),
+        ("/nothing", "204 None", ""),
+        ("/file", ATTACHED, "file"),
+        ("/stops", HTML, "<script>location = '/text'; onload = () => stop()</script>"),
+        ("/stopped", HTML, "<script>location = '/text'; onload = () => setTimeout(stop)</script>"),
+        ("/stays", HTML, "<script>location = '/nothing'</script>"),
+        ("/saves", HTML, "<script>location = '/file'</script>"),
+        ("/submits", HTML, "<form action=/nothing></form><script>document.forms[0].submit()</script>"),
+    ]);
+    let starts = [
+        "s.submit()",
+        "s.action = '/nothing'; s.submit()",
+        "s.action = '/file'; s.submit()",
+        "s.action = '/refused'; s.submit()",
+        "s.action = '/missing'; s.submit()",
+        "s.action = 'http://127.0.0.1:1/'; s.submit()",
+        "s.action = `javascript:'text'`; s.submit()",
+        "s.action = 'javascript:void 0'; s.submit()",
+        "f.location = `javascript:'text'`",
+        "f.location = 'javascript:void 0'",
+        "f.location = 'javascript:throw 1'",
+        "f.location = 'javascript:stop()'",
+        "f.location = 'javascript:parent.e.remove()'",
+        "f.location = `javascript:location = '/nothing'`",
+        "f.location = `javascript:location = '/file'`",
+        "h.contentWindow.send?.()",
+        "h.contentWindow.write?.()",
+    ];
+    let ends = [
+        "",
+        "e.remove()",
+        "f.stop()",
+        "h.remove()",
+        "f.location = '/text'",
+        "f.location = '/nothing'",
+        "f.location = 'about:blank'",
+        "f.location = 'javascript:1'",
+        "e.srcdoc = 'other'",
+        "e.sandbox = ''; e.src = `javascript:'x'`",
+        "f.document.open(); f.document.close()",
+        "s.action = '/nothing'; s.submit()",
+    ];
+    let (mut page, _) = page(None);
+    let policies = ["", "frame-src 'none'", "form-action 'none'", "script-src 'nonce-a'"];
+    let mut check = |policy: &str, script: &str| {
+        // The script runs once the helper is there, while the page still loads.
+        let html = format!(
+            "<meta http-equiv=content-security-policy content=\"{policy}\"><iframe id=e name=f></iframe>
+             <form id=s target=f action=/text></form><iframe id=h src=/helper></iframe>
+             <script nonce=a>var count = 0, f = e.contentWindow; addEventListener('load', () => count++);
+             h.onload = () => {{ h.onload = null; {script} }}</script>"
+        );
+        page.load_html(&html, Some(url.clone()));
+        page.wait();
+        assert_eq!(page.evaluate("count + document.readyState").unwrap(), "1complete", "{policy} {script}");
+    };
+    for start in starts {
+        for end in ends {
+            check("", &format!("{start}; {end}"));
+        }
+        for policy in &policies[1..] {
+            check(policy, start);
+        }
+    }
+    // One that loads while it is about to leave tells the element once it stays.
+    for frame in ["stops", "stopped", "stays", "saves", "submits"] {
+        let html = format!(
+            "<script>var log = []; onload = () => log.push('page')</script>
+             <iframe src=/{frame} onload=\"log.push('frame')\"></iframe>"
+        );
+        page.load_html(&html, Some(url.clone()));
+        page.wait();
+        assert_eq!(page.evaluate("log.sort().join()").unwrap(), "frame,page", "{frame}");
+    }
+}
+
+#[test]
 fn frames_save_files_and_stay_as_they_are() {
     const ATTACHED: &str =
         "200 OK\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=a.html";
