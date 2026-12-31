@@ -931,6 +931,14 @@ fn backgrounds_can_be_cut_to_the_border() {
     let mut page =
         styled("color:transparent;border:10px solid #0000;background:border-area linear-gradient(red,red)");
     assert_eq!(pixel(&mut page, 60, 60), [255; 4]);
+    // These styles make some sides of a border darker, but not of what is cut.
+    let mut page = styled("color:transparent;border:10px inset #0000;background:border-area rgb(0,200,0)");
+    let shown = |[red, green, blue, _]: [u8; 4]| red < 3 && green > 197 && blue < 3;
+    assert!((0..100).any(|y| shown(pixel(&mut page, 60, y))));
+    assert!((0..100).all(|y| {
+        let [red, green, _, _] = pixel(&mut page, 60, y);
+        red > 2 || green > 197
+    }));
     for (script, value) in [
         ("getComputedStyle(t).backgroundOrigin", "border-box"),
         ("getComputedStyle(t).backgroundClip", "border-area"),
