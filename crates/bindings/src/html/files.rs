@@ -66,11 +66,16 @@ pub(super) fn is_multiple(document: &Document, node: NodeId) -> bool {
     document.element(node).is_some_and(|e| e.attr("multiple").is_some())
 }
 
-/// Puts files into a control, after the user chose them.
+/// Puts files into a control, after the user chose them. Without any, the user
+/// changed nothing, which many pages wait for to go on.
 pub fn give(vm: &mut Vm, world: &Rc<World>, node: NodeId, files: Vec<ChosenFile>) {
-    if is_control(&world.document.borrow(), node) {
-        world.task(vm, |cx| put(cx, node, files.into_iter().map(Blob::from).collect()));
+    if !is_control(&world.document.borrow(), node) {
+        return;
     }
+    world.task(vm, |cx| match files.is_empty() {
+        true => _ = events::fire_at(cx, node, "cancel", true, false),
+        false => put(cx, node, files.into_iter().map(Blob::from).collect()),
+    });
 }
 
 pub(super) fn put(cx: &mut Cx, node: NodeId, files: Vec<Blob>) {

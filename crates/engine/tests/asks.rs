@@ -206,6 +206,14 @@ fn chosen_files_are_read_and_sent() {
     .unwrap();
     page.wait();
     assert_eq!(page.title(), "input,change|2|b.txt|3|three|5|C:\\fakepath\\a.txt|2|true|2|true");
+    page.evaluate(
+        "log.length = 0; input.oncancel = event => log.push(event.type, event.bubbles, event.cancelable)",
+    )
+    .unwrap();
+    page.click(100.0, 20.0);
+    assert!(page.file_request().is_some());
+    page.give_files(Vec::new());
+    assert_eq!(page.evaluate("[log, input.files.length].join()").unwrap(), "cancel,true,false,2");
     // It takes them once.
     page.give_files(vec![file("c.txt", "")]);
     assert_eq!(page.evaluate("input.files.length").unwrap(), "2");

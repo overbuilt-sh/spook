@@ -191,7 +191,7 @@ pub enum Order {
         pane: PaneId,
         forward: bool,
     },
-    /// The files that the user chose for what the page asked last.
+    /// The files that the user chose for what the page asked last, if any.
     Files(TabId, Vec<ChosenFile>),
     /// The user drops files on a pane. The answer is [`News::WantsDropped`] or
     /// [`News::LeavesDropped`], or nothing if the page refuses them.

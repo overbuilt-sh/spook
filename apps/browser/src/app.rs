@@ -502,11 +502,11 @@ impl App {
             Box::pin(async { file.await.map(|file| vec![file]) })
         };
         let wait = move || {
-            if let Some(list) = platform::block_on(chosen) {
-                let paths: Vec<PathBuf> = list.iter().map(|file| file.path().to_owned()).collect();
-                // This only fails once the event loop is gone.
-                let _ = proxy.send_event(Wake::Files(tab, files::read(&paths)));
-            }
+            // Pages also hear that nothing was chosen.
+            let list = platform::block_on(chosen).unwrap_or_default();
+            let paths: Vec<PathBuf> = list.iter().map(|file| file.path().to_owned()).collect();
+            // This only fails once the event loop is gone.
+            let _ = proxy.send_event(Wake::Files(tab, files::read(&paths)));
         };
         if let Err(error) = std::thread::Builder::new().name("choose".into()).spawn(wait) {
             eprintln!("could not ask for files: {error}");
