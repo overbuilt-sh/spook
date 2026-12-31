@@ -434,20 +434,23 @@ impl Network {
                 }
             }
         }
+        let Some(report) = header else { return self.load_anew(request, done) };
         let is_kept = request.keepalive;
         let request = self.complete(request);
-        let loading = match header {
-            Some(report) => {
-                let prefix = image_prefix(&request, report);
-                self.outside.load_with_prefix(request, prefix, Box::new(done))
-            }
-            None => self.outside.load(request, Box::new(done)),
-        };
-        if is_kept {
-            loading.detach();
-            return None;
-        }
-        Some(loading)
+        let prefix = image_prefix(&request, report);
+        let loading = self.outside.load_with_prefix(request, prefix, Box::new(done));
+        keep(loading, is_kept)
+    }
+
+    /// The same as [`Self::load`], but never answers with what started early,
+    /// as that is only for the document that it started for.
+    pub fn load_anew(
+        &self,
+        request: Request,
+        done: impl FnOnce(Result<Response, Error>) + Send + 'static,
+    ) -> Option<Loading> {
+        let is_kept = request.keepalive;
+        keep(self.outside.load(self.complete(request), Box::new(done)), is_kept)
     }
 
     /// Loads something, blocking until it is complete.
@@ -615,6 +618,15 @@ impl Network {
             Connect::OnlyName => self.outside.prepare_name(url, place),
         }
     }
+}
+
+/// Has something go on by itself if it outlives the page.
+fn keep(loading: Loading, is_kept: bool) -> Option<Loading> {
+    if is_kept {
+        loading.detach();
+        return None;
+    }
+    Some(loading)
 }
 
 fn tell(loads: &Mutex<Vec<Load>>, load: Load) {

@@ -377,15 +377,16 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
             if let Some(name) = &download {
                 // What another site has is only a file if it says so.
                 let is_own = matches!(url.scheme(), "blob" | "data") || url.origin() == cx.window().origin;
-                let may = is_own && cx.window().sandbox.allows(Sandbox::DOWNLOADS);
-                let name = Some(name.clone()).filter(|name| !name.is_empty());
-                let mut request =
-                    Request::get(url.clone(), cx.world.info(cx.window().document.get()).client());
-                request.referrer_policy = policy;
-                if may && !navigation::may_download(cx, &url, name.as_deref(), reason) {
-                    return;
-                }
-                if may && cx.world.embedder.download(request, name) {
+                if is_own {
+                    let may = cx.window().sandbox.allows(Sandbox::DOWNLOADS);
+                    let name = Some(name.clone()).filter(|name| !name.is_empty());
+                    if may && navigation::may_download(cx, &url, name.as_deref(), reason) {
+                        let info = cx.world.info(cx.window().document.get());
+                        let mut request = Request::get(url, info.client());
+                        request.referrer_policy = policy;
+                        request.policies = Some(info.policies());
+                        cx.world.embedder.download(request, name);
+                    }
                     return;
                 }
             }

@@ -167,6 +167,25 @@ impl Vm {
         self.caller
     }
 
+    /// The realm of what the host runs, which can have called functions of other
+    /// realms since: <https://html.spec.whatwg.org/multipage/webappapis.html#entry>
+    pub fn entry_realm(&self) -> u32 {
+        // A job is of the function that it starts with.
+        let first = || {
+            let function = self.stack.get(self.frames.first()?.base.checked_sub(2)?)?.as_object()?;
+            self.realm_of(function.into())
+        };
+        self.entry.or_else(first).unwrap_or(self.caller)
+    }
+
+    /// Runs `f` as something that the host starts in a realm.
+    pub fn as_entry<T>(&mut self, realm: Option<u32>, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.entry, realm);
+        let result = f(self);
+        self.entry = outer;
+        result
+    }
+
     /// The running functions, innermost first, one per line.
     pub fn trace_stack(&self) -> String {
         self.stack_trace()

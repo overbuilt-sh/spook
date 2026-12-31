@@ -65,7 +65,7 @@ use spook_css::{
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
     join_sides, media_matches, side_names,
 };
-use spook_dom::{Document, Interaction, Namespace, NodeId};
+use spook_dom::{Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
@@ -267,6 +267,8 @@ pub struct View {
     transition: Cell<Option<Box<transition::Transition>>>,
     /// What the mouse drags, if this is the view of the whole window.
     dragged: RefCell<Option<dragged::Dragged>>,
+    /// And where that would land if it is text.
+    drop_caret: Cell<Option<Point>>,
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
@@ -507,6 +509,7 @@ impl View {
             drawing: RefCell::default(),
             transition: Cell::default(),
             dragged: RefCell::default(),
+            drop_caret: Cell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
             unit_fonts: RefCell::default(),
@@ -2001,9 +2004,29 @@ impl View {
         }
     }
 
-    /// The topmost element at a point of the viewport that has a box there.
+    /// The topmost element at a point of the viewport. This can be a part of an
+    /// image, which has no box.
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
+        let (node, point) = self.hit_in(x, y)?;
+        self.area_at(node, point).or(Some(node))
+    }
+
+    /// The topmost element at a point of the viewport that has a box there.
+    pub fn hit_box(&self, x: f32, y: f32) -> Option<NodeId> {
         self.hit_in(x, y).map(|(node, _)| node)
+    }
+
+    /// The `<area>` at a point in the box of an image.
+    fn area_at(&self, image: NodeId, [x, y]: [f32; 2]) -> Option<NodeId> {
+        self.document.borrow().map_of(image)?;
+        let place = self.laid().place(&self.document.borrow(), image)?;
+        let style = self.styles.borrow().map().get(&image).cloned()?;
+        let ([left, top], size) = content_box(&place, &style);
+        let zoom = f64::from(style.whole_zoom());
+        let point = [x - left, y - top].map(|length| f64::from(length) / zoom);
+        let size = size.map(|length| f64::from(length) / zoom);
+        let document = self.document.borrow();
+        document.area_at(image, point, size).filter(|area| !document.is_inert(*area))
     }
 
     /// The same, and where the point is in that box, before any transforms.
@@ -2019,14 +2042,14 @@ impl View {
     /// boxes in a row, like those of its text, counts once for these.
     fn hit_all(&self, x: f32, y: f32) -> Vec<NodeId> {
         let all = RefCell::new(Vec::new());
-        self.find_at(x, y, |(node, ..)| {
-            let mut all = all.borrow_mut();
-            if all.last() != Some(&node) {
-                all.push(node);
-            }
+        self.find_at(x, y, |(node, point, _)| {
+            all.borrow_mut().push((node, point));
             None::<()>
         });
-        all.into_inner()
+        let with_area = |(node, point)| self.area_at(node, point).into_iter().chain([node]);
+        let mut all: Vec<_> = all.into_inner().into_iter().flat_map(with_area).collect();
+        all.dedup();
+        all
     }
 
     /// Goes through what is at a point, from the top down, until something is
@@ -2151,7 +2174,7 @@ impl View {
         let is_link = || {
             std::iter::once(node)
                 .chain(document.ancestors(node))
-                .any(|n| document.element(n).is_some_and(|e| e.name == "a" && e.link().is_some()))
+                .any(|n| document.element(n).is_some_and(leads_somewhere))
         };
         match cursor {
             MouseCursor::Auto if is_link() => MouseCursor::Pointer,
@@ -3399,6 +3422,11 @@ impl View {
     }
 }
 
+/// Whether an element is a link, as all of HTML and SVG have them.
+pub(crate) fn leads_somewhere(element: &Element) -> bool {
+    (element.name == "a" || element.is_html("area")) && element.link().is_some()
+}
+
 /// The corner of the content box of an element in its border box, and its size.
 fn content_box(place: &Placed, style: &ComputedStyle) -> ([f32; 2], [f32; 2]) {
     let padding = &style.padding;
@@ -3493,6 +3521,19 @@ impl Loader for Background {
 }
 
 impl View {
+    /// What passes the answer to a request of a script on to the page.
+    fn answers_to(
+        &self,
+        id: u64,
+    ) -> impl FnOnce(Result<Response, spook_net::Error>) + Send + 'static + use<> {
+        let (sender, signal) = (self.sender.clone(), self.signal.clone());
+        move |result| {
+            if sender.send((id, result.map_err(|error| error.to_string()))).is_ok() {
+                signal.wake();
+            }
+        }
+    }
+
     /// Lets other pages reach the scripts of this one.
     pub fn share_post(&self, post: &Arc<Post>) {
         let mut posts = self.session.posts.borrow_mut();
@@ -3518,13 +3559,10 @@ impl Embedder for View {
         }
     }
 
+    /// This is also for the frames of the page, which must not get what was
+    /// asked for ahead of the page itself.
     fn request(&self, id: u64, request: Request) {
-        let (sender, signal) = (self.sender.clone(), self.signal.clone());
-        let loading = self.network.load(request, move |result| {
-            if sender.send((id, result.map_err(|error| error.to_string()))).is_ok() {
-                signal.wake();
-            }
-        });
+        let loading = self.network.load_anew(request, self.answers_to(id));
         if let Some(loading) = loading {
             self.requests.borrow_mut().insert(id, loading);
         }
@@ -3534,7 +3572,10 @@ impl Embedder for View {
         if !self.network.has_early(&request) {
             return Some(request);
         }
-        self.request(id, request);
+        let loading = self.network.load(request, self.answers_to(id));
+        if let Some(loading) = loading {
+            self.requests.borrow_mut().insert(id, loading);
+        }
         None
     }
 
@@ -3862,12 +3903,12 @@ impl Embedder for View {
         self.signal.wake();
     }
 
-    fn download(&self, request: Request, name: Option<String>) -> bool {
-        let saves_files = self.tabs.asks.saves_files.get();
-        if saves_files {
-            self.tabs.asks.download(request, name, self.network.clone(), self.signal.clone());
-        }
-        saves_files
+    fn download(&self, request: Request, name: Option<String>) {
+        self.tabs.asks.download(request, name, self.network.clone(), self.signal.clone());
+    }
+
+    fn save(&self, response: Response) {
+        self.tabs.asks.save(response, &self.signal);
     }
 
     fn scroll_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
@@ -4217,6 +4258,10 @@ impl Embedder for View {
 
     fn move_dragged(&self, to: Option<[f64; 2]>) {
         self.drag_to(to);
+    }
+
+    fn show_drop_caret(&self, at: Option<Point>) {
+        self.set_drop_caret(at);
     }
 
     fn number_step_at(&self, node: NodeId, x: f64, y: f64) -> Option<bool> {

@@ -169,7 +169,7 @@ impl Page {
 
     fn picture_at(&self, x: f32, y: f32) -> Option<Url> {
         let (view, x, y) = self.shown.view.view_at(x, y);
-        let node = view.hit(x, y)?;
+        let node = view.hit_box(x, y)?;
         let plain = {
             let document = view.document.borrow();
             let element = document.element(node).filter(|element| element.is_html("img"))?;

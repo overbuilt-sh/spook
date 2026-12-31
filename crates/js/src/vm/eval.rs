@@ -65,7 +65,7 @@ impl Vm {
             // Keeps the code's names and constants alive.
             let function = vm.bare_closure(Rc::clone(&code), None);
             vm.declare_globals(&code, false)?;
-            vm.call(function, this, &[])
+            vm.as_entry(Some(vm.realm), |vm| vm.call(function, this, &[]))
         })
     }
 
@@ -208,13 +208,13 @@ impl Vm {
     }
 
     /// Throws a `SyntaxError` unless the text can be the body of a function.
-    pub fn check_function(&mut self, parameters: &str, body: &str) -> JsResult<()> {
+    pub fn check_function(&mut self, parameters: &str, body: &str, name: &str, place: Place) -> JsResult<()> {
         self.enter(|vm| {
             let text = format!("function anonymous({parameters}\n) {{\n{body}\n}}");
             match parse_function(&text, ParseOptions::new(Goal::Script, vm.native_stack)) {
                 Ok(_) => Ok(()),
                 Err(error) => {
-                    let source = Rc::new(Source::new("anonymous", text.as_str(), None));
+                    let source = Rc::new(Source::new(name, text.as_str(), None).at(place));
                     vm.throw_syntax(&error, &source)
                 }
             }

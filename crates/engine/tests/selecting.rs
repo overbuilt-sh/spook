@@ -1,6 +1,7 @@
 //! Selecting text in pages with the mouse and the keyboard, and copying it.
 
 use spook_engine::{Key, Modifiers, MouseCursor, Page};
+use std::time::Duration;
 
 const WIDTH: u32 = 400;
 const HEIGHT: u32 = 300;
@@ -892,4 +893,86 @@ fn what_is_dragged_shows_at_the_mouse() {
     assert_ne!(pixel(&mut page, 220, 155), WHITE);
     assert_eq!(pixel(&mut page, 230, 155), WHITE);
     page.mouse_released(205.0, 155.0, 0, none);
+}
+
+#[test]
+fn a_caret_shows_where_dropped_text_will_land() {
+    let mut page = load(
+        "<div id=a draggable=true style='height:30px'></div>\
+         <input id=field value='      ' style='display:block;border:0;width:200px;font:inherit;caret-color:#f00'>\
+         <div id=editor contenteditable style='white-space:pre;caret-color:#00f'>      </div>\
+         <input readonly value='      ' style='display:block;border:0;width:200px;font:inherit;caret-color:#f00'>\
+         <script>a.ondragstart = e => {
+             e.dataTransfer.setData('text', 'new'); e.dataTransfer.setDragImage(new Image, 0, 0) }</script>",
+    );
+    let none = Modifiers::default();
+    let before = drawn(&mut page);
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    page.mouse_pressed(5.0, 5.0, 0, none);
+    page.mouse_moved(15.0, 5.0, none);
+    assert!(drawn(&mut page) == before);
+    page.mouse_moved(26.0, 45.0, none);
+    assert!(page.needs_drawing());
+    assert_eq!(pixel(&mut page, 24, 45), red);
+    assert_eq!(pixel(&mut page, 36, 45), WHITE);
+    page.mouse_moved(38.0, 45.0, none);
+    assert_eq!([24, 36].map(|x| pixel(&mut page, x, 45)), [WHITE, red]);
+    page.mouse_moved(26.0, 75.0, none);
+    assert_eq!([pixel(&mut page, 36, 45), pixel(&mut page, 24, 75)], [WHITE, blue]);
+    // Not where nobody can write, nor where the page takes it.
+    page.mouse_moved(26.0, 105.0, none);
+    assert!(drawn(&mut page) == before);
+    page.evaluate("editor.ondragover = e => e.preventDefault()").unwrap();
+    page.mouse_moved(26.0, 75.0, none);
+    assert!(drawn(&mut page) == before);
+    // It goes away with what is dragged.
+    page.mouse_moved(26.0, 45.0, none);
+    assert_eq!(pixel(&mut page, 24, 45), red);
+    page.key_pressed(&Key { key: "Escape".into(), ..Key::default() });
+    assert!(drawn(&mut page) == before);
+    page.mouse_released(26.0, 45.0, 0, none);
+}
+
+#[test]
+fn drags_go_on_and_scroll_near_edges_while_the_mouse_rests() {
+    let mut page = load(
+        "<div id=a draggable=true style='width:40px;height:30px'></div>\
+         <div id=box style='width:200px;height:100px;overflow:auto'><p style='height:1000px'></p></div>\
+         <p style='height:2000px'></p>\
+         <script>let overs = 0, drags = 0, ends = 0; ondragover = () => overs++; ondrag = () => drags++;
+         ondragend = () => ends++; const state = () => [scrollY > 0, box.scrollTop > 0].join()</script>",
+    );
+    let none = Modifiers::default();
+    let count = |page: &mut Page, script: &str| page.evaluate(script).unwrap().parse::<u32>().unwrap();
+    let rest = |page: &mut Page| page.run_until(Duration::from_millis(600), &mut |_| false);
+    let hold = |page: &mut Page, x: f32, y: f32| {
+        page.evaluate("scrollTo(0, 0); box.scrollTop = 0; overs = drags = 0").unwrap();
+        page.mouse_pressed(5.0, 5.0, 0, none);
+        page.mouse_moved(15.0, 5.0, none);
+        page.mouse_moved(x, y, none);
+        rest(page);
+    };
+    // Away from edges, only the page hears of it.
+    hold(&mut page, 100.0, 80.0);
+    assert!(count(&mut page, "overs") > 4 && count(&mut page, "drags") > 4);
+    assert_eq!(page.evaluate("state()").as_deref(), Ok("false,false"));
+    assert!(!page.is_at_rest());
+    page.mouse_released(100.0, 80.0, 0, none);
+    // Then it sleeps again.
+    page.run_until(Duration::from_secs(5), &mut |page| page.is_at_rest());
+    assert!(page.is_at_rest());
+    let overs = count(&mut page, "overs");
+    rest(&mut page);
+    assert_eq!([count(&mut page, "overs"), count(&mut page, "ends")], [overs, 1]);
+    // The box that the mouse is in, and otherwise the page.
+    hold(&mut page, 100.0, 125.0);
+    assert_eq!(page.evaluate("state()").as_deref(), Ok("false,true"));
+    page.key_pressed(&Key { key: "Escape".into(), ..Key::default() });
+    page.mouse_released(100.0, 125.0, 0, none);
+    hold(&mut page, 300.0, 295.0);
+    assert_eq!(page.evaluate("state()").as_deref(), Ok("true,false"));
+    page.mouse_released(300.0, 295.0, 0, none);
+    let scrolled = page.evaluate("scrollY").unwrap();
+    rest(&mut page);
+    assert_eq!(page.evaluate("scrollY"), Ok(scrolled));
 }

@@ -29,7 +29,7 @@ use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
 use spook_net::policies::isolation::{self, Opener};
 use spook_net::policies::{Cause, Inline, Sandbox};
-use spook_net::{Control, Load, Navigated, files};
+use spook_net::{Control, Files, Load, Navigated, files};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -63,7 +63,7 @@ pub struct Navigable {
     /// go to, so that one that it goes on to by itself still may, once.
     carries_text: Cell<bool>,
     /// A submission that is about to start, and its form.
-    planned: Cell<Option<(u64, NodeId)>>,
+    planned: Cell<Option<Plan>>,
     /// Whether a form navigates it right now, in a task of its own. What needs
     /// no server is there at the end of that.
     is_due: Cell<bool>,
@@ -128,6 +128,15 @@ impl Trip {
     }
 }
 
+/// What a form does soon.
+#[derive(Clone, Copy, PartialEq)]
+struct Plan {
+    id: u64,
+    form: NodeId,
+    /// The document that is there until then. Without it, nothing happens.
+    leaves: Option<NodeId>,
+}
+
 impl Navigable {
     /// Has the document go to text that its address names now once it is loaded.
     pub fn wait_for_text(&self, directives: String) {
@@ -142,6 +151,12 @@ impl Navigable {
     /// The same, also if a link or form was used that only does so in a task.
     pub fn is_going(&self) -> bool {
         self.is_leaving() || self.planned.get().is_some()
+    }
+
+    /// Whether a form is about to take the place of a document. That is not loaded
+    /// before, or it would seem as if it were what was asked for.
+    pub fn is_about_to_leave(&self, document: NodeId) -> bool {
+        self.planned.get().is_some_and(|plan| plan.leaves == Some(document))
     }
 
     pub fn new(
@@ -770,23 +785,27 @@ pub fn plan(
     if replaces {
         forget_plans(cx, form);
     }
-    let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
+    let (target, source) = (navigable.window(), cx.window());
+    let leaves = target.as_ref().map(|window| window.document.get());
+    let plan = Some(Plan { id: cx.world.next_id(), form, leaves });
     navigable.planned.set(plan);
     forget_lazy(cx, &navigable);
     // The document with the form may be gone until then.
-    cx.world.queue_for(navigable.clone().window().as_ref(), values, move |cx, _| {
+    cx.world.queue_for(target.as_ref(), values, move |cx, _| {
         if navigable.planned.get() == plan {
             navigable.planned.set(None);
             let was_planned = navigable.is_due.replace(true);
             cx.in_realm(source.realm, |cx| navigate(cx, &navigable));
             navigable.is_due.set(was_planned);
         }
+        // The document that is there may have waited for this.
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
     });
 }
 
 fn forget_plans(cx: &Cx, form: NodeId) {
     for navigable in cx.world.navigables.borrow().iter() {
-        if navigable.planned.get().is_some_and(|(_, of)| of == form) {
+        if navigable.planned.get().is_some_and(|plan| plan.form == form) {
             navigable.planned.set(None);
         }
     }
@@ -1206,6 +1225,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         }
     }
     let own = cx.world.info(source.document.get()).policies();
+    let may_save = [&source, &target].iter().all(|window| window.sandbox.allows(Sandbox::DOWNLOADS));
     request.mode = Mode::Navigate;
     request.is_by_user = source.user.is_active();
     request.replaces = target.services.client.get().cloned();
@@ -1228,6 +1248,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         target.view.navigate(Navigation::To { request, replace, own: trip.own, text });
         return;
     }
+    request.files = Files::Unshown;
     // Those that traverse were asked before.
     if !matches!(kind, Kind::Traverse(_)) && !window::may_leave(cx, navigable) || navigable.is_closed.get() {
         return;
@@ -1333,6 +1354,12 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             let mut response = match result {
                 // Nothing to show, so what is there stays.
                 Ok(response) if matches!(response.status, 204 | 205) => return,
+                Ok(response) if files::is_attached(&response) => {
+                    if may_save {
+                        cx.world.embedder.save(response);
+                    }
+                    return;
+                }
                 Ok(response) => response,
                 Err(_) => return fail(cx, &navigable),
             };
@@ -1794,10 +1821,11 @@ pub fn open(cx: &mut Cx) -> JsResult {
     if cx.world.leaving.get() > 0 {
         return Ok(Value::Null);
     }
+    let source = cx.entry();
     let url = if address.is_empty() {
         None
     } else {
-        match cx.world.resolve(cx.window().document.get(), &address) {
+        match cx.world.resolve(source.document.get(), &address) {
             Some(url) => Some(url),
             None => return cx.throw("SyntaxError", &format!("'{address}' is not a valid address")),
         }
@@ -1827,12 +1855,8 @@ pub fn open(cx: &mut Cx) -> JsResult {
     match url {
         Some(url) if !(is_new && is_blank(&url)) => {
             let policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
-            navigate_with(
-                cx,
-                &target,
-                url,
-                Trip { referrer_policy: policy, finds_text: is_by_user, ..Trip::new(is_new) },
-            );
+            let trip = Trip { referrer_policy: policy, finds_text: is_by_user, ..Trip::new(is_new) };
+            cx.in_realm(source.realm, |cx| navigate_with(cx, &target, url, trip));
         }
         _ => {}
     }

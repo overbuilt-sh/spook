@@ -142,15 +142,9 @@ fn is_in_visible_map(cx: &Cx, node: NodeId) -> bool {
         if !document.element(node).is_some_and(|e| e.is_html("area")) {
             return false;
         }
-        let mut around = document.ancestors(node).filter_map(|n| document.element(n));
-        let Some(name) = around.find(|e| e.is_html("map")).and_then(|map| map.attr("name")) else {
-            return false;
-        };
-        let uses = |image: &NodeId| {
-            let image = document.element(*image).filter(|e| e.is_html("img"));
-            let address = image.and_then(|image| image.attr("usemap"));
-            address.and_then(|address| address.split_once('#')).is_some_and(|(_, wanted)| wanted == name)
-        };
+        let is_map = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("map"));
+        let Some(map) = document.ancestors(node).find(is_map) else { return false };
+        let uses = |image: &NodeId| document.map_of(*image) == Some(map);
         document.descendants(document.root_of(node)).filter(uses).collect()
     };
     images.into_iter().any(|image| is_visible(cx, image))

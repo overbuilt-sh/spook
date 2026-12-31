@@ -310,7 +310,9 @@ impl Vm {
                 vm.keep(value);
             }
             let error = vm.graph_state(graph.module, Phase::Evaluation).error;
-            vm.finish_import(graph.module, Phase::Evaluation, capability, error)?;
+            vm.as_entry(Some(vm.realm), |vm| {
+                vm.finish_import(graph.module, Phase::Evaluation, capability, error)
+            })?;
             vm.to_object(capability.promise)
         })
     }

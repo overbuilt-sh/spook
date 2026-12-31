@@ -277,6 +277,19 @@ pub fn lines(document: &Document, fragment: &Fragment, fonts: &Fonts) -> Option<
     Some(control.runs.iter().map(line).collect())
 }
 
+/// Where a caret at some place in a control's value would be, from the corner of
+/// its border box.
+pub fn caret_at(document: &Document, fragment: &Fragment, fonts: &Fonts, offset: u32) -> Option<Area> {
+    let node = fragment.node?;
+    let (value, _, end) = selection(document, node)?;
+    let control = Control::new(document, fonts, fragment, node)?;
+    let shown = |at: usize| shown_offset(document, node, &value, at).min(control.text.len());
+    let is_focused = document.interaction().focused == Some(node);
+    let shift = if is_focused { control.shift(shown(end)) } else { [0.0; 2] };
+    let [x, y, height] = control.caret(shown(byte(&value, offset)));
+    Some([x - shift[0], y - shift[1], 1.0, height])
+}
+
 /// The place in a control's value, in UTF-16 units, that is nearest to a point
 /// given from the corner of its border box.
 pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]: [f32; 2]) -> Option<u32> {

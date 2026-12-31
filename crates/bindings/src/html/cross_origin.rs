@@ -202,7 +202,7 @@ fn location(cx: &mut Cx, navigable: &Rc<Navigable>) -> Value {
 
 fn go(cx: &mut Cx, navigable: &Rc<Navigable>, address: Value, replace: bool) -> JsResult<()> {
     let address = cx.text(address)?;
-    let Some(url) = cx.world.resolve(cx.window().document.get(), &address) else {
+    let Some(url) = cx.world.resolve(cx.entry().document.get(), &address) else {
         return cx.throw("SyntaxError", &format!("'{address}' is not a valid address"));
     };
     navigable::navigate_or_throw(cx, navigable, url, replace)

@@ -165,6 +165,8 @@ pub struct Vm {
     pub(crate) realm: u32,
     /// The realm that called the native function that is running.
     pub(crate) caller: u32,
+    /// The realm of the script or callback that the host runs, if it is no job.
+    pub(crate) entry: Option<u32>,
     /// Realms that the host comes back to.
     pub(crate) outer_realms: Vec<u32>,
     pub(crate) jobs: VecDeque<(Job, Option<ObjectId>)>,
@@ -228,6 +230,7 @@ impl Vm {
             realms: Vec::new(),
             realm: 0,
             caller: 0,
+            entry: None,
             outer_realms: Vec::new(),
             jobs: VecDeque::new(),
             job_contexts: Vec::new(),

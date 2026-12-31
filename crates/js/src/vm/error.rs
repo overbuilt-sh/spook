@@ -118,6 +118,11 @@ impl Vm {
         Some((code.source.label().to_owned(), line, column))
     }
 
+    /// Forgets where the last exception came from.
+    pub fn forget_thrown(&mut self) {
+        (self.was_muted, self.thrown_at) = (false, None);
+    }
+
     /// The file, line and column of the script that runs, if any.
     pub fn position(&self) -> Option<(String, u32, u32)> {
         let frame = self.frames.last()?;

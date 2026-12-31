@@ -278,6 +278,40 @@ fn errors_reach_the_window() {
 }
 
 #[test]
+fn errors_in_handlers_and_timers_are_from_the_document() {
+    let markup = "<base href=/elsewhere/><p onclick='{'></p><p onclick='nothing;'></p><script>
+        onerror = (message, file, line, column) => {
+            console.log(message.split(':')[0], file === location.href, line > 0, column > 0);
+            return true;
+        };
+        document.querySelectorAll('p').forEach(p => p.dispatchEvent(new Event('click')));
+        setTimeout('{');
+        setTimeout('nothing;')</script>";
+    let expected = ["SyntaxError", "ReferenceError", "SyntaxError", "ReferenceError"];
+    let expected = expected.map(|name| format!("Uncaught {name} true true true"));
+    assert_eq!(output(markup, &[]), expected.join("\n"));
+}
+
+#[test]
+fn errors_that_scripts_report_are_from_where_they_do() {
+    let markup = "<iframe></iframe><script src=a.js></script>";
+    let script = "
+        const tell = name => e => {
+            console.log(name, e.message, e.filename.slice(-4), e.lineno, e.colno > 0, e.error);
+            e.preventDefault();
+        };
+        addEventListener('error', tell('page'));
+        frames[0].addEventListener('error', tell('frame'));
+        try { (() => { throw 1 })() } catch {}
+        reportError(2);
+        reportError(undefined);
+        reportError.call(frames[0], 3);";
+    let expected = "page Uncaught 2 a.js 9 true 2\npage Uncaught undefined a.js 10 true undefined\n\
+                    frame Uncaught 3 a.js 11 true 3";
+    assert_eq!(output(markup, &[("a.js", script)]), expected);
+}
+
+#[test]
 fn tasks_and_microtasks_take_turns() {
     let markup = "<script>
         const { port1, port2 } = new MessageChannel();

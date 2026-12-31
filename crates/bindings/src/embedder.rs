@@ -700,11 +700,11 @@ pub trait Embedder {
     /// Has the user choose files for a control.
     fn choose_files(&self, _: FileRequest) {}
 
-    /// Saves something as a file, maybe with a name for it. Returns whether that
-    /// is possible.
-    fn download(&self, _: Request, _name: Option<String>) -> bool {
-        false
-    }
+    /// Loads something and saves it as a file, maybe with a name for it.
+    fn download(&self, _: Request, _name: Option<String>) {}
+
+    /// Saves what came instead of a document as a file.
+    fn save(&self, _: Response) {}
 
     /// Reveals an element that gets the focus by scrolling. Unlike what
     /// <https://html.spec.whatwg.org/multipage/interaction.html#dom-focus> says,
@@ -1021,6 +1021,10 @@ pub trait Embedder {
 
     /// Shows this picture where the mouse is, or not anymore.
     fn move_dragged(&self, _to: Option<[f64; 2]>) {}
+
+    /// Shows a caret where dropped text would land, or none anymore. In a control
+    /// that is how far in its text.
+    fn show_drop_caret(&self, _at: Option<Point>) {}
 
     /// True for the upper half of a native number stepper, false for the lower.
     fn number_step_at(&self, _node: NodeId, _x: f64, _y: f64) -> Option<bool> {

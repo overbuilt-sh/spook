@@ -1079,7 +1079,7 @@ impl View {
     pub fn text_place(&self, x: f32, y: f32) -> Option<TextPlace> {
         let Viewport { width, height, .. } = self.current_viewport();
         let (x, y) = (x.clamp(0.0, (width - 1.0).max(0.0)), y.clamp(0.0, (height - 1.0).max(0.0)));
-        let hit = self.hit(x, y);
+        let hit = self.hit_box(x, y);
         if let Some(place) = hit.and_then(|node| self.svg_text_place(node, [x, y])) {
             return Some(place);
         }

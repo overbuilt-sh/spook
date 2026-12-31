@@ -233,7 +233,7 @@ impl Vm {
             self.safe_point()?;
         }
         let Some((job, context)) = self.jobs.pop_front() else { return Ok(()) };
-        self.with_job_context(context, |vm| vm.perform_job(job))
+        self.with_job_context(context, |vm| vm.as_entry(None, |vm| vm.perform_job(job)))
     }
 
     fn perform_job(&mut self, job: Job) -> JsResult<()> {

@@ -1,7 +1,7 @@
 //! Grid lanes: <https://drafts.csswg.org/css-grid-3/>.
 
 use super::areas::{GridLines, placeholders};
-use super::baselines::{reach_down, shims};
+use super::baselines::{Reaches, reach_down, shims};
 use super::{Grid, Item, Lanes};
 use crate::Rect;
 use crate::block::{Contents, Intrinsic, Layout, Sizing, Space};
@@ -501,7 +501,7 @@ impl Layout<'_> {
                 ..own.clone()
             });
             let items: Vec<Item> = bound.collect();
-            let shims = shims(&items, axis, |index, baseline| {
+            let shims = shims(&items, axis, &mut Reaches::default(), |index, baseline| {
                 let (_, _, width, size, at) = &aligned[index];
                 if across {
                     let at = at[usize::from(baseline.last)];

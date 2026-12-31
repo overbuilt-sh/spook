@@ -437,10 +437,10 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
     }
     check_stream(cx, node)?;
     if let Some(window) = cx.world.window_for(node) {
-        let caller = cx.world.window_in(cx.vm.caller_realm());
-        let Some(writer) = caller.filter(|caller| caller.origin == window.origin) else {
+        let writer = cx.entry();
+        if writer.origin != window.origin {
             return cx.throw("SecurityError", "The document has another origin");
-        };
+        }
         if !window.scripts.is_nested() && !window.scripts.aborted.get() {
             open(cx, node, &writer);
         }
@@ -605,10 +605,10 @@ pub fn document_write(cx: &mut Cx, line: bool) -> JsResult {
         feed_unseen(cx, node, |parser| parser.write(&text));
         return Ok(Value::Undefined);
     };
-    let caller = cx.world.window_in(cx.vm.caller_realm());
-    let Some(writer) = caller.filter(|caller| caller.origin == window.origin) else {
+    let writer = cx.entry();
+    if writer.origin != window.origin {
         return cx.throw("SecurityError", "The document has another origin");
-    };
+    }
     cx.in_realm(window.realm, |cx| {
         if !script::write(cx, &text)
             && !window.scripts.is_nested()

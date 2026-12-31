@@ -614,6 +614,15 @@ fn decode(response: &Response, fallback: Encoding) -> String {
     spook_encoding::decode(&response.body, declared.unwrap_or(fallback))
 }
 
+/// The name and place of code that is only text in the document of the current
+/// window, such as that of handlers. Errors say that they are from the document.
+pub fn place_of_text(cx: &Cx) -> (String, Place) {
+    let info = cx.world.info(cx.window().document.get());
+    let name = info.url.borrow().to_string();
+    // What it imports is relative to the base of the document by then.
+    (name, Place { base: Some(String::new()), ..Place::default() })
+}
+
 /// <https://html.spec.whatwg.org/multipage/scripting.html#execute-the-script-element>
 fn run(cx: &mut Cx, script: &Script) {
     let (text, address) = match &*script.source.borrow() {
@@ -1374,7 +1383,8 @@ fn finish(cx: &mut Cx) {
         || !scripts.unordered.borrow().is_empty()
         || window.loads.delay_load()
         || world.players.delay_load(window.realm)
-        || world.has_loading_children(&window.navigable);
+        || world.has_loading_children(&window.navigable)
+        || window.navigable.is_about_to_leave(document);
     if blocked || window.is_closed.get() {
         return;
     }

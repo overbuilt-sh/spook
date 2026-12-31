@@ -248,10 +248,11 @@ pub fn is_reload_put_off(cx: &Cx, window: &Window) -> bool {
     frame.is_some_and(|frame| super::loads::is_frame_waiting(cx, frame))
 }
 
-/// Goes to an address relative to the document of the script that asks.
+/// Goes to an address relative to the document whose script led to this, for the
+/// one that asks.
 pub fn go(cx: &mut Cx, window: &Window, address: &str, replace: bool) -> JsResult {
     let source = cx.world.window_of(cx.vm.caller_realm());
-    let Some(url) = cx.world.resolve(source.document.get(), address) else {
+    let Some(url) = cx.world.resolve(cx.entry().document.get(), address) else {
         return cx.throw("SyntaxError", &format!("'{address}' is not a valid address"));
     };
     let navigable = window.navigable.clone();

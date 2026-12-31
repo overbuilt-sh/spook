@@ -485,6 +485,39 @@ fn nested_open_during_entry_change_supersedes_the_parent_write() {
 }
 
 #[test]
+fn addresses_are_relative_to_the_page_whose_script_started() {
+    let says =
+        "<script>parent.console.log(name, location.pathname, new URL(document.referrer).pathname)</script>";
+    let mut page = Page::new(
+        "<iframe id=a src=in/a.html></iframe><iframe name=b></iframe><iframe name=c></iframe>",
+        &[
+            (
+                "in/a.html",
+                "<script>go = w => { w.location = 'x.html' }; again = () => { document.open() }</script>",
+            ),
+            ("x.html", says),
+            ("in/x.html", says),
+        ],
+    );
+    let inner = "/dir/in/a.html";
+    assert_eq!(page.run("a.contentWindow.go(b)"), format!("b /dir/x.html {inner}"));
+    // One that opens it for another counts as the one that it comes from as well.
+    assert_eq!(page.run("a.contentWindow.open('x.html', 'c'); 0"), "c /dir/x.html /dir/page.html");
+    assert_eq!(
+        page.run("Promise.resolve().then(() => a.contentWindow.go(b)); 0"),
+        format!("b /dir/x.html {inner}")
+    );
+    // These start with a function of the frame.
+    assert_eq!(
+        page.run("Promise.resolve(b).then(a.contentWindow.go); 0"),
+        format!("b /dir/in/x.html {inner}")
+    );
+    assert_eq!(page.run("setTimeout(a.contentWindow.go, 0, c); 0"), format!("c /dir/in/x.html {inner}"));
+    page.run("a.contentWindow.again(); a.contentDocument.close()");
+    assert_eq!(page.eval("a.contentDocument.URL === document.URL"), "true");
+}
+
+#[test]
 fn documents_that_are_opened_take_the_address_of_who_did_it() {
     let mut page = Page::new(LOG, &[]);
     let source = "location.hash = 'x'; const f = document.body.appendChild(document.createElement('iframe'));
@@ -956,6 +989,36 @@ fn a_form_can_go_to_several_windows_unless_its_submit_event_replaces_that() {
          f.requestSubmit(document.querySelector('button'));",
     );
     assert_eq!(page.eval("seen.join()"), "two");
+}
+
+#[test]
+fn frames_that_submit_a_form_at_once_are_not_loaded_before() {
+    let mut page = Page::new(
+        LOG,
+        &[
+            (
+                "goes.html",
+                "<title>goes</title><form method=post action=next.html></form><script>document.forms[0].submit()</script>",
+            ),
+            (
+                "clicks.html",
+                "<title>clicks</title><form method=post action=next.html><button></button></form>
+                <script>document.querySelector('button').click()</script>",
+            ),
+            (
+                "stays.html",
+                "<title>stays</title><form method=post action=next.html></form><script>
+                navigation.onnavigate = e => e.preventDefault(); document.forms[0].submit()</script>",
+            ),
+            ("next.html", "<title>next</title>"),
+        ],
+    );
+    page.run("var before = history.length, say = f => log.push(f.contentDocument.title)");
+    for (address, title) in [("goes.html", "next"), ("clicks.html", "next"), ("stays.html", "stays")] {
+        page.run(&format!("log = []; frame({{ src: '{address}' }}, say)"));
+        assert_eq!(page.eval("log.join()"), title, "{address}");
+    }
+    assert_eq!(page.eval("history.length === before"), "true");
 }
 
 /// A page with a frame of another origin, which reports what its `navigate`

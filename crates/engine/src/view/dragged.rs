@@ -104,12 +104,56 @@ impl View {
         });
     }
 
-    /// Where the mouse has something that shows, if it drags anything.
-    pub fn dragged_to(&self) -> Option<[f32; 2]> {
-        self.dragged.borrow().as_ref().map(|dragged| dragged.to)
+    pub(super) fn set_drop_caret(&self, at: Option<Point>) {
+        self.with_window(|window| {
+            if window.drop_caret.replace(at) != at {
+                window.signal.wake();
+            }
+        });
     }
 
-    pub fn draw_dragged(&self, over: &mut DisplayList) {
+    /// Where the mouse has something that shows, if it drags anything, and where
+    /// a caret says that text would land.
+    pub fn dragged_to(&self) -> (Option<[f32; 2]>, Option<Point>) {
+        (self.dragged.borrow().as_ref().map(|dragged| dragged.to), self.drop_caret.get())
+    }
+
+    pub fn draw_dragged(self: &Rc<Self>, over: &mut DisplayList) {
+        self.draw_picture(over);
+        if let Some((rect, color)) = self.drop_caret.get().and_then(|at| self.caret_for(at)) {
+            over.items.push(DisplayItem::Rect { rect, radii: Default::default(), color });
+            over.finish();
+        }
+    }
+
+    /// Where a caret is in the window for a place in a text, and its color.
+    fn caret_for(self: &Rc<Self>, (node, at): Point) -> Option<([f32; 4], Color)> {
+        if !self.document.borrow().contains(node) {
+            return None;
+        }
+        let view = self.view_of(node);
+        let is_field = view.document.borrow().element(node).is_some_and(|e| e.is_text_control());
+        let [x, y, width, height] = if is_field {
+            let frame = view.frame();
+            let own = view.boxes(node).first().copied()?;
+            let document = view.document.borrow();
+            let fragment = frame.laid.find(&document, node)?;
+            let [x, y, width, height] = controls::caret_at(&document, fragment, &view.fonts(), at)?;
+            [own.x as f32 + x, own.y as f32 + y, width, height]
+        } else {
+            let rect = view.text_rect(&view.laid(), (node, at))?.0;
+            // It lies down in vertical text.
+            [rect.x, rect.y, rect.width.max(1.0), rect.height.max(1.0)].map(|side| side as f32)
+        };
+        let parent = view.document.borrow().parent(node);
+        let style = view.style_of(node).or_else(|| view.style_of(parent?))?;
+        let [left, top] = view.corner();
+        // On whole pixels, to be sharp.
+        let rect = [(x + left).floor(), y + top, width, height];
+        Some((rect, style.svg.color(SvgProperty::CaretColor, style.color)))
+    }
+
+    fn draw_picture(&self, over: &mut DisplayList) {
         let dragged = self.dragged.borrow();
         let Some(Dragged { picture, areas, from, to }) = &*dragged else { return };
         let scale = self.scale.get();

@@ -8,6 +8,7 @@ use crate::embedder::{Dialog, Embedder, Entry, Kind, Past, Policies, Request, St
 use crate::fetch;
 use crate::fetch::blob::Owner;
 use crate::fetch::streaming;
+use crate::html::error;
 use crate::html::feed::Input;
 use crate::html::loads::Loads;
 use crate::html::markup::Markup;
@@ -1118,11 +1119,7 @@ pub const SHARED: &[Member] = &[
         Ok(Value::Undefined)
     }),
     Method("structuredClone", 1, messaging::structured_clone),
-    Method("reportError", 1, |cx| {
-        let error = cx.arg(0);
-        cx.report(error);
-        Ok(Value::Undefined)
-    }),
+    Method("reportError", 1, error::report_given),
     Method("atob", 1, encoding::atob),
     Method("btoa", 1, encoding::btoa),
     Member::Async("fetch", 1, fetch::fetch),
