@@ -115,7 +115,8 @@ pub struct Collection {
     root: Option<NodeId>,
     look: Look,
     filter: Box<Filter>,
-    /// The nodes, and the document's version when they were looked for.
+    /// The nodes, and the [shape](Document::shape) of the document when they were
+    /// looked for. What a filter asks has to change that.
     cache: RefCell<(u64, Rc<Vec<NodeId>>)>,
 }
 
@@ -238,7 +239,7 @@ pub fn nodes(cx: &mut Cx) -> JsResult<Rc<Vec<NodeId>>> {
     let Some(root) = state.root else { return Ok(state.cache.borrow().1.clone()) };
     let document = cx.world.document.borrow();
     let mut cache = state.cache.borrow_mut();
-    if cache.0 != document.version() {
+    if cache.0 != document.shape() {
         let fits = |n: &NodeId| (state.filter)(&document, *n);
         let nodes = match state.look {
             Look::Children => document.children(root).filter(fits).collect(),
@@ -246,7 +247,7 @@ pub fn nodes(cx: &mut Cx) -> JsResult<Rc<Vec<NodeId>>> {
             Look::Tree => document.descendants(document.root_of(root)).filter(fits).collect(),
             Look::Rows => crate::html::elements::rows_of(&document, root),
         };
-        *cache = (document.version(), Rc::new(nodes));
+        *cache = (document.shape(), Rc::new(nodes));
     }
     Ok(cache.1.clone())
 }

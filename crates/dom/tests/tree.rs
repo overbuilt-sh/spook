@@ -20,6 +20,37 @@ fn fullscreen_below_a_dialog() {
 }
 
 #[test]
+fn only_what_elements_are_found_by_changes_the_shape() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let input = doc.create_element("input", vec![Attribute::new("type", "radio")]);
+    let text = doc.create_text("x");
+    let mut before = (doc.version(), doc.shape());
+    let mut change = |doc: &mut Document, matters: bool, what: &str| {
+        let now = (doc.version(), doc.shape());
+        assert!(now.0 != before.0, "{what}");
+        assert_eq!(now.1 != before.1, matters, "{what}");
+        before = now;
+    };
+    doc.append(root, input);
+    change(&mut doc, true, "a new child");
+    doc.create_element("p", vec![]);
+    change(&mut doc, false, "an element that is nowhere");
+    doc.append(root, text);
+    change(&mut doc, true, "a new text");
+    _ = doc.data_mut(text);
+    change(&mut doc, false, "other text");
+    spook_dom::forms::radio::set_checked(&mut doc, input, true);
+    change(&mut doc, false, "a choice");
+    doc.content_mut(input).unwrap().extra_mut().value = Some("a".to_owned());
+    change(&mut doc, false, "a value");
+    doc.element_mut(input).unwrap().attributes.push(Attribute::new("id", "a"));
+    change(&mut doc, true, "a name");
+    doc.detach(text);
+    change(&mut doc, true, "a child that left");
+}
+
+#[test]
 fn stale_handles_do_not_resolve_after_slot_reuse() {
     let mut doc = Document::new();
     let old = doc.create_element("p", vec![]);

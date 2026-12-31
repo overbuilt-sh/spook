@@ -476,7 +476,7 @@ pub fn output_default(cx: &mut Cx) -> JsResult {
 
 pub fn set_output_default(cx: &mut Cx) -> JsResult {
     let (node, text) = (cx.this_node()?, cx.string(0)?);
-    if let Some(element) = cx.world.document.borrow_mut().element_mut(node)
+    if let Some(element) = cx.world.document.borrow_mut().content_mut(node)
         && let Some(saved) = element.extra.as_mut().and_then(|e| e.value.as_mut())
     {
         *saved = text;
@@ -939,7 +939,7 @@ pub fn set_input_value(cx: &mut Cx) -> JsResult {
 pub fn set_value(cx: &mut Cx, node: NodeId, text: &str) {
     let mut document = cx.world.document.borrow_mut();
     let old = editing_value(&document, node);
-    let Some(element) = document.element_mut(node) else { return };
+    let Some(element) = document.content_mut(node) else { return };
     let new = if element.name == "input" {
         sanitize(element, text)
     } else {
@@ -1200,7 +1200,7 @@ pub(super) fn move_selection(cx: &mut Cx, node: NodeId, anchor: u32, focus: u32)
 /// Do not replace a document range a script has explicitly set elsewhere.
 fn adjust_selection(cx: &mut Cx, node: NodeId, offsets: (u32, u32), dir: Direction) -> bool {
     let mut tree = cx.world.document.borrow_mut();
-    let Some(element) = tree.element_mut(node) else { return false };
+    let Some(element) = tree.content_mut(node) else { return false };
     let extra = element.extra_mut();
     let moved = (extra.selection, extra.selection_direction) != (offsets, dir);
     extra.selection = offsets;
