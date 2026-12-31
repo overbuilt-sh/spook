@@ -51,8 +51,8 @@ use spook_bindings::{
     FontState, HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission,
     Permit, Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region,
     Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface,
-    ShownContent, Side, Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace, TextStep,
-    TextUnit,
+    SheetRule, ShownContent, Side, Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace,
+    TextStep, TextUnit,
 };
 use spook_css::filter::Filter;
 use spook_css::font::FontFace;
@@ -882,6 +882,7 @@ impl View {
         self.images.borrow().is_pending()
             || self.web_fonts.borrow().is_pending()
             || self.has_pending_sheets()
+            || self.is_importing()
             || self.children().iter().any(|child| child.is_loading())
     }
 
@@ -4087,6 +4088,11 @@ impl Embedder for View {
         self.sheets.borrow().is_pending(|| self.current_viewport())
     }
 
+    fn is_importing(&self) -> bool {
+        self.update_sheets();
+        self.sheets.borrow().is_importing(|| self.current_viewport())
+    }
+
     fn holds_scripts(&self) -> bool {
         self.update_sheets();
         self.sheets.borrow().holds_scripts(|| self.current_viewport())
@@ -4191,6 +4197,10 @@ impl Embedder for View {
 
     fn rules_changed(&self, sheet: &Rc<ScriptSheet>) {
         self.sheets.borrow_mut().rules_changed(sheet);
+    }
+
+    fn import(&self, around: Vec<Rc<ScriptSheet>>, rule: &Rc<SheetRule>) {
+        self.sheets.borrow_mut().import(around, rule);
     }
 
     fn adopt_sheets(&self, root: NodeId, sheets: Vec<Rc<ScriptSheet>>) {

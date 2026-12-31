@@ -1,5 +1,6 @@
 //! What scripts and the engine share.
 
+use crate::embedder::ReferrerPolicy;
 use spook_css::{
     DeclarationText, IN_FUNCTION, PAGED, RuleKind, RuleText, SCOPED, Stylesheet, namespace_rules,
     parse_stylesheet_at, rule_texts, write_rule,
@@ -142,17 +143,22 @@ pub struct ScriptSheet {
     pub base: Option<Url>,
     /// Where it was loaded from.
     pub address: Option<Url>,
+    /// What it says to be from when it loads others, if it is not part of the
+    /// document.
+    pub referrer: Option<(Url, ReferrerPolicy)>,
     /// Whether scripts of the page may see what is in there.
     pub is_readable: bool,
     media: RefCell<String>,
     /// Those that it was loaded with.
-    first_media: String,
+    pub first_media: String,
     disabled: Cell<bool>,
     /// The text, until somebody asks for its rules.
     text: RefCell<Rc<str>>,
     rules: RefCell<Option<Vec<Rc<Rule>>>>,
-    /// What it imports.
-    imported: Vec<Rc<ImportedSheet>>,
+    /// What it imports, once that is there.
+    imported: RefCell<Vec<Rc<ImportedSheet>>>,
+    /// The imports that were in the text, even if a script removed some since.
+    first_imports: RefCell<Vec<Rc<Rule>>>,
     parsed: RefCell<Option<Rc<[Rc<Stylesheet>]>>>,
     is_changed: Cell<bool>,
 }
@@ -164,6 +170,7 @@ impl ScriptSheet {
         media: String,
         base: Option<Url>,
         address: Option<Url>,
+        referrer: Option<(Url, ReferrerPolicy)>,
         is_readable: bool,
         imported: Vec<Rc<ImportedSheet>>,
     ) -> Rc<Self> {
@@ -172,13 +179,15 @@ impl ScriptSheet {
             constructor: None,
             base,
             address,
+            referrer,
             is_readable,
             first_media: media.clone(),
             media: media.into(),
             disabled: Cell::new(false),
             text: text.into(),
             rules: RefCell::default(),
-            imported,
+            imported: imported.into(),
+            first_imports: RefCell::default(),
             parsed: RefCell::default(),
             is_changed: Cell::new(false),
         })
@@ -189,16 +198,29 @@ impl ScriptSheet {
             constructor: Some(document),
             base: Some(base),
             address: None,
+            referrer: None,
             is_readable: true,
             media: Self::usable_media(&media).into(),
             first_media: String::new(),
             disabled: Cell::new(disabled),
             text: RefCell::new("".into()),
             rules: RefCell::default(),
-            imported: Vec::new(),
+            imported: RefCell::default(),
+            first_imports: RefCell::default(),
             parsed: RefCell::default(),
             is_changed: Cell::new(true),
         })
+    }
+
+    /// Takes in what it imports, which was not there yet.
+    pub fn arrive(&self, imported: Vec<Rc<ImportedSheet>>) {
+        for import in &imported {
+            if let Some(rule) = self.first_imports.borrow().get(import.index) {
+                _ = rule.imported.set(import.clone());
+            }
+        }
+        *self.imported.borrow_mut() = imported;
+        self.parsed.take();
     }
 
     /// Whether it is no longer what was loaded.
@@ -224,7 +246,7 @@ impl ScriptSheet {
         let media = media.trim();
         let absolute = |address: &str| self.absolute(address);
         // Which imports are left is up to the rules.
-        if !self.imported.is_empty() {
+        if !self.imported.borrow().is_empty() {
             drop(self.rules());
         }
         let rules = self.rules.borrow();
@@ -339,12 +361,14 @@ impl ScriptSheet {
             rule.kind != RuleKind::Import || (index <= first && self.constructor.is_none())
         });
         let rules: Vec<Rc<Rule>> = rules.into_iter().map(Rule::new).collect();
-        let imports: Vec<&Rc<Rule>> = rules.iter().filter(|rule| rule.kind == RuleKind::Import).collect();
-        for imported in &self.imported {
+        let imports = rules.iter().filter(|rule| rule.kind == RuleKind::Import);
+        let imports: Vec<Rc<Rule>> = imports.cloned().collect();
+        for imported in self.imported.borrow().iter() {
             if let Some(rule) = imports.get(imported.index) {
                 _ = rule.imported.set(imported.clone());
             }
         }
+        *self.first_imports.borrow_mut() = imports;
         rules
     }
 
@@ -392,7 +416,7 @@ impl ScriptSheet {
     }
 
     /// Says that the rules are others now.
-    pub(super) fn touch(&self) {
+    pub fn touch(&self) {
         self.is_changed.set(true);
         self.parsed.take();
     }

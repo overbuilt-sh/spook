@@ -250,7 +250,8 @@ pub fn progress(cx: &mut Cx) {
     }
     // Pages often wait for this to measure text, so it has to be asked for.
     let is_wanted = set.is_loading.get() || set.ready.get().is_some() && !set.is_ready.get();
-    if is_busy || is_parsing || !is_wanted || view.has_pending_sheets() || !view.has_fonts_for_text() {
+    let has_sheets = !view.has_pending_sheets() && !view.is_importing();
+    if is_busy || is_parsing || !is_wanted || !has_sheets || !view.has_fonts_for_text() {
         return;
     }
     set.is_ready.set(true);

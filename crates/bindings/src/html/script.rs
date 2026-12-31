@@ -346,6 +346,7 @@ impl Scripts {
             || !self.ordered.borrow().is_empty()
             || !self.unordered.borrow().is_empty()
             || !window.loads.is_empty()
+            || window.view.is_importing()
             || !self.is_done(world, window)
     }
 

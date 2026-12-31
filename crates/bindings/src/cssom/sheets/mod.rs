@@ -15,5 +15,5 @@ pub use adopted::{adopted, set_adopted};
 pub use feature_values::{FONT_FEATURE_VALUES_MAP, FONT_FEATURE_VALUES_RULE};
 pub use lists::{Items, MEDIA_LIST, RULE_LIST, SHEET_LIST, sheet_list};
 pub use rule::*;
-pub use shared::{ImportedSheet, ScriptSheet};
+pub use shared::{ImportedSheet, Rule as SheetRule, ScriptSheet};
 pub use sheet::{SHEET, STYLE_SHEET, is_disabled, of_element, of_module, set_disabled};
