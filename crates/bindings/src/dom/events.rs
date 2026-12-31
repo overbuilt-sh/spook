@@ -655,6 +655,35 @@ fn dispatch_inner(
     !event.canceled.get()
 }
 
+/// Whether a turn of the wheel over a node reaches a listener that may cancel
+/// it. No event says that it can be canceled if nobody is there to do that:
+/// <https://w3c.github.io/uievents/#cancelability-of-wheel-events>
+pub fn may_stop_wheel(cx: &Cx, target: NodeId) -> bool {
+    let nodes = cx.world.wheel_blockers();
+    if nodes.is_empty() {
+        return false;
+    }
+    let may_stop = |listener: &Rc<Listener>| {
+        matches!(&*listener.kind, "wheel" | "mousewheel")
+            && listener.passive != Some(true)
+            && !listener.removed.get()
+    };
+    let window = cx.world.window_for(target);
+    if window.is_some_and(|window| window.platform.listeners.borrow().iter().any(may_stop)) {
+        return true;
+    }
+    let mut next = Some(target);
+    while let Some(node) = next {
+        if nodes.contains(&Some(node)) {
+            return true;
+        }
+        let slot = super::shadow::assigned_slot(cx, node, false);
+        let document = cx.world.document.borrow();
+        next = slot.or_else(|| document.parent(node)).or_else(|| document.host(node));
+    }
+    false
+}
+
 fn build_path(
     cx: &mut Cx,
     event: &Event,
@@ -764,6 +793,9 @@ fn invoke(cx: &mut Cx, event: &Event, object: Value, index: usize, capturing: bo
             "animationiteration" => "webkitAnimationIteration",
             "animationstart" => "webkitAnimationStart",
             "transitionend" => "webkitTransitionEnd",
+            // Not in the standard, but what many libraries for zooming and
+            // scrolling still listen for.
+            "wheel" => "mousewheel",
             _ => return,
         };
         legacy.clone_into(&mut event.kind.borrow_mut());
