@@ -103,6 +103,8 @@ enum Look {
     Children,
     /// In the whole tree that the root is in.
     Tree,
+    /// The rows of a table, which are not in the order of the tree.
+    Rows,
 }
 
 /// Nodes from a list, or those below a node that something is true for.
@@ -142,6 +144,11 @@ pub fn live_in_tree(
     filter: impl Fn(&Document, NodeId) -> bool + 'static,
 ) -> JsResult {
     live_from(cx, interface, node, Look::Tree, filter)
+}
+
+/// The rows of a table.
+pub fn live_rows(cx: &mut Cx, table: NodeId) -> JsResult {
+    live_from(cx, "HTMLCollection", table, Look::Rows, |_, _| true)
 }
 
 fn live_from(
@@ -232,6 +239,7 @@ pub fn nodes(cx: &mut Cx) -> JsResult<Rc<Vec<NodeId>>> {
             Look::Children => document.children(root).filter(fits).collect(),
             Look::Below => document.descendants(root).filter(fits).collect(),
             Look::Tree => document.descendants(document.root_of(root)).filter(fits).collect(),
+            Look::Rows => crate::html::elements::rows_of(&document, root),
         };
         *cache = (document.version(), Rc::new(nodes));
     }
