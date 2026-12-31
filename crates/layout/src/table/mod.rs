@@ -210,15 +210,16 @@ impl Layout<'_> {
         // Those stay between the parts that they are between in the document, which
         // is also the order to paint them in.
         let mut asides = table.asides.iter().peekable();
-        let aside = |Aside { node, row, .. }: &Aside, x: f32, y: f32| {
+        // They have no place on the stack while cells are laid out.
+        let aside = |Aside { node, row, .. }: &Aside, [x, y]: [f32; 2], out: &mut Vec<Fragment>| {
             let top = row_area(*row, *row).y;
             let place = Rect { x: left - x, y: top - y, width: right - left, height: 0.0 };
-            placeholder(node, place, [f32::from(rtl), 0.0])
+            out.push(placeholder(node, place, [f32::from(rtl), 0.0]));
         };
         let mut cells = table.cells.iter().zip(&mut measured).enumerate().peekable();
         for (number, (section, range)) in table.sections.iter().enumerate() {
             while let Some(next) = asides.next_if(|next| next.parent == Parent::Table { section: number }) {
-                contents.fragments.push(aside(next, 0.0, 0.0));
+                aside(next, [0.0; 2], &mut contents.fragments);
             }
             let section_area = row_area(range.start, range.end);
             let mut section_rects = Vec::new();
@@ -226,7 +227,7 @@ impl Layout<'_> {
             for index in range.clone() {
                 let is_here = |next: &&Aside| next.parent == Parent::Section { section: number, row: index };
                 while let Some(next) = asides.next_if(is_here) {
-                    children.push(aside(next, section_area.x, section_area.y));
+                    aside(next, [section_area.x, section_area.y], &mut children);
                 }
                 let row = &table.rows[index];
                 let place = row_area(index, index + 1);
@@ -235,7 +236,7 @@ impl Layout<'_> {
                 while let Some((at, (cell, measured))) = cells.next_if(|(_, (cell, _))| cell.row == index) {
                     let is_here = |next: &&Aside| next.parent == Parent::Row { row: index, cell: at };
                     while let Some(next) = asides.next_if(is_here) {
-                        inside.push(aside(next, place.x, place.y));
+                        aside(next, [place.x, place.y], &mut inside);
                     }
                     let area = cell_area(cell);
                     if gone[cell.column] && area.width <= 0.0 {
@@ -270,7 +271,7 @@ impl Layout<'_> {
                 }
                 let is_last = |next: &&Aside| matches!(next.parent, Parent::Row { row, .. } if row == index);
                 while let Some(next) = asides.next_if(is_last) {
-                    inside.push(aside(next, place.x, place.y));
+                    aside(next, [place.x, place.y], &mut inside);
                 }
                 let mut fragment =
                     track(row, place.translate(-section_area.x, -section_area.y), rects, inside);
@@ -280,13 +281,13 @@ impl Layout<'_> {
             let is_last =
                 |next: &&Aside| matches!(next.parent, Parent::Section { section, .. } if section == number);
             while let Some(next) = asides.next_if(is_last) {
-                children.push(aside(next, section_area.x, section_area.y));
+                aside(next, [section_area.x, section_area.y], &mut children);
             }
             let mut fragment = track(section, section_area, section_rects, children);
             fragment.shift(relative_offset(&section.style, width, told_height(style), rtl));
             contents.fragments.push(fragment);
         }
-        contents.fragments.extend(asides.map(|next| aside(next, 0.0, 0.0)));
+        asides.for_each(|next| aside(next, [0.0; 2], &mut contents.fragments));
         if !table.lines.is_empty() {
             contents.fragments.push(lines(table, style, &xs, &ys));
         }
