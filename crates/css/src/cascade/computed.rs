@@ -516,6 +516,8 @@ pub struct Parts {
     pub picker_icon: Option<Rc<ComputedStyle>>,
     /// Only of an `<option>`.
     pub checkmark: Option<Rc<ComputedStyle>>,
+    /// Only of an `<input type=file>`.
+    pub file_button: Option<Rc<ComputedStyle>>,
     pub scroll_marker: Option<Rc<ComputedStyle>>,
     pub scroll_marker_group: Option<Rc<ComputedStyle>>,
     pub column_marker: Option<Rc<ComputedStyle>>,

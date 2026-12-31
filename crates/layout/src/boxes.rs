@@ -1,7 +1,7 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
-use crate::controls::{ControlText, EMPTY, columns, control_text};
+use crate::controls::{ControlText, EMPTY, FILE_BUTTON, columns, control_text};
 use crate::generated::{Counters, first_letter};
 use crate::math;
 use crate::math::Formula;
@@ -546,6 +546,20 @@ impl Builder<'_> {
         Some(Item::Inline(InlineItem::Text { text, node: Some(id), style, origin: None }))
     }
 
+    /// Adds the button of a field for files.
+    #[inline(never)]
+    fn parts_of_control(&mut self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+        let button = style.parts.as_ref().and_then(|parts| parts.file_button.as_ref());
+        let is_file = |e: &Element| e.is_html("input") && e.input_type() == "file";
+        let Some(button) = button.filter(|_| self.document.element(id).is_some_and(is_file)) else { return };
+        let label =
+            Rc::new(Content { items: vec![ContentItem::Text(FILE_BUTTON.into())], alternative: None });
+        let button = change(button, |style| Rc::make_mut(&mut style.generated).content = Some(label.clone()));
+        let letter = self.letter.take();
+        self.child(Source::Generated(id), &button, &mut Vec::new(), items);
+        self.letter = letter;
+    }
+
     /// Makes the box of an element, or finds the one from before.
     #[inline(never)]
     fn boxed(&mut self, source: Source, style: &Rc<ComputedStyle>) -> Rc<BoxNode> {
@@ -657,6 +671,7 @@ impl Builder<'_> {
         if replaced.is_some() {
             flex = false;
         } else if let (Source::Element(_), Some(text)) = (source, self.stand_in(id, style)) {
+            self.parts_of_control(id, style, &mut items);
             items.push(text);
             flex = false;
         } else if style.gauge != Gauge::None {

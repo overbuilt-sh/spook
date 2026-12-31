@@ -146,6 +146,11 @@ input[type="range" i] {
 input[type="file" i] {
   inline-size: 253px; border: none; padding: 0; cursor: default; text-overflow: ellipsis
 }
+input[type="file" i]::file-selector-button {
+  display: inline-block; box-sizing: border-box; padding-block: 1px; padding-inline: 6px;
+  margin-inline-end: 4px; border: 1px solid ButtonBorder; border-radius: 4px; background-color: ButtonFace;
+  color: ButtonText; text-align: center; cursor: default
+}
 input[type="image" i] { border: none; padding: 0; overflow-clip-margin: content-box }
 input[type="checkbox" i], input[type="radio" i] {
   min-block-size: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;

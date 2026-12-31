@@ -303,13 +303,15 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                                 | PseudoElement::TargetText
                                 | PseudoElement::Scrollbar
                                 | PseudoElement::SpinButton
+                                | PseudoElement::FileButton
                                 | PseudoElement::Other
                         );
                         // This does not show there yet.
                         let nested = match element {
                             PseudoElement::TargetText
                             | PseudoElement::Scrollbar
-                            | PseudoElement::SpinButton => PseudoElement::Other,
+                            | PseudoElement::SpinButton
+                            | PseudoElement::FileButton => PseudoElement::Other,
                             element => element,
                         };
                         if !nests || compound.nested.replace(nested).is_some() {
@@ -592,11 +594,8 @@ fn parse_pseudo_element(
             "selection" if double => PseudoElement::Selection,
             "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
-            "backdrop" | "file-selector-button" | "search-text" | "spelling-error" | "grammar-error"
-                if double =>
-            {
-                PseudoElement::Other
-            }
+            "file-selector-button" | "-webkit-file-upload-button" if double => PseudoElement::FileButton,
+            "backdrop" | "search-text" | "spelling-error" | "grammar-error" if double => PseudoElement::Other,
             "-webkit-scrollbar" if double => PseudoElement::Scrollbar,
             "-webkit-inner-spin-button" if double => PseudoElement::SpinButton,
             // Nothing shows these, but they do not make selectors wrong.

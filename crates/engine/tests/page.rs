@@ -8323,3 +8323,14 @@ fn mouse_events_say_where_they_are_in_what_is_positioned() {
     assert_eq!(page.evaluate("[a, b, c].map(at).join(' ')").as_deref(), Ok("15,25 5,5 5,5"));
     assert_eq!(page.evaluate("scrollTo(0, 10); [a, c].map(at).join(' ')").as_deref(), Ok("15,35 5,15"));
 }
+
+#[test]
+fn parts_of_fields_have_computed_styles() {
+    let mut page = Page::new(200.0, 100.0);
+    let css = "input { background: green } ::placeholder, ::file-selector-button { background: inherit }";
+    page.load_html(&format!("<style>{css}</style><input id=a placeholder=x><input id=b type=file>"), None);
+    for (id, part) in [("a", "::placeholder"), ("b", "::file-selector-button")] {
+        let script = format!("getComputedStyle({id}, '{part}').backgroundColor");
+        assert_eq!(page.evaluate(&script).unwrap(), "rgb(0, 128, 0)");
+    }
+}

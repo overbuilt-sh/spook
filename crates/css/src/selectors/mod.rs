@@ -219,6 +219,8 @@ pub enum PseudoElement {
     PickerIcon,
     /// Next to an `<option>` that may be chosen.
     Checkmark,
+    /// The button of an `<input type=file>`.
+    FileButton,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     /// The same for the text that an address names:

@@ -6060,3 +6060,17 @@ fn first_letters_can_be_several_lines_high() {
     let floating = format!("{} p::first-letter {{ float: left }}", css("4"));
     assert_eq!(texts(&floating, "<p>ab")[0][3], 7.0);
 }
+
+#[test]
+fn fields_for_files_have_a_button() {
+    // "Choose File" has 11 letters, and "No file chosen" has 14.
+    let css = "#t { all: unset; display: block; font-size: 20px; white-space: pre }";
+    let html = "<input type=file id=t>";
+    let button = "display: inline-block; border: 0; margin: 0; padding: 0 5px";
+    let of = |own: &str| texts(&format!("{css} #t::file-selector-button {{ {button}; {own} }}"), html);
+    assert_eq!(of(""), [[5.0, 0.0, 110.0, 20.0], [120.0, 0.0, 140.0, 20.0]]);
+    assert_eq!(of("display: none"), [[0.0, 0.0, 140.0, 20.0]]);
+    assert_eq!(of("float: right; width: 60px; overflow: hidden").last(), Some(&[0.0, 0.0, 140.0, 20.0]));
+    let old = format!("{css} #t::-webkit-file-upload-button {{ {button}; padding: 0 }}");
+    assert_eq!(texts(&old, html), [[0.0, 0.0, 110.0, 20.0], [110.0, 0.0, 140.0, 20.0]]);
+}

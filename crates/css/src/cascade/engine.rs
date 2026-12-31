@@ -2024,7 +2024,7 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 16] = [
+pub const PARTS: [PseudoElement; 17] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
@@ -2041,6 +2041,7 @@ pub const PARTS: [PseudoElement; 16] = [
     PseudoElement::ColumnMarker,
     PseudoElement::CurrentColumnMarker,
     PseudoElement::Cue,
+    PseudoElement::FileButton,
 ];
 
 /// Where that is in [`PARTS`].
@@ -2268,6 +2269,7 @@ impl Parts {
             column_marker,
             current_column_marker,
             cue,
+            file_button,
         ] = styles;
         let parts = Self {
             before,
@@ -2282,6 +2284,7 @@ impl Parts {
             picker,
             picker_icon,
             checkmark,
+            file_button,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -2310,6 +2313,7 @@ impl Parts {
             PseudoElement::Picker => self.picker.as_ref(),
             PseudoElement::PickerIcon => self.picker_icon.as_ref(),
             PseudoElement::Checkmark => self.checkmark.as_ref(),
+            PseudoElement::FileButton => self.file_button.as_ref(),
             PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
             PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
             PseudoElement::ColumnMarker => self.column_marker.as_ref(),
