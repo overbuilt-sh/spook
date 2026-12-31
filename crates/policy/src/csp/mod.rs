@@ -7,6 +7,7 @@ pub use checks::{Inline, Load};
 pub use source::Sources;
 
 use crate::Sandbox;
+use crate::integrity::Algorithm;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use url::{Origin, Url};
@@ -126,6 +127,17 @@ impl Policy {
 
     pub fn upgrades(&self) -> bool {
         !self.reports_only && self.directive("upgrade-insecure-requests").is_some()
+    }
+
+    /// How to take the hashes of scripts from elsewhere, and the endpoint that
+    /// wants to know them. This never changes what may run:
+    /// <https://w3c.github.io/webappsec-csp/#grammardef-report-hash-keyword>
+    pub fn wanted_hashes(&self) -> Option<(Algorithm, String)> {
+        let endpoint = self.directive("report-to")?.first()?;
+        let (_, sources) = self.deciding("script-src-elem")?;
+        let strongest_first = [Algorithm::Sha512, Algorithm::Sha384, Algorithm::Sha256];
+        let algorithm = strongest_first.into_iter().find(|a| sources.has(&format!("report-{}", a.name())))?;
+        Some((algorithm, endpoint.clone()))
     }
 
     fn violation(&self, directive: &'static str, blocked: String, sample: &str) -> Violation {

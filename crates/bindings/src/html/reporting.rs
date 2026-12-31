@@ -7,6 +7,7 @@ use crate::window::DocumentInfo;
 use crate::world::World;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use spook_net::policies::Entry;
+use spook_net::{Response, ResponseKind};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -145,6 +146,27 @@ pub fn send(cx: &mut Cx, subject: Subject<'_>, kind: &str, endpoint: Option<&str
 
 /// Lets everyone know what a policy other than CSP did not allow.
 pub fn publish(cx: &mut Cx, info: &DocumentInfo, report: spook_net::policies::Report) {
+    let url = info.url.borrow().clone();
+    let (kind, entries) = send_all(cx, info, report);
+    tell(cx, &url, kind, entries);
+}
+
+/// Lets servers know which script a document got, if its policies ask for that.
+/// Observers do not hear of it:
+/// <https://w3c.github.io/webappsec-csp/#report-hash>
+pub fn script_came(cx: &mut Cx, info: &DocumentInfo, url: &Url, response: &Response) {
+    if cx.world.is_worker() || !response.is_ok() {
+        return;
+    }
+    let is_readable = !matches!(response.kind, ResponseKind::Opaque | ResponseKind::OpaqueRedirect);
+    // The address is what was asked for, as redirects are not for pages to see.
+    for report in info.policies().script_hashes(url, is_readable.then_some(&response.body[..])) {
+        send_all(cx, info, report);
+    }
+}
+
+/// Sends a report to its endpoints. Returns what observers may get.
+fn send_all(cx: &mut Cx, info: &DocumentInfo, report: spook_net::policies::Report) -> (Name, Entries) {
     let (policies, client, url) = (info.policies(), info.client(), info.url.borrow().clone());
     let mut entries = report.entries;
     for (_, entry) in entries.iter_mut().filter(|(_, entry)| *entry == Entry::Document) {
@@ -154,7 +176,7 @@ pub fn publish(cx: &mut Cx, info: &DocumentInfo, report: spook_net::policies::Re
     for endpoint in &report.endpoints {
         send(cx, subject, &report.kind, Some(endpoint), &entries);
     }
-    tell(cx, &url, report.kind, entries);
+    (report.kind, entries)
 }
 
 /// Makes up a report, for tests of pages:
