@@ -1232,6 +1232,28 @@ fn local_backgrounds_scroll_with_the_content() {
 }
 
 #[test]
+fn fixed_backgrounds_scroll_with_boxes_that_have_a_transform() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0} i{display:block;width:40px;height:40px;\
+                background:linear-gradient(red 50%,blue 50%) fixed}</style><div id=a><i></i></div>";
+    page.load_html(html, None);
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    let mut colors = |script: &str| {
+        page.evaluate(&format!("{script}; ''")).unwrap();
+        [5, 35].map(|y| pixel(&mut page, 20, y))
+    };
+    // The picture is as high as the window.
+    assert_eq!(colors(""), [red; 2]);
+    // One that changes nothing counts, also on something further out.
+    assert_eq!(colors("a.firstChild.style.transform = 'translate(0)'"), [red, blue]);
+    assert_eq!(colors("a.firstChild.style.transform = 'none'"), [red; 2]);
+    assert_eq!(colors("a.style.transform = 'rotate(180deg)'"), [blue, red]);
+    assert_eq!(colors("a.style.transform = ''"), [red; 2]);
+    // Inline boxes have none.
+    assert_eq!(colors("a.style.display = 'inline'; a.style.transform = 'scale(2)'"), [red; 2]);
+}
+
+#[test]
 fn absurd_values_do_no_harm() {
     let huge = "transform:matrix3d(1,1,1,1,7e40,1,1,1,1,1,1,1,1,1,1,1)";
     for css in [
