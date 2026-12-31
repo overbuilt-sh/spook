@@ -456,6 +456,48 @@ fn arrays_are_searched_and_filled() {
 }
 
 #[test]
+fn regular_expressions_are_used_directly_only_if_nobody_can_tell() {
+    check(&[
+        (
+            "['a1b22c'.split(/\\d+/), 'a1b22c'.split(/(\\d)+/, 3), 'a1b'.split(/\\d/, 0).length, ''.split(/x/).length, ''.split(/(?:)/).length].join(';')",
+            "a,b,c;a,1,b;0;1;0",
+        ),
+        ("const r = /b/y; r.lastIndex = 1; ['abab'.split(r), r.lastIndex].join(';')", "a,a,;1"),
+        ("'a\u{1F600}b'.split(/(?:)/u).length + ',' + 'aXbxc'.split(/x/i)", "3,a,b,c"),
+        ("'a,b'.split(/,/, { valueOf() { RegExp.prototype.exec = () => null; return 5 } }).length", "1"),
+        (
+            "const r = /,/; r.constructor = { [Symbol.species]: function (p, f) { return { exec: () => null, f } } }; 'a,b'.split(r).length",
+            "1",
+        ),
+        (
+            "let seen; class R extends RegExp { constructor(p, f) { super(p, f); seen = f } } 'a,b'.split(new R(',', 'ig')) + ';' + seen",
+            "a,b;giy",
+        ),
+        (
+            "const r = /,/g; Object.defineProperty(r, 'flags', { value: '' }); 'a,b,c'.replace(r, '-')",
+            "a-b,c",
+        ),
+        (
+            "Object.defineProperty(RegExp.prototype, 'global', { get: () => false }); 'a,b,c'.match(/,/g).length + 'a,b,c'.replace(/,/g, '-')",
+            "1a-b,c",
+        ),
+        (
+            "const a = /x/gi, b = new RegExp(a), c = new RegExp(a, 'y'); a.lastIndex = 2; [b, b.lastIndex, c, c.test('xX'), c.lastIndex, 'X'.match(b)].join()",
+            "/x/gi,0,/x/y,true,1,X",
+        ),
+        (
+            "const r = /a/, s = new RegExp(r); r.compile('b'); [s.test('a'), r.test('a'), new RegExp(r).test('b')].join()",
+            "true,false,true",
+        ),
+        (
+            "/(b)(c)?/.exec('abd'); const first = RegExp.$1 + RegExp.lastMatch; /d/.exec('abd'); [first, RegExp.$1, RegExp.leftContext].join()",
+            "bb,,ab",
+        ),
+        ("'a-b'.replace(/-(b)/, (m, one, at, all) => [m, one, at, all].join('|'))", "a-b|b|1|a-b"),
+    ]);
+}
+
+#[test]
 fn promises_are_combined_by_name() {
     check(&[
         ("Promise.allKeyed({ b: 1, a: Promise.resolve(2) }).then(JSON.stringify)", r#"{"b":1,"a":2}"#),

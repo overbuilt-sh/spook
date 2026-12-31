@@ -151,9 +151,11 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     }
     let mut source = pattern;
     let mut new_flags = flags;
+    let mut known = None;
     if let Value::Object(object) = pattern {
         if let Kind::RegExp(regexp) = &vm.heap[object].kind {
             let (text, own_flags) = (regexp.source.clone(), regexp.flags.clone());
+            known = Some((text.clone(), own_flags.clone(), Rc::clone(&regexp.program)));
             source = vm.new_js_string(text);
             if flags.is_undefined() {
                 new_flags = vm.new_js_string(own_flags);
@@ -168,7 +170,11 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     let prototype = vm.prototype_for(new_target, |i| i.regexp_prototype)?;
     let source = if source.is_undefined() { JsString::empty() } else { vm.to_js_string(source)? };
     let flags = if new_flags.is_undefined() { JsString::empty() } else { vm.to_js_string(new_flags)? };
-    let program = program(vm, &source, &flags)?;
+    let program = match known {
+        // A copy does the same.
+        Some((text, own_flags, program)) if text == source && own_flags == flags => program,
+        _ => program(vm, &source, &flags)?,
+    };
     let regexp = vm.new_regexp(source, flags, program);
     if prototype != vm.intrinsics().regexp_prototype {
         vm.heap.set_prototype(regexp, Some(prototype));
@@ -340,7 +346,13 @@ fn find(vm: &mut Vm, regexp: ObjectId, text: &JsString) -> JsResult<Option<Captu
 fn remember(vm: &mut Vm, regexp: ObjectId, text: &JsString, captures: &Captures) {
     let is_plain = vm.heap.prototype(regexp) == Some(vm.intrinsics().regexp_prototype);
     let realm = &mut vm.realms[vm.realm as usize];
-    realm.last_match = is_plain.then(|| (text.clone(), captures.clone()));
+    match &mut realm.last_match {
+        Some((last_text, last_captures)) if is_plain => {
+            *last_text = text.clone();
+            last_captures.clone_from(captures);
+        }
+        last => *last = is_plain.then(|| (text.clone(), captures.clone())),
+    }
     realm.last_input = None;
 }
 
@@ -499,6 +511,17 @@ fn advance_last_index(vm: &mut Vm, regexp: ObjectId, text: &JsString, unicode: b
 }
 
 fn read_flags(vm: &mut Vm, regexp: ObjectId) -> JsResult<JsString> {
+    if is_pristine(vm, regexp)
+        && let Kind::RegExp(data) = &vm.heap[regexp].kind
+    {
+        if data.flags.len() < 2 {
+            return Ok(data.flags.clone());
+        }
+        // The getter names them in the order of the alphabet.
+        let mut flags: Vec<u16> = data.flags.units().collect();
+        flags.sort_unstable();
+        return Ok(JsString::from_units(&flags));
+    }
     let flags = vm.get(regexp, vm.names.flags)?;
     vm.to_js_string(flags)
 }
@@ -635,6 +658,19 @@ fn symbol_split(vm: &mut Vm, call: &Call) -> JsResult {
     let text = vm.to_js_string(call.arg(vm, 0))?;
     let default = vm.intrinsics().regexp;
     let constructor = vm.species(regexp, default)?;
+    let limit = call.arg(vm, 1);
+    // Nobody can see the copy that is made otherwise, and no script runs on the way.
+    if constructor == Value::Object(default)
+        && matches!(limit, Value::Undefined | Value::Number(_))
+        && !text.is_empty()
+        && is_pristine(vm, regexp)
+    {
+        let limit = if limit.is_undefined() { u32::MAX } else { vm.to_uint32(limit)? } as usize;
+        if limit == 0 {
+            return Ok(vm.new_array(Vec::new()).into());
+        }
+        return split_directly(vm, regexp, &text, limit);
+    }
     let flags = read_flags(vm, regexp)?;
     let unicode = has_flag(&flags, "u") || has_flag(&flags, "v");
     let mut new_flags = flags.to_string();
@@ -644,7 +680,6 @@ fn symbol_split(vm: &mut Vm, call: &Call) -> JsResult {
     let new_flags = vm.new_string(&new_flags);
     let splitter = vm.construct(constructor, &[call.this(), new_flags], constructor)?;
     let splitter = vm.to_object(splitter)?;
-    let limit = call.arg(vm, 1);
     let limit = if limit.is_undefined() { u32::MAX } else { vm.to_uint32(limit)? } as usize;
     let mut parts = Vec::new();
     if limit == 0 {
@@ -763,6 +798,7 @@ fn symbol_replace(vm: &mut Vm, call: &Call) -> JsResult {
     }
     let mut out = StringBuilder::new();
     let mut end = 0;
+    let whole = if template.is_none() { vm.new_js_string(text.clone()) } else { Value::Undefined };
     for result in results {
         let count = (vm.length_of(result)? - 1.0).max(0.0);
         let matched = vm.get(result, 0)?;
@@ -785,7 +821,7 @@ fn symbol_replace(vm: &mut Vm, call: &Call) -> JsResult {
                     captures.into_iter().map(|c| c.map_or(Value::Undefined, |c| vm.new_js_string(c)));
                 let captures: Vec<Value> = captures.collect();
                 let matched = vm.new_js_string(matched.clone());
-                piece.push(&call_replacer(vm, replacement, matched, captures, position, &text, groups)?);
+                piece.push(&call_replacer(vm, replacement, matched, captures, position, whole, groups)?);
             }
             Some(template) => {
                 let groups = if groups.is_undefined() { groups } else { vm.to_object(groups)?.into() };
@@ -831,13 +867,13 @@ fn call_replacer(
     matched: Value,
     captures: Vec<Value>,
     position: usize,
-    text: &JsString,
+    text: Value,
     groups: Value,
 ) -> JsResult<JsString> {
     let mut arguments = vec![matched];
     arguments.extend(captures);
     arguments.push(Value::from(position));
-    arguments.push(vm.new_js_string(text.clone()));
+    arguments.push(text);
     if !groups.is_undefined() {
         arguments.push(groups);
     }
@@ -863,6 +899,7 @@ fn replace_directly(
     let plain = template.is_some_and(|t| t.index_of(&JsString::from("$"), 0).is_none());
     let mut out = StringBuilder::new();
     let mut end = 0;
+    let whole = if template.is_none() { vm.new_js_string(text.clone()) } else { Value::Undefined };
     for captures in all {
         vm.tick()?;
         let (from, to) = captures[0].unwrap_or_default();
@@ -886,7 +923,7 @@ fn replace_directly(
                 let mut values = capture_values(vm, text, &captures);
                 let groups = groups_object(vm, &program, &values);
                 let matched = values.remove(0);
-                out.push(&call_replacer(vm, replacement, matched, values, from, text, groups)?);
+                out.push(&call_replacer(vm, replacement, matched, values, from, whole, groups)?);
             }
         }
         if out.len() > crate::heap::MAX_STRING {
