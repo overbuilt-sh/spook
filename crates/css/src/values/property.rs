@@ -19,7 +19,7 @@ use super::filter::{self, BlendMode, Filter};
 use super::font::{self, Alternate, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, Image, ObjectFit};
-use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
+use super::inline::{self, Baseline, BaselineSource, InitialLetter, Shift, TextEdge};
 use super::link::{self, LinkParameter};
 use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
@@ -98,6 +98,7 @@ pub enum Longhand {
     EmphasisColor,
     EmphasisPosition,
     BaselineSource,
+    InitialLetter,
     AlignmentBaseline,
     BaselineShift,
     TextBoxTrim,
@@ -376,6 +377,7 @@ pub enum Value {
     EmphasisPosition(emphasis::Position),
     FromFont,
     BaselineSource(BaselineSource),
+    InitialLetter(Option<InitialLetter>),
     Baseline(Baseline),
     BaselineShift(Shift<Length>),
     TextBoxTrim([bool; 2]),
@@ -640,8 +642,9 @@ const ALSO_WITH_PREFIX: [&str; 9] = [
 ];
 
 /// Those that go by another name now, which Safari has and pages for it use.
-const RENAMED: [(&str, &str); 45] = [
+const RENAMED: [(&str, &str); 46] = [
     ("hyphens", "hyphens"),
+    ("initial-letter", "initial-letter"),
     ("line-break", "line-break"),
     ("opacity", "opacity"),
     ("text-decoration", "text-decoration"),
@@ -1143,6 +1146,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             vec![Longhand::BaselineSource, Longhand::AlignmentBaseline, Longhand::BaselineShift]
         }
         "baseline-source" => vec![Longhand::BaselineSource],
+        "initial-letter" => vec![Longhand::InitialLetter],
         "alignment-baseline" => vec![Longhand::AlignmentBaseline],
         "baseline-shift" => vec![Longhand::BaselineShift],
         "text-box" => vec![Longhand::TextBoxTrim, Longhand::TextBoxEdge],
@@ -1906,6 +1910,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             ],
         )?,
         Longhand::BaselineSource
+        | Longhand::InitialLetter
         | Longhand::AlignmentBaseline
         | Longhand::BaselineShift
         | Longhand::TextBoxTrim

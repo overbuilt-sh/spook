@@ -26,6 +26,7 @@ use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, Basis, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::{Image, ObjectFit};
+use crate::values::inline::InitialLetter;
 use crate::values::inline::Shift;
 use crate::values::link::{self, LinkParameter};
 use crate::values::math::{self, MathStyle};
@@ -239,6 +240,8 @@ pub struct ComputedStyle {
     /// Whether the first line loses what is above its text, and the last one
     /// what is below.
     pub text_box_trim: [bool; 2],
+    /// Only for `::first-letter`. `None` is `normal`.
+    pub initial_letter: Option<InitialLetter>,
     /// Whether the margins that touch the top of the content go away, and those
     /// that touch the bottom.
     pub margin_trim: [bool; 2],
@@ -675,6 +678,7 @@ impl Default for ComputedStyle {
             unicode_bidi: UnicodeBidi::Normal,
             vertical_align: VerticalAlign::default(),
             text_box_trim: [false; 2],
+            initial_letter: None,
             margin_trim: [false; 2],
             background_color: Color::TRANSPARENT,
             background_follows: false,
@@ -2624,6 +2628,7 @@ impl ComputedStyle {
                     Shift::Bottom => Shift::Bottom,
                 }
             }
+            (Longhand::InitialLetter, Value::InitialLetter(letter)) => self.initial_letter = *letter,
             (Longhand::TextBoxTrim, Value::TextBoxTrim(trims)) => self.text_box_trim = *trims,
             (Longhand::MarginTrim, Value::MarginTrim(trims)) => self.margin_trim = *trims,
             (Longhand::TextBoxEdge, Value::TextBoxEdge(edges)) => self.text.box_edges = *edges,
@@ -3455,6 +3460,7 @@ impl ComputedStyle {
             Longhand::BaselineSource => self.vertical_align.source = from.vertical_align.source,
             Longhand::AlignmentBaseline => self.vertical_align.line = from.vertical_align.line,
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),
+            Longhand::InitialLetter => self.initial_letter = from.initial_letter,
             Longhand::TextBoxTrim => self.text_box_trim = from.text_box_trim,
             Longhand::MarginTrim => self.margin_trim = from.margin_trim,
             Longhand::TextBoxEdge => self.text.box_edges = from.text.box_edges,

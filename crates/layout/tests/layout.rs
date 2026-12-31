@@ -6026,3 +6026,37 @@ fn first_text(fragment: &Fragment, found: &mut String) {
     }
     fragment.children.iter().for_each(|child| first_text(child, found));
 }
+
+#[test]
+fn first_letters_can_be_several_lines_high() {
+    // Capitals are three quarters of a letter, so four lines of 20px have 60px
+    // and the 15px of the first one.
+    let css = |value: &str| format!("p::first-letter {{ initial-letter: {value}; font-size: 7px }}");
+    let html = "<p>abc<br>d<br>e<br>f<br>g<br>h";
+    let rest = |x: f32, y: f32| {
+        let lines = [(20.0, x), (10.0, x), (10.0, x), (10.0, x), (10.0, x), (10.0, 0.0)];
+        lines.iter().enumerate().map(|(i, (width, x))| [*x, y + 20.0 * i as f32, *width, 20.0]).collect()
+    };
+    let letter = [0.0, 0.0, 50.0, 100.0];
+    let all: Vec<_> = [vec![letter], rest(50.0, 0.0)].concat();
+    assert_eq!(texts(&css("4"), html), all);
+    assert_eq!(texts(&css("4").replace("initial", "-webkit-initial"), html), all);
+    // The text starts below what sticks out.
+    assert_eq!(texts(&css("4 raise"), "<p>abc"), [letter, [50.0, 60.0, 20.0, 20.0]]);
+    assert_eq!(texts(&css("4 2"), "<p>abc"), [letter, [50.0, 40.0, 20.0, 20.0]]);
+    // It goes down to its line if it is not as high as that.
+    assert_eq!(texts(&css("4 5"), "<p>abc"), [[0.0, 20.0, 50.0, 100.0], [50.0, 0.0, 20.0, 20.0]]);
+    let indented = format!("{} p {{ text-indent: 10px }}", css("4"));
+    assert_eq!(texts(&indented, "<p>abc"), [[10.0, 0.0, 50.0, 100.0], [60.0, 0.0, 20.0, 20.0]]);
+    let own = format!("{indented} p {{ float: left }}");
+    assert_eq!(boxes(&own, "<p id=t>abc", "t")[0][2], 80.0);
+    // Another one is not beside it, but other text is.
+    let html = "<p>ab<p>cd";
+    let second = [[0.0, 100.0, 50.0, 100.0], [50.0, 100.0, 10.0, 20.0]];
+    assert_eq!(texts(&css("4"), html), [vec![letter, [50.0, 0.0, 10.0, 20.0]], second.to_vec()].concat());
+    let last = [50.0, 20.0, 10.0, 20.0];
+    assert_eq!(texts(&css("4"), "<p>ab<div>c"), [letter, [50.0, 0.0, 10.0, 20.0], last]);
+    // Floats are not larger because of this.
+    let floating = format!("{} p::first-letter {{ float: left }}", css("4"));
+    assert_eq!(texts(&floating, "<p>ab")[0][3], 7.0);
+}

@@ -1843,6 +1843,9 @@ impl Layout<'_> {
         let y = flow.end(node.style.clear, y).unwrap_or(y);
         let outline = Outline::new(self.draw, parent.writing, &fragment, margin, width).map(Rc::new);
         let [x, y] = flow.place(y, size, width, node.style.float == Float::Left, outline);
+        if node.is_letter && size[1] > 0.0 {
+            flow.mark_letter();
+        }
         (fragment.rect.x, fragment.rect.y) = (x + margin.left, y + margin.top);
         fragment.relate(relative_offset(&node.style, width, height, parent.rtl));
         fragment

@@ -2129,6 +2129,7 @@ fn applies(part: PseudoElement, property: Longhand) -> bool {
                         | Longhand::BoxShadow
                         | Longhand::DecorationBreak
                         | Longhand::Float
+                        | Longhand::InitialLetter
                         | Longhand::TextBoxTrim
                         | Longhand::TextBoxEdge
                         | Longhand::Svg(_)

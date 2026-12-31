@@ -33,6 +33,8 @@ struct FloatBox {
     bottom: f64,
     /// Which side it sits on.
     on_left: bool,
+    /// Whether it is a first letter that is several lines high.
+    is_letter: bool,
     /// What lines flow around, relative to the top left corner.
     outline: Option<Rc<Outline>>,
 }
@@ -391,10 +393,25 @@ impl Flow {
         }
         // One without any height is in nobody's way.
         if size[1] > 0.0 {
-            self.boxes.push(FloatBox { left, top, right, bottom, on_left, outline });
+            self.boxes.push(FloatBox { left, top, right, bottom, on_left, is_letter: false, outline });
         }
         self.settle();
         [x, y]
+    }
+
+    /// Notes that the float placed last is a first letter that is several lines
+    /// high.
+    pub fn mark_letter(&mut self) {
+        if let Some(last) = self.boxes.last_mut() {
+            last.is_letter = true;
+        }
+    }
+
+    /// The first place from `y` on that is not beside such a letter:
+    /// <https://drafts.csswg.org/css-inline-3/#short-para-initial-letter>
+    pub fn below_letters(&self, y: f32) -> f32 {
+        let dy = self.origin[1];
+        self.near(y).filter(|float| float.is_letter).map(|float| (float.bottom - dy) as f32).fold(y, f32::max)
     }
 
     /// How far the floats on the left and right reach below `y`. Negative

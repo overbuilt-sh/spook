@@ -55,6 +55,8 @@ pub struct BoxNode {
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
     pub is_combined: bool,
+    /// Whether this is a first letter that is several lines high.
+    pub is_letter: bool,
     /// Whether this block is a piece of the inline box that it splits, or in one.
     pub is_piece: bool,
     pub is_in_inline: Cell<bool>,
@@ -375,6 +377,7 @@ impl BoxNode {
             is_button: false,
             is_centered: false,
             is_combined: false,
+            is_letter: false,
             is_piece: false,
             is_in_inline: Cell::new(false),
             cache: Cache::default(),
@@ -402,6 +405,7 @@ impl BoxNode {
             is_button: self.is_button,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
+            is_letter: self.is_letter,
             is_piece: self.is_piece,
             is_in_inline: self.is_in_inline.clone(),
             cache: Cache::default(),
@@ -879,6 +883,7 @@ impl Builder<'_> {
                 && !style.is_base_select()
                 && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
+            is_letter: false,
             is_piece: false,
             is_in_inline: Cell::new(false),
             cache: Cache::default(),
@@ -1423,6 +1428,15 @@ impl Builder<'_> {
             return items.extend(plain(text, 0));
         };
         items.extend(plain(&text[..start], 0));
+        let is_large = letter.initial_letter.is_some() && letter.float == Float::None;
+        let letter = if is_large {
+            let mut style = (*letter).clone();
+            style.float = if style.rtl { Float::Right } else { Float::Left };
+            style.display = Display::Block;
+            Rc::new(style)
+        } else {
+            letter
+        };
         let content = InlineItem::Text {
             text: text[start..end].to_owned(),
             node: Some(id),
@@ -1434,7 +1448,8 @@ impl Builder<'_> {
             items.push(Item::Inline(content));
             items.push(Item::Inline(InlineItem::Close { end: true }));
         } else {
-            let float = BoxNode::new(Some(id), letter, BoxContent::Inlines(vec![content]));
+            let mut float = BoxNode::new(Some(id), letter, BoxContent::Inlines(vec![content]));
+            float.is_letter = is_large;
             items.push(Item::Inline(InlineItem::Float(float.into())));
         }
         items.extend(plain(&text[end..], end));

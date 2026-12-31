@@ -3171,3 +3171,24 @@ fn computed_fonts_have_a_shorthand() {
         assert_eq!(font(&format!("font: 20px Ahem; {css}")), "", "{css}");
     }
 }
+
+#[test]
+fn initial_letters_have_a_size_and_a_line() {
+    let value = |css: &str| spook_css::value_text("initial-letter", css);
+    for (css, text) in [
+        ("normal", "normal"),
+        ("1.23", "1.23"),
+        ("1.23 456", "1.23 456"),
+        ("raise 1.23", "1.23 raise"),
+        ("1.23 drop", "1.23 drop"),
+    ] {
+        assert_eq!(value(css).as_deref(), Some(text));
+        let style = style_of(&format!("p {{ initial-letter: {css} }}"), "<p id=t>");
+        assert_eq!(style.value_text("initial-letter").as_deref(), Some(text));
+    }
+    for css in ["drop", "0.5", "-1", "0", "1 0", "1 1.5", "drop 1 2", "1 2 3", "1 raise 3", "1 foobar"] {
+        assert_eq!(value(css), None, "{css}");
+    }
+    let style = style_of("p { -webkit-initial-letter: 3 calc(1.6) }", "<p id=t>");
+    assert_eq!(style.value_text("initial-letter").as_deref(), Some("3 2"));
+}

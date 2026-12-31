@@ -5,6 +5,7 @@
 
 mod decoration;
 pub use decoration::highlight_lines;
+mod letter;
 mod order;
 mod text;
 pub mod transform;
@@ -534,7 +535,7 @@ impl Layout<'_> {
                 Event::OutOfFlow(node) => {
                     chunk.pieces.push(Piece::OutOfFlow { node: node.clone(), after: false })
                 }
-                Event::Float(node) => chunk.floats.push(node.clone()),
+                Event::Float(node) => chunk.floats.push(self.sized_letter(node, block, basis)),
                 Event::Clear(clear) => chunk.clear = clear,
             }
         }
@@ -1164,6 +1165,10 @@ impl Layout<'_> {
             }
             self.tabs(chunk, line, 0.0, None);
             for float in &chunk.floats {
+                if float.is_letter {
+                    // The indent is before the letter.
+                    line -= first;
+                }
                 let width = self.outer_intrinsic(float, intrinsic);
                 match intrinsic {
                     Intrinsic::Min => widest = widest.max(width),
@@ -1319,6 +1324,20 @@ impl Layout<'_> {
                 let room = lines.edges.1 - lines.edges.0 - (used - trailing);
                 if !waiting.is_empty() || (solid && self.float_width(&float, width, height) > room + 0.01) {
                     waiting.push(float);
+                    continue;
+                }
+                if float.is_letter {
+                    // It is not beside earlier ones, and what is above the first
+                    // line because of it moves that down.
+                    let top = flow.below_letters(lines.contents.height);
+                    let raised = float.style.initial_letter.map_or(0.0, |letter| letter.raised());
+                    lines.contents.height = top + raised * line_height;
+                    // The line goes on where the letter ends, which is the one
+                    // that is indented.
+                    used -= std::mem::take(&mut lines.indent);
+                    let fragment = self.float(&float, top, (width, height), lines.block, flow);
+                    lines.contents.fragments.push(fragment);
+                    lines.edges = flow.free(lines.contents.height, tall, width);
                     continue;
                 }
                 let top = lines.contents.height;

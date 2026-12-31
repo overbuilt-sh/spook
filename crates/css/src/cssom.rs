@@ -819,6 +819,12 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         [Value::TextBoxTrim(trims), Value::TextBoxEdge(edges)] => {
             return Some(inline::text_box(*trims, *edges));
         }
+        [Value::InitialLetter(Some(_))] => {
+            // The number comes first.
+            if let [word @ ("drop" | "raise"), size] = parts::words(&text)[..] {
+                return Some(format!("{size} {word}"));
+            }
+        }
         [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
         [Value::MarginTrim(trims)] => return Some(inline::margin_trim(*trims).to_owned()),
         [Value::Spacing(_)] if name == "text-decoration-inset" => {
@@ -1810,6 +1816,7 @@ impl ComputedStyle {
             "baseline-source" => word(inline::source(self.vertical_align.source)),
             "alignment-baseline" => word(inline::baseline(self.vertical_align.line)),
             "baseline-shift" => inline::shift(&self.vertical_align.shift, length),
+            "initial-letter" => inline::initial_letter(self.initial_letter),
             "text-box" => inline::text_box(self.text_box_trim, self.text.box_edges),
             "text-box-trim" => word(inline::trim(self.text_box_trim)),
             "text-box-edge" => inline::edges(self.text.box_edges),
