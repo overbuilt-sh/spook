@@ -903,13 +903,15 @@ fn balanced<'a>(
     let before = cuts.last_row();
     let with = |height: f32| cuts.with_last(cuts.len() - 1, height);
     let whole = lowest(strip, 0.0).max(tall).max(1.0);
-    // What percentages leave of a pixel would show as a faint line otherwise.
-    let round = |height: f32| ((height - 0.001) * 64.0).ceil() / 64.0;
     // As tall as all the content, only forced breaks matter.
     let (planner, _) = plan(strip, &with(whole));
     let is_forced = planner.forced > 0;
     // Breaks that are forced can make more columns, but not higher ones.
     let count = count.max((planner.forced + 1) as f32);
+    // What percentages leave of a pixel would show as a faint line otherwise. All
+    // columns together must not leave out more than what does not count below.
+    let spare = 0.001f32.min(SLACK / count);
+    let round = |height: f32| ((height - spare) * 64.0).ceil() / 64.0;
     let whole = if is_forced || before > 0.0 { whole } else { whole.max(planner.bottom) };
     let tallest = planner.tallest.min(whole);
     let even = if is_forced { (tall - before) / count } else { (planner.bottom - before) / count };
@@ -930,12 +932,13 @@ fn balanced<'a>(
         } else {
             low = height;
         }
-        is_guess = !planner.shortage.is_finite() || high < whole;
         let mut more = planner.shortage;
         if is_forced && depth == 0 && !fills {
             // What goes too far can be spread over all of the columns.
             more = more.min((planner.bottom - before - height * count) / count);
         }
+        // All of it in one column is only right if nothing lower is.
+        is_guess = !planner.shortage.is_finite() || high < whole || low + more >= high;
         let next = if is_guess { (low + high) / 2.0 } else { low + more.max(1.0 / 64.0) };
         height = round(next);
     }

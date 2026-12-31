@@ -941,6 +941,9 @@ fn columns_are_no_higher_for_a_thousandth_of_a_pixel() {
     let html = "<div id=m><div><p id=p></p><i></i></div><s id=t></s></div>";
     assert_eq!(boxes(css, html, "t"), [[0.0, 100.0, 150.0, 10.0]]);
     assert_eq!(boxes(css, html, "p"), [[50.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 100.0]]);
+    // A border below a box that can be cut anywhere does not keep all of it together.
+    let html = "<div id=m><div id=b style='border-bottom:3px solid'><i></i></div></div>";
+    assert_eq!(boxes(css, html, "b"), [0.0, 50.0, 100.0].map(|x| [x, 0.0, 50.0, 101.0]));
 }
 
 #[test]
@@ -2394,12 +2397,13 @@ fn baseline_is_start_for_positioned_flex_children() {
 #[test]
 fn inline_blocks_do_not_line_up_by_tables() {
     // How far down the line starts that the inline block is in.
-    let line = |inner: &str| {
+    let line_with = |more: &str, inner: &str| {
         let css = "table{border-spacing:0} td{padding:0;height:20px;vertical-align:baseline} p{margin:0}\
                    #i{display:inline-block;width:50px;height:80px} #b{display:inline-block;width:5px;height:5px}";
-        let body = format!("<div><div id=i>{inner}</div><i id=b></i></div>");
-        boxes(css, &body, "b")[0][1] - boxes(css, &body, "i")[0][1]
+        let (css, body) = (format!("{css}{more}"), format!("<div><div id=i>{inner}</div><i id=b></i></div>"));
+        boxes(&css, &body, "b")[0][1] - boxes(&css, &body, "i")[0][1]
     };
+    let line = |inner: &str| line_with("", inner);
     let (bottom, first) = (line(""), line("<p>a</p>"));
     assert_eq!(bottom, 75.0);
     assert!(first < 20.0);
@@ -2414,8 +2418,8 @@ fn inline_blocks_do_not_line_up_by_tables() {
         assert!(line(&format!("<div style=display:flex>{table}</div>")) < bottom, "{table}");
     }
     // Those that ask for their last baseline do.
-    let last = "<style>#i{baseline-source:last}</style><table><tr><td></table><table><tr><td>a</table>";
-    assert_eq!(line(last), line("<p style=height:20px></p><p>a</p>"));
+    let last = "<table><tr><td></table><table><tr><td>a</table>";
+    assert_eq!(line_with("#i{baseline-source:last}", last), line("<p style=height:20px></p><p>a</p>"));
 }
 
 #[test]

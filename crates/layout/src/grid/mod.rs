@@ -995,6 +995,14 @@ impl Layout<'_> {
         if repeats || own.inherited_tracks != [false; 2] || style.display.is_grid_lanes() {
             return width;
         }
+        // Both kinds go by the same rows if there are more such grids inside, which
+        // then only have to know one height.
+        let nests = |node: &Rc<BoxNode>| node.across().is_none() && node.cache.width_relied();
+        let width = if intrinsic == Intrinsic::Min && nodes.iter().any(nests) {
+            self.grid_intrinsic(nodes, style, Intrinsic::Max, None, None)
+        } else {
+            width
+        };
         let rows = OnceCell::new();
         let rough = self.rough.replace(true);
         self.grid_around(nodes, style, (width, Some(height)), (0.0, f32::INFINITY), None, Some(&rows));

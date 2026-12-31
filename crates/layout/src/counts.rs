@@ -132,6 +132,20 @@ mod tests {
     }
 
     #[test]
+    fn nested_grids_with_turned_items_do_not_double_the_work() {
+        let css = "section{display:grid;grid:auto/auto auto} p{writing-mode:vertical-rl}";
+        let body = |depth: usize| nested("<p>a b</p>", "<i>a b</i>", depth);
+        // It would be 256 times as much if it doubled with each.
+        for work in [Work::Again, Work::Tracks, Work::Width] {
+            let growth = growth(work, css, &body, [4, 12]);
+            assert!(growth <= 40.0, "{growth} times as much");
+        }
+        // Without any there is nothing to do again, however deep.
+        let css = "section{display:grid;grid:auto/auto auto}";
+        assert_eq!(count(Work::Again, css, &body(12)), 0);
+    }
+
+    #[test]
     fn grids_only_size_their_columns_again_if_that_can_matter() {
         let sized = |columns: &str, item: &str| {
             let css = format!(
@@ -150,6 +164,9 @@ mod tests {
         assert_eq!(sized("auto auto", "<p>a</p>"), 0);
         assert_eq!(sized("auto auto", "<p style=height:100%>a</p>"), 0);
         assert_eq!(sized("auto auto", "<p style=width:50px><b></b></p>"), 0);
+        // Lines that go down the row are as long as that is high.
+        assert_eq!(sized("auto auto", "<p style=writing-mode:vertical-rl>a</p>"), 1);
+        assert_eq!(sized("50px auto", "<p style=writing-mode:vertical-rl>a</p>"), 0);
         // The height of the row is nothing to this one.
         assert_eq!(sized("auto auto", "<p style=align-self:start><b></b></p>"), 0);
     }
