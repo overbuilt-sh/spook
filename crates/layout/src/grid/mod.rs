@@ -651,6 +651,8 @@ impl Layout<'_> {
             .collect();
         let mut made_up = measured.iter().map(|size| size.baseline.is_none());
         grid.skip_cycles(0, &style.grid.auto_rows, |_| made_up.next() == Some(true));
+        // What subgrids see as the gap around them, as this can be one as well.
+        let seen_gap = row_gap + 2.0 * style.grid.subgrid_inset[0];
         // Items in subgrids share baselines with those around them.
         let mut nested = Vec::new();
         // Those with turned subgrids are found in another way.
@@ -665,7 +667,7 @@ impl Layout<'_> {
                 let way = subgrid::Way {
                     first: span.start,
                     edges: &edges,
-                    gap: row_gap,
+                    gap: seen_gap,
                     is_mirrored: false,
                     is_rtl: false,
                 };
@@ -676,7 +678,7 @@ impl Layout<'_> {
                 let span = &item.place[0];
                 let edges = vec![[0.0; 2]; span.len()];
                 if let Some(own) = self.open_rows(item, space) {
-                    self.nested_baselines((item, &own), space, row_gap, (span.start, &edges), &mut nested);
+                    self.nested_baselines((item, &own), space, seen_gap, (span.start, &edges), &mut nested);
                     opened[index] = Some(own);
                 }
             }
@@ -712,7 +714,7 @@ impl Layout<'_> {
         for (index, (item, space)) in grid.items.iter().zip(&spaces).enumerate() {
             if !is_turned[index] && item.node.style.grid.rows.subgrid.is_some() {
                 let item = (item, opened[index].take());
-                self.subgrid_rows(item, space, row_gap, &mut spans, &mut extra, across);
+                self.subgrid_rows(item, space, seen_gap, &mut spans, &mut extra, across);
             }
         }
         for own in nested {
@@ -1080,6 +1082,7 @@ impl Layout<'_> {
         };
         if grid.items.iter().any(shares) {
             let mut own = Vec::new();
+            let gap = gap + 2.0 * style.grid.subgrid_inset[1];
             for item in &grid.items {
                 let span = item.place[1].clone();
                 let around = subgrid::Around {

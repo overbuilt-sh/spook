@@ -5546,6 +5546,26 @@ fn columns_of_grids_follow_what_got_wider_inside_boxes_with_their_rows() {
 }
 
 #[test]
+fn subgrids_in_subgrids_go_by_the_gap_right_around_them() {
+    // <https://wpt.live/css/css-grid/subgrid/subgrid-baseline-005.html>
+    let html = "<div><section><section id=s><i id=a></i><i id=b></i><i id=c></i><i id=d></i></section></section>\
+                <b id=x></b><b id=y></b></div>";
+    let place = |css: &str, id: &str| {
+        let css = format!(
+            "div,section{{display:grid}} div{{width:max-content;grid-template-columns:repeat(4,50px)}} \
+             section{{grid-area:1/1/span 2/span 2;grid-template:subgrid/subgrid;gap:10px}} #s{{gap:20px}} \
+             i,b{{display:block;height:20px;align-self:last baseline}}{css}"
+        );
+        boxes(&css, html, id)[0]
+    };
+    // Each subgrid takes five more at each side of the line between its rows.
+    let known = "div{grid-template-rows:50px 50px}";
+    assert_eq!(["a", "b", "x"].map(|id| place(known, id)[1]), [20.0; 3]);
+    assert_eq!(["a", "b"].map(|id| place(known, id)[2]), [40.0; 2]);
+    assert_eq!(["c", "d"].map(|id| place(known, id)[1]), [80.0; 2]);
+}
+
+#[test]
 fn limits_of_absolute_boxes_stretch_between_their_insets() {
     // <https://wpt.live/css/css-sizing/stretch/stretch-max-block-size-001.html>
     let height = |css: &str| {
