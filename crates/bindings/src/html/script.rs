@@ -684,6 +684,8 @@ pub fn module_state(cx: &Cx, url: &Url) -> Option<bool> {
     let scripts = &window.scripts;
     match scripts.preloaded.borrow().get(url.as_str()) {
         Some(source) => source.as_ref().map(|_| true),
+        // Something imported it before and still waits for it.
+        None if cx.vm.is_module_loading(url.as_str()) => None,
         // Something imported it since, or it is not there.
         None => Some(!scripts.failed.borrow().contains(url.as_str())),
     }

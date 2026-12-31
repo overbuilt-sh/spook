@@ -144,6 +144,24 @@ fn modules_resolve_and_preload() {
     assert_eq!(output(markup, &[("b.js", "")]), "b.js,x.js?a,TypeError\nloaded\nfailed");
 }
 
+/// As in `preload/modulepreload-already-in-module-map.html`.
+#[test]
+fn modules_that_are_being_imported_preload_with_the_import() {
+    let markup = "<script>
+            const preload = async href => {
+                const imported = import(href).then(() => 'there', () => 'missing');
+                const link = document.createElement('link');
+                link.rel = 'modulepreload';
+                link.href = href;
+                const told = new Promise(done => link.onload = link.onerror = e => done(e.type));
+                document.head.append(link);
+                console.log(await imported, await told);
+            };
+            preload('./b.js').then(() => preload('./missing.js'));
+        </script>";
+    assert_eq!(output(markup, &[("b.js", "")]), "there load\nmissing error");
+}
+
 /// As in `import-maps/not-overridden` and `import-maps/data-driven`.
 #[test]
 fn exceptions_of_the_page_are_errors_and_say_so() {
