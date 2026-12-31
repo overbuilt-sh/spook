@@ -10,7 +10,7 @@ use spook_dom::Element;
 use std::rc::Rc;
 
 /// Properties that are not only about SVG but have an attribute there.
-const OTHERS: [&str; 36] = [
+const OTHERS: [&str; 37] = [
     "clip-path",
     "color",
     "cursor",
@@ -21,6 +21,7 @@ const OTHERS: [&str; 36] = [
     "font-feature-settings",
     "font-kerning",
     "font-size",
+    "font-size-adjust",
     "font-stretch",
     "font-style",
     "font-variant",

@@ -350,6 +350,14 @@ fn elements_filter_what_is_behind() {
 }
 
 #[test]
+fn attributes_can_adjust_the_size_of_fonts() {
+    let mut page =
+        open("", "<text id=a font-size-adjust=0.5>x</text><text id=b font-size-adjust=none>x</text>");
+    let read = "[a, b].map(e => getComputedStyle(e).fontSizeAdjust).join()";
+    assert_eq!(page.evaluate(read).as_deref(), Ok("0.5,none"));
+}
+
+#[test]
 fn pictures_and_old_links_work() {
     let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
     page.load_html(
