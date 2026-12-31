@@ -9,7 +9,7 @@ use crate::dom::events;
 use crate::html::{html_name, is_shown, user_activation};
 use crate::webidl::Cx;
 use crate::window::Window;
-use spook_dom::{Namespace, NodeId};
+use spook_dom::{Document, Namespace, NodeId};
 use spook_js::{Error, JsResult, Value};
 use spook_net::policies::Feature;
 use std::rc::Rc;
@@ -198,13 +198,19 @@ pub fn exit(cx: &mut Cx) -> JsResult {
     Ok(promise.into())
 }
 
+fn has_flag(tree: &Document, node: NodeId) -> bool {
+    tree.element(node).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.fullscreen)
+}
+
+/// Whether an element is fullscreen, or was and has another one above it.
+pub fn is_in(cx: &Cx, node: NodeId) -> bool {
+    has_flag(&cx.world.document.borrow(), node)
+}
+
 /// All elements of a document that are fullscreen, the last above the others.
 fn all(cx: &Cx, document: NodeId) -> Vec<NodeId> {
     let tree = cx.world.document.borrow();
-    let is_own = |node: &NodeId| {
-        tree.owner(*node) == document
-            && tree.element(*node).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.fullscreen)
-    };
+    let is_own = |node: &NodeId| tree.owner(*node) == document && has_flag(&tree, *node);
     tree.top_layer().iter().copied().filter(is_own).collect()
 }
 
@@ -292,9 +298,7 @@ fn exit_around(cx: &Cx, outer: NodeId) {
 /// <https://fullscreen.spec.whatwg.org/#removing-steps>
 pub fn removed(cx: &mut Cx, node: NodeId) {
     let tree = cx.world.document.borrow();
-    if tree.top_layer().is_empty()
-        || !tree.element(node).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.fullscreen)
-    {
+    if tree.top_layer().is_empty() || !has_flag(&tree, node) {
         return;
     }
     let document = tree.owner(node);

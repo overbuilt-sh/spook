@@ -1155,6 +1155,16 @@ fn press(page: &mut Page) {
 }
 
 #[test]
+fn what_is_fullscreen_is_no_popover() {
+    let mut page = Page::new("<!doctype html><div id=a popover></div>", &[]);
+    page.run("onkeydown = () => a.requestFullscreen(); show = () => { try { a.showPopover() } catch (e) { return e.name } }");
+    press(&mut page);
+    assert_eq!(page.eval("document.fullscreenElement === a && show()"), "InvalidStateError");
+    page.run("document.exitFullscreen()");
+    assert_eq!(page.eval("show() + a.matches(':popover-open')"), "undefinedtrue");
+}
+
+#[test]
 fn fullscreen_changes_after_the_script_and_tells_of_it_in_a_frame() {
     let mut page = Page::new("<!doctype html><body><p id=a></p><p id=b></p>", &[]);
     page.run(

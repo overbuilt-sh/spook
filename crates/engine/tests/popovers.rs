@@ -329,3 +329,21 @@ fn pickers_stay_open_with_popovers_around_and_in_them() {
     page.evaluate("out.hidePopover()").unwrap();
     is(&mut page, all, "false,false,false");
 }
+
+#[test]
+fn dialogs_can_have_the_focus_as_popovers() {
+    let mut page = Page::new(640.0, 480.0);
+    page.load_html(
+        "<button id=out>o</button><dialog id=a popover><button id=in>i</button></dialog>
+         <dialog id=b popover autofocus><button>i</button></dialog><picture><source id=s><img></picture>",
+        None,
+    );
+    page.wait();
+    let now = "document.activeElement.id";
+    is(&mut page, &format!("out.focus(); a.showPopover(); {now}"), "in");
+    is(&mut page, &format!("a.focus(); {now}"), "a");
+    is(&mut page, &format!("a.hidePopover(); {now}"), "out");
+    is(&mut page, &format!("a.focus(); {now}"), "out");
+    is(&mut page, &format!("b.showPopover(); {now}"), "b");
+    is(&mut page, "getComputedStyle(s).display", "inline");
+}

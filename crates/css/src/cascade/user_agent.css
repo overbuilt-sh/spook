@@ -20,7 +20,7 @@ col { display: table-column }
 
 
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
-source, track, audio:not([controls]),
+audio:not([controls]),
 [hidden]:not([hidden="until-found" i]):not(embed) { display: none }
 embed[hidden] { display: inline; height: 0; width: 0 }
 input[type="hidden" i] { display: none !important }

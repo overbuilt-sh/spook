@@ -97,6 +97,38 @@ fn buttons_open_popovers_that_they_are_or_whose_label_they_show() {
 }
 
 #[test]
+fn clicks_in_a_popover_do_not_reach_the_button_around_it() {
+    // The popover of the button has the name of the element around the tree, too.
+    let mut page = page("<div id=p></div>");
+    let log = page.run(
+        "const root = p.attachShadow({mode:'open'});
+         root.innerHTML = '<button popovertarget=p><div id=p popover><span>text</span></div></button>';
+         const [button, popover, span] = ['button', 'div', 'span'].map(name => root.querySelector(name));
+         for (const node of [button, span, popover, button]) {
+             node.click(); console.log(popover.matches(':popover-open'));
+         }",
+    );
+    assert_eq!(log, "true\ntrue\ntrue\nfalse");
+}
+
+#[test]
+fn buttons_that_reset_or_submit_a_form_open_no_popover() {
+    let mut page = page(
+        "<div id=p popover></div><form id=f><input type=reset popovertarget=p>
+         <button type=reset popovertarget=p></button><input type=button popovertarget=p></form>
+         <input type=reset form=f popovertarget=p><input type=reset popovertarget=p>",
+    );
+    let log = page.run(
+        "let resets = 0; f.onreset = () => resets++;
+         for (const button of document.querySelectorAll('input, button')) {
+             button.click(); console.log(resets, p.matches(':popover-open'));
+             if (p.matches(':popover-open')) p.hidePopover();
+         }",
+    );
+    assert_eq!(log, "1 false\n2 false\n2 true\n3 false\n3 true");
+}
+
+#[test]
 fn label_click_uses_the_original_path_and_the_current_association() {
     let mut page = page("<div id=host></div>");
     let log = page.run(

@@ -131,8 +131,12 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
             return false;
         }
         // Dialogs can have it, but only if a script says so.
-        let is_dialog =
-            || document.element(node).is_some_and(|e| e.is_html("dialog") && e.attr("open").is_some());
+        let is_dialog = || {
+            let is_popover = |e: &Element| e.extra.as_ref().is_some_and(|extra| extra.popover_open);
+            document
+                .element(node)
+                .is_some_and(|e| e.is_html("dialog") && (e.attr("open").is_some() || is_popover(e)))
+        };
         if document.element(node).is_none() || document.is_inert(node) || is_never_drawn(&document, node) {
             return false;
         }

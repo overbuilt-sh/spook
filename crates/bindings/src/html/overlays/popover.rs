@@ -4,8 +4,8 @@ pub mod picker;
 
 use super::close_watcher::{self, Closes};
 use super::{
-    Kind, NOT_NOW, Problem, before_toggle, flat_ancestors, focused_with, is_focus_in, or_throw, overlay,
-    owner, queue_toggle, top_layer, within,
+    Kind, NOT_NOW, Problem, before_toggle, flat_ancestors, focused_with, fullscreen, is_focus_in, or_throw,
+    overlay, owner, queue_toggle, top_layer, within,
 };
 use crate::dom::mutation;
 use crate::html::{autofocus, focus, forms, html_name, is_shown, reflect};
@@ -61,7 +61,11 @@ fn check(cx: &Cx, node: NodeId, open: bool, document: Option<NodeId>) -> Result<
     }
     let is_elsewhere = document.is_some_and(|document| owner(cx, node) != document);
     let is_picker = || picker::is_open(cx, node);
-    if (!open && (!is_shown(cx, node) || is_picker())) || is_elsewhere || super::dialog::is_modal(cx, node) {
+    if (!open && (!is_shown(cx, node) || is_picker()))
+        || is_elsewhere
+        || super::dialog::is_modal(cx, node)
+        || fullscreen::is_in(cx, node)
+    {
         return Err(NOT_NOW);
     }
     Ok(true)
@@ -376,7 +380,9 @@ pub fn target(cx: &Cx, node: NodeId) -> Option<NodeId> {
         if !is_button || element.attr("popovertarget").is_none() || document.is_disabled(node) {
             return None;
         }
-        if forms::is_submit_button(&document, node) && forms::owner(&document, node).is_some() {
+        // Those have something else to do in a form.
+        let resets = element.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("reset"));
+        if (resets || forms::is_submit_button(&document, node)) && forms::owner(&document, node).is_some() {
             return None;
         }
     }

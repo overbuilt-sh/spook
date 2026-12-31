@@ -699,7 +699,7 @@ fn dispatch_inner(
                     crate::html::activation::cancel(cx, node, undo);
                 }
             } else {
-                crate::html::activation::run(cx, node, object, undo);
+                crate::html::activation::run(cx, node, target_node, object, undo);
             }
         }
     } else {
