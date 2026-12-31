@@ -212,7 +212,7 @@ pub struct View {
     offsets: RefCell<Offsets>,
     /// The boxes with all that `content-visibility: hidden` skips, and what
     /// they are from.
-    unseen: RefCell<Option<([u64; 3], Rc<Laid>)>>,
+    skipped_boxes: RefCell<Option<([u64; 3], Rc<Laid>)>>,
     /// How far anchors had scrolled when the boxes next to them first showed.
     remembered: RefCell<Remembered>,
     /// The state of scrolling in which boxes next to others were last looked at.
@@ -490,7 +490,7 @@ impl View {
             deferred_traversal: Cell::default(),
             fragment_pending: Cell::new(true),
             offsets: RefCell::default(),
-            unseen: RefCell::default(),
+            skipped_boxes: RefCell::default(),
             remembered: RefCell::default(),
             looked: Cell::default(),
             scrolls: Cell::default(),
@@ -1503,8 +1503,12 @@ impl View {
         }
         // Pictures that do not show can load without another layout.
         let number = [self.laid().number, self.seen_images.get(), self.shown_images.get()];
-        let known =
-            self.unseen.borrow().as_ref().filter(|(of, _)| *of == number).map(|(_, laid)| laid.clone());
+        let known = self
+            .skipped_boxes
+            .borrow()
+            .as_ref()
+            .filter(|(of, _)| *of == number)
+            .map(|(_, laid)| laid.clone());
         let laid = known.unwrap_or_else(|| {
             let document = &*self.document.borrow();
             let everything = Pending { all: true, moves: true, ..Pending::default() };
@@ -1512,7 +1516,7 @@ impl View {
                 layout_again(input, &mut Boxes::with_skipped(), &everything)
             });
             let laid = Rc::new(Laid::new(document, tree, viewport));
-            *self.unseen.borrow_mut() = Some((number, laid.clone()));
+            *self.skipped_boxes.borrow_mut() = Some((number, laid.clone()));
             laid
         });
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
@@ -1579,7 +1583,7 @@ impl View {
     pub fn drop_boxes(&self) {
         self.frame.take();
         self.drawing.take();
-        self.unseen.take();
+        self.skipped_boxes.take();
         if self.laid.take().is_some() {
             self.boxes.take();
             self.instances.clear();

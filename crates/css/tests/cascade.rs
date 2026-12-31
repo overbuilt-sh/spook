@@ -2312,7 +2312,7 @@ fn definitions_and_calls_of_functions_have_a_grammar() {
     ] {
         assert_eq!(value_text("top", call).is_some(), is_right, "{call}");
     }
-    assert!(supports("at-rule(@function)"));
+    assert!(spook_css::supports("at-rule(@function)"));
 }
 
 /// Units are those of the property that has the call, also in shorthands.
@@ -2392,5 +2392,5 @@ fn the_strongest_rule_says_if_navigations_have_transitions() {
         let found: Option<Vec<&str>> = found.as_ref().map(|all| all.iter().map(String::as_str).collect());
         assert_eq!(found.as_deref(), types, "{css}");
     }
-    assert!(supports("at-rule(@view-transition)"));
+    assert!(spook_css::supports("at-rule(@view-transition)"));
 }
