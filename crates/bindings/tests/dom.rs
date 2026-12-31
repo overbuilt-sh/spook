@@ -2942,3 +2942,27 @@ fn elements_and_windows_have_members_for_names_and_writing() {
     let own = "clientInformation === navigator, clientInformation = 1, clientInformation, typeof navigator";
     assert_eq!(page.run(&format!("console.log({own})")), "true 1 1 object");
 }
+
+#[test]
+fn events_only_take_what_their_members_can_be() {
+    let mut page = Page::new("<p id=p>", &[]);
+    page.run(
+        "var make = (type, name, value) => {
+             try { return new self[type]('x', { [name]: value })[name] === value } catch (e) { return e.name }
+         }",
+    );
+    for (kind, name, good) in [
+        ("CommandEvent", "source", "p"),
+        ("ToggleEvent", "source", "p"),
+        ("SubmitEvent", "submitter", "p"),
+        ("DragEvent", "dataTransfer", "new DataTransfer"),
+        ("InputEvent", "dataTransfer", "new DataTransfer"),
+        ("ClipboardEvent", "clipboardData", "new DataTransfer"),
+        ("FormDataEvent", "formData", "new FormData"),
+    ] {
+        let log =
+            page.eval(&format!("[{good}, {{}}, document, 'x', null].map(v => make('{kind}', '{name}', v))"));
+        let of_null = if kind == "FormDataEvent" { "TypeError" } else { "true" };
+        assert_eq!(log, format!("true,TypeError,TypeError,TypeError,{of_null}"), "{kind}");
+    }
+}

@@ -257,7 +257,8 @@ fn default_field(cx: &mut Cx, field: Field) -> Value {
         Field::Str(text) => cx.vm.new_string(text),
         Field::OneOf(words) | Field::RequiredOneOf(words) => cx.vm.new_string(words[0]),
         Field::Undefined => Value::Undefined,
-        Field::Time | Field::Any | Field::Promise | Field::Object | Field::Required => Value::Null,
+        Field::Time | Field::Any | Field::Promise => Value::Null,
+        Field::Object | Field::Of(_) | Field::Required | Field::RequiredOf(_) => Value::Null,
     }
 }
 
@@ -337,7 +338,7 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             _ => {}
         }
         let value = match (given, field) {
-            (None, Field::Required | Field::RequiredOneOf(_)) => {
+            (None, Field::Required | Field::RequiredOf(_) | Field::RequiredOneOf(_)) => {
                 return cx.type_error(&format!("The option {name} is missing"));
             }
             (None, field) => default_field(cx, field),
@@ -359,8 +360,12 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             (Some(value), Field::Time) if value.is_nullish() => Value::Null,
             (Some(value), Field::Time) if crate::cssom::typed::numeric_of(cx, value).is_some() => value,
             (Some(value), Field::Time) => cx.finite(value)?.into(),
-            (Some(value), Field::Required) if name == "gamepad" && !cx.is(value, "Gamepad") => {
-                return cx.type_error("Expected a Gamepad");
+            (Some(Value::Null), Field::Of(_)) => Value::Null,
+            (Some(value), Field::Of(interface) | Field::RequiredOf(interface)) => {
+                if !cx.is(value, interface) {
+                    return cx.type_error(&format!("The option {name} is not a {interface}"));
+                }
+                value
             }
             (Some(value), Field::Object)
                 if matches!(name, "snapTargetBlock" | "snapTargetInline")

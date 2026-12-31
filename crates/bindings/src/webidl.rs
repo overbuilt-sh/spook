@@ -258,8 +258,12 @@ pub enum Field {
     Promise,
     /// An object, or null.
     Object,
+    /// An object with this interface, or null.
+    Of(&'static str),
     /// An object that has to be given.
     Required,
+    /// An object with this interface that has to be given.
+    RequiredOf(&'static str),
 }
 
 pub enum Constructor {
