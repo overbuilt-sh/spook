@@ -736,6 +736,7 @@ impl<'a> Painter<'a, '_> {
     fn inside(&mut self, parent: Placed<'a>) -> ([f32; 2], Around) {
         let Placed { fragment, x, y, mut around } = parent;
         if !fragment.is_picture()
+            && !fragment.hides_nothing()
             && let Some(clip) = fragment.clip()
         {
             let rect = controls::text_clip(self.document, fragment, clip.rect);

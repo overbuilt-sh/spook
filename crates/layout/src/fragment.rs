@@ -573,10 +573,17 @@ impl Fragment {
             && style.position != Position::Sticky
             && !self.is_empty_place()
             && style.transform.is_none()
-            && (!style.clips_overflow() || self.is_picture())
+            && (!style.clips_overflow() || self.is_picture() || self.hides_nothing())
             && !style.containment(self.is_replaced()).paint
             && !style.is_layout_contained()
             && style.scroll.snap_align == [None; 2]
+    }
+
+    /// Whether this has nothing in it that it could cut off, now or once somebody
+    /// scrolls. That is so for most controls.
+    pub fn hides_nothing(&self) -> bool {
+        let style = &self.style;
+        self.children.is_empty() && !style.overflow_x.scrolls() && !style.overflow_y.scrolls()
     }
 
     pub fn painted(&self) -> Painted {
