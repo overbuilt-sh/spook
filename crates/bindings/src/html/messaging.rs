@@ -249,15 +249,10 @@ impl World {
         });
     }
 
+    /// The standard has an event for this, which no other browser has so far.
     fn port_ended(&self, id: u64) {
         let Some(known) = self.ports.borrow().get(&id).cloned() else { return };
         known.port.peer.set(None);
-        let window = self.window_of(known.realm);
-        self.queue_for(Some(&window), vec![known.object.into()], |cx, values| {
-            if cx.is(values[0], "MessagePort") {
-                events::fire(cx, values[0], "close", false, false);
-            }
-        });
     }
 }
 
@@ -388,7 +383,6 @@ pub const MESSAGE_PORT: Interface = interface("MessagePort").everywhere().extend
         },
     ),
     Handler("onmessageerror"),
-    Handler("onclose"),
 ]);
 
 /// Copies the first argument for `postMessage(message, transfer)`.

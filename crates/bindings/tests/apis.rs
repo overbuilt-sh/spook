@@ -1465,6 +1465,20 @@ fn what_moves_with_a_message_is_a_list() {
 }
 
 #[test]
+fn ports_do_not_say_that_the_other_one_closed() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "const { port1, port2 } = new MessageChannel();
+         port1.addEventListener('close', () => console.log('closed'));
+         port1.onmessage = e => console.log(e.data);
+         port2.postMessage('last');
+         port2.close();
+         setTimeout(() => console.log('onclose' in port1), 50)",
+    );
+    assert_eq!(log, "last\nfalse");
+}
+
+#[test]
 fn copies_of_values() {
     check(&[
         (
