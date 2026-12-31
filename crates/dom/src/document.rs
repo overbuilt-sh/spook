@@ -1261,18 +1261,42 @@ impl Iterator for Descendants<'_> {
     type Item = NodeId;
     fn next(&mut self) -> Option<NodeId> {
         let id = self.next?;
-        self.next = self.document.first_child(id).or_else(|| {
-            let mut current = id;
-            loop {
-                if current == self.scope {
-                    return None;
-                }
-                if let Some(next) = self.document.next_sibling(current) {
-                    return Some(next);
-                }
-                current = self.document.parent(current)?;
-            }
-        });
+        self.next = self.document.node(id).and_then(|node| self.after(id, node));
         Some(id)
+    }
+}
+
+impl<'a> Descendants<'a> {
+    /// What comes after a node, which is looked up only once.
+    #[inline]
+    fn after(&self, id: NodeId, mut node: &'a Node) -> Option<NodeId> {
+        if node.first_child.is_some() {
+            return node.first_child;
+        }
+        let mut current = id;
+        loop {
+            if current == self.scope {
+                return None;
+            }
+            if node.next.is_some() {
+                return node.next;
+            }
+            current = node.parent?;
+            node = self.document.node(current)?;
+        }
+    }
+
+    /// Only the elements, each with what it is.
+    pub fn elements(mut self) -> impl Iterator<Item = (NodeId, &'a Element)> {
+        std::iter::from_fn(move || {
+            loop {
+                let id = self.next?;
+                let node = self.document.node(id)?;
+                self.next = self.after(id, node);
+                if let NodeData::Element(element) = &node.data {
+                    return Some((id, element));
+                }
+            }
+        })
     }
 }

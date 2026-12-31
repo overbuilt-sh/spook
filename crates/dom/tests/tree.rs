@@ -259,6 +259,26 @@ fn descendants_stay_inside_the_scope() {
     doc.append(doc.root(), d);
     assert_eq!(doc.descendants(a).collect::<Vec<_>>(), [b, c]);
     assert_eq!(doc.descendants(doc.root()).count(), 4);
+    assert_eq!(doc.descendants(c).count(), 0);
+}
+
+#[test]
+fn elements_come_without_the_text_between_them() {
+    let mut doc = Document::new();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| doc.create_element(n, vec![]));
+    doc.append(doc.root(), a);
+    for child in [b, c] {
+        let text = doc.create_text("x");
+        doc.append(a, text);
+        doc.append(a, child);
+        let text = doc.create_text("y");
+        doc.append(child, text);
+    }
+    doc.append(doc.root(), d);
+    let found: Vec<_> = doc.descendants(a).elements().map(|(id, e)| (id, e.name.as_str())).collect();
+    assert_eq!(found, [(b, "b"), (c, "c")]);
+    let all: Vec<_> = doc.descendants(doc.root()).elements().map(|(id, _)| id).collect();
+    assert_eq!(all, [a, b, c, d]);
 }
 
 #[test]

@@ -6,15 +6,25 @@
 use spook_engine::Page;
 
 /// What it is called, the markup, what a script does once, and what is timed.
-const PROGRAMS: &[(&str, &str, &str, &str)] = &[(
-    "wrappers",
-    "<div id=list></div>",
-    // Many elements that scripts know, each with a property, while others come and go.
-    "for (let i = 0; i < 20000; i++) { const e = document.createElement('p'); e.at = i; list.append(e) }
-     globalThis.kept = [...list.children];",
-    "for (let i = 0; i < 200000; i++) { const p = { x: i, y: [i, i + 1] }; sum += p.y[1] - p.x }
-     sum += kept[sum % 20000].at",
-)];
+const PROGRAMS: &[(&str, &str, &str, &str)] = &[
+    (
+        "wrappers",
+        "<div id=list></div>",
+        // Many elements that scripts know, each with a property, while others come and go.
+        "for (let i = 0; i < 20000; i++) { const e = document.createElement('p'); e.at = i; list.append(e) }
+         globalThis.kept = [...list.children];",
+        "for (let i = 0; i < 200000; i++) { const p = { x: i, y: [i, i + 1] }; sum += p.y[1] - p.x }
+         sum += kept[sum % 20000].at",
+    ),
+    (
+        "find",
+        "<ul id=list></ul>",
+        // Few of many elements, with text between them.
+        "list.innerHTML = '<li class=row><div class=view><input class=toggle><label>Text</label> <b>x</b></div></li>'.repeat(1000);
+         list.children[500].classList.add('chosen');",
+        "for (let i = 0; i < 100; i++) sum += list.querySelectorAll('.chosen').length + list.querySelectorAll('select').length",
+    ),
+];
 
 fn main() {
     let filters: Vec<String> = std::env::args().skip(1).collect();
