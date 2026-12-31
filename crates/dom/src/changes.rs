@@ -111,6 +111,10 @@ impl Document {
     /// The changes to a document since this was last asked for, or `None` if
     /// there were too many. From then on more are written down.
     pub fn take_changes(&self, document: NodeId) -> Option<Vec<Change>> {
+        // Nothing more happens in one that is gone.
+        if !self.contains(document) {
+            return Some(Vec::new());
+        }
         let journal = std::mem::take(self.journals.lock().entry(document).or_default());
         for change in &journal.changes {
             if let Change::Data(id, _) = change
@@ -133,6 +137,11 @@ impl Document {
         let journals = self.journals.lock();
         let journal = journals.get(&document).filter(|journal| !journal.is_full)?;
         Some(look(&journal.changes, journal.renewed))
+    }
+
+    /// Ends the journal of a document that goes, as nobody will ask for it.
+    pub(crate) fn forget_changes(&mut self, document: NodeId) {
+        self.journals.0.get_mut().unwrap_or_else(PoisonError::into_inner).remove(&document);
     }
 
     fn note(&self, id: NodeId, change: impl FnOnce() -> Change) {
@@ -299,6 +308,27 @@ mod tests {
         document.take_changes(root);
         [list].iter().chain(&old).for_each(|id| document.set_styled(*id, true));
         (document, list, old)
+    }
+
+    #[test]
+    fn documents_that_are_gone_have_no_journal() {
+        use crate::DocumentKind;
+
+        let mut document = Document::new();
+        for _ in 0..50 {
+            let other = document.create(NodeData::Document(DocumentKind::default()));
+            let list = document.create_element("ul", vec![]);
+            document.set_owner(list, other);
+            document.append(other, list);
+            assert!(document.take_changes(other).is_some());
+            [other, list].iter().for_each(|id| document.set_styled(*id, true));
+            document.detach(list);
+            assert_eq!(document.with_changes(other, |changes, _| changes.len()), Some(1));
+            document.append(other, list);
+            document.remove(other);
+            assert!(document.take_changes(other).is_some_and(|changes| changes.is_empty()));
+        }
+        assert_eq!(document.journals.lock().len(), 0);
     }
 
     #[test]

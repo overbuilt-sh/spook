@@ -1190,6 +1190,11 @@ impl Document {
             let is_own = |root: &NodeId| self.host(*root).is_none_or(|host| host == id);
             doomed.extend(self.attached(id).filter(|root| is_own(root) && !is_needed(*root)));
         }
+        for id in &doomed {
+            if matches!(self.data(*id), Some(NodeData::Document(_))) {
+                self.forget_changes(*id);
+            }
+        }
         doomed.iter().for_each(|id| self.note_gone(*id));
         if self.has_radios {
             self.forget_radios(&doomed);
