@@ -935,6 +935,15 @@ fn columns() {
 }
 
 #[test]
+fn columns_are_no_higher_for_a_thousandth_of_a_pixel() {
+    let css = "#m{columns:3;column-gap:0;width:150px} s{display:block;column-span:all;height:10px}\
+               div div{position:relative} p{position:absolute;top:100px;width:50px;height:66.667%} i{display:block;height:300px}";
+    let html = "<div id=m><div><p id=p></p><i></i></div><s id=t></s></div>";
+    assert_eq!(boxes(css, html, "t"), [[0.0, 100.0, 150.0, 10.0]]);
+    assert_eq!(boxes(css, html, "p"), [[50.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 100.0]]);
+}
+
+#[test]
 fn boxes_across_all_columns_go_below_what_is_before_them() {
     let place = |body: &str| {
         let css = "#m{columns:2;column-gap:0;width:200px} s{display:block;column-span:all;height:10px}";
