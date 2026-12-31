@@ -494,7 +494,7 @@ impl<'a, 'b> Painter<'a, 'b> {
         let line = tiny_skia::Stroke { width: Glyphs::BOLD * size, ..Default::default() };
         self.surface.set_stroke(face.file.is_bold.then(|| convert::stroke(coat.clone(), &line)));
         self.surface.set_fill(Some(convert::fill(coat, krilla::paint::FillRule::NonZero)));
-        let slant = if face.file.is_slanted { -Glyphs::SLANT } else { 0.0 };
+        let slant = -face.file.slant;
         let letters = face.file.letters(run, text, starts);
         let mut glyphs = Vec::with_capacity(run.glyphs.len());
         for (index, glyph) in run.glyphs.iter().enumerate() {

@@ -58,6 +58,7 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
             .then(|| indices.into_iter().map(|i| gaps::INSETS[usize::from(i)].to_owned()).collect());
     }
     let names: &[&str] = match shorthand {
+        "outline" => &OUTLINE,
         "column-rule" => &["column-rule-width", "column-rule-style", "column-rule-color"],
         "row-rule" => &["row-rule-width", "row-rule-style", "row-rule-color"],
         "rule" => &[
@@ -308,12 +309,15 @@ fn spread(value: &str, count: usize) -> Option<Vec<&str>> {
     Some(pick.iter().map(|at| words[*at]).collect())
 }
 
-/// The width, style and color in the value of a border.
+const OUTLINE: [&str; 3] = ["outline-width", "outline-style", "outline-color"];
+
+/// The width, style and color in the value of a border or an outline.
 fn line_parts(value: &str) -> Option<[Option<&str>; 3]> {
     let mut parts = [None; 3];
     for word in words(value) {
+        // Only outlines have a style more, `auto`.
         let fits = ["border-top-width", "border-top-style", "border-top-color"]
-            .map(|name| value_text(name, word).is_some());
+            .map(|name| value_text(name, word).is_some() || name.ends_with("style") && word == "auto");
         let at = (0..3).find(|at| fits[*at] && parts[*at].is_none())?;
         parts[at] = Some(word);
     }
@@ -555,6 +559,15 @@ impl DeclarationText {
                 return Some(self.with(line_parts(&self.value)?[part].unwrap_or(initial)));
             }
         }
+        if self.name == "outline"
+            && let Some(part) = OUTLINE.iter().position(|part| *part == name)
+        {
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            let initial = ["medium", "none", "currentcolor"][part];
+            return Some(self.with(line_parts(&self.value)?[part].unwrap_or(initial)));
+        }
         if let Some(own) = name.strip_prefix("border-")
             && is_line(name)
             && is_line(&self.name)
@@ -736,6 +749,10 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
                 None => return nothing,
             }
         }
+        "outline" => {
+            let values: Vec<_> = values.collect();
+            gap_rule([&values[0], &values[1], &values[2]])
+        }
         "flex" => values.collect::<Vec<_>>().join(" "),
         "flex-flow" => flexes::flow(<[String; 2]>::try_from(values.collect::<Vec<_>>()).ok()?),
         "text-box" | "text-emphasis" | "position-try" => {
@@ -773,6 +790,25 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
 mod tests {
     use super::*;
     use crate::declaration_texts;
+
+    #[test]
+    fn outlines_are_taken_apart() {
+        let mut list = declaration_texts("outline: RIDGE blue 3px; outline-offset: 2px");
+        let text = |list: &[DeclarationText], name: &str| find_sided(list, name).map(|d| d.value);
+        assert_eq!(text(&list, "outline").as_deref(), Some("3px ridge blue"));
+        let parts = OUTLINE.map(|name| text(&list, name).unwrap());
+        assert_eq!(parts, ["3px", "ridge", "blue"]);
+        remove_declaration(&mut list, "outline-style");
+        let names: Vec<_> = list.iter().map(|d| (d.name.as_str(), d.value.as_str())).collect();
+        assert!(names.contains(&("outline-width", "3px")) && names.contains(&("outline-color", "blue")));
+        assert_eq!((names.len(), text(&list, "outline")), (3, None));
+        for (value, wanted) in [("auto", ["medium", "auto", "currentcolor"]), ("inherit", ["inherit"; 3])] {
+            let list = declaration_texts(&format!("outline: {value}"));
+            assert_eq!(OUTLINE.map(|name| text(&list, name).unwrap()), wanted);
+        }
+        let list = declaration_texts("outline-color: red; outline-width: medium; outline-style: dotted");
+        assert_eq!(text(&list, "outline").as_deref(), Some("dotted red"));
+    }
 
     #[test]
     fn background_positions_keep_layers_when_an_axis_changes() {

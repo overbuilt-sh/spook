@@ -16,7 +16,7 @@ use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition, UnderlineSide};
 use super::emphasis;
 use super::filter::{self, BlendMode, Filter};
-use super::font::{self, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
+use super::font::{self, Alternate, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, Image, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
@@ -281,6 +281,7 @@ pub enum Longhand {
 pub enum Value {
     RuleList(columns::List<Value>),
     RuleKeyword(&'static str),
+    Appearance(&'static str),
     Inherit,
     Initial,
     Unset,
@@ -331,6 +332,7 @@ pub enum Value {
     FontWeight(u16),
     FontStretch(u16),
     FontSettings(Vec<Setting<u32>>),
+    FontAlternates(Vec<Alternate>),
     FontPalette(Palette),
     FontLanguage(Option<[u8; 4]>),
     FontSmoothing(Smoothing),
@@ -1322,6 +1324,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::RuleInset(_) => columns::gaps::inset(&mut cursor)?,
         Longhand::Display => display(cursor)?,
         Longhand::FontFamily => return font_family(cursor),
+        Longhand::FontFeatures(FeatureGroup::Alternates) => {
+            Value::FontAlternates(font::alternates(&mut cursor)?)
+        }
         Longhand::FontFeatures(group) => font::features(&mut cursor, group).map(Value::FontSettings)?,
         Longhand::FontLanguage => Value::FontLanguage(font::language_override(&mut cursor)?),
         Longhand::FontPalette => Value::FontPalette(font::palette(&mut cursor)?),
@@ -1517,8 +1522,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FieldSizing => flag(&mut cursor, "content", "fixed")?,
         Longhand::InterpolateSize => flag(&mut cursor, "allow-keywords", "numeric-only")?,
         Longhand::Appearance => {
-            let Some(Token::Ident(word)) = cursor.next() else { return None };
-            Value::Flag(!word.eq_ignore_ascii_case("none"))
+            keyword(&mut cursor, &APPEARANCES.map(|name| (name, Value::Appearance(name))))?
         }
         Longhand::Cursor => mouse_cursor(&mut cursor)?,
         Longhand::Float => keyword(
@@ -2763,6 +2767,24 @@ fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
     None
 }
 
+/// All but `none` make a control look like the system's:
+/// <https://drafts.csswg.org/css-ui/#appearance-switching>
+const APPEARANCES: [&str; 13] = [
+    "none",
+    "auto",
+    "textfield",
+    "menulist-button",
+    "button",
+    "checkbox",
+    "listbox",
+    "menulist",
+    "meter",
+    "progress-bar",
+    "radio",
+    "searchfield",
+    "textarea",
+];
+
 fn outline_style(cursor: &mut Cursor) -> Option<Value> {
     keyword(cursor, &[("auto", Value::Auto)])
         .or_else(|| border_style(cursor).filter(|style| *style != Value::BorderStyle(BorderStyle::Hidden)))
@@ -2877,8 +2899,11 @@ fn font_synthesis(mut cursor: Cursor) -> Parsed {
 }
 
 fn font_variant(mut cursor: Cursor) -> Parsed {
-    let mut features = font::variant(&mut cursor).filter(|_| cursor.is_empty())?;
-    let value = |group: FeatureGroup| Value::FontSettings(std::mem::take(&mut features[group as usize]));
+    let (mut features, mut alternates) = font::variant(&mut cursor).filter(|_| cursor.is_empty())?;
+    let value = |group: FeatureGroup| match group {
+        FeatureGroup::Alternates => Value::FontAlternates(std::mem::take(&mut alternates)),
+        group => Value::FontSettings(std::mem::take(&mut features[group as usize])),
+    };
     Some(
         FeatureGroup::VARIANTS
             .into_iter()
@@ -2980,14 +3005,7 @@ fn font_weight(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn font_style(cursor: &mut Cursor) -> Option<Value> {
-    keyword(
-        cursor,
-        &[
-            ("normal", Value::FontStyle(FontStyle::Normal)),
-            ("italic", Value::FontStyle(FontStyle::Italic)),
-            ("oblique", Value::FontStyle(FontStyle::Italic)),
-        ],
-    )
+    font::style(cursor).map(Value::FontStyle)
 }
 
 fn line_height(cursor: &mut Cursor) -> Option<Value> {
@@ -3059,7 +3077,18 @@ fn list_position(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn list_image(cursor: &mut Cursor) -> Option<Value> {
-    keyword(cursor, &[("none", Value::Url(None))]).or_else(|| Some(Value::Url(Some(content::url(cursor)?))))
+    if let Some(value) = keyword(cursor, &[("none", Value::Url(None))]) {
+        return Some(value);
+    }
+    let mut ahead = *cursor;
+    let address = match image::image(&mut ahead)? {
+        Image::Url(address) => Some(address),
+        // Known gap: gradients in it do not show.
+        Image::Set(set) => set.address().cloned(),
+        Image::None | Image::Gradient(_) => return None,
+    };
+    *cursor = ahead;
+    Some(Value::Url(address))
 }
 
 fn list_style_shorthand(mut cursor: Cursor) -> Parsed {

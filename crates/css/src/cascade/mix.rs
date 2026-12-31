@@ -17,7 +17,9 @@ use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::text::{TabSize, TextIndent};
 use crate::values::transform::{self, OffsetPosition, TransformStyle};
-use crate::values::{AspectRatio, ClipMargin, Color, Display, LengthPercentage, LineHeight, Longhand, Size};
+use crate::values::{
+    AspectRatio, ClipMargin, Color, Display, FontStyle, LengthPercentage, LineHeight, Longhand, Size,
+};
 use std::rc::Rc;
 
 /// What came of mixing a property.
@@ -264,6 +266,10 @@ impl ComputedStyle {
             L::FontWeight => put(&mut self.font_weight, &a.font_weight, &b.font_weight, how, |a, b| {
                 Some(how.number(f32::from(*a), f32::from(*b)).round().clamp(1.0, 1000.0) as u16)
             }),
+            L::FontStyle => put(&mut self.font_style, &a.font_style, &b.font_style, how, |a, b| {
+                let is_italic = [a, b].contains(&&FontStyle::Italic);
+                (!is_italic).then(|| FontStyle::leaning(how.number(a.angle(), b.angle())))
+            }),
             L::FontStretch => put(&mut self.font_stretch, &a.font_stretch, &b.font_stretch, how, |a, b| {
                 Some(how.number(f32::from(*a), f32::from(*b)).round().max(0.0) as u16)
             }),
@@ -485,7 +491,9 @@ impl ComputedStyle {
                 let currents = [a.color, b.color];
                 let (a, b, own) = (a.outline(), b.outline(), self.outline_mut());
                 match property {
-                    L::OutlineWidth => put(&mut own.width, &a.width, &b.width, how, at_least_0),
+                    L::OutlineWidth => put(&mut own.width, &a.width, &b.width, how, |a, b| {
+                        Some(crate::values::columns::gaps::animated_width(how.number(*a, *b)))
+                    }),
                     L::OutlineOffset => put(&mut own.offset, &a.offset, &b.offset, how, number),
                     _ => put_color(&mut own.color, [a.color, b.color], currents, how),
                 }

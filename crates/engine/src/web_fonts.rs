@@ -2,7 +2,7 @@
 
 use crate::network::{Network, Signal, Workers};
 use spook_bindings::FontState;
-use spook_css::font::{FontFace, FontPalette, FontSource};
+use spook_css::font::{FontFace, FontFeatureValues, FontPalette, FontSource};
 use spook_css::{FontFamily, FontRequest, StyleEngine, Viewport};
 use spook_net::policies::Destination;
 use spook_net::{Credentials, Mode, Request, Url};
@@ -26,6 +26,7 @@ pub struct WebFonts {
     /// All that scripts made.
     given: HashMap<*const FontFace, Rc<FontFace>>,
     palettes: Vec<Rc<FontPalette>>,
+    feature_values: Vec<Rc<FontFeatureValues>>,
     pending: usize,
     network: Network,
     signal: Arc<Signal>,
@@ -66,6 +67,7 @@ impl WebFonts {
             added: Vec::new(),
             given: HashMap::new(),
             palettes: Vec::new(),
+            feature_values: Vec::new(),
             pending: 0,
             network,
             signal,
@@ -87,6 +89,9 @@ impl WebFonts {
         let palettes: Vec<Rc<FontPalette>> = styles.font_palettes(viewport).cloned().collect();
         self.news.all |= palettes.len() != self.palettes.len()
             || !palettes.iter().zip(&self.palettes).all(|(new, old)| Rc::ptr_eq(new, old));
+        let values: Vec<Rc<FontFeatureValues>> = styles.font_feature_values(viewport).cloned().collect();
+        self.news.all |= values.len() != self.feature_values.len()
+            || !values.iter().zip(&self.feature_values).all(|(new, old)| Rc::ptr_eq(new, old));
         let is_same = faces.len() == self.current.len()
             && faces.iter().zip(&self.current).all(|(new, old)| Rc::ptr_eq(new, old));
         if !is_same {
@@ -102,7 +107,7 @@ impl WebFonts {
             };
             self.news.families.extend(names.into_iter().filter(is_other).cloned());
         }
-        (self.current, self.palettes) = (faces, palettes);
+        (self.current, self.palettes, self.feature_values) = (faces, palettes, values);
         self.activate();
     }
 
@@ -197,6 +202,7 @@ impl WebFonts {
     /// Pages share their caches, so this has to come before any layout.
     pub fn activate(&self) {
         self.fonts.use_web_faces(&self.current, &self.palettes);
+        self.fonts.use_feature_values(&self.feature_values);
     }
 
     /// Starts to load what text needed so far.

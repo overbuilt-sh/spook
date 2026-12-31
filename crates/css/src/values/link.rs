@@ -9,6 +9,9 @@ use crate::syntax::{Cursor, Token, tokenize};
 use std::fmt::Write;
 use std::rc::Rc;
 
+/// Starts how many pixels of a picture there are in each of CSS, before all else
+/// that comes after an address.
+const DENSITY: char = '\u{3}';
 /// Starts what a `url()` says itself, after its address.
 pub const OF_URL: char = '\u{1}';
 /// Starts what the element passes, with all values worked out.
@@ -247,7 +250,20 @@ fn encode(passed: &[(Rc<str>, String)], out: &mut String) {
 pub fn split(address: &str) -> (&str, &str, &str) {
     let (rest, passed) = address.split_once(PASSED).unwrap_or((address, ""));
     let (address, own) = rest.split_once(OF_URL).unwrap_or((rest, ""));
-    (address, own, passed)
+    (address.split_once(DENSITY).map_or(address, |(address, _)| address), own, passed)
+}
+
+/// An address for a picture with this many pixels in each of CSS.
+pub(crate) fn dense(address: &str, density: f32) -> Rc<str> {
+    let (plain, ..) = split(address);
+    format!("{plain}{DENSITY}{density}{}", &address[plain.len()..]).into()
+}
+
+/// How many pixels of the picture at an address in a style there are in each of
+/// CSS.
+pub fn density(address: &str) -> f32 {
+    let Some((_, rest)) = address.split_once(DENSITY) else { return 1.0 };
+    rest.split([OF_URL, PASSED]).next().and_then(|density| density.parse().ok()).unwrap_or(1.0)
 }
 
 /// All that was passed with an address, from the least important.
@@ -331,6 +347,16 @@ mod tests {
         {
             assert_eq!(read(&format!("url('a.png' {css})")), None, "{css}");
         }
+    }
+
+    #[test]
+    fn addresses_carry_densities() {
+        for own in ["", "\u{1}param(--a: 1)"] {
+            let address = dense(&format!("a.png{own}"), 0.5);
+            assert_eq!((split(&address).0, density(&address)), ("a.png", 0.5));
+            assert_eq!(split(&address).1, own.trim_start_matches(OF_URL));
+        }
+        assert_eq!(density("a.png"), 1.0);
     }
 
     #[test]

@@ -199,6 +199,7 @@ pub trait TextShaper {
                 // As wide as the font says, whatever its features add to that.
                 let mut plain = font.options.as_deref().cloned().unwrap_or_default();
                 plain.features = Default::default();
+                plain.alternates.clear();
                 plain.features[FeatureGroup::Settings as usize] = vec![(*b"kern", 0), (*b"vkrn", 0)];
                 self.shape(&FontRequest { options: Some(Rc::new(plain)), ..font.clone() }, "0").width
             }

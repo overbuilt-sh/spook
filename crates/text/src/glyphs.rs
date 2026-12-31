@@ -5,7 +5,7 @@ use crate::fonts::outline;
 use crate::{FaceId, FontData, FontFile, OutlineCommand};
 use skrifa::raw::types::Matrix;
 use skrifa::{Font, GlyphId, HintOptions, RasterTarget, ScalerFont};
-use spook_css::Color;
+use spook_css::{Color, FontStyle};
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -20,11 +20,23 @@ pub struct Drawn {
     pub variations: Vec<([u8; 4], f32)>,
     /// Changes to the letters that the font cannot do itself.
     pub is_bold: bool,
-    pub is_slanted: bool,
+    /// How far letters lean to the right, for each unit up.
+    pub slant: f32,
     /// Whether the font has instructions for letters.
     pub substitutes: bool,
     /// The palette, if there are glyphs with colors.
     pub colors: Option<Vec<Color>>,
+}
+
+impl Drawn {
+    /// How far letters lean at an angle in degrees, for each unit up.
+    pub(crate) fn slant(angle: f32) -> f32 {
+        if angle == FontStyle::USUAL_ANGLE {
+            return Glyphs::SLANT;
+        }
+        // Nobody could read what leans even more.
+        angle.clamp(-45.0, 45.0).to_radians().tan()
+    }
 }
 
 /// The glyphs of all that some [`Fonts`](crate::Fonts) have loaded. Each copy
@@ -44,7 +56,7 @@ impl Clone for Glyphs {
 }
 
 impl Glyphs {
-    /// How far slanted letters lean, for each unit up.
+    /// How far slanted letters usually lean, for each unit up.
     pub const SLANT: f32 = 0.25;
     /// How much wider bold strokes are, in ems.
     pub const BOLD: f32 = 1.0 / 32.0;
@@ -82,8 +94,7 @@ impl Glyphs {
         pixels: Option<f32>,
     ) -> Option<Vec<OutlineCommand>> {
         let face = self.get(id)?;
-        let slant = if face.is_slanted { Self::SLANT } else { 0.0 };
-        let lean = Matrix { xy: slant, ..Matrix::default() };
+        let lean = Matrix { xy: face.slant, ..Matrix::default() };
         let commands = match pixels {
             None => {
                 let scale = 1.0 / f32::from(face.font.units_per_em());

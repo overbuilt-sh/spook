@@ -250,7 +250,7 @@ impl BackgroundStyle {
             list.get(index % list.len().max(1))
         }
         Some(Layer {
-            image: self.images.get(index)?,
+            image: self.images.get(index)?.shown(),
             at: [pick(&self.x, index)?, pick(&self.y, index)?],
             size: pick(&self.sizes, index)?,
             repeat: *pick(&self.repeats, index)?,
@@ -265,7 +265,7 @@ impl BackgroundStyle {
 
     /// Whether any layer has a picture.
     pub fn is_visible(&self) -> bool {
-        self.images.iter().any(|image| *image != Image::None)
+        self.images.iter().any(|image| *image.shown() != Image::None)
     }
 
     /// The part that the color covers, which is that of the last layer.

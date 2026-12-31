@@ -29,13 +29,13 @@ pub fn draw(
     pictures: Pictures,
     items: &mut Vec<DisplayItem>,
 ) -> bool {
-    let picture = match &style.source {
+    let picture = match style.source.shown() {
         image::Image::None => return false,
         image::Image::Url(address) => match pictures(Picture::of_style(address, turns)) {
             Some(Image::Awaited(_)) | None => return false,
             picture => picture,
         },
-        image::Image::Gradient(_) => None,
+        image::Image::Gradient(_) | image::Image::Set(_) => None,
     };
     let sides = [border_box.height, border_box.width];
     let outset = [0, 1, 2, 3].map(|side| match &style.outset[side] {
@@ -178,7 +178,7 @@ fn part(
     let whole = [0.0, 0.0, size[0], size[1]];
     if let Some(picture) = picture {
         picture.draw(whole, items);
-    } else if let image::Image::Gradient(gradient) = &style.source
+    } else if let image::Image::Gradient(gradient) = style.source.shown()
         && let Some(gradient) = resolve(gradient, size)
     {
         let tiling = Tiling::once(whole);

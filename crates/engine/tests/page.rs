@@ -641,6 +641,52 @@ fn draws_images() {
 }
 
 #[test]
+fn sets_of_pictures_know_their_resolution() {
+    // It has two pixels next to each other.
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==";
+    let mut page = Page::new(200.0, 100.0);
+    let size = "a.getBoundingClientRect().width + ' ' + a.getBoundingClientRect().height";
+    for (set, wanted) in [("0.5x", "4 2"), ("48dpi", "4 2"), ("1x, url(b) calc(0.25x * 2)", "2 1")] {
+        let content = format!("content:image-set(url({png}) {set})");
+        page.load_html(&format!("<body style='margin:0'><div id=a style='{content}'></div>"), None);
+        page.wait();
+        assert_eq!(page.evaluate(size).as_deref(), Ok(wanted), "{set}");
+    }
+    let style = format!("background:image-set(url({png}) 0.1x) no-repeat;width:99px;height:50px");
+    page.load_html(&format!("<body style='margin:0'><div style='{style}'></div>"), None);
+    page.wait();
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    assert_eq!([2, 17, 22].map(|x| pixel(&mut page, x, 5)), [red, blue, [255; 4]]);
+    assert_eq!(pixel(&mut page, 2, 12), [255; 4]);
+    // All of them are part of the computed value.
+    page.load_html("<div id=a></div>", None);
+    for (set, wanted) in [
+        ("calc(2x * 3)", "6dppx"),
+        ("calc(1x - 3x)", "0dppx"),
+        ("max(1x, 192dpi)", "2dppx"),
+        ("type(\"image/gif\") 2x", "2dppx type(\"image/gif\")"),
+        ("1x type(\"a/b\"), url(q) 48dpi", "1dppx type(\"a/b\"), url(\"q\") 0.5dppx"),
+        ("calc(1x + 1)", ""),
+        ("calc(1deg + 1x)", ""),
+        ("-1x", ""),
+        ("1x 2x", ""),
+        ("1x type(\"a\") type(\"a\")", ""),
+    ] {
+        for property in ["backgroundImage", "content"] {
+            let script = format!(
+                "a.style.{property} = ''; a.style.{property} = 'image-set(url(p) {set})';
+                 getComputedStyle(a).{property}"
+            );
+            let found = page.evaluate(&script);
+            let found = found.as_deref().map(|text| if text.contains("image-set") { text } else { "" });
+            let wanted =
+                if wanted.is_empty() { String::new() } else { format!("image-set(url(\"p\") {wanted})") };
+            assert_eq!(found, Ok(&*wanted), "{property}: {set}");
+        }
+    }
+}
+
+#[test]
 fn rejects_buffers_of_the_wrong_size() {
     let mut page = Page::new(10.0, 10.0);
     assert!(!page.render(&mut [0; 399], 10, 10, 1.0));
@@ -1571,6 +1617,62 @@ fn fonts_that_come_and_go_change_what_uses_them() {
     assert_ne!(u, "0");
     page.evaluate("s.disabled = false").unwrap();
     assert_eq!(page.evaluate(widths).as_ref(), Ok(&with));
+}
+
+#[test]
+fn letters_lean_as_far_as_the_page_asks() {
+    let mut page = Page::new(200.0, 100.0);
+    let mut edge = |style: &str| {
+        let html = format!(
+            "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}');font-style:normal}}\
+             body{{margin:0 50px;font:40px/1 square;font-style:{style}}}</style>a",
+            square_font()
+        );
+        page.load_html(&html, None);
+        page.wait();
+        (0..200).find(|x| pixel(&mut page, *x, 8)[0] < 128).unwrap()
+    };
+    let [upright, usual, far, back] = ["normal", "oblique", "oblique 40deg", "oblique -20deg"].map(&mut edge);
+    assert!(back < upright && upright < usual && usual < far, "{back} {upright} {usual} {far}");
+    assert_eq!([edge("italic"), edge("oblique 14deg")], [usual; 2]);
+}
+
+#[test]
+fn names_of_features_can_be_changed() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<style id=s>@font-feature-values Own { @styleset { a: 1 2; b\\ c: 3 } }</style><p id=p>",
+        None,
+    );
+    let mut is = |script: &str, wanted: &str| {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(wanted), "{script}");
+    };
+    is("r = s.sheet.cssRules[0]; r.constructor.name + r.type", "CSSFontFeatureValuesRule14");
+    is("JSON.stringify([...r.styleset])", r#"[["a",[1,2]],["b c",[3]]]"#);
+    is("(r.styleset === r.styleset) + ' ' + r.swash.size + ' ' + r.swash.get('a')", "true 0 undefined");
+    is(
+        "r.swash.set('k', 1.7).set('l', [4]); r.styleset.delete('a'); r.fontFamily = 'serif'; r.cssText",
+        "@font-feature-values Own { @styleset { b\\ c: 3; } @swash { k: 1; l: 4; } }",
+    );
+    is(
+        "r.styleset.clear(); r.fontFamily = 'New One'; r.cssText",
+        "@font-feature-values \"New One\" { @swash { k: 1; l: 4; } }",
+    );
+    for (value, wanted) in [
+        ("swash( a ) historical-forms stylistic(B)", "stylistic(B) historical-forms swash(a)"),
+        ("styleset(a,b)", "styleset(a, b)"),
+        ("normal", "normal"),
+        ("styleset(a) styleset(b)", ""),
+        ("stylistic(a, b)", ""),
+        ("swash()", ""),
+        ("annotation(inherit)", ""),
+    ] {
+        for name in ["fontVariantAlternates", "fontVariant"] {
+            is(&format!("p.style.cssText = ''; p.style.{name} = '{value}'; p.style.{name}"), wanted);
+            let computed = if wanted.is_empty() { "normal" } else { wanted };
+            is(&format!("getComputedStyle(p).{name}"), computed);
+        }
+    }
 }
 
 #[test]
@@ -6498,6 +6600,47 @@ fn only_controls_have_an_appearance_of_their_own() {
     page.load_html(html, None);
     let script = "[...document.body.children].map((e) => getComputedStyle(e).appearance).join()";
     assert_eq!(page.evaluate(script).as_deref(), Ok("none,auto,none,auto,auto"));
+}
+
+#[test]
+fn outlines_stop_in_the_middle_in_each_direction() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<!doctype html><style>body { margin: 0 } div { width: 160px; height: 80px; background: red;
+        outline: 40px solid lime; outline-offset: -80px }</style><div id=t></div>";
+    page.load_html(html, None);
+    let colors = [[35, 40], [45, 5], [45, 75], [70, 20], [115, 40], [125, 40], [80, 90]]
+        .map(|[x, y]| pixel(&mut page, x, y)[..3].to_vec());
+    let (red, lime, white) = (vec![255, 0, 0], vec![0, 255, 0], vec![255; 3]);
+    assert_eq!(colors, [&red, &lime, &lime, &lime, &lime, &red, &white].map(Clone::clone));
+    for (width, wanted) in [("0", "0px"), ("0.1px", "1px"), ("2.75px", "2px"), ("medium", "3px")] {
+        let script = format!("t.style.outline = 'blue {width} dotted'; getComputedStyle(t).outline");
+        assert_eq!(page.evaluate(&script), Ok(format!("{wanted} dotted rgb(0, 0, 255)")));
+    }
+}
+
+#[test]
+fn appearance_keeps_its_word_and_has_an_old_name() {
+    let mut page = Page::new(800.0, 600.0);
+    page.load_html(
+        "<!doctype html><style>b { -webkit-appearance: Checkbox }</style><button id=n></button><b id=b></b>",
+        None,
+    );
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    for name in ["none", "textfield", "menulist-button", "progress-bar"] {
+        let script = format!(
+            "n.style.appearance = '{name}'; getComputedStyle(n).appearance + n.style.webkitAppearance"
+        );
+        assert_eq!(run(&script), format!("{name}{name}"));
+    }
+    // What is not valid changes nothing.
+    assert_eq!(run("n.style.appearance = 'caret'; n.style.appearance"), "progress-bar");
+    let sheet = "document.styleSheets[0].cssRules[0].cssText + getComputedStyle(b).webkitAppearance";
+    assert_eq!(run(sheet), "b { appearance: checkbox; }checkbox");
+    assert_eq!(
+        run("n.style.setProperty('-webkit-appearance', 'var(--a)'); n.style.cssText"),
+        "appearance: var(--a);"
+    );
+    assert_eq!(run("n.style.removeProperty('-webkit-appearance'); n.style.cssText + n.style.length"), "0");
 }
 
 #[test]

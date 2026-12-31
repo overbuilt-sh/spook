@@ -1837,6 +1837,15 @@ impl View {
                 source.integrity = (*asked.integrity).to_owned();
             }
             source.is_document = is_document;
+            let density = match &choice {
+                Some(choice) => choice.density as f32,
+                None if element.is_none() => link::density(address),
+                None => 1.0,
+            };
+            let dense = |image: Image| match density {
+                1.0 => image,
+                density => Image::Dense(image.into(), density),
+            };
             // Scripts ask for it once the user is near.
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
             let status = if is_lazy { images.known(&source) } else { Some(images.get(&source)) };
@@ -1855,7 +1864,7 @@ impl View {
                 Status::Loaded(image, _) if is_document || !matches!(image, Image::Vector(_)) => Some(image),
                 Status::Loaded(image, _) => {
                     let Some((node, _)) = element else {
-                        return Some(images.vary(image, &link::passed(address)));
+                        return Some(dense(images.vary(image, &link::passed(address))));
                     };
                     let styles = self.styles.borrow();
                     let style = detached.unwrap_or(styles.map()).get(&node).map(|style| &**style);
@@ -1871,12 +1880,7 @@ impl View {
                 }
                 _ => None,
             };
-            match choice {
-                Some(choice) if choice.density != 1.0 => {
-                    image.map(|image| Image::Dense(image.into(), choice.density as f32))
-                }
-                _ => image,
-            }
+            image.map(dense)
         });
         let (surfaces, films) = (self.surfaces.borrow(), self.films.borrow());
         let find = |picture: Picture| match picture {

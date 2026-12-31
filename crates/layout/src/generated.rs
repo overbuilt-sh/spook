@@ -421,7 +421,7 @@ impl<'a> Counters<'a> {
                 let mark = self.quote(*open, node, &style.quotes);
                 if *visible { mark.to_string() } else { String::new() }
             }
-            ContentItem::Image(_) => String::new(),
+            ContentItem::Image(_) | ContentItem::Set(_) => String::new(),
         }
     }
 

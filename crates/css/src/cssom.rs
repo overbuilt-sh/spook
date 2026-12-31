@@ -18,9 +18,9 @@ mod transforms;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
-    ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, import_text, inner_rule_text,
-    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text, unquoted,
-    write_declarations, write_rule,
+    ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, feature_families_text, import_text,
+    inner_rule_text, keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text,
+    selector_text, unquoted, write_declarations, write_rule,
 };
 pub(crate) use sums::simplify as simplify_sums;
 pub(crate) use transforms::functions as transform_functions;
@@ -36,9 +36,9 @@ use crate::values::contain;
 use crate::values::container::ContainerType;
 use crate::values::decoration::{self, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
-use crate::values::font::{FeatureGroup, Smoothing, Synthesis};
+use crate::values::font::{Alternate, FeatureGroup, Smoothing, Synthesis};
 use crate::values::grid::GridLine;
-use crate::values::image::{Image, ObjectFit};
+use crate::values::image::{Image, ImageSet, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
 use crate::values::position_try;
@@ -120,12 +120,14 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
 }
 
 /// The name that a property goes by now, which some had another one before:
-/// <https://drafts.csswg.org/css-align/#gap-legacy>
+/// <https://drafts.csswg.org/css-align/#gap-legacy>,
+/// <https://drafts.csswg.org/css-ui/#appearance-switching>
 pub fn current_name(name: &str) -> &str {
     match name {
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" | "-webkit-column-gap" => "column-gap",
+        "-webkit-appearance" => "appearance",
         name => name,
     }
 }
@@ -595,7 +597,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
         _ => {}
     }
-    if parts::is_line(name) {
+    if parts::is_line(name) || name == "outline" {
         return Some(parts::order_line(&text));
     }
     if let Some(sides) = parts::side_names(name) {
@@ -1028,7 +1030,16 @@ fn image(image: &Image<LengthPercentage>) -> String {
         Image::None => "none".to_owned(),
         Image::Url(address) => url_text(address),
         Image::Gradient(gradient) => gradients::text(gradient),
+        Image::Set(set) => image_set(set),
     }
+}
+
+fn image_set(set: &ImageSet<LengthPercentage>) -> String {
+    let options = list(&set.options, |option| {
+        let kind = option.kind.as_ref().map(|kind| format!(" type({})", quoted(kind)));
+        format!("{} {}dppx{}", image(&option.image), number(option.density), kind.unwrap_or_default())
+    });
+    format!("image-set({options})")
 }
 
 fn shadows(shadows: Option<&[Shadow]>, own: Color, is_text: bool) -> String {
@@ -1325,7 +1336,12 @@ impl ComputedStyle {
             "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,
             "font-size" => px(self.font_size),
             "font-weight" => self.font_weight.to_string(),
-            "font-style" => on(self.font_style == FontStyle::Italic, "italic", "normal"),
+            "font-style" => match self.font_style {
+                FontStyle::Normal => word("normal"),
+                FontStyle::Italic => word("italic"),
+                FontStyle::Oblique(None) => word("oblique"),
+                style => format!("oblique {}deg", number(style.angle())),
+            },
             "font-family" => list(self.font_family.iter(), family),
             "line-height" => match self.line_height {
                 LineHeight::Normal => word("normal"),
@@ -1502,7 +1518,14 @@ impl ComputedStyle {
             },
             "list-style-type" => generated::list_style(&self.list_style),
             "list-style-position" => on(self.list_inside, "inside", "outside"),
-            "list-style-image" => self.list_image.as_ref().map_or_else(|| word("none"), |a| url_text(a)),
+            "list-style-image" => match self.list_image.as_deref() {
+                None => word("none"),
+                // Known gap: the others of a set are missing.
+                Some(address) => match link::density(address) {
+                    1.0 => url_text(address),
+                    density => format!("image-set({} {}dppx)", url_text(address), number(density)),
+                },
+            },
             "border-collapse" => on(table.collapse, "collapse", "separate"),
             "border-spacing" => two(px(table.spacing[0]), px(table.spacing[1])),
             "caption-side" => on(table.caption_bottom, "bottom", "top"),
@@ -1526,7 +1549,7 @@ impl ComputedStyle {
                 format!("{width} {color}")
             }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
-            "appearance" => on(self.appearance, "auto", "none"),
+            "appearance" => word(self.appearance_name),
             "field-sizing" => on(self.field_sizing_content, "content", "fixed"),
             "interpolate-size" => on(self.interpolate_size, "allow-keywords", "numeric-only"),
             "cursor" => word(self.cursor.name()),
@@ -1674,6 +1697,10 @@ impl ComputedStyle {
             },
             "orphans" => self.together.orphans.to_string(),
             "widows" => self.together.widows.to_string(),
+            "outline" => {
+                let part = |part: &str| self.value_text(&format!("outline-{part}"));
+                [part("width")?, part("style")?, part("color")?].join(" ")
+            }
             "outline-width" => px(self.outline.as_ref().map_or(3.0, |o| o.width)),
             "outline-style" if self.outline.as_ref().is_some_and(|o| o.is_auto) => word("auto"),
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
@@ -1955,7 +1982,20 @@ impl ComputedStyle {
     }
 
     fn features_text(&self, group: FeatureGroup) -> String {
-        let features = self.font_options.as_ref().map(|options| options.features[group as usize].as_slice());
+        let options = self.font_options.as_ref();
+        if let Some(options) =
+            options.filter(|options| group == FeatureGroup::Alternates && !options.alternates.is_empty())
+        {
+            let one = |asked: &Alternate| match asked.names.as_slice() {
+                [] => asked.kind.word().to_owned(),
+                names => {
+                    let ident = |name: &Rc<str>| write_tokens(&[Token::Ident(name.to_string())]);
+                    format!("{}({})", asked.kind.word(), list(names, ident))
+                }
+            };
+            return options.alternates.iter().map(one).collect::<Vec<_>>().join(" ");
+        }
+        let features = options.map(|options| options.features[group as usize].as_slice());
         crate::values::font::features_text(group, features.unwrap_or_default())
     }
 

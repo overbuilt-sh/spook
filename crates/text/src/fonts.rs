@@ -18,7 +18,8 @@ use icu_properties::props::VerticalOrientation;
 use skrifa::raw::types::Matrix;
 use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
 use spook_css::font::{
-    BasePalette, FeatureGroup, FontFace, FontOptions, FontPalette, Palette, Setting, Smoothing, Synthesis,
+    BasePalette, FaceStyle, FeatureGroup, FontFace, FontFeatureValues, FontOptions, FontPalette, Palette,
+    Setting, Smoothing, Synthesis, alternate_features,
 };
 use spook_css::writing::Orientation;
 use spook_css::{FontFamily, FontStyle, Language};
@@ -122,6 +123,8 @@ pub(crate) struct Cache {
     web: Vec<Rc<WebFace>>,
     web_done: usize,
     palettes: Vec<Rc<FontPalette>>,
+    /// What names of features stand for.
+    feature_values: Vec<Rc<FontFeatureValues>>,
     next_web: usize,
 }
 
@@ -130,6 +133,8 @@ pub(crate) struct Face {
     pub(crate) drawn: Arc<Drawn>,
     has_small_caps: [bool; 2],
     rule: Option<Rc<FontFace>>,
+    /// What pages call it, in lower case.
+    families: Vec<String>,
     /// A bit for each ASCII character that it has or that does not show.
     pub(crate) plain: u128,
     /// The last one used comes last.
@@ -279,6 +284,16 @@ impl Fonts {
         }
     }
 
+    /// Sets what names of features stand for on the page that is laid out next, in
+    /// the order of its rules.
+    pub fn use_feature_values(&self, values: &[Rc<FontFeatureValues>]) {
+        let mut cache = self.cache.borrow_mut();
+        if values != cache.feature_values {
+            cache.feature_values = values.to_vec();
+            cache.forget_words();
+        }
+    }
+
     /// Lets text use these fonts instead of those of the page while `run` works.
     pub fn with_web_faces<T>(&self, faces: &[Rc<WebFace>], run: impl FnOnce() -> T) -> T {
         if faces.is_empty() {
@@ -341,7 +356,7 @@ impl Cache {
     fn system_face_as(&mut self, database: &FontDatabase, index: usize, key: FaceKey) -> Option<FaceId> {
         self.face(key, |key, palettes| {
             let face = load(&database.data(index)?, key, database.looks(index), None, palettes)?;
-            Some(Face { change: database.change(index), ..face })
+            Some(Face { change: database.change(index), families: database.names(index), ..face })
         })
     }
 
@@ -353,7 +368,7 @@ impl Cache {
         let data = web.data()?;
         let rule = &web.rule;
         self.face(key, |key, palettes| {
-            let is_slanted = rule.style != FontStyle::Normal;
+            let is_slanted = matches!(rule.style, Some(FaceStyle::Italic | FaceStyle::Oblique(_)));
             load(&data, key, (own_weight(&data), is_slanted), Some(rule.clone()), palettes)
         })
     }
@@ -562,12 +577,13 @@ impl Cache {
             let Run { face: id, start: base, upright, .. } = runs[index];
             let text = &text[base..runs.get(index + 1).map_or(text.len(), |run| run.start)];
             let Some(face) = self.get(id) else { continue };
+            let values = &self.feature_values;
             let first = shaped.runs.len();
             match options.and_then(|options| made_up_caps(face, options)) {
                 None => {
                     let mut out =
                         Output { shaped: &mut shaped, origins: origins.as_deref_mut(), buffer: &mut buffer };
-                    shape_run(face, id, request, (text, rtl, upright), 1.0, &mut out);
+                    shape_run(face, id, request, (text, rtl, upright), 1.0, values, &mut out);
                     out.move_starts(first, |start| start + base);
                 }
                 Some(capitals) => {
@@ -586,10 +602,18 @@ impl Cache {
                         };
                         if small {
                             let large = part.to_uppercase();
-                            shape_run(face, id, request, (&large, rtl, upright), SMALL_CAPS, &mut out);
+                            shape_run(
+                                face,
+                                id,
+                                request,
+                                (&large, rtl, upright),
+                                SMALL_CAPS,
+                                values,
+                                &mut out,
+                            );
                             out.shrink_starts(first, part);
                         } else {
-                            shape_run(face, id, request, (part, rtl, upright), 1.0, &mut out);
+                            shape_run(face, id, request, (part, rtl, upright), 1.0, values, &mut out);
                         }
                         let before = base + text.len() - after.len() - part.len();
                         out.move_starts(first, |start| start + before);
@@ -698,10 +722,21 @@ fn load(
     let look = key.look;
     let is_slant_wanted = look.style != FontStyle::Normal;
     let is_bold = look.weight >= 600 && heaviest < 600 && !key.plain[0];
-    let leans =
-        is_slant_wanted && !is_slanted && axis(b"ital").is_none() && axis(b"slnt").is_none() && !key.plain[1];
-    let slant =
-        if is_slant_wanted { [("ital", 1.0), ("slnt", -14.0)] } else { [("ital", 0.0), ("slnt", 0.0)] };
+    let own_style = rule.as_deref().and_then(|rule| rule.style);
+    // The page can say that a font is upright, whatever it could do.
+    let is_upright = own_style == Some(FaceStyle::Normal);
+    let can_lean = !is_upright && (axis(b"ital").is_some() || axis(b"slnt").is_some());
+    let leans = is_slant_wanted && !is_slanted && !can_lean && !key.plain[1];
+    let angle = match own_style {
+        Some(FaceStyle::Oblique([low, high])) => look.style.angle().clamp(low, high),
+        _ => look.style.angle(),
+    };
+    let slant = if is_slant_wanted && !is_upright {
+        let ital = look.style == FontStyle::Italic || axis(b"slnt").is_none();
+        [("ital", f32::from(u8::from(ital))), ("slnt", -angle)]
+    } else {
+        [("ital", 0.0), ("slnt", 0.0)]
+    };
     let own = rule.as_ref().map_or(&[][..], |rule| &rule.variations);
     let named = own
         .iter()
@@ -752,7 +787,7 @@ fn load(
         data: data.clone(),
         variations,
         is_bold,
-        is_slanted: leans,
+        slant: if leans { Drawn::slant(look.style.angle()) } else { 0.0 },
         substitutes: data.substitutes(),
         colors,
     };
@@ -760,6 +795,7 @@ fn load(
     let has = |code: &u8| code.is_ascii_control() || font.charmap().map_unicode(*code).is_some();
     let plain = (0..128).filter(has).fold(0, |all, code| all | 1 << code);
     Some(Face {
+        families: rule.iter().map(|rule| rule.family.clone()).collect(),
         drawn: drawn.into(),
         has_small_caps,
         rule,
@@ -814,7 +850,7 @@ fn metrics(face: &Face, size: f32) -> FontMetrics {
 
 /// Everything that is on or off, from the weakest to the strongest:
 /// <https://drafts.csswg.org/css-fonts/#feature-variation-precedence>
-fn features(face: &Face, request: &FontRequest) -> Vec<Feature> {
+fn features(face: &Face, request: &FontRequest, values: &[Rc<FontFeatureValues>]) -> Vec<Feature> {
     let mut features = Vec::new();
     let mut add = |all: &[Setting<u32>]| {
         features.extend(all.iter().map(|(name, value)| Feature::new(Tag::new(name), *value, ..)));
@@ -829,6 +865,9 @@ fn features(face: &Face, request: &FontRequest) -> Vec<Feature> {
         None => (&[][..], &[][..]),
     };
     variants.iter().for_each(|all| add(all));
+    if let Some(options) = request.options.as_deref().filter(|options| !options.alternates.is_empty()) {
+        add(&alternate_features(&options.alternates, values, &face.families));
+    }
     if request.letter_spacing != 0.0 {
         // Letters that are spaced out do not join.
         add(&[(*b"liga", 0), (*b"clig", 0), (*b"dlig", 0), (*b"hlig", 0), (*b"calt", 0)]);
@@ -880,6 +919,7 @@ fn shape_run(
     request: &FontRequest,
     (text, rtl, upright): (&str, Option<bool>, bool),
     scale: f32,
+    values: &[Rc<FontFeatureValues>],
     out: &mut Output,
 ) {
     let Output { shaped, origins, buffer } = out;
@@ -896,7 +936,7 @@ fn shape_run(
     if upright {
         buffer.set_direction(Direction::TopToBottom);
     }
-    let features = features(face, request);
+    let features = features(face, request, values);
     let run_scale = scale * face.adjust(request.size);
     let language = match request.options.as_ref().and_then(|options| options.language) {
         // How a tag of OpenType is written as a language.

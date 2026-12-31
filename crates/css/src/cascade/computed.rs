@@ -168,6 +168,8 @@ pub struct ComputedStyle {
     /// Whether a control looks like the system's.
     pub appearance: bool,
     pub gauge: Gauge,
+    /// The word for that, which scripts can read.
+    pub appearance_name: &'static str,
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
     pub display: Display,
@@ -545,6 +547,7 @@ impl Default for ComputedStyle {
             cursor: MouseCursor::Auto,
             appearance: false,
             gauge: Gauge::None,
+            appearance_name: "none",
             field_sizing_content: false,
             interpolate_size: false,
             decorations: None,
@@ -1462,7 +1465,7 @@ impl ComputedStyle {
 
     /// Whether layout may start a picture request, including for a pseudo-element.
     pub fn uses_picture_url(&self) -> bool {
-        let is_url = |image: &Image<LengthPercentage>| matches!(image, Image::Url(_));
+        let is_url = |image: &Image<LengthPercentage>| matches!(image.shown(), Image::Url(_));
         self.background.images.iter().any(is_url)
             || self.mask.as_ref().is_some_and(|mask| mask.images.iter().any(is_url))
             || self.shape.as_ref().and_then(|shape| shape.picture.as_ref()).is_some_and(is_url)
@@ -1471,7 +1474,7 @@ impl ComputedStyle {
                 .generated
                 .content
                 .as_ref()
-                .is_some_and(|content| content.items.iter().any(|item| matches!(item, ContentItem::Image(_))))
+                .is_some_and(|content| content.items.iter().any(|item| item.picture().is_some()))
             || self.parts.as_ref().is_some_and(|parts| {
                 PARTS.iter().filter_map(|part| parts.get(*part)).any(|part| part.uses_picture_url())
             })
@@ -1488,10 +1491,14 @@ impl ComputedStyle {
                 *address = new;
                 true
             }),
+            Image::Set(set) => set.address().and_then(pass).is_some_and(|new| {
+                Rc::make_mut(set).shown = Image::Url(new);
+                true
+            }),
             _ => false,
         };
         let of_layers = |layers: &Rc<BackgroundStyle>| {
-            let is_url = |image: &Image<LengthPercentage>| matches!(image, Image::Url(_));
+            let is_url = |image: &Image<LengthPercentage>| matches!(image.shown(), Image::Url(_));
             layers.images.iter().any(is_url).then(|| {
                 let mut new = (**layers).clone();
                 let changed = new.images.iter_mut().filter_map(|image| of_image(image).then_some(())).count();
@@ -1502,15 +1509,23 @@ impl ComputedStyle {
         let mask = style.mask.as_ref().and_then(of_layers);
         let list_image = style.list_image.as_ref().and_then(pass);
         let shape = style.shape.as_ref().and_then(|shape| {
-            let mut picture = shape.picture.clone().filter(|picture| matches!(picture, Image::Url(_)))?;
+            let mut picture =
+                shape.picture.clone().filter(|picture| matches!(picture.shown(), Image::Url(_)))?;
             of_image(&mut picture).then(|| Rc::new(FlowShape { picture: Some(picture), ..(**shape).clone() }))
         });
         let content = style.generated.content.as_ref().and_then(|content| {
             let items = &content.items;
-            let is_image = |item: &ContentItem| matches!(item, ContentItem::Image(_));
+            let is_image = |item: &ContentItem| item.picture().is_some();
             let new = items.iter().filter(|_| items.iter().any(is_image)).map(|item| match item {
                 ContentItem::Image(address) => {
                     ContentItem::Image(pass(address).unwrap_or_else(|| address.clone()))
+                }
+                ContentItem::Set(set) => {
+                    let mut set = set.clone();
+                    if let Some(new) = set.address().and_then(pass) {
+                        Rc::make_mut(&mut set).shown = Image::Url(new);
+                    }
+                    ContentItem::Set(set)
                 }
                 item => item.clone(),
             });
@@ -2002,6 +2017,9 @@ impl ComputedStyle {
                     own.features[group as usize].clone_from(features);
                 });
             }
+            (Longhand::FontFeatures(_), Value::FontAlternates(alternates)) => {
+                font::change(&mut self.font_options, |own| own.alternates.clone_from(alternates));
+            }
             (Longhand::FontVariations, Value::FontSettings(variations)) => {
                 font::change(&mut self.font_options, |own| own.variations.clone_from(variations));
             }
@@ -2087,7 +2105,23 @@ impl ComputedStyle {
             }
             (Longhand::ListImage, Value::Url(image)) => self.list_image = image.clone(),
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
-            (Longhand::Content, Value::Content(content)) => self.generated_mut().content = content.clone(),
+            (Longhand::Content, Value::Content(content)) => {
+                let mut content = content.clone();
+                let is_set = |item: &ContentItem| matches!(item, ContentItem::Set(_));
+                if let Some(content) = content.as_mut().filter(|content| content.items.iter().any(is_set)) {
+                    for item in &mut Rc::make_mut(content).items {
+                        if let ContentItem::Set(set) = item {
+                            let length = |length: &Length| match context.length(length, font_size) {
+                                LengthPercentage::Px(px) => Length::Px(px),
+                                LengthPercentage::Percent(percent) => Length::Percent(percent),
+                                LengthPercentage::Calc(calc) => Length::Calc(calc),
+                            };
+                            *set = set.map(self.color, &length).into();
+                        }
+                    }
+                }
+                self.generated_mut().content = content;
+            }
             (Longhand::ViewTransitionName, Value::ViewNames(names)) => {
                 if names.first().is_some_and(|name| &**name == "root")
                     && SHARED.with(|shared| Rc::ptr_eq(&self.generated, &shared.generated))
@@ -2360,7 +2394,9 @@ impl ComputedStyle {
             }
             (Longhand::Orphans, Value::Number(n)) => self.together.orphans = *n as u32,
             (Longhand::Widows, Value::Number(n)) => self.together.widows = *n as u32,
-            (Longhand::OutlineWidth, _) => self.outline_mut().width = length().resolve(0.0).max(0.0),
+            (Longhand::OutlineWidth, _) => {
+                self.outline_mut().width = crate::values::columns::gaps::snapped(length().resolve(0.0));
+            }
             (Longhand::OutlineStyle, Value::BorderStyle(style)) => {
                 let outline = self.outline_mut();
                 (outline.style, outline.is_auto) = (*style, false);
@@ -2462,7 +2498,9 @@ impl ComputedStyle {
             (Longhand::TouchAction, Value::RuleKeyword(action)) => self.touch_action = action,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
-            (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
+            (Longhand::Appearance, Value::Appearance(name)) => {
+                (self.appearance, self.appearance_name) = (*name != "none", *name);
+            }
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
             (Longhand::InterpolateSize, Value::Flag(on)) => self.interpolate_size = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
@@ -2791,6 +2829,7 @@ impl ComputedStyle {
             | Longhand::FontSynthesis(_) => {
                 let from = from.font_options.as_deref().cloned().unwrap_or_default();
                 font::change(&mut self.font_options, |own| match property {
+                    Longhand::FontFeatures(FeatureGroup::Alternates) => own.alternates = from.alternates,
                     Longhand::FontFeatures(group) => {
                         own.features[group as usize].clone_from(&from.features[group as usize]);
                     }
@@ -3067,7 +3106,9 @@ impl ComputedStyle {
             // This was the first thing to do.
             Longhand::ColorScheme => {}
             Longhand::ForcedColorAdjust => self.forced_color_adjust = from.forced_color_adjust,
-            Longhand::Appearance => self.appearance = from.appearance,
+            Longhand::Appearance => {
+                (self.appearance, self.appearance_name) = (from.appearance, from.appearance_name);
+            }
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
             Longhand::Cursor => self.cursor = from.cursor,

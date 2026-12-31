@@ -673,7 +673,7 @@ fn set_font(cx: &mut Cx) -> JsResult {
 fn font_text(style: &ComputedStyle) -> String {
     let mut out = String::new();
     if style.font_style != FontStyle::Normal {
-        out += "italic ";
+        out += &format!("{} ", style.value_text("font-style").unwrap_or_default());
     }
     if style.value_text("font-variant-caps").is_some_and(|caps| caps == "small-caps") {
         out += "small-caps ";

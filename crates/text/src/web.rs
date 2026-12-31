@@ -81,7 +81,7 @@ impl WebFace {
         };
         (
             stretch_distance(nearest(self.rule.stretch, 100, look.stretch), look.stretch),
-            self.rule.style != look.style,
+            self.rule.style_distance(look.style),
             weight_distance(nearest(self.rule.weight, 400, look.weight), look.weight),
         )
     }

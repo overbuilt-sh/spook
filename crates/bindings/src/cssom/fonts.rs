@@ -6,7 +6,7 @@ use crate::html::policy;
 use crate::webidl::Member::{Async, AsyncGet, Attr, Get, Handler, Method, SetLike};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::font::{FontFace, FontSource};
-use spook_css::{FontFamily, FontStyle, font_style, parse_font_face};
+use spook_css::{FontFamily, font_style, parse_font_face};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_text::{FontData, Fonts};
 use std::cell::{Cell, RefCell};
@@ -304,9 +304,7 @@ fn matching(cx: &mut Cx) -> JsResult<Vec<Value>> {
         let distance = |rule: &FontFace| {
             let [light, heavy] = rule.weight.unwrap_or([400, 400]);
             let weight = style.font_weight;
-            let is_upright = |style: FontStyle| style == FontStyle::Normal;
-            let is_other = is_upright(rule.style) != is_upright(style.font_style);
-            (is_other, weight.clamp(light, heavy.max(light)).abs_diff(weight))
+            (rule.style_distance(style.font_style), weight.clamp(light, heavy.max(light)).abs_diff(weight))
         };
         let nearest = faces.iter().map(|(_, rule)| distance(rule)).min();
         let is_for = |rule: &FontFace| text.chars().any(|c| rule.is_for(c));
