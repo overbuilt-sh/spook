@@ -1216,7 +1216,11 @@ impl Builder<'_> {
             && backdrop.display != Display::None
             && self.document.top_layer().contains(&id)
         {
-            let node = self.boxed(Source::Generated(id), backdrop);
+            // It never has anything in it.
+            let is_empty = backdrop.generated.content.is_none();
+            let emptied = (!is_empty)
+                .then(|| change(backdrop, |style| Rc::make_mut(&mut style.generated).content = None));
+            let node = self.boxed(Source::Generated(id), emptied.as_ref().unwrap_or(backdrop));
             add(items, InlineItem::OutOfFlow(node));
         }
         self.counters.enter(element.map(|_| id), style);

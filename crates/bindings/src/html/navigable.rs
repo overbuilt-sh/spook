@@ -68,8 +68,9 @@ pub struct Navigable {
     /// Whether a form navigates it right now, in a task of its own. What needs
     /// no server is there at the end of that.
     is_due: Cell<bool>,
-    /// Whether the `javascript:` address that it was made with has yet to run.
-    is_unstarted: Cell<bool>,
+    /// How many `javascript:` addresses have yet to run that the page around it
+    /// sent it to.
+    unstarted: Cell<u32>,
     /// Whether it only loaded once the user came near.
     is_late: Cell<bool>,
     pub is_closed: Cell<bool>,
@@ -197,7 +198,7 @@ impl Navigable {
             carries_text: Cell::default(),
             planned: Cell::new(None),
             is_due: Cell::default(),
-            is_unstarted: Cell::new(false),
+            unstarted: Cell::new(0),
             is_late: Cell::new(false),
             is_closed: Cell::new(false),
             is_closing: Cell::new(false),
@@ -255,7 +256,8 @@ impl Navigable {
             w.is_stopped() || world.info(w.document.get()).ready.get() == ReadyState::Complete
         };
         let is_loaded = self.navigation.get().is_none()
-            && !self.is_unstarted.get()
+            && self.unstarted.get() == 0
+            && self.planned.get().is_none()
             && self.window().is_none_or(is_complete);
         !self.is_late.get() && !is_loaded
     }
@@ -772,11 +774,17 @@ pub fn source_changed(cx: &mut Cx, node: NodeId, attribute: &str) {
 /// <https://html.spec.whatwg.org/multipage/document-sequences.html#destroy-a-child-navigable>
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
     if let Some(navigable) = cx.world.navigable_in(node) {
-        close(cx, &navigable);
+        // The empty document that a frame starts with hears nothing of this.
+        let is_told = !navigable.is_initial.get();
+        end(cx, &navigable, is_told);
     }
 }
 
 pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    end(cx, navigable, true);
+}
+
+fn end(cx: &mut Cx, navigable: &Rc<Navigable>, is_told: bool) {
     if navigable.is_closed.replace(true) {
         return;
     }
@@ -791,7 +799,7 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     cancel(cx, navigable);
     cx.world.navigables.borrow_mut().retain(|n| !Rc::ptr_eq(n, navigable));
     if let Some(window) = navigable.window() {
-        leave(cx, &window);
+        leave(cx, &window, is_told);
         cx.world.clone().close_realm(cx.vm, &window);
     }
     // Two windows may have opened each other.
@@ -896,10 +904,12 @@ fn forget_plans(cx: &Cx, form: NodeId) {
 /// The document of a window goes away:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-a-document>
 ///
-/// Returns when its scripts were told, and when they were done with that.
-fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
+/// Returns when its scripts were told, and when they were done with that, if
+/// they are to hear of it at all.
+fn leave(cx: &mut Cx, window: &Rc<Window>, is_told: bool) -> (Instant, Instant) {
     // Most of the time, nobody has seen the first document of a window.
-    let is_unknown = window.navigable.is_initial.get() && cx.listeners(window.this.into()).is_empty();
+    let is_unknown =
+        !is_told || window.navigable.is_initial.get() && cx.listeners(window.this.into()).is_empty();
     let mut before = Instant::now();
     window.is_leaving.set(true);
     window::telling(cx, window, |cx| {
@@ -997,7 +1007,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
             return;
         }
         let info = cx.world.info(old.document.get());
-        let (before, after) = leave(cx, old);
+        let (before, after) = leave(cx, old, true);
         // A `<meta>` may have changed it since the document came.
         let policy = info.policies().referrer();
         for entry in navigable.entries.all.borrow_mut().iter_mut().filter(|e| e.document == old.serial) {
@@ -1665,14 +1675,23 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
     let navigable = navigable.clone();
     let stream = target.scripts.rewrites.get();
     let is_new = element.is_some_and(|(_, is_new)| is_new);
-    if is_new {
-        navigable.is_unstarted.set(true);
+    // The page around a frame waits for what it asked for itself. Others may be
+    // gone before that runs, and nobody would then say that it is over.
+    let is_awaited = navigable.parent.as_ref().and_then(|parent| parent.window());
+    let is_awaited = is_awaited.is_some_and(|around| Rc::ptr_eq(&around, &initiator));
+    if is_awaited {
+        navigable.unstarted.update(|count| count + 1);
     }
+    let before = navigable.navigation.get();
     // Something else may be in the target by then, but who asks still has to
     // hear that this is not allowed.
     cx.world.clone().queue_for(Some(&initiator.clone()), Vec::new(), move |cx, _| {
+        // What was asked for after this takes its place.
+        let is_late = navigable.navigation.get().is_some_and(|now| before != Some(now));
         let text = text_of_address(cx, (&initiator, &target), url, &cause, stream);
-        navigable.is_unstarted.set(false);
+        if is_awaited {
+            navigable.unstarted.update(|count| count - 1);
+        }
         // What is around it may have waited for that.
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
         let Some((text, going)) = text else { return };
@@ -1689,6 +1708,7 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
             || navigable.planned.get().is_some()
             // A script such as `location = "…"` is text, but goes elsewhere.
             || navigable.navigation.get() != going
+            || is_late
             || !is_there
         {
             return;

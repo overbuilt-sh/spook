@@ -1,8 +1,9 @@
 //! Animated PNG files, frame by frame:
 //! <https://www.w3.org/TR/png-3/#apng-frame-based-animation>
 
-use crate::{Bitmap, bitmap, partial};
-use png::{BlendOp, Decoder, DisposeOp, FrameControl, Limits, Reader, Transformations};
+use crate::profile::Profile;
+use crate::{Bitmap, bitmap, gamut, partial};
+use png::{BlendOp, DecodeOptions, Decoder, DisposeOp, FrameControl, Limits, Reader, Transformations};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +27,8 @@ pub struct Animation {
     /// What to do before the next frame.
     disposal: Disposal,
     samples: Vec<u8>,
+    /// What the colors of all frames mean, if that is not sRGB.
+    profile: Option<Profile>,
 }
 
 /// An area as x, y, width and height, and what is to be in it.
@@ -35,8 +38,12 @@ enum Disposal {
     Restore([usize; 4], Vec<u8>),
 }
 
-fn open(file: Arc<[u8]>) -> Option<Reader<Cursor<Arc<[u8]>>>> {
-    let mut decoder = Decoder::new_with_limits(Cursor::new(file), Limits { bytes: MAX_BYTES });
+/// Its profile stays compressed unless that is asked for.
+fn open(file: Arc<[u8]>, has_profile: bool) -> Option<Reader<Cursor<Arc<[u8]>>>> {
+    let mut options = DecodeOptions::default();
+    options.set_ignore_iccp_chunk(!has_profile);
+    let mut decoder = Decoder::new_with_options(Cursor::new(file), options);
+    decoder.set_limits(Limits { bytes: MAX_BYTES });
     decoder.set_transformations(Transformations::EXPAND);
     decoder.read_info().ok()
 }
@@ -54,7 +61,9 @@ impl Animation {
             return None;
         }
         let file: Arc<[u8]> = file.into();
-        let reader = open(file.clone())?;
+        // Another way to say what the colors are goes before a profile.
+        let has_profile = gamut::png_space(&file).is_none();
+        let reader = open(file.clone(), has_profile)?;
         let control = *reader.info().animation_control()?;
         // The picture itself can be one of the frames.
         if control.num_frames == 1 && reader.info().frame_control().is_some() {
@@ -62,6 +71,7 @@ impl Animation {
         }
         // One frame alone looks the same each time.
         let plays = if control.num_frames == 1 { 1 } else { control.num_plays };
+        let profile = Profile::of_png(reader.info());
         Some(Self {
             file,
             reader: None,
@@ -71,6 +81,7 @@ impl Animation {
             canvas: Pixmap::new(width, height)?,
             disposal: Disposal::Keep,
             samples: Vec::new(),
+            profile,
         })
     }
 
@@ -82,7 +93,7 @@ impl Animation {
             if let Some(plays) = &mut self.plays {
                 *plays = plays.checked_sub(1)?;
             }
-            self.reader = Some(open(self.file.clone())?);
+            self.reader = Some(open(self.file.clone(), false)?);
             self.left = self.frames;
             self.canvas.data_mut().fill(0);
             self.disposal = Disposal::Keep;
@@ -103,6 +114,9 @@ impl Animation {
         let rows = self.samples.chunks_exact(stride.max(1)).take(control.height as usize);
         let samples = rows.flat_map(|row| &row[..output.line_size]).copied().collect();
         let mut pixels = partial::rgba(samples, output.color_type, output.bit_depth)?;
+        if let Some(profile) = &self.profile {
+            profile.convert(&mut pixels);
+        }
         bitmap::premultiply(&mut pixels);
         self.left -= 1;
         self.draw(&control, &pixels, is_first);
@@ -163,7 +177,8 @@ fn delay(control: &FrameControl) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use png::{BitDepth, ColorType, Encoder};
+    use crate::profile::tests::{display_p3, is_close};
+    use png::{BitDepth, ColorType, Encoder, Info};
 
     const RED: [u8; 4] = [255, 0, 0, 255];
     const LIME: [u8; 4] = [0, 255, 0, 255];
@@ -175,10 +190,15 @@ mod tests {
 
     /// A picture of three pixels in a row.
     fn file(frames: &[Frame], plays: u32, has_other: bool) -> Vec<u8> {
+        file_with(None, frames, plays, has_other)
+    }
+
+    fn file_with(profile: Option<Vec<u8>>, frames: &[Frame], plays: u32, has_other: bool) -> Vec<u8> {
         let mut file = Vec::new();
-        let mut encoder = Encoder::new(&mut file, 3, 1);
-        encoder.set_color(ColorType::Rgba);
-        encoder.set_depth(BitDepth::Eight);
+        let mut info = Info::with_size(3, 1);
+        (info.color_type, info.bit_depth) = (ColorType::Rgba, BitDepth::Eight);
+        info.icc_profile = profile.map(Into::into);
+        let mut encoder = Encoder::with_info(&mut file, info).unwrap();
         encoder.set_animated(frames.len() as u32, plays).unwrap();
         encoder.set_sep_def_img(has_other).unwrap();
         encoder.set_frame_delay(1, 20).unwrap();
@@ -248,6 +268,21 @@ mod tests {
         let mut cut = file(&frames, 0, false);
         cut.truncate(cut.len() - 30);
         assert_eq!(play(&cut, 9), [RED.repeat(3)]);
+    }
+
+    #[test]
+    fn profiles_count_for_every_frame() {
+        let color = [187, 0, 0, 255];
+        let frames = [color, LIME, color].map(|color| (0, 3, color, DisposeOp::None, BlendOp::Source));
+        let file = file_with(Some(display_p3()), &frames, 2, false);
+        let still = Bitmap::decode(&file).unwrap();
+        let shown = play(&file, 9);
+        assert_eq!(shown.len(), 6);
+        // Also when it plays again.
+        for index in [0, 2, 3, 5] {
+            assert_eq!(shown[index], still.full.data(), "{index}");
+            assert!(is_close(&shown[index], &[205, 0, 0, 255].repeat(3), 3), "{:?}", shown[index]);
+        }
     }
 
     #[test]

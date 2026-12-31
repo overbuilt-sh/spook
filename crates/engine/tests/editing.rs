@@ -1527,6 +1527,24 @@ fn word_drags_keep_the_pressed_word_and_select_once_after_release() {
 }
 
 #[test]
+fn only_drags_of_a_first_press_start_the_count_of_clicks_again() {
+    let none = Modifiers::default();
+    let mut page = load("<div id=q style='width:250px;height:30px;user-select:none'>alpha beta gamma</div>");
+    run(&mut page, "var counts=[];q.addEventListener('mousedown',e=>counts.push(e.detail))");
+    let drag = |page: &mut Page| {
+        page.mouse_pressed(88.0, 12.0, 0, none);
+        page.mouse_moved(145.0, 12.0, none);
+        page.mouse_moved(88.0, 12.0, none);
+        page.mouse_released(88.0, 12.0, 0, none);
+    };
+    drag(&mut page);
+    page.click(88.0, 12.0);
+    drag(&mut page);
+    page.click(88.0, 12.0);
+    assert_eq!(run(&mut page, "counts.join()"), "1,1,2,3");
+}
+
+#[test]
 fn a_canceled_or_redirected_press_cannot_drag_the_focused_fields_selection() {
     let none = Modifiers::default();
     for field in ["<input id=q>", "<textarea id=q></textarea>"] {

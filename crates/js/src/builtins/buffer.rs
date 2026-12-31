@@ -163,6 +163,26 @@ impl Vm {
         self.heap.new_object(Some(prototype), new_buffer(bytes))
     }
 
+    /// How long scripts can make an `ArrayBuffer`, if they can resize it.
+    pub fn max_length_of(&self, buffer: ObjectId) -> Option<usize> {
+        self.buffer(buffer)?.max_length
+    }
+
+    /// Lets scripts resize an `ArrayBuffer`, which nobody has used yet.
+    pub fn make_resizable(&mut self, buffer: ObjectId, max_length: usize) {
+        if let Some(buffer) = self.buffer_mut(buffer) {
+            buffer.max_length = Some(max_length);
+        }
+    }
+
+    /// Whether a view reaches beyond its buffer, as that became shorter.
+    pub fn is_out_of_bounds(&self, view: ObjectId) -> bool {
+        match &self.heap[view].kind {
+            Kind::TypedArray(view) | Kind::DataView(view) => self.view_length(view).is_none(),
+            _ => false,
+        }
+    }
+
     /// The memory of a `SharedArrayBuffer`, to give to other threads.
     pub fn shared_memory(&self, value: Value) -> Option<Arc<SharedMemory>> {
         match self.buffer_bytes(value.as_object()?)? {

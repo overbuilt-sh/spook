@@ -64,6 +64,12 @@ impl Profile {
         (!new.is_srgb()).then_some(new)
     }
 
+    /// The one in a PNG file.
+    pub fn of_png(info: &png::Info<'_>) -> Option<Self> {
+        let is_gray = matches!(info.color_type, png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha);
+        info.icc_profile.as_deref().filter(|_| !is_gray).and_then(Self::read)
+    }
+
     /// Whether this is what sRGB is, but for how exactly that is written down.
     fn is_srgb(&self) -> bool {
         let is_same = |(row, values): (usize, &[f32; 3])| {
@@ -201,7 +207,7 @@ fn curve(tag: &[u8]) -> Option<[f32; 256]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Bitmap;
     use image::codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder};
@@ -260,7 +266,12 @@ mod tests {
         head
     }
 
-    fn is_close(a: &[u8], b: &[u8], most: u8) -> bool {
+    /// That of Display P3, as cameras of phones have it.
+    pub(crate) fn display_p3() -> Vec<u8> {
+        profile(P3, &usual(), &[])
+    }
+
+    pub(crate) fn is_close(a: &[u8], b: &[u8], most: u8) -> bool {
         a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= most)
     }
 

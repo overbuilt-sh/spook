@@ -45,6 +45,13 @@ enum Movable {
 }
 
 impl Movable {
+    /// Whether objects of this kind can move, even if this one has already.
+    fn can_be(cx: &Cx, value: Value) -> bool {
+        cx.state_of::<Port>(value).is_some()
+            || cx.state_of::<Holder>(value).is_some()
+            || cx.state_of::<Offscreen>(value).is_some()
+    }
+
     fn of(cx: &Cx, value: Value) -> Option<Self> {
         if let Some(port) = cx.state_of::<Port>(value) {
             return port.end.borrow().is_some().then(|| Self::Port(port.clone()));
@@ -438,28 +445,33 @@ fn transfer_list(cx: &mut Cx, index: usize) -> JsResult<Vec<Value>> {
 
 /// Copies a message, and takes away what moves with it.
 fn pack(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Message> {
-    let mut parts = Vec::new();
+    let mut objects = Vec::new();
     for (index, value) in moved.iter().enumerate() {
         let is_buffer = value.as_object().is_some_and(|o| matches!(cx.vm.shape(o), Shape::ArrayBuffer));
-        let part = Movable::of(cx, *value);
         let is_shared = value.as_object().is_some_and(|id| cx.vm.is_shared_buffer(id));
-        if is_shared || !(is_buffer || part.is_some()) || moved[..index].contains(value) {
+        if is_shared || !(is_buffer || Movable::can_be(cx, *value)) || moved[..index].contains(value) {
             return cx.throw("DataCloneError", "This object cannot be moved");
         }
-        if matches!(&part, Some(Movable::Canvas(canvas)) if canvas.has_context()) {
+        if matches!(Movable::of(cx, *value), Some(Movable::Canvas(canvas)) if canvas.has_context()) {
             return cx.throw("InvalidStateError", "The canvas has a context");
         }
-        parts.extend(part.map(|part| (*value, part)));
+        if !is_buffer {
+            objects.push(*value);
+        }
     }
-    let objects: Vec<Value> = parts.iter().map(|(value, _)| *value).collect();
     let stored = structured_clone::store(cx, value, &objects)?;
+    // Getters of the message may have moved some of them just now.
+    let parts: Option<Vec<Movable>> = objects.iter().map(|value| Movable::of(cx, *value)).collect();
+    let Some(parts) = parts.filter(|_| !moved.iter().any(|value| cx.vm.is_detached(*value))) else {
+        return cx.throw("DataCloneError", "This object has moved already");
+    };
     for buffer in moved.iter().filter(|v| !objects.contains(v)).filter_map(|v| v.as_object()) {
         if !cx.vm.is_detachable_buffer(buffer) {
             return cx.type_error("The memory of this buffer cannot be moved");
         }
         cx.vm.detach_array_buffer(buffer);
     }
-    let moved = parts.iter().filter_map(|(_, part)| part.take(&cx.world)).collect();
+    let moved = parts.iter().filter_map(|part| part.take(&cx.world)).collect();
     Ok(Message { stored, moved })
 }
 

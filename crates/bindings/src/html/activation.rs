@@ -69,7 +69,7 @@ const PASSED_ON: [&str; 15] = [
 ///
 /// `from` is the click on a label that this one follows from.
 fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, source: Source) {
-    if cx.world.document.borrow().is_disabled(node) {
+    if cx.world.document.borrow().blocks_clicks(node) {
         return;
     }
     // A label may be inside of what it clicks.

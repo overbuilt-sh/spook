@@ -1947,7 +1947,7 @@ impl View {
             let (address, is_shared, is_document) = match picture {
                 Picture::Address(address) | Picture::Unturned(address) => (address, false, false),
                 Picture::Shared(address, _) => (address, true, false),
-                Picture::Document(address) => (address, true, true),
+                Picture::Document(address, _) => (address, true, true),
                 Picture::Element(_) => return None,
             };
             let own = element.and_then(|(_, element)| loader::picture_base(element));
@@ -1963,9 +1963,9 @@ impl View {
             if plain.is_empty() && element.is_none() {
                 return None;
             }
-            let url = match element {
-                Some(_) => loader::resolve_in(self.encoding.get(), base, plain)?,
-                None => loader::resolve(base, plain)?,
+            let url = match element.is_some() || matches!(picture, Picture::Document(_, true)) {
+                true => loader::resolve_in(self.encoding.get(), base, plain)?,
+                false => loader::resolve(base, plain)?,
             };
             let mut source = match (element, &choice) {
                 (Some((_, element)), Some(choice)) => PictureSource::chosen(element, url, choice),

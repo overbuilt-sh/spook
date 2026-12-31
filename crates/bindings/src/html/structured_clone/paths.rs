@@ -104,9 +104,9 @@ impl Stored {
         };
         match self.objects.get(at)? {
             Object::Date(time) if !time.is_nan() => Some(Key::Date(*time)),
-            Object::Buffer(bytes) => Some(Key::Binary(bytes.clone())),
+            Object::Buffer(bytes, _) => Some(Key::Binary(bytes.clone())),
             Object::View { kind, buffer, offset, length } => {
-                let Object::Buffer(bytes) = self.objects.get(*buffer)? else { return None };
+                let Object::Buffer(bytes, _) = self.objects.get(*buffer)? else { return None };
                 let end = length.map_or(bytes.len(), |length| offset + length * element_size(kind));
                 Some(Key::Binary(bytes.get(*offset..end)?.to_vec()))
             }

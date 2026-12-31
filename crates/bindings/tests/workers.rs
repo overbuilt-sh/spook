@@ -217,6 +217,15 @@ fn workers_survive_collection() {
     assert_eq!(run(source), "kept");
 }
 
+#[test]
+fn windows_hear_of_errors_in_their_own_workers() {
+    let page = "<iframe id=f></iframe><script>const own = f.contentWindow;
+        onerror = () => console.log('page');
+        own.onerror = message => { console.log('frame', message); return true };
+        new own.Worker('w.js')</script>";
+    assert_eq!(output(page, &[("w.js", "throw new Error('no')")]), "frame Uncaught Error: no");
+}
+
 /// A worker that goes to rest while others talk still says that it rests.
 #[test]
 fn workers_rest_while_others_talk() {

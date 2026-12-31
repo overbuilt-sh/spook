@@ -669,6 +669,27 @@ fn xml_dom_parser_keeps_document_identity_and_reports_namespace_errors() {
 }
 
 #[test]
+fn markup_of_what_only_shows_without_scripts_is_text_where_they_run() {
+    let log = page("").run(
+        r#"const markup = '<noscript>&amp; <b></noscript>', show = element => console.log(element.innerHTML);
+           const box = document.createElement('div'), template = document.createElement('template');
+           box.innerHTML = template.innerHTML = markup;
+           show(box); show(template);
+           const inert = document.implementation.createHTMLDocument('').body;
+           inert.innerHTML = markup;
+           show(inert);
+           box.innerHTML = '<?a b?>';
+           box.append(document.createProcessingInstruction('c', ''));
+           show(box);"#,
+    );
+    assert_eq!(
+        log,
+        "<noscript>&amp; <b></noscript>\n<noscript>&amp; <b></b></noscript>\n\
+         <noscript>&amp; <b></b></noscript>\n<?a b?><?c ?>"
+    );
+}
+
+#[test]
 fn xml_fragment_context_follows_namespace_lookup_and_failed_pastes_are_atomic() {
     let log = page("").run(
         r#"const xmlns = 'http://www.w3.org/2000/xmlns/';

@@ -3217,6 +3217,18 @@ fn controls_with_one_line_center_their_text() {
 }
 
 #[test]
+fn selects_can_be_lower_than_their_text() {
+    let css =
+        "body{margin:0} select{display:block;box-sizing:content-box;border:0;padding:0;font:20px/50px a}";
+    let height =
+        |more: &str| boxes(&format!("{css}select{{{more}}}"), "<select id=t><option>a</select>", "t")[0][3];
+    assert_eq!(height("height:20px"), 20.0);
+    // The native look has lines of its own.
+    assert_eq!(height(""), 20.0);
+    assert_eq!(height("appearance:none"), 50.0);
+}
+
+#[test]
 fn fieldsets_and_buttons_are_never_tables_or_list_items() {
     let css = "body{margin:0} fieldset,button{margin:0;border:0;padding:0;min-height:0;font:20px/20px a}";
     let width = |name: &str, display: &str| {
@@ -3881,7 +3893,9 @@ fn selects_that_pages_can_style_show_what_is_in_them() {
     assert!(boxes(css, "<select id=t><option id=a>abc</select>", "a").is_empty());
     assert_eq!(size(css, "<select id=t><option label=ab>abc</select>"), [42.0, 32.0]);
     let button = "<select id=t><button>ab<b>cde</b></button><option>abc</select>";
-    assert_eq!(size(css, button), [72.0, 32.0]);
+    // The button has no box, so the gap is between the text and element in it.
+    assert_eq!(size(css, button), [82.0, 32.0]);
+    assert_eq!(size(&format!("{css}select{{gap:0}}"), button), [72.0, 32.0]);
     // Only the first element can be the button.
     assert_eq!(size(css, "<select id=t><option>abc</option><button>abcde</button></select>"), [52.0, 32.0]);
     let more = "select::before{content:'xx'} select::after{content:'x'} select{gap:0}";

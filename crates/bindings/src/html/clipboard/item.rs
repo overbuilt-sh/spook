@@ -272,7 +272,7 @@ fn clean_markup(markup: &str) -> String {
         while parser.run(&mut document) != Step::Done {}
         clean(&mut document, root);
         let Some(body) = body_of(&document) else { return String::new() };
-        let next = spook_html::serialize_children(&document, body, &|_| false, &|_| false);
+        let next = spook_html::serialize_children(&document, body, &|_| false, &|_| false, &|_| false);
         if next == markup {
             return next;
         }

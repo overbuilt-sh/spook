@@ -153,7 +153,8 @@ fn parse_within(
     } else {
         let options = Options {
             shadow_roots,
-            scripting: cx.world.window_for(context).is_some_and(|w| w.scripts_run()),
+            // None do in what templates have.
+            scripting: !element.is_html("template") && scripts_run(cx, context),
         };
         let mut tree = cx.world.document.borrow_mut();
         let outer = tree.set_current(target);
@@ -317,11 +318,19 @@ fn set_shadow(cx: &mut Cx, root: NodeId, markup: &str, shadow_roots: bool) -> Js
     Ok(Value::Undefined)
 }
 
+/// Whether scripts run in the document of a node.
+fn scripts_run(cx: &Cx, node: NodeId) -> bool {
+    cx.world.window_for(node).is_some_and(|window| window.scripts_run())
+}
+
 pub fn serialize_children(cx: &mut Cx, node: NodeId) -> JsResult<String> {
     let markup = {
         let document = cx.world.document.borrow();
         if !document.kind(node).xml {
-            return Ok(spook_html::serialize_children(&document, node, &|_| false, &|n| is_boundary(cx, n)));
+            let marks = |n| is_boundary(cx, n);
+            return Ok(spook_html::serialize_children(&document, node, &|_| false, &marks, &|n| {
+                scripts_run(cx, n)
+            }));
         }
         let context = crate::dom::shadow::host_of(&document, node).unwrap_or(node);
         let default = locate_namespace(&document, context, None).is_some();
@@ -340,7 +349,8 @@ fn serialize_node(cx: &mut Cx, node: NodeId) -> JsResult<String> {
     let markup = {
         let document = cx.world.document.borrow();
         if !document.kind(node).xml {
-            return Ok(spook_html::serialize(&document, node, &|_| false, &|n| is_boundary(cx, n)));
+            let marks = |n| is_boundary(cx, n);
+            return Ok(spook_html::serialize(&document, node, &|_| false, &marks, &|n| scripts_run(cx, n)));
         }
         let default = document.parent_element(node).and_then(|p| locate_namespace(&document, p, None));
         spook_html::serialize_xml_fragment(&document, node, default.is_some())
@@ -365,7 +375,9 @@ fn get_html(cx: &mut Cx) -> JsResult {
                 || (serializable
                     && matches!(document.data(root), Some(NodeData::ShadowRoot { options, .. }) if options.serializable))
         };
-        spook_html::serialize_children(&document, node, &shows, &|n| is_boundary(cx, n))
+        spook_html::serialize_children(&document, node, &shows, &|n| is_boundary(cx, n), &|n| {
+            scripts_run(cx, n)
+        })
     };
     cx.new_string(&html)
 }

@@ -101,7 +101,7 @@ impl<'a> Scene<'a> {
         if address.trim_ascii_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("data:")) {
             return None;
         }
-        self.with(node, address, None, |scene, target, _| {
+        self.with_address(node, (address, true), None, |scene, target, _| {
             let [x, y, ..] = shapes::area(style, viewport, [0.0; 2]);
             // As on nested `<svg>` elements, styles do not count.
             let side = |name, basis| self.length(element, style, name, basis).filter(|n| *n >= 0.0);

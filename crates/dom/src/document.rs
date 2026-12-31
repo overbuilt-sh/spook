@@ -881,6 +881,12 @@ impl Document {
         }
     }
 
+    /// Whether an element is a disabled control, which hears of no clicks and
+    /// keeps them from what is around it. A `<fieldset>` does not do that.
+    pub fn blocks_clicks(&self, id: NodeId) -> bool {
+        self.is_disabled(id) && !self.element(id).is_some_and(|e| e.is_html("fieldset"))
+    }
+
     /// The text a form control holds:
     /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-value>
     pub fn control_value(&self, id: NodeId) -> String {

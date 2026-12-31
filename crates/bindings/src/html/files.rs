@@ -161,6 +161,13 @@ pub(super) fn type_changed(cx: &Cx, node: NodeId) {
     cx.world.input.reset_edits(&document, node);
 }
 
+/// The files in a `FileList`.
+pub(super) fn listed(cx: &Cx, value: Value) -> Option<Vec<Blob>> {
+    let list = cx.state_of::<FileList>(value)?;
+    let files = list.files.borrow();
+    Some(files.iter().filter_map(|file| Some((*cx.state_of::<Blob>(*file)?).clone())).collect())
+}
+
 /// A list of `File` objects.
 pub(super) fn list_with(cx: &mut Cx, files: Vec<Value>) -> JsResult {
     cx.create("FileList", FileList { files: RefCell::new(files), ..FileList::default() })

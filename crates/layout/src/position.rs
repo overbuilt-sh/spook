@@ -424,6 +424,10 @@ impl Layout<'_> {
             *fragment = laid;
             self.placed.set(self.placed.get() + 1);
         }
+        // Nothing around what is on top holds the fixed boxes in it.
+        if fragment.is_box() && fragment.style.is_on_top {
+            around.fixed = around.window;
+        }
         let rect = fragment.rect.translate(x, y);
         let mut is_part = false;
         let mut whole = None;

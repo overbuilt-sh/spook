@@ -37,7 +37,8 @@ use crate::values::font::{FontFace, FontFeatureValues, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
 use crate::values::{
-    Color, Declaration, Display, Float, Gauge, Language, LengthPercentage, Longhand, UserSelect, Value,
+    Color, Declaration, Display, Float, Gauge, Language, LengthPercentage, LineHeight, Longhand, UserSelect,
+    Value,
 };
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -1051,6 +1052,10 @@ impl StyleEngine {
                 let is_base = style.appearance_name == "base-select";
                 style.appearance &= !is_base;
                 style.in_base_list = is_base && is_list;
+                // Closed lists with the native look keep their usual line.
+                if style.appearance && !is_list {
+                    style.line_height = LineHeight::Normal;
+                }
             }
             if is_drawn {
                 style.gauge = if style.appearance && !is_restyled { Gauge::Native } else { Gauge::Plain };
