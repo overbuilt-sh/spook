@@ -28,11 +28,27 @@ pub struct Table {
     pub spacing: [f32; 2],
     /// Collapsed borders, from the weakest to the strongest.
     pub lines: Vec<Line>,
-    /// Absolutely positioned boxes and the row that they would be in.
-    pub asides: Vec<(Rc<BoxNode>, usize)>,
+    /// Absolutely positioned boxes between its parts, in the order of those.
+    pub asides: Vec<Aside>,
     /// Whether only the first row decides how wide the columns are.
     pub fixed: bool,
     pub tracks: OnceCell<Vec<Track>>,
+}
+
+#[derive(Clone)]
+pub struct Aside {
+    pub node: Rc<BoxNode>,
+    /// The row that it would be in.
+    pub row: usize,
+    pub parent: Parent,
+}
+
+/// What an absolutely positioned box is right in, and what comes after it there.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Parent {
+    Table { section: usize },
+    Section { section: usize, row: usize },
+    Row { row: usize, cell: usize },
 }
 
 #[derive(Clone)]
@@ -188,6 +204,7 @@ pub fn table(
     let (mut top, mut bottom, mut sections) = (Vec::new(), Vec::new(), Vec::new());
     let (mut header, mut footer) = (None, None);
     let mut asides = Vec::new();
+    let (mut before_header, mut before_footer) = (Vec::new(), Vec::new());
     let mut loose = Vec::new();
     let flush = |loose: &mut Vec<Rc<BoxNode>>, sections: &mut Vec<Rc<BoxNode>>| {
         if !loose.is_empty() {
@@ -197,10 +214,14 @@ pub fn table(
     };
     for child in children {
         if child.style.position.leaves_flow() {
-            asides.push((child, 0));
+            let list = if loose.is_empty() { &mut asides } else { &mut loose };
+            list.push(child);
             continue;
         }
         if child.style.display == Display::Row {
+            if loose.is_empty() {
+                sections.append(&mut asides);
+            }
             loose.push(child);
             continue;
         }
@@ -208,20 +229,30 @@ pub fn table(
         match child.style.display {
             Display::Caption if child.style.table.caption_bottom => bottom.push(child),
             Display::Caption => top.push(child),
-            Display::HeaderGroup if header.is_none() => header = Some(child),
-            Display::FooterGroup if footer.is_none() => footer = Some(child),
+            Display::HeaderGroup if header.is_none() => {
+                before_header.append(&mut asides);
+                header = Some(child);
+            }
+            Display::FooterGroup if footer.is_none() => {
+                before_footer.append(&mut asides);
+                footer = Some(child);
+            }
             Display::Column => builder.column(child, None),
             Display::ColumnGroup => builder.column_group(child),
-            _ => sections.push(child),
+            _ => {
+                sections.append(&mut asides);
+                sections.push(child);
+            }
         }
     }
     flush(&mut loose, &mut sections);
-    let sections = header.into_iter().chain(sections).chain(footer).collect();
+    let before = before_header.into_iter().chain(header).chain(sections);
+    let sections = before.chain(before_footer).chain(footer).chain(asides).collect();
 
     let mut style = style.clone();
     let captioned = !top.is_empty() || !bottom.is_empty();
     let outer = captioned.then(|| split_style(&mut style));
-    let mut table = builder.grid(sections, asides);
+    let mut table = builder.grid(sections);
     table.fixed = style.fixed_table && style.width != Size::Auto;
     if style.table.collapse {
         borders::collapse(&mut table, &mut style);
@@ -331,9 +362,10 @@ impl Builder<'_> {
         self.column_groups.push((node, start..self.columns.len()));
     }
 
-    /// Gives every cell its place:
+    /// Gives every cell its place. Absolutely positioned boxes can be between the
+    /// sections:
     /// <https://html.spec.whatwg.org/multipage/tables.html#forming-a-table>
-    fn grid(mut self, sections: Vec<Rc<BoxNode>>, asides: Vec<(Rc<BoxNode>, usize)>) -> Table {
+    fn grid(mut self, sections: Vec<Rc<BoxNode>>) -> Table {
         self.span_end = self.columns.len();
         let mut table = Table {
             sections: Vec::new(),
@@ -343,26 +375,34 @@ impl Builder<'_> {
             column_groups: Vec::new(),
             spacing: [0.0; 2],
             lines: Vec::new(),
-            asides,
+            asides: Vec::new(),
             fixed: false,
             tracks: OnceCell::new(),
         };
         // For each column, the first row that no earlier cell reaches.
         let mut free: Vec<usize> = Vec::new();
         for mut section in sections {
+            let index = table.sections.len();
+            if section.style.position.leaves_flow() {
+                let parent = Parent::Table { section: index };
+                table.asides.push(Aside { node: section, row: 0, parent });
+                continue;
+            }
             let start = table.rows.len();
             let rows = take_parts(&mut section);
             let end = start + rows.iter().filter(|row| !row.style.position.leaves_flow()).count();
             for mut row in rows {
                 let y = table.rows.len();
                 if row.style.position.leaves_flow() {
-                    table.asides.push((row, y));
+                    let parent = Parent::Section { section: index, row: y };
+                    table.asides.push(Aside { node: row, row: y, parent });
                     continue;
                 }
                 let mut x = 0;
                 for node in take_parts(&mut row) {
                     if node.style.position.leaves_flow() {
-                        table.asides.push((node, y));
+                        let parent = Parent::Row { row: y, cell: table.cells.len() };
+                        table.asides.push(Aside { node, row: y, parent });
                         continue;
                     }
                     while free.get(x).is_some_and(|free| *free > y) {

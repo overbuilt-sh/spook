@@ -2157,6 +2157,39 @@ fn hidden_overflow_is_for_scripts() {
 }
 
 #[test]
+fn positioned_boxes_between_the_parts_of_a_table_are_below_what_comes_after_them() {
+    for part in ["cell", "row", "rows"] {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>body {{ margin: 0 }} table {{ border-spacing: 0 }} td {{ padding: 0 }}
+                 p {{ margin: 0; width: 40px; height: 40px }}
+                 i {{ position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #00f }}
+                 #{part} {{ position: relative; left: 60px; background: #0f0 }}</style>
+                 <table><tbody id=rows><tr id=row><td id=cell><p></p></td></tr></tbody></table>"
+            ),
+            None,
+        );
+        let add =
+            format!("{part}.before(document.createElement('i')); {part}.previousSibling.style.left = '60px'");
+        page.evaluate(&add).unwrap();
+        assert_eq!(pixel(&mut page, 80, 20), [0, 255, 0, 255], "{part}");
+        page.evaluate(&format!("{part}.after({part}.previousSibling)")).unwrap();
+        assert_eq!(pixel(&mut page, 80, 20), [0, 0, 255, 255], "{part}");
+    }
+    // A row that is positioned is also what they are placed in.
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #row { position: relative; top: 50px }</style>
+         <table><tr id=row><td>a</td></tr></table>",
+        None,
+    );
+    let place = "const i = document.createElement('i'); i.style = 'position: absolute; top: 0; left: 0';
+                 row.append(i); i.getBoundingClientRect().top - row.getBoundingClientRect().top";
+    assert_eq!(page.evaluate(place).unwrap(), "0");
+}
+
+#[test]
 fn sticky_boxes_stay_in_view() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(
