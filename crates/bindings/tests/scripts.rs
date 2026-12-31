@@ -122,16 +122,11 @@ fn modules_can_be_styles_and_data() {
         "const get = (name, type) => import('./sub/' + name, { with: { type } }).then(m => m.default, e => e.name);
          (async () => {
              const sheet = await get('a.css', 'css');
-             document.adoptedStyleSheets = [sheet];
              console.log(sheet instanceof CSSStyleSheet, sheet === await get('a.css', 'css'), sheet.cssRules.length);
-             console.log(getComputedStyle(p).color, getComputedStyle(p).backgroundImage);
              console.log(await get('b.css', 'css'), (await get('a.json', 'json')).a, await get('b.json', 'json'), await get('c.json', 'json'));
          })()",
     );
-    assert_eq!(
-        log,
-        "true true 1\nrgb(1, 2, 3) url(\"https://example.org/dir/sub/i.png\")\nTypeError 1 TypeError SyntaxError"
-    );
+    assert_eq!(log, "true true 1\nTypeError 1 TypeError SyntaxError");
 }
 
 #[test]

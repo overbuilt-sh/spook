@@ -1091,6 +1091,17 @@ fn windows_do_not_know_pages_that_want_to_be_alone() {
 }
 
 #[test]
+fn styles_of_modules_apply_from_where_they_are() {
+    let source = "<p id=p>text<script type=module>
+        import sheet from '/sub/a.css' with { type: 'css' }; document.adoptedStyleSheets = [sheet];
+        const { color, backgroundImage } = getComputedStyle(p);
+        document.title = color + backgroundImage.replace(location.origin, '')</script>";
+    let style = "@import 'x.css'; p { color: rgb(1, 2, 3); background: url(i.png) }";
+    let page = load(serve(Box::leak(Box::new([("/", HTML, source), ("/sub/a.css", "text/css", style)]))));
+    assert_eq!(page.title(), "rgb(1, 2, 3)url(\"/sub/i.png\")");
+}
+
+#[test]
 fn windows_look_like_scripts_ask_for() {
     let mut page = Page::new(300.0, 200.0);
     page.set_opens_windows(true);
