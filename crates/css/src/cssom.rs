@@ -392,10 +392,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             matches!(t,Token::Function(s) if s=="color-mix"||s=="color")
                 || matches!(t,Token::Ident(s) if s=="from")
         });
-    if !functional_rule && (name.contains("color") || matches!(name, "fill" | "stroke")) {
-        if let Some(text) = colors::specified(value) {
-            return Some(text);
-        }
+    let is_color = !functional_rule && (name.contains("color") || matches!(name, "fill" | "stroke"));
+    if is_color && let Some(text) = colors::specified(value) {
+        return Some(text);
     }
     // Names that authors make up keep their capitals.
     let has_names = [

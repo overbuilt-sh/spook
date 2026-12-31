@@ -120,7 +120,6 @@ fn write_calc(calc: &Calc, depth: usize, out: &mut String) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn computed_coordinates_keep_their_percentage_basis() {
