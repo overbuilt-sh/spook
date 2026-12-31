@@ -4234,6 +4234,7 @@ dependencies = [
  "spook-dom",
  "spook-encoding",
  "spook-html",
+ "unicode-segmentation",
 ]
 
 [[package]]

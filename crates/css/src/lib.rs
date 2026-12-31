@@ -43,6 +43,7 @@ pub use typed::{
     number_text, parse_color, parse_numeric_text, parse_transform_list, parse_unparsed, single_ident,
     split_value_list, valid_unit,
 };
+pub use values::counter_style::{counter_descriptor, counter_style_name};
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, Distribute, FlexStyle,
     FlexWrap, Float, FontFamily, FontStyle, FontUnit, Gauge, Language, LengthPercentage, LineHeight,

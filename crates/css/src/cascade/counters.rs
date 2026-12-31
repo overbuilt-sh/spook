@@ -32,13 +32,27 @@ impl CounterStyles {
         self.own.get(&name).cloned().or_else(|| PREDEFINED.with(|styles| styles.get(&name).cloned()))
     }
 
+    /// The name of a style as rules have it.
+    pub(crate) fn usual_name(name: &str) -> Rc<str> {
+        fold(name)
+    }
+
     /// A style by name with everything it extends filled in, or `decimal`.
     fn find(&self, name: &str) -> Rc<CounterStyle> {
         let mut chain = Vec::new();
+        let mut names = vec![fold(name)];
         let mut current = self.named(name);
         while let Some(style) = current.take() {
-            current = style.extends().filter(|_| chain.len() < MAX_STEPS).and_then(|name| self.named(name));
+            let next = style.extends().filter(|_| chain.len() < MAX_STEPS).map(|name| fold(name));
             chain.push(style);
+            let Some(next) = next else { break };
+            // All styles that extend each other in a circle extend `decimal`.
+            if let Some(first) = names.iter().position(|name| *name == next) {
+                chain.truncate(first + 1);
+                break;
+            }
+            current = self.named(&next);
+            names.push(next);
         }
         let mut found = match chain.pop() {
             Some(last) if last.extends().is_none() => last,

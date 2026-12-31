@@ -5,6 +5,7 @@ use super::{
     DeclarationText, checked, declarations_in, family, list, media_text, write_ident, write_string,
     write_tokens,
 };
+use crate::cascade::CounterStyles;
 use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
 };
@@ -12,6 +13,7 @@ use crate::syntax::{
     ContainerQueries, Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts,
 };
 use crate::values::container::is_container_name;
+use crate::values::counter_style;
 use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_values};
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
 use crate::values::registered::{PropertyRule, short_property};
@@ -256,7 +258,10 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 return None;
             }
             "font-face" => (RuleKind::FontFace, String::new()),
-            "counter-style" => (RuleKind::CounterStyle, text),
+            "counter-style" => {
+                let name = counter_style::rule_name(prelude, false)?;
+                (RuleKind::CounterStyle, CounterStyles::usual_name(&name).to_string())
+            }
             "page" => (RuleKind::Page, write_page_selectors(prelude)?),
             "font-palette-values" => (RuleKind::FontPaletteValues, text),
             "font-feature-values" => {
@@ -302,7 +307,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 found.declarations = declarations_in(block);
                 found.declarations.retain(|d| !d.important && position_try::is_allowed_name(&d.name));
             }
-            _ => found.declarations = read_descriptors(block),
+            _ => found.declarations = read_descriptors(kind, block),
         }
         return Some(found);
     }
@@ -633,7 +638,7 @@ fn write_keyframe_selector(cursor: Cursor) -> Option<String> {
 
 /// The declarations in a rule such as `@font-face`, which have names of their
 /// own.
-fn read_descriptors(mut cursor: Cursor) -> Vec<DeclarationText> {
+fn read_descriptors(kind: RuleKind, mut cursor: Cursor) -> Vec<DeclarationText> {
     let mut found: Vec<DeclarationText> = Vec::new();
     while !cursor.is_empty() {
         let mut item = cursor.take_until(|t| *t == Token::Semicolon);
@@ -646,8 +651,13 @@ fn read_descriptors(mut cursor: Cursor) -> Vec<DeclarationText> {
         }
         item.trim();
         let name = name.to_ascii_lowercase();
-        let value = if name.starts_with("font-family") { checked(&name, item) } else { None };
-        let value = value.unwrap_or_else(|| write_tokens(item.tokens()));
+        let value = match kind {
+            RuleKind::CounterStyle => counter_style::descriptor_text(&name, item).unwrap_or_default(),
+            _ if name.starts_with("font-family") => {
+                checked(&name, item).unwrap_or_else(|| write_tokens(item.tokens()))
+            }
+            _ => write_tokens(item.tokens()),
+        };
         if !value.is_empty() {
             found.retain(|d| d.name != name);
             found.push(DeclarationText { name, value, important: false });
@@ -854,7 +864,7 @@ pub fn write_rule(
         let space = if matches!(name, "" | "@") { "" } else { " " };
         out.push_str(space);
         match kind {
-            RuleKind::Keyframes | RuleKind::Property => {
+            RuleKind::Keyframes | RuleKind::Property | RuleKind::CounterStyle => {
                 out.push_str(&write_tokens(&[Token::Ident(prelude.to_owned())]))
             }
             _ => out.push_str(prelude),

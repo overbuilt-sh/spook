@@ -1356,6 +1356,17 @@ fn counter_styles() {
 }
 
 #[test]
+fn counter_styles_that_extend_each_other_extend_decimal() {
+    let css = "@counter-style a{system:extends b;prefix:a}@counter-style b{system:extends c;suffix:b}\
+               @counter-style c{system:extends b;pad:2 c}@counter-style bad{symbols:'x' inherit}\
+               @counter-style marks{system:alphabetic;symbols:a\\301  a\\300;pad:3 o}";
+    let styles = StyleEngine::new([parse_stylesheet(css).into()]).counter_styles(VIEWPORT);
+    let marker = |name: &str| styles.marker(&ListStyle::Named(name.into()), 1).unwrap();
+    assert_eq!(["a", "b", "c", "bad"].map(marker), ["a1b", "1b", "c1. ", "1. "]);
+    assert_eq!(styles.write(&ListStyle::Named("marks".into()), 1), "ooa\u{301}");
+}
+
+#[test]
 fn languages() {
     let color = |css: &str| style_of(css, "<div lang=de-Latn-CH><p id=t>").color;
     assert_eq!(color(":lang(de){color:red}"), RED);

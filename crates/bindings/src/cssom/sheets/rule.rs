@@ -6,8 +6,8 @@ use super::sheet::{SheetObject, delete, insert};
 use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{
-    DeclarationText, RuleKind, container_text, import_text, keyframe_selector_text, media_text,
-    page_selector_text, position_try, scope_text, selector_text,
+    DeclarationText, RuleKind, container_text, counter_descriptor, counter_style_name, import_text,
+    keyframe_selector_text, media_text, page_selector_text, position_try, scope_text, selector_text,
 };
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
@@ -332,18 +332,44 @@ pub const MARGIN_RULE: Interface =
 pub const NESTED_DECLARATIONS: Interface =
     interface("CSSNestedDeclarations").extends("CSSRule").members(&[STYLE]);
 
+/// Sets a descriptor of a counter style, unless that would not be valid.
+fn set_counter_descriptor(cx: &mut Cx, name: &str) -> JsResult {
+    let text = cx.string(0)?;
+    let state = cx.state::<RuleObject>()?;
+    let value = counter_descriptor(name, &text, &state.rule.declarations.borrow());
+    if let Some(value) = value {
+        {
+            let mut all = state.rule.declarations.borrow_mut();
+            match all.iter_mut().find(|d| d.name == name) {
+                Some(known) => known.value = value,
+                None => all.push(DeclarationText { name: name.to_owned(), value, important: false }),
+            }
+        }
+        state.changed(cx);
+    }
+    Ok(Value::Undefined)
+}
+
+/// <https://drafts.csswg.org/css-counter-styles/#the-csscounterstylerule-interface>
 pub const COUNTER_STYLE_RULE: Interface = interface("CSSCounterStyleRule").extends("CSSRule").members(&[
-    Get("name", prelude),
-    Get("system", |cx| descriptor(cx, "system")),
-    Get("symbols", |cx| descriptor(cx, "symbols")),
-    Get("additiveSymbols", |cx| descriptor(cx, "additive-symbols")),
-    Get("negative", |cx| descriptor(cx, "negative")),
-    Get("prefix", |cx| descriptor(cx, "prefix")),
-    Get("suffix", |cx| descriptor(cx, "suffix")),
-    Get("range", |cx| descriptor(cx, "range")),
-    Get("pad", |cx| descriptor(cx, "pad")),
-    Get("speakAs", |cx| descriptor(cx, "speak-as")),
-    Get("fallback", |cx| descriptor(cx, "fallback")),
+    Attr("name", prelude, |cx| match counter_style_name(&cx.string(0)?) {
+        Some(name) => set_prelude(cx, name),
+        None => Ok(Value::Undefined),
+    }),
+    Attr("system", |cx| descriptor(cx, "system"), |cx| set_counter_descriptor(cx, "system")),
+    Attr("symbols", |cx| descriptor(cx, "symbols"), |cx| set_counter_descriptor(cx, "symbols")),
+    Attr(
+        "additiveSymbols",
+        |cx| descriptor(cx, "additive-symbols"),
+        |cx| set_counter_descriptor(cx, "additive-symbols"),
+    ),
+    Attr("negative", |cx| descriptor(cx, "negative"), |cx| set_counter_descriptor(cx, "negative")),
+    Attr("prefix", |cx| descriptor(cx, "prefix"), |cx| set_counter_descriptor(cx, "prefix")),
+    Attr("suffix", |cx| descriptor(cx, "suffix"), |cx| set_counter_descriptor(cx, "suffix")),
+    Attr("range", |cx| descriptor(cx, "range"), |cx| set_counter_descriptor(cx, "range")),
+    Attr("pad", |cx| descriptor(cx, "pad"), |cx| set_counter_descriptor(cx, "pad")),
+    Attr("speakAs", |cx| descriptor(cx, "speak-as"), |cx| set_counter_descriptor(cx, "speak-as")),
+    Attr("fallback", |cx| descriptor(cx, "fallback"), |cx| set_counter_descriptor(cx, "fallback")),
 ]);
 
 pub const FONT_PALETTE_RULE: Interface = interface("CSSFontPaletteValuesRule").extends("CSSRule").members(&[

@@ -70,6 +70,50 @@ fn load(url: Url) -> Page {
 }
 
 #[test]
+fn scripts_change_counter_styles() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<!doctype html><style id=s>@counter-style foo { system: fixed 2; symbols: A 'B' url(c.png);
+           pad: 'x' 3; pad: 1; range: 0 -1; negative: '(' ')' }
+         @counter-style UPPER-ROMAN { system: additive; additive-symbols: 'X' 10, 1 I }
+         @counter-style decimal { symbols: X } @counter-style wide { symbols: W W }</style>
+         <style>span::before { content: counter(list-item, wide) } span { counter-increment: list-item }</style>
+         <span id=t></span>",
+        None,
+    );
+    page.wait();
+    let mut check = |script: &str, wanted: &str| {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(wanted), "{script}");
+    };
+    check(
+        "const [foo, roman, wide] = s.sheet.cssRules; '' + s.sheet.cssRules.length + foo.cssText",
+        "3@counter-style foo { system: fixed 2; symbols: A \"B\" url(\"c.png\"); pad: 3 \"x\"; \
+         negative: \"(\" \")\"; }",
+    );
+    check("[roman.name, roman.additiveSymbols].join()", "upper-roman,10 \"X\", 1 I");
+    // None of these are valid, or fit the rest of the rule.
+    check(
+        "for (const name of ['', '123', 'none', 'Disc']) foo.name = name;
+         for (const system of ['cyclic', 'extends decimal', 'fixed x']) foo.system = system;
+         foo.symbols = ''; foo.symbols = 'default'; foo.pad = '3'; foo.range = '3 1'; foo.prefix = 'a b';
+         roman.additiveSymbols = '1 I, 10 X'; roman.additiveSymbols = '-1 I'; foo.fallback = 'none';
+         [foo.name, foo.system, foo.symbols, foo.pad, foo.range, foo.prefix, foo.fallback].join('|')",
+        "foo|fixed 2|A \"B\" url(\"c.png\")|3 \"x\"|||",
+    );
+    check(
+        "foo.name = 'Lower-Greek'; foo.system = 'FIXED 7'; foo.range = 'INFINITE 1,3 4'; foo.speakAs = 'words';
+         foo.additiveSymbols = '\"a\" 5, 1 b'; foo.fallback = 'Mine';
+         [foo.name, foo.system, foo.range, foo.speakAs, foo.additiveSymbols, foo.fallback].join('|')",
+        "lower-greek|fixed 7|infinite 1, 3 4|words|5 \"a\", 1 b|Mine",
+    );
+    // The page shows it at once.
+    let widths = "const width = () => t.getBoundingClientRect().width, before = width();
+        wide.symbols = '\"WWWW\"'; const after = width(); wide.name = 'other';
+        [before * 3 < after, width() < before].join()";
+    check(widths, "true,true");
+}
+
+#[test]
 fn queries_from_roots_that_are_no_elements_have_no_scope() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html("<div id=h></div>", None);

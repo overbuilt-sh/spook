@@ -1,7 +1,10 @@
 //! Ways to write numbers: <https://drafts.csswg.org/css-counter-styles/>
 
-use crate::syntax::{Cursor, Token};
+use crate::cssom::{DeclarationText, value_from_tokens, write_tokens};
+use crate::syntax::{Cursor, Token, tokenize};
+use std::mem::discriminant;
 use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
 
 type Symbol = Rc<str>;
 
@@ -49,12 +52,8 @@ const FIXED_NAMES: [&str; 7] =
     ["none", "decimal", "disc", "circle", "square", "disclosure-open", "disclosure-closed"];
 
 /// Reads a whole rule. `ours` allows what only the user agent can use.
-pub fn counter_style(mut name: Cursor, mut body: Cursor, ours: bool) -> Option<(Rc<str>, CounterStyle)> {
-    name.trim();
-    let name = custom_ident(&mut name).filter(|_| name.is_empty())?;
-    if !ours && FIXED_NAMES.iter().any(|fixed| name.eq_ignore_ascii_case(fixed)) {
-        return None;
-    }
+pub fn counter_style(name: Cursor, mut body: Cursor, ours: bool) -> Option<(Rc<str>, CounterStyle)> {
+    let name = rule_name(name, ours)?;
     let mut style = CounterStyle::default();
     while !body.is_empty() {
         let mut value = body.take_until(|t| *t == Token::Semicolon);
@@ -69,6 +68,14 @@ pub fn counter_style(mut name: Cursor, mut body: Cursor, ours: bool) -> Option<(
         }
     }
     style.is_usable().then_some((name, style))
+}
+
+/// The name of a rule, if it can have that.
+pub(crate) fn rule_name(mut name: Cursor, ours: bool) -> Option<Rc<str>> {
+    name.trim();
+    let name = custom_ident(&mut name).filter(|_| name.is_empty())?;
+    let is_fixed = FIXED_NAMES.iter().any(|fixed| name.eq_ignore_ascii_case(fixed));
+    (ours || !is_fixed).then_some(name)
 }
 
 /// `symbols()`: a style without a name.
@@ -112,10 +119,19 @@ pub fn custom_ident(cursor: &mut Cursor) -> Option<Rc<str>> {
     Some(name.as_str().into())
 }
 
+/// Whether a word that is not in quotes can be a symbol.
+fn is_symbol(word: &str) -> bool {
+    let reserved = ["inherit", "initial", "unset", "revert", "revert-layer", "revert-rule", "default"];
+    !reserved.iter().any(|reserved| word.eq_ignore_ascii_case(reserved))
+}
+
 fn symbol(cursor: &mut Cursor) -> Option<Symbol> {
     // Pictures are allowed as well, but not supported.
-    let (Token::String(text) | Token::Ident(text)) = cursor.peek()? else { return None };
-    let symbol = text.as_str().into();
+    let symbol = match cursor.peek()? {
+        Token::String(text) => text.as_str().into(),
+        Token::Ident(word) if is_symbol(word) => word.as_str().into(),
+        _ => return None,
+    };
     cursor.next();
     cursor.skip_whitespace();
     Some(symbol)
@@ -137,6 +153,132 @@ fn weighted(cursor: &mut Cursor) -> Option<(u32, Symbol)> {
     let symbol = symbol(cursor)?;
     let weight = before.or_else(|| integer(cursor))?;
     (cursor.is_empty()).then_some((u32::try_from(weight).ok()?, symbol))
+}
+
+/// A symbol as scripts see it, which can be a picture.
+fn symbol_text(cursor: &mut Cursor) -> Option<String> {
+    let start = cursor.tokens();
+    let text = match cursor.next()? {
+        token @ Token::String(_) => write_tokens(std::slice::from_ref(token)),
+        token @ Token::Ident(word) if is_symbol(word) => write_tokens(std::slice::from_ref(token)),
+        token @ (Token::Url(_) | Token::Function(_)) => {
+            if matches!(token, Token::Function(_)) {
+                cursor.block(&Token::CloseParen);
+            }
+            value_from_tokens("list-style-image", &start[..start.len() - cursor.tokens().len()])?
+        }
+        _ => return None,
+    };
+    cursor.skip_whitespace();
+    Some(text)
+}
+
+/// All symbols in a value, if there is nothing else.
+fn symbol_texts(mut value: Cursor) -> Option<Vec<String>> {
+    let mut texts = Vec::new();
+    value.trim();
+    while !value.is_empty() {
+        texts.push(symbol_text(&mut value)?);
+    }
+    Some(texts)
+}
+
+fn weighted_text(mut part: Cursor) -> Option<(u32, String)> {
+    part.trim();
+    let before = integer(&mut part);
+    let symbol = symbol_text(&mut part)?;
+    let weight = before.or_else(|| integer(&mut part))?;
+    part.is_empty().then_some((u32::try_from(weight).ok()?, symbol))
+}
+
+fn weighted_texts(value: Cursor) -> Option<Vec<(u32, String)>> {
+    let all: Vec<_> = value.split_commas().into_iter().map(weighted_text).collect::<Option<_>>()?;
+    all.is_sorted_by(|a, b| a.0 > b.0).then_some(all)
+}
+
+/// The value of a descriptor as scripts see it, or `None` if it is not valid.
+pub(crate) fn descriptor_text(name: &str, mut value: Cursor) -> Option<String> {
+    value.trim();
+    let weighted = |(weight, symbol): (u32, String)| format!("{weight} {symbol}");
+    let symbols = |least: usize, most: usize| {
+        symbol_texts(value).filter(|all| (least..=most).contains(&all.len())).map(|all| all.join(" "))
+    };
+    match name {
+        "system" | "range" | "fallback" => {
+            CounterStyle::default().set(name, value, false)?;
+            let part = |part: Cursor| {
+                let words = part.tokens().iter().filter(|token| **token != Token::Whitespace);
+                let words = words.enumerate().map(|(index, token)| match token {
+                    // Names keep their case.
+                    Token::Ident(word) if name == "range" || name == "system" && index == 0 => {
+                        word.to_ascii_lowercase()
+                    }
+                    token => write_tokens(std::slice::from_ref(token)),
+                });
+                words.collect::<Vec<_>>().join(" ")
+            };
+            Some(value.split_commas().into_iter().map(part).collect::<Vec<_>>().join(", "))
+        }
+        "symbols" => symbols(1, usize::MAX),
+        "negative" => symbols(1, 2),
+        "prefix" | "suffix" => symbols(1, 1),
+        "additive-symbols" => {
+            Some(weighted_texts(value)?.into_iter().map(weighted).collect::<Vec<_>>().join(", "))
+        }
+        "pad" => weighted_text(value).map(weighted),
+        "speak-as" => custom_ident(&mut value)
+            .filter(|_| value.is_empty())
+            .map(|name| write_tokens(&[Token::Ident(name.to_string())])),
+        _ => None,
+    }
+}
+
+/// What a descriptor of a rule is after a script set it, or `None` if it stays
+/// as it is: <https://drafts.csswg.org/css-counter-styles/#dom-csscounterstylerule-system>
+pub fn counter_descriptor(name: &str, value: &str, rule: &[DeclarationText]) -> Option<String> {
+    let text = descriptor_text(name, Cursor::new(&tokenize(value)))?;
+    let current = |wanted: &str| rule.iter().find(|d| d.name == wanted).map(|d| d.value.as_str());
+    let read = |changed: bool| {
+        let get = |wanted: &str| match changed && wanted == name {
+            true => Some(text.as_str()),
+            false => current(wanted),
+        };
+        let system = get("system")
+            .and_then(|text| system(Cursor::new(&tokenize(text)), false))
+            .unwrap_or(System::Symbolic);
+        let count = |all: Option<usize>| all.unwrap_or(0);
+        let symbols =
+            count(get("symbols").and_then(|text| Some(symbol_texts(Cursor::new(&tokenize(text)))?.len())));
+        let additive = count(
+            get("additive-symbols")
+                .and_then(|text| Some(weighted_texts(Cursor::new(&tokenize(text)))?.len())),
+        );
+        let is_usable = system.is_usable_with(symbols, additive);
+        (system, is_usable)
+    };
+    let ((old, was_usable), (new, is_usable)) = (read(false), read(true));
+    (discriminant(&old) == discriminant(&new) && (is_usable || !was_usable)).then_some(text)
+}
+
+/// The name that a script gives to a rule, if it can have that.
+pub fn counter_style_name(name: &str) -> Option<String> {
+    let name = rule_name(Cursor::new(&tokenize(name)), false)?;
+    Some(crate::cascade::CounterStyles::usual_name(&name).to_string())
+}
+
+impl System {
+    /// Whether these are enough symbols.
+    fn is_usable_with(&self, count: usize, additive: usize) -> bool {
+        match self {
+            Self::Cyclic | Self::Symbolic | Self::Fixed(_) => count > 0,
+            Self::Numeric | Self::Alphabetic => count > 1,
+            Self::Additive => additive > 0,
+            Self::Extends(_) => count == 0 && additive == 0,
+            Self::Chinese { .. } => count == 13,
+            Self::Ethiopic => count == 20,
+            Self::NkoOrdinal => count == 10,
+        }
+    }
 }
 
 impl CounterStyle {
@@ -198,16 +340,8 @@ impl CounterStyle {
 
     /// Whether there are enough symbols for the system.
     fn is_usable(&self) -> bool {
-        let count = self.symbols.len();
-        match self.system.as_ref().unwrap_or(&System::Symbolic) {
-            System::Cyclic | System::Symbolic | System::Fixed(_) => count > 0,
-            System::Numeric | System::Alphabetic => count > 1,
-            System::Additive => !self.additive.is_empty(),
-            System::Extends(_) => count == 0 && self.additive.is_empty(),
-            System::Chinese { .. } => count == 13,
-            System::Ethiopic => count == 20,
-            System::NkoOrdinal => count == 10,
-        }
+        let system = self.system.as_ref().unwrap_or(&System::Symbolic);
+        system.is_usable_with(self.symbols.len(), self.additive.len())
     }
 
     /// The name of the style that this one changes.
@@ -264,8 +398,10 @@ impl CounterStyle {
             None => ["-", ""],
         };
         if let Some((width, padding)) = &self.pad {
-            let sign = if signed { before.chars().count() + after.chars().count() } else { 0 };
-            let missing = (*width as usize).saturating_sub(text.chars().count() + sign);
+            // Letters count along with their marks.
+            let length = |text: &str| text.graphemes(true).count();
+            let sign = if signed { length(before) + length(after) } else { 0 };
+            let missing = (*width as usize).saturating_sub(length(&text) + sign);
             if missing.saturating_mul(padding.chars().count()) > MAX_LENGTH {
                 return None;
             }
