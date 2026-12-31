@@ -10,12 +10,13 @@ use crate::selectors::{
 };
 use crate::syntax::function::{Function, Parameter, descriptor};
 use crate::syntax::{
-    ContainerQueries, Cursor, NavigationRule, Token, layer_name, scope_parts, scope_selectors, tokenize,
-    tokenize_with_starts,
+    ContainerQueries, Cursor, NavigationRule, Token, keyframes_name, layer_name, scope_parts,
+    scope_selectors, tokenize, tokenize_with_starts,
 };
 use crate::values::container::is_container_name;
 use crate::values::counter_style;
 use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_values};
+use crate::values::motion::needs_quotes;
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
 use crate::values::position_try;
 use crate::values::registered::{PropertyRule, Syntax, short_property};
@@ -396,10 +397,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 position_try::rule_name(prelude)?;
                 (RuleKind::PositionTry, text)
             }
-            "keyframes" | "-webkit-keyframes" => match prelude.tokens() {
-                [Token::Ident(name) | Token::String(name)] => (RuleKind::Keyframes, name.clone()),
-                _ => return None,
-            },
+            "keyframes" | "-webkit-keyframes" => (RuleKind::Keyframes, keyframes_name(prelude)?.to_string()),
             _ => return None,
         };
         let mut found = rule(kind, prelude);
@@ -1218,6 +1216,7 @@ pub fn write_rule(
         let space = if matches!(name, "" | "@") { "" } else { " " };
         out.push_str(space);
         match kind {
+            RuleKind::Keyframes if needs_quotes(prelude) => out.push_str(&quoted(prelude)),
             RuleKind::Keyframes | RuleKind::Property | RuleKind::CounterStyle => {
                 out.push_str(&write_tokens(&[Token::Ident(prelude.to_owned())]))
             }
@@ -1411,6 +1410,11 @@ mod tests {
             assert_eq!(rule_text(css).map(|rule| write(&rule)).as_deref(), Some(text));
         }
         assert_eq!(rule_text("a{} b{}"), None);
+        for name in ["none", "Default", "INITIAL", "revert-layer", "\"\"", "a b"] {
+            assert_eq!(rule_text(&format!("@keyframes {name} {{}}")), None, "{name}");
+        }
+        let quoted = rule_text("@keyframes \"None\" {}").map(|rule| write(&rule)).unwrap();
+        assert!(quoted.starts_with("@keyframes \"None\" {"), "{quoted}");
         assert_eq!(rule_text("a::{}"), None);
     }
 

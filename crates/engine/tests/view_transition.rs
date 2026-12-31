@@ -579,3 +579,49 @@ fn view_transition_names_are_read_alike() {
          log.push('done')");
     assert_eq!(result, "match-element,none,Card,done");
 }
+
+#[test]
+fn groups_have_their_own_animations() {
+    let result = run("const root = document.documentElement;
+        document.body.innerHTML = '<p id=a></p><p id=b></p>';
+        root.style.viewTransitionName = 'none';
+        a.style.viewTransitionName = 'someName';
+        b.style.viewTransitionName = 'gone';
+        const t = document.startViewTransition(() => b.remove());
+        t.ready.then(() => {
+            const name = pseudo => getComputedStyle(root, pseudo).animationName;
+            log.push(name('::view-transition-group(someName)'), name('::view-transition-group(gone)'));
+            log.push(name('::view-transition-old(gone)'), name('::view-transition-new(gone)'));
+            const group = document.getAnimations().find(
+                one => one.effect.pseudoElement === '::view-transition-group(someName)');
+            const frames = group.effect.getKeyframes();
+            log.push(frames.length, frames.every(frame => frame.transform.startsWith('matrix(')));
+            t.skipTransition();
+        });
+        t.finished.then(() => log.push('done'))");
+    assert_eq!(
+        result,
+        "-ua-view-transition-group-anim-someName,none,-ua-view-transition-fade-out,none,2,true,done"
+    );
+}
+
+#[test]
+fn groups_follow_rules_at_once() {
+    let result = run("const root = document.documentElement;
+        const style = document.createElement('style');
+        style.textContent = `::view-transition-group(*) {
+                animation-duration: 10s; animation-delay: -5s; animation-play-state: paused }
+            html { view-transition-name: none } #a { width: 100px; view-transition-name: a }`;
+        document.head.append(style);
+        document.body.innerHTML = '<p id=a></p>';
+        const t = document.startViewTransition(() => a.style.width = '300px');
+        t.ready.then(() => {
+            const width = () => parseFloat(getComputedStyle(root, '::view-transition-group(a)').width);
+            log.push(width() > 210);
+            style.sheet.insertRule('::view-transition-group(a) { animation-timing-function: linear }', 3);
+            log.push(width());
+            t.skipTransition();
+        });
+        t.finished.then(() => log.push('done'))");
+    assert_eq!(result, "true,200,done");
+}

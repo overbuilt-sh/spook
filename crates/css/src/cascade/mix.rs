@@ -117,9 +117,14 @@ impl ComputedStyle {
         if let Longhand::Named(id) = property {
             return id.name().is_none_or(|name| self.custom.get(&name) == other.custom.get(&name));
         }
-        let mut copy = self.clone();
-        copy.copy(property, other);
-        copy == *self
+        let with = |from: &Self| {
+            let mut copy = self.clone();
+            copy.copy(property, from);
+            copy
+        };
+        let copy = with(other);
+        // Taking a value can leave something empty where nothing was.
+        copy == *self || copy == with(self)
     }
 
     /// Sets a property to what is between two styles, or to what they come to

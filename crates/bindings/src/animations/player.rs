@@ -162,7 +162,8 @@ fn finish(cx: &mut Cx, object: Value, player: &Player) {
     plan(cx, object, player, "finish", end.or(Some(now)), current);
 }
 
-/// Sends an event with the next frame.
+/// Sends an event with the next frame, about something that happened `at` some
+/// time.
 fn plan(
     cx: &mut Cx,
     animation: Value,
@@ -174,7 +175,8 @@ fn plan(
     let (target, order) = (player.handle.borrow().target, player.handle.borrow().order());
     let window = home(cx, target);
     let line = player.handle.borrow().line().cloned();
-    let (is_percent, timeline) = (line.is_some(), line.map_or(at, |line| line.time()));
+    let now = now(cx, player).ok();
+    let (is_percent, timeline) = (line.is_some(), line.map_or(now, |line| line.time()));
     let told = Told { animation, kind, at, current, timeline, is_percent, order };
     window.animations.waiting.borrow_mut().push(told);
     window.view.wake_for_frame();

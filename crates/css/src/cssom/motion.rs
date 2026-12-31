@@ -4,6 +4,7 @@ use super::{declarations_for, list, number, quoted, write_ident};
 use crate::values::easing::{Easing, Jump};
 use crate::values::motion::{
     BEHAVIORS, COMPOSITES, DIRECTIONS, FILLS, MotionPart, MotionStyle, MotionValues, STATES, Target, cycled,
+    is_taken, needs_quotes,
 };
 use crate::values::timeline::{self, Scope, Timeline};
 use crate::values::{Declaration, Longhand, Value};
@@ -42,11 +43,7 @@ fn ident(name: &str) -> String {
 fn name(name: &Option<std::rc::Rc<str>>) -> String {
     match name {
         None => "none".to_owned(),
-        Some(name)
-            if matches!(&**name, "none" | "initial" | "inherit" | "unset" | "revert" | "default" | "") =>
-        {
-            quoted(name)
-        }
+        Some(name) if needs_quotes(name) => quoted(name),
         Some(name) => ident(name),
     }
 }
@@ -142,10 +139,7 @@ pub fn shorthand_text(style: &MotionStyle, parts: &[MotionPart]) -> String {
     let mut items: Vec<Vec<String>> = vec![Vec::new(); count];
     for part in parts {
         let values = style.get(*part);
-        let is_apart = matches!(
-            part,
-            MotionPart::Composition | MotionPart::Timeline | MotionPart::RangeStart | MotionPart::RangeEnd
-        );
+        let is_apart = matches!(part, MotionPart::Timeline | MotionPart::RangeStart | MotionPart::RangeEnd);
         if is_apart {
             // There is no way to say this.
             if values != usual.get(*part) {
@@ -164,8 +158,14 @@ pub fn shorthand_text(style: &MotionStyle, parts: &[MotionPart]) -> String {
                 MotionPart::TransitionDuration => cycled(&style.target_delays, index) != Some(Some(0.0)),
                 _ => false,
             };
-            if *value != usual.get(*part) || has_delay {
-                words.push(text(*part, value));
+            // Else the name would be taken for this.
+            let own = style.names.get(index).filter(|_| !is_transition).and_then(Option::as_deref);
+            let is_like_name = own.is_some_and(|name| !needs_quotes(name) && is_taken(*part, name));
+            if *value != usual.get(*part) || has_delay || is_like_name {
+                let text = text(*part, value);
+                // Without a timeline, that is the same.
+                let is_auto = has_delay && text == "auto";
+                words.push(if is_auto { "0s".to_owned() } else { text });
             }
         }
     }
@@ -185,7 +185,6 @@ pub fn part_names(shorthand: &str) -> Option<&'static [&'static str]> {
             "animation-fill-mode",
             "animation-play-state",
             "animation-name",
-            "animation-composition",
             "animation-timeline",
             "animation-range-start",
             "animation-range-end",

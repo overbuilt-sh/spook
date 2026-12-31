@@ -55,7 +55,7 @@ impl MotionPart {
     }
 
     /// Those that the shorthand `animation` sets.
-    pub const ANIMATION: [Self; 12] = [
+    pub const ANIMATION: [Self; 11] = [
         P::Duration,
         P::Easing,
         P::Delay,
@@ -64,7 +64,6 @@ impl MotionPart {
         P::Fill,
         P::State,
         P::Name,
-        P::Composition,
         P::Timeline,
         P::RangeStart,
         P::RangeEnd,
@@ -452,6 +451,26 @@ fn name(cursor: &mut Cursor) -> Option<Option<Rc<str>>> {
     };
     cursor.next();
     Some(name)
+}
+
+/// Whether something has a name that is only one in quotes.
+pub(crate) fn needs_quotes(name: &str) -> bool {
+    name.is_empty() || name.eq_ignore_ascii_case("none") || is_reserved(name)
+}
+
+/// Whether `animation` takes a word for the value of a part before the name.
+pub(crate) fn is_taken(part: MotionPart, word: &str) -> bool {
+    let tokens = [Token::Ident(word.to_owned())];
+    let cursor = &mut Cursor::new(&tokens);
+    match part {
+        P::Duration => keyword(cursor, &[("auto", ())]).is_some(),
+        P::Easing => Easing::parse(cursor).is_some(),
+        P::Count => count(cursor).is_some(),
+        P::Direction => keyword(cursor, &DIRECTIONS).is_some(),
+        P::Fill => keyword(cursor, &FILLS).is_some(),
+        P::State => keyword(cursor, &STATES).is_some(),
+        _ => false,
+    }
 }
 
 /// Whether a word means the same everywhere, so that nothing is called that.

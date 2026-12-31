@@ -1355,6 +1355,10 @@ impl World {
         }
         if !self.frames.borrow().is_empty() || self.wants_video_frame() {
             self.task(vm, crate::html::timers::run_frames);
+            // What scripts just animated starts with this frame.
+            for animations in windows.iter().filter_map(|window| window.view.animations()) {
+                animations.borrow_mut().start_waiting();
+            }
         }
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);

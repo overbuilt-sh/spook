@@ -87,8 +87,9 @@ fn view_transition_group_styles() {
     let group = page.styles.view_group(&page.document, &target, &|_, _| 8.0, false).unwrap();
     assert_eq!(group[4].1.value_text("animation-duration").unwrap(), "0.25s");
     assert_eq!(group[1].1.width.resolve(100.0), Some(10.0));
-    let frames = target.keyframes("-ua-view-transition-group").unwrap();
+    let frames = target.keyframes("-ua-view-transition-group-anim-root").unwrap();
     assert_eq!(frames.len(), 2);
+    assert!(target.keyframes("-ua-view-transition-group-anim-hero").is_none());
     target.place(None, Some([10.0; 4]));
     let group = page.styles.view_group(&page.document, &target, &|_, _| 8.0, false).unwrap();
     assert_eq!(group.len(), 4);
@@ -197,6 +198,10 @@ fn paths_have_others_between_them() {
 #[test]
 fn transforms_have_others_between_them() {
     between("transform", "none", "translateX(10px)", 0.5, "matrix(1, 0, 0, 1, 5, 0)");
+    between("transform", "none", "translateX(10px)", 0.0, "matrix(1, 0, 0, 1, 0, 0)");
+    between("transform", "translateX(10px) scale(2)", "none", 1.0, "matrix(1, 0, 0, 1, 0, 0)");
+    between("transform", "none", "matrix(0, 2, -2, 0, 10, 0)", 0.0, "matrix(1, 0, 0, 1, 0, 0)");
+    between("transform", "none", "none", 0.0, "none");
     between(
         "transform",
         "translateX(10px)",
@@ -997,6 +1002,19 @@ fn motion_is_written_out() {
         "1s cubic-bezier(0, -2, 1, 3) -3s 4 reverse both paused anim",
     );
     is("animation", "a, 2s infinite b", "a, 2s infinite b");
+    // Nothing in quotes is a keyword.
+    for name in ["none", "NoNe", "INITIAL", "revert-layer", "Default"] {
+        is("animation-name", &format!("\"{name}\""), &format!("\"{name}\""));
+    }
+    is("animation-name", "\"ease\", a", "ease, a");
+    // The first word is no name if it means something else.
+    is("animation", "ease ease", "ease ease");
+    is("animation", "ease linear", "ease linear");
+    is("animation", "none forwards", "none forwards");
+    is("animation", "normal reverse 1s", "1s normal reverse");
+    is("animation", "running running, paused", "running running, paused");
+    is("animation", "1s \"infinite\"", "1s 1 infinite");
+    is("animation", "auto 1s", "0s 1s");
     is("transition", "1s -3s, cubic-bezier(0, -2, 1, 3) top", "1s -3s, top cubic-bezier(0, -2, 1, 3)");
     is("transition", "opacity 0s 1s", "opacity 0s 1s");
     is("transition", "all 1s", "1s");
@@ -1012,7 +1030,12 @@ fn motion_is_written_out() {
     ] {
         assert_eq!(value_text(name, value), None);
     }
-    let page = Page::new("p { transition: top 500ms; animation: 1s a } i { transition: inherit }", "<p><i>");
+    let page = Page::new(
+        "p { transition: top 500ms; animation-composition: add; animation: 1s a } i { transition: inherit }",
+        "<p><i>",
+    );
+    // The shorthand leaves this alone.
+    assert_eq!(page.text("p", "animation-composition"), "add");
     assert_eq!(page.text("p", "transition-duration"), "0.5s");
     assert_eq!(page.text("i", "transition"), "top 0.5s");
     assert_eq!(page.text("p", "animation"), "1s a");

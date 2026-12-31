@@ -577,6 +577,15 @@ impl View {
         self.surface_changed();
     }
 
+    /// The style of something in the tree above the page without its animations.
+    pub(super) fn still_style(&self, node: NodeId, part: PseudoElement) -> Option<Rc<ComputedStyle>> {
+        let find = |transition: &mut Transition| {
+            let mut parts = transition.parts.iter().filter(|_| transition.root == node);
+            parts.find(|(other, _)| *other == part).map(|(_, style)| style.clone())
+        };
+        self.with_transition(find)?
+    }
+
     pub(super) fn transition_style(&self, node: NodeId, pseudo: &str) -> Option<Rc<ComputedStyle>> {
         let is_root = {
             let document = self.document.borrow();
@@ -585,6 +594,9 @@ impl View {
         if !is_root {
             return None;
         }
+        // Rules may be others since the last frame.
+        self.follow_transition();
+        let laid = self.laid();
         if pseudo == "view-transition" {
             return self.layer_style(true);
         }
@@ -599,17 +611,18 @@ impl View {
             };
             parts.into_iter().find(|(other, _)| *other == part).map(|(_, style)| style)
         };
-        let laid = self.laid();
+        let mut is_there = false;
         let shown = self.with_transition(|transition| {
             let captured = transition.named.iter().find(|captured| *captured.name == *name);
             let captured = captured.filter(|_| transition.is_active)?;
+            is_there = true;
             let (_, parts) = self.group_parts(&laid, transition, captured, true)?;
             pick(captured.index, parts)
         });
         // Rules can be about it even if it is not there.
         shown.flatten().or_else(|| {
             let mut group = ViewGroup::new(0, &name, &[]);
-            group.alone = false;
+            (group.alone, group.lacks) = (false, is_there);
             let units = |font: &_, unit| self.fonts.unit(font, unit);
             let styles = self.styles.borrow();
             pick(0, styles.view_group(&self.document.borrow(), &group, &units, false)?)

@@ -478,6 +478,8 @@ pub struct Sheets {
     /// Whether sheets that do not apply can be missing, which only matter to
     /// scripts.
     is_partial: bool,
+    /// Whether one of the parser arrived since somebody asked.
+    has_arrived: bool,
     loading: Loading,
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
@@ -514,6 +516,7 @@ impl Sheets {
             preferred,
             is_settled: false,
             is_partial: true,
+            has_arrived: false,
             loading: loading(network, encoding),
             signal,
             parsed,
@@ -526,6 +529,11 @@ impl Sheets {
     /// A script looks at the sheets. Returns whether some can be missing.
     pub fn complete(&mut self) -> bool {
         std::mem::take(&mut self.is_partial)
+    }
+
+    /// Whether a sheet that the page waits for arrived since the last time.
+    pub fn take_arrived(&mut self) -> bool {
+        std::mem::take(&mut self.has_arrived)
     }
 
     /// The document has another encoding than it seemed to.
@@ -685,6 +693,7 @@ impl Sheets {
                     script.arrive(for_scripts(imports, rules));
                     sheet.script = Some(script);
                 }
+                self.has_arrived |= sheet.is_parsed;
                 changed = true;
             }
         }

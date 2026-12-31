@@ -206,8 +206,9 @@ pub fn mix(
     const DEEPEST: usize = 8;
     match how {
         How::Add => return Some(a.iter().chain(b).cloned().collect()),
-        How::Between(0.0) => return Some(a.to_vec()),
-        How::Between(1.0) => return Some(b.to_vec()),
+        // Without any, the way starts or ends at functions that do nothing.
+        How::Between(0.0) if !a.is_empty() => return Some(a.to_vec()),
+        How::Between(1.0) if !b.is_empty() => return Some(b.to_vec()),
         _ => {}
     }
     let mut mixed = Vec::new();

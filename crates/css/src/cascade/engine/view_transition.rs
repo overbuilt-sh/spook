@@ -1,15 +1,21 @@
 //! Rules for one named group in the tree above the document.
 
 use super::*;
+use crate::cssom::quoted;
+
+/// What the animation of a group is called, before its own name.
+const MOVEMENT: &str = "-ua-view-transition-group-anim-";
 
 thread_local! {
     static DEFAULTS: Stylesheet = parse_stylesheet(include_str!("view_transition.css"));
     /// What a pair with both pictures gets, so that the same pixels in both add
     /// up to themselves: on the pair, the old picture and the new one.
-    static PAIR: [Rc<[Declaration]>; 3] = [
+    static PAIR: [Rc<[Declaration]>; 4] = [
         "isolation:isolate",
         "animation-name:-ua-view-transition-fade-out,-ua-mix-blend-mode-plus-lighter",
         "animation-name:-ua-view-transition-fade-in,-ua-mix-blend-mode-plus-lighter",
+        // A picture that is not there.
+        "animation-name:none",
     ]
     .map(|css| parse_declarations(css).into());
 }
@@ -62,6 +68,8 @@ pub struct ViewGroup {
     pub old: bool,
     pub new: bool,
     pub alone: bool,
+    /// Whether this is about a picture that the group does not have.
+    pub lacks: bool,
     style: Vec<Declaration>,
     movement: Option<Rc<[Keyframe]>>,
 }
@@ -75,6 +83,7 @@ impl ViewGroup {
             old: true,
             new: true,
             alone: true,
+            lacks: false,
             style: Vec::new(),
             movement: None,
         }
@@ -92,7 +101,8 @@ impl ViewGroup {
         let style = |one: &ViewBox| parse_declarations(&(one.geometry() + &one.others));
         self.style = new.or(old).map_or_else(Vec::new, style);
         self.movement = old.zip(new).map(|(from, _)| {
-            self.style.extend(parse_declarations("animation-name:-ua-view-transition-group"));
+            let name = quoted(&format!("{MOVEMENT}{}", self.name));
+            self.style.extend(parse_declarations(&format!("animation-name:{name}")));
             let frame = |offset, declarations| Keyframe {
                 offset,
                 range: None,
@@ -106,7 +116,8 @@ impl ViewGroup {
     }
 
     pub fn keyframes(&self, name: &str) -> Option<Rc<[Keyframe]>> {
-        if name == "-ua-view-transition-group" { self.movement.clone() } else { None }
+        let own = name.strip_prefix(MOVEMENT)?;
+        if own == &*self.name { self.movement.clone() } else { None }
     }
 }
 
@@ -152,7 +163,8 @@ impl StyleEngine {
                 && classes.iter().all(|class| group.classes.iter().any(|tag| &**tag == class))
         };
         DEFAULTS.with(|sheet| {
-            let both = PAIR.with(|[isolated, out, into]| match kind {
+            let both = PAIR.with(|[isolated, out, into, still]| match kind {
+                "view-transition-old" | "view-transition-new" if group.lacks => still.clone(),
                 _ if group.movement.is_none() => Rc::default(),
                 "view-transition-image-pair" => isolated.clone(),
                 "view-transition-old" => out.clone(),

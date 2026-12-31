@@ -1041,6 +1041,7 @@ impl View {
         if before.is_none_or(|before| before.sheets != basis.sheets) {
             styles.release();
         }
+        let is_first = sheets.take_arrived() && self.painted.get()[0].is_none();
         let engine = sheets.engine(self.root);
         let is_other = before.is_none_or(|b| (b.sheets, b.viewport) != (basis.sheets, viewport));
         if is_other || web_fonts.is_stale() {
@@ -1080,7 +1081,7 @@ impl View {
             units: &units,
             fonts: self.unit_changes.get(),
         };
-        let mut changes = measure(Stage::Style, || self.motion.update(&mut styles, &input));
+        let mut changes = measure(Stage::Style, || self.motion.update(&mut styles, &input, is_first));
         if changes.all || !changes.styles.is_empty() {
             self.restyled.set(self.restyled.get() + 1);
         }
@@ -4975,6 +4976,12 @@ impl Embedder for View {
 
     fn style_with(&self, target: Target, more: &[spook_css::Declaration]) -> Option<Rc<ComputedStyle>> {
         self.update_styles();
+        if let (node, Some(part)) = target
+            && more.is_empty()
+            && let Some(style) = self.still_style(node, part)
+        {
+            return Some(style.without_zoom());
+        }
         let units = |font: &_, unit| self.fonts.unit(font, unit);
         self.styles
             .borrow()
