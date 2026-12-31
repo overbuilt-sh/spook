@@ -1816,6 +1816,15 @@ fn overflow_is_known_from_its_parts() {
 }
 
 #[test]
+fn an_ellipsis_belongs_to_the_element_that_it_cuts_off() {
+    const PAGE: &str = "<div style='position:absolute;left:0;top:0;width:60px;font:20px/20px monospace;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis'><b
+        style='display:inline-block;width:40px;height:9px'></b><span id=t>mmmmmmmm</span></div>";
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
+    assert_eq!(page.evaluate("document.elementFromPoint(45, 12).id").unwrap(), "t");
+}
+
+#[test]
 fn text_that_ends_in_an_ellipsis_keeps_its_size() {
     const PAGE: &str = "<style>div{width:60px;white-space:nowrap;overflow:hidden}</style>
         <div id=a><span>This is a long text</span></div>

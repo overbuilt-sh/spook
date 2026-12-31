@@ -1663,7 +1663,7 @@ impl Lines<'_> {
     fn truncate(&self, pieces: &mut Vec<Piece>, base: u8) -> EndMark {
         let text =
             self.block.overflow_marker.as_deref().map_or_else(|| "…".to_owned(), text::overflow_marker);
-        let mark = self.end_mark(&text, base);
+        let mut mark = self.end_mark(&text, base);
         let rtl = base % 2 == 1;
         let limit = self.edges.1 - self.edges.0 - mark.width;
         let mut used = self.indent;
@@ -1671,13 +1671,16 @@ impl Lines<'_> {
         let mut first = true;
         // How many pieces stay, from the start of the line.
         let mut kept = pieces.len();
+        // The element with what is cut off first, which the mark stands for.
+        let mut elided = None;
         for count in 0..pieces.len() {
             let index = if rtl { pieces.len() - 1 - count } else { count };
             let piece = &mut pieces[index];
             let end = used + advance(piece, self.width);
             match piece {
-                Piece::Text { text, shaped, style, level, space, origin, .. } if end > limit => {
+                Piece::Text { text, shaped, node, style, level, space, origin } if end > limit => {
                     *space = 0.0;
+                    elided = *node;
                     let shape = |text: &str| self.layout.shape(style, text, *level);
                     let places: Vec<usize> =
                         text.grapheme_indices(true).map(|(at, _)| at).chain([text.len()]).collect();
@@ -1699,7 +1702,8 @@ impl Lines<'_> {
                     kept = count + 1;
                     break;
                 }
-                Piece::Atomic(_) if end > limit => {
+                Piece::Atomic(atomic) if end > limit => {
+                    elided = atomic.fragment.as_ref().and_then(|fragment| fragment.node);
                     kept = count + usize::from(first);
                     break;
                 }
@@ -1708,6 +1712,9 @@ impl Lines<'_> {
                 Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow { .. } => {}
             }
             used = end;
+        }
+        for fragment in &mut mark.fragments {
+            fragment.node = elided;
         }
         let rest: Vec<Piece> = match rtl {
             true => pieces.drain(..pieces.len() - kept).rev().collect(),
