@@ -208,6 +208,25 @@ mod tests {
     }
 
     #[test]
+    fn only_what_changes_has_transitions() {
+        let mut page = Page::new(100.0, 100.0);
+        page.load_html("<!doctype html><p id=t></p><script></script>", None);
+        page.wait();
+        let script = "const names = () => t.getAnimations().map(one => one.transitionProperty).join();
+            t.style.transition = 'all 100s allow-discrete';
+            t.offsetWidth;
+            t.style.cssFloat = 'left';
+            const first = names();
+            t.style.transition = 'none';
+            t.offsetWidth;
+            t.style.transition = 'all 100s';
+            t.offsetWidth;
+            t.style.cssFloat = 'none';
+            first + '|' + names()";
+        assert_eq!(page.evaluate(script).unwrap(), "float|");
+    }
+
+    #[test]
     fn elements_that_were_put_elsewhere_start_anew() {
         let mut page = Page::new(100.0, 100.0);
         let html = "<!doctype html><style>
