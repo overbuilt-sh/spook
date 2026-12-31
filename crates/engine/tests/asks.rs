@@ -383,6 +383,24 @@ fn frames_save_files_and_stay_as_they_are() {
 }
 
 #[test]
+fn documents_know_when_they_changed_in_local_time() {
+    const DATED: &str = "200 OK\r\nContent-Type: text/html\r\nLast-Modified: Thu, 01 Jan 1970 01:23:45 GMT";
+    let url = serve(&[("/", DATED, "dated"), ("/new", HTML, "new")]);
+    let (mut page, _) = page(None);
+    page.navigate(url.clone());
+    page.wait();
+    // Scripts read that as local time too.
+    let time = "new Date(document.lastModified).getTime()";
+    assert_eq!(page.evaluate(time).unwrap(), "5025000");
+    page.navigate(url.join("new").unwrap());
+    page.wait();
+    let is_now = format!("Math.abs({time} - Date.now()) < 60000");
+    assert_eq!(page.evaluate(&is_now).unwrap(), "true");
+    let form = "/^\\d\\d\\/\\d\\d\\/\\d{4} \\d\\d:\\d\\d:\\d\\d$/.test(document.lastModified)";
+    assert_eq!(page.evaluate(form).unwrap(), "true");
+}
+
+#[test]
 fn servers_can_ask_for_a_password() {
     let url = serve(&[("/secret", HTML, "welcome"), ("/secret/b", HTML, "inside"), ("/", HTML, "open")]);
     let (mut page, _) = page(None);
