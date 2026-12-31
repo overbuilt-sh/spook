@@ -1564,6 +1564,18 @@ impl Layout<'_> {
                 self.intrinsic_inline((items, node.first_line.as_deref()), &node.style, intrinsic)
             }
             (BoxContent::Blocks(blocks), _) => match intrinsic {
+                Intrinsic::Min if self.glues_pictures(&node.style) => {
+                    // Lines beside blocks are in anonymous ones, but still the cell's.
+                    let own = |block: &Rc<BoxNode>| match &block.content {
+                        BoxContent::Inlines(items) if block.is_anonymous() && block.node.is_none() => {
+                            let content = (&items[..], block.first_line.as_deref());
+                            self.intrinsic_inline_in(content, &block.style, intrinsic, true)
+                        }
+                        _ => self.outer_intrinsic(block, intrinsic),
+                    };
+                    let shown = blocks.iter().filter(|block| !block.style.position.leaves_flow());
+                    shown.map(own).fold(0.0, f32::max)
+                }
                 Intrinsic::Min => widest(blocks),
                 Intrinsic::Max => self.widest_with_floats(blocks),
             },

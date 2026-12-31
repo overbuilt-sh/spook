@@ -753,9 +753,10 @@ fn line_break_adds(text: &str, at: usize, rules: &Rules) -> bool {
     false
 }
 
-/// Where lines may end, and whether they must.
-pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)> {
-    let mut found = line_breaks(text, events, smallest, true);
+/// Where lines may end, and whether they must. `glued` is where the boxes end that
+/// lines cannot end beside.
+pub fn breaks(text: &str, events: &[Event], smallest: bool, glued: &[usize]) -> Vec<(usize, bool)> {
+    let mut found = line_breaks(text, events, (smallest, glued), true);
     // Even `keep-all` leaves these.
     let words = words::breaks(text);
     if !words.is_empty() {
@@ -783,7 +784,12 @@ fn tidy(found: &mut Vec<(usize, bool)>) {
     });
 }
 
-fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Vec<(usize, bool)> {
+fn line_breaks(
+    text: &str,
+    events: &[Event],
+    (smallest, glued): (bool, &[usize]),
+    direct: bool,
+) -> Vec<(usize, bool)> {
     let ranges: Vec<(Range<usize>, Rules)> = events
         .iter()
         .filter_map(|event| match event {
@@ -873,8 +879,9 @@ fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Ve
     let mut stand_in = String::with_capacity(text.len());
     let mut places: Vec<(usize, usize)> = Vec::new();
     let mut found = Vec::new();
-    for (end, _) in atomics.filter(|(_, is_letter)| !is_letter) {
-        let start = end - OBJECT_REPLACEMENT.len_utf8();
+    let length = OBJECT_REPLACEMENT.len_utf8();
+    for (end, _) in atomics.filter(|(end, is_letter)| !is_letter && !glued.contains(end)) {
+        let start = end - length;
         // Except for what is there to prevent that.
         let glues = |c| {
             matches!(
@@ -892,10 +899,11 @@ fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Ve
                     | '\u{feff}'
             )
         };
-        if start > 0 && !text[..start].ends_with(glues) {
+        if start > 0 && !glued.contains(&start) && !text[..start].ends_with(glues) {
             found.push((start, false));
         }
-        if end < text.len() && !text[end..].starts_with(|c| c == ' ' || glues(c)) {
+        let is_glued = glued.contains(&(end + length));
+        if end < text.len() && !is_glued && !text[end..].starts_with(|c| c == ' ' || glues(c)) {
             found.push((end, false));
         }
     }
@@ -903,8 +911,12 @@ fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Ve
     let copy = |from: usize, to: usize, stand_in: &mut String, places: &mut Vec<(usize, usize)>| {
         for (at, c) in text[from..to].char_indices() {
             let end = from + at + c.len_utf8();
-            let is_letter = c == OBJECT_REPLACEMENT && letters.contains(&end);
-            stand_in.push(if is_letter { 'a' } else { c });
+            stand_in.push(match c {
+                OBJECT_REPLACEMENT if letters.contains(&end) => 'a',
+                // Lines can still end after a space next to it.
+                OBJECT_REPLACEMENT if glued.contains(&end) => '\u{a0}',
+                c => c,
+            });
             places.push((stand_in.len(), end));
         }
     };
@@ -1029,7 +1041,7 @@ fn space_breaks_match_mapped_breaks() {
             let event = |range, style| Event::Text { range, style, node: None, origin: None };
             let events =
                 [event(0..at, ComputedStyle::default().into()), event(at..text.len(), style.clone().into())];
-            assert_eq!(breaks(text, &events, false), line_breaks(text, &events, false, false));
+            assert_eq!(breaks(text, &events, false, &[]), line_breaks(text, &events, (false, &[]), false));
         }
     }
 }
