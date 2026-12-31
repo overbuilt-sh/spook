@@ -362,6 +362,11 @@ impl App {
                     Ok(owner) => self.clipboard_owner = Some(owner),
                     Err(error) => eprintln!("could not copy: {error}"),
                 },
+                Effect::CopyItem(item) => {
+                    if !platform::put_clip_item(&item) {
+                        eprintln!("could not copy all of a picture and its text");
+                    }
+                }
                 Effect::CaretAt([x, y, width, height]) => {
                     window.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(width, height));
                 }
@@ -380,6 +385,7 @@ impl App {
                     // Anything else in it is no text.
                     browser.give_clipboard(tab, Some(text.unwrap_or_default()));
                 }
+                Effect::GiveClipItem(tab) => browser.give_clip_item(tab, &platform::clip_item()),
                 Effect::Drag => {
                     if let Err(error) = window.drag_window() {
                         eprintln!("could not move the window: {error}");

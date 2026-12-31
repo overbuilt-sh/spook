@@ -3,7 +3,7 @@
 use crate::pages::{Order, State, TabId, next_id};
 use crate::powers::{Power, Want};
 use crate::ui::Screen;
-use spook_engine::{Tell, Url, Visit};
+use spook_engine::{Tell, TellItem, Url, Visit};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -49,6 +49,7 @@ pub struct Tab {
     pub notices: Vec<u64>,
     /// Who gets what is in the clipboard.
     pub pastes: Vec<Tell>,
+    pub item_pastes: Vec<TellItem>,
     /// The user does not want to tell the server who they are.
     pub refuses_sign_in: bool,
 }
@@ -76,6 +77,7 @@ impl Tab {
             declined: Vec::new(),
             notices: Vec::new(),
             pastes: Vec::new(),
+            item_pastes: Vec::new(),
             refuses_sign_in: false,
         }
     }

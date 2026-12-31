@@ -1,6 +1,8 @@
 //! What differs between systems. Everything else goes through this.
 
 #[cfg(target_os = "macos")]
+mod clipboard;
+#[cfg(target_os = "macos")]
 mod location;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -92,6 +94,8 @@ fn run(command: &mut process::Command) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+pub use clipboard::{clip_item, put_clip_item};
+#[cfg(target_os = "macos")]
 pub use location::locate;
 #[cfg(target_os = "macos")]
 pub use macos::{listen, mark_as_foreign, menu_bar, needs, set_up};
@@ -105,6 +109,11 @@ pub use title_bar::{pointer, set_seen};
 /// Whether the system can show its own dialog for printing. Elsewhere, pages
 /// are saved instead, and another program can print them.
 pub const CAN_PRINT: bool = cfg!(target_os = "macos");
+
+/// Whether pictures can go into the clipboard along with text and markup, and
+/// come out of it. Without this, pages hear that only text can be copied.
+/// Nothing gets as far as the system in tests.
+pub const HAS_CLIP_ITEMS: bool = cfg!(any(target_os = "macos", test));
 
 /// Whether the system can do this for a page. If not, sites hear that they may
 /// not, and the user is not asked for nothing.
@@ -122,7 +131,7 @@ pub fn can(_: Permission) -> bool {
 mod other {
     use super::Request;
     use crate::pages::TabId;
-    use spook_engine::{NoPlace, Notice, Seeker};
+    use spook_engine::{ClipItem, NoPlace, Notice, Seeker};
     use std::path::Path;
     use winit::event_loop::EventLoopBuilder;
 
@@ -139,6 +148,15 @@ mod other {
     /// Pages are not allowed to ask for this and the next one.
     pub fn locate(seeker: Seeker) {
         seeker.tell(Err(NoPlace::Unavailable));
+    }
+
+    /// Pages do not get to this and the next one, see [`super::HAS_CLIP_ITEMS`].
+    pub fn put_clip_item(_: &ClipItem) -> bool {
+        false
+    }
+
+    pub fn clip_item() -> ClipItem {
+        ClipItem::default()
     }
 
     pub fn show_notice(_: TabId, _: String, _: Notice) {}
@@ -184,5 +202,6 @@ pub use needs::needs;
 pub use other::needs;
 #[cfg(not(target_os = "macos"))]
 pub use other::{
-    close_notice, listen, locate, mark_as_foreign, menu_bar, pointer, print, set_seen, set_up, show_notice,
+    clip_item, close_notice, listen, locate, mark_as_foreign, menu_bar, pointer, print, put_clip_item,
+    set_seen, set_up, show_notice,
 };

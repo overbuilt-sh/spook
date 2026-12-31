@@ -1,6 +1,6 @@
 //! What sites may only do if the user agrees, and what waits for that.
 
-use spook_engine::{Permission, Permit, Tell, TellPermit, Url};
+use spook_engine::{Permission, Permit, Tell, TellItem, TellPermit, Url};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,8 @@ impl From<Permission> for Power {
 /// Who gets to hear what the user says.
 pub enum Reply {
     Paste(Tell),
+    /// All that is in the clipboard, and not only text.
+    PasteItem(TellItem),
     Permit(TellPermit),
 }
 
@@ -69,6 +71,7 @@ impl Reply {
     pub fn refuse(self, power: Power, is_final: bool) {
         match self {
             Self::Paste(tell) => tell(None),
+            Self::PasteItem(tell) => tell(None),
             // One may ask again about notifications, but not get a place later.
             Self::Permit(tell) if power == Power::Notifications && !is_final => tell(Permit::Ask),
             Self::Permit(tell) => tell(Permit::Denied),

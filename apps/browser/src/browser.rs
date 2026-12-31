@@ -23,8 +23,8 @@ use crate::ui::{
 };
 use spook_compositor::{Canvas, Corners, Picture};
 use spook_engine::{
-    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page, Seeker, Url,
-    Visit, source_of,
+    Clip, ClipItem, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page,
+    Seeker, Url, Visit, source_of,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -281,6 +281,8 @@ pub enum Effect {
     Minimize,
     FullScreen,
     Copy(Clip),
+    /// Something with a picture, and all that goes with it.
+    CopyItem(ClipItem),
     Paste,
     /// Tells the system where text is typed, for the window of an input method.
     CaretAt([f32; 4]),
@@ -292,6 +294,8 @@ pub enum Effect {
     DeleteSpace(SpaceId),
     /// Tells the page in a tab what is in the clipboard.
     GiveClipboard(TabId),
+    /// The same with pictures and markup, see [`Browser::give_clip_item`].
+    GiveClipItem(TabId),
     /// The window follows the mouse, or fills the screen after a double click.
     Drag,
     Maximize,
@@ -776,6 +780,9 @@ impl Browser {
             }
             // Only what the user looks at can put something there.
             News::Copies(id, text) if self.tabs.active().id == id => self.effects.push(Effect::Copy(text)),
+            News::CopiesItem(id, item) if self.tabs.active().id == id => {
+                self.effects.push(Effect::CopyItem(item));
+            }
             News::Wants(id, power, site, answer) if self.tabs.get(id).is_some() => {
                 self.take_want(id, power, site, answer);
             }

@@ -17,7 +17,7 @@ use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::Mixer;
 use spook_engine::{Assist, BlockKey};
 use spook_engine::{
-    ChoiceRequest, ChosenFile, Clip, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
+    ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
     Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission, Permit, Permits, Picture,
     Region, Seeker, SignIn, SiteData, TellPermit, Url, Visit, Wish,
 };
@@ -317,6 +317,8 @@ pub enum News {
     WantsFiles(TabId, FileRequest),
     /// A script puts text into the clipboard.
     Copies(TabId, Clip),
+    /// The same with a picture.
+    CopiesItem(TabId, ClipItem),
     /// A script of this page wants to read the clipboard.
     Wants(TabId, Power, Url, Reply),
     /// The page may know where the user is.
@@ -1291,6 +1293,10 @@ impl Host {
                             News::Wants(opener, Power::Clipboard, site.clone(), Reply::Paste(tell))
                         }),
                     );
+                    let pastes = tab.page.clip_item_requests().into_iter();
+                    wants.extend(pastes.map(|tell| {
+                        News::Wants(opener, Power::Clipboard, site.clone(), Reply::PasteItem(tell))
+                    }));
                     let asks = tab.page.permission_requests().into_iter();
                     wants.extend(asks.map(|(permission, tell)| {
                         News::Wants(opener, permission.into(), site.clone(), Reply::Permit(tell))
@@ -1299,15 +1305,17 @@ impl Host {
                     let notices = tab.page.notices().into_iter();
                     wants.extend(notices.map(|order| News::Notices(opener, site.clone(), order)));
                 }
+                let copied = tab.page.copied().map(|text| News::Copies(opener, text));
+                let copied = copied.or_else(|| Some(News::CopiesItem(opener, tab.page.copied_item()?)));
                 let mut wishes = tab.page.wishes();
                 // Nobody can use a page that asks again and again.
                 wishes.retain(|wish| *wish != Wish::Print || !std::mem::replace(&mut tab.has_printed, true));
-                (opened, blocked, wishes, request, choices, (tab.page.copied(), wants), files)
+                (opened, blocked, wishes, request, choices, (copied, wants), files)
             });
             let Some((opened, blocked, wishes, request, choices, (copied, wants), files)) = found else {
                 continue;
             };
-            news.extend(copied.map(|text| News::Copies(opener, text)));
+            news.extend(copied);
             news.extend(wants);
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
             news.extend(request.map(|request| News::WantsFiles(opener, request)));
@@ -1592,6 +1600,7 @@ impl Links {
         page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
         page.set_wants_icons(true);
         page.set_saves_files(true);
+        page.set_has_clip_items(platform::HAS_CLIP_ITEMS);
         let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
         // Where the page was that asked last, how often, and whether the user
         // has enough of it.

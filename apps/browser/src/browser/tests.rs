@@ -1256,6 +1256,58 @@ fn pop_ups_wait_to_be_allowed() {
     until(&mut browser, |browser| browser.tabs.active().title() == "Ad");
 }
 
+#[test]
+fn sites_read_pictures_only_if_the_user_agrees_and_copy_them_with_their_text() {
+    let mut browser = browser();
+    let html = format!(
+        "<canvas id=c width=2 height=1></canvas><button {BUTTON} onclick='step()'>Go</button><script>
+            const say = text => document.title = text;
+            const read = async () => {{
+                const [item] = await navigator.clipboard.read();
+                const words = await (await item.getType('text/plain')).text();
+                say(words + ' ' + item.types.join());
+            }};
+            step = () => read().catch(error => say(error.name));
+            c.toBlob(png => {{
+                copy = () => navigator.clipboard.write([new ClipboardItem({{ 'image/png': png,
+                    'text/plain': 'dots', 'text/html': '<b>dots</b>' }})]).then(() => say('copied'));
+                say('ready');
+            }});
+        </script>"
+    );
+    go_to(&mut browser, server(move |_| answer("200 OK", &html)), "ready");
+    let title = |title: &'static str| move |browser: &Browser| browser.tabs.active().title() == title;
+    let id = browser.tabs.active().id;
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    assert!(browser.effects.is_empty());
+    browser.key_pressed(&key("Escape"), None);
+    until(&mut browser, title("NotAllowedError"));
+    assert!(browser.effects.is_empty());
+
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    std::thread::sleep(Duration::from_millis(600));
+    choose(&mut browser, &Command::Answer(true));
+    assert!(browser.effects.contains(&Effect::GiveClipItem(id)));
+    let item = ClipItem { text: Some("words".into()), html: Some("<i>words</i>".into()), png: None };
+    browser.give_clip_item(id, &item);
+    until(&mut browser, title("words text/plain,text/html"));
+
+    browser.effects.clear();
+    browser.shared.pages.send(Order::Inspect(id, Box::new(|page| _ = page.evaluate("step = copy"))));
+    click_page(&mut browser);
+    until(&mut browser, title("copied"));
+    until(&mut browser, |browser| browser.effects.iter().any(|e| matches!(e, Effect::CopyItem(_))));
+    let copied = browser.effects.iter().find_map(|effect| match effect {
+        Effect::CopyItem(item) => Some(item),
+        _ => None,
+    });
+    let ClipItem { text, html, png } = copied.unwrap();
+    assert_eq!((text.as_deref(), html.as_deref()), (Some("dots"), Some("<b>dots</b>")));
+    assert!(png.as_ref().unwrap().starts_with(b"\x89PNG"));
+}
+
 /// Loads a page made up for a test, and has the user click on it.
 fn open_page(browser: &mut Browser, name: &str, html: &str) {
     go(browser, &page(name, &format!("<title>{name}</title><body>{html}")), name);

@@ -185,6 +185,7 @@ impl Browser {
             | News::Asks(id, _)
             | News::WantsFiles(id, _)
             | News::Copies(id, _)
+            | News::CopiesItem(id, _)
             | News::Wants(id, ..)
             | News::WantsChoice(id, _)
             | News::Download(id, _)
