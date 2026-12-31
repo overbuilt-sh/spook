@@ -1521,6 +1521,31 @@ fn files_go_to_the_page_they_are_dropped_on() {
 }
 
 #[test]
+fn pages_hear_of_files_that_the_user_holds_over_them() {
+    let mut browser = browser();
+    let html = "<body style='margin:0;height:100vh'><script>let seen = '';
+        for (const kind of ['dragenter', 'dragover', 'dragleave']) document.addEventListener(kind, event => {
+            const { types, items, files } = event.dataTransfer;
+            const now = [kind, types.join(), items[0]?.type, files.length].join(' ');
+            event.preventDefault();
+            if (now != seen) document.title += (seen = now) + '|';
+        });</script>";
+    open_page(&mut browser, "over.html", html);
+    let [x, y, ..] = browser.page_rect();
+    let paths = [PathBuf::from("/nowhere/secret.pdf")];
+    let start = browser.tabs.active().title().to_owned();
+    browser.files_over(&paths, (x + 30.0, y + 30.0), Modifiers::default());
+    browser.files_over(&paths, (x + 35.0, y + 30.0), Modifiers::default());
+    until(&mut browser, |browser| browser.tabs.active().title().contains("dragover"));
+    // They are over the window's own parts now.
+    browser.files_over(&paths, (1.0, 1.0), Modifiers::default());
+    until(&mut browser, |browser| browser.tabs.active().title().contains("dragleave"));
+    let title = browser.tabs.active().title().to_owned();
+    let kinds = "dragenter Files application/pdf 0|dragover Files application/pdf 0|dragleave";
+    assert!(title.contains(kinds) && !title.contains("secret"), "{start}: {title}");
+}
+
+#[test]
 fn files_are_downloaded_and_shown() {
     let directory = std::env::temp_dir().join(format!("spook-browser-downloads-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
