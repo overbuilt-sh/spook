@@ -2,7 +2,7 @@
 //! element.
 
 use crate::network::{GivenPictures, Network, Signal, Workers};
-use crate::reel::Reel;
+use crate::reel::{Reel, Viewers};
 use crate::responsive;
 use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
@@ -180,6 +180,15 @@ impl Image {
             Self::Bitmap(bitmap) => Self::Bitmap(bitmap.unturned()),
             Self::Dense(image, density) => Self::Dense((*image).clone().unturned().into(), density),
             other => other,
+        }
+    }
+
+    /// Those that have it move, if it does so by itself.
+    pub fn viewers(&self) -> Option<&Viewers> {
+        match self {
+            Self::Reel(reel) => Some(&reel.viewers),
+            Self::Vector(vector) if vector.is_animated() => Some(&vector.viewers),
+            _ => None,
         }
     }
 
@@ -565,9 +574,18 @@ impl Images {
         Image::Vector(vector)
     }
 
-    /// Those with frames that are in the last frame of the page.
-    pub fn shown_reels(&self) -> Vec<Rc<Reel>> {
-        self.reels.iter().filter(|reel| reel.is_shown()).cloned().collect()
+    /// Finds out which of the pictures that move are only in elements far from the
+    /// window.
+    pub fn look(&self, is_far: impl Fn(NodeId) -> bool) {
+        self.reels.iter().filter(|reel| reel.is_shown()).for_each(|reel| reel.viewers.look(&is_far));
+        let vectors = self.animated.iter().filter(|vector| vector.is_shown.get());
+        vectors.for_each(|vector| vector.viewers.look(&is_far));
+    }
+
+    /// Whether any picture that can move is in the last frame of the page.
+    pub fn may_move(&self) -> bool {
+        self.reels.iter().any(|reel| reel.is_shown())
+            || self.animated.iter().any(|vector| vector.is_shown.get())
     }
 
     /// Whether one of them soon goes on without being asked.
@@ -599,7 +617,8 @@ impl Images {
             return self.due;
         }
         let mut next: Option<Duration> = None;
-        for vector in self.animated.iter().filter(|vector| vector.is_shown.get()) {
+        let is_seen = |vector: &&Rc<Vector>| vector.is_shown.get() && !vector.viewers.are_far();
+        for vector in self.animated.iter().filter(is_seen) {
             let (is_new, after) = vector.advance();
             self.moves += u64::from(is_new);
             let after = match after {
@@ -615,7 +634,10 @@ impl Images {
 
     /// Before a new frame says which pictures it has.
     pub fn forget_shown(&mut self) {
-        self.animated.iter().for_each(|vector| vector.is_shown.set(false));
+        for vector in &self.animated {
+            vector.is_shown.set(false);
+            vector.viewers.forget();
+        }
         self.reels.iter().for_each(|reel| reel.forget_shown());
         self.due = None;
     }

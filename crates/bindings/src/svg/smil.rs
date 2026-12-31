@@ -28,6 +28,10 @@ struct Clock {
     /// Its time while it is not running.
     held: f64,
     is_paused: bool,
+    /// Whether nobody sees what it moves, so that only what scripts hear of matters.
+    is_unseen: bool,
+    /// Whether what it moves does not look like it should by now.
+    is_late: bool,
 }
 
 impl Clock {
@@ -48,6 +52,13 @@ pub struct Smil {
     /// When a frame has something to do, in milliseconds.
     due: Cell<Option<f64>>,
     listens: Cell<bool>,
+    /// Whether scripts may want to hear of each repetition.
+    pub hears_repeats: Cell<bool>,
+    /// When all that nobody sees was last brought up to date, in seconds, and
+    /// whether there is any and a script asks for that now.
+    shown: Cell<f64>,
+    rests: Cell<bool>,
+    is_asked: Cell<bool>,
 }
 
 impl Smil {
@@ -86,7 +97,14 @@ fn seconds(world: &World) -> f64 {
 fn clock_at(world: &World, clocks: &mut Vec<Clock>, root: NodeId, is_new: bool) -> usize {
     let known = clocks.iter().position(|clock| clock.timeline.root == root);
     let at = known.unwrap_or_else(|| {
-        clocks.push(Clock { timeline: Timeline::new(root), zero: None, held: 0.0, is_paused: false });
+        clocks.push(Clock {
+            timeline: Timeline::new(root),
+            zero: None,
+            held: 0.0,
+            is_paused: false,
+            is_unseen: false,
+            is_late: false,
+        });
         clocks.len() - 1
     });
     let info = world.info(root);
@@ -112,6 +130,10 @@ fn clock_at(world: &World, clocks: &mut Vec<Clock>, root: NodeId, is_new: bool) 
 pub fn update(world: &World) {
     let smil = &world.smil;
     let now = seconds(world);
+    let is_asked = smil.is_asked.take();
+    if is_asked {
+        smil.shown.set(now);
+    }
     let mut clocks = smil.clocks.borrow_mut();
     let mut news = Vec::new();
     {
@@ -143,13 +165,26 @@ pub fn update(world: &World) {
                 continue;
             }
         };
-        show(world, clock, events);
+        if clock.is_unseen && !is_asked {
+            clock.is_late = true;
+            tell(world, clock, events);
+        } else {
+            show(world, clock, events);
+        }
     }
+    schedule(world, &clocks, now);
+}
+
+/// Works out when something happens next.
+fn schedule(world: &World, clocks: &[Clock], now: f64) {
+    let smil = &world.smil;
     let mut next = None;
     let mut listens = false;
-    for clock in &*clocks {
+    for clock in clocks {
         listens |= clock.timeline.listens();
-        let after = match clock.timeline.next() {
+        let is_late = clock.is_late && !clock.is_unseen;
+        let after = match if clock.is_unseen { clock.timeline.next_unseen() } else { clock.timeline.next() } {
+            _ if clock.zero.is_some() && is_late => 0.0,
             _ if clock.zero.is_none() || clock.is_paused => continue,
             Next::Never => continue,
             Next::Always => 0.0,
@@ -158,6 +193,7 @@ pub fn update(world: &World) {
         next = Some(next.map_or(after, |next: f64| next.min(after)));
     }
     smil.listens.set(listens);
+    smil.rests.set(clocks.iter().any(|clock| clock.is_unseen));
     smil.due.set(next.map(|after| (now + after) * 1000.0));
     match next {
         Some(0.0) => world.embedder.wake_for_frame(),
@@ -166,13 +202,44 @@ pub fn update(world: &World) {
     }
 }
 
-fn show(world: &World, clock: &mut Clock, news: Vec<Event>) {
-    let root = clock.timeline.root;
-    let window = world.window_for(root);
-    if !clock.timeline.is_empty() {
-        let view = window.as_ref().map_or_else(|| world.embedder.clone(), |window| window.view.clone());
-        clock.timeline.show(&world.document, &Page(view));
+/// Lets what nobody can see rest, once a frame is laid out, and goes on with what
+/// came into view.
+pub fn look(world: &World) {
+    let mut clocks = world.smil.clocks.borrow_mut();
+    let mut has_news = false;
+    for clock in &mut *clocks {
+        // Most have nothing that moves all the time.
+        let moves = clock.is_unseen || matches!(clock.timeline.next(), Next::Always);
+        if clock.zero.is_none() || !moves {
+            continue;
+        }
+        let root = clock.timeline.root;
+        let is_unseen = !world.smil.hears_repeats.get()
+            && clock.timeline.is_on_its_own(&world.document.borrow())
+            && view_of(world, root).is_out_of_sight(root);
+        has_news |= is_unseen != clock.is_unseen;
+        clock.is_unseen = is_unseen;
     }
+    if has_news {
+        schedule(world, &clocks, seconds(world));
+    }
+}
+
+fn view_of(world: &World, root: NodeId) -> Rc<dyn Embedder> {
+    world.window_for(root).map_or_else(|| world.embedder.clone(), |window| window.view.clone())
+}
+
+fn show(world: &World, clock: &mut Clock, news: Vec<Event>) {
+    if !clock.timeline.is_empty() {
+        clock.timeline.show(&world.document, &Page(view_of(world, clock.timeline.root)));
+    }
+    clock.is_late = false;
+    tell(world, clock, news);
+}
+
+/// Has scripts hear of some events.
+fn tell(world: &World, clock: &Clock, news: Vec<Event>) {
+    let window = world.window_for(clock.timeline.root);
     for Event { node, change } in news {
         let (kind, detail) = match change {
             Change::Begin => ("beginEvent", 0),
@@ -192,11 +259,22 @@ fn show(world: &World, clock: &mut Clock, news: Vec<Event>) {
 /// Brings animations to the current time if there are any and the document
 /// changed since.
 pub fn refresh(world: &World) {
+    catch_up(world);
     let is_new = {
         let document = world.document.borrow();
         document.has_animations() && world.smil.version.get() != Some(document.version())
     };
     if is_new {
+        update(world);
+    }
+}
+
+/// Brings what nobody sees to the current time, as a script looks at it. Only as
+/// often as there would be frames.
+pub fn catch_up(world: &World) {
+    let smil = &world.smil;
+    if smil.rests.get() && seconds(world) - smil.shown.get() >= 1.0 / 60.0 {
+        smil.is_asked.set(true);
         update(world);
     }
 }

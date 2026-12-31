@@ -5,6 +5,7 @@ use crate::backgrounds;
 use crate::deck::Decks;
 use crate::images::{Image, source};
 use crate::paint::{self, Pictures};
+use crate::reel::Viewers;
 use crate::scroll::Tree;
 use crate::sheets;
 use crate::web_fonts::OwnFonts;
@@ -256,6 +257,7 @@ pub struct Vector {
     timeline: Option<(RefCell<Timeline>, Instant)>,
     /// Whether it is in the last frame.
     pub is_shown: Cell<bool>,
+    pub viewers: Viewers,
     engine: Rc<StyleEngine>,
     fonts: Rc<OwnFonts>,
     /// What its address says about how to show it.
@@ -367,6 +369,7 @@ impl Vector {
             is_lent: Cell::new(false),
             timeline,
             is_shown,
+            viewers: Viewers::default(),
             engine,
             fonts,
             fragment,
@@ -487,6 +490,7 @@ impl Vector {
             return;
         }
         self.is_shown.set(true);
+        self.viewers.ask(None);
         let size = [300.0, 150.0];
         let mut index = self.style(size);
         let target = fragment.and_then(|id| {

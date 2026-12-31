@@ -408,6 +408,7 @@ impl Declaration {
         match &self.computed {
             None => find(&self.list(cx), name).map(|d| d.value).unwrap_or_default(),
             Some(pseudo) => {
+                crate::svg::smil::catch_up(&cx.world);
                 let node = self.node(cx).filter(|_| !self.is_of_nothing());
                 let value = node.and_then(|n| cx.view_of(n).computed_value(n, pseudo.as_deref(), name));
                 value.unwrap_or_default()

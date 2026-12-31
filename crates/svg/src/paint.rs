@@ -106,7 +106,7 @@ impl<'a> Scene<'a> {
             // As on nested `<svg>` elements, styles do not count.
             let side = |name, basis| self.length(element, style, name, basis).filter(|n| *n >= 0.0);
             let size = [side("width", viewport[0]), side("height", viewport[1])];
-            let styles = scene.host.instance(node, target, style);
+            let styles = scene.host().instance(node, target, style);
             run(scene, Instance { node: target, styles, matrix: translation(x, y), size })
         })
     }
@@ -409,7 +409,7 @@ impl<'a, 's> Painter<'a, 's> {
             BoxArea::All | BoxArea::Text => [-1e5, -1e5, 2e5, 2e5],
         };
         let mut items = vec![DisplayItem::PushTransform(view.matrix)];
-        let is_there = self.scene.host.draw_layer(layer, area(layer.origin), area(layer.clip), &mut items);
+        let is_there = self.scene.host().draw_layer(layer, area(layer.origin), area(layer.clip), &mut items);
         items.push(DisplayItem::Pop);
         (items, is_there)
     }
@@ -466,7 +466,7 @@ impl<'a, 's> Painter<'a, 's> {
                 if area[2] <= 0.0 || area[3] <= 0.0 {
                     return;
                 }
-                if self.scene.host.adds_boxes(view.styles) {
+                if self.scene.host().adds_boxes(view.styles) {
                     self.out.push(DisplayItem::Embedded(node.to_bits(), area));
                     return;
                 }
@@ -476,8 +476,8 @@ impl<'a, 's> Painter<'a, 's> {
                     let (rect, radii) = ([0.0, 0.0, width, height], Default::default());
                     self.out.push(DisplayItem::PushClip { rect, radii });
                 }
-                let scene = Scene::new(self.scene.document, view.styles, self.scene.fonts, self.scene.host);
-                self.scene.host.draw_boxes(&scene, node, [width, height], &mut self.out);
+                let scene = Scene::new(self.scene.document, view.styles, self.scene.fonts, self.scene.host());
+                self.scene.host().draw_boxes(&scene, node, [width, height], &mut self.out);
                 self.out.extend((0..1 + usize::from(style.clips_overflow())).map(|_| DisplayItem::Pop));
             }
             "text" => self.text(node, view, paints),
@@ -521,9 +521,9 @@ impl<'a, 's> Painter<'a, 's> {
     }
 
     fn image(&mut self, node: NodeId, element: &Element, style: &ComputedStyle, view: View) {
-        let Some(mut natural) = self.scene.host.picture_size(node) else { return };
+        let Some(mut natural) = self.scene.host().picture_size(node) else { return };
         let area = self.scene.picture_area(node, style, view.viewport);
-        for (axis, fills) in self.scene.host.picture_fills(node).into_iter().enumerate() {
+        for (axis, fills) in self.scene.host().picture_fills(node).into_iter().enumerate() {
             if fills {
                 natural[axis] = area[axis + 2];
             }
@@ -541,7 +541,7 @@ impl<'a, 's> Painter<'a, 's> {
             self.out.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
         }
         let is_sharp = style.has_sharp_pictures();
-        self.scene.host.draw_picture(node, placed, is_sharp, &mut self.out);
+        self.scene.host().draw_picture(node, placed, is_sharp, &mut self.out);
         let pushed = 1 + usize::from(clips);
         self.out.extend((0..pushed).map(|_| DisplayItem::Pop));
     }
@@ -798,10 +798,10 @@ pub fn stroke_shape(
 impl Scene<'_> {
     /// The area of an `<image>`: <https://svgwg.org/svg2-draft/geometry.html#Sizing>
     pub fn picture_area(&self, node: NodeId, style: &ComputedStyle, viewport: [f32; 2]) -> Area {
-        let natural = self.host.picture_size(node).unwrap_or_default();
+        let natural = self.host().picture_size(node).unwrap_or_default();
         let [width, height] = natural;
         let own = [style.width.resolve(viewport[0]), style.height.resolve(viewport[1])];
-        if self.host.picture_fills(node) != [false; 2] {
+        if self.host().picture_fills(node) != [false; 2] {
             return shapes::area(style, viewport, natural);
         }
         let auto = match own {

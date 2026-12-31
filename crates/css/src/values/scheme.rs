@@ -189,8 +189,8 @@ pub fn has_two_sides(property: &str, tokens: &[Token]) -> bool {
     };
     let is_two_sided =
         |token: &Token| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("light-dark"));
-    // Lists have pictures, but their styles can have the names of colors.
-    if property.starts_with("list-style") {
+    // These have pictures, but other words in them can be the names of colors.
+    if property.starts_with("list-style") || property == "content" {
         return tokens.iter().any(is_two_sided);
     }
     tokens.iter().any(|token| is_two_sided(token) || system(token).is_some()) && has_colors()

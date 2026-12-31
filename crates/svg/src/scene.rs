@@ -10,7 +10,7 @@ use spook_css::{Color, ComputedStyle, Display, LineHeight, StyleMap};
 use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
 use spook_graphics::DisplayItem;
 use spook_text::{FontUnit, Fonts, TextShaper};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -82,9 +82,11 @@ pub struct Scene<'a> {
     pub document: &'a Document,
     pub styles: &'a StyleMap,
     pub fonts: &'a Fonts,
-    pub host: &'a dyn Host,
+    host: &'a dyn Host,
     /// By the root of the tree.
     ids: RefCell<HashMap<NodeId, HashMap<&'a str, NodeId>>>,
+    /// See [`Self::reached_out`].
+    reaches: Cell<bool>,
 }
 
 /// Where an element is drawn.
@@ -127,12 +129,26 @@ pub struct Viewport {
 
 impl<'a> Scene<'a> {
     pub fn new(document: &'a Document, styles: &'a StyleMap, fonts: &'a Fonts, host: &'a dyn Host) -> Self {
-        Self { document, styles, fonts, host, ids: RefCell::default() }
+        Self { document, styles, fonts, host, ids: RefCell::default(), reaches: Cell::new(false) }
+    }
+
+    /// The page around the elements, for more than the size of its window.
+    pub(crate) fn host(&self) -> &'a dyn Host {
+        self.reaches.set(true);
+        self.host
+    }
+
+    /// Whether something else than an `<svg>`, what is in it, their styles and the
+    /// window had a say in what was drawn since this was last asked. What did
+    /// without looks the same until one of these changes.
+    pub fn reached_out(&self) -> bool {
+        self.reaches.take()
     }
 
     /// The element with an ID in the tree that `from` is in, or else in one
     /// around that, which it can have the reference from.
     fn by_id(&self, from: NodeId, id: &str) -> Option<NodeId> {
+        self.reaches.set(true);
         let mut trees = self.ids.borrow_mut();
         let mut root = self.document.root_of(from);
         loop {
@@ -212,7 +228,7 @@ impl<'a> Scene<'a> {
         };
         match self.fragment(address).is_some() {
             true => found(self, self.target(from, address)?),
-            false => self.host.external(address, is_attribute, &mut found),
+            false => self.host().external(address, is_attribute, &mut found),
         }
         result
     }
@@ -254,6 +270,7 @@ impl<'a> Scene<'a> {
             "vmax" => self.host.window().into_iter().fold(0.0, f32::max) / 100.0,
             // Those of the root element.
             "rem" | "rex" | "rch" | "rcap" | "ric" | "rlh" => {
+                self.reaches.set(true);
                 let root = self.document.descendants(self.document.root()).find_map(|n| self.styles.get(&n));
                 let usual = ComputedStyle::default();
                 let root = root.map_or(&usual, |root| root);

@@ -1651,12 +1651,14 @@ impl Host {
                 continue;
             }
             let start = Instant::now();
-            (pane.is_stale, pane.is_full) = (false, true);
+            let is_needed = std::mem::take(&mut pane.is_stale);
+            pane.is_full = true;
             let (area, turned, asked) = (pane.area, pane.turned.take(), self.asked.take());
             let scene = self.with(tab, |Tab { page, zoom, .. }| {
                 let scale = area.scale * *zoom;
                 let scene = page.played_scene(scale);
-                Shot { tab, area, scale, zoom: *zoom, scene, ahead: page.ahead(), turned, asked, is_answer }
+                let ahead = page.ahead();
+                Shot { tab, area, scale, zoom: *zoom, scene, ahead, turned, asked, is_answer, is_needed }
             });
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             pane.frames.drawn(start);

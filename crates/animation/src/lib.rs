@@ -98,6 +98,11 @@ impl Animations {
         self.active.values().flatten().chain(&self.loose)
     }
 
+    /// How many elements have some.
+    pub fn count(&self) -> usize {
+        self.active.len()
+    }
+
     /// Those of an element and its pseudo-elements, the weakest first.
     pub fn of(&self, node: NodeId) -> Vec<Handle> {
         let mut all = self.active.get(&node).cloned().unwrap_or_default();

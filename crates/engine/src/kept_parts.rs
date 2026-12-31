@@ -31,6 +31,8 @@ struct Part {
     at: [f32; 2],
     items: Range<u32>,
     areas: Range<u32>,
+    /// The `<svg>` elements that were drawn for it.
+    drawings: Range<u32>,
     /// Whether a picture is missing in it, or may become another one.
     waits: bool,
     /// The first of the parts in this one. They are all right before it.
@@ -42,6 +44,7 @@ pub struct Open {
     pub at: [f32; 2],
     pub items: usize,
     pub areas: usize,
+    drawings: usize,
     first: usize,
     pub odd: u32,
     pub waiting: u32,
@@ -55,8 +58,6 @@ pub struct Setting {
     pub scale: f32,
     /// Whose background covers the page.
     pub canvas: Option<NodeId>,
-    /// The text field that the user is in.
-    pub editing: Option<NodeId>,
 }
 
 #[derive(Default)]
@@ -64,6 +65,9 @@ pub struct Parts {
     pub setting: Option<Setting>,
     /// How many pictures had loaded.
     loaded: u64,
+    /// The version of what animations do in `<svg>` elements, of which no fragment
+    /// knows.
+    pub animated: u64,
     all: Vec<Part>,
     /// How many items came from the list before.
     pub copied: usize,
@@ -77,8 +81,8 @@ impl Parts {
     const LEAST: usize = 8;
 
     /// Nothing gets noted without a setting.
-    pub fn new(setting: Option<Setting>, loaded: u64) -> Self {
-        Self { setting, loaded, ..Self::default() }
+    pub fn new(setting: Option<Setting>, [loaded, animated]: [u64; 2]) -> Self {
+        Self { setting, loaded, animated, ..Self::default() }
     }
 
     pub fn places(&self) -> Places {
@@ -87,8 +91,10 @@ impl Parts {
         self.all.iter().enumerate().filter_map(place).collect()
     }
 
-    pub fn open(&self, at: [f32; 2], [items, areas]: [usize; 2], [odd, waiting]: [u32; 2]) -> Open {
-        Open { at, items, areas, first: self.all.len(), odd, waiting }
+    /// `counts` are those of the items, areas and drawings so far.
+    pub fn open(&self, at: [f32; 2], counts: [usize; 3], [odd, waiting]: [u32; 2]) -> Open {
+        let [items, areas, drawings] = counts;
+        Open { at, items, areas, drawings, first: self.all.len(), odd, waiting }
     }
 
     pub fn close(
@@ -96,7 +102,7 @@ impl Parts {
         open: &Open,
         (children, pass): (&Fragments, Pass),
         items: Range<usize>,
-        areas: usize,
+        [areas, drawings]: [usize; 2],
         waiting: u32,
     ) {
         if items.len() + areas - open.areas < Self::LEAST {
@@ -108,20 +114,26 @@ impl Parts {
             at: open.at,
             items: items.start as u32..items.end as u32,
             areas: open.areas as u32..areas as u32,
+            drawings: open.drawings as u32..drawings as u32,
             waits: waiting != open.waiting,
             first: open.first as u32,
         });
     }
 
-    /// The items and areas of a part, if it was in the same place.
-    pub fn find(&self, index: u32, at: [f32; 2], loaded: u64) -> Option<[Range<usize>; 2]> {
-        let is_there = |part: &&Part| part.at == at && (!part.waits || self.loaded == loaded);
+    /// The items, areas and drawings of a part, if it was in the same place and
+    /// `now` nothing else is different about it.
+    pub fn find(&self, index: u32, at: [f32; 2], now: &Self) -> Option<[Range<usize>; 3]> {
+        let is_there = |part: &&Part| {
+            part.at == at
+                && (!part.waits || self.loaded == now.loaded)
+                && (part.drawings.is_empty() || self.animated == now.animated)
+        };
         let part = self.all.get(index as usize).filter(is_there)?;
-        Some([&part.items, &part.areas].map(|range| range.start as usize..range.end as usize))
+        Some([&part.items, &part.areas, &part.drawings].map(|range| range.start as usize..range.end as usize))
     }
 
     /// Takes over a part and those in it, which now start somewhere else.
-    pub fn copy(&mut self, other: &Self, index: u32, [items, areas]: [usize; 2]) {
+    pub fn copy(&mut self, other: &Self, index: u32, [items, areas, drawings]: [usize; 3]) {
         let index = index as usize;
         let part = &other.all[index];
         let moved = |range: &Range<u32>, from: u32, to: usize| {
@@ -132,6 +144,7 @@ impl Parts {
         self.all.extend(other.all[part.first as usize..=index].iter().map(|inner| Part {
             items: moved(&inner.items, part.items.start, items),
             areas: moved(&inner.areas, part.areas.start, areas),
+            drawings: moved(&inner.drawings, part.drawings.start, drawings),
             first: inner.first - part.first + first,
             ..inner.clone()
         }));
@@ -157,8 +170,14 @@ impl Parts {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use crate::Page;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// In how many boxes those on top of the page were looked for.
+        pub static LOOKED: Cell<usize> = const { Cell::new(0) };
+    }
 
     const PAGE: &str = r#"<!doctype html><style>
             * { margin: 0 } body { font: 10px sans-serif; width: 200px } p { background: #eef }
@@ -227,6 +246,24 @@ mod tests {
             "dot.setAttribute('fill', 'red')",
             "dots.setAttribute('width', 6)",
             "field.textContent = 'ninth'",
+            // Icons and controls stay as well, but not once they look different.
+            "rows.children[8].innerHTML = '<svg id=icon width=16 height=9 viewBox=\"0 0 16 9\"><path id=line d=\"M1 1h9v6z\" /></svg><input id=box2 type=checkbox>'",
+            "field.textContent = 'tenth'",
+            "line.setAttribute('d', 'M1 1h14v6z')",
+            "icon.style.color = 'red'; line.style.fill = 'currentColor'",
+            "rows.children[8].style.color = 'green'; icon.style.color = ''",
+            "icon.setAttribute('viewBox', '0 0 8 9')",
+            "box2.checked = true",
+            "box2.disabled = true; field.textContent = 'eleventh'",
+            "late.innerHTML = '<fieldset id=set><input type=checkbox><input type=range></fieldset>'",
+            "field.textContent = 'twelfth'",
+            "set.disabled = true",
+            "line.outerHTML = '<g id=inner><circle r=4 cx=5 cy=5 /></g>'",
+            "inner.style.transform = 'translate(3px)'",
+            "inner.innerHTML += '<image width=5 height=5 />'",
+            "inner.firstChild.style.mixBlendMode = 'multiply'",
+            "field.textContent = 'thirteenth'",
+            "inner.remove()",
         ];
         let mut page = Page::new(200.0, 400.0);
         page.load_html(PAGE, None);
@@ -264,5 +301,83 @@ mod tests {
         draw(&mut page);
         let (kept, all) = texts(&page);
         assert!(kept * 3 > all * 2, "{kept} of {all}");
+    }
+
+    #[test]
+    fn boxes_on_top_are_only_looked_for_where_they_can_be() {
+        let mut page = Page::new(200.0, 400.0);
+        let row = "<div><p>some <b>text</b></p></div>";
+        let html = format!(
+            "<!doctype html><p id=field>first</p>{}<div><dialog id=dialog><p>on top</p></dialog></div>",
+            row.repeat(100)
+        );
+        page.load_html(&html, None);
+        page.evaluate("dialog.showModal()").unwrap();
+        draw(&mut page);
+        let count = page.frame().painting.list.items.len();
+        LOOKED.set(0);
+        page.evaluate("field.textContent = 'other'").unwrap();
+        draw(&mut page);
+        assert_eq!(page.frame().painting.list.items.len(), count);
+        let most = if crate::view::is_checking() { 1000 } else { 130 };
+        assert!((1..most).contains(&LOOKED.get()), "{}", LOOKED.get());
+    }
+
+    /// Going into a field or out of it changes nothing else.
+    #[test]
+    fn the_rest_stays_when_the_focus_moves() {
+        let mut page = Page::new(200.0, 400.0);
+        let row = "<p>some <b>text</b> and <i>more</i></p>";
+        let html = format!(
+            "<!doctype html><style>:focus {{ outline: none }} p {{ margin: 0 }}</style><div>{0}</div>\
+            <p><input id=one value=one><p><input id=two value='a value that is longer than its field'>\
+            <textarea id=area>text</textarea><div>{0}</div>",
+            row.repeat(12)
+        );
+        page.load_html(&html, None);
+        page.wait();
+        draw(&mut page);
+        for step in [
+            "one.focus()",
+            "two.focus(); two.setSelectionRange(30, 30)",
+            "two.setSelectionRange(0, 30)",
+            "area.focus()",
+            "area.blur()",
+            "two.focus()",
+            "document.activeElement.blur()",
+        ] {
+            page.evaluate(step).unwrap();
+            let pixels = draw(&mut page);
+            let kept = page.frame();
+            let (same, all) = (kept.painting.kept_items(), kept.painting.list.items.len());
+            assert!(same * 3 > all * 2, "{same} of {all} after {step}");
+            page.drop_boxes();
+            assert!(pixels == draw(&mut page), "after {step}");
+            assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+        }
+    }
+
+    /// Lists often have an icon or a control in each row.
+    #[test]
+    fn rows_with_icons_and_controls_stay() {
+        let row = "<p><svg width=9 height=9 viewBox='0 0 9 9'><path d='M1 1h5v5z'/></svg><input type=checkbox> some <b>text</b> and <i>more</i>";
+        let mut page = Page::new(200.0, 400.0);
+        let html = format!("<!doctype html><p id=field>first</p><div>{}</div>", row.repeat(30));
+        page.load_html(&html, None);
+        page.wait();
+        draw(&mut page);
+        for (step, most) in [
+            ("field.textContent = 'other'", 20),
+            ("document.querySelector('path').setAttribute('d', 'M1 1h7v7z')", 40),
+            ("document.querySelectorAll('input')[9].checked = true", 40),
+        ] {
+            page.evaluate(step).unwrap();
+            draw(&mut page);
+            let frame = page.frame();
+            let (kept, all) = (frame.painting.kept_items(), frame.painting.list.items.len());
+            assert!(all > 90 && all - kept < most, "{kept} of {all} after {step}");
+            // What moves in one of them is still found in the list.
+            assert_eq!(frame.painting.count_drawings(), 30, "after {step}");
+        }
     }
 }

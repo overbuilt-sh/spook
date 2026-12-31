@@ -1,4 +1,5 @@
-//! Animations that nobody can see, as what they move is far from the window.
+//! Animations that nobody can see, as what they move is far from the window or
+//! shows nothing.
 //!
 //! They only go on a few times a second, for scripts that look at them. If there
 //! is any doubt, something counts as seen.
@@ -7,8 +8,8 @@ use crate::geometry::{self, Located};
 use crate::laid::{Laid, around};
 use crate::view::View;
 use spook_animation::{Animation, Watch};
-use spook_css::Position;
-use spook_dom::NodeId;
+use spook_css::{Longhand, Position};
+use spook_dom::{Document, NodeId};
 use spook_layout::Fragment;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -18,14 +19,17 @@ use std::time::Instant;
 const MARGIN: f32 = 100.0;
 /// Pages can have thousands of animations, and looking for all takes time too.
 const MAX_SEARCHES: usize = 64;
+/// The same for boxes that may show in one that does not.
+const MAX_BOXES: usize = 256;
 
 /// `[left, top, right, bottom]`
 type Bounds = [f32; 4];
 
-/// What was found out for a layout and how far things had scrolled and turned.
+/// What was found out for a layout, how far things had scrolled and turned, and how
+/// many elements had animations.
 #[derive(Default)]
 pub struct Unseen {
-    key: [u64; 3],
+    key: [u64; 4],
     known: HashMap<u64, bool>,
 }
 
@@ -76,7 +80,8 @@ impl View {
             return None;
         }
         let laid = self.laid.try_borrow().ok()?.clone()?;
-        let key = [laid.number, self.scrolls.get(), self.turning.try_borrow().ok()?.count];
+        let count = self.motion.animations.try_borrow().ok()?.count() as u64;
+        let key = [laid.number, self.scrolls.get(), self.turning.try_borrow().ok()?.count, count];
         let mut unseen = self.unseen.borrow_mut();
         if unseen.key != key {
             *unseen = Unseen { key, known: HashMap::new() };
@@ -116,6 +121,61 @@ impl View {
         self.is_outside() || is_still() && self.has_far(node).unwrap_or(false)
     }
 
+    /// Whether an outermost `<svg>` does not show at all, until the page changes or
+    /// something is scrolled.
+    pub fn is_out_of_sight(&self, node: NodeId) -> bool {
+        let laid = self.laid();
+        let document = self.document.borrow();
+        // Nor a document that is only that.
+        if !document.parent(node).is_some_and(|parent| document.element(parent).is_some()) {
+            return false;
+        }
+        let root = laid.tree.root.as_ref();
+        let path = root.and_then(|root| geometry::path(root, &laid.movers, &around(&document, node), node));
+        path.is_none_or(|path| self.shows_nothing(&document, &path)) || self.is_away(node)
+    }
+
+    /// Whether the last of some boxes is hidden, or in one that nothing shows of.
+    fn shows_nothing(&self, document: &Document, path: &[Located]) -> bool {
+        let Ok(animations) = self.motion.animations.try_borrow() else { return false };
+        let is_about = |property: &Longhand| matches!(property, Longhand::Opacity | Longhand::Visibility);
+        // It may show soon, without another layout.
+        let may_change = |node: NodeId| {
+            let all = animations.of(node);
+            all.iter().any(|one| one.try_borrow().map_or(true, |one| one.properties().iter().any(is_about)))
+        };
+        let Some((own, ..)) = path.last() else { return false };
+        // Boxes that only fade keep the style that they were laid out with.
+        let Ok(styles) = self.styles.try_borrow() else { return false };
+        let is_clear = path.iter().any(|(fragment, ..)| {
+            let now = fragment.node.and_then(|node| styles.map().get(&node));
+            now.unwrap_or(&fragment.style).opacity == 0.0
+        });
+        (is_clear || self.is_hidden_box(document, own, &mut 0))
+            && !path.iter().filter_map(|(fragment, ..)| fragment.node).any(may_change)
+    }
+
+    /// Whether nothing in a box is visible.
+    fn is_hidden_box(&self, document: &Document, fragment: &Fragment, seen: &mut usize) -> bool {
+        *seen += 1;
+        if fragment.style.visible || *seen > MAX_BOXES {
+            return false;
+        }
+        // Shapes have no boxes.
+        let is_svg = |node: &NodeId| document.element(*node).is_some_and(|element| element.name == "svg");
+        if fragment.is_replaced()
+            && let Some(node) = fragment.node.filter(is_svg)
+        {
+            let Ok(styles) = self.styles.try_borrow() else { return false };
+            let mut inside = document.descendants(node);
+            let is_hidden = |node: NodeId| styles.map().get(&node).is_none_or(|style| !style.visible);
+            if !inside.by_ref().take(MAX_BOXES).all(is_hidden) || inside.next().is_some() {
+                return false;
+            }
+        }
+        fragment.children.iter().all(|child| self.is_hidden_box(document, child, seen))
+    }
+
     /// Whether something is further from the window than that is large.
     fn is_beyond(&self, [left, top, right, bottom]: Bounds) -> bool {
         let window = self.current_viewport();
@@ -132,6 +192,10 @@ impl View {
         let document = self.document.try_borrow().ok()?;
         let path = geometry::path(laid.tree.root.as_ref()?, &laid.movers, &around(&document, node), node)?;
         let ((own, ..), outer) = path.split_last()?;
+        // Others can depend on where it is, but not on this.
+        if animation.largest().is_some() && self.shows_nothing(&document, &path) {
+            return Some(true);
+        }
         let is_beyond = |place: &Located, area: Bounds| {
             let [x, y] = laid.movers.on_window(place.2, self.page_scroll());
             let [left, top, right, bottom] = turned(place.1, area);
@@ -256,6 +320,16 @@ mod tests {
             ("<div class=far></div><div id=t class=shine></div>", true),
             ("<div class=far></div><div id=t class=spin></div>", false),
             ("<div id=t class=spin></div>", true),
+            // A loading sign that is only there when it is needed.
+            ("<div style='visibility: hidden'><div id=t class=turn>x</div></div>", false),
+            (
+                "<div style='visibility: hidden'><div id=t class=turn><b style='visibility: visible'>x</b></div></div>",
+                true,
+            ),
+            ("<div style='opacity: 0'><div id=t class=turn>x</div></div>", false),
+            ("<div id=t class=turn style='opacity: 0'>x</div>", false),
+            ("<div id=t class=fade style='opacity: 0'>x</div>", true),
+            ("<div class=fade style='opacity: 0'><div id=t class=turn>x</div></div>", true),
             // It is not in the box that hides things.
             (
                 "<div class=far></div><div class=clip><div id=t class=move style='position: absolute'></div></div>",

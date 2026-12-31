@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Finding this many single elements is about as much work as finding all.
 const MAX_SEARCHES: u32 = 16;
+/// The same for texts.
+const MAX_GLANCES: u32 = 16;
 /// How many elements a layout remembers for the next one.
 const MAX_ASKED: usize = 1000;
 
@@ -44,6 +46,8 @@ pub struct Laid {
     asked: RefCell<Asked>,
     /// Only made once somebody selects text.
     texts: OnceCell<Texts>,
+    /// How often some of these were looked for.
+    glances: Cell<u32>,
     /// The boxes that only count while they are near, once somebody looked.
     pub nearby: RefCell<Option<Rc<Nearby>>>,
 }
@@ -62,6 +66,7 @@ impl Laid {
             searches: Cell::new(0),
             asked: RefCell::default(),
             texts: OnceCell::new(),
+            glances: Cell::new(0),
             nearby: RefCell::default(),
         }
     }
@@ -85,6 +90,21 @@ impl Laid {
     pub fn texts(&self) -> &Texts {
         let find = || self.tree.root.as_ref().map(|root| Texts::of(root, &self.movers));
         self.texts.get_or_init(|| find().unwrap_or_default())
+    }
+
+    /// The texts that are in some nodes, given with all that is around them, and
+    /// maybe others. The user types in one place, while a page can be long.
+    pub fn texts_in(&self, around: &HashSet<NodeId>) -> SomeTexts<'_> {
+        let Some(root) = self.tree.root.as_ref().filter(|_| {
+            self.texts.get().is_none() && self.glances.replace(self.glances.get() + 1) < MAX_GLANCES
+        }) else {
+            return SomeTexts::All(self.texts());
+        };
+        let some = Texts::within(root, &self.movers, around);
+        if is_checking() {
+            some.check(&Texts::of(root, &self.movers), around);
+        }
+        SomeTexts::Some(some)
     }
 
     /// The pieces of the box of an element.
@@ -183,6 +203,23 @@ impl Laid {
     pub fn on_window(&self, place: &Placed, scroll: [f32; 2]) -> Rect {
         let [x, y] = self.movers.on_window(place.link, scroll).map(f64::from);
         Rect { x: place.rect.x + x, y: place.rect.y + y, ..place.rect }
+    }
+}
+
+/// The texts of a layout, or those that somebody asked for.
+pub enum SomeTexts<'a> {
+    All(&'a Texts),
+    Some(Texts),
+}
+
+impl std::ops::Deref for SomeTexts<'_> {
+    type Target = Texts;
+
+    fn deref(&self) -> &Texts {
+        match self {
+            Self::All(texts) => texts,
+            Self::Some(texts) => texts,
+        }
     }
 }
 

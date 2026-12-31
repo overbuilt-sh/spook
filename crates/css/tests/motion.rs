@@ -125,6 +125,16 @@ fn between(property: &str, from: &str, to: &str, at: f64, expected: &str) {
 }
 
 #[test]
+fn colors_follow_the_scheme_that_an_animation_sets() {
+    let css = "p { color: light-dark(red, lime) } @keyframes a { to { color-scheme: dark } }";
+    let mut page = Page::new(css, "<p>");
+    page.animate("p", 0.4);
+    assert_eq!(page.text("p", "color"), "rgb(255, 0, 0)");
+    page.animate("p", 0.6);
+    assert_eq!(page.text("p", "color"), "rgb(0, 255, 0)");
+}
+
+#[test]
 fn corner_shape_interpolates_through_bevel() {
     between("corner-top-left-shape", "round", "scoop", 0.5, "superellipse(0)");
     between("corner-bottom-right-shape", "notch", "square", 0.5, "superellipse(0)");
@@ -148,6 +158,8 @@ fn values_have_others_between_them() {
     between("filter", "none", "blur(10px)", 0.5, "blur(5px)");
     between("filter", "brightness(0)", "none", 0.5, "brightness(0.5)");
     between("visibility", "hidden", "visible", 0.1, "visible");
+    between("color-scheme", "light", "dark", 0.4, "light");
+    between("color-scheme", "initial", "dark", 0.5, "dark");
     between("visibility", "hidden", "visible", 0.0, "hidden");
     between("display", "none", "block", 0.1, "block");
     between("z-index", "1", "10", 0.5, "6");

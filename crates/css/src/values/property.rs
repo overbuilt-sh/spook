@@ -1408,7 +1408,11 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Ruby(part) => Value::Ruby(ruby::setting(&mut cursor, part)?),
         Longhand::EmphasisStyle => Value::EmphasisStyle(emphasis::style(&mut cursor)?),
         Longhand::EmphasisPosition => Value::EmphasisPosition(emphasis::position(&mut cursor)?),
-        Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
+        Longhand::DecorationThickness => decoration::thickness(&mut cursor)?,
+        // Fonts say nothing about this one.
+        Longhand::UnderlineOffset => {
+            decoration::thickness(&mut cursor).filter(|value| !matches!(value, Value::FromFont))?
+        }
         Longhand::DecorationInset => decoration::inset(&mut cursor)?,
         Longhand::UnderlinePosition => return decoration::underline_position(&mut cursor),
         Longhand::SkipInk => {
