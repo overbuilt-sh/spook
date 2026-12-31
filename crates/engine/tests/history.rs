@@ -3082,6 +3082,33 @@ fn fragment_commits_fire_popstate_synchronously_and_hashchange_later() {
 }
 
 #[test]
+fn links_outside_of_the_page_are_followed_but_not_those_of_documents_that_are_gone() {
+    let mut page = load("/app");
+    page.evaluate(
+        "const click = (name, href, owner = document) => {
+             const link = owner.createElementNS('http://www.w3.org/1999/xhtml', name);
+             link.href = href; link.click();
+         };
+         const frame = document.createElement('iframe'); frame.src = '/first';
+         document.body.append(frame); 0",
+    )
+    .unwrap();
+    assert_eq!(page.evaluate("click('a', '#link'); location.hash").unwrap(), "#link");
+    assert_eq!(page.evaluate("click('area', '#area'); location.hash").unwrap(), "#link");
+    let other = "click('a', '#other', document.implementation.createHTMLDocument()); location.hash";
+    assert_eq!(page.evaluate(other).unwrap(), "#link");
+
+    expect(&mut page, "frame.contentDocument.title", "/first");
+    page.evaluate("const old = frame.contentDocument; frame.contentWindow.location = '/second'; 0").unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/second");
+    page.evaluate("click('a', '/third', old); 0").unwrap();
+    page.run_until(Duration::from_millis(200), &mut |_| false);
+    assert_eq!(page.evaluate("frame.contentDocument.title + location.pathname").unwrap(), "/second/app");
+    page.evaluate("click('a', '/third', frame.contentDocument); 0").unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/third");
+}
+
+#[test]
 fn clicking_the_same_fragment_replaces_and_fires_only_popstate() {
     let mut page = load("/app");
     let script = "const link = document.createElement('a');
