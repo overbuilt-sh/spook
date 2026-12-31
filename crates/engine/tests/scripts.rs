@@ -1445,13 +1445,13 @@ fn every_document_has_its_own_target_before_it_is_loaded() {
     let server = serve(&[("/", HTML, SOURCE), ("/inside", HTML, INSIDE)]);
     let mut page = load(server.join("#own").unwrap());
     page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
-    let all = "log.sort().join() + ' ' + [document, ...[...frames].map(f => f.document)]
+    let all = "log.sort().join() + ' ' + [document, ...Array.from(frames, f => f.document)]
         .map(d => [...d.querySelectorAll(':target')].map(e => e.id + (getComputedStyle(e).width === '7px'))).join('|')";
     assert_eq!(page.evaluate(all).unwrap(), "0undefined,1a,1b,own ownfalse|atrue|btrue|");
     // Going elsewhere in one of them leaves the others alone.
     let moved = page.evaluate(
         "frames[0].location.hash = 'b'; location.hash = 'none';
-        [document, ...[...frames].map(f => f.document)].map(d => d.querySelector(':target')?.id).join('|')",
+        [document, ...Array.from(frames, f => f.document)].map(d => d.querySelector(':target')?.id).join('|')",
     );
     assert_eq!(moved.unwrap(), "|b|b|");
 }
