@@ -52,7 +52,8 @@ pub fn hints(
             document.children(id).find(|child| document.element(*child).is_some_and(|e| e.is_html("head")));
         let found = head.and_then(|head| document.children(head).find_map(of));
         let is_scattered = document.parent(id).is_some_and(|page| document.has_scattered_schemes(page));
-        let found = found.or_else(|| document.descendants(id).filter(|_| is_scattered).find_map(of));
+        // Going through the whole page is only worth it if there is one.
+        let found = found.or_else(|| is_scattered.then(|| document.descendants(id).find_map(of))?);
         return found.into_iter().collect();
     }
     if tag == "body" {
