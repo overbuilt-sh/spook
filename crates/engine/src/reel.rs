@@ -394,6 +394,8 @@ pub mod tests {
             &format!("<!doctype html><script></script><img id=a src='{gif}'><img id=b src='{gif}%00'>"),
             None,
         );
+        // What comes after a script is only read as the page goes on.
+        page.run_until(LONG, &mut |page| page.evaluate("typeof b").unwrap() == "object");
         for (seen, other) in [("a", "b"), ("b", "a"), ("a", "b")] {
             page.evaluate(&format!("{other}.style.opacity = 0; {seen}.style.opacity = 1")).unwrap();
             show(&mut page, Duration::from_millis(100), || false);
