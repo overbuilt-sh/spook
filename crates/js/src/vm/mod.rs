@@ -114,7 +114,7 @@ const MIN_QUIET_COLLECT: usize = 4 << 20;
 /// Everything is looked at again once this much more has survived, or as much as
 /// there was, up to a limit, or half of what there was.
 const MIN_COLLECT: usize = 16 << 20;
-const MOST_DOUBLED: usize = 64 << 20;
+const MOST_DOUBLED: usize = 32 << 20;
 /// Collects what is new after this many bytes. That takes a few milliseconds.
 const YOUNG: usize = 4 << 20;
 /// The same after this many new bytes, or as many as there were, even if little
