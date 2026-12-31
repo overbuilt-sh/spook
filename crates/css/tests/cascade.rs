@@ -2812,6 +2812,12 @@ fn weights_and_widths_of_fonts_can_have_fractions() {
         ("font-weight", "0.9", "400"),
         ("font", "700.5 24px a", "700.5"),
         ("font-stretch", "semi-condensed", "87.5%"),
+        ("font-width", "semi-condensed", "87.5%"),
+        ("font-palette", "initial", "normal"),
+        ("font-palette", "dark", "dark"),
+        ("font-palette", "--Own", "--Own"),
+        // Other than most, it stays when the shorthand is set.
+        ("font-palette", "dark; font: 10px serif", "dark"),
         ("font-stretch", "33.5%", "33.5%"),
         ("font-stretch", "calc(50% * 2 - 20%)", "80%"),
         ("font-stretch", "calc(-1%)", "0%"),

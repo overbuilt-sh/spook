@@ -43,7 +43,7 @@ use crate::values::contain;
 use crate::values::container::ContainerType;
 use crate::values::decoration::{self, Inset, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
-use crate::values::font::{self, Alternate, FeatureGroup, Smoothing, Synthesis};
+use crate::values::font::{self, Alternate, FeatureGroup, Palette, Smoothing, Synthesis};
 use crate::values::grid::GridLine;
 use crate::values::image::{Image, ImageSet, ObjectFit};
 use crate::values::inline::write as inline;
@@ -1944,7 +1944,15 @@ impl ComputedStyle {
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
             "outline-offset" => px(self.outline.as_ref().map_or(0.0, |o| o.offset)),
-            "font-stretch" => format!("{}%", number(self.font_stretch)),
+            "font-palette" => {
+                match self.font_options.as_ref().map(|options| &options.palette).unwrap_or(&Palette::Normal) {
+                    Palette::Normal => word("normal"),
+                    Palette::Light => word("light"),
+                    Palette::Dark => word("dark"),
+                    Palette::Named(name) => write_tokens(&[Token::Ident(name.to_string())]),
+                }
+            }
+            "font-stretch" | "font-width" => format!("{}%", number(self.font_stretch)),
             "font-variant" => variant_text(FeatureGroup::VARIANTS.map(|group| self.features_text(group))),
             "font-kerning" => self.features_text(FeatureGroup::Kerning),
             "font-feature-settings" => {
