@@ -10,6 +10,7 @@ use spook_css::background::{BackgroundSize, BackgroundStyle, BoxArea, Layer, Rep
 use spook_css::color_space::{HueMethod, Space};
 use spook_css::image::{self, Extent, ObjectFit, Shape, StopColor};
 use spook_css::{Color, ComputedStyle, Edges, LengthPercentage};
+use spook_dom::NodeId;
 use spook_graphics::{DisplayItem, DisplayList, Gradient, GradientLine, Radii, Rasterizer, Tiling};
 use spook_layout::{FlowPicture, Fragment, Natural, Opacity, Picture, Rect};
 use spook_text::Fonts;
@@ -180,16 +181,16 @@ pub fn mask_layer(
         Picture::Unturned(address) => pictures(Picture::Shared(address, false)),
         picture => pictures(picture),
     };
-    self::layer(layer, style, origin, clip, &shared, items);
+    self::layer(layer, style, [origin, clip], None, &shared, items);
 }
 
 /// Draws one layer of an element with this style. Its pictures get placed in
-/// `origin` and fill `clip`.
+/// `origin` and fill `clip`. All of it is in the box of `node`, if there is one.
 pub fn layer(
     layer: &Layer,
     style: &ComputedStyle,
-    origin: Rect,
-    clip: Rect,
+    [origin, clip]: [Rect; 2],
+    node: Option<NodeId>,
     pictures: Pictures,
     items: &mut Vec<DisplayItem>,
 ) {
@@ -247,6 +248,9 @@ pub fn layer(
     let rect = [x, y, width, height];
     let tile = [origin.x + at[0], origin.y + at[1], size[0], size[1]];
     let tiling = Tiling { tile, gap, is_sharp: picture.is_some() && style.has_sharp_pictures() };
+    if let (Some(picture), Some(node)) = (&picture, node) {
+        picture.name_onlooker(node);
+    }
     match (picture, layer.image) {
         (Some(Image::Bitmap(bitmap)), _) => items.push(DisplayItem::Image { bitmap, rect, tiling }),
         (Some(Image::Reel(reel)), _) => {

@@ -44,6 +44,7 @@ mod loader;
 mod lookahead;
 mod motion;
 mod network;
+mod onlookers;
 mod page;
 mod paint;
 mod parsed;

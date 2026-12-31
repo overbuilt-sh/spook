@@ -2,6 +2,7 @@
 //! element.
 
 use crate::network::{GivenPictures, Network, Signal, Workers};
+use crate::onlookers::{Onlookers, Sight};
 use crate::reel::Reel;
 use crate::responsive;
 use crate::vector::Vector;
@@ -253,6 +254,17 @@ impl Image {
             Natural { ratio: Some(ratio), .. } if ratio > 2.0 => [300.0, 300.0 / ratio],
             Natural { ratio: Some(ratio), .. } => [150.0 * ratio, 150.0],
             _ => [300.0, 150.0],
+        }
+    }
+
+    /// Notes that the box of an element is what shows it next, so that it does not
+    /// move while nobody can see that.
+    pub fn name_onlooker(&self, node: NodeId) {
+        match self {
+            Self::Reel(reel) => reel.onlookers.name(node),
+            Self::Vector(vector) => vector.onlookers.name(node),
+            Self::Dense(image, _) => image.name_onlooker(node),
+            _ => {}
         }
     }
 
@@ -571,9 +583,23 @@ impl Images {
         Image::Vector(vector)
     }
 
-    /// Those with frames that are in the last frame of the page.
-    pub fn shown_reels(&self) -> Vec<Rc<Reel>> {
-        self.reels.iter().filter(|reel| reel.is_shown()).cloned().collect()
+    fn onlookers(&self) -> impl Iterator<Item = &Onlookers> {
+        let reels = self.reels.iter().map(|reel| &reel.onlookers);
+        reels.chain(self.animated.iter().map(|vector| &vector.onlookers))
+    }
+
+    /// The elements with pictures that may move.
+    pub fn watched(&self) -> HashSet<NodeId> {
+        self.onlookers().flat_map(Onlookers::nodes).collect()
+    }
+
+    /// Finds out which pictures to move, from how well those can be seen.
+    pub fn look(&mut self, sights: &HashMap<NodeId, Sight>) {
+        let sight = |node: NodeId| sights.get(&node).copied().unwrap_or_default();
+        let better = self.onlookers().filter(|all| all.look(sight)).count();
+        if better > 0 {
+            self.due = None;
+        }
     }
 
     /// Whether one of them soon goes on without being asked.
@@ -582,8 +608,14 @@ impl Images {
     }
 
     /// When one of them goes on.
-    pub fn next_reel(&self) -> Option<Instant> {
+    fn next_reel(&self) -> Option<Instant> {
         self.reels.iter().filter_map(|reel| reel.due()).min()
+    }
+
+    /// The same after something was painted, which may show others than before.
+    pub fn next_move(&self) -> Option<Instant> {
+        let is_stopped = self.due.is_none() && self.animated.iter().any(|vector| vector.onlookers.is_seen());
+        self.next_reel().into_iter().chain(self.due).chain(is_stopped.then(Instant::now)).min()
     }
 
     /// Moves what is animated in the pictures of the last frame. Returns when
@@ -605,7 +637,7 @@ impl Images {
             return self.due;
         }
         let mut next: Option<Duration> = None;
-        for vector in self.animated.iter().filter(|vector| vector.is_shown.get()) {
+        for vector in self.animated.iter().filter(|vector| vector.onlookers.is_seen()) {
             let (is_new, after) = vector.advance();
             self.moves += u64::from(is_new);
             let after = match after {
@@ -621,8 +653,7 @@ impl Images {
 
     /// Before a new frame says which pictures it has.
     pub fn forget_shown(&mut self) {
-        self.animated.iter().for_each(|vector| vector.is_shown.set(false));
-        self.reels.iter().for_each(|reel| reel.forget_shown());
+        self.onlookers().for_each(Onlookers::forget);
         self.due = None;
     }
 

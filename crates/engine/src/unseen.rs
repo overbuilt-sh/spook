@@ -5,10 +5,11 @@
 
 use crate::geometry::{self, Located};
 use crate::laid::{Laid, around};
+use crate::onlookers::Sight;
 use crate::view::View;
-use spook_animation::{Animation, Watch};
+use spook_animation::{Animation, Handle, Watch};
 use spook_css::Position;
-use spook_dom::NodeId;
+use spook_dom::{Document, NodeId};
 use spook_layout::Fragment;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -21,6 +22,10 @@ const MAX_SEARCHES: usize = 64;
 
 /// `[left, top, right, bottom]`
 type Bounds = [f32; 4];
+
+/// How well one can see some elements, for a layout and how far things had scrolled
+/// and turned.
+pub type Sights = ([u64; 3], HashMap<NodeId, Sight>);
 
 /// What was found out for a layout and how far things had scrolled and turned.
 #[derive(Default)]
@@ -109,11 +114,101 @@ impl View {
         Some(self.is_beyond(bounds.map(|side| side as f32)))
     }
 
-    /// Whether nobody can see an element, and nothing brings it into view
-    /// without the user.
-    pub fn is_away(&self, node: NodeId) -> bool {
-        let is_still = || self.motion.animations.try_borrow().is_ok_and(|all| all.is_empty());
-        self.is_outside() || is_still() && self.has_far(node).unwrap_or(false)
+    /// How well one can see the boxes of an element. If there is any doubt, that is
+    /// very well.
+    pub fn sight(&self, node: NodeId) -> Sight {
+        let own = self.own_sight(node).unwrap_or_default();
+        let Some((view, node)) = &self.around else { return own };
+        view.upgrade().map_or(Sight::Away, |view| view.sight(*node).max(own))
+    }
+
+    /// The same, in the window of this document.
+    fn own_sight(&self, node: NodeId) -> Option<Sight> {
+        let document = self.document.try_borrow().ok()?;
+        if self.is_brought(&document, node) {
+            return None;
+        }
+        let laid = self.laid.try_borrow().ok()?.clone()?;
+        let key = [laid.number, self.scrolls.get(), self.turning.try_borrow().ok()?.count];
+        let known = &mut *self.sights.try_borrow_mut().ok()?;
+        if known.0 != key {
+            *known = (key, HashMap::new());
+        }
+        Some(*known.1.entry(node).or_insert_with(|| self.sight_in(&laid, &document, node)))
+    }
+
+    /// Whether an animation may bring an element into view without the user.
+    fn is_brought(&self, document: &Document, node: NodeId) -> bool {
+        let Ok(animations) = self.motion.animations.try_borrow() else { return true };
+        let is_far = |animation: &Handle| {
+            animation.try_borrow().is_ok_and(|animation| self.is_unseen(&animation) == Some(true))
+        };
+        !animations.is_empty()
+            && document.flat_ancestors(node).any(|node| !animations.of(node).iter().all(is_far))
+    }
+
+    fn sight_in(&self, laid: &Laid, document: &Document, node: NodeId) -> Sight {
+        #[cfg(test)]
+        tests::SOUGHT.set(tests::SOUGHT.get() + 1);
+        let window = self.current_viewport();
+        let (width, height) = (window.width, window.height);
+        let places = laid.places(document, node);
+        let areas = places.iter().filter(|place| place.size != [0.0; 2]).map(|place| {
+            let rect = laid.on_window(place, self.page_scroll());
+            [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height].map(|side| side as f32)
+        });
+        let areas: Vec<Bounds> = areas.collect();
+        let sight = |area: &Bounds| match () {
+            () if is_close(*area, [0.0, 0.0, width, height], [MARGIN; 2]) => Sight::Seen,
+            () if is_close(*area, [0.0, 0.0, width, height], [width, height]) => Sight::Near,
+            () => Sight::Away,
+        };
+        let sight = areas.iter().map(sight).min().unwrap_or_default();
+        let is_cut_off = || match &*areas {
+            [area] => self.is_cut_off(laid, document, node, *area).unwrap_or(false),
+            _ => false,
+        };
+        if sight == Sight::Seen && is_cut_off() { Sight::Near } else { sight }
+    }
+
+    /// Whether a box around an element hides all of it, as one that scrolls does.
+    fn is_cut_off(&self, laid: &Laid, document: &Document, node: NodeId, area: Bounds) -> Option<bool> {
+        let path = geometry::path(laid.tree.root.as_ref()?, &laid.movers, &around(document, node), node)?;
+        let ((own, ..), outer) = path.split_last()?;
+        let clips = self.clips(laid, outer, own.style.position);
+        Some(clips.into_iter().any(|clip| !is_close(area, clip, [MARGIN; 2])))
+    }
+
+    /// Where the boxes are on the window that hide what is outside of them, out of
+    /// those around something with this `position`.
+    fn clips(&self, laid: &Laid, around: &[Located], mut position: Position) -> Vec<Bounds> {
+        let mut clips = Vec::new();
+        // The boxes of the page itself hide nothing.
+        for place in around.iter().skip(2).rev() {
+            let fragment = place.0;
+            let holds = match position {
+                Position::Fixed => fragment.style.contains_fixed(),
+                Position::Absolute => fragment.style.contains_absolute(),
+                _ => true,
+            };
+            if !holds {
+                continue;
+            }
+            position = fragment.style.position;
+            if let Some(clip) = fragment.clip() {
+                let (x, y) = (clip.rect.x - fragment.rect.x, clip.rect.y - fragment.rect.y);
+                let area = [x, y, x + clip.rect.width, y + clip.rect.height];
+                clips.push(self.bounds(laid, place, area));
+            }
+        }
+        clips
+    }
+
+    /// Where an area of a box is on the window.
+    fn bounds(&self, laid: &Laid, place: &Located, area: Bounds) -> Bounds {
+        let [x, y] = laid.movers.on_window(place.2, self.page_scroll());
+        let [left, top, right, bottom] = turned(place.1, area);
+        [left + x, top + y, right + x, bottom + y]
     }
 
     /// Whether something is further from the window than that is large.
@@ -132,37 +227,16 @@ impl View {
         let document = self.document.try_borrow().ok()?;
         let path = geometry::path(laid.tree.root.as_ref()?, &laid.movers, &around(&document, node), node)?;
         let ((own, ..), outer) = path.split_last()?;
-        let is_beyond = |place: &Located, area: Bounds| {
-            let [x, y] = laid.movers.on_window(place.2, self.page_scroll());
-            let [left, top, right, bottom] = turned(place.1, area);
-            self.is_beyond([left + x, top + y, right + x, bottom + y])
-        };
+        let is_beyond = |place: &Located, area: Bounds| self.is_beyond(self.bounds(laid, place, area));
 
         let style = match part {
             Some(part) => own.style.parts.as_deref()?.get(part)?,
             None => &own.style,
         };
         // Nothing gets out of a box that hides what is outside of it.
-        let mut position = style.position;
-        // The boxes of the page itself hide nothing.
         let inside = if part.is_some() { &path } else { outer };
-        for place in inside.iter().skip(2).rev() {
-            let fragment = place.0;
-            let holds = match position {
-                Position::Fixed => fragment.style.contains_fixed(),
-                Position::Absolute => fragment.style.contains_absolute(),
-                _ => true,
-            };
-            if !holds {
-                continue;
-            }
-            position = fragment.style.position;
-            if let Some(clip) = fragment.clip() {
-                let (x, y) = (clip.rect.x - fragment.rect.x, clip.rect.y - fragment.rect.y);
-                if is_beyond(place, [x, y, x + clip.rect.width, y + clip.rect.height]) {
-                    return Some(true);
-                }
-            }
+        if self.clips(laid, inside, style.position).into_iter().any(|clip| self.is_beyond(clip)) {
+            return Some(true);
         }
 
         // The box of a pseudo-element, and where it is in that of its element.
@@ -190,6 +264,14 @@ impl View {
     }
 }
 
+/// Whether two areas are not further apart than this.
+fn is_close(one: Bounds, other: Bounds, [across, down]: [f32; 2]) -> bool {
+    one[0] <= other[2] + across
+        && other[0] <= one[2] + across
+        && one[1] <= other[3] + down
+        && other[1] <= one[3] + down
+}
+
 /// Everything around the middle of a box that it reaches in any direction, if
 /// it is made so many times as large.
 fn reach(fragment: &Fragment, by: f32) -> Bounds {
@@ -211,9 +293,15 @@ fn turned([a, b, c, d, e, f]: [f32; 6], [left, top, right, bottom]: Bounds) -> B
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use crate::Page;
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
+
+    thread_local! {
+        /// How often it was looked for where something is.
+        pub static SOUGHT: Cell<u64> = const { Cell::new(0) };
+    }
 
     /// Whether a page needs all frames for an animation of `#t`.
     fn is_seen(html: &str) -> bool {

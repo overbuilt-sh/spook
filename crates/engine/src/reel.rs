@@ -2,35 +2,22 @@
 //! background while the last is shown.
 
 use crate::network::{Signal, Workers};
-use spook_dom::NodeId;
+use crate::onlookers::Onlookers;
 use spook_graphics::{Animation, Bitmap};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 /// How far behind one can be and still show all frames sooner to catch up.
 const LATE: Duration = Duration::from_millis(250);
-/// More elements than this are not looked for.
-const MAX_NODES: usize = 16;
 
 pub struct Reel {
     /// What there is where nothing can move.
     pub still: Arc<Bitmap>,
     now: RefCell<Arc<Bitmap>>,
     state: RefCell<State>,
-    /// Whether it is in the last frame of the page.
-    is_shown: Cell<bool>,
-    /// Whether anyone may see that.
-    is_near: Cell<bool>,
-    nodes: RefCell<Nodes>,
-}
-
-/// The elements that show it.
-#[derive(Default)]
-struct Nodes {
-    all: Vec<NodeId>,
-    has_others: bool,
+    pub onlookers: Onlookers,
 }
 
 struct Next {
@@ -50,20 +37,20 @@ enum State {
 
 impl Reel {
     pub fn new(still: Bitmap, animation: Animation) -> Self {
+        #[cfg(test)]
+        tests::NEW.set(tests::NEW.get() + 1);
         let still = Arc::new(still);
         Self {
             now: still.clone().into(),
             still,
             state: State::New(animation.into()).into(),
-            is_shown: Cell::new(false),
-            is_near: Cell::new(true),
-            nodes: RefCell::default(),
+            onlookers: Onlookers::default(),
         }
     }
 
     /// What to draw now.
     pub fn draw(&self) -> Arc<Bitmap> {
-        self.is_shown.set(true);
+        self.onlookers.add();
         self.now.borrow().clone()
     }
 
@@ -73,7 +60,7 @@ impl Reel {
 
     /// Whether the next frame is being made for somebody.
     pub fn is_decoding(&self) -> bool {
-        self.is_shown.get() && self.is_near.get() && matches!(*self.state.borrow(), State::Decoding(..))
+        self.onlookers.is_seen() && matches!(*self.state.borrow(), State::Decoding(..))
     }
 
     /// How much memory it takes, with the frame that is being made.
@@ -81,35 +68,9 @@ impl Reel {
         self.still.bytes() * if self.is_over() { 2 } else { 4 }
     }
 
-    pub fn is_shown(&self) -> bool {
-        self.is_shown.get()
-    }
-
-    pub fn forget_shown(&self) {
-        self.is_shown.set(false);
-        self.nodes.replace(Nodes::default());
-    }
-
-    /// Notes that an element, or something in a style, is about to show it.
-    pub fn ask(&self, node: Option<NodeId>) {
-        let mut nodes = self.nodes.borrow_mut();
-        match node {
-            Some(node) if nodes.all.contains(&node) => {}
-            Some(node) if nodes.all.len() < MAX_NODES => nodes.all.push(node),
-            _ => nodes.has_others = true,
-        }
-    }
-
-    /// Finds out whether to go on, from which elements are far from the window.
-    pub fn look(&self, is_far: impl Fn(NodeId) -> bool) {
-        let nodes = self.nodes.borrow();
-        let is_far = !nodes.has_others && !nodes.all.is_empty() && nodes.all.iter().all(|node| is_far(*node));
-        self.is_near.set(!is_far);
-    }
-
     /// When there is something to do, if nothing else wakes the page.
     pub fn due(&self) -> Option<Instant> {
-        if !self.is_shown.get() || !self.is_near.get() {
+        if !self.onlookers.is_seen() {
             return None;
         }
         match &*self.state.borrow() {
@@ -121,7 +82,7 @@ impl Reel {
 
     /// Goes on if it is time. Returns whether it looks different now.
     pub fn advance(&self, workers: &Workers, signal: &Arc<Signal>) -> bool {
-        if !self.is_shown.get() || !self.is_near.get() {
+        if !self.onlookers.is_seen() {
             return false;
         }
         let mut state = self.state.borrow_mut();
@@ -160,6 +121,8 @@ impl Reel {
 
 /// Has the next frame made, which is to be shown at `due`.
 fn decode(mut animation: Animation, due: Instant, workers: &Workers, signal: &Arc<Signal>) -> State {
+    #[cfg(test)]
+    tests::MADE.set(tests::MADE.get() + 1);
     let (sender, receiver) = channel();
     let signal = signal.clone();
     workers.run(move || {
@@ -171,4 +134,99 @@ fn decode(mut animation: Animation, due: Instant, workers: &Workers, signal: &Ar
         }
     });
     State::Decoding(receiver, due)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use crate::Page;
+    use crate::unseen::tests::SOUGHT;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    thread_local! {
+        /// How many pictures with frames there were.
+        pub static NEW: Cell<u64> = const { Cell::new(0) };
+        /// How many frames of them were asked for.
+        pub static MADE: Cell<u64> = const { Cell::new(0) };
+    }
+
+    const LONG: Duration = Duration::from_secs(5);
+
+    /// The address of a GIF with one pixel that is red and lime in turn, for ever or
+    /// once.
+    pub fn gif(is_endless: bool) -> String {
+        let mut file = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\xff\0".to_vec();
+        if is_endless {
+            file.extend(b"!\xff\x0bNETSCAPE2.0\x03\x01\0\0\0");
+        }
+        for pixel in [0x44, 0x4c] {
+            file.extend(b"!\xf9\x04\0\x02\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02");
+            file.extend([pixel, 1, 0]);
+        }
+        file.push(b';');
+        let bytes: String = file.iter().map(|byte| format!("%{byte:02x}")).collect();
+        format!("data:image/gif,{bytes}")
+    }
+
+    /// Goes on as a window does, which shows all that is new.
+    pub fn show(page: &mut Page, limit: Duration, mut is_done: impl FnMut() -> bool) {
+        page.run_until(limit, &mut |page| {
+            page.scene(1.0);
+            is_done()
+        });
+    }
+
+    #[test]
+    fn pictures_only_move_where_somebody_sees_them() {
+        let gif = gif(true);
+        let image = format!("<img src='{gif}' style='width:9px;height:9px'>");
+        let behind = format!("<div style='width:9px;height:9px;background:url({gif})'></div>");
+        let tall = "<p style='height:3000px'></p>";
+        let turning = "<style>@keyframes turn { to { rotate: 360deg } }</style>
+            <p style='width:9px;height:9px;animation:turn 1s infinite'></p>";
+        let moved = "<div style='margin-left:5000px;transform:translateX(-5000px)'>";
+        let small = "<div style='height:50px;overflow:auto'><p style='height:300px'></p>";
+        for (html, moves) in [
+            (image.clone(), true),
+            (behind.clone(), true),
+            (format!("{moved}{image}</div>"), true),
+            (format!("{tall}{image}"), false),
+            (format!("{tall}{behind}"), false),
+            // Something else that moves does not bring them into view.
+            (format!("{turning}{tall}{image}"), false),
+            // This is in the window, but in a box that scrolls.
+            (format!("{small}{image}</div>"), false),
+        ] {
+            let (new, made) = (NEW.get(), MADE.get());
+            let mut page = Page::new(400.0, 600.0);
+            page.load_html(&format!("<!doctype html>{html}"), None);
+            show(&mut page, LONG, || NEW.get() > new);
+            if moves {
+                show(&mut page, LONG, || MADE.get() >= made + 3);
+                assert!(MADE.get() >= made + 3, "{html}");
+                // It is known by now where it is.
+                let sought = SOUGHT.get();
+                show(&mut page, LONG, || MADE.get() >= made + 6);
+                assert_eq!(SOUGHT.get(), sought, "{html}");
+            } else {
+                show(&mut page, Duration::from_millis(200), || false);
+                assert_eq!(MADE.get(), made, "{html}");
+            }
+        }
+    }
+
+    #[test]
+    fn drawings_out_of_sight_wake_nothing() {
+        let image = "<img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>\
+            <rect width='9' height='9'><animate attributeName='width' from='0' to='9' dur='1s' \
+            repeatCount='indefinite'/></rect></svg>\">";
+        for (html, moves) in
+            [(image.to_owned(), true), (format!("<p style='height:3000px'></p>{image}"), false)]
+        {
+            let mut page = Page::new(400.0, 600.0);
+            page.load_html(&format!("<!doctype html>{html}"), None);
+            show(&mut page, Duration::from_millis(300), || false);
+            assert_eq!(page.is_at_rest(), !moves, "{html}");
+        }
+    }
 }
