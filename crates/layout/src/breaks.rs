@@ -213,6 +213,13 @@ impl Groups {
     }
 }
 
+/// Moves lines along with what is in them.
+pub fn move_lines(lines: &mut [LineSpan], by: f32) {
+    for line in lines {
+        (line.top, line.bottom) = (line.top + by, line.bottom + by);
+    }
+}
+
 /// Lines side by side, or what else stays together, relative to the box they
 /// are in.
 #[derive(Clone, Debug)]

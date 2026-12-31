@@ -184,8 +184,7 @@ fn piece_baseline(piece: &Fragment, last: bool) -> Option<f32> {
         original
     } else if !breaking.lines.is_empty() {
         let mut lines = breaking.lines.iter().filter_map(|line| Some(line.top + line.ascent?));
-        let at = if last { lines.next_back() } else { lines.next() };
-        at.map(|b| b + breaking.edges[0])
+        if last { lines.next_back() } else { lines.next() }
     } else {
         let mut blocks = piece
             .children

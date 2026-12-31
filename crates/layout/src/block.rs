@@ -3,7 +3,7 @@
 use crate::align::{block_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
-use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
+use crate::breaks::{Breaking, Groups, LineSpan, move_lines, room_for_repeats};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
 use crate::flex::is_collapsed;
@@ -618,7 +618,10 @@ impl Layout<'_> {
             contents.fragments.push(self.marker(marker, first_baseline, side));
         }
         let breaking = self.cutting.get().then(|| Breaking {
-            lines: std::mem::take(&mut contents.lines),
+            lines: {
+                move_lines(&mut contents.lines, inset.top);
+                std::mem::take(&mut contents.lines)
+            },
             baselines: [first_baseline, last_baseline],
             stacks: node.is_plain(),
             groups: {
@@ -1614,6 +1617,8 @@ pub fn spare_before(how: Alignment, room: f32) -> f32 {
 
 fn move_down(contents: &mut Contents, offset: f32) {
     contents.fragments.iter_mut().for_each(|fragment| fragment.shift([0.0, offset]));
+    move_lines(&mut contents.lines, offset);
+    contents.groups.move_down(offset);
     if let Some((_, [_, y])) = &mut contents.grid_lines {
         *y += offset;
     }

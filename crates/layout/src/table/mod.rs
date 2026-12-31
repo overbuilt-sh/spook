@@ -48,6 +48,14 @@ fn aligns_baseline(style: &ComputedStyle) -> bool {
     style.vertical_align.in_cell().is_none()
 }
 
+/// Moves what is in a cell down.
+fn move_content(cell: &mut Fragment, offset: f32) {
+    cell.children.edit(|children| children.iter_mut().for_each(|child| child.shift([0.0, offset])));
+    if let Some(breaking) = &mut cell.breaking {
+        crate::breaks::move_lines(&mut breaking.lines, offset);
+    }
+}
+
 /// Whether something right inside a cell has a height in percent of it.
 fn has_percentages(node: &BoxNode) -> bool {
     let of = |node: &Rc<BoxNode>| {
@@ -302,9 +310,7 @@ impl Layout<'_> {
         crate::breaks::stretch(&mut fragment, area.height);
         fragment.rect = area;
         if offset != 0.0 {
-            fragment
-                .children
-                .edit(|children| children.iter_mut().for_each(|child| child.shift([0.0, offset])));
+            move_content(&mut fragment, offset);
         }
         fragment
     }
@@ -326,7 +332,7 @@ impl Layout<'_> {
         crate::breaks::stretch(&mut fragment, area.height);
         fragment.rect = area;
         if offset != 0.0 {
-            fragment.children.edit(|list| list.iter_mut().for_each(|child| child.shift([0.0, offset])));
+            move_content(&mut fragment, offset);
         }
         fragment
     }

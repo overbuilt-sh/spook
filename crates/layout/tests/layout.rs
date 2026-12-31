@@ -2555,6 +2555,22 @@ fn tables_start_where_their_first_row_fits() {
 }
 
 #[test]
+fn lines_are_cut_below_the_padding_of_their_box() {
+    let css = format!("{COLUMNS} #m{{orphans:1;widows:1}} #t{{padding-top:50px}}");
+    let places = |css: &str, body: &str| -> Vec<[f32; 2]> {
+        texts(css, &format!("<div id=m>{body}</div>")).iter().map(|[x, y, ..]| [*x, *y]).collect()
+    };
+    let lines = "a<br>b<br>c<br>d";
+    // Two lines fit below the padding, and there is none in the next column.
+    let second = [[0.0, 50.0], [0.0, 70.0], [100.0, 0.0], [100.0, 20.0]];
+    assert_eq!(places(&css, &format!("<div id=t>{lines}</div>")), second);
+    // Padding counts for how high columns have to be.
+    let balanced = format!("{css} #m{{column-fill:balance;height:auto}}");
+    let later = [[0.0, 50.0], [100.0, 0.0], [100.0, 20.0], [100.0, 40.0]];
+    assert_eq!(places(&balanced, &format!("<div id=t>{lines}</div>")), later);
+}
+
+#[test]
 fn lines_of_flex_containers_go_along_with_what_must_follow_them() {
     let css = format!(
         "{COLUMNS} #a{{height:50px}} #f{{display:flex;flex-wrap:wrap}} #f>*{{width:100%;height:25px}}\
