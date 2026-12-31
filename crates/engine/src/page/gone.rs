@@ -99,6 +99,8 @@ fn nothing_is_left_of_closed_pages() {
     }
     assert!(all.iter().any(|(name, _)| *name == "frame"));
     assert_eq!(left(&all), [""; 0]);
+    // The last one may still be noted, until another comes.
+    assert!(first.session.tabs.borrow().len() <= 2);
 }
 
 #[test]

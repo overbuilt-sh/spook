@@ -362,7 +362,11 @@ impl Page {
         shelf: &Rc<Shelf>,
     ) -> Self {
         let signal = Arc::<Signal>::default();
-        session.tabs.borrow_mut().push(Rc::downgrade(&storage));
+        {
+            let mut all = session.tabs.borrow_mut();
+            all.retain(|areas| areas.strong_count() > 0);
+            all.push(Rc::downgrade(&storage));
+        }
         let network = Network::new(&session);
         let setup = Setup {
             tabs: tabs.clone(),
