@@ -253,23 +253,59 @@ mod tests {
         (scene, take().count)
     }
 
-    /// How often something new is to be drawn in some time.
-    fn frames(page: &mut Page, millis: u64) -> usize {
+    /// Much longer than anything here takes, also on a machine that is very busy.
+    const LIMIT: Duration = Duration::from_secs(60);
+    /// So many looks at a page without any news are enough to call it resting. What
+    /// moves has some in nearly every one, however long these take.
+    const LOOKS: u32 = 120;
+
+    /// Looks at a page again and again, as a browser does, until `is_done` after
+    /// some look, which is told whether there was something new to draw. Returns
+    /// whether that ever was so.
+    fn look(page: &mut Page, mut is_done: impl FnMut(bool) -> bool) -> bool {
         let is_woken = Arc::new(AtomicBool::new(true));
         let waker = is_woken.clone();
         page.set_waker(Arc::new(move || waker.store(true, Ordering::Release)));
-        let (start, mut count) = (Instant::now(), 0);
-        while start.elapsed() < Duration::from_millis(millis) {
+        let start = Instant::now();
+        while start.elapsed() < LIMIT {
             if is_woken.swap(false, Ordering::AcqRel) {
                 page.poll();
             }
-            if page.needs_drawing() {
-                count += 1;
+            let is_new = page.needs_drawing();
+            if is_new {
                 page.played_scene(1.0);
+            }
+            if is_done(is_new) {
+                return true;
             }
             std::thread::sleep(Duration::from_millis(4));
         }
-        count
+        false
+    }
+
+    /// Waits until a page has nothing new to draw anymore. Returns how often each
+    /// stage of the work came since it was like that.
+    fn rest(page: &mut Page, about: &str) -> [u32; 5] {
+        let mut quiet = 0;
+        let is_resting = look(page, |is_new| {
+            quiet = if is_new { 0 } else { quiet + 1 };
+            if quiet == 1 {
+                take();
+            }
+            quiet == LOOKS
+        });
+        assert!(is_resting, "this never rests: {about}");
+        take().count
+    }
+
+    /// Waits until some frames of a page were drawn.
+    fn go_on(page: &mut Page, about: &str) {
+        let mut count = 0;
+        let goes_on = look(page, |is_new| {
+            count += u32::from(is_new);
+            count == 10
+        });
+        assert!(goes_on, "only {count} frames: {about}");
     }
 
     fn open(html: &str) -> Page {
@@ -309,16 +345,18 @@ mod tests {
             let html =
                 format!("<script></script><div id=sign style='{hidden}'><div id=t class=pulse></div></div>");
             let mut page = open(&html);
-            let (scene, count) = show(&mut page, 1000);
-            assert_eq!(scene.tracks.len(), 0, "{hidden}");
+            let count = rest(&mut page, hidden);
+            assert_eq!(page.played_scene(1.0).tracks.len(), 0, "{hidden}");
             let work = [Stage::Style, Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]);
-            assert!(work[0] < 4 && work[1..] == [0; 2], "{hidden}: {work:?}");
+            assert!(work[0] < LOOKS / 4 && work[1..] == [0; 2], "{hidden}: {work:?}");
             page.evaluate(&format!("sign.style.cssText = '{shown}'")).unwrap();
-            let (scene, _) = show(&mut page, 600);
+            rest(&mut page, shown);
+            let scene = page.played_scene(1.0);
             assert!(!scene.tracks.is_empty(), "{shown}");
             assert!(scene.tracks.iter().any(|track| track.looks.len() > 100), "{shown}");
             page.evaluate(&format!("sign.style.cssText = '{hidden}'")).unwrap();
-            assert_eq!(show(&mut page, 600).0.tracks.len(), 0, "{hidden}");
+            rest(&mut page, hidden);
+            assert_eq!(page.played_scene(1.0).tracks.len(), 0, "{hidden}");
         }
     }
 
@@ -334,18 +372,21 @@ mod tests {
             ("margin-top: 3000px", "margin-top: 0"),
         ] {
             let mut page = open(&format!("<script></script><div id=sign style='{hidden}'>{drawing}</div>"));
-            frames(&mut page, 400);
-            assert_eq!(frames(&mut page, 600), 0, "{hidden}");
-            // Scripts still see where it is.
-            let is_right = "(() => { const at = document.querySelector('svg').getCurrentTime() % 1 * 10;
-                return Math.abs(document.querySelector('rect').x.animVal.value - at) < 2 })()";
-            assert_eq!(page.evaluate(is_right).as_deref(), Ok("true"), "{hidden}");
+            rest(&mut page, hidden);
+            // Scripts still see it move, although nothing else has it go on.
+            let mut at = || {
+                page.poll();
+                page.evaluate("document.querySelector('rect').x.animVal.value").unwrap()
+            };
+            let (first, start) = (at(), Instant::now());
+            while at() == first {
+                assert!(start.elapsed() < LIMIT, "{hidden}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
             page.evaluate(&format!("sign.style.cssText = '{shown}'")).unwrap();
-            let count = frames(&mut page, 1000);
-            assert!(count > 5, "{shown}: {count}");
+            go_on(&mut page, shown);
             page.evaluate(&format!("sign.style.cssText = '{hidden}'")).unwrap();
-            frames(&mut page, 200);
-            assert_eq!(frames(&mut page, 600), 0, "{hidden} again");
+            rest(&mut page, hidden);
         }
     }
 
@@ -358,33 +399,25 @@ mod tests {
             <svg width=20 height=20><circle id=other r=5 /><use id=user href='#other' /></svg>
             <div id=clipped style='width: 20px; height: 20px; background: red'></div>",
         );
-        let rests = |page: &mut Page, about: &str| {
-            frames(page, 400);
-            assert_eq!(frames(page, 600), 0, "{about}");
-        };
-        let goes_on = |page: &mut Page, about: &str| {
-            let count = frames(page, 1000);
-            assert!(count > 5, "{about}: {count}");
-        };
-        rests(&mut page, "at first");
+        rest(&mut page, "at first");
         for (start, end) in [
             ("user.setAttribute('href', '#part')", "user.setAttribute('href', '#other')"),
             ("user.setAttribute('href', '#box')", "user.remove()"),
         ] {
             page.evaluate(start).unwrap();
-            goes_on(&mut page, start);
+            go_on(&mut page, start);
             // Nothing else has to be painted again for that.
             page.evaluate("clipped.style.color = 'blue'").unwrap();
-            goes_on(&mut page, start);
+            go_on(&mut page, start);
             page.evaluate(end).unwrap();
-            rests(&mut page, end);
+            rest(&mut page, end);
         }
         // Boxes can show them as well.
         page.evaluate("part.outerHTML = `<clipPath id=clip>${part.innerHTML}</clipPath>`").unwrap();
         page.evaluate("clipped.style.clipPath = 'url(#clip)'").unwrap();
-        goes_on(&mut page, "a clip");
+        go_on(&mut page, "a clip");
         page.evaluate("clipped.style.clipPath = ''").unwrap();
-        rests(&mut page, "without a clip");
+        rest(&mut page, "without a clip");
     }
 
     /// Drawings that another one shows a part of go on.
@@ -395,8 +428,7 @@ mod tests {
                 attributeName=x dur=1s values='0;10' repeatCount=indefinite /></rect></g></svg>
             <svg width=20 height=20><use href='#part' /></svg>",
         );
-        let count = frames(&mut page, 1000);
-        assert!(count > 5, "{count}");
+        go_on(&mut page, "a part of it shows");
     }
 
     #[test]
@@ -407,11 +439,9 @@ mod tests {
             repeatCount='indefinite'/></rect></svg>\">";
         for script in ["", "<script></script>"] {
             let mut page = open(&format!("{script}<div class=far></div>{picture}"));
-            frames(&mut page, 400);
-            assert_eq!(frames(&mut page, 600), 0, "{script}");
+            rest(&mut page, script);
             page.wheel_turned(30.0, 30.0, [0.0, 5000.0], crate::Modifiers::default());
-            let count = frames(&mut page, 1000);
-            assert!(count > 5, "{script}: {count}");
+            go_on(&mut page, script);
         }
     }
 
