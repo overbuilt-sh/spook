@@ -3538,7 +3538,9 @@ fn notes_are_paired_with_their_bases() {
 fn ruby_align_distributes_the_space_that_is_left() {
     let x = |css: &str, note: &str| {
         let html = format!("<p><ruby>\u{3042}\u{3042}\u{3042}\u{3042}<rt>{note}</rt></ruby>");
-        texts(css, &html)[1][0]
+        // Each letter is a text, and the first above the others starts the note.
+        let all = texts(css, &html);
+        all.into_iter().min_by(|a, b| a[1].total_cmp(&b[1])).unwrap()[0]
     };
     assert_eq!(x("", "x"), 17.5);
     assert_eq!(x("p{ruby-align:start}", "x"), 0.0);
