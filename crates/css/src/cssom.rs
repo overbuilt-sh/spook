@@ -116,12 +116,14 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
 }
 
 /// The name that a property goes by now, which some had another one before:
-/// <https://drafts.csswg.org/css-align/#gap-legacy>
+/// <https://drafts.csswg.org/css-align/#gap-legacy>,
+/// <https://drafts.csswg.org/css-ui/#appearance-switching>
 pub fn current_name(name: &str) -> &str {
     match name {
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" | "-webkit-column-gap" => "column-gap",
+        "-webkit-appearance" => "appearance",
         name => name,
     }
 }
@@ -1385,7 +1387,7 @@ impl ComputedStyle {
                 format!("{width} {color}")
             }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
-            "appearance" => on(self.appearance, "auto", "none"),
+            "appearance" => word(self.appearance_name),
             "field-sizing" => on(self.field_sizing_content, "content", "fixed"),
             "interpolate-size" => on(self.interpolate_size, "allow-keywords", "numeric-only"),
             "cursor" => word(self.cursor.name()),

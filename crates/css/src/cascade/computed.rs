@@ -164,6 +164,8 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    /// The word for that, which scripts can read.
+    pub appearance_name: &'static str,
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
     pub display: Display,
@@ -519,6 +521,7 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: false,
+            appearance_name: "none",
             field_sizing_content: false,
             interpolate_size: false,
             decorations: None,
@@ -2288,7 +2291,9 @@ impl ComputedStyle {
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
-            (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
+            (Longhand::Appearance, Value::Appearance(name)) => {
+                (self.appearance, self.appearance_name) = (*name != "none", *name);
+            }
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
             (Longhand::InterpolateSize, Value::Flag(on)) => self.interpolate_size = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
@@ -2804,7 +2809,9 @@ impl ComputedStyle {
             // This was the first thing to do.
             Longhand::ColorScheme => {}
             Longhand::ForcedColorAdjust => self.forced_color_adjust = from.forced_color_adjust,
-            Longhand::Appearance => self.appearance = from.appearance,
+            Longhand::Appearance => {
+                (self.appearance, self.appearance_name) = (from.appearance, from.appearance_name);
+            }
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
             Longhand::Cursor => self.cursor = from.cursor,

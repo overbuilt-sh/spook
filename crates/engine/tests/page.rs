@@ -6377,6 +6377,31 @@ fn only_controls_have_an_appearance_of_their_own() {
 }
 
 #[test]
+fn appearance_keeps_its_word_and_has_an_old_name() {
+    let mut page = Page::new(800.0, 600.0);
+    page.load_html(
+        "<!doctype html><style>b { -webkit-appearance: Checkbox }</style><button id=n></button><b id=b></b>",
+        None,
+    );
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    for name in ["none", "textfield", "menulist-button", "progress-bar"] {
+        let script = format!(
+            "n.style.appearance = '{name}'; getComputedStyle(n).appearance + n.style.webkitAppearance"
+        );
+        assert_eq!(run(&script), format!("{name}{name}"));
+    }
+    // What is not valid changes nothing.
+    assert_eq!(run("n.style.appearance = 'caret'; n.style.appearance"), "progress-bar");
+    let sheet = "document.styleSheets[0].cssRules[0].cssText + getComputedStyle(b).webkitAppearance";
+    assert_eq!(run(sheet), "b { appearance: checkbox; }checkbox");
+    assert_eq!(
+        run("n.style.setProperty('-webkit-appearance', 'var(--a)'); n.style.cssText"),
+        "appearance: var(--a);"
+    );
+    assert_eq!(run("n.style.removeProperty('-webkit-appearance'); n.style.cssText + n.style.length"), "0");
+}
+
+#[test]
 fn blocks_in_inline_boxes_fill_the_line() {
     let mut page = Page::new(800.0, 600.0);
     let html = "<!doctype html><div style='width: 200px; justify-items: right'><span id=around

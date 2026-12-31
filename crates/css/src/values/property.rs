@@ -270,6 +270,7 @@ pub enum Longhand {
 pub enum Value {
     RuleList(columns::List<Value>),
     RuleKeyword(&'static str),
+    Appearance(&'static str),
     Inherit,
     Initial,
     Unset,
@@ -1460,8 +1461,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FieldSizing => flag(&mut cursor, "content", "fixed")?,
         Longhand::InterpolateSize => flag(&mut cursor, "allow-keywords", "numeric-only")?,
         Longhand::Appearance => {
-            let Some(Token::Ident(word)) = cursor.next() else { return None };
-            Value::Flag(!word.eq_ignore_ascii_case("none"))
+            keyword(&mut cursor, &APPEARANCES.map(|name| (name, Value::Appearance(name))))?
         }
         Longhand::Cursor => mouse_cursor(&mut cursor)?,
         Longhand::Float => keyword(
@@ -2589,6 +2589,24 @@ fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
     }
     None
 }
+
+/// All but `none` make a control look like the system's:
+/// <https://drafts.csswg.org/css-ui/#appearance-switching>
+const APPEARANCES: [&str; 13] = [
+    "none",
+    "auto",
+    "textfield",
+    "menulist-button",
+    "button",
+    "checkbox",
+    "listbox",
+    "menulist",
+    "meter",
+    "progress-bar",
+    "radio",
+    "searchfield",
+    "textarea",
+];
 
 fn outline_style(cursor: &mut Cursor) -> Option<Value> {
     keyword(cursor, &[("auto", Value::BorderStyle(BorderStyle::Solid))])
