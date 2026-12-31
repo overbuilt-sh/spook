@@ -467,8 +467,8 @@ impl Layout<'_> {
                     continue;
                 }
                 Piece::OutOfFlow { .. } => continue,
-                Piece::Open { style, start, .. } => (&*style, start_edge(&**style, basis, *start)),
-                Piece::Close { style, end, .. } => (&*style, end_edge(&**style, basis, *end)),
+                Piece::Open { style, start, .. } => (&*style, start_edge(style, basis, *start)),
+                Piece::Close { style, end, .. } => (&*style, end_edge(style, basis, *end)),
             };
             let is_isolated = matches!(
                 style.unicode_bidi,
