@@ -146,7 +146,7 @@ impl Animation {
         if frames < 2 {
             return None;
         }
-        let file: Arc<[u8]> = file.into();
+        let file: Arc<[u8]> = (*frames::mended_webp(file)).into();
         let mut decoder = WebPDecoder::new(Cursor::new(file.clone())).ok()?;
         let size: [u32; 2] = decoder.dimensions().into();
         if !decoder.is_animated() || !can_move(&size) {

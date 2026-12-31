@@ -103,6 +103,31 @@ fn parts(file: &[u8]) -> impl Iterator<Item = ([u8; 4], usize, usize)> + '_ {
     })
 }
 
+/// A WebP file that says no more than what is in it. What is missing at its end
+/// becomes zeros, which mostly go on with the last colors, and the start does not
+/// promise parts that are not there. The decoder shows nothing otherwise.
+pub fn mended_webp(file: &[u8]) -> Cow<'_, [u8]> {
+    /// What the start promises, by the bits of its flags.
+    const PROMISES: [(u8, &[&[u8; 4]]); 3] =
+        [(0x04, &[b"XMP "]), (0x08, &[b"EXIF"]), (0x10, &[b"ALPH", b"VP8L", b"ANMF"])];
+    const MOST_MISSING: usize = 1 << 24;
+    let has = |names: &[&[u8; 4]]| parts(file).any(|(name, ..)| names.contains(&&name));
+    let end = parts(file).last().map_or(0, |(_, start, length)| start + length + length % 2);
+    let flags = file.get(20).filter(|_| file.get(12..16) == Some(&b"VP8X"[..]));
+    let wrong = PROMISES.iter().filter(|(_, names)| !has(names)).fold(0, |bits, (bit, _)| bits | bit);
+    let is_wrong = flags.is_some_and(|flags| flags & wrong != 0);
+    let missing = end.saturating_sub(file.len());
+    if !is_wrong && missing == 0 || missing > MOST_MISSING {
+        return file.into();
+    }
+    let mut all = file.to_vec();
+    all.resize(file.len() + missing, 0);
+    if is_wrong {
+        all[20] &= !wrong;
+    }
+    all.into()
+}
+
 /// How many frames of an animated WebP file are there to their end.
 pub fn count_webp(file: &[u8]) -> u32 {
     let is_whole =
@@ -322,5 +347,26 @@ pub mod tests {
             parts.extend(part(b"ANMF", &[&start[..], &still[12..]].concat()));
         }
         part(b"RIFF", &[&b"WEBP"[..], &parts].concat())
+    }
+
+    #[test]
+    fn webp_files_show_what_there_is_of_them() {
+        // Rows of a color each, so that those at the end are more bytes.
+        let colors: Vec<u8> = (0..64u32).flat_map(|row| [row as u8 * 3, 200, 9, 255].repeat(64)).collect();
+        let mut file = Vec::new();
+        let encoder = image_webp::WebPEncoder::new(&mut file);
+        encoder.encode(&colors, 64, 64, image_webp::ColorType::Rgba8).unwrap();
+        assert!(matches!(mended_webp(&file), Cow::Borrowed(_)));
+        let cut = &file[..file.len() - 1];
+        let mended = mended_webp(cut);
+        assert_eq!((mended.len(), &mended[..cut.len()]), (file.len(), cut));
+        assert_eq!(mended[cut.len()..], [0]);
+        // The start says that there is metadata, which is not so.
+        let part = [&b"VP8X\x0a\0\0\0\x1c\0\0\0\x3f\0\0\x3f\0\0"[..], &file[12..]].concat();
+        let length = (part.len() as u32 + 4).to_le_bytes();
+        let promising = [&b"RIFF"[..], &length, b"WEBP", &part].concat();
+        assert!(Bitmap::decode(&promising).is_none());
+        assert_eq!(mended_webp(&promising)[20], 0x10);
+        assert_eq!(Bitmap::decode_partial(&promising).unwrap().pixels(), (64, 64, colors));
     }
 }

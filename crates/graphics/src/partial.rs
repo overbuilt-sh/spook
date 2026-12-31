@@ -1,8 +1,8 @@
-//! What there is to see in a PNG file that is cut off or damaged:
+//! What there is to see in a PNG or JPEG file that is cut off or damaged:
 //! <https://www.w3.org/TR/png-3/#13Decoders.Errors>
 
 use crate::profile::Profile;
-use image::RgbaImage;
+use image::{ColorType as Color, DynamicImage, GrayImage, ImageDecoder, RgbImage, RgbaImage};
 use png::{BitDepth, ColorType, DecodeOptions, Decoder, InterlaceInfo, Limits, Transformations};
 use std::io::Cursor;
 
@@ -44,6 +44,21 @@ pub fn read(bytes: &[u8], most: usize) -> Option<(RgbaImage, Option<Profile>)> {
     let mut pixels = rgba(samples, color, depth)?;
     pixels.chunks_exact_mut(width as usize * 4).skip(count).for_each(|row| row.fill(0));
     Some((RgbaImage::from_raw(width, height, pixels)?, profile))
+}
+
+/// The pixels of a photo before an error, or nothing if there are none. Those
+/// that are missing are what the decoder leaves there.
+pub fn of_jpeg(decoder: impl ImageDecoder) -> Option<DynamicImage> {
+    let ((width, height), color) = (decoder.dimensions(), decoder.color_type());
+    let mut pixels = vec![0; usize::try_from(decoder.total_bytes()).ok()?];
+    if decoder.read_image(&mut pixels).is_err() && pixels.iter().all(|sample| *sample == 0) {
+        return None;
+    }
+    Some(match color {
+        Color::L8 => GrayImage::from_raw(width, height, pixels)?.into(),
+        Color::Rgb8 => RgbImage::from_raw(width, height, pixels)?.into(),
+        _ => return None,
+    })
 }
 
 /// Turns rows of samples that were made whole bytes into pixels.

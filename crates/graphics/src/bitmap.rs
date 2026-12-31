@@ -4,6 +4,7 @@ use crate::{density, frames, gamut, icon, partial};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use spook_css::color_space::Space;
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -132,6 +133,12 @@ impl Bitmap {
             let picture = frames::still(&frames::with_colors(bytes), false)?;
             return Self::finish(picture.into(), Orientation::NoTransforms, None, None);
         }
+        Self::read(bytes, false)
+    }
+
+    /// Decodes all but GIF and icon files. `is_partial` says whether pixels
+    /// count that came before an error.
+    fn read(bytes: &[u8], is_partial: bool) -> Option<Self> {
         let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = Limits::default();
         limits.max_image_width = Some(MAX_SIDE);
@@ -145,8 +152,9 @@ impl Bitmap {
         let natural = metadata.and_then(|metadata| density::size(&metadata, decoder.dimensions().into()));
         let space = gamut::png_space(bytes);
         let profile = if space.is_none() { profile::find(bytes, format, &mut decoder) } else { None };
-        let mut bitmap =
-            Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation, space, profile)?;
+        let picture =
+            if is_partial { partial::of_jpeg(decoder)? } else { DynamicImage::from_decoder(decoder).ok()? };
+        let mut bitmap = Self::finish(picture, orientation, space, profile)?;
         if let Some([width, height]) = natural {
             // That is from before it was turned.
             bitmap.natural = if swaps_sides(orientation) { [height, width] } else { [width, height] };
@@ -154,13 +162,22 @@ impl Bitmap {
         Some(bitmap)
     }
 
-    /// The same, but of a PNG or GIF file that is cut off or damaged this has
-    /// what comes before that, as pages show it.
+    /// The same, but of a PNG, GIF, WebP or JPEG file that is cut off or damaged
+    /// this has what comes before that, as pages show it.
     pub fn decode_partial(bytes: &[u8]) -> Option<Self> {
         Self::decode(bytes).or_else(|| {
             if frames::is_gif(bytes) {
                 let picture = frames::still(&frames::with_colors(bytes), true)?;
                 return Self::finish(picture.into(), Orientation::NoTransforms, None, None);
+            }
+            if frames::is_webp(bytes) {
+                return match frames::mended_webp(bytes) {
+                    Cow::Borrowed(_) => None,
+                    Cow::Owned(mended) => Self::decode(&mended),
+                };
+            }
+            if bytes.starts_with(b"\xff\xd8") {
+                return Self::read(bytes, true);
             }
             Self::png_size(bytes)?;
             let (picture, profile) = partial::read(bytes, MAX_BYTES as usize)?;
@@ -610,6 +627,20 @@ mod tests {
         let head = [&[0xff, 0xe1, 0, list.len() as u8 + 2], &list[..]].concat();
         file.splice(2..2, head);
         assert_eq!(sizes(&file), Some((16.0, 32.0)));
+    }
+
+    #[test]
+    fn photos_that_end_early_show_what_there_is() {
+        let mut file = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut file, 100);
+        let pixels: Vec<u8> = (0..64u32 * 256).map(|n| 100 + (n * n / 7 % 90) as u8).collect();
+        encoder.encode(&pixels, 64, 256, ExtendedColorType::L8).unwrap();
+        let all = Bitmap::decode_partial(&file).unwrap().pixels();
+        let some = Bitmap::decode_partial(&file[..file.len() / 2]).unwrap().pixels();
+        assert_eq!((some.0, some.1), (64, 256));
+        assert_eq!(some.2[..64 * 4 * 64], all.2[..64 * 4 * 64]);
+        // Without any pixels there is nothing to show.
+        assert!(Bitmap::decode_partial(&file[..40]).is_none());
     }
 
     #[test]
