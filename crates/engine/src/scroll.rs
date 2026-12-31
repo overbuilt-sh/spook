@@ -515,7 +515,8 @@ impl Tree {
         }
 
         // Pieces of inline boxes only stand for the blocks in them.
-        let mut shown = if fragment.is_piece() { NOTHING } else { bounds(rect) };
+        let is_nothing = fragment.is_piece() || fragment.is_empty_place();
+        let mut shown = if is_nothing { NOTHING } else { bounds(rect) };
         if let Some(index) = scroller {
             let range = range(fragment, port, rect, content);
             if style.generated.is_marker_group
@@ -1048,7 +1049,7 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
     for child in &fragment.children {
         let style = &child.style;
         let is_text = matches!(child.content, FragmentContent::Text { .. });
-        if is_text || style.position.leaves_flow() || fragment.is_legend(child) {
+        if is_text || style.position.leaves_flow() || fragment.is_legend(child) || child.is_empty_place() {
             continue;
         }
         // There is still a margin and the padding after what is in the flow.

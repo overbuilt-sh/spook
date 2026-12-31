@@ -516,12 +516,22 @@ impl Fragment {
         self.style.writing.is_vertical() || self.style.upright.is_some()
     }
 
+    /// Whether this is a positioned box without any size. Nobody has to scroll to
+    /// one, only to what is in it.
+    pub fn is_empty_place(&self) -> bool {
+        self.style.position != Position::Static
+            && self.is_box()
+            && self.rect.width == 0.0
+            && self.rect.height == 0.0
+    }
+
     /// Whether its content is where it seems, and it goes along with what is
     /// around it.
     pub(crate) fn is_simple(&self) -> bool {
         let style = &self.style;
         !style.position.leaves_flow()
             && style.position != Position::Sticky
+            && !self.is_empty_place()
             && style.transform.is_none()
             && (!style.clips_overflow() || self.is_picture())
             && !style.containment(self.is_replaced()).paint

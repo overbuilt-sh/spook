@@ -1037,6 +1037,31 @@ fn blocks_that_moved_in_inline_boxes_scroll_as_far_as_others() {
 }
 
 #[test]
+fn positioned_boxes_without_a_size_leave_nothing_to_scroll_to() {
+    let sizes = |css: &str| {
+        let mut page = Page::new(800.0, 600.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>.a {{ width: 50px; height: 10px; position: relative }}
+                 i {{ display: block; left: 70px; top: 30px }} b {{ display: block; width: 5px; height: 5px }}
+                 {css}</style><div class=a><i></i></div><div class=a><i><b></b></i></div>"
+            ),
+            None,
+        );
+        let sizes = "[...document.querySelectorAll('.a')].map(e => [e.scrollWidth, e.scrollHeight]).join()";
+        page.evaluate(sizes).unwrap()
+    };
+    for overflow in ["visible", "hidden", "clip"] {
+        for position in ["absolute", "relative"] {
+            let css =
+                format!(".a {{ overflow: {overflow} }} i {{ position: {position}; width: 0; height: 0 }}");
+            // What is in them still counts.
+            assert_eq!(sizes(&css), "50,10,75,35", "{css}");
+        }
+    }
+}
+
+#[test]
 fn legends_stay_where_they_are_when_their_fieldset_scrolls() {
     let mut page = with_legend("overflow:scroll;height:50px", 40);
     page.evaluate("l.style.background = 'lime'; f.scrollTop = 30").unwrap();

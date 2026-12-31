@@ -303,7 +303,8 @@ pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
         _ => {}
     }
     let rect = fragment.rect.translate(x, y);
-    let mut end = if around.pinned { 0.0 } else { (rect.y + rect.height).min(around.flow) };
+    let is_nothing = around.pinned || fragment.is_empty_place();
+    let mut end = if is_nothing { 0.0 } else { (rect.y + rect.height).min(around.flow) };
     if fragment.children.is_empty() && style.transform.is_none() {
         return end;
     }
