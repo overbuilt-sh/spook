@@ -62,11 +62,11 @@ impl Nearness {
     }
 
     /// Returns the elements that need another style.
-    pub fn set(&mut self, found: Vec<(NodeId, bool)>, can_leave: bool) -> Vec<NodeId> {
+    pub fn set(&mut self, found: Vec<(NodeId, bool)>) -> Vec<NodeId> {
         let mut changed = Vec::new();
         for (id, is_near) in found {
             let Some(known) = self.autos.get_mut(&id) else { continue };
-            if *known == Some(is_near) || *known == Some(true) && !can_leave {
+            if *known == Some(is_near) {
                 continue;
             }
             // Nothing changes for one that already counted as far.

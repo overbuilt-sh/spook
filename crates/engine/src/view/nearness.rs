@@ -43,6 +43,10 @@ impl View {
     /// Has the boxes that came close get their real size, and those that are
     /// far away again the size of an empty one.
     pub(super) fn look_near(&self) {
+        // The first of several that come at once can push the others away as it
+        // gets its size. These go right back, but do not come a second time, so
+        // that this ends.
+        let (mut came, mut left) = (HashSet::new(), HashSet::new());
         for round in 0..MAX_ROUNDS {
             self.update_styles();
             let autos = self.styles.borrow().autos();
@@ -55,9 +59,23 @@ impl View {
             if self.looked_near.replace(Some(look)) == Some(look) {
                 return;
             }
-            let found = self.nearness_of(&laid, &autos, focused);
-            // Only the first look can send any away, so that this ends.
-            if !self.styles.borrow_mut().set_near(found, round == 0) {
+            let mut found = self.nearness_of(&laid, &autos, focused);
+            found.retain(|(node, is_near)| match is_near {
+                true => !left.contains(node),
+                false => round == 0 || came.contains(node),
+            });
+            {
+                let styles = self.styles.borrow();
+                let was_far = |node: &NodeId| styles.map().get(node).is_some_and(|style| style.is_far());
+                for (node, is_near) in &found {
+                    match is_near {
+                        true if was_far(node) => _ = came.insert(*node),
+                        false if came.contains(node) => _ = left.insert(*node),
+                        _ => {}
+                    }
+                }
+            }
+            if !self.styles.borrow_mut().set_near(found) {
                 return;
             }
             self.container_changes.set(self.container_changes.get() + 1);
@@ -86,7 +104,7 @@ impl View {
             return false;
         }
         self.sought.set(Some(node));
-        let has_changed = self.styles.borrow_mut().set_near(found, false);
+        let has_changed = self.styles.borrow_mut().set_near(found);
         if has_changed {
             self.container_changes.set(self.container_changes.get() + 1);
         }

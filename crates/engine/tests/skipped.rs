@@ -149,6 +149,9 @@ fn walk(page: &mut Page, by: f64, steps: usize) {
 fn scrolling_past_far_sections_is_even() {
     for more in ["", "section { contain-intrinsic-height: auto 100px }"] {
         let mut page = long(more);
+        // Only what is close at the start counts, not all that was close before
+        // the first ones got their size.
+        assert_eq!(page.evaluate("[s0, s2, s8].map(s => s.offsetHeight).join()").unwrap(), "1000,100,100");
         page.evaluate("log.length = 0").unwrap();
         walk(&mut page, 90.0, 60);
         // None of them goes back and forth.
@@ -159,8 +162,10 @@ fn scrolling_past_far_sections_is_even() {
         // All above has only the size of a placeholder now, or the last one.
         page.evaluate("scrollTo(0, 1e6)").unwrap();
         page.wait();
-        page.evaluate("scrollTo(0, 1e6); log.length = 0").unwrap();
+        page.evaluate("scrollTo(0, 1e6)").unwrap();
         page.wait();
+        // The jump there can send some away that the walk then comes past.
+        page.evaluate("log.length = 0").unwrap();
         walk(&mut page, -90.0, 60);
         let most = number(&mut page, most);
         assert!(most <= 2.0, "{most}");
