@@ -1991,6 +1991,9 @@ fn canvases_know_the_color_of_their_text() {
     ] {
         assert_eq!(run(&format!("set('{written}')")), expected, "{written}");
     }
+    // The same words say something else once that changes.
+    assert_eq!(run("c.style.color = 'blue'; set('CurrentColor')"), "#0000ff");
+    assert_eq!(run("c.style.color = 'magenta'; set('CurrentColor')"), "#ff00ff");
     // Shadows of filters have it if they name no other.
     run("g.fillStyle = 'black'; g.filter = 'drop-shadow(40px 0)'; g.fillRect(-25, 10, 20, 20)");
     assert_eq!(run("[...g.getImageData(25, 20, 1, 1).data].join()"), "255,0,255,255");

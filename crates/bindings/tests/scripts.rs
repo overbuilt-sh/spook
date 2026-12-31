@@ -571,18 +571,13 @@ fn canvas_paths_are_used_as_they_are() {
 
 #[test]
 fn canvas_colors_can_be_set_again() {
-    let mut page = Page::new("<canvas id=c width=2 height=2 style='color: red'></canvas>", &[]);
+    let mut page = Page::new("<canvas id=c width=2 height=2></canvas>", &[]);
     page.run("const g = c.getContext('2d'), set = v => { g.fillStyle = v; return g.fillStyle };");
     assert_eq!(
         page.eval(
             "[set('lime'), set('blue'), set('lime'), set('LIME'), set('no'), set('blue'), set('no')].join()"
         ),
         "#00ff00,#0000ff,#00ff00,#00ff00,#00ff00,#0000ff,#0000ff"
-    );
-    // This one depends on the element each time.
-    assert_eq!(
-        page.eval("[set('currentColor'), (c.style.color = 'blue', set('currentColor'))].join()"),
-        "#ff0000,#0000ff"
     );
     assert_eq!(
         page.eval(
