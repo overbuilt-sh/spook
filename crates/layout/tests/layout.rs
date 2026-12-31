@@ -2119,6 +2119,21 @@ fn block_select_uses_its_contained_width() {
 }
 
 #[test]
+fn controls_can_be_lower_than_a_line_if_the_page_says_so() {
+    let height = |css: &str, body: &str| {
+        boxes(&format!("#t{{padding:0;border:0;box-sizing:content-box;{css}}}"), body, "t")[0][3]
+    };
+    for body in ["<button id=t>a</button>", "<input id=t>", "<textarea id=t></textarea>"] {
+        assert_eq!(height("height:0", body), 0.0, "{body}");
+        assert_eq!(height("height:5px", body), 5.0, "{body}");
+        assert_eq!(height("height:5px;min-height:9px", body), 9.0, "{body}");
+        assert!(height("height:5px;height:auto", body) > 9.0, "{body}");
+    }
+    let whole = |body: &str| boxes("", body, "t")[0][3];
+    assert_eq!(whole("<input type=search id=t>"), whole("<input id=t>"));
+}
+
+#[test]
 fn controls_sized_as_if_empty_are_like_empty_ones() {
     let size = |css: &str, body: &str| {
         let [_, _, width, height] = boxes(&format!("#t{{padding:0;border:0;{css}}}"), body, "t")[0];

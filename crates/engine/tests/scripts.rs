@@ -1157,6 +1157,12 @@ fn sheets_with_titles_apply_like_pages_expect() {
              add('link', { rel: 'stylesheet', href: 'd.css' }, document.head.firstChild)",
             "abd",
         ),
+        (
+            "<!doctype html><p>a",
+            "add('style', { title: 'x', text: 'p { color: rgb(1, 1, 1) }' }, document.head.firstChild);
+             add('style', { title: 'y', text: 'p { margin-top: 2px }' }, document.head.firstChild)",
+            "a",
+        ),
         // Links that load first for no media, as many pages have it.
         (
             "<!doctype html><link rel=stylesheet title=x href=a.css media=print onload='this.media=\"all\"'><p>a",

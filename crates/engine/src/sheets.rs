@@ -299,8 +299,10 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>, encoding: 
 /// <https://drafts.csswg.org/cssom/#add-a-css-style-sheet>
 fn choose(sources: &mut [(NodeId, Source)], preferred: &mut String) {
     if preferred.is_empty() {
-        let mut titles = sources.iter().filter(|(_, s)| !s.is_alternate).map(|(_, source)| &source.title);
-        *preferred = titles.find(|title| !title.is_empty()).cloned().unwrap_or_default();
+        let titled = sources.iter().filter(|(_, source)| !source.is_alternate && !source.title.is_empty());
+        // Scripts can add several before anyone looks. The first one counts then,
+        // wherever it is, and is usually the one that was made first.
+        *preferred = titled.min_by_key(|(node, _)| *node).map_or_else(String::new, |(_, s)| s.title.clone());
     }
     for (_, source) in sources {
         source.is_off = source.is_off_with(preferred);

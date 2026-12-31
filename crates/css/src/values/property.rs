@@ -42,7 +42,7 @@ use super::{
     FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign,
     UnicodeBidi, UserSelect, WhiteSpace,
 };
-use crate::cascade::{is_valid, waits, with_counts};
+use crate::cascade::{WillChange, is_valid, waits, with_counts};
 use crate::corners;
 use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token, tokenize};
@@ -473,10 +473,7 @@ pub enum Value {
     Scroll(ScrollValue),
     /// What announced changes do already.
     WillChange {
-        stacks: bool,
-        contains: bool,
-        z_index: bool,
-        isolates: bool,
+        does: WillChange,
         /// All that was announced, which only scripts ask for.
         text: Rc<str>,
     },
@@ -560,7 +557,9 @@ impl Declaration {
             Value::Clear(clear) if rtl => Value::Clear(Clear { left: clear.right, right: clear.left }),
             value => value.clone(),
         };
-        Self { property, value, important: self.important, logical: false }
+        // Styles tell these the way they were written.
+        let logical = matches!(property, Longhand::Float | Longhand::Clear);
+        Self { property, value, important: self.important, logical }
     }
 }
 
@@ -625,6 +624,30 @@ const SAME_WITH_PREFIX: [&str; 13] = [
     "perspective",
     "transform",
 ];
+
+/// Others that only have another name with `-webkit-`.
+const ALSO_WITH_PREFIX: [&str; 9] = [
+    "filter",
+    "backdrop-filter",
+    "backface-visibility",
+    "box-decoration-break",
+    "clip-path",
+    "column",
+    "hyphenate-character",
+    "shape-",
+    "user-select",
+];
+
+/// The name of a property without `-webkit-`, if both are the same property.
+pub(crate) fn without_prefix(name: &str) -> Option<&str> {
+    // These take other values, or set more.
+    if matches!(name, "-webkit-mask-composite" | "-webkit-border-image") {
+        return None;
+    }
+    let own = name.strip_prefix("-webkit-")?;
+    let is_same = SAME_WITH_PREFIX.iter().chain(&ALSO_WITH_PREFIX).any(|start| own.starts_with(start));
+    (is_same && longhands(own).is_some()).then_some(own)
+}
 
 const GRID_TEMPLATE: [Longhand; 3] =
     [Longhand::GridTemplateRows, Longhand::GridTemplateColumns, Longhand::GridTemplateAreas];
@@ -1015,7 +1038,6 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             Longhand::LineHeight,
             Longhand::FontFamily,
             Longhand::FontVariations,
-            Longhand::FontPalette,
             Longhand::FontLanguage,
             Longhand::FontOpticalSizing,
             Longhand::FontSizeAdjust,
@@ -2937,7 +2959,7 @@ fn outline_style(cursor: &mut Cursor) -> Option<Value> {
 
 /// <https://drafts.csswg.org/css-will-change/>
 fn will_change(cursor: Cursor) -> Option<Value> {
-    let (mut stacks, mut contains, mut z_index, mut isolates) = (false, false, false, false);
+    let mut does = WillChange::default();
     let mut names = Vec::new();
     for mut part in cursor.split_commas() {
         part.trim();
@@ -2947,29 +2969,45 @@ fn will_change(cursor: Cursor) -> Option<Value> {
         }
         names.push(write_tokens(&[Token::Ident(word.clone())]));
         let word = word.to_ascii_lowercase();
-        isolates |= matches!(
-            &*word,
+        let word = match word.strip_prefix("-webkit-") {
+            Some(
+                own @ ("transform" | "transform-style" | "perspective" | "filter" | "clip-path" | "mask"
+                | "mask-image" | "opacity"),
+            ) => own,
+            _ => &*word,
+        };
+        does.isolates |= matches!(
+            word,
             "filter" | "backdrop-filter" | "opacity" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image"
         );
-        match &*word {
-            "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective"
-            | "transform-style" | "offset-path" | "offset" => {
-                (stacks, contains) = (true, true);
+        match word {
+            "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style"
+            | "offset-path" | "offset" | "contain" => {
+                (does.stacks, does.contains) = (true, true);
             }
-            "z-index" => z_index = true,
-            "contain" => (stacks, contains) = (true, true),
-            "opacity" | "isolation" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image" | "position" => {
-                stacks = true
-            }
-            "none" | "all" | "will-change" => return None,
+            "filter" | "backdrop-filter" => (does.stacks, does.is_filtered) = (true, true),
+            "position" => (does.stacks, does.is_placed) = (true, true),
+            "z-index" => does.z_index = true,
+            "opacity"
+            | "isolation"
+            | "mix-blend-mode"
+            | "clip-path"
+            | "mask"
+            | "mask-image"
+            | "view-transition-name" => does.stacks = true,
+            "none" | "all" | "will-change" | "default" => return None,
+            word if WIDE_KEYWORDS.contains(&word) => return None,
             _ => {}
         }
+    }
+    if names.len() > 1 && names.iter().any(|name| name.eq_ignore_ascii_case("auto")) {
+        return None;
     }
     let text: Rc<str> = match &names[..] {
         [auto] if auto.eq_ignore_ascii_case("auto") => "auto".into(),
         names => names.join(", ").into(),
     };
-    Some(Value::WillChange { stacks, contains, z_index, isolates, text })
+    Some(Value::WillChange { does, text })
 }
 
 /// `border` and its per-side forms: a width, style and color in any order.
@@ -3109,7 +3147,6 @@ fn font(mut cursor: Cursor) -> Parsed {
         (Longhand::LineHeight, height),
         (Longhand::FontFamily, font_family(cursor)?),
         (Longhand::FontVariations, Value::Initial),
-        (Longhand::FontPalette, Value::Initial),
         (Longhand::FontLanguage, Value::Initial),
         (Longhand::FontOpticalSizing, Value::Initial),
         (Longhand::FontSizeAdjust, Value::Initial),

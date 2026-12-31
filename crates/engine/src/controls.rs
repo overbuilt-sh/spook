@@ -110,7 +110,7 @@ impl<'a> Control<'a> {
     /// The area for the content, as `[left, top, right, bottom]`.
     fn inside(&self) -> [f32; 4] {
         let Fragment { rect, border, style, .. } = self.fragment;
-        let padding = |length: &spook_css::LengthPercentage| length.resolve(rect.width);
+        let padding = |length: &spook_css::LengthPercentage| length.resolve_size(rect.width);
         [
             border.left + padding(&style.padding.left) + if style.rtl { self.step_width } else { 0.0 },
             border.top + padding(&style.padding.top),

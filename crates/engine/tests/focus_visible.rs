@@ -28,7 +28,7 @@ fn pointer_focus_indicates_an_editor_without_switching_to_keyboard_navigation() 
 }
 
 #[test]
-fn keyboard_use_updates_the_focused_shadow_button_and_host_before_dispatch() {
+fn keyboard_use_updates_the_focused_shadow_button_and_not_its_host_before_dispatch() {
     let mut page = Page::new(400.0, 240.0);
     page.load_html(
         "<style>body{margin:0} #host:focus-visible{opacity:0.5}</style>
@@ -53,11 +53,15 @@ fn keyboard_use_updates_the_focused_shadow_button_and_host_before_dispatch() {
         let key = Key { key: "x".into(), modifiers, ..Key::default() };
         page.key_pressed(&key);
         page.key_released(&key);
-        let expected = if control { "false,false,1" } else { "true,true,0.5" };
+        let expected = if control { "false,false,1" } else { "true,false,1" };
         assert_eq!(page.evaluate("seen").unwrap(), expected);
         assert_eq!(page.evaluate("state()").unwrap(), expected);
     }
     assert_eq!(page.evaluate("visits").unwrap(), "1");
+    // The host has the focus, but there is one ring only.
+    let outlines = "[host.matches(':focus'), getComputedStyle(host).outlineStyle,\
+                    getComputedStyle(button).outlineStyle].join()";
+    assert_eq!(page.evaluate(outlines).unwrap(), "true,none,solid");
     assert_eq!(page.evaluate("other.focus(); ring(other)").unwrap(), "true");
     assert_eq!(page.evaluate("state()").unwrap(), "false,false,1");
 }

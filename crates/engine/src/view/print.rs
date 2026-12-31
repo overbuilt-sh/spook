@@ -85,10 +85,10 @@ fn areas(page: &PageStyle) -> Areas {
         (first, own, length)
     };
     let [across, down] = page.size;
-    let left = border.left + padding.left.resolve(across);
-    let right = border.right + padding.right.resolve(across);
-    let top = border.top + padding.top.resolve(down);
-    let bottom = border.bottom + padding.bottom.resolve(down);
+    let left = border.left + padding.left.resolve_size(across);
+    let right = border.right + padding.right.resolve_size(across);
+    let top = border.top + padding.top.resolve_size(down);
+    let bottom = border.bottom + padding.bottom.resolve_size(down);
     let (x, width, paper_width) = axis(across, &style.width, [&margin.left, &margin.right], left + right);
     let (y, height, paper_height) = axis(down, &style.height, [&margin.top, &margin.bottom], top + bottom);
     let content = Rect {

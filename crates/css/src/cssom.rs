@@ -19,7 +19,9 @@ mod transforms;
 
 pub(crate) use calculation::simplify as simplify_sums;
 pub use motion::easing as easing_text;
-pub use parts::{find_sided, join_sides, join_values, part_names, remove_declaration, side_names};
+pub use parts::{
+    declared_names, find_sided, join_sides, join_values, part_names, remove_declaration, side_names,
+};
 pub(crate) use rules::declared_namespaces;
 pub use rules::{
     FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text,
@@ -41,7 +43,7 @@ use crate::values::contain;
 use crate::values::container::ContainerType;
 use crate::values::decoration::{self, Inset, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
-use crate::values::font::{self, Alternate, FeatureGroup, Smoothing, Synthesis};
+use crate::values::font::{self, Alternate, FeatureGroup, Palette, Smoothing, Synthesis};
 use crate::values::grid::GridLine;
 use crate::values::image::{Image, ImageSet, ObjectFit};
 use crate::values::inline::write as inline;
@@ -58,7 +60,7 @@ use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, ClipMargin, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle,
     LengthPercentage, LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value,
-    WIDE_KEYWORDS, WritingMode, longhands, parse_property, placed,
+    WIDE_KEYWORDS, WritingMode, longhands, parse_property, placed, without_prefix,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -100,9 +102,20 @@ pub struct DeclarationText {
     pub important: bool,
 }
 
+thread_local! {
+    static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many texts with declarations scripts have had read so far. Tests use this
+/// to see that changing one property does not read all of a style again.
+pub fn declaration_reads() -> u64 {
+    READS.get()
+}
+
 /// The valid declarations in a `style` attribute. The last one for a property
 /// counts.
 pub fn declaration_texts(css: &str) -> Vec<DeclarationText> {
+    READS.set(READS.get() + 1);
     declarations_in(Cursor::new(&tokenize(css)))
 }
 
@@ -131,25 +144,41 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
         let name = current_name(&name).to_owned();
         if let Some(value) = checked(&name, value) {
             let new = DeclarationText { name, value, important };
-            found.retain(|d| d.name != new.name && !new.is_whole_of(&d.name));
-            found.push(new);
+            // Important ones that came earlier win.
+            let is_kept = |d: &DeclarationText| d.important && !new.important;
+            if found.iter().any(|d| is_kept(d) && (d.name == new.name || d.value_of(&new.name).is_some())) {
+                continue;
+            }
+            found.retain(|d| d.name != new.name && (is_kept(d) || !new.is_whole_of(&d.name)));
+            // What `all` says already needs no other declaration.
+            let is_same = |d: &DeclarationText| d.important == new.important && d.value == new.value;
+            let shares = |d: &DeclarationText| {
+                d.name != "all" && (d.value_of(&new.name).is_some() || new.value_of(&d.name).is_some())
+            };
+            let is_said = found.iter().any(|d| d.is_whole_of(&new.name) && is_same(d));
+            if !is_said || found.iter().any(shares) {
+                found.push(new);
+            }
         }
     }
     grids::merge(&mut found);
+    parts::settle_sides(&mut found);
     parts::merge_pairs(&mut found);
     found
 }
 
 /// The name that a property goes by now, which some had another one before:
 /// <https://drafts.csswg.org/css-align/#gap-legacy>,
-/// <https://drafts.csswg.org/css-ui/#appearance-switching>
+/// <https://drafts.csswg.org/css-ui/#appearance-switching>,
+/// <https://compat.spec.whatwg.org/#css-simple-aliases>
 pub fn current_name(name: &str) -> &str {
     match name {
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" | "-webkit-column-gap" => "column-gap",
         "-webkit-appearance" => "appearance",
-        name => name,
+        "word-wrap" => "overflow-wrap",
+        name => without_prefix(name).unwrap_or(name),
     }
 }
 
@@ -296,6 +325,59 @@ fn emphasis_parts(value: Cursor) -> Option<[String; 2]> {
     Some([emphasis_style(&mark), color])
 }
 
+/// The line, thickness, style and color of a `text-decoration`.
+fn decoration_parts(value: &str) -> Option<[String; 4]> {
+    let names = ["line", "style", "color", "thickness"].map(|part| format!("text-decoration-{part}"));
+    let [mut lines, mut style, mut color, mut thickness] =
+        ["none", "solid", "currentcolor", "auto"].map(str::to_owned);
+    for word in parts::words(value) {
+        let (at, text) =
+            names.iter().enumerate().find_map(|(at, name)| Some((at, value_text(name, word)?)))?;
+        match at {
+            0 if lines != "none" => lines = format!("{lines} {text}"),
+            _ => *[&mut lines, &mut style, &mut color, &mut thickness][at] = text,
+        }
+    }
+    Some([decoration_lines(&lines), thickness, style, color])
+}
+
+/// Lines on text in the order of their grammar.
+fn decoration_lines(value: &str) -> String {
+    let mut lines = parts::words(value);
+    lines.sort_by_key(|line| {
+        ["underline", "overline", "line-through"].iter().position(|l| l == line).unwrap_or(3)
+    });
+    lines.join(" ")
+}
+
+/// A `text-decoration` with only what is not as usual.
+fn decoration_text(parts: &[String; 4]) -> String {
+    let usual = ["none", "auto", "solid", "currentcolor"];
+    let set = parts.iter().zip(usual).filter(|(part, usual)| part != usual);
+    let words: Vec<&str> = set.map(|(part, _)| part.as_str()).collect();
+    if words.is_empty() { "none".to_owned() } else { words.join(" ") }
+}
+
+/// Shadows with their color first and `inset` last.
+fn shadow_text(tokens: &[Token]) -> String {
+    let one = |mut shadow: Cursor| {
+        shadow.trim();
+        let text = write_tokens(shadow.tokens());
+        let mut words: Vec<(u8, String)> = parts::words(&text)
+            .into_iter()
+            .map(|word| match word {
+                "none" => (1, word.to_owned()),
+                "0" => (1, "0px".to_owned()),
+                "inset" => (2, word.to_owned()),
+                _ => value_text("color", word).map_or_else(|| (1, word.to_owned()), |color| (0, color)),
+            })
+            .collect();
+        words.sort_by_key(|(place, _)| *place);
+        words.into_iter().map(|(_, word)| word).collect::<Vec<_>>().join(" ")
+    };
+    Cursor::new(tokens).split_commas().into_iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
 /// What `font-variant-alternates` asks for, in the order of its grammar.
 fn alternates_text(alternates: &[Alternate]) -> String {
     let one = |asked: &Alternate| match asked.names.as_slice() {
@@ -411,6 +493,36 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
     }
 }
 
+/// Values with the numbers that they leave out, and in the order of their
+/// grammar. Math stays as it is written.
+fn implied(tokens: &[Token], declarations: &[Declaration]) -> Option<String> {
+    let [Declaration { property, value, .. }] = declarations else { return None };
+    let is_math = |token: &Token| matches!(token, Token::Function(name) if name != "reversed");
+    if tokens.iter().any(is_math) {
+        return None;
+    }
+    match (property, value) {
+        (_, Value::AspectRatio(ratio)) => {
+            let [width, height] = ratio.written?;
+            let auto = if ratio.auto { "auto " } else { "" };
+            Some(format!("{auto}{} / {}", number(width), number(height)))
+        }
+        (_, Value::Counters(changes)) => Some(generated::changes(Some(changes))),
+        (_, Value::CounterResets(resets)) => Some(generated::resets(Some(resets))),
+        (Longhand::FontFeatures(FeatureGroup::Settings), Value::FontSettings(settings)) => {
+            let one = |(tag, value): &([u8; 4], u32)| {
+                let tag = quoted(&String::from_utf8_lossy(tag));
+                if *value == 1 { tag } else { format!("{tag} {value}") }
+            };
+            Some(if settings.is_empty() { "normal".to_owned() } else { list(settings, one) })
+        }
+        (Longhand::FontFeatures(group), Value::FontSettings(settings)) if *group != FeatureGroup::Kerning => {
+            Some(font::features_text(*group, settings))
+        }
+        _ => None,
+    }
+}
+
 fn checked(name: &str, mut value: Cursor) -> Option<String> {
     value.trim();
     let mut declarations = Vec::new();
@@ -501,6 +613,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if !has_references {
         anchor::order_functions(&mut tokens);
     }
+    if let Some(text) = implied(&tokens, &declarations) {
+        return Some(text);
+    }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
     let axis = matches!(own, "background-position-x" | "background-position-y");
     if axis || is_position_property(own) {
@@ -559,6 +674,16 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 _ => format!("{mark} {color}"),
             });
         }
+        "text-decoration" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            return Some(decoration_parts(&text).map_or(text, |parts| decoration_text(&parts)));
+        }
+        "text-decoration-line" => return Some(decoration_lines(&text)),
+        "text-underline-position" => {
+            let mut words = parts::words(&text);
+            words.sort_by_key(|word| matches!(*word, "left" | "right"));
+            return Some(words.join(" "));
+        }
+        "box-shadow" | "text-shadow" => return Some(shadow_text(&tokens)),
         "shape-outside" | "list-style-image"
             if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
         {
@@ -989,6 +1114,11 @@ pub(crate) fn write_calculated(tokens: &[Token]) -> String {
 }
 
 impl crate::HighlightPaint {
+    /// The shadows of highlighted text in an element whose text has this color.
+    pub fn shadow_text(&self, own: Color) -> String {
+        shadows(self.shadows.as_deref(), self.ink.unwrap_or(own), true)
+    }
+
     /// A computed value of the lines that a highlight adds.
     pub fn line_text(&self, name: &str) -> Option<String> {
         let own = match name {
@@ -1523,7 +1653,15 @@ impl ComputedStyle {
             }),
             "text-align" => word(text_align(self.text_align)),
             "text-align-last" => word(text.align_last.map_or("auto", text_align)),
-            "text-decoration" | "text-decoration-line" => {
+            "text-decoration" => {
+                let part = |name: &str| self.value_text(&format!("text-decoration-{name}"));
+                let color = match self.decoration.as_ref().and_then(|own| own.color) {
+                    Some(color) => color_text(color),
+                    None => word("currentcolor"),
+                };
+                decoration_text(&[part("line")?, part("thickness")?, part("style")?, color])
+            }
+            "text-decoration-line" => {
                 let own = self.decoration.as_ref().map(|own| own.lines).unwrap_or_default();
                 let lines = [
                     (own.under, "underline"),
@@ -1744,16 +1882,14 @@ impl ComputedStyle {
             ),
             "opacity" => number(self.opacity),
             "zoom" => number(self.zoom),
-            "float" => word(match self.float {
+            "float" => word(match self.told_float {
                 Float::None => "none",
-                Float::Left => "left",
-                Float::Right => "right",
+                float => self.side_text(0, float == Float::Right),
             }),
             "clear" => word(match (self.clear.left, self.clear.right) {
                 (false, false) => "none",
-                (true, false) => "left",
-                (false, true) => "right",
                 (true, true) => "both",
+                (_, is_right) => self.side_text(1, is_right),
             }),
             "box-shadow" => shadows(self.shadows.as_deref(), self.color, false),
             "column-count" => self.columns().count.map_or_else(|| word("auto"), |n| n.to_string()),
@@ -1841,7 +1977,15 @@ impl ComputedStyle {
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
             "outline-offset" => px(self.outline.as_ref().map_or(0.0, |o| o.offset)),
-            "font-stretch" => format!("{}%", number(self.font_stretch)),
+            "font-palette" => {
+                match self.font_options.as_ref().map(|options| &options.palette).unwrap_or(&Palette::Normal) {
+                    Palette::Normal => word("normal"),
+                    Palette::Light => word("light"),
+                    Palette::Dark => word("dark"),
+                    Palette::Named(name) => write_tokens(&[Token::Ident(name.to_string())]),
+                }
+            }
+            "font-stretch" | "font-width" => format!("{}%", number(self.font_stretch)),
             "font-variant" => variant_text(FeatureGroup::VARIANTS.map(|group| self.features_text(group))),
             "font-kerning" => self.features_text(FeatureGroup::Kerning),
             "font-feature-settings" => {
@@ -2121,6 +2265,16 @@ impl ComputedStyle {
             .or_else(|| sides("border", "color", &|side| self.made_color_text(Longhand::BorderColor(side))))
     }
 
+    /// The name of the left or the right for `float` (0) or `clear` (1).
+    fn side_text(&self, which: usize, is_right: bool) -> &'static str {
+        match (self.told_by_lines[which], is_right != (self.told_by_lines[which] && self.rtl)) {
+            (true, false) => "inline-start",
+            (true, true) => "inline-end",
+            (false, false) => "left",
+            (false, true) => "right",
+        }
+    }
+
     fn features_text(&self, group: FeatureGroup) -> String {
         let options = self.font_options.as_ref();
         if let Some(options) = options.filter(|_| group == FeatureGroup::Alternates) {
@@ -2171,6 +2325,54 @@ mod tests {
             assert_eq!(value_text("width", value).as_deref(), Some(&*right));
         }
         assert_eq!(value_text("width", "random-item(auto, {1px)"), None);
+    }
+
+    #[test]
+    fn decorations_and_shadows_are_written_in_the_order_of_browsers() {
+        for (name, value, right) in [
+            ("text-decoration", "Double overline underline", "underline overline double"),
+            ("text-decoration", "red dashed 0 blink line-through", "line-through blink 0px dashed red"),
+            ("text-decoration", "solid auto currentcolor", "none"),
+            ("text-decoration", "inherit", "inherit"),
+            ("text-decoration", "rgba(10, 20, 30, 0.4) dotted", "dotted rgba(10, 20, 30, 0.4)"),
+            ("text-decoration-line", "line-through underline", "underline line-through"),
+            ("text-underline-position", "right under", "under right"),
+            ("box-shadow", "none", "none"),
+            ("box-shadow", "inset 1px 0 red, 2px 3px rgb(0 0 0)", "red 1px 0px inset, rgb(0, 0, 0) 2px 3px"),
+            ("text-shadow", "calc(1em + 2px) 0 lime", "lime calc(1em + 2px) 0px"),
+        ] {
+            assert_eq!(value_text(name, value).as_deref(), Some(right), "{name}: {value}");
+        }
+        // The parts of the shorthand can be read and set alone.
+        let mut list = crate::declaration_texts("text-decoration: overline from-font green");
+        let read = |list: &[DeclarationText], name: &str| find_sided(list, name).map(|d| d.value).unwrap();
+        assert_eq!(read(&list, "text-decoration-line"), "overline");
+        assert_eq!(read(&list, "text-decoration-style"), "solid");
+        list.extend(crate::declaration_texts("text-decoration-style: wavy"));
+        assert_eq!(read(&list, "text-decoration"), "overline from-font wavy green");
+    }
+
+    #[test]
+    fn numbers_that_are_left_out_are_written() {
+        for (name, value, right) in [
+            ("aspect-ratio", "16", "16 / 1"),
+            ("aspect-ratio", "1.5 auto", "auto 1.5 / 1"),
+            ("aspect-ratio", "16/0", "16 / 0"),
+            ("aspect-ratio", "Auto", "auto"),
+            ("aspect-ratio", "inherit", "inherit"),
+            ("counter-increment", "First -1 second third 99", "First -1 second 1 third 99"),
+            ("counter-increment", "none", "none"),
+            ("counter-set", "a\\ 8", "a\\ 8 0"),
+            ("counter-reset", "a reversed(b) reversed(c) 3", "a 0 reversed(b) reversed(c) 3"),
+            ("counter-reset", "a calc(1)", "a calc(1)"),
+            ("font-feature-settings", "'dlig' 1, 'smcp' on, 'dlig' off", "\"dlig\", \"smcp\", \"dlig\" 0"),
+            ("font-feature-settings", "normal", "normal"),
+            ("font-variant-east-asian", "ruby full-width simplified", "simplified full-width ruby"),
+            ("font-variant-ligatures", "none", "none"),
+            ("font-kerning", "none", "none"),
+        ] {
+            assert_eq!(value_text(name, value).as_deref(), Some(right), "{name}: {value}");
+        }
     }
 
     #[test]

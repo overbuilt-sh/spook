@@ -640,11 +640,8 @@ pub fn having_state(document: &Document, state: State) -> Option<Vec<NodeId>> {
         State::FocusWithin => around(now.focused),
         State::Focus => focused(),
         State::FocusVisible => {
-            if now.focus_visible {
-                focused()
-            } else {
-                Vec::new()
-            }
+            // The hosts around it do not show the focus as well.
+            now.focused.filter(|_| now.focus_visible).into_iter().collect()
         }
         State::Target => document.targets().collect(),
         _ => return None,
@@ -675,7 +672,8 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Hover => around(now.hovered),
         State::Active => document.active.get_or_init(|| active(document)).contains(&id),
         State::Focus => is_focused(),
-        State::FocusVisible => is_focused() && now.focus_visible,
+        // The hosts around it do not show the focus as well.
+        State::FocusVisible => now.focused == Some(id) && now.focus_visible,
         State::FocusWithin => around(now.focused),
         State::Target => document.is_target(id),
         State::Checked => {

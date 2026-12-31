@@ -28,6 +28,8 @@ pub(super) struct Containers {
     /// Containers whose position or sibling count has been queried, even by
     /// rules that did not match.
     counted: RefCell<FastSet<NodeId>>,
+    /// Those that something asked for an attribute.
+    read: RefCell<FastSet<NodeId>>,
     /// How often that were others than before.
     asks: Cell<u64>,
     /// Those with another size than the styles in them know.
@@ -62,6 +64,11 @@ impl Containers {
         self.counted.borrow().contains(&node)
     }
 
+    /// Whether what is in a container can depend on its attributes.
+    pub fn shows_attributes(&self, node: NodeId) -> bool {
+        self.read.borrow().contains(&node)
+    }
+
     fn ask(&self, node: Option<NodeId>) {
         let is_new = node.is_some_and(|node| self.asked.borrow_mut().insert(node));
         if is_new || !self.is_used() {
@@ -73,6 +80,7 @@ impl Containers {
         if self.is_used() {
             self.asked.get_mut().remove(&node);
             self.counted.get_mut().remove(&node);
+            self.read.get_mut().remove(&node);
             self.sizes.remove(&node);
             self.fallbacks.remove(&node);
             self.fresh.remove(&node);
@@ -214,9 +222,14 @@ impl Container for Found<'_> {
         let Context { viewport, .. } = *self.lookup.context;
         let units: FontUnits = self.lookup.context.units;
         let root = self.lookup.around().last();
-        let root_font_size = root
-            .map_or(self.style.font_size, |root| root.style.font_size / root.style.scale * self.style.scale);
-        self.style.own_length(length, root_font_size, viewport, units, Some(&|| self.lookup.units()))
+        if let (Length::RootFont(..), Some(root)) = (length, &root) {
+            self.lookup.context.containers.ask(Some(root.lookup.node));
+        }
+        let root = root.map(|root| root.style);
+        let root_font_size =
+            root.map_or(self.style.font_size, |root| root.font_size / root.scale * self.style.scale);
+        let sizes = || self.lookup.units();
+        self.style.own_length(length, root, root_font_size, viewport, units, Some(&sizes))
     }
 
     fn sibling_counts(&self) -> [usize; 2] {
@@ -234,7 +247,13 @@ impl Found<'_> {
             return None;
         }
         let place = || self.sibling_counts();
+        let Lookup { context, node, .. } = self.lookup;
+        let attribute = |name: &str| {
+            context.containers.read.borrow_mut().insert(node);
+            context.document.element(node)?.attr(name).map(str::to_owned)
+        };
         let facts = Facts {
+            attribute: Some(&attribute),
             viewport: Some(self.lookup.context.viewport),
             place: if typed { Some(&place) } else { None },
             ..Facts::default()
@@ -265,8 +284,18 @@ impl OwnStyle for Found<'_> {
         let initial = self.style.custom.registry().and_then(|registry| registry.initial(property));
         match value {
             None => own.is_some() && own != initial,
-            // Of the keywords only this one can be told from others here.
             Some([Token::Ident(word)]) if word.eq_ignore_ascii_case("initial") => own == initial,
+            Some([Token::Ident(word)])
+                if word.eq_ignore_ascii_case("inherit") || word.eq_ignore_ascii_case("unset") =>
+            {
+                let inherits = word.eq_ignore_ascii_case("inherit")
+                    || self.style.custom.registered(property).is_none_or(|registered| registered.inherits);
+                let around = self.lookup.around().next().filter(|_| inherits);
+                let Some(around) = around else { return own == initial };
+                // What is in here has to know once that one changes.
+                self.lookup.context.containers.ask(Some(around.lookup.node));
+                own == around.style.custom.get(property)
+            }
             Some(value) => {
                 let typed = self.style.custom.registered(property).filter(|registered| registered.is_typed());
                 let replaced;

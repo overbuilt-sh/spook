@@ -25,17 +25,17 @@ pub use cascade::{
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
     DeclarationText, FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text,
-    container_text, current_name, declaration_texts, declarations_for, easing_text, feature_families_text,
-    find_sided, font_style, font_style_with, function_declaration_texts, function_text, function_value_text,
-    import_text, import_with_media, inner_rule_text, is_canvas_filter, is_property, join_values,
-    keyframe_selector_text, lone_style, media_matches, media_text, namespace_rules, namespace_text,
-    navigation_types_of, page_selector_text, part_names, remove_declaration, rule_text, rule_text_with,
-    rule_texts, scope_text, selector_text, share, side_names, unquoted, value_text, write_declarations,
-    write_rule,
+    container_text, current_name, declaration_reads, declaration_texts, declarations_for, declared_names,
+    easing_text, feature_families_text, find_sided, font_style, font_style_with, function_declaration_texts,
+    function_text, function_value_text, import_text, import_with_media, inner_rule_text, is_canvas_filter,
+    is_property, join_values, keyframe_selector_text, lone_style, media_matches, media_text, namespace_rules,
+    namespace_text, navigation_types_of, page_selector_text, part_names, remove_declaration, rule_text,
+    rule_text_with, rule_texts, scope_text, selector_text, share, side_names, unquoted, value_text,
+    write_declarations, write_rule,
 };
 pub use selectors::{
     PseudoElement, SelectorList, Specificity, Tree as SelectorTree, named_view_pseudo, parse_selector_list,
-    valid_view_type,
+    pseudo_element_name, valid_view_type,
 };
 pub use source_set::{SourceChoice, choose_source, choose_source_with_width, is_picture_type};
 pub use syntax::{

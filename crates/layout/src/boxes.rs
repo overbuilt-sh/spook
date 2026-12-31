@@ -161,6 +161,46 @@ impl BoxNode {
         }
     }
 
+    /// How many boxes in each other there are from here on whose lines go across
+    /// those around them, this one included.
+    #[inline(never)]
+    pub fn turns(&self) -> u8 {
+        if let Some(known) = self.cache.turns.get() {
+            return known;
+        }
+        let most = |boxes: &[Rc<BoxNode>]| boxes.iter().map(|node| node.turns()).max().unwrap_or(0);
+        let inside = match &self.content {
+            BoxContent::Blocks(boxes)
+            | BoxContent::Flex(boxes)
+            | BoxContent::Grid(boxes)
+            | BoxContent::Parts(boxes) => most(boxes),
+            BoxContent::Inlines(items) => {
+                let boxes = items.iter().filter_map(|item| match item {
+                    InlineItem::Atomic(node) | InlineItem::Float(node) => Some(node.turns()),
+                    _ => None,
+                });
+                boxes.max().unwrap_or(0)
+            }
+            BoxContent::Table(table) => table.cells.iter().map(|cell| cell.node.turns()).max().unwrap_or(0),
+            BoxContent::Captioned(parts) => {
+                parts.table.turns().max(most(&parts.top)).max(most(&parts.bottom))
+            }
+            BoxContent::Turned(inner, _) => inner.turns(),
+            BoxContent::Math(_) | BoxContent::Ruby(_) | BoxContent::Foreign(_) => 0,
+        };
+        let turns = inside.saturating_add(u8::from(self.across().is_some()));
+        self.cache.turns.set(Some(turns));
+        turns
+    }
+
+    /// Whether this has so many of those in each other that how wide it is does
+    /// not go by the height of what is around it. Each could have a width for
+    /// every height, and ask for as many again of the next.
+    pub fn turns_too_often(&self) -> bool {
+        const MOST: u8 = 3;
+        self.across().is_some() && self.turns() > MOST
+    }
+
     pub fn formula(&self) -> Option<&Formula> {
         match &self.content {
             BoxContent::Math(formula) => Some(formula),
@@ -1266,7 +1306,7 @@ impl Builder<'_> {
         // Those in an element that is part of a line are not in the fieldset itself.
         if matches!(self.legend, Legend::Wanted)
             && !leaves_flow
-            && !style.was_floating
+            && style.told_float == Float::None
             && open.is_empty()
             && element.is_some_and(|element| element.is_html("legend"))
         {

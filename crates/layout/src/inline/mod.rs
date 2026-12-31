@@ -236,7 +236,7 @@ fn left_edge(style: &ComputedStyle, basis: f32, start: bool) -> InlineEdge {
     }
     InlineEdge {
         margin: style.margin.left.resolve(basis).unwrap_or(0.0),
-        inset: style.border_width.left + style.padding.left.resolve(basis),
+        inset: style.border_width.left + style.padding.left.resolve_size(basis),
     }
 }
 
@@ -246,7 +246,7 @@ fn right_edge(style: &ComputedStyle, basis: f32, end: bool) -> InlineEdge {
     }
     InlineEdge {
         margin: style.margin.right.resolve(basis).unwrap_or(0.0),
-        inset: style.border_width.right + style.padding.right.resolve(basis),
+        inset: style.border_width.right + style.padding.right.resolve_size(basis),
     }
 }
 
@@ -2386,8 +2386,8 @@ impl<'a> Lines<'a> {
     fn close(&self, open: &mut OpenBox, end: f32, last: bool, flat: Option<f32>) -> Fragment {
         let style = &open.style;
         let is_flipped = self.block.writing.is_flipped();
-        let top = style.padding.top.resolve(self.width) + style.border_width.top;
-        let bottom = style.padding.bottom.resolve(self.width) + style.border_width.bottom;
+        let top = style.padding.top.resolve_size(self.width) + style.border_width.top;
+        let bottom = style.padding.bottom.resolve_size(self.width) + style.border_width.bottom;
         let (top, bottom) = if is_flipped { (bottom, top) } else { (top, bottom) };
         let (mut above, mut below) = (open.metrics.ascent + top, open.metrics.descent + bottom);
         if style.text_box_trim != [false; 2] {
