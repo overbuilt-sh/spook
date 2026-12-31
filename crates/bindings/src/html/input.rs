@@ -300,6 +300,15 @@ fn send_here(
     extra: &[(&'static str, Value)],
     marker: bool,
 ) -> bool {
+    let world = cx.world.clone();
+    let has_raw = kind == "pointermove" && world.hears_raw_moves.get() && cx.window().is_secure;
+    let target = if has_raw {
+        send_here(cx, target, "pointerrawupdate", mouse, moved, extra, false);
+        let Some(target) = still(cx, target) else { return true };
+        target
+    } else {
+        target
+    };
     let is_enter = kind.ends_with("enter") || kind.ends_with("leave");
     let is_capture = kind.ends_with("capture");
     let is_pointer =
@@ -328,6 +337,10 @@ fn send_here(
         }
     }
     fields.extend(extra);
+    if is_pointer {
+        // No button made the others happen. What comes first counts.
+        fields.push(("button", (-1.0).into()));
+    }
     let interface = match kind {
         "wheel" => "WheelEvent",
         _ if is_pointer => "PointerEvent",
@@ -335,7 +348,7 @@ fn send_here(
     };
     let is_cancelable = match kind {
         "wheel" => events::may_stop_wheel(cx, target),
-        _ => !is_enter && !is_capture,
+        _ => !is_enter && !is_capture && kind != "pointerrawupdate",
     };
     let event = events::create(cx, interface, kind, [!is_enter, is_cancelable, !is_enter], &fields);
     if marker {
@@ -423,7 +436,7 @@ pub fn relative_motion(vm: &mut Vm, world: &Rc<World>, delta: (f64, f64), modifi
     let mouse = Mouse { x, y, modifiers, ..Mouse::default() };
     let moved = [delta.0, delta.1];
     world.task(vm, |cx| {
-        send_here(cx, target, "pointermove", mouse, moved, &[("button", (-1.0).into())], false);
+        send_here(cx, target, "pointermove", mouse, moved, &[], false);
         if world.input.pointer.get().target() == Some(target) && !world.input.is_handled.get() {
             send_here(cx, target, "mousemove", mouse, moved, &[], false);
         }
@@ -452,8 +465,7 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         if let Some(target) = target.and_then(|target| still(cx, target))
             && moved
         {
-            let none = [("button", (-1.0).into())];
-            let mut goes_on = send(cx, target, "pointermove", mouse, &none);
+            let mut goes_on = send(cx, target, "pointermove", mouse, &[]);
             if !cx.world.input.is_handled.get()
                 && let Some(target) = still(cx, target)
                 && !is_blocked(cx, target)
