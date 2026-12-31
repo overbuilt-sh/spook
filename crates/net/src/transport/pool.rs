@@ -157,8 +157,6 @@ impl Idle {
 #[derive(Default)]
 struct Server {
     shareable: Option<Shareable>,
-    /// Whether the one above was opened for another server.
-    is_shared: bool,
     /// Whether the server does not want that.
     stays_apart: bool,
     idle: Vec<Idle>,
@@ -194,7 +192,6 @@ enum Sender {
 pub struct Connection {
     sender: Option<Sender>,
     pub is_reused: bool,
-    pub is_shared: bool,
     /// Whether nobody may have it afterwards.
     pub is_spoiled: bool,
     pub key: Key,
@@ -326,7 +323,7 @@ impl Pool {
         let mut state = self.lock();
         let server = state.servers.entry(key.clone()).or_default();
         if !server.stays_apart {
-            (server.stays_apart, server.is_shared, server.shareable) = (true, false, None);
+            (server.stays_apart, server.shareable) = (true, None);
         }
     }
 
@@ -351,22 +348,21 @@ impl Pool {
 
     fn available(self: &Arc<Self>, key: &Key, server: &mut Server, wants_new: bool) -> Option<Connection> {
         server.shareable.take_if(|known| known.sender.is_closed());
-        let connection = |sender, is_reused, is_shared| Connection {
+        let connection = |sender, is_reused| Connection {
             sender: Some(sender),
             is_reused,
-            is_shared,
             is_spoiled: false,
             key: key.clone(),
             pool: self.clone(),
         };
         if let Some(shareable) = &server.shareable {
             let is_reused = shareable.users.swap(true, Ordering::Relaxed);
-            return Some(connection(Sender::Many(shareable.clone()), is_reused, server.is_shared));
+            return Some(connection(Sender::Many(shareable.clone()), is_reused));
         }
         // The one that was used last is the least likely to be closed soon.
         while let Some(idle) = server.idle.pop() {
             if idle.is_usable() && !(wants_new && idle.was_used) {
-                return Some(connection(Sender::One(idle.sender), idle.was_used, false));
+                return Some(connection(Sender::One(idle.sender), idle.was_used));
             }
             server.count -= 1;
         }
@@ -435,8 +431,6 @@ impl Pool {
             }
             Ok(Opened::Many(shareable)) => {
                 server.count -= 1;
-                // Others use the ones that they opened themselves.
-                server.is_shared = can_share && Arc::strong_count(&shareable.users) > 1;
                 server.shareable = Some(shareable);
             }
             Err(error) => {

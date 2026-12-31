@@ -374,6 +374,14 @@ fn color_stops(parts: &[Cursor], conic: bool) -> Option<Vec<Stop<Length>>> {
     Some(stops)
 }
 
+pub fn fraction(cursor: &mut Cursor) -> Option<f32> {
+    if let Some(Token::Percentage(percent)) = cursor.peek() {
+        cursor.next();
+        return Some(percent / 100.0);
+    }
+    number(cursor)
+}
+
 fn is_percentage(length: &Length) -> bool {
     matches!(length, Length::Percent(_) | Length::Calc(_))
 }
