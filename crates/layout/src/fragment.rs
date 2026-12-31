@@ -12,6 +12,7 @@ use spook_css::{
 };
 use spook_dom::NodeId;
 use spook_text::ShapedText;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -165,6 +166,47 @@ struct Inside {
     grid: Option<Rc<[UsedTracks; 2]>>,
     reading: Option<Rc<Vec<spook_dom::NodeId>>>,
     lines: Option<PlacedLines>,
+    settled: Settled,
+}
+
+/// What became of placeholders in fragments that a layout kept, so that the next
+/// one gets the very same fragments again.
+#[derive(Default)]
+struct Settled(RefCell<Option<Box<(Holder, Fragments, usize)>>>);
+
+/// It only is about the fragments that it was made from.
+impl Clone for Settled {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for Settled {
+    fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+/// All about a containing block that its positioned boxes depend on, apart from
+/// what is in it.
+pub(crate) struct Holder {
+    pub style: Rc<ComputedStyle>,
+    /// Its border box and the area for positioned boxes, on the page.
+    pub rect: Rect,
+    pub area: Rect,
+    pub ends: [bool; 2],
+    /// The writing mode around it.
+    pub writing: WritingMode,
+    pub window: [f32; 2],
+    pub room: [f32; 2],
+    pub retries: u32,
+}
+
+impl Holder {
+    fn is_same(&self, other: &Self) -> bool {
+        let all = |own: &Self| (own.rect, own.area, own.ends, own.writing, own.window, own.room, own.retries);
+        Rc::ptr_eq(&self.style, &other.style) && all(self) == all(other)
+    }
 }
 
 /// The lines of a grid with positioned boxes deeper inside, and where its
@@ -246,7 +288,7 @@ impl Fragments {
             return list.into();
         }
         let summary = Summary::of(&list);
-        Self(Some(Rc::new(Inside { list, summary, grid, reading, lines })))
+        Self(Some(Rc::new(Inside { list, summary, grid, reading, lines, settled: Settled::default() })))
     }
 
     /// Used sizes, implicit tracks before the template, and auto-repeat count.
@@ -274,6 +316,7 @@ impl Fragments {
             return result;
         };
         let inside = Rc::make_mut(inside);
+        inside.settled = Settled::default();
         let result = edit(&mut inside.list);
         if inside.list.is_empty() && inside.grid.is_none() {
             self.0 = None;
@@ -282,6 +325,20 @@ impl Fragments {
             inside.summary = Summary::of(&inside.list);
         }
         result
+    }
+
+    /// What came out the last time that the placeholders in here were replaced for
+    /// such a holder, and how many there were.
+    pub(crate) fn settled(&self, holder: &Holder) -> Option<(Self, usize)> {
+        let settled = self.0.as_ref()?.settled.0.borrow();
+        let (last, result, count) = settled.as_deref()?;
+        last.is_same(holder).then(|| (result.clone(), *count))
+    }
+
+    pub(crate) fn keep_settled(&self, holder: Holder, result: Self, count: usize) {
+        if let Some(inside) = &self.0 {
+            inside.settled.0.replace(Some(Box::new((holder, result, count))));
+        }
     }
 
     pub(crate) fn into_vec(self) -> Vec<Fragment> {
@@ -329,7 +386,8 @@ impl From<Vec<Fragment>> for Fragments {
         // has room for four.
         list.shrink_to_fit();
         let summary = Summary::of(&list);
-        Self(Some(Rc::new(Inside { list, summary, grid: None, reading: None, lines: None })))
+        let settled = Settled::default();
+        Self(Some(Rc::new(Inside { list, summary, grid: None, reading: None, lines: None, settled })))
     }
 }
 
@@ -573,10 +631,17 @@ impl Fragment {
             && style.position != Position::Sticky
             && !self.is_empty_place()
             && style.transform.is_none()
-            && (!style.clips_overflow() || self.is_picture())
+            && (!style.clips_overflow() || self.is_picture() || self.hides_nothing())
             && !style.containment(self.is_replaced()).paint
             && !style.is_layout_contained()
             && style.scroll.snap_align == [None; 2]
+    }
+
+    /// Whether this has nothing in it that it could cut off, now or once somebody
+    /// scrolls. That is so for most controls.
+    pub fn hides_nothing(&self) -> bool {
+        let style = &self.style;
+        self.children.is_empty() && !style.overflow_x.scrolls() && !style.overflow_y.scrolls()
     }
 
     pub fn painted(&self) -> Painted {

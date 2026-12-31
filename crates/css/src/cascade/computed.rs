@@ -3058,6 +3058,20 @@ impl ComputedStyle {
         self.decorations = Some(outer.take(MAX_DECORATIONS).chain([own]).collect());
     }
 
+    /// Says which language the text is in, which is only known once the rest is. The
+    /// lines of the element itself go by that as well.
+    pub(super) fn speak(&mut self, language: Language) {
+        self.text.language = language;
+        let has_lines = self.decoration.as_ref().is_some_and(|own| own.lines != Lines::default());
+        if has_lines
+            && self.display != Display::Contents
+            && let Some(all) = &mut self.decorations
+            && let Some(own) = Rc::make_mut(all).last_mut()
+        {
+            own.font.language = language;
+        }
+    }
+
     /// What the properties of flexible boxes say, even if others count instead.
     pub(crate) fn declared_flex(&self) -> &FlexStyle {
         self.declared_flex.as_deref().unwrap_or(&self.flex)

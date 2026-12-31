@@ -87,6 +87,8 @@ impl Touched {
     /// Has to be called before each painting.
     pub fn follow(&mut self, address: Option<&str>) {
         if self.address.as_deref() != address {
+            #[cfg(test)]
+            tests::TOUCHED.with_borrow_mut(|why| *why += &format!("{:?} to {address:?}; ", self.address));
             (self.all, self.address) = (true, address.map(str::to_owned));
         }
     }
@@ -189,6 +191,28 @@ impl Parts {
         Some(all.map(|range| range.start as usize..range.end as usize))
     }
 
+    /// Why a part cannot be used again, for tests that expect that.
+    #[cfg(test)]
+    pub fn obstacle(
+        &self,
+        index: Option<u32>,
+        at: [f32; 2],
+        now: &Self,
+        stale: &[Vec<usize>; 2],
+    ) -> &'static str {
+        let Some(part) = index.map(|index| &self.all[index as usize]) else { return "new or odd boxes" };
+        let has =
+            |stale: &[usize], range: &Range<u32>| stale.iter().any(|index| range.contains(&(*index as u32)));
+        match () {
+            () if part.at != at => "other place",
+            () if has(&stale[0], &part.drawings) => "stale drawing",
+            () if has(&stale[1], &part.fields) => "stale field",
+            () if part.waits && self.loaded != now.loaded => "loaded picture",
+            () if !part.drawings.is_empty() && self.animated != now.animated => "animation",
+            () => "selection",
+        }
+    }
+
     /// Takes over a part and those in it, which now start somewhere else.
     pub fn copy(&mut self, other: &Self, index: u32, [items, areas, drawings, fields]: [usize; 4]) {
         let index = index as usize;
@@ -230,11 +254,23 @@ impl Parts {
 #[cfg(test)]
 pub mod tests {
     use crate::Page;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
 
     thread_local! {
         /// In how many boxes those on top of the page were looked for.
         pub static LOOKED: Cell<usize> = const { Cell::new(0) };
+        /// How many `<svg>` elements were drawn, and not taken over from before.
+        pub static DRAWN: Cell<usize> = const { Cell::new(0) };
+        /// What kept parts of the last painting from being used, and how often.
+        pub static OBSTACLES: RefCell<BTreeMap<&'static str, usize>> = const { RefCell::new(BTreeMap::new()) };
+        /// What made all that drawings show of others count as different.
+        pub static TOUCHED: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    /// Why less was kept than there could be.
+    fn reasons() -> String {
+        format!("{:?}, all touched: {:?}", OBSTACLES.take(), TOUCHED.take())
     }
 
     const PAGE: &str = r#"<!doctype html><style>
@@ -357,7 +393,7 @@ pub mod tests {
             "ray.style.fill = 'var(--tint, red)'",
             "rows.children[2].style.setProperty('--tint', 'teal')",
             "rows.style.setProperty('--tint', 'purple')",
-            "sprite.remove(); document.body.append(sprite)",
+            "{ const all = sprite; all.remove(); document.body.append(all) }",
             "ray.setAttribute('d', 'M2 1h5v7z')",
             "late.insertAdjacentHTML('afterbegin', '<svg width=0 height=0><symbol id=star><circle r=5 /></symbol></svg>')",
             "late.firstChild.firstChild.id = 'other'",
@@ -493,14 +529,17 @@ pub mod tests {
             ("star.id = 'sun'", 19, 21),
             ("sun.id = 'star'", 19, 21),
         ] {
+            reasons();
             page.evaluate(step).unwrap();
             draw(&mut page);
+            let reasons = reasons();
             let frame = page.frame();
             let (kept, all) = (frame.painting.kept_items(), frame.painting.list.items.len());
             // Each row has about as many items as any other.
             let row = all / 41;
             let new = all - kept;
-            assert!(new >= least * row / 2 && new <= (most + 1) * row * 3 / 2, "{new} of {all} after {step}");
+            let is_right = new >= least * row / 2 && new <= (most + 1) * row * 3 / 2;
+            assert!(is_right, "{new} of {all} after {step}: {reasons}");
         }
     }
 
@@ -619,6 +658,48 @@ pub mod tests {
             last = draw(&mut page);
             assert!(pixels == last, "after {step}");
             assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+        }
+    }
+
+    /// Boxes that are positioned, turned or cut off are painted again, but not the
+    /// drawings in them.
+    #[test]
+    fn only_drawings_that_changed_are_drawn_again() {
+        let row = "<li><a><svg width=9 height=9 viewBox='0 0 9 9'><path d='M1 1h5v5z'/></svg><b>name</b></a>";
+        let html = format!(
+            "<!doctype html><style>li, b {{ position: relative }} b {{ overflow: hidden }}
+                svg {{ position: relative; z-index: 1 }} li:nth-child(3n) svg {{ transform: rotate(90deg) }}
+                path {{ fill: currentColor }}
+                a::before {{ content: ''; position: absolute; inset: 1px; background: #eee }}</style>
+            <p id=field>first</p><ul id=rows style='isolation: isolate'>{}</ul>",
+            row.repeat(30)
+        );
+        let mut page = Page::new(200.0, 400.0);
+        page.load_html(&html, None);
+        page.wait();
+        draw(&mut page);
+        // One that looks different also gets the row that it is in another box.
+        for (step, least, most) in [
+            ("field.textContent = 'other'", 0, 0),
+            ("rows.querySelector('path').setAttribute('d', 'M1 1h7v7z')", 1, 1),
+            ("rows.children[5].style.color = 'red'", 1, 1),
+            ("field.textContent = 'another'", 0, 0),
+            ("rows.children[7].querySelector('path').style.fill = 'blue'", 1, 1),
+            // Those below it are somewhere else then.
+            ("rows.children[20].remove()", 9, 10),
+            ("field.style.height = '50px'", 29, 29),
+        ] {
+            DRAWN.set(0);
+            page.evaluate(step).unwrap();
+            let pixels = draw(&mut page);
+            let drawn = DRAWN.get();
+            let kept = page.frame();
+            page.drop_boxes();
+            assert!(pixels == draw(&mut page), "after {step}");
+            assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+            if !crate::view::is_checking() {
+                assert!((least..=most).contains(&drawn), "{drawn} after {step}");
+            }
         }
     }
 

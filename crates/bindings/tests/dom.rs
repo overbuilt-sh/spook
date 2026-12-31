@@ -3088,7 +3088,7 @@ fn scripts_see_the_functions_of_a_style_sheet() {
         log,
         "true true --f <length> | auto\n\
          [{\"name\":\"--a\",\"type\":\"<length>\",\"defaultValue\":\"1px\"},{\"name\":\"--b\",\"type\":\"*\"}]\n\
-         true true --x,result\ntrue 3\n4 2 --x: 1; result: 4;\n--z: 1; result: 6;\n3 7\nSyntaxError"
+         true true --x,result\ntrue 3\n4 2 --x: 1; result: 4;\n--z: 1; result: 6;\n3 7\nHierarchyRequestError"
     );
 }
 

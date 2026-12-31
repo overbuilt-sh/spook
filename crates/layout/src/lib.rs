@@ -229,6 +229,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         added: Default::default(),
         fills: Default::default(),
         placed: Default::default(),
+        reached: Cell::new(u32::MAX),
         root_font_size: root.style.font_size,
         stretch: Default::default(),
         shares_glyphs: Default::default(),
