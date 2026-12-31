@@ -35,6 +35,18 @@ impl View {
         self.motion.next_frame(&|animation| self.watch(animation))
     }
 
+    /// The same if nobody sees the page, here and in the documents inside.
+    pub fn next_unseen_step(&self) -> Option<Instant> {
+        let watch = |animation: &Animation| {
+            // This notes what waits for a jump.
+            self.watch(animation);
+            Watch::Until(f64::INFINITY)
+        };
+        let inside: Vec<Instant> =
+            self.children().iter().filter_map(|child| child.next_unseen_step()).collect();
+        inside.into_iter().chain(self.motion.next_frame(&watch)).min()
+    }
+
     fn watch(&self, animation: &Animation) -> Watch {
         let is_played = self.motion.is_played.get().is_some();
         if is_played
