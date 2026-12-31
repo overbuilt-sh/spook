@@ -204,6 +204,14 @@ impl Context {
         self.attributes.prepare(&mut self.surface());
     }
 
+    /// Does something with a path that was given, or else with that of the context.
+    fn with_path<T>(&self, given: Option<Outline>, f: impl FnOnce(&Outline) -> T) -> T {
+        match given {
+            Some(path) => f(&path),
+            None => f(&self.path.borrow()),
+        }
+    }
+
     /// Fills a path in the way of `style`.
     fn paint(&self, cx: &Cx, path: &Path, even_odd: bool, style: &Style) {
         let ink = style.ink(self.attributes.space);
@@ -459,22 +467,21 @@ fn set_style(cx: &mut Cx, set: fn(&mut Settings, Style)) -> JsResult {
     })
 }
 
-/// A `Path2D` given first, or the context's own path, and the argument after it.
-fn path_argument(cx: &mut Cx) -> JsResult<(Outline, usize)> {
+/// A `Path2D` given first, and the argument after it. Without one, it is about the context's own path.
+fn path_argument(cx: &mut Cx) -> JsResult<(Option<Outline>, usize)> {
     let context = cx.state::<Context>()?;
     if let Some(path) = cx.state_of::<Path2D>(cx.arg(0)) {
         let transform = context.settings.borrow().transform;
-        return Ok((path.0.borrow().transformed(transform), 1));
+        return Ok((Some(path.0.borrow().transformed(transform)), 1));
     }
     if cx.arg(0).is_object() {
         return cx.type_error("The argument is not a Path2D");
     }
-    let path = context.path.borrow().clone();
-    Ok((path, 0))
+    Ok((None, 0))
 }
 
 /// A path and whether its fill rule is `evenodd`.
-fn path_and_rule(cx: &mut Cx, skip: usize) -> JsResult<(Outline, bool)> {
+fn path_and_rule(cx: &mut Cx, skip: usize) -> JsResult<(Option<Outline>, bool)> {
     let (path, next) = path_argument(cx)?;
     match cx.string_or(next + skip, "nonzero")?.as_str() {
         "nonzero" => Ok((path, false)),
@@ -544,12 +551,12 @@ fn clear_rect(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-fn is_point_in(cx: &mut Cx, path: &Outline, at: Point, even_odd: bool, stroke: bool) -> JsResult {
+fn is_point_in(cx: &mut Cx, path: Option<Outline>, at: Point, even_odd: bool, stroke: bool) -> JsResult {
     let context = cx.state::<Context>()?;
-    let path = match stroke {
+    let path = context.with_path(path, |path| match stroke {
         true => context.settings.borrow().outline(path),
         false => surface::filled(&path.commands),
-    };
+    });
     let at = at.map(|n| n as f32);
     Ok(path.is_some_and(|path| surface::contains(&path, even_odd, at)).into())
 }
@@ -1247,18 +1254,20 @@ const MEMBERS: &[Member] = &[
     }),
     Method("fill", 0, |cx| {
         let (path, even_odd) = path_and_rule(cx, 0)?;
-        cx.state::<Context>()?.fill(cx, &path, even_odd);
+        let context = cx.state::<Context>()?;
+        context.with_path(path, |path| context.fill(cx, path, even_odd));
         Ok(Value::Undefined)
     }),
     Method("stroke", 0, |cx| {
         let (path, _) = path_argument(cx)?;
-        cx.state::<Context>()?.stroke(cx, &path);
+        let context = cx.state::<Context>()?;
+        context.with_path(path, |path| context.stroke(cx, path));
         Ok(Value::Undefined)
     }),
     Method("clip", 0, |cx| {
         let (path, even_odd) = path_and_rule(cx, 0)?;
         let context = cx.state::<Context>()?;
-        let path = surface::filled(&path.commands);
+        let path = context.with_path(path, |path| surface::filled(&path.commands));
         let around = context.settings.borrow().clip.clone();
         let clip = Clip::new(&context.surface(), path.as_ref(), even_odd, around.as_ref());
         settings(cx, |s| s.clip = clip)
@@ -1267,12 +1276,12 @@ const MEMBERS: &[Member] = &[
         let (path, even_odd) = path_and_rule(cx, 2)?;
         let skip = usize::from(cx.arg(0).is_object());
         let at = point_argument(cx, skip)?;
-        is_point_in(cx, &path, at, even_odd, false)
+        is_point_in(cx, path, at, even_odd, false)
     }),
     Method("isPointInStroke", 2, |cx| {
         let (path, skip) = path_argument(cx)?;
         let at = point_argument(cx, skip)?;
-        is_point_in(cx, &path, at, false, true)
+        is_point_in(cx, path, at, false, true)
     }),
     // Lines.
     Attr(

@@ -544,6 +544,30 @@ fn canvas_filters_change_shapes_and_their_shadows() {
 }
 
 #[test]
+fn canvas_paths_are_used_as_they_are() {
+    let mut page = Page::new("<canvas id=c width=40 height=40></canvas>", &[]);
+    page.run(
+        "const g = c.getContext('2d'), at = (x, y) => g.getImageData(x, y, 1, 1).data[3];
+         g.rect(0, 0, 10, 10); g.fill(); g.rect(20, 0, 10, 10); g.fill();",
+    );
+    assert_eq!(
+        page.eval("[at(5, 5), at(25, 5), at(15, 5), g.isPointInPath(25, 5), g.isPointInStroke(20, 5)]"),
+        "255,255,0,true,true"
+    );
+    // One that is given leaves the other alone, and has the transform.
+    page.run("const p = new Path2D(); p.rect(0, 0, 5, 5); g.translate(0, 20); g.fill(p); g.resetTransform()");
+    assert_eq!(
+        page.eval(
+            "[at(2, 22), at(7, 22), g.isPointInPath(2, 22), g.isPointInPath(p, 2, 2), g.isPointInPath(5, 5)]"
+        ),
+        "255,0,false,true,true"
+    );
+    // Arguments are read first, even if that changes the path.
+    page.run("g.fill({ toString() { g.beginPath(); g.rect(30, 30, 5, 5); return 'nonzero' } }.toString())");
+    assert_eq!(page.eval("[at(32, 32), g.isPointInPath(32, 32)]"), "255,true");
+}
+
+#[test]
 fn canvas_colors_keep_their_space() {
     let mut page = Page::new("<canvas id=c width=2 height=2></canvas>", &[]);
     page.run(

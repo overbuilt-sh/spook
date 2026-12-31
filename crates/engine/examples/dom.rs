@@ -1,7 +1,7 @@
 //! `cargo run --release -p spook-engine --example dom -- [part of a name...]`
 //!
 //! Times what scripts do with elements, each the best and the median of many
-//! runs, in milliseconds. Nothing is laid out or drawn.
+//! runs, in milliseconds. Nothing is laid out, and only canvases are drawn on.
 
 use spook_engine::Page;
 
@@ -23,6 +23,15 @@ const PROGRAMS: &[(&str, &str, &str, &str)] = &[
         "list.innerHTML = '<li class=row><div class=view><input class=toggle><label>Text</label> <b>x</b></div></li>'.repeat(1000);
          list.children[500].classList.add('chosen');",
         "for (let i = 0; i < 100; i++) sum += list.querySelectorAll('.chosen').length + list.querySelectorAll('select').length",
+    ),
+    (
+        "circles",
+        "<canvas id=board width=800 height=400></canvas>",
+        // Points in a chart, and a line through them.
+        "globalThis.g = board.getContext('2d')",
+        "g.clearRect(0, 0, 800, 400);
+         for (let i = 0; i < 5000; i++) { g.beginPath(); g.arc(i % 797, i * 7 % 397, 3, 0, 7); g.fill() }
+         g.beginPath(); for (let i = 0; i < 5000; i++) g.lineTo(i / 7, i * 7 % 397); g.fill()",
     ),
     (
         "classes",
