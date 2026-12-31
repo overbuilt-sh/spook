@@ -6,8 +6,8 @@ use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
-    DeclarationText, current_name, declaration_texts, find_sided, is_property, part_names,
-    remove_declaration, value_text, write_declarations,
+    DeclarationText, current_name, declaration_texts, find_sided, function_value_text, is_property,
+    part_names, remove_declaration, value_text, write_declarations,
 };
 use spook_dom::NodeId;
 use spook_js::{FastMap, Flags, HostClass, JsResult, JsString, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -52,8 +52,14 @@ pub fn inline_style(cx: &mut Cx) -> JsResult {
 /// `style` of a rule
 pub fn rule_style(cx: &mut Cx) -> JsResult {
     let rule = cx.this;
-    let is_try = cx.state::<RuleObject>()?.is_position_try();
-    let class = if is_try { "CSSPositionTryDescriptors" } else { "CSSStyleDeclaration" };
+    let state = cx.state::<RuleObject>()?;
+    let class = if state.is_position_try() {
+        "CSSPositionTryDescriptors"
+    } else if state.is_function() {
+        "CSSFunctionDescriptors"
+    } else {
+        "CSSStyleDeclaration"
+    };
     cx.cached("style", |cx| cx.create(class, Declaration::new(rule, None)))
 }
 
@@ -484,7 +490,14 @@ impl Declaration {
         if value.trim().is_empty() && !(name.starts_with("--") && !value.is_empty()) {
             remove_declaration(&mut list, name);
         } else {
-            let Some(value) = value_text(name, value) else { return Ok(()) };
+            let is_function = cx.state_of::<RuleObject>(self.element).is_some_and(|rule| rule.is_function());
+            let value = match is_function {
+                // Nothing in there can be important.
+                true if important => None,
+                true => function_value_text(name, value),
+                false => value_text(name, value),
+            };
+            let Some(value) = value else { return Ok(()) };
             DeclarationText { name: name.to_owned(), value, important }.set_in(&mut list);
         }
         if *list != *old {
@@ -544,6 +557,23 @@ pub const POSITION_TRY_DESCRIPTORS: Interface = interface("CSSPositionTryDescrip
     .extends("CSSStyleDeclaration")
     .class(|| Rc::<Properties>::default());
 
+/// <https://drafts.csswg.org/css-mixins-1/#cssfunctiondescriptors>
+pub const FUNCTION_DESCRIPTORS: Interface = interface("CSSFunctionDescriptors")
+    .extends("CSSStyleDeclaration")
+    .class(|| Rc::<Properties>::default())
+    .members(&[Attr(
+        "result",
+        |cx| {
+            let value = cx.state::<Declaration>()?.value(cx, "result");
+            cx.new_string(&value)
+        },
+        |cx| {
+            let text = cx.string_not_null(0)?;
+            cx.state::<Declaration>()?.set(cx, "result", &text, false)?;
+            Ok(Value::Undefined)
+        },
+    )]);
+
 pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
     .aliases(&["CSSStyleProperties"])
     .class(|| Rc::<Properties>::default())
@@ -564,7 +594,11 @@ pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
                 if state.computed.is_some() {
                     return cx.throw("NoModificationAllowedError", "Computed styles cannot be changed");
                 }
-                state.write(cx, &declaration_texts(&text));
+                let list = match cx.state_of::<RuleObject>(state.element) {
+                    Some(rule) => rule.read(&text),
+                    None => declaration_texts(&text),
+                };
+                state.write(cx, &list);
                 Ok(Value::Undefined)
             },
         ),

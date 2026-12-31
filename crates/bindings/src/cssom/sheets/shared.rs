@@ -1,8 +1,8 @@
 //! What scripts and the engine share.
 
 use spook_css::{
-    DeclarationText, PAGED, RuleKind, RuleText, SCOPED, Stylesheet, namespace_rules, parse_stylesheet_at,
-    rule_texts, write_rule,
+    DeclarationText, IN_FUNCTION, PAGED, RuleKind, RuleText, SCOPED, Stylesheet, namespace_rules,
+    parse_stylesheet_at, rule_texts, write_rule,
 };
 use spook_dom::NodeId;
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -52,6 +52,7 @@ impl Rule {
                 RuleKind::Style => return Some(rule.prelude.borrow().clone()),
                 RuleKind::Scope => return Some(SCOPED.to_owned()),
                 RuleKind::Page => return Some(PAGED.to_owned()),
+                RuleKind::Function => return Some(IN_FUNCTION.to_owned()),
                 _ => around = rule.parent(),
             }
         }

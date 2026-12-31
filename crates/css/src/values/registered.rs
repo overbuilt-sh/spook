@@ -273,6 +273,14 @@ impl Syntax {
         }
     }
 
+    /// As it is written.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Any => "*".to_owned(),
+            Self::One(all) => all.iter().map(Component::text).collect::<Vec<_>>().join(" | "),
+        }
+    }
+
     /// Whether addresses are fine here.
     pub fn has_addresses(&self) -> bool {
         match self {
@@ -283,6 +291,19 @@ impl Syntax {
 }
 
 impl Component {
+    fn text(&self) -> String {
+        let mut text = match (&self.kind, KINDS.iter().find(|(_, kind)| *kind == self.kind)) {
+            (Kind::Word(word), _) => write_tokens(&[Token::Ident(word.to_string())]),
+            (_, name) => format!("<{}>", name.map_or("", |(name, _)| *name)),
+        };
+        text.push_str(match self.list {
+            Some(Separator::Space) => "+",
+            Some(Separator::Comma) => "#",
+            None => "",
+        });
+        text
+    }
+
     pub fn parse(cursor: &mut Cursor) -> Option<Self> {
         let kind = match cursor.next()? {
             Token::Delim('<') => {
