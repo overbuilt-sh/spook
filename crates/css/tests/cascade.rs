@@ -3049,3 +3049,23 @@ fn columns_break_where_old_names_say() {
     is("-webkit-column-break-after: avoid", "break-after", "avoid");
     is("-webkit-column-break-inside: always", "break-inside", "auto");
 }
+
+#[test]
+fn values_with_a_prefix_are_the_same_as_others() {
+    for (name, old, new) in [
+        ("width", "-webkit-min-content", "min-content"),
+        ("max-width", "-webkit-max-content", "max-content"),
+        ("cursor", "-webkit-grab", "grab"),
+        ("cursor", "url(a.png), -webkit-zoom-in", "url(a.png), zoom-in"),
+        ("unicode-bidi", "-webkit-isolate", "isolate"),
+        ("unicode-bidi", "-webkit-plaintext", "plaintext"),
+    ] {
+        let of = |value: &str| style_of(&format!("p {{ {name}: {value} }}"), "<p id=t>").value_text(name);
+        assert_eq!(of(old), of(new), "{name}: {old}");
+        assert_ne!(of(old), of("unset"), "{name}: {old}");
+    }
+    let css =
+        "div { direction: rtl; text-align: start } p { direction: ltr; text-align: -webkit-match-parent }";
+    let style = style_of(css, "<div><p id=t></div>");
+    assert_eq!(style.value_text("text-align").as_deref(), Some("right"));
+}

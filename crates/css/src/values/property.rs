@@ -1868,6 +1868,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("bidi-override", Value::UnicodeBidi(UnicodeBidi::Override)),
                 ("isolate-override", Value::UnicodeBidi(UnicodeBidi::IsolateOverride)),
                 ("plaintext", Value::UnicodeBidi(UnicodeBidi::Plaintext)),
+                ("-webkit-isolate", Value::UnicodeBidi(UnicodeBidi::Isolate)),
+                ("-webkit-isolate-override", Value::UnicodeBidi(UnicodeBidi::IsolateOverride)),
+                ("-webkit-plaintext", Value::UnicodeBidi(UnicodeBidi::Plaintext)),
             ],
         )?,
         Longhand::TextAlignLast => keyword(
@@ -1891,6 +1894,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("justify", Value::TextAlign(TextAlign::Justify)),
                 ("justify-all", Value::TextAlign(TextAlign::JustifyAll)),
                 ("match-parent", Value::MatchParent),
+                ("-webkit-match-parent", Value::MatchParent),
                 // For headings of tables: the center, unless something around them says otherwise.
                 ("-internal-center", Value::Auto),
                 ("center", Value::TextAlign(TextAlign::Center)),
@@ -2052,6 +2056,8 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
             ("-webkit-fill-available", Value::Stretch),
             ("-moz-available", Value::Stretch),
             ("-webkit-fit-content", Value::FitContent),
+            ("-webkit-min-content", Value::MinContent),
+            ("-webkit-max-content", Value::MaxContent),
             ("-moz-fit-content", Value::FitContent),
         ],
     )
@@ -3007,7 +3013,14 @@ fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
     let mut pictures = Vec::new();
     loop {
         cursor.skip_whitespace();
-        if let Some(word) = keyword(cursor, &MouseCursor::NAMES) {
+        // These had a prefix before others knew them, and still do for Safari.
+        let old = [
+            ("-webkit-grab", MouseCursor::Grab),
+            ("-webkit-grabbing", MouseCursor::Grabbing),
+            ("-webkit-zoom-in", MouseCursor::ZoomIn),
+            ("-webkit-zoom-out", MouseCursor::ZoomOut),
+        ];
+        if let Some(word) = keyword(cursor, &MouseCursor::NAMES).or_else(|| keyword(cursor, &old)) {
             return Some(Value::Cursor(word, (!pictures.is_empty()).then(|| pictures.into())));
         }
         let picture = image::image(cursor)?;
