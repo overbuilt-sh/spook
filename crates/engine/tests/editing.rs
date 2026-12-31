@@ -3984,6 +3984,24 @@ fn cancelling_composition_start_changes_nothing_in_editors() {
 }
 
 #[test]
+fn deleting_beside_an_object_goes_into_the_text_it_shows() {
+    let mut page = load("<div id=q contenteditable></div>");
+    let mut after = |html: &str, node: &str, at: u32, command: &str| {
+        let script = format!(
+            "q.innerHTML = '{html}'; q.focus(); getSelection().collapse({node}, {at});
+             document.execCommand('{command}'); q.innerHTML"
+        );
+        run(&mut page, &script)
+    };
+    let before = "<object>abc</object>def";
+    assert_eq!(after(before, "q.lastChild", 0, "delete"), "<object>ab</object>def");
+    let behind = "abc<object>def</object>";
+    assert_eq!(after(behind, "q.firstChild", 3, "forwardDelete"), "abc<object>ef</object>");
+    // One that shows something else goes as a whole.
+    assert_eq!(after("<object data=x.png>abc</object>def", "q.lastChild", 0, "delete"), "def");
+}
+
+#[test]
 fn composition_does_not_reinstall_marked_text_after_script_replacement() {
     let mut page = load("<input id=q value=draft>");
     run(&mut page, "q.focus(); q.select(); q.onbeforeinput = () => q.type = 'password'");

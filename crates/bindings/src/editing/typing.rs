@@ -149,7 +149,9 @@ fn initial_caret(cx: &Cx, host: NodeId) -> Option<Point> {
             }
             // A button can have an editable label. A textarea's child text
             // is its default value and is never part of the surrounding line.
-            let object = super::nodes::OBJECTS.contains(&element.name.as_str()) && !element.is_html("button");
+            let object = super::nodes::OBJECTS.contains(&element.name.as_str())
+                && !element.is_html("button")
+                && !super::nodes::shows_fallback(&tree, node);
             if object || super::VOID.iter().any(|name| element.is_html(name)) {
                 if style.is_none_or(|s| s.visible) {
                     return Some((parent, tree.index_of(node)));
