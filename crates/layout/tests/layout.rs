@@ -876,6 +876,19 @@ fn boxes_across_all_columns_go_below_what_is_before_them() {
     // Only the margins of two in a row collapse.
     let two = "<s style=margin-bottom:20px></s><s id=t style=margin-top:30px></s>";
     assert_eq!(place(two), [[0.0, 40.0, 200.0, 10.0]]);
+    // That is so only if they are in the same box.
+    let two = "<s style=margin-bottom:20px></s><div><s id=t style=margin-top:30px></s></div>";
+    assert_eq!(place(two), [[0.0, 60.0, 200.0, 10.0]]);
+    // What is positioned before it is cut into the columns above, all of it.
+    let tall = |css: &str| {
+        let tall = format!(
+            "<div style=position:relative;height:100px><p id=t style=position:absolute;{css}></p></div>"
+        );
+        place(&format!("{tall}<s></s><p style=height:100px></p>"))
+    };
+    let whole = [[0.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 100.0]];
+    assert_eq!(tall("top:0;width:50px;height:200px"), whole);
+    assert_eq!(tall("top:100px;width:50px;height:100px"), whole[1..]);
     // The first one takes nothing from the height of the box around it.
     let two =
         "<div style=height:80px><s style=margin-bottom:20px></s></div><s id=t style=margin-top:20px></s>";
