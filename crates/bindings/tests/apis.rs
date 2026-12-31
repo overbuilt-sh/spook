@@ -1533,6 +1533,40 @@ fn pointer_events_tell_all_about_the_pointer() {
 }
 
 #[test]
+fn the_mouse_enters_what_captures_it() {
+    let mut page = Page::new("<body><p id=a>x</p><p id=b>y</p>", &[]);
+    page.run(
+        "const log = [], told = () => log.splice(0).join(' '), all = ['gotpointercapture', 'lostpointercapture'];
+        for (const type of [...all, 'pointerover', 'pointerout', 'pointermove', 'pointerup'])
+            document.addEventListener(type, e => log.push(type.slice(0, 11) + ':' + (e.target.id || 'document')));
+        a.onpointerdown = e => b.setPointerCapture(e.pointerId)",
+    );
+    let world = page.world.clone();
+    let node = page.world.document.borrow().element_by_id(page.world.document.borrow().root(), "a");
+    page.host.under_mouse.set(node);
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+    page.eval("told()");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "pointerout:a pointerover:b gotpointerc:b pointermove:b");
+    // What wants it again once it is lost has to wait for the next press.
+    page.run("b.releasePointerCapture(1); b.onlostpointercapture = () => b.setPointerCapture(1)");
+    input::mouse_released(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "lostpointer:b pointerout:b pointerover:a pointerup:a");
+    assert_eq!(page.eval("b.hasPointerCapture(1)"), "false");
+
+    // One that goes as soon as it has the mouse loses it before anything else.
+    page.run("b.ongotpointercapture = () => b.remove()");
+    input::mouse_pressed(&mut page.vm, &world, at(2.0), None);
+    input::mouse_moved(&mut page.vm, &world, at(3.0));
+    assert_eq!(
+        page.eval("told()"),
+        "pointerout:a pointerover:b gotpointerc:b lostpointer:document pointerover:a pointermove:a"
+    );
+}
+
+#[test]
 fn files_are_read() {
     let source =
         "const said = [], blob = new Blob(['h\\u00e9'], { type: 'text/plain' }), r = new FileReader();

@@ -241,9 +241,11 @@ fn modifier_fields(modifiers: Modifiers) -> [(&'static str, Value); 4] {
 /// pressed, a window inside of the page or the page itself also hears of it when
 /// it moves out of them.
 fn target_of(cx: &mut Cx, mouse: Mouse) -> Option<NodeId> {
-    if let Some(node) = capture::settle(cx, mouse) {
-        return Some(node);
-    }
+    let captured = capture::settle(cx, mouse);
+    captured.or_else(|| free_target(cx, mouse))
+}
+
+fn free_target(cx: &Cx, mouse: Mouse) -> Option<NodeId> {
     let under = cx.world.embedder.target_at(mouse.x, mouse.y);
     let input = &cx.world.input;
     let Some(document) = input.capture.document.get().filter(|_| input.is_pressed()) else { return under };
@@ -385,7 +387,7 @@ fn still(cx: &Cx, target: NodeId) -> Option<NodeId> {
 }
 
 /// Finds what is under the mouse now, and tells what it left and entered.
-fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
+pub(super) fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     let now = cx.world.document.borrow().interaction();
     let old = now.hovered;
     if old == new && cx.world.input.entered.get().is_none() {
@@ -443,13 +445,11 @@ pub fn relative_motion(vm: &mut Vm, world: &Rc<World>, delta: (f64, f64), modifi
     });
 }
 
-fn button_target(cx: &mut Cx, mouse: Mouse) -> (Option<NodeId>, Mouse) {
+/// What has locked the pointer, and where that was.
+fn locked_target(cx: &Cx, mouse: Mouse) -> Option<(NodeId, Mouse)> {
     let pointer = cx.world.input.pointer.get();
-    if let Some(target) = pointer.target() {
-        let (x, y) = pointer.position().unwrap_or_default();
-        return (Some(target), Mouse { x, y, ..mouse });
-    }
-    (target_of(cx, mouse), mouse)
+    let (x, y) = pointer.position().unwrap_or_default();
+    pointer.target().map(|target| (target, Mouse { x, y, ..mouse }))
 }
 
 /// Hover may need updating after a redraw even with a stationary pointer.
@@ -516,8 +516,12 @@ fn is_on_default_summary(cx: &Cx, target: NodeId, mouse: Mouse) -> bool {
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
-        let (target, mouse) = button_target(cx, mouse);
-        if input.pointer.get().target().is_none() {
+        let locked = locked_target(cx, mouse);
+        let (target, mouse) = match locked {
+            Some((target, mouse)) => (Some(target), mouse),
+            None => (target_of(cx, mouse), mouse),
+        };
+        if locked.is_none() {
             hover(cx, mouse, target);
         }
         input.pointer.get().update(&cx.world, mouse);
@@ -926,7 +930,12 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         let input = &cx.world.clone().input;
         let captured = capture::settle(cx, mouse);
         let under = cx.world.embedder.target_at(mouse.x, mouse.y);
-        let (target, mouse) = button_target(cx, mouse);
+        let locked = locked_target(cx, mouse);
+        // Whatever wants the mouse since then does not get it anymore.
+        let (target, mouse) = match locked {
+            Some((target, mouse)) => (Some(target), mouse),
+            None => (captured.or_else(|| free_target(cx, mouse)), mouse),
+        };
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
         if mouse.button == 0 {
             input.selecting.set(None);
@@ -944,7 +953,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         });
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
-        if input.pointer.get().target().is_none() {
+        if locked.is_none() {
             // Listeners may have changed what is there since the mouse was pressed.
             hover(cx, mouse, target);
         }
