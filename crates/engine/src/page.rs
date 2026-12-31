@@ -28,7 +28,7 @@ use crate::scroll::Gesture;
 use crate::services::Services;
 use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
-use crate::view::{FirstLook, Frame, Message, Setup, View, background};
+use crate::view::{FirstLook, Frame, Message, Setup, View, background, leads_somewhere};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
@@ -1532,7 +1532,7 @@ impl Page {
 
     /// The target of the link at a point.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<Url> {
-        let href = self.around(x, y, |e| e.link().filter(|_| e.name == "a").map(str::to_owned))?;
+        let href = self.around(x, y, |e| e.link().filter(|_| leads_somewhere(e)).map(str::to_owned))?;
         let view = self.shown.view.view_at(x, y).0;
         if let Some(scripts) = &self.shown.scripts {
             return scripts.world.resolve(view.root, &href);
@@ -1604,7 +1604,7 @@ impl Page {
             let document = self.shown.view.document.borrow();
             let Some(hovered) = document.interaction().hovered else { return };
             let mut around = std::iter::once(hovered).chain(document.ancestors(hovered));
-            around.find(|n| document.element(*n).is_some_and(|e| e.name == "a" && e.link().is_some()))
+            around.find(|n| document.element(*n).is_some_and(leads_somewhere))
         };
         if let (Some(link), Some(Scripts { vm, world })) = (link, &mut self.shown.scripts) {
             world.clone().task(vm, |cx| speculation::consider(cx, link, is_pressed));
@@ -1710,7 +1710,7 @@ impl Page {
     /// near an edge. The nearer, the faster.
     fn steps_at_edges(&self, at: [f32; 2]) -> Vec<(Rc<View>, Option<NodeId>, usize, f32)> {
         let (inside, x, y) = self.shown.view.view_at(at[0], at[1]);
-        let node = inside.hit(x, y);
+        let node = inside.hit_box(x, y);
         let step = |(axis, sign): (usize, f32)| {
             let (view, target) = inside.find_scroller(node, axis, sign)?;
             let (_, seen, ..) = view.scrolled_area(target)?;
@@ -1744,7 +1744,7 @@ impl Page {
             return;
         }
         let (inside, left, top) = self.shown.view.view_at(x, y);
-        let pressed = inside.hit(left, top);
+        let pressed = inside.hit_box(left, top);
         self.pressed_at = Some((inside, pressed));
         let offset = self.text_at(x, y);
         if button == 0 {

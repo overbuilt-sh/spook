@@ -1,6 +1,6 @@
 //! What the mouse can hit has to be what is drawn.
 
-use spook_engine::Page;
+use spook_engine::{MouseCursor, Page, Url};
 
 const SIZE: [u32; 2] = [200, 160];
 
@@ -509,4 +509,47 @@ fn the_table_is_between_its_cells() {
     let table = "<style>table { border-spacing: 20px; pointer-events: auto } td { width: 40px; height: 30px; padding: 0 }
         tr { background: blue }</style><table id=t><tr id=r><td id=a><td id=b></table>";
     assert_eq!(found_at(table, "[[30, 30], [70, 30], [90, 30]]"), "a t body html|t body html|b t body html");
+}
+
+#[test]
+fn areas_are_above_their_image() {
+    let image = "<img id=i usemap='x#m' style='display: block; padding: 10px' width=100 height=100
+        src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>\">";
+    let map = "<map id=m><area id=a coords='30,2,2,30'><area id=b shape=circle coords='30,30,20'>
+        <area id=c shape=poly coords='60,60,90,60,60,90,1'></map><map name=m><area id=d shape=default></map>";
+    let points = "[[13, 13], [11, 11], [35, 35], [55, 45], [75, 75], [98, 98], [5, 5]]";
+    let found = found_at(&format!("{image}{map}"), points);
+    let expected = "a i|i|a i|b i|c i|i|i".split('|').map(|names| format!("{names} body html"));
+    assert_eq!(found, expected.collect::<Vec<_>>().join("|"));
+    // Sizes are those of the page, before it is zoomed.
+    let zoomed = format!("<div style='zoom: 2'>{image}{map}</div>").replace("; padding: 10px", "");
+    assert_eq!(found_at(&zoomed, "[[50, 50], [70, 10]]"), "a i div body html|i div body html");
+}
+
+#[test]
+fn areas_have_what_the_mouse_does() {
+    let mut page = Page::new(SIZE[0] as f32, SIZE[1] as f32);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #b { cursor: help }</style><map name=m>
+         <area id=a shape=rect coords=0,0,50,50 href=#there><area id=b shape=rect coords=50,0,100,50></map>
+         <img id=i usemap=#m width=100 height=100 style='display: block'
+         src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>\">
+         <script>var log = [];
+         for (const kind of ['mouseover', 'click'])
+             document.addEventListener(kind, e => log.push(kind + ' ' + e.target.id));</script>",
+        Some(Url::parse("https://example.com/").unwrap()),
+    );
+    page.wait();
+    page.mouse_moved(10.0, 10.0, Default::default());
+    assert_eq!(page.evaluate("document.querySelector('area:hover').id").unwrap(), "a");
+    assert_eq!(page.cursor_at(10.0, 10.0), MouseCursor::Pointer);
+    assert_eq!(page.cursor_at(60.0, 10.0), MouseCursor::Help);
+    assert_eq!(page.link_at(10.0, 10.0).unwrap().as_str(), "https://example.com/#there");
+    assert!(page.link_at(60.0, 10.0).is_none());
+    assert!(page.context_at(10.0, 10.0).picture.is_some());
+    page.click(10.0, 10.0);
+    page.mouse_moved(10.0, 80.0, Default::default());
+    page.wait();
+    assert_eq!(page.evaluate("log + ''").unwrap(), "mouseover a,click a,mouseover i");
+    assert_eq!(page.evaluate("location.hash").unwrap(), "#there");
 }

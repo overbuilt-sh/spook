@@ -65,7 +65,7 @@ use spook_css::{
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
     join_sides, media_matches, side_names,
 };
-use spook_dom::{Document, Interaction, Namespace, NodeId};
+use spook_dom::{Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
@@ -1977,9 +1977,29 @@ impl View {
         }
     }
 
-    /// The topmost element at a point of the viewport that has a box there.
+    /// The topmost element at a point of the viewport. This can be a part of an
+    /// image, which has no box.
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
+        let (node, point) = self.hit_in(x, y)?;
+        self.area_at(node, point).or(Some(node))
+    }
+
+    /// The topmost element at a point of the viewport that has a box there.
+    pub fn hit_box(&self, x: f32, y: f32) -> Option<NodeId> {
         self.hit_in(x, y).map(|(node, _)| node)
+    }
+
+    /// The `<area>` at a point in the box of an image.
+    fn area_at(&self, image: NodeId, [x, y]: [f32; 2]) -> Option<NodeId> {
+        self.document.borrow().map_of(image)?;
+        let place = self.laid().place(&self.document.borrow(), image)?;
+        let style = self.styles.borrow().map().get(&image).cloned()?;
+        let ([left, top], size) = content_box(&place, &style);
+        let zoom = f64::from(style.whole_zoom());
+        let point = [x - left, y - top].map(|length| f64::from(length) / zoom);
+        let size = size.map(|length| f64::from(length) / zoom);
+        let document = self.document.borrow();
+        document.area_at(image, point, size).filter(|area| !document.is_inert(*area))
     }
 
     /// The same, and where the point is in that box, before any transforms.
@@ -1995,14 +2015,14 @@ impl View {
     /// boxes in a row, like those of its text, counts once for these.
     fn hit_all(&self, x: f32, y: f32) -> Vec<NodeId> {
         let all = RefCell::new(Vec::new());
-        self.find_at(x, y, |(node, ..)| {
-            let mut all = all.borrow_mut();
-            if all.last() != Some(&node) {
-                all.push(node);
-            }
+        self.find_at(x, y, |(node, point, _)| {
+            all.borrow_mut().push((node, point));
             None::<()>
         });
-        all.into_inner()
+        let with_area = |(node, point)| self.area_at(node, point).into_iter().chain([node]);
+        let mut all: Vec<_> = all.into_inner().into_iter().flat_map(with_area).collect();
+        all.dedup();
+        all
     }
 
     /// Goes through what is at a point, from the top down, until something is
@@ -2127,7 +2147,7 @@ impl View {
         let is_link = || {
             std::iter::once(node)
                 .chain(document.ancestors(node))
-                .any(|n| document.element(n).is_some_and(|e| e.name == "a" && e.link().is_some()))
+                .any(|n| document.element(n).is_some_and(leads_somewhere))
         };
         match cursor {
             MouseCursor::Auto if is_link() => MouseCursor::Pointer,
@@ -3368,6 +3388,11 @@ impl View {
         }
         out + rest
     }
+}
+
+/// Whether an element is a link, as all of HTML and SVG have them.
+pub(crate) fn leads_somewhere(element: &Element) -> bool {
+    (element.name == "a" || element.is_html("area")) && element.link().is_some()
 }
 
 /// The corner of the content box of an element in its border box, and its size.

@@ -891,7 +891,7 @@ fn start_selecting(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32) {
         if any(&is_control) {
             return;
         }
-        let is_link = |e: &Element| e.name == "a" && e.attr("href").is_some();
+        let is_link = |e: &Element| (e.name == "a" || e.is_html("area")) && e.attr("href").is_some();
         let is_dragged = |e: &Element| {
             e.is_html("img")
                 || e.is_html("canvas")
