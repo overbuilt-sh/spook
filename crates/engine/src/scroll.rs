@@ -1161,7 +1161,14 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
         }
         // There is still a margin and the padding after what is in the flow.
         let margin = style.margin.map(|margin| margin.resolve(port.width).unwrap_or(0.0));
-        let [left, top, right, bottom] = bounds(child.rect.translate(rect.x, rect.y));
+        // It leaves its room where it was before it moved.
+        let height = (style.position == Position::Relative)
+            .then(|| (!fragment.style.height.is_automatic()).then(|| fragment.content_area()[3]));
+        let [right, down] = height.map_or([0.0; 2], |height| {
+            spook_layout::relative_offset(style, fragment.content_area()[2], height, fragment.style.rtl)
+        });
+        let place = child.rect.translate(rect.x - right, rect.y - down);
+        let [left, top, right, bottom] = bounds(place);
         // Where blocks end is known already, as their margins can collapse.
         if !is_vertical || has_items {
             content[0] = content[0].min(left - margin.left - padding.left);
