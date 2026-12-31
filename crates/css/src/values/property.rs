@@ -1775,7 +1775,8 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             if keyword(&mut cursor, &[("none", ())]).is_none() {
                 loop {
                     if let Some(after) = keyword(&mut cursor, &[("before", false), ("after", true)]) {
-                        if group.after.replace(after).is_some() {
+                        // The side comes first, as in other browsers.
+                        if group.after.replace(after).is_some() || group.mode != MarkerMode::Auto {
                             return None;
                         }
                     } else if group.mode == MarkerMode::Auto {

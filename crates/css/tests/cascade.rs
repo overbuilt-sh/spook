@@ -232,6 +232,16 @@ fn only_shapes_with_an_inside_say_how_to_fill_it() {
 }
 
 #[test]
+fn scroll_markers_have_their_side_in_front_of_their_mode() {
+    for text in ["none", "before", "after links", "before tabs"] {
+        assert_eq!(value_text("scroll-marker-group", text).as_deref(), Some(text));
+    }
+    for wrong in ["links after", "tabs before", "after before", "after links tabs", "after, tabs"] {
+        assert_eq!(value_text("scroll-marker-group", wrong), None, "{wrong}");
+    }
+}
+
+#[test]
 fn explicit_and_animated_initial_positions_compare_equal() {
     let style = |css: &str| style_of(&format!("#t {{ {css} }}"), "<div id=t></div>");
     let initial = style("");
