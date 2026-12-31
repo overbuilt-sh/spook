@@ -406,8 +406,14 @@ pub struct Anchored {
     /// The size of what it was placed in, on the page.
     pub around: [f32; 2],
     /// How much room there is above, right, below and left, if it would go
-    /// somewhere else without that.
+    /// somewhere else or not show without that.
     pub room: Option<[f32; 4]>,
+    /// Whether it does not show without room.
+    pub needs_room: bool,
+    /// The anchor that it does not show without.
+    pub needs: Option<NodeId>,
+    /// Whether it does not show as there is no anchor.
+    pub is_lost: bool,
 }
 
 /// The box that a fragment is a piece of.

@@ -32,6 +32,7 @@ mod find;
 mod first_paint;
 mod geometry;
 mod glide;
+mod hiding;
 mod hits;
 mod images;
 mod insets;

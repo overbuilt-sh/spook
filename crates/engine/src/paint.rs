@@ -218,7 +218,7 @@ pub fn paint(
             .filter(is_body)
             .filter_map(|body| body.node)
             .all(|body| document.children(body).next().is_none());
-    let tops = on_top(document, root);
+    let tops = on_top(document, root, movers);
     let editing = controls::editing(document, root, fonts);
     // Only pages that somebody looks at get painted again.
     let keeps = turning.is_some() && finds.is_none() && paper.is_none();
@@ -337,11 +337,14 @@ const EVERYTHING: Rect = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 
 /// The boxes of the elements on top of the page, in the order to paint them,
 /// each after its backdrop:
 /// <https://drafts.csswg.org/css-position-4/#painting-top-layer>
-fn on_top<'a>(document: &Document, root: &'a Fragment) -> Vec<Placed<'a>> {
+fn on_top<'a>(document: &Document, root: &'a Fragment, movers: &Tree) -> Vec<Placed<'a>> {
     let top_layer = document.top_layer();
     let mut found: Vec<(usize, Placed<'a>)> = Vec::new();
     let mut open = if top_layer.is_empty() { Vec::new() } else { vec![(root, 0.0, 0.0, None)] };
     while let Some((fragment, x, y, mut inside)) = open.pop() {
+        if movers.hides(fragment) {
+            continue;
+        }
         if fragment.painted() == Painted::Layer
             && let Some(at) = top_layer.iter().position(|top| fragment.node == Some(*top))
             // Generated content belongs to the same element.
@@ -670,7 +673,10 @@ impl<'a> Painter<'a, '_> {
     fn layers(&mut self, placed: Placed<'a>, out: &mut Vec<Placed<'a>>) {
         for mut child in self.children(placed) {
             let layer = child.fragment.painted() == Painted::Layer;
-            if layer && self.tops.contains(&std::ptr::from_ref(child.fragment)) {
+            if layer
+                && (self.movers.hides(child.fragment)
+                    || self.tops.contains(&std::ptr::from_ref(child.fragment)))
+            {
                 continue;
             }
             if layer {
