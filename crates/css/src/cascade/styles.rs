@@ -1281,6 +1281,7 @@ impl Styles {
             }
         }
         let kept = (!moved.is_empty()).then(|| self.nearness.part(&moved));
+        let stays: FastSet<NodeId> = moved.iter().copied().collect();
         for change in &changes {
             if let Change::Gone(id) = change {
                 self.forget(*id, &mut gone);
@@ -1298,6 +1299,10 @@ impl Styles {
                     result.children.extend(Self::showers(document, *parent));
                     result.children.extend(slots_of(document, *parent));
                 }
+                // What is back by now starts anew all the same.
+                let below = document.shadow_including_descendants(*child);
+                let has_left = |id: &NodeId| self.map.get(id).is_some() && !stays.contains(id);
+                result.gone.extend(below.into_iter().filter(has_left));
                 gone.extend(self.forget_tree(document, *child));
                 losers.push(*parent);
             }

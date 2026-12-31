@@ -173,4 +173,29 @@ mod tests {
         let there = opacity(&mut page, "t.style.transition = ''; t.className = 'late'");
         assert!(near(there, 0.9), "{there}");
     }
+
+    #[test]
+    fn elements_that_were_put_elsewhere_start_anew() {
+        let mut page = Page::new(100.0, 100.0);
+        let html = "<!doctype html><style>
+            @keyframes k { from { opacity: 0.2 } to { opacity: 0.2 } }
+            #t { transition: opacity 100s -50s linear; opacity: 0.4 }
+            #a { animation: k 100s paused }
+            </style><div id=x><p id=t></p><p id=a></p></div><div id=y></div><script></script>";
+        page.load_html(html, None);
+        page.wait();
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+        opacity(&mut page, "window.first = a.getAnimations()[0]; t.offsetWidth");
+        let half = opacity(&mut page, "t.style.opacity = 0.8");
+        assert!(near(half, 0.6), "{half}");
+        // This is no removal.
+        let kept = opacity(&mut page, "y.moveBefore(t, null); y.moveBefore(a, null)");
+        assert!(near(kept, 0.6), "{kept}");
+        assert_eq!(page.evaluate("a.getAnimations()[0] === first").unwrap(), "true");
+        let moved = opacity(&mut page, "x.append(t, a)");
+        assert!(near(moved, 0.8), "{moved}");
+        let states = "[t.getAnimations().length, a.getAnimations().length, first.playState,
+            a.getAnimations()[0] === first, getComputedStyle(a).opacity].join()";
+        assert_eq!(page.evaluate(states).unwrap(), "0,1,idle,false,0.2");
+    }
 }
