@@ -282,6 +282,8 @@ pub struct Layout<'a> {
     /// Whether percentages look for a height beyond blocks without one, and
     /// whether that is what the blocks to be laid out next get.
     pub quirks: bool,
+    /// Whether only boxes with text make lines higher, as in old documents.
+    pub skips_textless: bool,
     pub borrows: Cell<bool>,
 }
 

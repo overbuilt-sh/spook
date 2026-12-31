@@ -1,6 +1,7 @@
 //! Grids: <https://drafts.csswg.org/css-grid/>
 //!
-//! Known gaps: intrinsic contributions across subgrids and dense lane packing.
+//! Known gaps: intrinsic contributions across subgrids, dense lane packing, and
+//! baselines that columns share with subgrids.
 
 mod areas;
 mod axis;
@@ -353,6 +354,7 @@ impl<'a> Grid<'a> {
         let asks = |item: &Item| {
             let style = &item.node.style;
             style.grid.rows.subgrid.is_some()
+                || style.grid.columns.subgrid.is_some()
                 || style.aspect_ratio.ratio.is_some()
                 || asks_for_height(style)
                 || match item.node.replaced {
@@ -570,7 +572,7 @@ impl Layout<'_> {
                 if item.node.style.grid.columns.subgrid.is_some() {
                     let width = columns.length(&item.place[1]);
                     let axes = [None, Some((&columns, &grid.columns, before[1]))];
-                    if let Some(node) = subgrid::inherit(item, width, axes) {
+                    if let Some(node) = subgrid::inherit(item, width, axes, &Default::default()) {
                         inherited_columns.push((index, node));
                     }
                 }
@@ -594,7 +596,22 @@ impl Layout<'_> {
             .collect();
         let mut made_up = measured.iter().map(|size| size.baseline.is_none());
         grid.skip_cycles(0, &style.grid.auto_rows, |_| made_up.next() == Some(true));
-        let shims = baselines::shims(&grid.items, 0, |index, baseline| {
+        // Items in subgrids share baselines with those around them.
+        let mut nested = Vec::new();
+        for (item, space) in grid.items.iter().zip(&spaces) {
+            if !across && subgrid::has_baselines(item.node) {
+                let span = &item.place[0];
+                let edges = vec![[0.0; 2]; span.len()];
+                self.nested_baselines(item, space, row_gap, (span.start, &edges), &mut nested);
+            }
+        }
+        let mut most: baselines::Reaches = style.grid.shared_baselines.iter().copied().collect();
+        let is_shared = !most.is_empty() || !nested.is_empty();
+        for own in &nested {
+            let most = most.entry(own.group).or_insert(f32::NEG_INFINITY);
+            *most = own.reach.max(*most);
+        }
+        let shims = baselines::shims(&grid.items, 0, &mut most, |index, baseline| {
             let (item, size) = (&grid.items[index], measured[index]);
             let width = columns.length(&item.place[1]);
             baselines::reach_down((baseline, baseline.select(size)), item, style, width, size.height)
@@ -605,6 +622,10 @@ impl Layout<'_> {
             if item.node.style.grid.rows.subgrid.is_some() {
                 self.subgrid_rows(item, space, row_gap, &mut spans, &mut extra, across);
             }
+        }
+        for own in nested {
+            extra.push(own.height + most[&own.group] - own.reach);
+            spans.push(own.span);
         }
         let axis = grid.axis(0, &style.grid.auto_rows, &spans);
         let asked: Vec<_> = spans.iter().map(|span| axis.entries(span)).collect();
@@ -738,7 +759,7 @@ impl Layout<'_> {
                 height: rows.length(&item.place[0]),
             };
             let axes = [Some((&rows, &grid.rows, before[0])), None];
-            let inherited = subgrid::inherit(item, area.width, axes);
+            let inherited = subgrid::inherit(item, area.width, axes, &most);
             let bound = inherited.as_ref().map(|node| Item { node, ..item.clone() });
             let space = match &bound {
                 Some(item) if !item.stretches_across() => self.item_space(item, area.width),
@@ -754,13 +775,14 @@ impl Layout<'_> {
         }
         // Percentages may only have got their final size now, so that is what
         // the items are moved by.
-        let down = baselines::shims(&grid.items, 0, |index, baseline| {
+        let mut most = if is_shared { most } else { Default::default() };
+        let down = baselines::shims(&grid.items, 0, &mut most, |index, baseline| {
             let (area, laid) = &boxes[index];
             let at = if baseline.last { laid.last_baseline } else { laid.first_baseline };
             let height = laid.fragment.rect.height;
             baselines::reach_down((baseline, at), &grid.items[index], style, area.width, height)
         });
-        let across = baselines::shims(&grid.items, 1, |index, baseline| {
+        let across = baselines::shims(&grid.items, 1, &mut Default::default(), |index, baseline| {
             let (area, laid) = &boxes[index];
             let Rect { width, height, .. } = laid.fragment.rect;
             self.reach_across(baseline, &grid.items[index], style, area.width, [width, height])
@@ -903,11 +925,18 @@ impl Layout<'_> {
         rows: Option<&Lanes>,
     ) -> (Axis, Vec<f32>) {
         let before = grid.placement.before;
+        let fixed = if rows.is_none() { grid.fixed_rows(style) } else { None };
+        let rows = rows.or(fixed.as_ref());
         let mut contributions = Vec::new();
         if grid.items.iter().any(|item| item.node.style.grid.columns.subgrid.is_some()) {
             for item in &grid.items {
                 let span = item.place[1].clone();
-                subgrid::contribute(&mut contributions, item.node, span, [0.0; 2], gap, style.rtl);
+                let around = subgrid::Around {
+                    rows: rows.filter(|_| !style.display.is_grid_lanes()),
+                    place: &item.place[0],
+                    fills: item.node.replaced.is_none() && item.stretches_down(),
+                };
+                subgrid::contribute(&mut contributions, item.node, span, [0.0; 2], gap, style.rtl, around);
             }
         }
         let spans: Vec<Range<usize>> = if contributions.is_empty() {
@@ -918,15 +947,17 @@ impl Layout<'_> {
         let axis = grid.axis(1, &style.grid.auto_columns, &spans);
         let spans: Vec<_> = spans.iter().map(|span| axis.entries(span)).collect();
         let known = if let Room::Exactly(size) = room { Some(size) } else { None };
-        let fixed = if rows.is_none() { grid.fixed_rows(style) } else { None };
-        let rows = rows.or(fixed.as_ref()).filter(|_| contributions.is_empty());
+        let rows = rows.filter(|_| contributions.is_empty());
         let demand = |index: usize, demand: Demand| {
             let node = match contributions.get(index) {
                 Some(item) => item.node,
                 None => grid.items[index].node.as_ref(),
             };
             // An item that fills a row of a known height has that height too.
-            let fills = rows.is_some() && node.replaced.is_none() && grid.items[index].stretches_down();
+            let fills = match contributions.get(index) {
+                Some(item) => item.fills,
+                None => rows.is_some() && node.replaced.is_none() && grid.items[index].stretches_down(),
+            };
             match demand {
                 Demand::Min => self.contribution(node, Intrinsic::Min, fills),
                 Demand::Max => self.contribution(node, Intrinsic::Max, fills),
@@ -961,7 +992,10 @@ impl Layout<'_> {
         let stretch = style.flex.justify_content.stretches();
         let inherited = rows.map(|rows| {
             let axes = [Some((rows, &grid.rows, before[0])), None];
-            grid.items.iter().map(|item| subgrid::inherit(item, 0.0, axes)).collect::<Vec<_>>()
+            grid.items
+                .iter()
+                .map(|item| subgrid::inherit(item, 0.0, axes, &Default::default()))
+                .collect::<Vec<_>>()
         });
         let own = |i: usize, kind| {
             if let Some(rows) = rows {
@@ -1018,12 +1052,17 @@ impl Layout<'_> {
                 }
                 return self.within(Some(height), false, || demand(i, kind));
             }
-            demand(i, kind) + contributions.get(i).map_or(0.0, |item| item.extra)
+            let Some(item) = contributions.get(i) else { return demand(i, kind) };
+            item.extra
+                + match item.height {
+                    Some(height) => self.within(Some(height), false, || demand(i, kind)),
+                    None => demand(i, kind),
+                }
         };
         let shims = [Intrinsic::Min, Intrinsic::Max].map(|kind| {
             // What a subgrid adds is not for one item.
             let items = if contributions.is_empty() { &grid.items[..] } else { &[] };
-            baselines::shims(items, 1, |index, baseline| {
+            baselines::shims(items, 1, &mut Default::default(), |index, baseline| {
                 self.natural_reach(baseline, &items[index], style, kind)
             })
         });

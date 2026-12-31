@@ -1337,6 +1337,61 @@ fn subgrid_items_past_the_edge_are_in_the_way_of_others() {
 }
 
 #[test]
+fn columns_know_the_rows_of_subgrids_with_vertical_text() {
+    // Each of the words is on a line of its own, as the rows are that high.
+    let width = |css: &str, html: &str| {
+        let css = format!(
+            "div{{width:min-content}}section{{display:grid;grid-template-columns:subgrid}}\
+             p{{writing-mode:vertical-lr}}{css}"
+        );
+        boxes(&css, &format!("<div id=t>{html}</div>"), "t")[0][2]
+    };
+    let one = "<section><p>aa aa aa</p></section>";
+    let two = "<section><section><p>aa aa aa</p></section></section>";
+    for display in ["grid", "grid-lanes"] {
+        let rows = |rows: &str| format!("div{{display:{display}}}div>section{{{rows}}}");
+        assert_eq!(width(&rows("grid-template-rows:20px"), one), 60.0);
+        assert_eq!(width(&rows("height:80px;grid-template-rows:repeat(4,1fr)"), one), 60.0);
+        assert_eq!(width(&rows("height:60px;grid-template-rows:1fr"), one), 40.0);
+        let inherited = rows("grid-template-rows:30px 20px")
+            + "section section{grid-row:1;grid-template-rows:subgrid;padding-top:10px}";
+        assert_eq!(width(&inherited, two), 60.0);
+    }
+}
+
+#[test]
+fn items_in_subgrids_share_baselines_with_those_outside() {
+    // Without text, a baseline is at the bottom of a box.
+    let place = |css: &str, html: &str| {
+        let css = format!(
+            "div{{display:grid;grid-template-columns:50px 50px;align-items:baseline}}\
+             section{{display:grid;grid-template-rows:subgrid;align-self:stretch;align-items:baseline;padding-top:10px}}\
+             p{{height:30px}}{css}"
+        );
+        ["g", "p", "t"].map(|id| boxes(&css, &format!("<div id=g>{html}</div>"), id)[0])
+    };
+    let one = "<section><p id=p></p></section><i id=t></i>";
+    let [_, p, t] = place("div{grid-template-rows:100px}#t{height:10px}", one);
+    assert_eq!((p[1], t[1]), (10.0, 30.0));
+    // The row has room for both, wherever they move.
+    let [g, p, t] = place("#t{height:60px}#p{margin-bottom:25px}", one);
+    assert_eq!((g[3], p[1], t[1]), (85.0, 30.0, 0.0));
+    let two = "<section><section><p id=p></p></section></section><i id=t></i>";
+    let [g, p, t] = place("section section{padding-top:5px}#t{height:10px}", two);
+    assert_eq!((g[3], p[1], t[1]), (45.0, 15.0, 35.0));
+    // Each row has its own.
+    let rows = "<section><p></p><p id=p></p></section><i></i><i id=t></i>";
+    let css = "div{grid-template-rows:50px 50px}section{grid-row:span 2;row-gap:8px}i{grid-column:2}#t{height:10px}";
+    let [_, p, t] = place(css, rows);
+    assert_eq!((p[1], t[1]), (54.0, 74.0));
+    // So do last ones, from the bottom.
+    let css = "div{grid-template-rows:100px;align-items:last baseline}\
+               section{align-items:last baseline;padding-bottom:20px}#t{height:10px}";
+    let [_, p, t] = place(css, one);
+    assert_eq!((p[1], t[1]), (50.0, 70.0));
+}
+
+#[test]
 fn packed_subgrid_transfers_the_selected_row_height_to_a_square() {
     let html = "<div><i></i><section><p id=t></p></section></div>";
     for placement in ["auto", "2"] {
@@ -3254,6 +3309,38 @@ fn vertical_blocks_follow_each_other_across() {
     // Lines go down, or up.
     assert_eq!(texts(&css("sideways-rl"), body)[0], [80.0, 0.0, 20.0, 20.0]);
     assert_eq!(texts(&css("sideways-lr"), body)[0], [0.0, 40.0, 20.0, 20.0]);
+}
+
+#[test]
+fn only_text_gives_lines_their_height_in_old_documents() {
+    let height = |doctype: &str, css: &str, body: &str| {
+        let html = format!("{doctype}<body><div id=t>{body}</div>");
+        let (doc, tree) = lay_out(spook_html::parse(&html), css);
+        let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+        let mut out = Vec::new();
+        collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+        out[0][3]
+    };
+    let limited = "<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' 'x'>";
+    let now = |css: &str, body: &str| height("<!doctype html>", css, body);
+    for doctype in ["", limited] {
+        let old = |css: &str, body: &str| height(doctype, css, body);
+        // There is no room for letters below a picture without any,
+        assert_eq!(old("", "<img>"), 20.0);
+        assert_eq!(old("", "<a><img></a> <br>"), 20.0);
+        assert!(now("", "<img>") > 20.0);
+        // but a space is one, and edges count like text.
+        assert_eq!(old("", "<img> <img>"), now("", "<img> <img>"));
+        assert_eq!(old("b{padding-left:1px}", "<b></b><img>"), now("", "<img>"));
+        assert_eq!(old("b{margin-left:1px}", "<b></b>"), 0.0);
+        // Text in a box can have smaller lines than the block.
+        assert_eq!(old("b{line-height:10px}", "<b>a</b>"), 10.0);
+        assert_eq!(now("b{line-height:10px}", "<b>a</b>"), 20.0);
+        // Breaks only count alone.
+        assert_eq!(old("br{line-height:5px}", "<br>"), 5.0);
+        assert_eq!(old("br{line-height:50px}", "a<br>"), 20.0);
+        assert_eq!(old("div{display:list-item;line-height:50px}", "<br><img>"), 100.0);
+    }
 }
 
 #[test]

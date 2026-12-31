@@ -1379,7 +1379,7 @@ impl StyleEngine {
                     || matches!(style.display, Display::InlineBlock | Display::Cell | Display::Caption);
                 let mut rules: Vec<LineRules> = Vec::new();
                 if own.is_some() && holds_lines {
-                    rules.push(parts[FIRST_LINE].iter().map(|(key, d)| (*key, (*d).clone())).collect());
+                    rules.push(kept_rules(&parts[FIRST_LINE]));
                 }
                 if is_block(style.display) && is_in_flow(&style) {
                     rules.extend(outer.iter().flat_map(|outer| outer.rules.iter().cloned()));
@@ -1877,6 +1877,35 @@ impl Parts {
             _ => None,
         }
     }
+}
+
+/// Declarations to keep in a style. Their layers and places only count among
+/// them, as the numbers in the engine change with each style sheet that comes or
+/// goes. That is no change to those who have the same rules in the same order.
+fn kept_rules(matched: &[(Key, &Declaration)]) -> LineRules {
+    // Whether it is important does not matter for where a declaration is from.
+    let places = |(origin, tree, _, layer, _, _, order): &Key| {
+        let (tree, layer) = if *origin >= 2 { (*tree, u32::MAX - layer) } else { (u32::MAX - tree, *layer) };
+        let from = (matches!(origin, 0 | 3), tree);
+        ((from, layer), (from, *order))
+    };
+    let (mut layers, mut orders): (Vec<_>, Vec<_>) = matched.iter().map(|(key, _)| places(key)).unzip();
+    layers.sort_unstable();
+    layers.dedup();
+    orders.sort_unstable();
+    orders.dedup();
+    let keep = |(key, declaration): &(Key, &Declaration)| {
+        let (layer, order) = places(key);
+        let mut key = *key;
+        if layer.1 != UNLAYERED {
+            // From one on, as nothing is in the layer of attributes.
+            let rank = 1 + layers.iter().filter(|other| other.0 == layer.0 && **other < layer).count() as u32;
+            key.3 = if key.0 >= 2 { u32::MAX - rank } else { rank };
+        }
+        key.6 = 1 + orders.iter().filter(|other| other.0 == order.0 && **other < order).count();
+        (key, (*declaration).clone())
+    };
+    matched.iter().map(keep).collect()
 }
 
 /// Puts declarations in order, the strongest last.

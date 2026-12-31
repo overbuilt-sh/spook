@@ -22,7 +22,8 @@ use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
 use spook_css::text::{Justify, TabSize};
 use spook_css::{
-    Clear, ComputedStyle, Display, Edges, LineHeight, Position, TextAlign, UnicodeBidi, VerticalAlign,
+    Clear, ComputedStyle, Display, Edges, LengthPercentage, LineHeight, Position, TextAlign, UnicodeBidi,
+    VerticalAlign,
 };
 use spook_dom::NodeId;
 use spook_text::{Contact, FontMetrics, ShapedText};
@@ -1338,13 +1339,14 @@ struct Lines<'a> {
 
 impl<'a> Lines<'a> {
     /// Puts a box in a group, and works out its place in there. `own` is what a
-    /// box with text looks like.
+    /// box with text looks like, and `counts` whether the line has to be as high.
     fn align(
         &self,
         align: &VerticalAlign,
         (parent, around): (Level, &ComputedStyle),
         [above, below]: [f32; 2],
         own: Option<(&ComputedStyle, FontMetrics)>,
+        counts: bool,
         groups: &mut Vec<Group>,
     ) -> Level {
         let (metrics, font_size) =
@@ -1388,6 +1390,7 @@ impl<'a> Lines<'a> {
             Shift::Center => Some(0.5),
             Shift::Bottom => Some(1.0),
         };
+        let [above, below] = if counts { [above, below] } else { [f32::NEG_INFINITY; 2] };
         if part.is_some() {
             groups.push(Group { part, above, below, baseline: 0.0 });
             return Level { group: groups.len() - 1, shift: 0.0, metrics, font_size };
@@ -1396,11 +1399,45 @@ impl<'a> Lines<'a> {
         Level { group: parent.group, shift, metrics, font_size }
     }
 
+    /// Whether the block has text of its own on a line, and each box in it:
+    /// <https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk>
+    fn with_text(&self, pieces: &[Piece]) -> Vec<bool> {
+        let mut found = vec![false; self.open.len() + 1];
+        let mut stack: Vec<usize> = (0..found.len()).collect();
+        for piece in pieces {
+            match piece {
+                Piece::Open { .. } => {
+                    stack.push(found.len());
+                    found.push(false);
+                }
+                Piece::Close { .. } => _ = stack.pop(),
+                Piece::Text { text, .. } if !text.is_empty() => {
+                    if let Some(index) = stack.last() {
+                        found[*index] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
     /// Vertical positions for everything on a line, in the order its open
     /// boxes, `Open` pieces and atomic pieces come. Also returns its height.
+    /// `forced` is whether it ends in a line break.
     /// <https://drafts.csswg.org/css2/visudet.html#line-height>
-    fn levels(&self, pieces: &[Piece], marks: &mut Vec<(usize, Emphasis)>) -> (Vec<Group>, Vec<Level>, f32) {
+    fn levels(
+        &self,
+        pieces: &[Piece],
+        forced: bool,
+        marks: &mut Vec<(usize, Emphasis)>,
+    ) -> (Vec<Group>, Vec<Level>, f32) {
         let Extent { metrics, above, below } = self.strut;
+        let with_text = if self.layout.skips_textless { self.with_text(pieces) } else { Vec::new() };
+        let mut with_text = with_text.into_iter();
+        // Items of lists have lines as high as their markers, with or without text.
+        let counts = with_text.next() != Some(false) || self.block.display == Display::ListItem;
+        let [above, below] = if counts { [above, below] } else { [f32::NEG_INFINITY; 2] };
         let mut groups = vec![Group { part: None, above, below, baseline: 0.0 }];
         let line = Level { group: 0, shift: 0.0, metrics, font_size: self.block.font_size };
         let mut stack: Vec<(Level, &ComputedStyle)> = vec![(line, self.block)];
@@ -1408,30 +1445,44 @@ impl<'a> Lines<'a> {
         fn enter<'a>(
             lines: &Lines,
             style: &'a ComputedStyle,
+            has_text: bool,
             stack: &mut Vec<(Level, &'a ComputedStyle)>,
             groups: &mut Vec<Group>,
         ) -> Level {
+            let is_empty = |length: &LengthPercentage| length.resolve(lines.width) == 0.0;
+            let counts = has_text
+                || style.border_width.left + style.border_width.right > 0.0
+                || !is_empty(&style.padding.left)
+                || !is_empty(&style.padding.right);
             let Extent { metrics, above, below } = lines.layout.extent(style);
             let parent = stack[stack.len() - 1];
             let own = Some((style, metrics));
-            let level = lines.align(&style.vertical_align, parent, [above, below], own, groups);
+            let level = lines.align(&style.vertical_align, parent, [above, below], own, counts, groups);
             stack.push((level, style));
             level
         }
+        let mut has_text = || with_text.next() != Some(false);
         for open in &self.open {
-            levels.push(enter(self, &open.style, &mut stack, &mut groups));
+            levels.push(enter(self, &open.style, has_text(), &mut stack, &mut groups));
         }
+        // The line break at the end.
+        let mut end = None;
         for (index, piece) in pieces.iter().enumerate() {
             match piece {
-                Piece::Open { style, .. } => levels.push(enter(self, style, &mut stack, &mut groups)),
+                Piece::Open { style, .. } => {
+                    levels.push(enter(self, style, has_text(), &mut stack, &mut groups));
+                }
                 Piece::Close { .. } => _ = stack.pop(),
                 Piece::Atomic(atomic) => {
                     let extent = [atomic.baseline, atomic.height - atomic.baseline];
                     let parent = stack[stack.len() - 1];
-                    levels.push(self.align(&atomic.align, parent, extent, None, &mut groups));
+                    levels.push(self.align(&atomic.align, parent, extent, None, true, &mut groups));
                 }
                 Piece::Text { shaped, style, text, .. } => {
                     let level = stack[stack.len() - 1].0;
+                    if text.is_empty() {
+                        end = Some((level, style));
+                    }
                     let group = &mut groups[level.group];
                     // Each font that is used counts.
                     if let ([above, below], LineHeight::Normal) = (shaped.fallback, style.line_height) {
@@ -1442,6 +1493,18 @@ impl<'a> Lines<'a> {
                     }
                 }
                 Piece::OutOfFlow { .. } => {}
+            }
+        }
+        if self.layout.skips_textless {
+            // A line break counts where there is nothing else.
+            if let Some((level, style)) = end.filter(|_| forced)
+                && groups.iter().all(|group| group.above == f32::NEG_INFINITY)
+            {
+                let Extent { above, below, .. } = self.layout.extent(style);
+                groups[level.group].include(level.shift, above, below);
+            }
+            for group in groups.iter_mut().filter(|group| group.above == f32::NEG_INFINITY) {
+                (group.above, group.below) = (0.0, 0.0);
             }
         }
         // Boxes aligned to the edges only matter if they are taller than the rest.
@@ -1612,6 +1675,7 @@ impl<'a> Lines<'a> {
         let rtl = base % 2 == 1;
         let hyphen =
             (!last || self.ellipsis.is_some()) && chunks.last().is_some_and(|chunk| chunk.hyphen.is_some());
+        let forced = chunks.last().is_some_and(|chunk| chunk.forced);
         let mut pieces = Vec::with_capacity(chunks.iter().map(|chunk| chunk.pieces.len()).sum());
         pieces.extend(chunks.into_iter().flat_map(|chunk| chunk.pieces));
         self.trim_end(&mut pieces);
@@ -1712,7 +1776,7 @@ impl<'a> Lines<'a> {
             going_on = Some(boxes);
         }
         let mut marks = Vec::new();
-        let (groups, levels, height) = self.levels(&pieces, &mut marks);
+        let (groups, levels, height) = self.levels(&pieces, forced, &mut marks);
         let mut marks = marks.into_iter().peekable();
         let mut levels = levels.into_iter();
         if solid && std::mem::take(&mut self.trims) {
