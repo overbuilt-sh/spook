@@ -151,6 +151,9 @@ pub struct World {
     pub timers: RefCell<Timers>,
     pub next_timer: Cell<u32>,
     pub timer_nesting: Cell<u32>,
+    /// How many windows are being told that they go away, or may do so:
+    /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#termination-nesting-level>
+    pub leaving: Cell<u32>,
     /// The timer whose callback runs, or 0.
     pub running_timer: Cell<u32>,
     pub idle: Idle,
@@ -376,6 +379,7 @@ impl World {
             clips: Cell::new(0),
             next_timer: Cell::new(1),
             timer_nesting: Cell::new(0),
+            leaving: Cell::new(0),
             running_timer: Cell::new(0),
             frames: RefCell::default(),
             running_frames: RefCell::default(),

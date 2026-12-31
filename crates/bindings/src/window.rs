@@ -792,6 +792,15 @@ pub fn left(vm: &mut Vm, world: &Rc<World>, to: Option<(Url, Kind)>) {
     });
 }
 
+/// Tells a window that it goes away, or may do so. Until it knows, nothing here
+/// can open windows.
+pub(crate) fn telling<T>(cx: &mut Cx, window: &Window, tell: impl FnOnce(&mut Cx) -> T) -> T {
+    cx.world.leaving.update(|count| count + 1);
+    let result = cx.in_realm(window.realm, tell);
+    cx.world.leaving.update(|count| count - 1);
+    result
+}
+
 /// Tells the page and all of its frames.
 pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
     let kind = if is_shown { "pageshow" } else { "pagehide" };
@@ -807,7 +816,7 @@ pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
         if window.is_closed.get() || window.navigable.is_initial.get() && !window.navigable.is_top() {
             continue;
         }
-        cx.in_realm(window.realm, |cx| {
+        let tell = |cx: &mut Cx| {
             if is_shown {
                 window.put_away(cx, false);
             }
@@ -817,7 +826,8 @@ pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
             if !is_shown {
                 window.put_away(cx, true);
             }
-        });
+        };
+        if is_shown { cx.in_realm(window.realm, tell) } else { telling(cx, window, tell) }
     }
     // They may come back.
     windows.iter().for_each(|window| window.is_leaving.set(false));
@@ -892,7 +902,7 @@ fn object(cx: &mut Cx, window: &Rc<Window>) -> bool {
     if window.is_closed.get() || !wants_to_know(cx, window) {
         return false;
     }
-    cx.in_realm(window.realm, |cx| {
+    telling(cx, window, |cx| {
         let cancelable = [false, true, false];
         let event = events::create(cx, "BeforeUnloadEvent", "beforeunload", cancelable, &[]);
         let goes_on = events::dispatch_as(cx, window.this.into(), event, true);

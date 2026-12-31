@@ -737,7 +737,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
     let is_unknown = window.navigable.is_initial.get() && cx.listeners(window.this.into()).is_empty();
     let mut before = Instant::now();
     window.is_leaving.set(true);
-    cx.in_realm(window.realm, |cx| {
+    window::telling(cx, window, |cx| {
         if is_unknown {
             return;
         }
@@ -1659,6 +1659,9 @@ pub fn open(cx: &mut Cx) -> JsResult {
         "_blank".clone_into(&mut name);
     }
     let features = window_features(&cx.string_not_null(2)?.to_ascii_lowercase());
+    if cx.world.leaving.get() > 0 {
+        return Ok(Value::Null);
+    }
     let url = if address.is_empty() {
         None
     } else {
