@@ -3234,6 +3234,42 @@ fn boxes_in_svg() {
     assert_eq!(boxes(css, body, "b"), [[40.0, 50.0, 10.0, 10.0]]);
 }
 
+#[test]
+fn selects_that_pages_can_style_show_what_is_in_them() {
+    let css = "body{line-height:20px} select,::picker(select){appearance:base-select} \
+               ::picker-icon,::checkmark{display:none}";
+    let size = |css: &str, body: &str| boxes(css, body, "t")[0][2..].to_vec();
+    // Ten for each letter, between the padding and border on both sides.
+    assert_eq!(size(css, "<select id=t><option id=a>abc<option>abcdef</select>"), [52.0, 32.0]);
+    assert!(boxes(css, "<select id=t><option id=a>abc</select>", "a").is_empty());
+    assert_eq!(size(css, "<select id=t><option label=ab>abc</select>"), [42.0, 32.0]);
+    let button = "<select id=t><button>ab<b>cde</b></button><option>abc</select>";
+    assert_eq!(size(css, button), [72.0, 32.0]);
+    // Only the first element can be the button.
+    assert_eq!(size(css, "<select id=t><option>abc</option><button>abcde</button></select>"), [52.0, 32.0]);
+    let more = "select::before{content:'xx'} select::after{content:'x'} select{gap:0}";
+    assert_eq!(size(&format!("{css}{more}"), "<select id=t><option>abc</select>"), [82.0, 32.0]);
+    // Without the opt-in all of that stays with the system's look.
+    let usual = size("", "<select id=t><option>abc</select>");
+    for css in ["::picker-icon{content:'xxxx'}", "::picker(select){appearance:base-select}"] {
+        assert_eq!(size(css, "<select id=t><option>abc</select>"), usual, "{css}");
+    }
+
+    let css = format!("{css} select{{display:block}} option{{gap:0;padding:0}}");
+    let list = "<select id=t size=5><option id=a label=xyz>q</option><optgroup label=group>\
+                <option id=b>z</option></optgroup><optgroup label=no><legend id=c>yes</legend>\
+                <option id=d>z</option></optgroup></select>";
+    assert_eq!(boxes(&css, list, "t")[0], [0.0, 0.0, 200.0, 120.0]);
+    let place = |id: &str| boxes(&css, list, id)[0][1..].to_vec();
+    assert_eq!(place("a"), [1.0, 198.0, 24.0]);
+    // The names of groups are above their options.
+    assert_eq!(place("b"), [45.0, 198.0, 24.0]);
+    assert_eq!(place("c"), [69.0, 198.0, 20.0]);
+    assert_eq!(place("d"), [89.0, 198.0, 24.0]);
+    // Labels take the place of what is in an option.
+    assert_eq!(texts(&css, list)[0][2], 30.0);
+}
+
 const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
 
 #[test]

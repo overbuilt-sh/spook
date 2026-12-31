@@ -534,7 +534,7 @@ impl Layout<'_> {
         let own = node.style.upright.as_ref().unwrap_or(&node.style);
         let element = node.node.and_then(|id| self.styles.get(&id));
         element.and_then(|style| style.parts.as_ref()).is_some_and(|parts| {
-            [&parts.before, &parts.after, &parts.backdrop, &parts.marker]
+            [&parts.before, &parts.after, &parts.backdrop, &parts.marker, &parts.picker]
                 .into_iter()
                 .flatten()
                 .any(|part| Rc::ptr_eq(part, own))

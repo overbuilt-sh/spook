@@ -83,9 +83,10 @@ impl Motion {
         let mut inside = Vec::new();
         for (top, before) in changes.styles.iter().filter(|change| is_turned(change)) {
             let now = styles.map().get(top);
-            // The summary shows whether a `<details>` is open or not.
+            // The summary shows whether a `<details>` is open or not, and so does
+            // the button of a `<select>`.
             let is_same = now.zip(before.as_ref()).is_some_and(|(now, old)| is_none(now) == is_none(old));
-            let turns = |child: &NodeId| !is_same || !document.is_main_summary(*child);
+            let turns = |child: &NodeId| !is_same || !document.is_first_part(*child);
             let mut open: Vec<NodeId> = document.flat_children(*top).filter(turns).collect();
             while let Some(node) = open.pop() {
                 open.extend(document.flat_children(node));

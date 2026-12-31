@@ -965,6 +965,7 @@ impl StyleEngine {
                 style.is_part = true;
                 if part == PseudoElement::Picker {
                     style.in_base_list = is_base_picker.get();
+                    style.appearance &= !style.in_base_list;
                 }
                 if part == PseudoElement::Backdrop {
                     style.lift();
