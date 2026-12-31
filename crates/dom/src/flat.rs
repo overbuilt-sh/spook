@@ -83,6 +83,10 @@ impl Document {
 
     fn find_slots(&self) -> Slots {
         let mut found = Slots::default();
+        let mut given: HashMap<NodeId, Vec<(NodeId, &[NodeId])>> = HashMap::new();
+        for (slot, nodes) in &self.manual_slots {
+            given.entry(self.root_of(*slot)).or_default().push((*slot, nodes.as_slice()));
+        }
         for root in &self.shadow_roots {
             let Some(NodeData::ShadowRoot { host, options }) = self.data(*root) else { continue };
             let is_slot = |n: &NodeId| self.element(*n).is_some_and(|e| e.is_html("slot"));
@@ -97,8 +101,8 @@ impl Document {
                 found.slot_of.insert(node, slot);
             };
             if options.manual_slots {
-                let mut left = self.manual_slots.iter().filter(|(slot, _)| self.root_of(*slot) == *root);
-                for (slot, nodes) in left.by_ref().filter(|(slot, _)| is_slot(slot)) {
+                let slots = given.get(root).into_iter().flatten();
+                for (slot, nodes) in slots.filter(|(slot, _)| is_slot(slot)) {
                     let own = nodes.iter().filter(|n| self.parent(**n) == Some(*host) && is_slottable(n));
                     own.for_each(|node| add(*slot, *node));
                 }
