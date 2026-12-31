@@ -1440,7 +1440,7 @@ fn every_document_has_its_own_target_before_it_is_loaded() {
     const INSIDE: &str = "<style>:target { width: 7px }</style><script>onload = () => parent.log.push(
         document.querySelectorAll(':target').length + document.querySelector(':target')?.id)</script>
         <div id=a></div><div id=b></div>";
-    const SOURCE: &str = "<script>const log = []; onload = () => log.push(document.querySelector(':target')?.id)</script>
+    const SOURCE: &str = "<script>var log = []; onload = () => log.push(document.querySelector(':target')?.id)</script>
         <p id=own></p><iframe src=/inside#a></iframe><iframe src=/inside#b></iframe><iframe src=/inside></iframe>";
     let server = serve(&[("/", HTML, SOURCE), ("/inside", HTML, INSIDE)]);
     let mut page = load(server.join("#own").unwrap());

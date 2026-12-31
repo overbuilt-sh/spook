@@ -5545,17 +5545,17 @@ mod tests {
     #[test]
     fn highlights_do_not_have_the_page_painted_wherever_the_mouse_is() {
         let mut page = Page::new(200.0, 200.0);
-        page.load_html(
+        let html = format!(
             "<!doctype html><style>
-            * { margin: 0 } p { height: 20px } ::highlight(note) { background: lime }
-            </style><script>
-                document.write('<p>text</p>'.repeat(9) + '<p class=other>text</p>');
+            * {{ margin: 0 }} p {{ height: 20px }} ::highlight(note) {{ background: lime }}
+            </style>{}<p class=other>text</p><script>
                 const range = new Range();
                 range.selectNodeContents(document.body);
                 CSS.highlights.set('note', new Highlight(range));
             </script>",
-            None,
+            "<p>text</p>".repeat(9)
         );
+        page.load_html(&html, None);
         let mut paintings = |rule: &str| {
             page.evaluate(&format!("document.querySelector('style').append('{rule}'); 0")).unwrap();
             let mut look = |y: f32| {
