@@ -1,7 +1,7 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
-use crate::controls::{ControlText, columns, control_text};
+use crate::controls::{ControlText, EMPTY, columns, control_text};
 use crate::generated::{Counters, first_letter};
 use crate::math;
 use crate::math::Formula;
@@ -449,7 +449,8 @@ enum Source {
     Element(NodeId),
     /// The `content` property of a pseudo-element of this element.
     Generated(NodeId),
-    /// All in this `<details>` but its summary.
+    /// All in this `<details>` but its summary, or in the picker of this
+    /// `<select>`.
     Details(NodeId),
 }
 
@@ -468,6 +469,9 @@ impl Builder<'_> {
     /// as that would make the stack frames of nested boxes larger.
     #[inline(never)]
     fn stand_in(&self, id: NodeId, style: &Rc<ComputedStyle>) -> Option<Item> {
+        if style.is_base_select() {
+            return None;
+        }
         let shown = self.document.element(id).and_then(replacement_text);
         let ControlText { text, is_placeholder } = shown.or_else(|| control_text(self.document, id))?;
         let part = style.parts.as_ref().and_then(|parts| parts.placeholder.as_ref());
@@ -815,7 +819,9 @@ impl Builder<'_> {
             },
             is_button: matches!(source, Source::Element(id) if self.document.element(id)
                 .is_some_and(|e| e.is_html("button") || is_button_input(e))),
-            is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
+            is_centered: !flex
+                && !style.is_base_select()
+                && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
             is_piece: false,
             is_in_inline: Cell::new(false),
@@ -894,6 +900,9 @@ impl Builder<'_> {
             _ => in_ruby && style.display == Display::Contents,
         };
         match source {
+            Source::Element(id) if style.is_base_select() && !style.in_base_list => {
+                self.base_select(id, style, open, items);
+            }
             Source::Element(id) | Source::Details(id) => {
                 let is_content = matches!(source, Source::Details(_));
                 let content = style.details_content();
@@ -906,12 +915,20 @@ impl Builder<'_> {
                         || part.writing != self.styles[&id].writing;
                     Some(if is_own { part } else { change(&part, |part| part.writing = style.writing) })
                 };
+                if style.in_base_list
+                    && !is_content
+                    && let Some(style) = part(|parts| &parts.checkmark)
+                {
+                    self.child(Source::Generated(id), &style, open, items);
+                }
                 if let Some(style) = part(|parts| &parts.before) {
                     self.child(Source::Generated(id), &style, open, items);
                 }
-                for child in document.flat_children(id) {
+                let shows_label =
+                    style.in_base_list && !is_content && self.option_label(id, style, open, items);
+                for child in document.flat_children(id).filter(|_| !shows_label) {
                     // The rest of a `<details>` has a box of its own.
-                    if (is_content || content.is_some()) && document.is_main_summary(child) == is_content {
+                    if (is_content || content.is_some()) && document.is_first_part(child) == is_content {
                         continue;
                     }
                     if let Some(text) = document.text(child) {
@@ -972,6 +989,75 @@ impl Builder<'_> {
             let inside = items.split_off(first);
             items.extend(ruby::columns(document, style, inside));
         }
+    }
+
+    /// Adds what is in a `<select>` that pages can style: its button, or else the
+    /// label of what is chosen, and the picker with all the rest if that opts in:
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2>
+    #[inline(never)]
+    fn base_select(
+        &mut self,
+        id: NodeId,
+        style: &Rc<ComputedStyle>,
+        open: &mut OpenBoxes,
+        items: &mut Vec<Item>,
+    ) {
+        let document = self.document;
+        let parts = style.parts.clone();
+        let parts = parts.as_deref();
+        if let Some(before) = parts.and_then(|parts| parts.before.as_ref()) {
+            self.child(Source::Generated(id), before, open, items);
+        }
+        let button = document.children(id).find(|child| document.element(*child).is_some());
+        match button.filter(|button| document.is_picker_button(*button)) {
+            Some(button) => {
+                if let Some(style) = self.styles.get(&button) {
+                    self.child(Source::Element(button), style, open, items);
+                }
+            }
+            None => {
+                if let Some(label) = control_text(document, id) {
+                    self.text(&label.text, (id, None), style, items);
+                }
+            }
+        }
+        let last = parts.map(|parts| [parts.after.as_ref(), parts.picker_icon.as_ref()]);
+        for style in last.into_iter().flatten().flatten() {
+            self.child(Source::Generated(id), style, open, items);
+        }
+        if let Some(picker) = style.base_picker() {
+            self.child(Source::Details(id), picker, open, items);
+        }
+    }
+
+    /// Adds the label that an option in a list like that shows in place of what is
+    /// in it, or that of a group without a `<legend>` before the options. Returns
+    /// whether nothing else shows.
+    #[inline(never)]
+    fn option_label(
+        &mut self,
+        id: NodeId,
+        style: &Rc<ComputedStyle>,
+        open: &mut OpenBoxes,
+        items: &mut Vec<Item>,
+    ) -> bool {
+        let document = self.document;
+        let Some(element) = document.element(id) else { return false };
+        let label = document.option_attribute(id, "label").filter(|label| !label.is_empty());
+        if element.is_html("option") {
+            if let Some(label) = label {
+                self.text(label, (id, None), style, items);
+            }
+            return label.is_some();
+        }
+        if element.is_html("optgroup") {
+            let first = document.children(id).find_map(|child| document.element(child));
+            if !first.is_some_and(|first| first.is_html("legend")) {
+                let label = label.map_or_else(|| EMPTY.to_string(), str::to_owned);
+                self.child(Source::Generated(id), &group_label(style, label), open, items);
+            }
+        }
+        false
     }
 
     /// Adds what is in a `<details>` after its summary, and something in place
@@ -1125,7 +1211,7 @@ impl Builder<'_> {
         if style.display == Display::None || !generates || self.counters.depth() > MAX_DEPTH {
             return;
         }
-        if element.is_some()
+        if element.is_some_and(|element| !element.is_picker_open())
             && let Some(backdrop) = style.parts.as_ref().and_then(|parts| parts.backdrop.as_ref())
             && backdrop.display != Display::None
             && self.document.top_layer().contains(&id)
@@ -1409,6 +1495,22 @@ fn default_summary(details: &Rc<ComputedStyle>, is_open: bool) -> Rc<ComputedSty
     generated.increment = Some([still].into());
     let items = vec![ContentItem::Text("Details".into())];
     generated.content = Some(Content { items, alternative: None }.into());
+    style.into()
+}
+
+/// How the label of a group of options looks, which is as in a `<legend>`.
+fn group_label(group: &Rc<ComputedStyle>, label: String) -> Rc<ComputedStyle> {
+    let mut style = ComputedStyle::inheriting(group);
+    style.is_part = true;
+    style.is_item = holds_items(group.display);
+    style.display = Display::Block;
+    style.unicode_bidi = UnicodeBidi::Isolate;
+    let room = LengthPercentage::Px(style.font_size / 2.0);
+    let Edges { top, right, bottom, left } = &mut style.padding;
+    let sides = if group.writing.is_vertical() { [top, bottom] } else { [left, right] };
+    sides.into_iter().for_each(|side| *side = room.clone());
+    let items = vec![ContentItem::Text(label.into())];
+    Rc::make_mut(&mut style.generated).content = Some(Content { items, alternative: None }.into());
     style.into()
 }
 

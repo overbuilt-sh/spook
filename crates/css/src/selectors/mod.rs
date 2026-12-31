@@ -210,6 +210,12 @@ pub enum PseudoElement {
     /// All in a `<details>` but its summary:
     /// <https://drafts.csswg.org/css-pseudo-4/#details-content-pseudo>
     DetailsContent,
+    /// The options of a `<select>` that opens:
+    /// <https://drafts.csswg.org/css-forms-1/#picker-pseudo>
+    Picker,
+    PickerIcon,
+    /// Next to an `<option>` that may be chosen.
+    Checkmark,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     /// The same for the text that an address names:
@@ -251,7 +257,8 @@ pub struct Compound {
     /// Only in the subject of a selector.
     pub reach: Option<Box<Reach>>,
     pub pseudo_element: Option<PseudoElement>,
-    /// A pseudo-element of that one, which only `::details-content` has.
+    /// A pseudo-element of that one, which only `::details-content` and
+    /// `::picker()` have.
     pub nested: Option<PseudoElement>,
     /// State of the generated marker, independent of its originating element.
     pub current_marker: bool,

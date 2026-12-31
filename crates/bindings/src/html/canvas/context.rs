@@ -7,6 +7,7 @@ use crate::cssom::geometry;
 use crate::dom::document::root_element;
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+use spook_css::color_space::Space;
 use spook_css::filter::{Filter, colored};
 use spook_css::scheme::with_accent;
 use spook_css::{
@@ -128,6 +129,7 @@ impl Default for Settings {
 #[derive(Clone, Copy)]
 pub struct Attributes {
     has_alpha: bool,
+    pub space: Space,
     is_desynchronized: bool,
     is_read_often: bool,
 }
@@ -135,24 +137,25 @@ pub struct Attributes {
 pub fn attributes(cx: &mut Cx, index: usize) -> JsResult<Attributes> {
     let options = if cx.arg(index).is_object() { cx.dict(index)? } else { None };
     let has_alpha = cx.member(options, "alpha")?.is_none_or(|value| cx.vm.to_boolean(value));
-    let words: [(&str, &[&str]); 2] = [
-        ("colorSpace", &["srgb", "srgb-linear", "display-p3", "display-p3-linear"]),
-        ("colorType", &["unorm8", "float16"]),
-    ];
-    for (name, known) in words {
-        if cx.member_string(options, name)?.is_some_and(|word| !known.contains(&word.as_str())) {
-            return cx.type_error(&format!("That is no {name}"));
-        }
-    }
+    let space = super::color_space(cx, options)?.unwrap_or(Space::Srgb);
+    super::check_word(cx, options, "colorType", &["unorm8", "float16"])?;
     let is_desynchronized = cx.member_bool(options, "desynchronized")?;
     let is_read_often = cx.member_bool(options, "willReadFrequently")?;
-    Ok(Attributes { has_alpha, is_desynchronized, is_read_often })
+    Ok(Attributes { has_alpha, space, is_desynchronized, is_read_often })
+}
+
+impl Attributes {
+    /// Gets a surface ready that nothing was drawn on yet.
+    fn prepare(&self, surface: &mut Surface) {
+        surface.set_space(self.space);
+        surface.set_opaque(!self.has_alpha);
+    }
 }
 
 pub struct Context {
     canvas: Value,
     pub backing: Backing,
-    attributes: Attributes,
+    pub attributes: Attributes,
     pub settings: RefCell<Settings>,
     saved: RefCell<Vec<Settings>>,
     pub path: RefCell<Outline>,
@@ -172,7 +175,7 @@ impl State for Context {
 
 impl Context {
     pub fn new(canvas: Value, backing: Backing, attributes: Attributes) -> Self {
-        backing.surface().set_opaque(!attributes.has_alpha);
+        attributes.prepare(&mut backing.surface());
         Self {
             canvas,
             backing,
@@ -198,12 +201,12 @@ impl Context {
     pub fn resize(&self, cx: &Cx, size: [u32; 2]) {
         self.reset();
         self.backing.resize(cx, size);
-        self.surface().set_opaque(!self.attributes.has_alpha);
+        self.attributes.prepare(&mut self.surface());
     }
 
     /// Fills a path in the way of `style`.
     fn paint(&self, cx: &Cx, path: &Path, even_odd: bool, style: &Style) {
-        let ink = style.ink();
+        let ink = style.ink(self.attributes.space);
         self.put(cx, path, even_odd, &self.settings.borrow().pen(&ink));
         self.backing.changed(cx);
     }
@@ -271,7 +274,8 @@ impl Context {
             }
         };
         let (shape, out) = (within(shape, shape)?, within(out, around(shadow))?);
-        let surface = surface::apart(path, even_odd, pen, shape.map(|side| side as i32))?;
+        let surface =
+            surface::apart(path, even_odd, pen, shape.map(|side| side as i32), self.attributes.space)?;
         if groups.iter().any(|group| matches!(group, DisplayItem::PushEffects(effects) if effects.is_private))
         {
             self.backing.set_clean(false);
@@ -496,9 +500,9 @@ fn fill_pixels(cx: &mut Cx) -> JsResult<bool> {
     }
     let context = cx.state::<Context>()?;
     let settings = context.settings.borrow();
-    let Style::Color(Tint { shown: color, .. }) = settings.fill else { return Ok(false) };
+    let Style::Color(tint) = settings.fill else { return Ok(false) };
     let [a, b, c, d, e, f] = settings.transform;
-    let is_plain = color.a == 255
+    let is_plain = tint.shown.a == 255
         && settings.alpha == 1.0
         && settings.blend == Blend::OVER
         && settings.shadow.color.a == 0
@@ -512,6 +516,7 @@ fn fill_pixels(cx: &mut Cx) -> JsResult<bool> {
         return Ok(false);
     }
     let place = [x[0].min(x[1]), y[0].min(y[1]), x[0].max(x[1]), y[0].max(y[1])];
+    let color = tint.shown_in(context.attributes.space);
     context.surface().fill_pixels(place.map(|side| side as usize), color);
     context.backing.changed(cx);
     Ok(true)
@@ -1067,7 +1072,7 @@ const MEMBERS: &[Member] = &[
         for (name, value) in flags {
             cx.put(out, name, value.into());
         }
-        for (name, word) in [("colorSpace", "srgb"), ("colorType", "unorm8")] {
+        for (name, word) in [("colorSpace", attributes.space.name()), ("colorType", "unorm8")] {
             let word = cx.new_string(word)?;
             cx.put(out, name, word);
         }
@@ -1209,10 +1214,10 @@ const MEMBERS: &[Member] = &[
         },
         |cx| {
             let (text, context) = (cx.string(0)?, cx.state::<Context>()?);
-            let color = parse_color(cx, &context, &text);
+            let (color, space) = (parse_color(cx, &context, &text), context.attributes.space);
             settings(cx, |s| {
                 if let Some(color) = color {
-                    (s.shadow.color, s.shadow_color) = (color.shown, color);
+                    (s.shadow.color, s.shadow_color) = (color.shown_in(space), color);
                 }
             })
         },
@@ -1471,7 +1476,7 @@ fn draw_focus(cx: &mut Cx) -> JsResult {
     let line = Line { width: 2.0, join: LineJoin::Round, ..Settings::default().line };
     let identity = IDENTITY.map(|n| n as f32);
     if let Some(ring) = surface::outline(&path.commands, &line, identity) {
-        let ink = Ink::Color(FOCUS_RING);
+        let ink = Ink::Color(Tint::from(FOCUS_RING).shown_in(context.attributes.space));
         let pen =
             Pen { transform: identity, alpha: 1.0, blend: Blend::OVER, shadow: None, ..settings.pen(&ink) };
         context.surface().fill(&ring, false, &pen);

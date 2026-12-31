@@ -4732,6 +4732,9 @@ impl Embedder for View {
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
                 "first-line" => parts.and_then(|p| p.first_line.clone()),
                 "details-content" => parts.and_then(|p| p.details_content.clone()),
+                "picker(select)" => parts.and_then(|p| p.picker.clone()),
+                "picker-icon" => parts.and_then(|p| p.picker_icon.clone()),
+                "checkmark" => parts.and_then(|p| p.checkmark.clone()),
                 name if name.starts_with("view-transition") => {
                     let part = self.transition_style(node, name);
                     if property == "transform"

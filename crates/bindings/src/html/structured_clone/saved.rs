@@ -5,8 +5,10 @@ use crate::cssom::geometry;
 use crate::dom::exception::{DomException, Limits};
 use crate::fetch::blob::Blob;
 use crate::files::Locator;
-use crate::html::canvas::Bitmap;
+use crate::html::canvas::pixels::Pixels;
+use crate::html::canvas::{Bitmap, SPACES};
 use spook_crypto::Key;
+use spook_css::color_space::Space;
 use spook_graphics::surface::Picture;
 
 /// Goes up when the bytes become different.
@@ -109,6 +111,14 @@ impl Writer {
         }
     }
 
+    /// Says which color space the picture after this has, if it is not the usual one.
+    fn space(&mut self, space: Space) {
+        if space != Space::Srgb {
+            let place = SPACES.iter().position(|known| *known == space);
+            self.0.extend([17, place.unwrap_or(0) as u8]);
+        }
+    }
+
     fn object(&mut self, object: &Object) {
         match object {
             Object::Plain(properties) => {
@@ -177,13 +187,15 @@ impl Writer {
                 self.optional(blob.name.as_ref(), |out, name| out.bytes(name.as_bytes()));
                 self.number(blob.modified);
             }
-            Object::Image(width, height, bytes) => {
+            Object::Image(pixels) => {
+                self.space(pixels.space);
                 self.0.push(12);
-                self.count(*width as usize);
-                self.count(*height as usize);
-                self.bytes(bytes);
+                self.count(pixels.width as usize);
+                self.count(pixels.height as usize);
+                self.bytes(&pixels.bytes);
             }
             Object::Bitmap(bitmap) => {
+                self.space(bitmap.picture.space());
                 self.0.push(13);
                 bitmap.picture.size().iter().for_each(|size| self.count(*size as usize));
                 self.bytes(bitmap.picture.bytes());
@@ -284,6 +296,20 @@ impl<'a> Reader<'a> {
         self.list(|from| Some((from.text()?, from.part()?)))
     }
 
+    /// A picture, of which `kind` says what it is kept in.
+    fn picture(&mut self, kind: u8, space: Space) -> Option<Object> {
+        let [width, height] = [self.count()? as u32, self.count()? as u32];
+        let bytes = self.bytes()?;
+        match kind {
+            12 => Some(Object::Image(Pixels { width, height, space, bytes: bytes.to_vec() })),
+            13 => {
+                let picture = Picture::from_bytes([width, height], bytes)?.meant_in(space);
+                Some(Object::Bitmap(Bitmap { picture, is_clean: true }))
+            }
+            _ => None,
+        }
+    }
+
     fn object(&mut self) -> Option<Object> {
         Some(match self.byte()? {
             0 => Object::Plain(self.properties()?),
@@ -320,11 +346,7 @@ impl<'a> Reader<'a> {
                 name: self.optional(Self::string)?,
                 modified: self.number()?,
             }),
-            12 => Object::Image(self.count()? as u32, self.count()? as u32, self.bytes()?.to_vec()),
-            13 => {
-                let size = [self.count()? as u32, self.count()? as u32];
-                Object::Bitmap(Bitmap { picture: Picture::from_bytes(size, self.bytes()?)?, is_clean: true })
-            }
+            kind @ (12 | 13) => self.picture(kind, Space::Srgb)?,
             14 => {
                 let (interface, is_flat) = (self.byte()?, self.flag()?);
                 let numbers = self.list(Self::number)?;
@@ -334,6 +356,11 @@ impl<'a> Reader<'a> {
             16 => {
                 let is_directory = self.flag()?;
                 Object::File(Locator { is_directory, key: self.string()?, path: self.list(Self::string)? })
+            }
+            17 => {
+                let space = *SPACES.get(usize::from(self.byte()?))?;
+                let kind = self.byte()?;
+                self.picture(kind, space)?
             }
             _ => return None,
         })
@@ -387,6 +414,8 @@ mod tests {
     #[test]
     fn values_can_be_saved() {
         let text = |text: &str| Text::Latin1(text.as_bytes().into());
+        let image = |space| Pixels { width: 1, height: 1, space, bytes: vec![5, 250, 128, 255] };
+        let picture = image(Space::DisplayP3Linear).picture().unwrap();
         let stored = Stored {
             root: Part::Object(0),
             objects: vec![
@@ -400,11 +429,16 @@ mod tests {
                 Object::View { kind: "Int16Array", buffer: 1, offset: 2, length: None },
                 Object::Map(vec![(Part::BigInt("12".into()), Part::Undefined)]),
                 Object::Error { name: "TypeError".into(), message: None, cause: Some(Part::Null) },
+                Object::Image(image(Space::DisplayP3)),
+                Object::Image(image(Space::Srgb)),
+                Object::Bitmap(Bitmap { picture, is_clean: true }),
             ],
         };
         let bytes = stored.to_bytes();
         let read = Stored::from_bytes(&bytes).unwrap();
         assert_eq!(format!("{read:?}"), format!("{stored:?}"));
+        let Some(Object::Bitmap(bitmap)) = read.objects.last() else { panic!("There is no bitmap") };
+        assert_eq!(bitmap.picture.space(), Space::DisplayP3Linear);
         for end in 0..bytes.len() {
             assert!(Stored::from_bytes(&bytes[..end]).is_none());
         }

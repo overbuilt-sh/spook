@@ -1,5 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/popover.html>
 
+pub mod picker;
+
 use super::close_watcher::{self, Closes};
 use super::{
     Kind, NOT_NOW, Problem, before_toggle, flat_ancestors, focused_with, is_focus_in, or_throw, overlay,
@@ -58,7 +60,8 @@ fn check(cx: &Cx, node: NodeId, open: bool, document: Option<NodeId>) -> Result<
         return Ok(false);
     }
     let is_elsewhere = document.is_some_and(|document| owner(cx, node) != document);
-    if (!open && !is_shown(cx, node)) || is_elsewhere || super::dialog::is_modal(cx, node) {
+    let is_picker = || picker::is_open(cx, node);
+    if (!open && (!is_shown(cx, node) || is_picker())) || is_elsewhere || super::dialog::is_modal(cx, node) {
         return Err(NOT_NOW);
     }
     Ok(true)
@@ -68,12 +71,12 @@ pub fn can(cx: &Cx, node: NodeId, open: bool) -> bool {
     matches!(check(cx, node, !open, None), Ok(true))
 }
 
-/// The open popovers of a document that were opened in some mode.
+/// The open popovers and pickers of a document that were opened in some mode.
 fn list(cx: &Cx, document: NodeId, mode: Mode) -> Vec<NodeId> {
     let all = top_layer(cx, document);
     let elements = cx.world.overlays.elements.borrow();
     let is_one = |n: &NodeId| elements.get(n).is_some_and(|overlay| overlay.opened == Some(mode));
-    all.into_iter().filter(|n| is_one(n) && is_open(cx, *n)).collect()
+    all.into_iter().filter(|n| is_one(n) && (is_open(cx, *n) || picker::is_open(cx, *n))).collect()
 }
 
 fn topmost(cx: &Cx, document: NodeId) -> Option<NodeId> {
@@ -180,6 +183,10 @@ pub fn hide(
     fires: bool,
     source: Option<NodeId>,
 ) -> Result<(), Problem> {
+    if picker::is_open(cx, node) {
+        picker::hide(cx, node, fires);
+        return Ok(());
+    }
     if !check(cx, node, true, None)? {
         return Ok(());
     }
@@ -321,7 +328,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, old: Option<&str>, new: Opti
 
 /// An element was removed from its document.
 pub fn removed(cx: &mut Cx, node: NodeId) {
-    if is_open(cx, node) {
+    if is_open(cx, node) || picker::is_open(cx, node) {
         _ = hide(cx, node, false, false, None);
     }
 }

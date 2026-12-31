@@ -2394,3 +2394,89 @@ fn the_strongest_rule_says_if_navigations_have_transitions() {
     }
     assert!(spook_css::supports("at-rule(@view-transition)"));
 }
+
+#[test]
+fn selects_that_opt_in_and_their_options_have_simple_styles() {
+    let css = "select, ::picker(select) { appearance: base-select } body { color: red; font-size: 20px; line-height: 20px }";
+    let html = |t: &str| t.replace("T", "id=t");
+    let of = |css: &str, body: &str| style_of(css, &html(body));
+    let is = |style: &ComputedStyle, name: &str, value: &str| {
+        assert_eq!(style.value_text(name).as_deref(), Some(value), "{name}");
+    };
+    let select = of(css, "<select T><option>a</select>");
+    assert!(select.is_base_select() && !select.appearance && !select.has_native_corners);
+    is(&select, "appearance", "base-select");
+    is(&select, "display", "inline-flex");
+    is(&select, "font-size", "20px");
+    is(&select, "border-top-left-radius", "10px");
+    assert_eq!((select.color, select.background_color), (RED, Color::TRANSPARENT));
+    // The page still has the last word, and its border leaves the corners alone.
+    let styled = of(&format!("{css} select {{ border: 3px solid; display: block }}"), "<select T></select>");
+    is(&styled, "display", "block");
+    is(&styled, "border-top-width", "3px");
+    is(&styled, "border-top-left-radius", "10px");
+
+    // It is closed, and what is in the picker inherits from that.
+    let picker = select.base_picker().unwrap();
+    assert_eq!((picker.display, picker.position), (Display::None, Position::Fixed));
+    is(picker, "color", "rgb(0, 0, 0)");
+    let option = of(css, "<select><option T>a</select>");
+    assert_eq!((option.display, option.color), (Display::Flex, Color::BLACK));
+    let mark = |style: &ComputedStyle| style.parts.clone().unwrap().checkmark.clone().unwrap().visible;
+    assert!(mark(&option));
+    assert!(!mark(&of(css, "<select><option>a<option T>b</select>")));
+    let button = of(css, "<select><button T>b</button><option>a</select>");
+    assert_eq!((button.display, button.color), (Display::Contents, RED));
+    assert!(button.is_inert());
+    assert_eq!(
+        of(css, "<select><option>a</option><button T>b</button></select>").display,
+        Display::InlineBlock
+    );
+
+    // Lists show all options themselves.
+    let list = of(css, "<select T size=3><option>a</select>");
+    assert!(list.is_base_select() && list.in_base_list && list.parts.is_none());
+    is(&list, "display", "inline-block");
+    is(&list, "overflow-y", "auto");
+    assert_eq!(list.height, Size::Fixed(LengthPercentage::Px(72.0)));
+    let many = of(css, "<select T multiple><option>a</select>");
+    assert_eq!(many.height, Size::Fixed(LengthPercentage::Px(96.0)));
+    assert_eq!(of(css, "<select T size=1></select>").height, Size::Auto);
+    assert_eq!(of(css, "<select size=3><option T>a</select>").display, Display::Flex);
+}
+
+#[test]
+fn other_selects_and_elements_look_as_ever() {
+    let plain = style_of("", "<select id=t><option>a</select>");
+    assert!(plain.appearance && plain.parts.is_none() && !plain.is_base_select());
+    // One part alone does not make the picker one that pages can style.
+    let picker = "::picker(select) { appearance: base-select }";
+    let only_picker = style_of(picker, "<select id=t><option>a</select>");
+    assert!(only_picker.base_picker().is_none() && only_picker.content_part().is_none());
+    assert_eq!(
+        (only_picker.display, only_picker.border_radius.clone()),
+        (plain.display, plain.border_radius.clone())
+    );
+    let only_button = style_of("select { appearance: base-select }", "<select id=t><option>a</select>");
+    assert!(only_button.is_base_select() && only_button.base_picker().is_none());
+    for css in ["", picker, "select { appearance: base-select }"] {
+        let option = style_of(css, "<select><option id=t>a</select>");
+        assert_eq!((option.display, option.parts.is_none()), (Display::Block, true), "{css}");
+    }
+    // The word is for selects only.
+    for name in ["button", "input", "textarea"] {
+        let look = |value: &str| {
+            let mut style =
+                (*style_of(&format!("#t {{ appearance: {value} }}"), &format!("<{name} id=t>"))).clone();
+            style.appearance_name = "auto";
+            style
+        };
+        assert!(look("base-select") == look("auto"), "{name}");
+    }
+    for selector in ["::picker(foo)", "::picker()", "::picker", "::picker-icon::before", "::checkmark()"] {
+        assert!(parse_selector_list(selector).is_none(), "{selector}");
+    }
+    for selector in ["::picker(select)", "::PICKER( Select )::before", "::picker-icon", "::checkmark"] {
+        assert!(parse_selector_list(selector).is_some(), "{selector}");
+    }
+}

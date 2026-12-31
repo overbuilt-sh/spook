@@ -1,7 +1,8 @@
 //! <https://html.spec.whatwg.org/multipage/canvas.html>
 //!
 //! Known gaps: anything but the 2D and bitmap contexts, filters that are
-//! objects, and color spaces other than sRGB.
+//! objects, and pixels of more than eight bits a channel. Filters and glyphs
+//! with colors of their own are drawn as sRGB, whatever the canvas has.
 
 mod bitmap;
 mod context;
@@ -30,15 +31,19 @@ use crate::webidl::Cx;
 use bitmap::BitmapContext;
 use context::{Attributes, Context};
 use offscreen::Placeholder;
+use spook_css::color_space::Space;
 use spook_dom::NodeId;
 use spook_graphics::Surface;
 use spook_graphics::surface::Picture;
-use spook_js::{JsResult, Value};
+use spook_js::{JsResult, ObjectId, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 /// The most memory that a page's canvases may take together.
 const MAX_BYTES: usize = 1 << 29;
+
+/// <https://html.spec.whatwg.org/multipage/canvas.html#predefinedcolorspace>
+pub const SPACES: [Space; 4] = [Space::Srgb, Space::SrgbLinear, Space::DisplayP3, Space::DisplayP3Linear];
 
 pub type SharedSurface = Arc<Mutex<Surface>>;
 
@@ -115,6 +120,23 @@ impl Backing {
         }
         let png = self.surface().to_png();
         Ok(png)
+    }
+}
+
+/// The `colorSpace` of a dictionary, if it has one.
+fn color_space(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Option<Space>> {
+    let Some(word) = cx.member_string(options, "colorSpace")? else { return Ok(None) };
+    match SPACES.into_iter().find(|space| space.name() == word) {
+        Some(space) => Ok(Some(space)),
+        None => cx.type_error("That is no colorSpace"),
+    }
+}
+
+/// The same for a member that has no effect, but must be one of the known words.
+fn check_word(cx: &mut Cx, options: Option<ObjectId>, name: &str, known: &[&str]) -> JsResult<()> {
+    match cx.member_string(options, name)? {
+        Some(word) if !known.contains(&word.as_str()) => cx.type_error(&format!("That is no {name}")),
+        _ => Ok(()),
     }
 }
 

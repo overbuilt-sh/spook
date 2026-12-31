@@ -226,6 +226,9 @@ impl Reader<'_> {
             let popover = document.element_by_id(document.root_of(node), target)?;
             return Some(self.element(popover)?.extra.as_ref().is_some_and(|extra| extra.popover_open));
         }
+        if element.is_picker_open() {
+            return Some(true);
+        }
         self.is(node, "aria-expanded")
     }
 

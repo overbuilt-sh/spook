@@ -76,12 +76,12 @@ fn embeds_can_hold_documents() {
         "<script>const log = e => console.log(e.type, e.target.id);
             document.addEventListener('load', log, true); document.addEventListener('error', log, true)</script>
          <embed id=a name=one src=child.html>
-         <embed id=b src=child><embed id=c src=missing>
+         <embed id=b src='child?x.html'><embed id=c src=missing>
          <object data=child.html id=d><embed id=hidden src=child.html></object>
          <object type=text/html data=missing id=e><embed id=instead src=child.html></object>
          <video><embed id=film src=child.html></video>
          <embed id=f src='javascript:console.log(1)'><embed id=g>",
-        &[("child.html", "<title>Child</title>"), ("child", "<title>Other</title>")],
+        &[("child.html", "<title>Child</title>"), ("child?x.html", "<title>Other</title>")],
     );
     let mut log: Vec<_> = page.log().lines().map(str::to_owned).collect();
     log.sort();
@@ -92,7 +92,7 @@ fn embeds_can_hold_documents() {
     );
     assert_eq!(page.eval("one === frames[0] && one.frameElement === a && frames.length"), "5");
     // It is still the same window after it went elsewhere.
-    assert_eq!(page.run("w = one; a.name = 'two'; a.src = 'child'"), "load a");
+    assert_eq!(page.run("w = one; a.name = 'two'; a.src = 'child?x.html'"), "load a");
     assert_eq!(page.eval("[w === two, w.document.title, w.name].join()"), "true,Other,two");
     page.run("a.removeAttribute('src')");
     assert_eq!(page.eval("[w.closed, frames.length].join()"), "true,4");

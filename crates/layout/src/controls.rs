@@ -28,9 +28,7 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
     let element = document.element(node)?;
     let plain = |text: String| Some(ControlText { text, is_placeholder: false });
     if element.is_html("select") {
-        let is_list = element.attr("multiple").is_some()
-            || element.attr("size").and_then(|size| size.trim().parse::<u32>().ok()).is_some_and(|n| n > 1);
-        if is_list {
+        if element.is_list_box() {
             return None;
         }
         let option = document.selected_options(node).first().copied();

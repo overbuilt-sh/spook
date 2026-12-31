@@ -10,7 +10,7 @@ use crate::service_workers;
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
-use spook_dom::{Document, Interaction, Namespace, NodeData, NodeId};
+use spook_dom::{Document, Element, Interaction, Namespace, NodeData, NodeId};
 use spook_js::{FastMap, FastSet, JsResult, Value};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -42,6 +42,15 @@ pub fn takes_focus(document: &Document, node: NodeId) -> bool {
     let is_field = || document.element(node).is_some() && document.is_editing_host(node);
     (is_control(document, node) || index_of(document, node).is_some() || is_field())
         && !is_never_drawn(document, node)
+}
+
+/// Whether this is an option that the page shows in an open picker.
+fn is_in_picker(document: &Document, node: NodeId) -> bool {
+    document.element(node).is_some_and(|element| element.is_html("option"))
+        && document
+            .select_of(node)
+            .and_then(|select| document.element(select))
+            .is_some_and(Element::is_picker_open)
 }
 
 /// Whether an element can have the focus without a `tabindex`.
@@ -127,7 +136,10 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
         if document.element(node).is_none() || document.is_inert(node) || is_never_drawn(&document, node) {
             return false;
         }
-        is_control(&document, node) || index_of(&document, node).is_some() || is_dialog()
+        is_control(&document, node)
+            || index_of(&document, node).is_some()
+            || is_dialog()
+            || is_in_picker(&document, node)
     };
     (intrinsic || cx.view_of(node).is_scroll_region(node))
         && !cx.view_of(node).layout_style(node).is_some_and(|s| s.is_inert())

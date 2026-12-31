@@ -7,7 +7,7 @@ use crate::cssom::geometry;
 use crate::webidl::Member::Method;
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::Color;
-use spook_css::color_space::AnyColor;
+use spook_css::color_space::{AnyColor, Space};
 use spook_graphics::surface::{Ink, Picture};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
@@ -16,8 +16,27 @@ use std::rc::Rc;
 /// Color stops kept in one gradient.
 const MAX_STOPS: usize = 4096;
 
-pub struct Gradient(pub RefCell<Ink>);
+pub struct Gradient {
+    /// With the colors as sRGB.
+    ink: RefCell<Ink>,
+    /// The color of each stop as it was written.
+    written: RefCell<Vec<AnyColor>>,
+}
 impl State for Gradient {}
+
+impl Gradient {
+    fn ink(&self, space: Space) -> Ink {
+        let mut ink = self.ink.borrow().clone();
+        if space != Space::Srgb
+            && let Ink::Linear { stops, .. } | Ink::Radial { stops, .. } | Ink::Conic { stops, .. } = &mut ink
+        {
+            for ((_, color), written) in stops.iter_mut().zip(&*self.written.borrow()) {
+                *color = written.shown_in(space);
+            }
+        }
+        ink
+    }
+}
 
 pub struct Pattern {
     picture: Picture,
@@ -30,7 +49,7 @@ impl State for Pattern {}
 /// A color that a script chose.
 #[derive(Clone, Copy)]
 pub struct Tint {
-    /// What it looks like on the canvas.
+    /// What it looks like in sRGB.
     pub shown: Color,
     written: AnyColor,
 }
@@ -46,6 +65,11 @@ impl Tint {
     pub fn from_css(text: &str, current: Color) -> Option<Self> {
         let written = AnyColor::from_css(text, current)?;
         Some(Self { shown: written.to_srgb(), written })
+    }
+
+    /// What it looks like on a canvas with this space.
+    pub fn shown_in(self, space: Space) -> Color {
+        if space == Space::Srgb { self.shown } else { self.written.shown_in(space) }
     }
 
     /// <https://html.spec.whatwg.org/multipage/canvas.html#serialisation-of-a-color>
@@ -81,10 +105,10 @@ impl Style {
         if let Self::Color(color) = self { color.shown } else { Color::BLACK }
     }
 
-    pub fn ink(&self) -> Ink {
+    pub fn ink(&self, space: Space) -> Ink {
         match self {
-            Self::Color(color) => Ink::Color(color.shown),
-            Self::Gradient(_, gradient) => gradient.0.borrow().clone(),
+            Self::Color(color) => Ink::Color(color.shown_in(space)),
+            Self::Gradient(_, gradient) => gradient.ink(space),
             Self::Pattern(_, pattern) => Ink::Pattern {
                 picture: pattern.picture.clone(),
                 repeats: pattern.repeats,
@@ -112,7 +136,7 @@ fn serialize(Color { r, g, b, a }: Color) -> String {
 
 /// Makes a gradient without any stops yet.
 pub fn gradient(cx: &mut Cx, ink: Ink) -> JsResult {
-    cx.create("CanvasGradient", Gradient(RefCell::new(ink)))
+    cx.create("CanvasGradient", Gradient { ink: RefCell::new(ink), written: RefCell::default() })
 }
 
 pub fn pattern(cx: &mut Cx) -> JsResult {
@@ -140,12 +164,13 @@ pub const CANVAS_GRADIENT: Interface =
             return cx.throw("SyntaxError", "That is not a color");
         };
         let gradient = cx.state::<Gradient>()?;
-        let mut ink = gradient.0.borrow_mut();
+        let (mut ink, mut written) = (gradient.ink.borrow_mut(), gradient.written.borrow_mut());
         if let Ink::Linear { stops, .. } | Ink::Radial { stops, .. } | Ink::Conic { stops, .. } = &mut *ink
             && stops.len() < MAX_STOPS
         {
             let place = stops.partition_point(|(known, _)| *known <= at as f32);
             stops.insert(place, (at as f32, color.shown));
+            written.insert(place, color.written);
         }
         Ok(Value::Undefined)
     })]);

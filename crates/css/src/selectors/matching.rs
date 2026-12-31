@@ -737,7 +737,9 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::PopoverOpen => element.extra.as_ref().is_some_and(|e| e.popover_open),
         State::Modal => element.extra.as_ref().is_some_and(|e| e.modal),
         State::Fullscreen => element.extra.as_ref().is_some_and(|e| e.fullscreen),
-        State::Open => is_one(&["details", "dialog"]) && element.attr("open").is_some(),
+        State::Open => {
+            is_one(&["details", "dialog"]) && element.attr("open").is_some() || element.is_picker_open()
+        }
         State::Playing
         | State::Paused
         | State::Seeking

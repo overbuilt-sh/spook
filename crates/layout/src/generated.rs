@@ -360,11 +360,11 @@ impl<'a> Counters<'a> {
             return Walk::Stop;
         }
         let document = self.document;
-        let content = style.details_content();
+        let content = style.content_part();
         let is_apart = content
             .is_some_and(|content| content.display == Display::None || content.containment(false).style);
         for child in document.flat_children(node) {
-            if is_apart && !document.is_main_summary(child) {
+            if is_apart && !document.is_first_part(child) {
                 continue;
             }
             match self.add_all(total, child) {
@@ -500,12 +500,15 @@ impl Speaker<'_> {
             self.part(node, Part::Before, before);
         }
         let document = self.counters.document;
-        if let Some(content) = style.details_content() {
-            document.main_summary(node).into_iter().for_each(|summary| self.element(summary));
+        if let Some(content) = style.content_part() {
+            let first = document.flat_children(node).find(|child| document.is_first_part(*child));
+            if let Some(first) = first {
+                self.element(first);
+            }
             if content.display != Display::None && !content.skips_content() {
                 self.counters.enter(None, content);
                 let around = self.counters.descend(content.containment(false).style);
-                let rest = document.flat_children(node).filter(|child| !document.is_main_summary(*child));
+                let rest = document.flat_children(node).filter(|child| !document.is_first_part(*child));
                 rest.for_each(|child| self.element(child));
                 self.counters.ascend(around);
             }

@@ -2811,7 +2811,7 @@ fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
 
 /// All but `none` make a control look like the system's:
 /// <https://drafts.csswg.org/css-ui/#appearance-switching>
-const APPEARANCES: [&str; 13] = [
+const APPEARANCES: [&str; 14] = [
     "none",
     "auto",
     "textfield",
@@ -2825,6 +2825,7 @@ const APPEARANCES: [&str; 13] = [
     "radio",
     "searchfield",
     "textarea",
+    "base-select",
 ];
 
 fn outline_style(cursor: &mut Cursor) -> Option<Value> {

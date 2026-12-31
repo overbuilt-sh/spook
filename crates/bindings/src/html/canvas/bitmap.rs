@@ -116,6 +116,7 @@ impl Plan {
         if let Some([x, y, width, height]) = self.part {
             let start = [x.saturating_add(width.min(0)), y.saturating_add(height.min(0))];
             let mut part = Surface::new(width.unsigned_abs(), height.unsigned_abs());
+            part.set_space(picture.space());
             part.write(&picture, start.map(i32::saturating_neg), [0, 0, size[0], size[1]]);
             picture = part.picture()?;
         }
@@ -135,6 +136,7 @@ impl Plan {
             return Some(picture);
         }
         let mut out = Surface::new(to[0], to[1]);
+        out.set_space(picture.space());
         let ink = Ink::Color(Color::BLACK);
         let down = if self.is_flipped { [-1.0, to[1] as f32] } else { [1.0, 0.0] };
         let pen = Pen {
@@ -166,11 +168,11 @@ pub fn create(cx: &mut Cx) -> JsResult {
         });
         return Ok(promise.into());
     }
-    let source = if let Some((width, height, bytes)) = pixels::read(cx, value) {
-        if bytes.is_empty() {
+    let source = if let Some(pixels) = pixels::read(cx, value) {
+        if pixels.bytes.is_empty() {
             return cx.throw("InvalidStateError", "The data were sent elsewhere");
         }
-        Picture::from_rgba(width, height, &bytes).map(|picture| Source::new(picture, true))
+        pixels.picture().map(|picture| Source::new(picture, true))
     } else {
         super::source_at(cx, value, false, &|_| 1.0)?
     };

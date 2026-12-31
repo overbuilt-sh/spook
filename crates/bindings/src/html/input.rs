@@ -61,8 +61,11 @@ impl Click {
         self.target == target
             && self.mouse.button == mouse.button
             && self.time.elapsed() < DOUBLE_CLICK
-            && (self.mouse.x - mouse.x).abs() < 4.0
-            && (self.mouse.y - mouse.y).abs() < 4.0
+            && self.is_near(mouse)
+    }
+
+    fn is_near(self, mouse: Mouse) -> bool {
+        (self.mouse.x - mouse.x).abs() < 4.0 && (self.mouse.y - mouse.y).abs() < 4.0
     }
 }
 
@@ -488,7 +491,13 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 slider::drag(cx, mouse);
             }
         }
-        cx.world.input.pointer.get().update(&cx.world, mouse);
+        let input = &cx.world.input;
+        input.pointer.get().update(&cx.world, mouse);
+        // Who moves the mouse while it is pressed is not clicking twice, even if
+        // the next press is where this one was.
+        if input.is_pressed() && input.last_click.get().is_some_and(|click| !click.is_near(mouse)) {
+            input.last_click.set(None);
+        }
         if moved {
             dragging::start(cx, mouse);
         }
@@ -651,6 +660,9 @@ fn press(
     (count, keeps_selection): (u32, bool),
     offset: Option<u32>,
 ) {
+    if choices::press_styled(cx, target, |cx, select| is_outside(cx, select, mouse)) {
+        return;
+    }
     let around: Vec<NodeId> = {
         let document = cx.world.document.borrow();
         document.flat_ancestors(target).collect()
@@ -1116,8 +1128,11 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             if !input.is_handled.get()
                 && let Some(target) = still(cx, target)
                 && !is_blocked(cx, target)
+                && send(cx, target, "mouseup", mouse, &button)
+                && mouse.button == 0
+                && let Some(press) = press
             {
-                send(cx, target, "mouseup", mouse, &button);
+                choices::release(cx, press.target, target, !press.is_near(mouse));
             }
             if is_last && under != Some(target) {
                 let under = cx.world.embedder.target_at(mouse.x, mouse.y);
@@ -1363,6 +1378,13 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         if key.key == "Escape" && close_watcher::close_requested(cx, &window) {
             return false;
         }
+        // Letters look for an option below, once the page heard of them.
+        if (key.key == " " || key.key.chars().count() > 1)
+            && before == cx.world.document.borrow().interaction().focused
+            && choices::picker_key(cx, key)
+        {
+            return false;
+        }
         if inserts && !send_key(cx, "keypress", key) {
             return false;
         }
@@ -1400,7 +1422,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
                     && [before, after]
                         .into_iter()
                         .flatten()
-                        .any(|node| super::html_name(cx, node) == "select")))
+                        .any(|node| matches!(&*super::html_name(cx, node), "select" | "option"))))
         {
             return false;
         }
@@ -1520,6 +1542,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     if let Some(host) = typing::host_in_use(cx)
         && edit_host(cx, host, key)
     {
+        return true;
+    }
+    if choices::picker_key(cx, key) {
         return true;
     }
     if let Some(node) = focused.filter(|node| super::html_name(cx, *node) == "select") {

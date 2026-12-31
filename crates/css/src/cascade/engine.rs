@@ -43,6 +43,7 @@ use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use spook_encoding::Encoding;
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -205,6 +206,10 @@ pub struct StyleEngine {
     svg: Scope,
     /// More of them for HTML in quirks mode.
     quirks: Scope,
+    /// Those for lists that pages can style. They only count once it is known
+    /// that an element is one or is in one.
+    base: Scope,
+    base_rules: Range<u32>,
     page: Scope,
     /// The style sheets of the document's own tree.
     blocks: Vec<Block>,
@@ -419,6 +424,8 @@ impl StyleEngine {
             mathml: Scope::default(),
             svg: Scope::default(),
             quirks: Scope::default(),
+            base: Scope::default(),
+            base_rules: 0..0,
             page: Scope::default(),
             blocks: Vec::new(),
             cue_layers: Rc::default(),
@@ -452,11 +459,15 @@ impl StyleEngine {
             static MATHML: Rc<Stylesheet> = parse_stylesheet(include_str!("mathml.css")).into();
             static SVG: Rc<Stylesheet> = parse_stylesheet(include_str!("svg.css")).into();
             static QUIRKS: Rc<Stylesheet> = parse_stylesheet(include_str!("quirks.css")).into();
+            static BASE: Rc<Stylesheet> = parse_stylesheet(include_str!("base_select.css")).into();
         }
         engine.user_agent = engine.own(OWN.with(Rc::clone));
         engine.mathml = engine.own(MATHML.with(Rc::clone));
         engine.svg = engine.own(SVG.with(Rc::clone));
         engine.quirks = engine.own(QUIRKS.with(Rc::clone));
+        let first = engine.rules.len() as u32;
+        engine.base = engine.own(BASE.with(Rc::clone));
+        engine.base_rules = first..engine.rules.len() as u32;
         for rule in &engine.rules {
             engine.dependencies.add(&engine.names, &rule.selector);
         }
@@ -714,6 +725,10 @@ impl StyleEngine {
             let is_other = match rule.selector.subject.pseudo_element {
                 Some(PseudoElement::Cue) => !element.is_html("video"),
                 Some(PseudoElement::DetailsContent) => !element.is_html("details"),
+                Some(PseudoElement::Picker | PseudoElement::PickerIcon) => {
+                    !element.is_html("select") || element.is_list_box()
+                }
+                Some(PseudoElement::Checkmark) => !element.is_html("option"),
                 _ => false,
             };
             if is_other {
@@ -751,6 +766,9 @@ impl StyleEngine {
         look(Looks { scope: own, host: None, depth: 0 });
         if std::ptr::eq(own, &self.user_agent) && document.kind(id).mode == Mode::Quirks {
             look(Looks { scope: &self.quirks, host: None, depth: 0 });
+        }
+        if may_be_base(document, id, element) {
+            look(Looks { scope: &self.base, host: None, depth: 0 });
         }
         if self.trees.is_empty() && !document.has_shadow_roots() {
             look(Looks { scope: &self.page, host: None, depth: 0 });
@@ -881,7 +899,9 @@ impl StyleEngine {
         let strongest = key(Origin::UserAgent, true, 0, false, UNLAYERED, Specificity::default(), 0);
         let place = |hint: &Declaration| if hint.important { strongest } else { weakest };
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (place(d), d)).collect();
-        let is_on_top = document.top_layer().contains(&id);
+        // Of a `<select>` only the picker is there.
+        let is_picker_open = element.is_picker_open();
+        let is_on_top = !is_picker_open && document.top_layer().contains(&id);
         // The first element is what others are relative to.
         let animated = match context.instead {
             Some(instead) => instead.to_vec(),
@@ -914,13 +934,25 @@ impl StyleEngine {
             && hints.is_empty()
             && element.style_attribute().is_none()
             && root.is_some()
-            && !is_on_top;
+            && !is_on_top
+            && !is_picker_open;
         let source = (Rc::as_ptr(parent), matches.clone());
         if is_shared && let Some((_, style)) = shared.styles.borrow().get(&source) {
             return (style.clone(), None);
         }
         let inline = element.style_attribute().map(parse_declarations).unwrap_or_default();
-        matches.own.iter().for_each(|rule| self.declarations(*rule, &mut matched));
+        // Rules for lists that pages can style. Whether a list is one is only
+        // known from its style, and the others go by what is around them.
+        let is_base = |rule: &&Match| self.base_rules.contains(&rule.0);
+        let is_select = element.is_html("select");
+        let is_list = is_select && element.is_list_box();
+        let is_in_base = match element.name.as_str() {
+            "button" => parent.is_base_select(),
+            "option" | "optgroup" | "legend" => parent.in_base_list,
+            _ => false,
+        };
+        let usual_rules = matches.own.iter().filter(|rule| is_in_base || !is_base(rule));
+        usual_rules.for_each(|rule| self.declarations(*rule, &mut matched));
         let depth = if inline.is_empty() { 0 } else { depth(document, document.root_of(id)) };
         let own = |d| key(Origin::Author, d, depth, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
@@ -949,10 +981,18 @@ impl StyleEngine {
         }
         // Styles that depend on a container are only for what is in the same one.
         let asks = Cell::new(false);
+        let is_base_picker = Cell::new(false);
         // What does not come from declarations.
         let settle = |style: &mut ComputedStyle, part: Option<PseudoElement>| {
             if let Some(part) = part {
                 style.is_part = true;
+                if part == PseudoElement::Picker {
+                    style.in_base_list = is_base_picker.get();
+                    style.appearance &= !style.in_base_list;
+                    if is_picker_open {
+                        style.lift();
+                    }
+                }
                 if part == PseudoElement::Backdrop {
                     style.lift();
                 }
@@ -965,6 +1005,11 @@ impl StyleEngine {
                 return;
             }
             super::mathml::settle(style, element);
+            if is_select {
+                let is_base = style.appearance_name == "base-select";
+                style.appearance &= !is_base;
+                style.in_base_list = is_base && is_list;
+            }
             if is_drawn {
                 style.gauge = if style.appearance && !is_restyled { Gauge::Native } else { Gauge::Plain };
             }
@@ -982,7 +1027,7 @@ impl StyleEngine {
         // The same for corners, which are as in the default styles unless an
         // animation changes them.
         let settle_corners = |style: &mut ComputedStyle, usual: &[[LengthPercentage; 2]; 4]| {
-            if !is_control || is_restyled || style.border_radius != *usual {
+            if !is_control || is_restyled || style.is_base_select() || style.border_radius != *usual {
                 return;
             }
             style.has_native_corners = style.appearance && style.appearance_name != "menulist-button";
@@ -1144,6 +1189,27 @@ impl StyleEngine {
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
         let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects, None);
+        let is_base_select = is_select && style.appearance_name == "base-select";
+        if is_base_select {
+            // The size that attributes give to a list is among the rules.
+            let is_size = |property: Longhand| {
+                matches!(
+                    property,
+                    Longhand::Height | Longhand::Padding(_) | Longhand::OverflowX | Longhand::OverflowY
+                )
+            };
+            matched.retain(|(key, d)| *key != weakest || !is_size(d.property));
+            for rule in matches.own.iter().filter(is_base) {
+                let is_for_lists = !self.rules[rule.0 as usize].selector.subject.attributes.is_empty();
+                if is_list || !is_for_lists {
+                    self.declarations(*rule, &mut matched);
+                }
+            }
+            if let Some(samples) = context.samples {
+                samples.styles.borrow_mut().clear();
+            }
+            (style, base) = compute(&mut matched, None, around, root, own_effects, None);
+        }
         let usual = base.as_ref().unwrap_or(&style).border_radius.clone();
         for style in std::iter::once(&mut style).chain(&mut base) {
             settle(style, None);
@@ -1155,11 +1221,24 @@ impl StyleEngine {
         type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
         let mut classes: Vec<CueRules<'_>> = Vec::new();
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
-        // Those of the pseudo-elements of `::details-content`.
+        // Those for `::picker()` if it opts in as well.
+        let mut picker: Vec<(Key, &Declaration)> = Vec::new();
+        // Those of the pseudo-elements of `::details-content` or `::picker()`.
         let mut nested: Vec<(PseudoElement, Vec<(Key, &Declaration)>)> = Vec::new();
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
                 &self.rules[rule.0 as usize];
+            if is_base(&rule) {
+                if subject.pseudo_element == Some(PseudoElement::Picker) {
+                    if is_base_select {
+                        self.declarations(*rule, &mut picker);
+                    }
+                    continue;
+                }
+                if !is_in_base && !is_base_select {
+                    continue;
+                }
+            }
             let column = subject.pseudo_element == Some(PseudoElement::ColumnMarker);
             if !column && subject.current_marker && !styles.is_current_marker(id) {
                 continue;
@@ -1289,6 +1368,17 @@ impl StyleEngine {
                 };
                 let (mut computed, mut own) =
                     compute(matched, Some(&style), parent, root, effects, Some(*part));
+                if *part == PseudoElement::Picker
+                    && is_base_select
+                    && computed.appearance_name == "base-select"
+                {
+                    is_base_picker.set(true);
+                    matched.append(&mut picker);
+                    if let Some(samples) = context.samples {
+                        samples.styles.borrow_mut().clear();
+                    }
+                    (computed, own) = compute(matched, Some(&style), parent, root, effects, Some(*part));
+                }
                 for result in std::iter::once(&mut computed).chain(&mut own) {
                     settle(result, Some(*part));
                     // The video's own text shadow is outside the cue tree.
@@ -1296,7 +1386,8 @@ impl StyleEngine {
                         result.text_shadows = None;
                     }
                 }
-                if *part == PseudoElement::DetailsContent && !nested.is_empty() {
+                if matches!(part, PseudoElement::DetailsContent | PseudoElement::Picker) && !nested.is_empty()
+                {
                     let mut inner = Parts::default();
                     for (name, rules) in &mut nested {
                         let has_content = rules.iter().any(|(_, d)| d.property == Longhand::Content);
@@ -1619,6 +1710,21 @@ fn has_functions(declaration: &Declaration) -> bool {
     matches!(&declaration.value, Value::Length(length) if length.has_anchor())
 }
 
+/// Whether the rules for lists that pages can style may be about an element. Few
+/// are looked up for others.
+fn may_be_base(document: &Document, id: NodeId, element: &Element) -> bool {
+    let is_in = |name: &str| {
+        document.parent(id).and_then(|parent| document.element(parent)).is_some_and(|e| e.is_html(name))
+    };
+    element.namespace == Namespace::Html
+        && match element.name.as_str() {
+            "select" | "option" | "optgroup" => true,
+            "button" => is_in("select"),
+            "legend" => is_in("optgroup"),
+            _ => false,
+        }
+}
+
 /// Whether an SVG element is in a picture, rather than one itself.
 fn is_part(document: &Document, id: NodeId, element: &Element) -> bool {
     let is_svg = |id| document.element(id).is_some_and(|e| e.namespace == Namespace::Svg);
@@ -1684,7 +1790,7 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 13] = [
+pub const PARTS: [PseudoElement; 16] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
@@ -1693,6 +1799,9 @@ pub const PARTS: [PseudoElement; 13] = [
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
     PseudoElement::DetailsContent,
+    PseudoElement::Picker,
+    PseudoElement::PickerIcon,
+    PseudoElement::Checkmark,
     PseudoElement::ScrollMarker,
     PseudoElement::ScrollMarkerGroup,
     PseudoElement::ColumnMarker,
@@ -1850,6 +1959,9 @@ impl Parts {
             placeholder,
             backdrop,
             details_content,
+            picker,
+            picker_icon,
+            checkmark,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -1866,6 +1978,9 @@ impl Parts {
             placeholder,
             backdrop,
             details_content,
+            picker,
+            picker_icon,
+            checkmark,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -1891,6 +2006,9 @@ impl Parts {
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::DetailsContent => self.details_content.as_ref(),
+            PseudoElement::Picker => self.picker.as_ref(),
+            PseudoElement::PickerIcon => self.picker_icon.as_ref(),
+            PseudoElement::Checkmark => self.checkmark.as_ref(),
             PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
             PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
             PseudoElement::ColumnMarker => self.column_marker.as_ref(),
