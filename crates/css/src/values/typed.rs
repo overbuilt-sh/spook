@@ -306,7 +306,7 @@ fn absolute(tokens: &[Token], measure: &Measure) -> Vec<Token> {
     loop {
         rest = match rest {
             [Token::Function(name), value, Token::CloseParen, rest @ ..]
-                if name.eq_ignore_ascii_case("calc") =>
+                if name.eq_ignore_ascii_case("calc") && !matches!(value, Token::Ident(_)) =>
             {
                 out.push(value.clone());
                 rest

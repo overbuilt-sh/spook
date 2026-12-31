@@ -2,6 +2,7 @@
 //! queries. <https://drafts.csswg.org/cssom/>
 
 mod border_image;
+mod calculation;
 mod filters;
 mod generated;
 mod gradients;
@@ -13,6 +14,7 @@ mod shapes;
 mod sums;
 mod transforms;
 
+pub(crate) use calculation::simplify as simplify_sums;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
@@ -20,7 +22,6 @@ pub use rules::{
     keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text, unquoted,
     write_declarations, write_rule,
 };
-pub(crate) use sums::simplify as simplify_sums;
 pub(crate) use transforms::functions as transform_functions;
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
@@ -374,7 +375,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
     close(&mut tokens);
-    tokens = sums::simplify(&tokens);
+    tokens = calculation::simplify(&tokens);
     simplify_alignment(name, &mut tokens);
     if !has_references {
         anchor::order_functions(&mut tokens);

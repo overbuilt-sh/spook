@@ -125,6 +125,17 @@ impl Calc {
     }
 }
 
+/// How far a value is from one to another, from 0 to 1 unless it may go past them.
+pub(crate) fn progress([value, start, end]: [f64; 3], is_clamped: bool) -> f64 {
+    let share = match value - start {
+        way if start != end => way / (end - start),
+        way if is_clamped || way == 0.0 => 0.0,
+        way => way * f64::INFINITY,
+    };
+    // Not a number stays what it is.
+    if is_clamped { share.clamp(0.0, 1.0) } else { share }
+}
+
 /// CSS propagates NaN even from a losing branch of min(), max() or clamp().
 /// The primitive comparisons discard it when the other operand is a number.
 fn extremum(mut values: impl Iterator<Item = f32>, compare: fn(f32, f32) -> f32) -> f32 {
@@ -133,7 +144,12 @@ fn extremum(mut values: impl Iterator<Item = f32>, compare: fn(f32, f32) -> f32)
         if result.is_nan() || value.is_nan() {
             return f32::NAN;
         }
-        result = compare(result, value);
+        // Negative zero is less than zero.
+        result = if result == value && result.is_sign_negative() != value.is_sign_negative() {
+            if compare(0.0, 1.0) == 0.0 { -0.0 } else { 0.0 }
+        } else {
+            compare(result, value)
+        };
     }
     result
 }
@@ -143,7 +159,25 @@ pub fn finite(value: f32) -> f32 {
     if value.is_nan() { 0.0 } else { value.clamp(-1e9, 1e9) }
 }
 
-fn round(how: Rounding, value: f32, step: f32) -> f32 {
+/// <https://drafts.csswg.org/css-values-4/#round-infinities>
+pub(crate) fn round(how: Rounding, value: f32, step: f32) -> f32 {
+    let has_remainder = matches!(how, Rounding::Mod | Rounding::Rem);
+    if step == 0.0 || value.is_infinite() && (step.is_infinite() || has_remainder) {
+        return f32::NAN;
+    }
+    if value.is_infinite() {
+        return value;
+    }
+    if step.is_infinite() {
+        return match how {
+            Rounding::Up if value > 0.0 => f32::INFINITY,
+            Rounding::Down if value < 0.0 => f32::NEG_INFINITY,
+            Rounding::Mod if value.is_sign_negative() != step.is_sign_negative() => f32::NAN,
+            Rounding::Mod | Rounding::Rem => value,
+            _ => 0.0f32.copysign(value),
+        };
+    }
+    let step = if has_remainder { step } else { step.abs() };
     match how {
         Rounding::Nearest => (value / step + 0.5).floor() * step,
         Rounding::Up => (value / step).ceil() * step,
@@ -225,7 +259,7 @@ pub fn with_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32) -> Option<V
     replace_signs(tokens, result, 0)
 }
 
-const MATH: [&str; 22] = [
+const MATH: [&str; 23] = [
     "calc",
     "-webkit-calc",
     "min",
@@ -248,7 +282,12 @@ const MATH: [&str; 22] = [
     "acos",
     "atan",
     "atan2",
+    "progress",
 ];
+
+pub(crate) fn is_math(name: &str) -> bool {
+    MATH.contains(&&*name.to_ascii_lowercase())
+}
 
 /// Whether what is in a function is worked out, or replaced by something else.
 pub fn is_calculated(name: &str) -> bool {
@@ -326,6 +365,9 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
     if depth > MAX_DEPTH {
         return None;
     }
+    if name == "clamp" {
+        return clamp(body, depth);
+    }
     if matches!(name, "anchor" | "anchor-size") {
         let function = AnchorFunction::parse(name, body)?;
         return Some(Term::Length(Calc::Length(Length::Anchor(function.into())), 0));
@@ -344,18 +386,42 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
             }
         }
     }
+    let mut is_clamped = true;
+    if name == "progress" {
+        body.skip_whitespace();
+        if matches!(body.peek(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case("no-clamp")) {
+            body.next();
+            is_clamped = false;
+        }
+    }
     let mut arguments =
         body.split_commas().into_iter().map(|c| sum(c, depth + 1)).collect::<Option<Vec<_>>>()?;
     let count = arguments.len();
     match name {
         "calc" | "-webkit-calc" if count == 1 => arguments.pop(),
         "min" | "max" | "hypot" => combine(name, arguments),
-        // A maximum below the minimum loses to it.
-        "clamp" if count == 3 => {
-            let highest = arguments.pop()?;
-            let value = combine("min", vec![arguments.pop()?, highest])?;
-            combine("max", vec![arguments.pop()?, value])
+        "progress" => {
+            let known = arguments.iter().map(constant).collect::<Option<Vec<_>>>()?;
+            let [(value, kind), (start, first), (end, second)] = known[..] else { return None };
+            let is_same = kind == first && kind == second;
+            is_same.then(|| Term::Scalar(progress([value, start, end].map(f64::from), is_clamped) as f32, 0))
         }
+        "atan2" => {
+            let known = arguments.iter().map(constant).collect::<Option<Vec<_>>>()?;
+            let [(y, kind), (x, other)] = known[..] else { return None };
+            (kind == other && kind.1 != Some("%")).then(|| Term::Scalar(y.atan2(x), 1))
+        }
+        "asin" | "acos" | "atan" => match arguments[..] {
+            [Term::Scalar(n, 0)] => {
+                let angle = match name {
+                    "asin" => n.asin(),
+                    "acos" => n.acos(),
+                    _ => n.atan(),
+                };
+                Some(Term::Scalar(angle, 1))
+            }
+            _ => None,
+        },
         "abs" => match arguments.pop().filter(|_| count == 1)? {
             Term::Scalar(n, power) => Some(Term::Scalar(n.abs(), power)),
             Term::Length(calc, power) => Some(Term::Length(Calc::Abs(Box::new(calc)), power)),
@@ -388,7 +454,39 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
     }
 }
 
-fn rounding(word: &str) -> Option<Rounding> {
+/// Either end can be open. A maximum below the minimum loses to it.
+fn clamp(body: Cursor, depth: usize) -> Option<Term> {
+    let [low, value, high] = body.split_commas()[..] else { return None };
+    let is_open = |mut end: Cursor| {
+        end.trim();
+        matches!(end.tokens(), [Token::Ident(word)] if word.eq_ignore_ascii_case("none"))
+    };
+    let mut value = sum(value, depth + 1)?;
+    if !is_open(high) {
+        value = combine("min", vec![value, sum(high, depth + 1)?])?;
+    }
+    if !is_open(low) {
+        value = combine("max", vec![sum(low, depth + 1)?, value])?;
+    }
+    Some(value)
+}
+
+/// An argument that is the same for every element, and what kind it is.
+fn constant(term: &Term) -> Option<(f32, (i32, Option<&'static str>))> {
+    match term {
+        Term::Scalar(n, power) => Some((*n, (*power, None))),
+        Term::Length(calc, power) => {
+            let value = calc.compute(&|length| match length {
+                Length::Px(n) | Length::Percent(n) => *n,
+                _ => 0.0,
+            });
+            let unit = if calc.all(&|length| matches!(length, Length::Px(_))) { "px" } else { "%" };
+            (unit == "px" || calc.is_percentage()).then_some((value, (*power, Some(unit))))
+        }
+    }
+}
+
+pub(crate) fn rounding(word: &str) -> Option<Rounding> {
     Some(match word.to_ascii_lowercase().as_str() {
         "nearest" => Rounding::Nearest,
         "up" => Rounding::Up,
@@ -408,8 +506,13 @@ fn number_function(name: &str, arguments: &[f32]) -> Option<f32> {
         ("sin", [n]) => n.sin(),
         ("cos", [n]) => n.cos(),
         ("tan", [n]) => n.tan(),
-        ("sign", [n]) if *n != 0.0 => n.signum(),
-        ("sign", [_]) => 0.0,
+        ("sign", [n]) => {
+            if *n == 0.0 || n.is_nan() {
+                *n
+            } else {
+                n.signum()
+            }
+        }
         _ => return None,
     })
 }
@@ -437,6 +540,16 @@ fn combine(name: &str, arguments: Vec<Term>) -> Option<Term> {
     }
     match name {
         _ if !numbers.is_empty() => None,
+        "hypot" if lengths.iter().all(|calc| calc.all(&|length| matches!(length, Length::Px(_)))) => {
+            let squares = lengths.iter().map(|calc| {
+                calc.compute(&|length| match length {
+                    Length::Px(n) => *n,
+                    _ => 0.0,
+                })
+            });
+            let total = squares.map(|n| n * n).sum::<f32>().sqrt();
+            Some(Term::Length(Calc::Length(Length::Px(total)), power))
+        }
         "min" => Some(Term::Length(Calc::Min(lengths), power)),
         "max" => Some(Term::Length(Calc::Max(lengths), power)),
         _ => None,

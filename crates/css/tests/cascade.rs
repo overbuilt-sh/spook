@@ -237,6 +237,18 @@ fn explicit_and_animated_initial_positions_compare_equal() {
 }
 
 #[test]
+fn math_is_written_back_in_few_terms() {
+    let is = |name: &str, value: &str, right: &str| {
+        assert_eq!(value_text(name, value).as_deref(), Some(right), "{name}: {value}");
+    };
+    is("opacity", "min(.1, .2)", "calc(0.1)");
+    is("opacity", "calc(1 * NaN)", "calc(NaN)");
+    is("transform", "rotate(acos(0.5))", "rotate(calc(60deg))");
+    is("width", "min(180px, calc(80vw - 24px))", "min(180px, -24px + 80vw)");
+    is("margin-top", "clamp(1em, 2px, none)", "max(1em, 2px)");
+}
+
+#[test]
 fn inherited_colors_are_made_of_the_color_of_their_own_text() {
     let text = |own: &str, name: &str| {
         let css = format!("div {{ color: red; {own} }} #t {{ color: #0f0; {name}: inherit }}");
@@ -925,6 +937,13 @@ fn math_functions() {
     assert_eq!(width("calc(2 * (3px + 1px) - -1px)"), Some(9.0));
     assert_eq!(width("min(50%, 80px, 9em)"), Some(80.0));
     assert_eq!(width("max(50%, 80px)"), Some(100.0));
+    assert_eq!(width("clamp(none, 90px, 80px)"), Some(80.0));
+    assert_eq!(width("clamp(90px, 80px, none)"), Some(90.0));
+    assert_eq!(width("hypot(3px, 4px)"), Some(5.0));
+    assert_eq!(width("round(up, 7px, -5px)"), Some(10.0));
+    assert_eq!(width("calc(8px * progress(3px, 1px, 5px))"), Some(4.0));
+    assert_eq!(width("calc(8px * progress(no-clamp 9px, 1px, 5px))"), Some(16.0));
+    assert_eq!(width("calc(8px * sin(atan2(1px, 0px)))"), Some(8.0));
     assert_eq!(width("clamp(10px, 50vw, 30px)"), Some(30.0));
     assert_eq!(width("clamp(50px, 1px, 30px)"), Some(50.0));
     assert_eq!(width("round(up, 14px, 10px)"), Some(20.0));
