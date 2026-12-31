@@ -1896,9 +1896,16 @@ impl ComputedStyle {
         self.remembers != [false; 2]
     }
 
+    /// Whether `content-visibility` can skip what is inside, which only holds
+    /// for boxes that can be sized without that.
+    fn can_skip(&self) -> bool {
+        let contain = self.containment(false);
+        contain.paint && contain.height
+    }
+
     /// Whether what is inside does not show at all.
     pub fn skips_content(&self) -> bool {
-        self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
+        self.content_visibility == ContentVisibility::Hidden && self.can_skip()
     }
 
     /// Whether this is a `<details>` that only shows its summary.
@@ -1920,7 +1927,7 @@ impl ComputedStyle {
     /// Whether what is inside does not count for now, as it is far away. It has
     /// boxes, but the one around them has the size of an empty one.
     pub fn is_far(&self) -> bool {
-        self.is_far && self.containment(false).paint
+        self.is_far && self.can_skip()
     }
 
     /// Whether this is painted as a unit, with its own order of layers:

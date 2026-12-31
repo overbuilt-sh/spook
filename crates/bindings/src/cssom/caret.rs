@@ -30,7 +30,12 @@ fn lift(document: &Document, mut point: Point, is_open: &dyn Fn(NodeId) -> bool)
 }
 
 fn place(cx: &mut Cx, is_open: &dyn Fn(NodeId) -> bool) -> JsResult<Option<Point>> {
-    let (root, x, y) = (cx.this_node()?, cx.double(0)?, cx.double(1)?);
+    let root = cx.this_node()?;
+    let [x, y] = [0, 1].map(|at| match cx.arg(at) {
+        Value::Undefined => Ok(0.0),
+        _ => cx.double(at),
+    });
+    let (x, y) = (x?, y?);
     let view = cx.view_of(root);
     let [width, height] = view.viewport();
     if cx.world.window_for(root).is_none() || x < 0.0 || y < 0.0 || x > width || y > height {

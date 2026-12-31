@@ -102,7 +102,7 @@ fn offset(cx: &mut Cx, axis: usize) -> JsResult {
     let client = field_number(cx, ["clientX", "clientY"][axis])?;
     let target = cx.state::<Event>()?.target.get();
     let Some(node) = cx.node_of(target) else { return Ok(client.into()) };
-    let Some(rect) = cx.view_of(node).boxes(node).first().copied() else { return Ok(client.into()) };
+    let Some(rect) = cx.view_of(node).measured_boxes(node).first().copied() else { return Ok(client.into()) };
     let borders = cx.view_of(node).borders(node);
     let start = if axis == 0 { rect.x + borders[3] } else { rect.y + borders[0] };
     Ok(((client - start) / cx.view_of(node).zoom(node)).into())

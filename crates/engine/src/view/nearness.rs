@@ -82,6 +82,20 @@ impl View {
         }
     }
 
+    /// The focus and the selection count at once, and not from the next frame on.
+    pub(super) fn look_at_held(&self) {
+        let now = (self.document.borrow().interaction().focused, self.selection());
+        let known =
+            self.looked_near.get().map_or((None, None), |(_, _, focused, selection, _)| (focused, selection));
+        if now == known {
+            return;
+        }
+        self.look_near();
+        if self.styles.borrow().has_near_changes() {
+            self.wake_for_frame();
+        }
+    }
+
     /// Has what is around a node get its real size before something scrolls
     /// there. Without that, the node can be outside of what its box shows and
     /// of how far the page scrolls. Returns whether anything changed.

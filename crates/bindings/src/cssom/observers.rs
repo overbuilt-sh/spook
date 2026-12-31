@@ -312,7 +312,8 @@ pub fn resize(cx: &mut Cx) {
             let mut changed = Vec::new();
             for target in state.targets.borrow_mut().iter_mut() {
                 let now = Some(seen_now(cx, target.node));
-                if target.seen == now {
+                // What is skipped waits until it shows.
+                if target.seen == now || cx.view_of(target.node).is_skipped(target.node) {
                     continue;
                 }
                 let size = size_for(cx, target.node, target.part);

@@ -228,3 +228,57 @@ fn a_page_at_rest_stays_at_rest() {
         assert_eq!(page.evaluate(look).unwrap(), first);
     }
 }
+
+/// <https://drafts.csswg.org/css-contain-2/#cv-notes>
+#[test]
+fn scripts_can_measure_what_is_hidden() {
+    let mut page = Page::new(300.0, 400.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #hidden { content-visibility: hidden; width: 200px }</style>
+         <div id=hidden><div style='height: 30px'></div>
+           <div id=inner style='width: 50%; border: 5px solid; height: 40px; overflow: scroll'>
+             <p style='margin: 0; height: 500px; width: 400px'>text</p></div></div><div id=after>after</div>
+         <table id=table style='content-visibility: hidden'><td id=cell>cell</table>
+         <script>const sizes = []; new ResizeObserver(() => sizes.push(inner.offsetWidth)).observe(inner)</script>",
+        None,
+    );
+    page.wait();
+    let mut is =
+        |script: &str, value: &str| assert_eq!(page.evaluate(script).as_deref(), Ok(value), "{script}");
+    is(
+        "[hidden.offsetHeight, after.offsetTop, document.elementFromPoint(20, 35) == inner].join()",
+        "0,0,false",
+    );
+    is("[inner.offsetTop, inner.offsetWidth, inner.clientTop, inner.clientHeight].join()", "30,110,5,40");
+    is("getComputedStyle(inner).width + inner.getClientRects().length", "100px1");
+    is(
+        "const range = document.createRange(); range.selectNodeContents(inner.firstElementChild);
+        range.getBoundingClientRect().width > 0",
+        "true",
+    );
+    is("inner.scrollTo(0, 90); [inner.scrollTop, inner.scrollHeight].join()", "90,500");
+    // It is up to date, but still not in the page.
+    is("inner.style.width = '80px'; [inner.offsetWidth, after.offsetTop].join()", "90,0");
+    is("cell.checkVisibility() && cell.offsetWidth > 0", "true");
+    is("sizes.length", "0");
+    is("hidden.style.contentVisibility = 'visible'; [inner.scrollTop, after.offsetTop].join()", "90,80");
+    page.wait();
+    assert_eq!(page.evaluate("sizes.join()").as_deref(), Ok("90"));
+}
+
+#[test]
+fn what_is_selected_counts_at_once_and_its_size_stays() {
+    let mut page = long("");
+    page.evaluate("getSelection().selectAllChildren(p15)").unwrap();
+    assert_eq!(page.evaluate("[s14.offsetHeight, s15.offsetHeight].join()").unwrap(), "100,1000");
+    page.evaluate("getSelection().removeAllRanges()").unwrap();
+    assert_eq!(page.evaluate("s15.offsetHeight").unwrap(), "100");
+    page.evaluate("getSelection().selectAllChildren(p15)").unwrap();
+    page.wait();
+    page.evaluate("getSelection().removeAllRanges()").unwrap();
+    page.wait();
+    // As if the page had said `auto`: <https://github.com/w3c/csswg-drafts/issues/8407>
+    assert_eq!(page.evaluate("s15.offsetHeight").unwrap(), "1000");
+    let size = "getComputedStyle(s15).containIntrinsicHeight + document.caretRangeFromPoint()?.startOffset";
+    assert!(page.evaluate(size).unwrap().starts_with("auto 100px"));
+}

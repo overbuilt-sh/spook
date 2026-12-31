@@ -1294,7 +1294,7 @@ impl View {
     /// Where part of a text is in the window, with a box for each line. A place
     /// between two letters has a box without a width.
     pub fn text_areas(&self, node: NodeId, part: Range<u32>) -> Vec<Rect> {
-        let laid = self.laid();
+        let laid = self.laid_for(node);
         let texts = laid.texts();
         let document = &*self.document.borrow();
         let on_window = |run: &Run, extent: [f32; 2]| {

@@ -545,7 +545,7 @@ impl Builder<'_> {
         } else if style.gauge != Gauge::None {
             // What is inside is for browsers that do not know the element.
             flex = false;
-        } else if !style.skips_content() {
+        } else if !style.skips_content() || self.boxes.has_skipped {
             let around = (self.collapses, self.rtl);
             self.rtl = style.rtl;
             if style.display.is_table() {
