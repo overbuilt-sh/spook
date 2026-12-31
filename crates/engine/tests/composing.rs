@@ -213,3 +213,12 @@ fn areas_have_the_focus_while_their_image_shows() {
     page.wait();
     assert_eq!(run(&mut page, active), "");
 }
+
+#[test]
+fn fields_in_frames_that_are_gone_do_not_get_the_focus() {
+    let mut page = load(
+        "<iframe srcdoc='<input autofocus><script>frameElement.remove()</script>'></iframe><input id=a autofocus>",
+    );
+    page.wait();
+    assert_eq!(run(&mut page, "[frames.length, document.activeElement.id].join()"), "0,a");
+}
