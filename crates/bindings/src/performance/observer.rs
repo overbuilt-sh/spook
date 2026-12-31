@@ -146,16 +146,13 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
                 (None, Some(_)) => true,
                 (Some(_), Some(_)) => return cx.type_error("entryTypes goes with nothing else"),
             };
-            if !is_single && is_buffered.is_some() {
-                return cx.type_error("entryTypes goes with nothing else");
-            }
             let threshold = match cx.member(options, "durationThreshold")? {
                 Some(threshold) => Some(cx.finite(threshold)?),
                 None => None,
             };
-            if !is_single && threshold.is_some() {
-                return cx.type_error("entryTypes goes with nothing else");
-            }
+            // Many pages give these together with entryTypes, where they mean nothing.
+            let (is_buffered, threshold) =
+                (is_buffered.filter(|_| is_single), threshold.filter(|_| is_single));
             let state = cx.state::<Observer>()?;
             if state.is_single.get().is_some_and(|known| known != is_single) {
                 let text = "An observer uses either type or entryTypes";
@@ -191,7 +188,7 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
                 window.timeline.observers.borrow_mut().push(observer);
             }
             look_for_largest(cx);
-            if is_single && is_buffered.is_some_and(|value| cx.vm.to_boolean(value)) {
+            if is_buffered.is_some_and(|value| cx.vm.to_boolean(value)) {
                 let kind = state.types.borrow().last().cloned();
                 let known = match kind.as_deref() {
                     Some("event") => cx.window().timeline.events.borrow().clone(),

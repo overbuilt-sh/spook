@@ -3525,6 +3525,22 @@ fn pages_know_when_they_were_first_seen() {
 }
 
 #[test]
+fn observers_of_several_kinds_hear_only_what_comes_later() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<script>log = []; performance.mark('before');
+        new PerformanceObserver(list => log.push(...list.getEntries().map(e => e.name)))
+            .observe({ entryTypes: ['mark'], buffered: true, durationThreshold: 16 });
+        performance.mark('after');
+        try { new PerformanceObserver(() => {}).observe({ entryTypes: ['mark'], type: 'mark' }) }
+        catch (e) { log.push(e.name) }</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "TypeError,after");
+}
+
+#[test]
 fn drawings_are_content_too() {
     const DRAWING: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'>\
         <rect width='40' height='30' fill='red'/></svg>";
