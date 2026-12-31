@@ -104,6 +104,25 @@ fn arguments_without_an_object() {
 }
 
 #[test]
+fn joined_strings() {
+    check(&[
+        (
+            "let s = ''; for (let i = 0; i < 100; i++) s += 'part' + i % 10; [s.length, s.slice(0, 10), s.slice(-5), s.charAt(250)].join()",
+            "500,part0part1,part9,p",
+        ),
+        ("let s = 'ab'.repeat(20); s = s + 'é' + s; [s.length, s.charCodeAt(40), s[41]].join()", "81,233,a"),
+        (
+            "let s = 'ab'.repeat(20); s = s + '\\u{1F600}' + s; [s.length, s.codePointAt(40), s[42], s.at(-1)].join()",
+            "82,128512,a,b",
+        ),
+        (
+            "let s = 'x'.repeat(30), l = s + s, r = s + 'y'; const o = { [l + r]: 1 }; [o[s + s + s + 'y'], (l + r).length, l.length].join()",
+            "1,91,60",
+        ),
+    ]);
+}
+
+#[test]
 fn arguments_passed_on() {
     check(&[
         (

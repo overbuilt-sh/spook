@@ -282,18 +282,39 @@ impl Heap {
     }
 
     fn flatten(&mut self, id: StringId) -> JsString {
-        let mut out = StringBuilder::new();
-        let mut pending = vec![id];
-        while let Some(id) = pending.pop() {
-            match &self.strings[id].data {
-                StringData::Flat(s) => out.push(s),
-                StringData::Rope(left, right, _) => pending.extend([*right, *left]),
+        let string = self.flatten_latin1(id).unwrap_or_else(|| {
+            let mut out = StringBuilder::new();
+            let mut pending = vec![id];
+            while let Some(id) = pending.pop() {
+                match &self.strings[id].data {
+                    StringData::Flat(s) => out.push(s),
+                    StringData::Rope(left, right, _) => pending.extend([*right, *left]),
+                }
             }
-        }
-        let string = out.finish();
+            out.finish()
+        });
         self.allocated += string.len();
         self.strings[id].data = StringData::Flat(string.clone());
         string
+    }
+
+    /// The same if all parts have one byte per unit, as nearly all have.
+    fn flatten_latin1(&self, id: StringId) -> Option<JsString> {
+        JsString::write_latin1(self.string_len(id), |mut out| {
+            let mut pending = vec![id];
+            while let Some(id) = pending.pop() {
+                match &self.strings[id].data {
+                    StringData::Flat(JsString::Latin1(part)) => {
+                        let (place, rest) = out.split_at_mut(part.len());
+                        place.copy_from_slice(part);
+                        out = rest;
+                    }
+                    StringData::Flat(JsString::Utf16(_)) => return None,
+                    StringData::Rope(left, right, _) => pending.extend([*right, *left]),
+                }
+            }
+            Some(())
+        })
     }
 
     /// Joins two strings whose combined length has been checked.

@@ -22,6 +22,14 @@ impl JsString {
         Self::Latin1(Rc::from(bytes))
     }
 
+    /// Lets `write` fill a one-byte string of a known length, which needs no copy
+    /// after that. `None` if it finds out that it cannot.
+    pub fn write_latin1(len: usize, write: impl FnOnce(&mut [u8]) -> Option<()>) -> Option<Self> {
+        let mut text: Rc<[u8]> = std::iter::repeat_n(0, len).collect();
+        write(Rc::get_mut(&mut text)?)?;
+        Some(Self::Latin1(text))
+    }
+
     pub fn from_units(units: &[u16]) -> Self {
         if units.iter().all(|u| *u <= 0xFF) {
             Self::Latin1(units.iter().map(|u| *u as u8).collect())
