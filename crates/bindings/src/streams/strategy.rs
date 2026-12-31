@@ -104,17 +104,19 @@ fn high_water_mark(cx: &mut Cx) -> JsResult {
 
 /// The `size` function, which all strategies of a window share.
 fn size_function(cx: &mut Cx, name: &'static str, f: fn(&mut Cx, Value) -> JsResult) -> JsResult {
-    cx.this = cx.vm.global_this().into();
-    cx.cached(name, |cx| {
-        let size =
-            cx.vm.new_function_from("size", if name == "count size" { 0 } else { 1 }, move |vm, call| {
-                let chunk = call.arg(vm, 0);
-                match crate::webidl::world_of(vm) {
-                    Some(world) => f(&mut Cx::new(vm, &world), chunk),
-                    None => Ok(Value::Undefined),
-                }
-            });
-        Ok(size.into())
+    cx.in_own_realm(|cx| {
+        cx.this = cx.window().global.into();
+        cx.cached(name, |cx| {
+            let size =
+                cx.vm.new_function_from("size", if name == "count size" { 0 } else { 1 }, move |vm, call| {
+                    let chunk = call.arg(vm, 0);
+                    match crate::webidl::world_of(vm) {
+                        Some(world) => f(&mut Cx::new(vm, &world), chunk),
+                        None => Ok(Value::Undefined),
+                    }
+                });
+            Ok(size.into())
+        })
     })
 }
 

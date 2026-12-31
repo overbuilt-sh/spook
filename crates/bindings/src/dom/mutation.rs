@@ -1,7 +1,7 @@
 //! Changing trees, with everything that has to follow from it:
 //! <https://dom.spec.whatwg.org/#mutation-algorithms>
 
-use super::{observer, text};
+use super::{attr, observer, text};
 use crate::html::custom_elements::registry;
 use crate::html::{loads, selectedcontent};
 use crate::webidl::Cx;
@@ -276,9 +276,14 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
     let mut trees = vec![(node, old, new)];
     while let Some((root, old, new)) = trees.pop() {
         let all = cx.world.document.borrow().shadow_including_descendants(root);
+        let home = cx.world.info(old).home.get();
+        let is_other_realm = home.is_some() && home != cx.world.info(new).home.get();
         for id in all {
             if cx.world.document.borrow().element(id).is_some_and(|e| e.is_html("img")) {
                 loads::leaving_document(cx, id);
+            }
+            if is_other_realm {
+                attr::leave_home(cx, id);
             }
             {
                 let mut tree = cx.world.document.borrow_mut();

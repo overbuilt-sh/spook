@@ -1728,6 +1728,32 @@ fn elements_can_have_a_registry_of_their_own() {
 }
 
 #[test]
+fn objects_belong_to_what_they_were_made_from() {
+    let mut page = page("<iframe id=f></iframe>");
+    let log = page.run(
+        "const w = f.contentWindow, d = w.document, own = Document.prototype;
+         const of = (object, name) => object instanceof w[name] && !(object instanceof window[name]);
+         console.log(of(own.createRange.call(d), 'Range'), of(own.createEvent.call(d, 'Event'), 'Event'),
+           of(own.querySelectorAll.call(d, 'p'), 'NodeList'), of(own.createTextNode.call(d, ''), 'Text'));
+         const plain = DOMImplementation.prototype.createHTMLDocument.call(d.implementation, '');
+         console.log(of(plain, 'Document'), of(plain.documentElement, 'HTMLHtmlElement'));
+         console.log(w.structuredClone.call(window, new w.Array) instanceof Array,
+           w.structuredClone([]) instanceof w.Array);
+         for (const from of [d, plain]) {
+           const box = from.createElement('div');
+           box.innerHTML = '<p a=b>text</p>';
+           document.body.append(box);
+           console.log(of(box.firstChild, 'HTMLParagraphElement'), of(box.firstChild.firstChild, 'Text'),
+             of(box.firstChild.attributes[0], 'Attr'));
+           box.innerHTML = '<i></i>';
+           d.body.append(box);
+           console.log(box.firstChild instanceof HTMLElement);
+         }",
+    );
+    assert_eq!(log, "true true true true\ntrue true\ntrue true\ntrue true true\ntrue\ntrue true true\ntrue");
+}
+
+#[test]
 fn one_constructor_can_be_in_two_registries() {
     let mut page = page("<div id=host></div><div id=light></div>");
     let log = page.run(

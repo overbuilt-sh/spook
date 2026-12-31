@@ -281,6 +281,8 @@ impl Window {
 pub struct DocumentInfo {
     /// The realm of the window that shows it.
     pub realm: Cell<Option<u32>>,
+    /// The realm that its nodes are made in, even after that window is gone.
+    pub home: Cell<Option<u32>>,
     /// When it had loaded, in milliseconds.
     pub loaded: Cell<f64>,
     pub url: RefCell<Url>,
@@ -309,6 +311,7 @@ impl Default for DocumentInfo {
         Self {
             loaded: Cell::new(0.0),
             realm: Cell::new(None),
+            home: Cell::new(None),
             url: RefCell::new(Url::parse("about:blank").expect("this is a valid address")),
             creator: RefCell::default(),
             base: RefCell::default(),
@@ -327,6 +330,11 @@ impl Default for DocumentInfo {
 }
 
 impl DocumentInfo {
+    fn belong_to(&self, realm: u32) {
+        self.realm.set(Some(realm));
+        self.home.set(Some(realm));
+    }
+
     pub fn policies(&self) -> Arc<Policies> {
         self.policies.borrow().clone()
     }
@@ -451,7 +459,7 @@ pub fn open_for_worker(
     *info.url.borrow_mut() = url;
     *info.creator.borrow_mut() = Some(client.clone());
     *info.policies.borrow_mut() = policies;
-    info.realm.set(Some(cx.vm.current_realm()));
+    info.belong_to(cx.vm.current_realm());
     info.ready.set(ReadyState::Complete);
     let view = world.embedder.clone();
     let sandbox = Sandbox::OPEN;
@@ -587,14 +595,14 @@ pub fn create(cx: &mut Cx, slot: Slot, mut origin: Origin) -> Rc<Window> {
     // comes next: <https://html.spec.whatwg.org/multipage/document-lifecycle.html#initialise-the-document-object>
     let kept = old.as_ref().filter(|(old, is_initial)| *is_initial && parts.fits(old)).map(|(old, _)| old);
     let window = if let Some(old) = kept {
-        info.realm.set(Some(old.realm));
+        info.belong_to(old.realm);
         cx.vm.in_realm(old.realm, |vm| replace(vm, &world, parts, old))
     } else {
         if let Some((old, _)) = &old {
             world.close_realm(cx.vm, old);
         }
         let realm = if is_first { cx.vm.current_realm() } else { cx.vm.create_realm() };
-        info.realm.set(Some(realm));
+        info.belong_to(realm);
         let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
         cx.in_realm(realm, hide_memory);
         window

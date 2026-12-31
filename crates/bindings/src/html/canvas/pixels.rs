@@ -96,8 +96,10 @@ pub fn read(cx: &mut Cx, value: Value) -> Option<Pixels> {
 }
 
 pub fn image(cx: &mut Cx, pixels: Pixels) -> JsResult {
-    let state = with_bytes(cx, pixels)?;
-    cx.create("ImageData", state)
+    cx.in_own_realm(|cx| {
+        let state = with_bytes(cx, pixels)?;
+        cx.create("ImageData", state)
+    })
 }
 
 fn construct(cx: &mut Cx) -> JsResult {

@@ -1050,7 +1050,7 @@ pub fn create_event(cx: &mut Cx) -> JsResult {
         "uievent" | "uievents" => "UIEvent",
         _ => return cx.throw("NotSupportedError", "There is no such event interface"),
     };
-    let object = create(cx, interface, "", [false; 3], &[]);
+    let object = cx.in_own_realm(|cx| create(cx, interface, "", [false; 3], &[]));
     if let Some(event) = cx.state_of::<Event>(object) {
         event.trusted.set(false);
         event.initialized.set(false);
