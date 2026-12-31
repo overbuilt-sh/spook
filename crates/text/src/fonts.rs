@@ -1298,7 +1298,7 @@ impl TextShaper for Fonts {
         starts.dedup();
         let blank = |face: FaceId| {
             let cache = self.cache.borrow();
-            cache.get(face)?.font.charmap().map(' ').map(|glyph| glyph.to_u32())
+            cache.get(face)?.font.charmap().map_unicode(' ').map(|glyph| glyph.to_u32())
         };
         let from = std::iter::once(0).chain(ends.iter().copied());
         let parts = from.zip(ends).map(|(start, end)| {
