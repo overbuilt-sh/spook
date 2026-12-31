@@ -1085,6 +1085,11 @@ impl Vm {
             (Kind::Array { .. } | Kind::Ordinary, Elements::Dense(values, _)) => {
                 values.get(index as usize).copied().filter(|v| !v.is_empty())
             }
+            (Kind::Host(host), Elements::Dense(values, _))
+                if host.class.as_ref().is_some_and(|class| class.holds_elements()) =>
+            {
+                values.get(index as usize).copied()
+            }
             _ => None,
         }
     }

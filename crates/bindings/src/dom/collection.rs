@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-pub const NODE_LIST: Interface = interface("NodeList").class(|| Rc::new(Indexed)).members(&[
+pub const NODE_LIST: Interface = interface("NodeList").class(|| Rc::new(Listed)).members(&[
     Get("length", length),
     Method("item", 1, item),
     ArrayLike,
@@ -107,8 +107,9 @@ enum Look {
 
 /// Nodes from a list, or those below a node that something is true for.
 pub struct Collection {
-    /// The object of the node to look below, or of each node of a list.
-    objects: Vec<Value>,
+    /// The object of the node to look below. A list has those of its nodes as
+    /// elements.
+    object: Value,
     root: Option<NodeId>,
     look: Look,
     filter: Box<Filter>,
@@ -118,7 +119,7 @@ pub struct Collection {
 
 impl State for Collection {
     fn trace(&self, tracer: &mut Tracer) {
-        self.objects.iter().for_each(|o| tracer.value(*o));
+        tracer.value(self.object);
     }
 }
 
@@ -153,7 +154,7 @@ fn live_from(
 ) -> JsResult {
     let object = cx.wrap(root)?;
     let state = Collection {
-        objects: vec![object],
+        object,
         root: Some(root),
         look,
         filter: Box::new(filter),
@@ -165,13 +166,17 @@ fn live_from(
 pub fn list(cx: &mut Cx, nodes: Vec<NodeId>) -> JsResult {
     let objects = nodes.iter().map(|n| cx.wrap(*n)).collect::<JsResult<Vec<_>>>()?;
     let state = Collection {
-        objects,
+        object: Value::Undefined,
         root: None,
         look: Look::Below,
         filter: Box::new(|_, _| true),
         cache: RefCell::new((u64::MAX, Rc::new(nodes))),
     };
-    cx.create("NodeList", state)
+    let list = cx.create("NodeList", state)?;
+    if let Value::Object(list) = list {
+        cx.vm.set_host_elements(list, objects);
+    }
+    Ok(list)
 }
 
 pub fn child_nodes(cx: &mut Cx) -> JsResult {
@@ -400,6 +405,41 @@ impl HostClass for All {
 pub fn is_inherited(vm: &mut Vm, object: ObjectId, key: PropertyKey) -> bool {
     vm.plain_property(object, key).is_some()
         || vm.prototype(object).is_some_and(|p| vm.has_property(p, key).unwrap_or(false))
+}
+
+/// Lists of nodes. Those that never change have their nodes as elements, which
+/// makes reading them as fast as for an array.
+struct Listed;
+
+impl HostClass for Listed {
+    fn only_indexes(&self) -> bool {
+        true
+    }
+
+    fn holds_elements(&self) -> bool {
+        true
+    }
+
+    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        if matches!(key, PropertyKey::Index(_)) { Indexed.get(vm, object, key) } else { Ok(None) }
+    }
+
+    fn set(&self, _: &mut Vm, _: ObjectId, key: PropertyKey, _: Value) -> JsResult<Option<bool>> {
+        Ok(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+
+    fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        Ok(self.get(vm, object, key)?.map(|_| false))
+    }
+
+    fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
+        let Some(mut cx) = context(vm, object) else { return Ok(Vec::new()) };
+        // The elements of the object are listed anyway.
+        if root(&mut cx)?.is_none() {
+            return Ok(Vec::new());
+        }
+        Ok((0..nodes(&mut cx)?.len() as u32).map(PropertyKey::Index).collect())
+    }
 }
 
 pub struct Indexed;
