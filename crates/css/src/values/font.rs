@@ -12,7 +12,7 @@ pub use alternates::{
 
 use super::calc;
 use super::property::{keyword, non_negative_number, number};
-use super::{Color, FontStyle, link};
+use super::{Color, FontStyle, WIDE_KEYWORDS, link};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -445,6 +445,12 @@ fn index(cursor: &mut Cursor) -> Option<u32> {
     number(cursor).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u32)
 }
 
+/// Whether a word is no name, as it means something for every property.
+pub(crate) fn is_reserved(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    word == "default" || WIDE_KEYWORDS.contains(&&*word)
+}
+
 /// The name of a font, in lower case.
 fn family(cursor: Cursor) -> Option<String> {
     family_name(cursor).map(|name| name.to_lowercase())
@@ -578,6 +584,25 @@ pub struct FontFace {
 }
 
 impl FontFace {
+    fn empty() -> Self {
+        Self {
+            family: String::new(),
+            name: String::new(),
+            sources: Vec::new(),
+            weight: None,
+            style: None,
+            stretch: None,
+            ranges: Vec::new(),
+            size_adjust: 1.0,
+            ascent: None,
+            descent: None,
+            line_gap: None,
+            features: Vec::new(),
+            variations: Vec::new(),
+            written: Vec::new(),
+        }
+    }
+
     pub fn is_for(&self, c: char) -> bool {
         let c = u32::from(c);
         self.ranges.is_empty() || self.ranges.iter().any(|[start, end]| (*start..=*end).contains(&c))
@@ -605,7 +630,11 @@ impl FontFace {
                 self.name = family_name(value)?;
                 self.family = self.name.to_lowercase();
             }
-            "src" => self.sources = value.split_commas().into_iter().filter_map(source).collect(),
+            // It is only wrong if nothing in there can be used.
+            "src" => {
+                let sources: Vec<_> = value.split_commas().into_iter().filter_map(source).collect();
+                self.sources = Some(sources).filter(|sources| !sources.is_empty())?;
+            }
             "font-weight" => {
                 self.weight = range(&mut value, weight)?;
                 whole(value)?;
@@ -704,15 +733,13 @@ fn source(mut cursor: Cursor) -> Option<FontSource> {
                 link::of_url(body)?;
                 FontSource::Url(address.clone())
             } else if name.eq_ignore_ascii_case("local") {
-                let mut words = Vec::new();
-                while let Some(token) = body.next() {
-                    match token {
-                        Token::String(word) | Token::Ident(word) => words.push(word.as_str()),
-                        Token::Whitespace => {}
-                        _ => return None,
-                    }
+                if matches!(body.tokens(), [Token::Ident(word)] if is_reserved(word)) {
+                    return None;
                 }
-                FontSource::Local(words.join(" "))
+                let name = family_name(body)?;
+                cursor.trim();
+                // What it is like is up to the system.
+                return cursor.is_empty().then_some(FontSource::Local(name));
             } else {
                 return None;
             }
@@ -754,24 +781,15 @@ pub fn is_known_tech(cursor: Cursor) -> bool {
     })
 }
 
+/// Whether a `@font-face` rule can have a descriptor with this value. Those
+/// that nobody knows count, too.
+pub(crate) fn is_descriptor(name: &str, value: Cursor) -> bool {
+    FontFace::empty().set(name, value).is_some()
+}
+
 /// Reads the block of a `@font-face` rule.
 pub fn font_face(body: Cursor) -> Option<FontFace> {
-    let mut face = FontFace {
-        family: String::new(),
-        name: String::new(),
-        sources: Vec::new(),
-        weight: None,
-        style: None,
-        stretch: None,
-        ranges: Vec::new(),
-        size_adjust: 1.0,
-        ascent: None,
-        descent: None,
-        line_gap: None,
-        features: Vec::new(),
-        variations: Vec::new(),
-        written: Vec::new(),
-    };
+    let mut face = FontFace::empty();
     descriptors(body, |descriptor, value| {
         face.set(descriptor, value)?;
         let text = match descriptor {
