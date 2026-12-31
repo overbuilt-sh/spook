@@ -507,7 +507,7 @@ mod tests {
         let ((orders, inbox), (window, news)) = (channel(), channel());
         let jobs = start(page.rasterizer(), orders, window, Arc::new(|| {}), Arc::default(), Arc::default())
             .unwrap();
-        let mut show = |page: &mut Page, tab, is_needed| {
+        let show = |page: &mut Page, tab, is_needed| {
             jobs.send(Job::Show(7, Shot { tab, is_needed, ..*shot(page, None) }.into())).unwrap();
             // The page can go on in any case.
             assert!(matches!(inbox.recv_timeout(Duration::from_secs(20)), Ok(Order::Taken(7))));
