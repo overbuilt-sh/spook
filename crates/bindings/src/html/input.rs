@@ -91,6 +91,8 @@ pub struct Input {
     /// Whether it really is over that, and not only because what was removed had
     /// captured it.
     is_over_entered: Cell<bool>,
+    /// What was removed then, which may be put back.
+    removed: Cell<Option<NodeId>>,
     pub capture: Capture,
     /// Whether the page wants no mouse events until the mouse is released, as
     /// it handles those of the pointer.
@@ -399,6 +401,7 @@ pub fn removing(cx: &Cx, node: NodeId) {
         input.is_over_entered.set(was_over && !input.capture.is_on());
         let around = document.flat_parent(node).or_else(|| document.parent(node));
         input.entered.set(around.filter(|around| document.element(*around).is_some()));
+        input.removed.set(Some(node));
     }
 }
 
@@ -419,6 +422,12 @@ pub(super) fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     }
     let around = if old.is_none() { cx.world.input.entered.take() } else { None };
     let inside = old.or(around);
+    // What was put back under the mouse is entered again, without a word to what
+    // is around it.
+    let removed = cx.world.input.removed.take();
+    let is_back = new
+        .zip(removed)
+        .is_some_and(|(new, removed)| cx.world.document.borrow().is_shadow_including_ancestor(removed, new));
     cx.world.document.borrow_mut().set_interaction(Interaction { hovered: new, ..now });
     let chain = |cx: &Cx, node: Option<NodeId>| -> Vec<NodeId> {
         let document = cx.world.document.borrow();
@@ -433,7 +442,8 @@ pub(super) fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     };
     // It has been over what was around a removed element since then, which only
     // shows now: <https://w3c.github.io/uievents/#events-mouseevent-event-order>
-    let around = around.filter(|around| new != Some(*around) && cx.world.input.is_over_entered.get());
+    let around =
+        around.filter(|around| new != Some(*around) && !is_back && cx.world.input.is_over_entered.get());
     let old = old.or(around);
     for kinds in [
         ["pointerout", "pointerleave", "pointerover", "pointerenter"],

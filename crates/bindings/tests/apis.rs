@@ -1365,6 +1365,34 @@ fn the_mouse_is_over_what_was_around_a_removed_element() {
 }
 
 #[test]
+fn an_element_that_is_put_back_under_the_mouse_is_entered_again() {
+    let mut page = Page::new(
+        "<!doctype html><div id=a><div id=b><p id=c></p></div></div><script>const log = [], kept = b;
+         for (const kind of ['over', 'out', 'enter', 'leave'])
+             for (const e of [a, b, c]) e.addEventListener('pointer' + kind, event =>
+                 event.target === e && log.push(kind + ':' + e.id + (event.relatedTarget?.id ?? '')))</script>",
+        &[],
+    );
+    let world = page.world.clone();
+    let c = {
+        let document = page.world.document.borrow();
+        document.element_by_id(document.root(), "c")
+    };
+    let go = |page: &mut Page, x: f64| {
+        page.host.under_mouse.set(c);
+        input::mouse_moved(&mut page.vm, &world, Mouse { x, ..Mouse::default() });
+        page.eval("log.splice(0).join()")
+    };
+    assert_eq!(go(&mut page, 1.0), "over:c,enter:a,enter:b,enter:c");
+    page.run("b.append(c)");
+    assert_eq!(go(&mut page, 2.0), "over:c,enter:c");
+    // The same for what is around it.
+    page.run("kept.remove(); a.append(kept)");
+    assert_eq!(go(&mut page, 3.0), "over:c,enter:b,enter:c");
+    assert_eq!(go(&mut page, 4.0), "");
+}
+
+#[test]
 fn an_element_that_locks_the_pointer_gets_clicks_and_the_wheel() {
     let mut page = Page::new(
         "<!doctype html><div id=a></div><div id=b></div><script>const log = [];
