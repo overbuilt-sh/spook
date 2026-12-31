@@ -5663,6 +5663,17 @@ fn frames_that_reuse_the_last_one_are_the_same() {
 }
 
 #[test]
+fn empty_addresses_in_styles_stay_empty() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<style>#a { background-image: url('') } #b { background-image: url(x.png) }</style>
+        <p id=a><p id=b><p id=c style='background-image: url(\"\")'>";
+    page.load_html(html, Some(Url::parse("https://example.test/dir/page").unwrap()));
+    let script = "[a, b, c].map(e => getComputedStyle(e).backgroundImage).join()";
+    let expected = r#"url(""),url("https://example.test/dir/x.png"),url("")"#;
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+}
+
+#[test]
 fn solid_parts_that_stay_are_not_drawn_again() {
     let mut page = Page::new(600.0, 500.0);
     let rows: String = (0..60).map(|row| format!("<p>Row {row} with some words</p><hr>")).collect();

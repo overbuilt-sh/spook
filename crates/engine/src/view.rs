@@ -3807,7 +3807,7 @@ impl View {
     }
 
     /// The same value with addresses that make sense everywhere. Those that are
-    /// only a fragment always mean the page itself.
+    /// only a fragment always mean the page itself, and empty ones nothing.
     fn with_whole_addresses(&self, value: &str) -> String {
         let base =
             loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref(), self.encoding.get());
@@ -3822,7 +3822,8 @@ impl View {
                 is_end
             });
             let Some((address, after)) = end.map(|end| after.split_at(end)) else { break };
-            let whole = if address.starts_with('#') { None } else { loader::resolve(base.as_ref(), address) };
+            let stays = address.is_empty() || address.starts_with('#');
+            let whole = if stays { None } else { loader::resolve(base.as_ref(), address) };
             let whole = whole.map_or_else(|| address.to_owned(), |url| url.to_string());
             out += &format!("{before}url(\"{whole}");
             rest = after;
