@@ -4939,6 +4939,26 @@ fn columns_of_grids_follow_boxes_that_got_wider_with_their_rows() {
 }
 
 #[test]
+fn columns_of_grids_follow_what_got_wider_inside_boxes_with_their_rows() {
+    // <https://wpt.live/css/css-grid/grid-items/grid-item-inline-contribution-002.html>
+    let across = |grid: &str, first: &str| {
+        let css = format!("img{{height:100%}} #g{{display:grid;{grid}}} #o{{height:100px;width:10px}}");
+        let html = format!("<div id=g><div id=t style='{first}'><img></div><div id=o></div></div>");
+        [boxes(&css, &html, "t")[0][2], boxes(&css, &html, "o")[0][0]]
+    };
+    let narrow = "width:0;grid:auto / auto auto";
+    // The picture is 40 by 20, and 200 by 100 in the row.
+    assert_eq!(across(narrow, "height:100%"), [200.0, 200.0]);
+    assert_eq!(across(narrow, ""), [200.0, 200.0]);
+    assert_eq!(across(narrow, "justify-self:center"), [200.0, 200.0]);
+    assert_eq!(across(narrow, "justify-self:center;height:100%"), [200.0, 200.0]);
+    // Without a height that it knows, the picture has its own.
+    assert_eq!(across(narrow, "align-self:start"), [40.0, 40.0]);
+    // Columns that do not follow what is in them stay.
+    assert_eq!(across("width:0;grid:auto / 50px auto", ""), [50.0, 50.0]);
+}
+
+#[test]
 fn absolute_boxes_are_aligned() {
     let place = |container: &str, item: &str| {
         let css = format!(

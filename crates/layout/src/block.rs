@@ -212,6 +212,13 @@ pub struct Cache {
     pub sought: [Cell<Option<bool>>; 5],
 }
 
+impl Cache {
+    /// Whether how wide its content was measured to be depends on how high it is.
+    pub fn width_relied(&self) -> bool {
+        self.intrinsic.iter().any(|known| known.get().is_some_and(|known| known.height.is_some()))
+    }
+}
+
 /// The natural width of a box, along with the height of its content area if
 /// that made a difference.
 #[derive(Clone, Copy)]
