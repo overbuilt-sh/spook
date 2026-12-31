@@ -83,6 +83,14 @@ pub fn is_details_summary(document: &Document, node: NodeId) -> bool {
     })
 }
 
+/// Whether this is a `<details>` that shows a summary of its own, as it has
+/// none. The keyboard gets there, but it is not something that scripts can
+/// give the focus.
+pub fn has_default_summary(document: &Document, node: NodeId) -> bool {
+    document.element(node).is_some_and(|element| element.is_html("details"))
+        && document.main_summary(node).is_none()
+}
+
 fn index_of(document: &Document, node: NodeId) -> Option<i32> {
     let value = document.element(node)?.attr("tabindex")?;
     super::reflect::parse_integer(value).and_then(|n| i32::try_from(n).ok())
@@ -130,6 +138,10 @@ fn is_never_drawn(document: &Document, node: NodeId) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focusable-area>
 pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
+    can_have_focus(cx, node, false)
+}
+
+fn can_have_focus(cx: &Cx, node: NodeId, by_key: bool) -> bool {
     let intrinsic = {
         let document = cx.world.document.borrow();
         if document.is_disabled(node) {
@@ -149,6 +161,8 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
             || index_of(&document, node).is_some()
             || is_dialog()
             || is_in_picker(&document, node)
+            || (by_key || document.interaction().focused == Some(node))
+                && has_default_summary(&document, node)
     };
     (intrinsic || cx.view_of(node).is_scroll_region(node))
         && !cx.view_of(node).layout_style(node).is_some_and(|s| s.is_inert())
@@ -822,11 +836,12 @@ fn navigation_stop(
 fn is_stop(cx: &Cx, node: NodeId) -> bool {
     let index = {
         let document = cx.world.document.borrow();
-        index_of(&document, node).or_else(|| is_control(&document, node).then_some(0))
+        let is_listed = || is_control(&document, node) || has_default_summary(&document, node);
+        index_of(&document, node).or_else(|| is_listed().then_some(0))
     };
     index.is_some_and(|index| index >= 0)
         && !delegates_focus(cx, node)
-        && is_focusable(cx, node)
+        && can_have_focus(cx, node, true)
         // A slot orders its contents even when it has no box of its own.
         // Only a slot that generates a box can itself be a tab stop.
         && (!is_shadow_slot(&cx.world.document.borrow(), node)

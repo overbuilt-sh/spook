@@ -39,7 +39,12 @@ pub fn click(cx: &mut Cx, node: NodeId) {
 
 /// The user clicked an element without a pointer, such as with a key.
 pub fn press(cx: &mut Cx, node: NodeId) {
-    synthetic_click(cx, node, None, Source::User);
+    let shows_summary = focus::has_default_summary(&cx.world.document.borrow(), node);
+    let allowed = synthetic_click(cx, node, None, Source::User);
+    // Listeners may have added a summary, which works by itself.
+    if shows_summary && allowed && focus::has_default_summary(&cx.world.document.borrow(), node) {
+        toggle_details(cx, node);
+    }
 }
 
 pub(super) fn press_label(cx: &mut Cx, node: NodeId) {
@@ -67,15 +72,17 @@ const PASSED_ON: [&str; 15] = [
 
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#fire-a-synthetic-pointer-event>
 ///
-/// `from` is the click on a label that this one follows from.
-fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, source: Source) {
+/// `from` is the click on a label that this one follows from. Returns whether
+/// there was one that nothing canceled.
+fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, source: Source) -> bool {
     if cx.world.document.borrow().blocks_clicks(node) {
-        return;
+        return false;
     }
     // A label may be inside of what it clicks.
     if cx.world.input.clicking.borrow().contains(&node) {
-        return;
+        return false;
     }
+    let mut allowed = false;
     cx.world.input.clicking.borrow_mut().push(node);
     if let Ok(target) = cx.wrap(node) {
         let kind = cx.vm.new_string("");
@@ -92,9 +99,10 @@ fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, source: Sourc
             event.trusted.set(!matches!(source, Source::Script));
             event.assistive_label.set(matches!(source, Source::AssistiveLabel));
         }
-        events::dispatch(cx, target, event);
+        allowed = events::dispatch(cx, target, event);
     }
     cx.world.input.clicking.borrow_mut().retain(|n| *n != node);
+    allowed
 }
 
 /// Keep the original click path for the label's interactive-content rule.
