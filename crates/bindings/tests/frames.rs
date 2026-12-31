@@ -1357,12 +1357,13 @@ fn documents_that_go_away_are_hidden() {
 #[test]
 fn opening_a_document_ends_its_requests_only_if_it_was_going_elsewhere() {
     let resources = [("child.html", "<body>old"), ("other.html", "other"), ("data.txt", "data")];
+    // No script asked for the end, so `fetch` fails as without a network.
     for (leaves, expected) in [
         ("", "fetch 4,load,false"),
-        ("w.location = 'other.html';", "fetch AbortError,abort,false"),
+        ("w.location = 'other.html';", "fetch TypeError,abort,false"),
         (
             "const a = d.createElement('a'); a.href = 'other.html'; d.body.append(a); a.click();",
-            "fetch AbortError,abort,false",
+            "fetch TypeError,abort,false",
         ),
     ] {
         let mut page = Page::new("<iframe src='child.html'></iframe>", &resources);
