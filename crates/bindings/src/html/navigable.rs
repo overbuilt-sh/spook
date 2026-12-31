@@ -691,6 +691,9 @@ struct Source {
     feed: Option<(u64, super::feed::Feed)>,
     /// Only successful HTML responses can be revisited with form edits.
     can_restore_edits: bool,
+    /// Whether the script of a `javascript:` address made it, so that it takes
+    /// the place of the document there without anyone going anywhere.
+    is_written: bool,
 }
 
 impl Source {
@@ -709,7 +712,7 @@ impl Source {
             client: None,
             load: None,
         };
-        Self { origin, markup, feed: None, can_restore_edits: false }
+        Self { origin, markup, feed: None, can_restore_edits: false, is_written: false }
     }
 
     fn with(mut self, coming: Coming) -> Self {
@@ -721,7 +724,7 @@ impl Source {
 /// Puts a new document into a window, in place of the one that is there.
 /// `creator` gives its origin to those that have none of their own.
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
-    let Source { mut origin, markup, feed, can_restore_edits } = source;
+    let Source { mut origin, markup, feed, can_restore_edits, is_written } = source;
     let is_xml = files::is_xml(&origin.content_type);
     let old = navigable.window();
     let is_first = old.is_none();
@@ -768,7 +771,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         sandbox = sandbox.and(around.sandbox);
         origin.policies.inside(&cx.world.info(around.document.get()).policies());
     }
-    if let Some(creator) = creator {
+    if let Some(creator) = creator.filter(|_| !is_written) {
         let info = cx.world.info(creator.document.get());
         let (from, policy) = (info.client(), info.policies().referrer());
         // What a window shows before anything else tells all.
@@ -1340,7 +1343,9 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
         let policies = cx.world.info(target.document.get()).policies().inherit();
         cancel(cx, &navigable);
         forget_lazy(cx, &navigable);
-        show(cx, &navigable, Source::from(address, markup, policies), Some(&target));
+        let mut new = Source { is_written: true, ..Source::from(address, markup, policies) };
+        new.origin.referrer.clone_from(&cx.world.info(target.document.get()).referrer.borrow());
+        show(cx, &navigable, new, Some(&target));
         // Without any text, there is nothing to parse, and so no end of that.
         let is_complete =
             |window: Rc<Window>| cx.world.info(window.document.get()).ready.get() == ReadyState::Complete;

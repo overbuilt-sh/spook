@@ -1385,6 +1385,21 @@ fn frames_made_with_a_script_address_load_once_it_ran() {
 }
 
 #[test]
+fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
+    for (policy, expected) in [
+        ("unsafe-url", "https://example.org/dir/page.html"),
+        ("origin", "https://example.org/"),
+        ("no-referrer", ""),
+    ] {
+        let markup = format!("<meta name=referrer content={policy}><iframe src=child.html></iframe>");
+        let mut page = Page::new(&markup, &[("child.html", "old")]);
+        page.run("history.replaceState(null, '', 'moved.html'); frames[0].location = `javascript:'new'`");
+        let state = "[frames[0].document.body.textContent, frames[0].document.referrer].join()";
+        assert_eq!(page.eval(state), format!("new,{expected}"), "{policy}");
+    }
+}
+
+#[test]
 fn documents_that_go_away_are_hidden() {
     let mut page = Page::new("<iframe id=f></iframe>", &[]);
     let log = page.run(
