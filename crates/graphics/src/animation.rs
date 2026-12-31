@@ -572,7 +572,9 @@ mod tests {
         for (repeat, count) in [(None, 2), (Some(Repeat::Finite(1)), 4), (Some(Repeat::Infinite), 9)] {
             assert_eq!(show(&file([3, 1], &two, repeat), 9).len(), count);
         }
-        assert!(Animation::read(&file([3, 1], std::slice::from_ref(&first), Some(Repeat::Infinite))).is_none());
+        assert!(
+            Animation::read(&file([3, 1], std::slice::from_ref(&first), Some(Repeat::Infinite))).is_none()
+        );
         // What is cut off is left out, and the rest goes on.
         let mut cut = file([3, 1], &[first.clone(), first.clone(), first], Some(Repeat::Infinite));
         cut.truncate(cut.len() - 3);
