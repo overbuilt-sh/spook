@@ -1,0 +1,34 @@
+body{margin:0;font:13px/18px system-ui;color:var(--text);white-space:nowrap;cursor:default}
+svg{display:block}
+.row{display:flex;align-items:center}
+.tile{width:16px;height:16px;flex:none;display:flex;align-items:center;justify-content:center}
+.tile img{display:block;border-radius:3px}
+.logo svg{width:18px;height:18px}
+.letter{border-radius:4px;color:white;font-size:10px;line-height:16px;font-weight:700}
+.plain{color:var(--dim)}
+.icon{width:30px;height:28px;display:flex;align-items:center;justify-content:center;color:var(--soft);
+      flex:none;border-radius:8px}
+.icon:hover{background:var(--hover);color:var(--text)}
+.icon.down{background:var(--down);color:var(--text)}
+.icon.off{color:var(--off);background:none}
+.text{position:relative;flex:1;height:26px;overflow:hidden}
+.line{position:absolute;top:4px;white-space:pre}
+.line.cut{left:0;right:0}
+.hint{color:var(--dim)}
+.mark{background:var(--mark);border-radius:2px}
+.composing{position:absolute;top:21px;height:1px;background:var(--text)}
+.caret{position:absolute;top:5px;width:1.5px;height:16px;background:var(--accent)}
+.input{display:flex;height:28px;box-sizing:border-box;border:1px solid var(--edge,var(--field));border-radius:8px;
+       background:var(--field);padding:0 9px;cursor:text}
+.input:hover{background:var(--field-hover);border-color:var(--edge,var(--field-hover))}
+.input.focused{background:var(--pane);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.button{height:28px;line-height:26px;box-sizing:border-box;padding:0 12px;border-radius:8px;flex:none;
+        border:1px solid var(--line);background:var(--pane);color:var(--text);text-align:center}
+.button:hover{background:var(--field)}
+.button.down{background:var(--down)}
+.button.main{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.button.main:hover{opacity:.9}
+.button.main.down{opacity:.75}
+.badge{width:18px;height:18px;flex:none;border-radius:6px;color:white;font-size:11px;line-height:18px;
+       font-weight:700;text-align:center;overflow:hidden}
+.cut{overflow:hidden;text-overflow:ellipsis;min-width:0}
