@@ -1544,6 +1544,28 @@ fn files_go_to_the_page_they_are_dropped_on() {
 }
 
 #[test]
+fn files_do_not_go_to_a_page_that_came_after_they_were_dropped() {
+    let mut browser = browser();
+    let html = "<body style='margin:0;height:100vh'><script>
+        document.ondragover = document.ondrop = event => { event.preventDefault(); document.title += event.type }
+        </script>";
+    open_page(&mut browser, "wants.html", html);
+    let dropped = PathBuf::from(page("wanted.txt", "from a file"));
+    let [x, y, ..] = browser.page_rect();
+    browser.files_dropped(vec![dropped], (x + 30.0, y + 30.0), Modifiers::default());
+    let is_it = |effect: &Effect| matches!(effect, Effect::ReadDropped(..));
+    until(&mut browser, |browser| browser.effects.iter().any(is_it));
+    let Some(Effect::ReadDropped(tab, wanted)) = browser.effects.pop() else { panic!("it is wanted") };
+    let files = crate::files::read(&wanted.paths).unwrap();
+    open_page(&mut browser, "takes.html", html);
+    browser.send(Order::Drop(tab, wanted, files));
+    // What is over it later comes after that.
+    browser.files_over(&[PathBuf::from("/nowhere/b.pdf")], (x + 30.0, y + 30.0), Modifiers::default());
+    until(&mut browser, |browser| browser.tabs.active().title().contains("dragover"));
+    assert_eq!(browser.tabs.active().title(), "takes.htmldragover");
+}
+
+#[test]
 fn pages_hear_of_files_that_the_user_holds_over_them() {
     let mut browser = browser();
     let html = "<body style='margin:0;height:100vh'><script>let seen = '';

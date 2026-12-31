@@ -466,6 +466,14 @@ fn pages_get_the_files_that_are_dropped_on_them() {
     }
     let inner = "inner.contentDocument.querySelector('input').files.length";
     assert_eq!(page.evaluate(inner).unwrap(), "1");
+    // The frame shows something else by the time that the files are read.
+    assert_eq!(page.files_over(10.0, 260.0, none, &kinds), Landing::Taken);
+    page.evaluate("inner.srcdoc = inner.srcdoc + '<p>'; 0").unwrap();
+    page.wait();
+    assert!(page.has_files_over());
+    assert_eq!(page.drop_files(10.0, 260.0, none, vec![file("a.txt")]), Landing::Refused);
+    assert_eq!(page.evaluate(inner).unwrap(), "0");
+    assert!(!page.has_files_over());
 }
 
 #[test]

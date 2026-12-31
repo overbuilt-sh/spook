@@ -1168,12 +1168,13 @@ impl Host {
                 }
             }
             Order::Drop(tab, Dropped { paths, at: [x, y], modifiers }, files) => {
-                let landing = self.with(tab, |tab| match files.is_empty() {
-                    true => {
+                let landing = self.with(tab, |tab| {
+                    // The tab may have gone to another site while they were read.
+                    if files.is_empty() || !tab.page.has_files_over() {
                         tab.page.files_left();
-                        Landing::Refused
+                        return Landing::Refused;
                     }
-                    false => tab.page.drop_files(x, y, modifiers, files),
+                    tab.page.drop_files(x, y, modifiers, files)
                 });
                 if landing == Some(Landing::Unwanted) {
                     self.send(News::LeavesDropped(tab, paths));

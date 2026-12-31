@@ -574,6 +574,11 @@ pub fn files_over(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, kinds: &[String]
     world.task(vm, |cx| dragging::follow_files(cx, mouse, &files)).0
 }
 
+/// Whether they are still over what the page shows, as far as it knows.
+pub fn has_files_over(world: &World) -> bool {
+    world.input.files_over.get().is_some()
+}
+
 /// The user has them elsewhere now.
 pub fn files_left(vm: &mut Vm, world: &Rc<World>) {
     world.task(vm, dragging::files_left);
