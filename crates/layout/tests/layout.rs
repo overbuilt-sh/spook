@@ -3426,6 +3426,24 @@ fn stretched_boxes_in_grids_follow_their_ratio() {
 }
 
 #[test]
+fn columns_of_grids_follow_boxes_that_got_wider_with_their_rows() {
+    let across = |grid: &str, first: &str| {
+        let css = format!("#g{{display:grid;grid:auto / auto auto;{grid}}} #t{{width:100px;height:5px}}");
+        let html = format!("<div id=g>{first}<div id=o><p id=t></p></div></div>");
+        let [x, _, width, _] = boxes(&css, &html, "o")[0];
+        [x, width]
+    };
+    // The picture is 40 by 20.
+    let tall = "width:400px;height:100px;justify-content:start";
+    assert_eq!(across(tall, "<img style='height:100%'>"), [200.0, 100.0]);
+    assert_eq!(across(tall, "<img style='align-self:stretch'>"), [200.0, 100.0]);
+    assert_eq!(across(tall, "<div style='aspect-ratio:1;height:100%'></div>"), [100.0, 100.0]);
+    // The row is as high as the first column was wide, which then grows once.
+    let first = "<div style='aspect-ratio:1'><p style='width:50px'></p></div>";
+    assert_eq!(across("width:400px", first), [237.5, 162.5]);
+}
+
+#[test]
 fn absolute_boxes_are_aligned() {
     let place = |container: &str, item: &str| {
         let css = format!(

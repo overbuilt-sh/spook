@@ -46,7 +46,7 @@ impl Layout<'_> {
         let edges = inset(style, space.width);
         let width = (space.exact_width.unwrap_or(space.width) - edges.left - edges.right).max(0.0);
         let column_gap = style.flex.column_gap.resolve(width);
-        let (axis, sizes) = self.column_sizes(&grid, style, super::Room::Exactly(width), column_gap);
+        let (axis, sizes) = self.column_sizes(&grid, style, super::Room::Exactly(width), column_gap, None);
         let columns =
             Lanes::new(&axis, &sizes, column_gap, (style.flex.justify_content, style.rtl), Some(width));
         let top = edges.top + style.margin.top.resolve(space.width).unwrap_or(0.0);
