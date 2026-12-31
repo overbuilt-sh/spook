@@ -697,6 +697,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, registry: Option<Registr
         extra.user_validity = false;
         extra.animated = None;
         extra.parser_inserted = false;
+        extra.explicitly_enabled = false;
         extra.holds_document = false;
     }
     if let NodeData::Attribute { owner, attribute } = &mut data
