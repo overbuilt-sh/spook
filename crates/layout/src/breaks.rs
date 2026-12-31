@@ -574,6 +574,26 @@ fn is_aside(fragment: &Fragment) -> bool {
         || (fragment.breaking.is_none()
             && fragment.node.is_none()
             && matches!(fragment.content, FragmentContent::Box))
+        || is_empty_line(fragment)
+}
+
+/// Whether a box only gives a place to the ends of inline boxes, with nothing in
+/// them. Such a line does not exist, so there is no break next to it either:
+/// <https://drafts.csswg.org/css-inline-3/#invisible-line-boxes>
+fn is_empty_line(fragment: &Fragment) -> bool {
+    let is_end = |child: &Fragment| {
+        let style = &child.style;
+        matches!(child.content, FragmentContent::Box)
+            && style.display == Display::Inline
+            && !style.is_item
+            && !style.position.leaves_flow()
+            && style.float == Float::None
+    };
+    fragment.node.is_none()
+        && fragment.rect.height <= SLACK
+        && !fragment.children.is_empty()
+        && fragment.breaking.as_ref().is_some_and(|own| own.lines.iter().all(|line| line.ascent.is_none()))
+        && fragment.children.iter().all(is_end)
 }
 
 /// The margin above a box in one of this width, with those that collapse with it.

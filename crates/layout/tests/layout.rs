@@ -3758,6 +3758,21 @@ fn boxes_in_svg() {
 const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
 
 #[test]
+fn empty_ends_of_inline_boxes_do_not_count_for_breaks() {
+    // The border stays with the block below it.
+    let css =
+        format!("{COLUMNS} #a{{height:50px}} #t{{border-top:20px solid}} #b{{contain:size;height:40px}}");
+    let body = "<div id=m><div id=a></div><div id=t>\n<span>\n<div id=b></div>\n</span>\n</div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 60.0]]);
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 20.0, 100.0, 40.0]]);
+    // Nothing is before the first forced break.
+    let css = format!("{COLUMNS} i{{display:block;break-before:column;height:30px}}");
+    let body = "<div id=m>\n<span>\n<i id=a></i>\n</span>\n<span>\n<i id=t></i>\n</span>\n</div>";
+    assert_eq!(boxes(&css, body, "a"), [[0.0, 0.0, 100.0, 30.0]]);
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 30.0]]);
+}
+
+#[test]
 fn margins_of_first_children_stay_after_forced_breaks() {
     let css = format!("{COLUMNS}p{{height:20px}}#a{{break-after:column}}#t{{margin-top:15px}}");
     let place = |own: &str, body: &str| boxes(&format!("{css}{own}"), body, "t")[0][..2].to_vec();
