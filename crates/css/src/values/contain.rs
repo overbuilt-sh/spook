@@ -19,7 +19,7 @@ pub struct Containment {
 
 impl Containment {
     const CONTENT: Self = Self { width: false, height: false, layout: true, paint: true, style: true };
-    const STRICT: Self = Self { width: true, height: true, ..Self::CONTENT };
+    pub(crate) const STRICT: Self = Self { width: true, height: true, ..Self::CONTENT };
 
     pub(crate) fn and(self, other: Self) -> Self {
         Self {

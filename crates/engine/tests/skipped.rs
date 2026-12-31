@@ -263,3 +263,17 @@ fn hidden_boxes_keep_and_change_how_far_they_scroll() {
     page.wait();
     assert_eq!(page.evaluate("box.scrollTop").unwrap(), "0");
 }
+
+#[test]
+fn tables_and_their_rows_and_cells_hide_nothing() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>.hidden { content-visibility: hidden; contain: paint }</style>
+         <table class=hidden><caption class=hidden><p id=title>title</p></caption>
+         <tr class=hidden><td class=hidden><p id=cell>cell</p></td></tr></table>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("[title, cell].map(p => p.checkVisibility()).join()").unwrap(), "false,true");
+    assert_eq!([page.find("title").count, page.find("cell").count], [0, 1]);
+}

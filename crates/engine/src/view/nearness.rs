@@ -34,7 +34,7 @@ fn is_close(rect: Rect, area: Rect, screens: f64) -> bool {
 
 /// Whether an element can keep its content to itself at all.
 fn is_eligible(document: &Document, node: NodeId, style: &ComputedStyle) -> bool {
-    style.containment(false).paint
+    style.can_skip(false)
         || style.display == Display::Inline
             && document.element(node).is_some_and(|element| element.name == "svg" || element.name == "img")
 }

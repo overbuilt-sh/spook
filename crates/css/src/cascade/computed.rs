@@ -1828,7 +1828,21 @@ impl ComputedStyle {
     /// What the box keeps to itself. `replaced` is whether it shows a picture
     /// or the like.
     pub fn containment(&self, replaced: bool) -> Containment {
-        self.declared_containment().on(self.display, replaced)
+        let contain = self.contain.and(self.container_type.containment()).on(self.display, replaced);
+        if self.content_visibility == ContentVisibility::Visible {
+            return contain;
+        }
+        if self.can_skip(replaced) {
+            contain.and(self.content_visibility.containment(self.is_far))
+        } else {
+            contain
+        }
+    }
+
+    /// Whether `content-visibility` does anything. It does not for what cannot have
+    /// the size of an empty box, like tables and most of their parts.
+    pub fn can_skip(&self, replaced: bool) -> bool {
+        Containment::STRICT.on(self.display, replaced).height
     }
 
     fn declared_containment(&self) -> Containment {
@@ -1877,7 +1891,7 @@ impl ComputedStyle {
 
     /// Whether what is inside does not show at all.
     pub fn skips_content(&self) -> bool {
-        self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
+        self.content_visibility == ContentVisibility::Hidden && self.containment(false).height
     }
 
     /// Whether this is a `<details>` that only shows its summary.
@@ -1893,13 +1907,13 @@ impl ComputedStyle {
 
     /// The same for the picture or the like that a box shows.
     pub fn skips_picture(&self) -> bool {
-        self.content_visibility == ContentVisibility::Hidden && self.containment(true).paint
+        self.content_visibility == ContentVisibility::Hidden && self.containment(true).height
     }
 
     /// Whether what is inside does not count for now, as it is far away. It has
     /// boxes, but the one around them has the size of an empty one.
     pub fn is_far(&self) -> bool {
-        self.is_far && self.containment(false).paint
+        self.is_far && self.containment(false).height
     }
 
     /// Whether this is painted as a unit, with its own order of layers:
