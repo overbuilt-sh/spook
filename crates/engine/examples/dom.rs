@@ -34,6 +34,12 @@ const PROGRAMS: &[(&str, &str, &str, &str)] = &[
          g.beginPath(); for (let i = 0; i < 5000; i++) g.lineTo(i / 7, i * 7 % 397); g.fill()",
     ),
     (
+        "colors",
+        "<canvas id=board width=10 height=10></canvas>",
+        "globalThis.g = board.getContext('2d'); globalThis.set = ['rgba(54, 162, 235, 0.5)', '#ff6384', 'rgb(75, 192, 192)']",
+        "for (let i = 0; i < 100000; i++) { g.fillStyle = set[i % 3]; g.strokeStyle = set[0]; sum++ }",
+    ),
+    (
         "classes",
         "<p id=one class='item is-first large'></p>",
         "",

@@ -16,7 +16,7 @@ use spook_css::{
 use spook_dom::NodeId;
 use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Picture, Shadow};
 use spook_graphics::{DisplayItem, DisplayList, LineCap, LineJoin, Rasterizer, Surface, thick};
-use spook_js::{JsResult, Tracer, Value};
+use spook_js::{FastMap, JsResult, Tracer, Value};
 use spook_text::{
     Baselines, ColorGlyph, FaceId, Fonts, Glyph, GlyphRun, Glyphs, OutlineCommand, ShapedText, TextShaper,
     bidi,
@@ -159,6 +159,8 @@ pub struct Context {
     pub settings: RefCell<Settings>,
     saved: RefCell<Vec<Settings>>,
     pub path: RefCell<Outline>,
+    /// The colors that texts say, for those that say the same anywhere. Scripts set a few over and over.
+    colors: RefCell<FastMap<String, Tint>>,
     /// For glyphs with colors of their own.
     rasterizer: RefCell<Option<Rasterizer>>,
 }
@@ -183,6 +185,7 @@ impl Context {
             settings: RefCell::default(),
             saved: RefCell::default(),
             path: RefCell::default(),
+            colors: RefCell::default(),
             rasterizer: RefCell::default(),
         }
     }
@@ -432,16 +435,30 @@ fn text_color(cx: &Cx, context: &Context) -> Color {
     own_color(cx, context, "color").unwrap_or(Color::BLACK)
 }
 
+/// How many colors a canvas remembers.
+const MAX_COLORS: usize = 64;
+
 /// A color as given for a canvas, where `currentcolor` is that of its text and
 /// `accentcolor` its `accent-color`.
 fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Tint> {
+    if let Some(known) = context.colors.borrow().get(text) {
+        return Some(*known);
+    }
     let lower = text.to_ascii_lowercase();
     let current = if lower.contains("currentcolor") { text_color(cx, context) } else { Color::BLACK };
     let accent = if lower.contains("accentcolor") { own_color(cx, context, "accent-color") } else { None };
-    match accent {
-        Some(accent) => Tint::from_css(&with_accent(text, accent), current),
-        None => Tint::from_css(text, current),
+    if let Some(accent) = accent {
+        return Tint::from_css(&with_accent(text, accent), current);
     }
+    let color = Tint::from_css(text, current)?;
+    if !lower.contains("currentcolor") && !lower.contains("accentcolor") {
+        let mut colors = context.colors.borrow_mut();
+        if colors.len() >= MAX_COLORS {
+            colors.clear();
+        }
+        colors.insert(text.to_owned(), color);
+    }
+    Some(color)
 }
 
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-fillstyle>
