@@ -3217,6 +3217,18 @@ fn controls_with_one_line_center_their_text() {
 }
 
 #[test]
+fn selects_can_be_lower_than_their_text() {
+    let css =
+        "body{margin:0} select{display:block;box-sizing:content-box;border:0;padding:0;font:20px/50px a}";
+    let height =
+        |more: &str| boxes(&format!("{css}select{{{more}}}"), "<select id=t><option>a</select>", "t")[0][3];
+    assert_eq!(height("height:20px"), 20.0);
+    // The native look has lines of its own.
+    assert_eq!(height(""), 20.0);
+    assert_eq!(height("appearance:none"), 50.0);
+}
+
+#[test]
 fn fieldsets_and_buttons_are_never_tables_or_list_items() {
     let css = "body{margin:0} fieldset,button{margin:0;border:0;padding:0;min-height:0;font:20px/20px a}";
     let width = |name: &str, display: &str| {

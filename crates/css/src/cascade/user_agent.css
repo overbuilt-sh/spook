@@ -117,7 +117,7 @@ button, input, select, textarea {
 }
 input { white-space: pre; cursor: text }
 textarea { white-space: pre-wrap; font-family: monospace; block-size: 2lh; cursor: text }
-select { box-sizing: border-box; padding-inline-end: 20px; white-space: pre }
+select { box-sizing: border-box; min-block-size: auto; padding-inline-end: 20px; white-space: pre }
 select selectedcontent > option:not(:checked) { display: none }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #a0a0a0) }
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
