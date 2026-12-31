@@ -3861,3 +3861,14 @@ fn elements_and_their_internals_say_which_changes_are_relevant() {
         JSON.stringify(seen)";
     assert_eq!(page.evaluate(script).unwrap(), r#"["text",null,"removals","all",false]"#);
 }
+
+#[test]
+fn windows_opened_with_undefined_features_are_no_popups() {
+    let mut page = Page::new(200.0, 100.0);
+    page.set_opens_windows(true);
+    page.load_html("<p>page", None);
+    page.wait();
+    let script = "[[], [undefined], [null], [''], ['popup'], ['undefined']]
+        .map(rest => open('about:blank', '_blank', ...rest).locationbar.visible).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "true,true,true,true,false,false");
+}

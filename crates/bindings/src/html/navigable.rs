@@ -2079,7 +2079,9 @@ pub fn open(cx: &mut Cx) -> JsResult {
     if name.is_empty() {
         "_blank".clone_into(&mut name);
     }
-    let features = window_features(&cx.string_not_null(2)?.to_ascii_lowercase());
+    // Without a value there are none, not one with the name `undefined`.
+    let features = if cx.has(2) { cx.string_not_null(2)? } else { String::new() };
+    let features = window_features(&features.to_ascii_lowercase());
     if cx.world.leaving.get() > 0 {
         return Ok(Value::Null);
     }
