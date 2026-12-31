@@ -7,6 +7,7 @@ use super::{Editor, follow, selected};
 use crate::dom::range::{self, LiveRange, Point};
 use crate::dom::{events, text};
 use crate::embedder::{Clip, TextStep};
+use crate::fetch::blob::Blob;
 use crate::html::{clipboard, data_transfer, input};
 use crate::webidl::Cx;
 use spook_css::{Display, WhiteSpace};
@@ -861,8 +862,9 @@ pub fn cut(cx: &mut Cx, document: NodeId) -> bool {
     take(cx, document, true)
 }
 
-/// Pastes something for the user: texts by their types.
-pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
+/// Pastes something for the user: texts by their types, and files that only
+/// pages know what to do with.
+pub fn paste(cx: &mut Cx, items: &[(String, String)], files: &[Blob]) {
     let document = input::window_in_use(cx).document.get();
     let original = host_in_use(cx);
     let allow_html = original.is_some_and(|host| !is_plain(cx, host));
@@ -875,9 +877,11 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     let revision = history(cx);
     let transfer = data_transfer::new(cx, false, items);
     cx.hold(&[transfer]);
+    data_transfer::add_files(cx, transfer, files);
     let goes_on = clipboard_event(cx, document, "paste", transfer);
     data_transfer::close(cx, transfer);
-    if !goes_on {
+    // Without any text, what is selected stays.
+    if !goes_on || items.is_empty() {
         return;
     }
     // A paste listener can move the selection within the host, but must

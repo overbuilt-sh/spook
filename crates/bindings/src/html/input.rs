@@ -19,8 +19,8 @@ use crate::dom::events;
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::editing::typing;
-use crate::embedder::{Alignment, Behavior, Clip, TextStep, TextUnit};
-use crate::fetch::blob::Blob;
+use crate::embedder::{Alignment, Behavior, ClipItem, TextStep, TextUnit};
+use crate::fetch::blob::{self, Blob};
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
@@ -2206,12 +2206,23 @@ pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
 
 /// Pastes something where the caret is. With the shift key, neither the page
 /// nor its editors get more than the text.
-pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &Clip) {
+pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &ClipItem) {
     world.input.last_click.set(None);
     let is_plain = world.input.pastes_plainly.take();
-    let mut items = vec![("text/plain".to_owned(), clip.text.clone())];
+    let picture = clip.png.as_ref().filter(|_| !is_plain).map(|file| Blob {
+        bytes: file.as_slice().into(),
+        kind: "image/png".to_owned(),
+        // What others call it.
+        name: Some("image.png".to_owned()),
+        modified: blob::modified_now(),
+    });
+    let text = clip.text.clone().or_else(|| clip.html.is_some().then(String::new));
+    let mut items: Vec<_> = text.map(|text| ("text/plain".to_owned(), text)).into_iter().collect();
     items.extend(clip.html.iter().filter(|_| !is_plain).map(|html| ("text/html".to_owned(), html.clone())));
-    world.task(vm, |cx| typing::paste(cx, &items));
+    if items.is_empty() && picture.is_none() {
+        return;
+    }
+    world.task(vm, |cx| typing::paste(cx, &items, picture.as_slice()));
 }
 
 /// Copies what is selected into the clipboard, and removes it if it is `cut`.

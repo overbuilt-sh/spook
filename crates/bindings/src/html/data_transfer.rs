@@ -140,7 +140,16 @@ pub fn new(cx: &mut Cx, can_change: bool, items: &[(String, String)]) -> Value {
     cx.create("DataTransfer", transfer).unwrap_or_default()
 }
 
-/// The same for what is dragged, with what may happen to it and what would.
+pub fn add_files(cx: &mut Cx, object: Value, files: &[Blob]) {
+    let Some(transfer) = cx.state_of::<Transfer>(object) else { return };
+    for file in files {
+        if let Ok(file) = blob::object(cx, file.clone()) {
+            transfer.entries.borrow_mut().push(Stored::new(Entry::File(file)));
+        }
+    }
+}
+
+/// The same as [`new`] for what is dragged, with what may happen to it and what would.
 pub fn for_drag(
     cx: &mut Cx,
     access: Access,
@@ -149,14 +158,14 @@ pub fn for_drag(
 ) -> Value {
     let object = new(cx, false, items);
     cx.hold(&[object]);
+    if access == Access::Read {
+        add_files(cx, object, files);
+    } else {
+        // Nobody can open them yet, and what is in them can be large.
+        let empty = |file: &Blob| Blob { bytes: Blob::default().bytes, ..file.clone() };
+        add_files(cx, object, &files.iter().map(empty).collect::<Vec<_>>());
+    }
     if let Some(transfer) = cx.state_of::<Transfer>(object) {
-        for file in files {
-            // Nobody can open it yet, and what is in it can be large.
-            let bytes = if access == Access::Read { file.bytes.clone() } else { Blob::default().bytes };
-            if let Ok(file) = blob::object(cx, Blob { bytes, ..file.clone() }) {
-                transfer.entries.borrow_mut().push(Stored::new(Entry::File(file)));
-            }
-        }
         transfer.access.set(access);
         transfer.effect_allowed.replace(allowed.to_owned());
         transfer.drop_effect.replace(effect.to_owned());

@@ -37,9 +37,10 @@ use spook_bindings::input::{self, Key, Landing, Modifiers, Mouse};
 use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Behavior, ChosenFile, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
-    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, TextRequest, World, left,
-    may_traverse, next_serial, open, reactivated_with_bounds, speculation, traversal_refused, traversed,
+    Behavior, ChosenFile, Clip, ClipItem, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind,
+    MAX_STEPS, Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, TextRequest,
+    World, left, may_traverse, next_serial, open, reactivated_with_bounds, speculation, traversal_refused,
+    traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Alive, Document, Interaction, NodeId};
@@ -2311,6 +2312,11 @@ impl Page {
 
     /// Pastes something where the caret is, if the page lets it.
     pub fn paste(&mut self, clip: &Clip) {
+        self.paste_item(&clip.clone().into());
+    }
+
+    /// The same with the picture there, if the page knows what to do with it.
+    pub fn paste_item(&mut self, clip: &ClipItem) {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             measure(Stage::Script, || input::paste(vm, world, clip));
             self.after_scripts();

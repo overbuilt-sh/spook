@@ -117,6 +117,18 @@ pub struct ClipItem {
     pub png: Option<Vec<u8>>,
 }
 
+impl From<Clip> for ClipItem {
+    fn from(Clip { text, html }: Clip) -> Self {
+        Self { text: Some(text), html, png: None }
+    }
+}
+
+impl From<String> for ClipItem {
+    fn from(text: String) -> Self {
+        Clip::from(text).into()
+    }
+}
+
 /// Values that a script stored with a history entry.
 pub type State = Rc<crate::html::structured_clone::Stored>;
 

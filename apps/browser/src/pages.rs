@@ -64,7 +64,7 @@ pub enum ClipboardKey {
 
 pub struct PasteRequest {
     pub tab: TabId,
-    pub reply: Sender<Clip>,
+    pub reply: Sender<ClipItem>,
 }
 
 /// How far one arrow key press or wheel notch scrolls.
@@ -168,7 +168,7 @@ pub enum Order {
     ClipboardKey(PaneId, Key, ClipboardKey),
     KeyReleased(PaneId, Key),
     CancelKey(PaneId),
-    Paste(PaneId, Clip),
+    Paste(PaneId, ClipItem),
     /// Shows text of an input method, and which bytes of it are selected.
     Compose {
         pane: PaneId,
@@ -1103,14 +1103,14 @@ impl Host {
                         self.send(News::PasteRequested(PasteRequest { tab, reply }));
                         (self.wake)();
                         if let Ok(clip) = answer.recv_timeout(Duration::from_secs(1)) {
-                            self.with(tab, |tab| tab.page.paste(&clip));
+                            self.with(tab, |tab| tab.page.paste_item(&clip));
                         }
                     }
                 }
             }
             Order::KeyReleased(pane, key) => _ = self.in_pane(pane, |page, _| page.key_released(&key)),
             Order::CancelKey(pane) => _ = self.in_pane(pane, |page, _| page.cancel_key()),
-            Order::Paste(pane, clip) => _ = self.in_pane(pane, |page, _| page.paste(&clip)),
+            Order::Paste(pane, clip) => _ = self.in_pane(pane, |page, _| page.paste_item(&clip)),
             Order::Copy { pane, cut } => self.copy_selection(pane, cut),
             Order::SelectAll(pane) => _ = self.in_pane(pane, |page, _| page.select_all()),
             Order::ReplayEdit { pane, forward } => {

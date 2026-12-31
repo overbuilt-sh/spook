@@ -1113,10 +1113,12 @@ impl Browser {
     }
 
     /// Something from the clipboard.
-    pub fn paste(&mut self, clip: Clip) {
+    pub fn paste(&mut self, clip: ClipItem) {
         if let Some(Typing { edit, .. }) = &mut self.typing {
-            edit.insert(clip.text.trim_matches(['\n', '\r', '\t']));
-            self.text_changed(false);
+            if let Some(text) = &clip.text {
+                edit.insert(text.trim_matches(['\n', '\r', '\t']));
+                self.text_changed(false);
+            }
         } else if self.is_page_in_use() {
             self.send(Order::Paste(self.id, clip));
         }

@@ -22,7 +22,7 @@ use crate::{files, keys, settings, tabs};
 use dragging::Drag;
 use rfd::{AsyncFileDialog, FileHandle};
 use spook_engine::{
-    ChosenFile, Clip, FileRequest, Modifiers, MouseCursor, NoticeOrder, Noticed, parse_address,
+    ChosenFile, Clip, ClipItem, FileRequest, Modifiers, MouseCursor, NoticeOrder, Noticed, parse_address,
 };
 use std::error::Error;
 use std::num::NonZeroU32;
@@ -1295,16 +1295,18 @@ fn copy(Clip { text, html }: Clip) -> Result<arboard::Clipboard, arboard::Error>
     Ok(clipboard)
 }
 
-/// What is in the clipboard of the system, if that is some text.
-fn clipboard() -> Result<Clip, arboard::Error> {
+/// What is in the clipboard of the system, if that is some text or a picture.
+fn clipboard() -> Result<ClipItem, arboard::Error> {
     let mut clipboard = arboard::Clipboard::new()?;
     let html = clipboard.get().html().ok();
-    match clipboard.get_text() {
-        Ok(text) => Ok(Clip { text, html }),
-        // Some programs only put markup there.
-        Err(arboard::Error::ContentNotAvailable) if html.is_some() => Ok(Clip { text: String::new(), html }),
-        Err(error) => Err(error),
-    }
+    let png = platform::clip_item().png;
+    let text = match clipboard.get_text() {
+        Ok(text) => Some(text),
+        // Some programs only put markup or a picture there.
+        Err(arboard::Error::ContentNotAvailable) if html.is_some() || png.is_some() => None,
+        Err(error) => return Err(error),
+    };
+    Ok(ClipItem { text, html, png })
 }
 
 #[cfg(test)]

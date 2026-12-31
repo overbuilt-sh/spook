@@ -280,6 +280,29 @@ fn pages_get_the_files_that_are_dropped_on_them() {
     assert_eq!(page.evaluate(inner).unwrap(), "1");
 }
 
+#[test]
+fn pages_get_the_picture_that_the_user_pastes() {
+    const SOURCE: &str = "<input id=field value=kept><script>
+        const log = [];
+        field.onpaste = event => {
+            const { types, files } = event.clipboardData;
+            log.push(types.join('+'), files.length, files[0]?.name, files[0]?.type, files[0]?.size);
+        };
+        field.focus();
+        field.select();
+        </script>";
+    let (mut page, _) = page(None);
+    page.load_html(SOURCE, None);
+    page.wait();
+    let mut paste = |text: &str| {
+        let text = Some(text).filter(|text| !text.is_empty()).map(str::to_owned);
+        page.paste_item(&ClipItem { text, html: None, png: Some(vec![1, 2, 3]) });
+        page.evaluate("[...log.splice(0), field.value].join()").unwrap()
+    };
+    assert_eq!(paste(""), "Files,1,image.png,image/png,3,kept");
+    assert_eq!(paste("new"), "text/plain+Files,1,image.png,image/png,3,new");
+}
+
 fn wait_for_download(page: &mut Page) -> spook_engine::Download {
     let mut found = Vec::new();
     page.run_until(std::time::Duration::from_secs(10), &mut |page| {
