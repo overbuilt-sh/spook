@@ -312,9 +312,9 @@ fn canvas_filters_are_kept_as_written() {
     {
         assert_eq!(page.eval(&format!("set({wrong})")), "blur(  5px)", "{wrong}");
     }
-    assert_eq!(page.eval("g.save(), g.filter = 'none', g.save(), g.filter"), "none");
-    assert_eq!(page.eval("g.restore(), g.restore(), g.filter"), "blur(  5px)");
-    assert_eq!(page.eval("g.reset(), g.filter"), "none");
+    assert_eq!(page.eval("(g.save(), g.filter = 'none', g.save(), g.filter)"), "none");
+    assert_eq!(page.eval("(g.restore(), g.restore(), g.filter)"), "blur(  5px)");
+    assert_eq!(page.eval("(g.reset(), g.filter)"), "none");
 }
 
 #[test]
