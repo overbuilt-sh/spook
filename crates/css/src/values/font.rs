@@ -239,8 +239,11 @@ pub fn alternates(cursor: &mut Cursor) -> Option<Vec<Alternate>> {
     }
 }
 
+/// The features of each group of `font-variant`, and its alternates.
+pub type Variant = ([Vec<Setting<u32>>; 8], Vec<Alternate>);
+
 /// The whole `font-variant` shorthand, by [`FeatureGroup`], and its alternates.
-pub fn variant(cursor: &mut Cursor) -> Option<([Vec<Setting<u32>>; 8], Vec<Alternate>)> {
+pub fn variant(cursor: &mut Cursor) -> Option<Variant> {
     let mut variants = Variants::default();
     if keyword(cursor, &[("normal", ())]).is_some() {
         return Some((variants.features, variants.alternates));
