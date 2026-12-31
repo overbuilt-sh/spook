@@ -1,7 +1,7 @@
 //! Animated PNG, GIF and WebP files, frame by frame:
 //! <https://www.w3.org/TR/png-3/#apng-frame-based-animation>
 
-use crate::frames::{self, Gif, Outline};
+use crate::frames::{self, Gif, Outline, enough};
 use crate::profile::Profile;
 use crate::{Bitmap, bitmap, gamut, partial};
 use gif::{DisposalMethod, Repeat};
@@ -9,6 +9,7 @@ use image_webp::{LoopCount, WebPDecoder};
 use png::{BlendOp, DecodeOptions, Decoder, DisposeOp, FrameControl, Limits, Reader, Transformations};
 use spook_css::color_space::Space;
 use std::io::Cursor;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 use tiny_skia::Pixmap;
@@ -29,6 +30,10 @@ pub struct Animation {
     /// How often it still plays after this time, if that has an end.
     plays: Option<u32>,
     size: [u32; 2],
+    /// How long it plays each time.
+    length: Duration,
+    /// When the frame that was drawn last is over, from the first on.
+    at: Duration,
     /// What was drawn so far, from the first frame on.
     canvas: Option<Pixmap>,
     /// What to do before the next frame.
@@ -91,8 +96,16 @@ impl Animation {
         }
     }
 
-    fn new(file: Arc<[u8]>, source: Source, size: [u32; 2], frames: u32, plays: u32) -> Option<Self> {
+    fn new(
+        file: Arc<[u8]>,
+        source: Source,
+        size: [u32; 2],
+        (frames, length): (u32, Duration),
+        plays: u32,
+    ) -> Option<Self> {
         Some(Self {
+            length,
+            at: Duration::ZERO,
             file,
             source,
             frames,
@@ -125,12 +138,13 @@ impl Animation {
         let profile = Profile::of_png(reader.info());
         let space = space.unwrap_or(Space::Srgb);
         let source = Source::Png(Png { reader: None, samples: Vec::new(), profile, space }.into());
-        Self::new(file, source, size, control.num_frames, plays)
+        let times = (control.num_frames, png_length(&file, control.num_frames));
+        Self::new(file, source, size, times, plays)
     }
 
     fn read_gif(file: &[u8]) -> Option<Self> {
         // A last frame that is cut off is left out.
-        let Outline { size, frames } = Outline::of(file)?;
+        let Outline { size, frames, length } = Outline::of(file)?;
         if frames < 2 || !can_move(&size) {
             return None;
         }
@@ -141,12 +155,12 @@ impl Animation {
             // That is how often it plays again.
             Repeat::Finite(count) => u32::from(count) + 1,
         };
-        Self::new(file, Source::Gif(None, size), size, frames, plays)
+        Self::new(file, Source::Gif(None, size), size, (frames, length), plays)
     }
 
     fn read_webp(file: &[u8]) -> Option<Self> {
-        let frames = frames::count_webp(file);
-        if frames < 2 {
+        let times = frames::webp_times(file);
+        if times.0 < 2 {
             return None;
         }
         let file: Arc<[u8]> = (*frames::mended_webp(file)).into();
@@ -160,7 +174,7 @@ impl Animation {
             LoopCount::Times(count) => count.get().into(),
         };
         let profile = decoder.icc_profile().ok().flatten().and_then(|profile| Profile::read(&profile));
-        Self::new(file, Source::WebP(None, profile.map(Box::new)), size, frames, plays)
+        Self::new(file, Source::WebP(None, profile.map(Box::new)), size, times, plays)
     }
 
     /// How large the file is.
@@ -173,11 +187,44 @@ impl Animation {
         self.size[0] as usize * self.size[1] as usize * 4
     }
 
-    /// The next frame, and how long it is shown. There is none after the last,
-    /// which stays, or if the file is damaged.
-    pub fn advance(&mut self) -> Option<(Bitmap, Duration)> {
-        let delay = self.step()?;
-        Some((Bitmap::ready(self.canvas.clone()?), delay))
+    /// The next frame, and how long it is shown.
+    #[cfg(test)]
+    fn advance(&mut self) -> Option<(Bitmap, Duration)> {
+        let Range { start, end } = self.step()?;
+        Some((self.picture()?, end - start))
+    }
+
+    /// What was drawn last.
+    pub fn picture(&self) -> Option<Bitmap> {
+        self.canvas.clone().map(Bitmap::ready)
+    }
+
+    /// Leaves out all the times that it would have played by now, with how long ago
+    /// the last one began, or would have. Returns how far into one it should be then.
+    /// No frame that goes before that has to be drawn twice.
+    pub fn aim(&mut self, mut passed: Duration) -> Duration {
+        passed = passed.saturating_sub(self.finish());
+        let length = self.length.as_nanos().max(1);
+        let times = u32::try_from(passed.as_nanos() / length).unwrap_or(u32::MAX);
+        if times > 0 {
+            self.rewind();
+            if let Some(plays) = &mut self.plays {
+                *plays = plays.saturating_sub(times);
+            }
+        }
+        // That is less than the length.
+        Duration::from_nanos((passed.as_nanos() % length) as u64)
+    }
+
+    /// Whether the next frame is the first, if there is one.
+    pub fn is_between(&self) -> bool {
+        self.left == 0
+    }
+
+    /// How long after the last first frame the next one shows, if that is the first
+    /// again. Afterwards, times count from that one.
+    pub fn finish(&mut self) -> Duration {
+        if self.is_between() { std::mem::take(&mut self.at) } else { Duration::ZERO }
     }
 
     /// Whether it does not play again.
@@ -186,8 +233,10 @@ impl Animation {
     }
 
     /// Lets go of what is in memory besides the file. Unless it is over, the next
-    /// frame is the first again.
-    pub fn rewind(&mut self) {
+    /// frame is the first again. Returns the same as [`Self::finish`].
+    pub fn rewind(&mut self) -> Duration {
+        let after = self.finish();
+        self.at = Duration::ZERO;
         // That was not all of this time.
         if std::mem::take(&mut self.left) > 0
             && let Some(plays) = &mut self.plays
@@ -196,6 +245,7 @@ impl Animation {
         }
         self.source.close();
         (self.canvas, self.disposal) = (None, Disposal::Keep);
+        after
     }
 
     /// The same, and does not play it again.
@@ -214,8 +264,9 @@ impl Animation {
         last.map(Bitmap::ready)
     }
 
-    /// Draws the next frame.
-    fn step(&mut self) -> Option<Duration> {
+    /// Draws the next frame. Returns when it shows, from the first on. There is none
+    /// after the last, which stays, or if the file is damaged.
+    pub fn step(&mut self) -> Option<Range<Duration>> {
         let is_first = self.left == 0;
         if is_first {
             if let Some(plays) = &mut self.plays {
@@ -223,6 +274,7 @@ impl Animation {
             }
             self.source.start(&self.file)?;
             self.left = self.frames;
+            self.at = Duration::ZERO;
             match &mut self.canvas {
                 Some(canvas) => canvas.data_mut().fill(0),
                 canvas => *canvas = Some(Pixmap::new(self.size[0], self.size[1])?),
@@ -232,7 +284,9 @@ impl Animation {
         let layer = self.source.next(is_first)?;
         self.left -= 1;
         self.draw(&layer, is_first);
-        Some(layer.delay)
+        let start = self.at;
+        self.at += layer.delay;
+        Some(start..self.at)
     }
 
     fn draw(&mut self, layer: &Layer, is_first: bool) {
@@ -389,9 +443,28 @@ fn delay(control: &FrameControl) -> Duration {
     enough(Duration::from_secs(control.delay_num.into()) / whole)
 }
 
-/// As in other browsers, a frame that asks for hardly any time has more.
-fn enough(delay: Duration) -> Duration {
-    if delay <= Duration::from_millis(10) { Duration::from_millis(100) } else { delay }
+/// How long so many frames of a PNG file show.
+fn png_length(file: &[u8], frames: u32) -> Duration {
+    /// The signature of the file.
+    const START: usize = 8;
+    /// Where a frame says that, after its number, size and place.
+    const DELAY: usize = 20;
+    let mut at = START;
+    let parts = std::iter::from_fn(|| {
+        let (length, rest) = file.get(at..)?.split_first_chunk::<4>()?;
+        let content = rest.get(4..)?;
+        // There is a checksum at the end.
+        at += 12 + u32::from_be_bytes(*length) as usize;
+        Some((rest.starts_with(b"fcTL"), content))
+    });
+    let controls = parts.filter(|(is_control, _)| *is_control).take(frames as usize);
+    let delays = controls.filter_map(|(_, content)| content.get(DELAY..)?.first_chunk::<4>());
+    let delays = delays.map(|&[a, b, c, d]| FrameControl {
+        delay_num: u16::from_be_bytes([a, b]),
+        delay_den: u16::from_be_bytes([c, d]),
+        ..FrameControl::default()
+    });
+    delays.map(|control| delay(&control)).sum()
 }
 
 #[cfg(test)]
@@ -604,6 +677,56 @@ mod tests {
             let last = animation.last().unwrap();
             assert_eq!(Some(last.full.data()), all.last().map(|(pixels, _)| &**pixels));
             assert!(animation.canvas.is_none() && animation.is_over() && next(&mut animation).is_none());
+        }
+    }
+
+    #[test]
+    fn frames_are_found_by_their_time() {
+        use crate::frames::tests::{self as gifs, webp};
+        let ms = Duration::from_millis;
+        let colors = [RED, LIME, BLUE];
+        let frames = colors.map(|color| (0, 3, color, DisposeOp::None, BlendOp::Source));
+        let gif = [(gifs::RED, 7), (gifs::LIME, 0), (gifs::RED, 5)]
+            .map(|(color, delay)| gif::Frame { delay, ..gifs::frame(&[color; 3], 3) });
+        let gif = gifs::file([3, 1], &gif, Some(Repeat::Finite(2)));
+        let webp = webp(&[(RED, 0), (LIME, 40), (BLUE, 70)], 3);
+        for file in [file(&frames, 3, false), file(&frames, 3, true), gif, webp] {
+            let all = show(&file, 3);
+            let ends = all.iter().scan(0, |end, (_, delay)| {
+                *end += *delay as u64;
+                Some(*end)
+            });
+            let ends: Vec<u64> = ends.collect();
+            let length = ends[2];
+            assert_eq!(Animation::read(&file).unwrap().length, ms(length));
+            // It plays three times. `drawn` frames were drawn when it is asked.
+            for drawn in 0..5 {
+                for index in 0..9 {
+                    let mut animation = Animation::read(&file).unwrap();
+                    assert_eq!((0..drawn).filter_map(|_| animation.step()).count(), drawn);
+                    // Nobody asks for one from before.
+                    let first = drawn.saturating_sub(1) / 3 * 3;
+                    if index + first < drawn || index + first >= 9 {
+                        continue;
+                    }
+                    let start = if index % 3 == 0 { 0 } else { ends[index % 3 - 1] };
+                    let passed = length * (index / 3) as u64 + start + 1;
+                    let target = animation.aim(ms(passed));
+                    assert_eq!(target, ms(start + 1));
+                    let mut count = 1;
+                    while animation.step().unwrap().end <= target {
+                        count += 1;
+                    }
+                    assert!(count <= 3);
+                    let picture = animation.picture().unwrap();
+                    assert_eq!(picture.full.data(), all[index % 3].0, "{drawn} {index}");
+                    let left = std::iter::from_fn(|| animation.step()).count();
+                    assert_eq!(left, 8 - first - index);
+                }
+            }
+            let mut animation = Animation::read(&file).unwrap();
+            animation.aim(ms(3 * length));
+            assert!(animation.is_over());
         }
     }
 
