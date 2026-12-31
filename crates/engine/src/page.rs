@@ -1027,7 +1027,18 @@ impl Page {
                 }
                 Wanted::SameDocument { entry: place, replace, previous_scroll, scrolls, text } => {
                     let fragment = place.url.fragment().map(str::to_owned);
+                    let view = &self.shown.view;
+                    let is_kept = view.fragment_kept.get() == Some(view.viewport_requests.get());
                     let goal = match text {
+                        // Another address or state for the same entry does not change
+                        // where the page was asked to go.
+                        None if replace && !scrolls && is_kept => match self.shown.goal.take() {
+                            Some(Goal::Text(named)) if named.again.is_none() => {
+                                view.fragment_pending.set(true);
+                                Some(Goal::Text(NamedText { fallback: fragment, ..named }))
+                            }
+                            _ => None,
+                        },
                         Some(text) => match (Search::directives(&text), fragment) {
                             (Some(text), fallback) => {
                                 Some(Goal::Text(NamedText { text, fallback, is_own: true, again: None }))
@@ -1068,6 +1079,10 @@ impl Page {
             entry.place.document == self.shown.id && view.is_current_entry(&entry.place.id)
         });
         if !is_here {
+            // The page may have replaced its entry just now.
+            if view.fragment_kept.get().is_some() {
+                self.shown.goal = Some(Goal::Text(named));
+            }
             return;
         }
         let (now, version) = (Instant::now(), view.document.borrow().version());

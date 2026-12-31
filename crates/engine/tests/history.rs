@@ -1230,6 +1230,28 @@ fn article_traversal_restores_only_the_active_entry_viewport_and_panel() {
 }
 
 #[test]
+fn a_page_that_replaces_its_entry_still_goes_to_the_text() {
+    for (script, is_text) in [
+        ("history.replaceState(1, '', '/clean'); history.replaceState(2, '')", true),
+        ("history.replaceState(1, '', '/clean'); scrollTo(0, 0)", false),
+        ("history.pushState(1, '', '/clean')", false),
+    ] {
+        let url = serve(move |path| {
+            html(
+                path,
+                &format!(
+                    "<script>{script}</script><div style='height:900px'></div>Destination<script>onload = () => requestAnimationFrame(() => setTimeout(() => document.title = 'done', 50))</script>"
+                ),
+            )
+        });
+        let mut page = at(url.join("#:~:text=Destination").unwrap());
+        expect(&mut page, "document.title", "done");
+        expect(&mut page, "location.pathname", "/clean");
+        expect(&mut page, "scrollY > 700", if is_text { "true" } else { "false" });
+    }
+}
+
+#[test]
 fn explicit_scroll_to_the_current_offset_cancels_a_pending_article_match() {
     let url =
         serve(|path| html(path, "<div style='height:900px'></div>Destination<script>scrollTo(0,0)</script>"));
