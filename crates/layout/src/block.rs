@@ -212,6 +212,13 @@ pub struct Cache {
     pub sought: [Cell<Option<bool>>; 5],
 }
 
+impl Cache {
+    /// Whether how wide its content was measured to be depends on how high it is.
+    pub fn width_relied(&self) -> bool {
+        self.intrinsic.iter().any(|known| known.get().is_some_and(|known| known.height.is_some()))
+    }
+}
+
 /// The natural width of a box, along with the height of its content area if
 /// that made a difference.
 #[derive(Clone, Copy)]
@@ -361,14 +368,27 @@ impl Layout<'_> {
     /// Lays out the root box, returning it and the bottom of its margin box.
     pub fn root(&self, node: &BoxNode, [width, height]: [f32; 2]) -> (Fragment, f32) {
         if node.style.position.leaves_flow() {
-            // What is in the flow of the page ends at its top then.
+            // Pages do this to keep what is behind a dialog from scrolling. So that
+            // nothing moves then, it stays as wide as the window if no width is
+            // set, and the page as high as it is.
+            let is_plain = node.replaced.is_none() && !node.style.display.is_table();
+            let filling = (is_plain && node.style.width == Size::Auto).then(|| {
+                let mut style = ComputedStyle::clone(&node.style);
+                style.width = Size::Stretch;
+                node.with_style(style.into())
+            });
             let page = Rect { x: 0.0, y: 0.0, width, height };
             let flow = spook_css::anchor::Flow { writing: node.style.writing, rtl: node.style.rtl };
             let around = Surroundings::new(page, flow);
             let align = [f32::from(u8::from(node.style.rtl)), 0.0];
             let containing = (around.window(), flow.writing);
             let place = Rect { height: 0.0, ..page };
-            return (self.absolute(node, containing, place, align, &Hold::default()), 0.0);
+            let own = filling.as_ref().unwrap_or(node);
+            let mut fragment = self.absolute(own, containing, place, align, &Hold::default());
+            fragment.style = node.style.clone();
+            let below = node.style.margin.bottom.resolve(width).unwrap_or(0.0);
+            let bottom = fragment.rect.y + fragment.rect.height + below;
+            return (fragment, bottom);
         }
         let float = node.style.float;
         let sizing = if float == Float::None { Sizing::Stretch } else { Sizing::ShrinkToFit };
@@ -1817,6 +1837,10 @@ impl Layout<'_> {
                 }
             }
         };
+        let width = match node.style.display {
+            Display::Cell if !emptied => width.max(self.least_for_ratios(&node.content)),
+            _ => width,
+        };
         // Columns and what is between them are there without any content too.
         let stands_in = emptied && node.style.emptied_size(0).is_some();
         let width = match columns_of(node).filter(|_| !stands_in) {
@@ -1830,6 +1854,37 @@ impl Layout<'_> {
         cached.set(Some(Known { width, height: self.relied.get().then_some(height) }));
         self.relied.set(relied || self.relied.get());
         width
+    }
+
+    /// What a cell asks for because of pictures right in it that only have a
+    /// ratio. Those would leave the column without any width otherwise.
+    #[inline(never)]
+    fn least_for_ratios(&self, content: &BoxContent) -> f32 {
+        let least = |node: &BoxNode| {
+            let Some(natural) = &node.replaced else {
+                // Lines beside blocks are in boxes of their own.
+                return if node.is_anonymous() { self.least_for_ratios(&node.content) } else { 0.0 };
+            };
+            let is_bare = natural.width.is_none() && natural.height.is_none();
+            if !is_bare || node.style.width != Size::Auto || node.style.position.leaves_flow() {
+                return 0.0;
+            }
+            let mut style = ComputedStyle::clone(&node.style);
+            style.is_item = true;
+            let edges = inset(&style, 0.0);
+            let margin =
+                [&style.margin.left, &style.margin.right].map(|side| side.resolve(0.0).unwrap_or(0.0));
+            let around = edges.left + edges.right + margin[0] + margin[1];
+            natural.used_width(&style, (None, self.basis.get()), &edges, None) + around
+        };
+        match content {
+            BoxContent::Inlines(items) => items.iter().fold(0.0, |most, item| match item {
+                InlineItem::Atomic(node) | InlineItem::Float(node) => most.max(least(node)),
+                _ => most,
+            }),
+            BoxContent::Blocks(blocks) => blocks.iter().fold(0.0, |most, block| most.max(least(block))),
+            _ => 0.0,
+        }
     }
 
     /// Measures something while percentages refer to `height`. `depends` is

@@ -271,15 +271,21 @@ impl Item<'_> {
 
     /// Whether its ratio makes it as wide as the height of its rows asks for, or
     /// its lines are as long as those are high while it shares the columns.
+    /// What is in it can also be as wide as its height asks for.
     fn follows_rows(&self) -> bool {
         let style = &self.node.style;
         if self.node.across().is_some() && subgrid::shares(self.node, 1) {
             return true;
         }
+        let has_height = asks_for_height(style) || self.stretches_down();
+        let is_plain = self.node.replaced.is_none() && self.node.across().is_none();
+        if has_height && is_plain && self.node.cache.width_relied() {
+            return true;
+        }
         style.width == Size::Auto
             && self.node.across().is_none()
             && (self.node.replaced.is_some() || style.aspect_ratio.ratio.is_some())
-            && (asks_for_height(style) || self.stretches_down())
+            && has_height
     }
 
     /// The width of the content that a height of the content asks for, if
@@ -1213,6 +1219,21 @@ impl Layout<'_> {
         {
             // Only now is it known what a percentage of the height comes to.
             space.exact_width = Some(self.item_width(item, area.width, Some(area.height)));
+        } else if style.width == Size::Auto
+            && !item.stretches_across()
+            && (height.is_some() || asks_for_height(style))
+            && item.node.replaced.is_none()
+            && item.node.across().is_none()
+            && item.node.cache.width_relied()
+        {
+            // The same for one in there, which makes the item wider or narrower.
+            let around = (area.width, Some(area.height));
+            let inner = height.or_else(|| self.inner_height(item.node, around, false).0);
+            let horizontal = inset.left + inset.right;
+            let available = area.width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - horizontal;
+            let sizing = Sizing::ShrinkToFit;
+            let content = self.content_width_in(item.node, around, available.max(0.0), sizing, inner);
+            space.exact_width = Some(content + horizontal);
         }
         let relative = [&style.height, &style.min_height, &style.max_height];
         if height_matters(item.node)

@@ -414,31 +414,77 @@ fn forced_colors_keep_system_keywords_distinct_from_equal_rgb_and_preserve_backg
     assert!(pixels[80 * 200 * 4..].as_chunks::<4>().0.iter().any(|p| p[2] > p[0] && p[2] > p[1]));
 }
 
-#[test]
-fn drawings_with_only_a_ratio_fill_their_room_but_ask_for_none() {
-    let size = |css: &str, svg: &str| {
+/// The sizes that an `<svg>` and an `<img>` that only have a ratio of four to one
+/// get instead of `@` in a page 400 wide.
+fn sizes_of_bare_drawings(css: &str, body: &str) -> [String; 2] {
+    let picture = "<img id=t src=\"data:image/svg+xml,\
+                   <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 1'/>\">";
+    ["<svg id=t viewBox='0 0 4 1'></svg>", picture].map(|drawing| {
         let mut page = Page::new(400.0, 300.0);
-        page.load_html(
-            &format!(
-                "<!doctype html><style>body{{margin:0;line-height:0}} div{{{css}}} b{{width:60px}}</style>
-                 <div>{svg}<b></b></div>"
-            ),
-            None,
-        );
-        let script = "(() => { const r = document.querySelector('svg').getBoundingClientRect();
-                       return [r.width, r.height].join() })()";
-        page.evaluate(script).unwrap()
+        let body = body.replace('@', drawing);
+        let base =
+            "body{margin:0;line-height:0} b{display:block;width:60px} table{border-spacing:0} td{padding:0}";
+        page.load_html(&format!("<!doctype html><style>{base} {css}</style>{body}"), None);
+        page.wait();
+        page.evaluate("(r => [r.width, r.height].join())(t.getBoundingClientRect())").unwrap()
+    })
+}
+
+#[test]
+fn drawings_with_only_a_ratio_fill_blocks_that_have_a_width() {
+    let both = |css: &str, size: &str| {
+        assert_eq!(sizes_of_bare_drawings(css, "<div>@</div>"), [size; 2], "{css}");
     };
-    let bare = "<svg viewBox='0 0 4 1'></svg>";
-    assert_eq!(size("width:max-content", bare), "0,0");
-    assert_eq!(size("float:left", bare), "0,0");
-    assert_eq!(size("width:200px", bare), "200,50");
-    assert_eq!(size("width:200px;display:flex;flex-direction:column;align-items:flex-start", bare), "200,50");
-    // It gives way to what is beside it.
-    assert_eq!(size("width:200px;display:flex;align-items:flex-start} b{flex:none", bare), "140,35");
-    // Any size makes the other one, and without a ratio there are both.
-    assert_eq!(size("width:max-content", "<svg height=40 viewBox='0 0 4 1'></svg>"), "160,40");
-    assert_eq!(size("width:max-content", "<svg></svg>"), "300,150");
+    // <https://wpt.live/css/css-sizing/svg-intrinsic-size-002.html>
+    both("div{width:200px}", "200,50");
+    both("div{width:200px} #t{display:block}", "200,50");
+    // <https://wpt.live/svg/coordinate-systems/abspos.html>
+    both("div{position:relative;width:200px;height:90px} #t{position:absolute;inset:0}", "200,50");
+    both("div{position:relative;width:200px;height:90px} #t{position:absolute}", "200,50");
+}
+
+#[test]
+fn drawings_with_only_a_ratio_ask_blocks_that_fit_their_content_for_nothing() {
+    // <https://wpt.live/css/css-sizing/svg-intrinsic-size-004.html>, and 009 and 010
+    // for blocks. Floats and inline blocks are as wide as one of these two.
+    for css in ["width:max-content", "width:min-content", "float:left", "display:inline-block"] {
+        for own in ["inline", "block"] {
+            let css = format!("div{{{css}}} #t{{display:{own}}}");
+            assert_eq!(sizes_of_bare_drawings(&css, "<div>@</div>"), ["0,0"; 2], "{css}");
+        }
+    }
+    // <https://wpt.live/css/css-sizing/replaced-element-transferred-size-flex.html>
+    let sizes = sizes_of_bare_drawings("p{display:flex} #t{min-height:30px}", "<p><span>@</span><b></b></p>");
+    assert_eq!(sizes, ["120,30"; 2]);
+}
+
+#[test]
+fn drawings_with_only_a_ratio_do_not_vanish_as_items_or_in_cells() {
+    let both = |css: &str, size: &str| {
+        assert_eq!(sizes_of_bare_drawings(css, "<div>@<b></b></div>"), [size; 2], "{css}");
+    };
+    // <https://wpt.live/css/css-sizing/svg-intrinsic-size-001.html>
+    both("div{display:flex;width:200px;align-items:start} #t{flex:none}", "200,50");
+    // <https://wpt.live/css/css-flexbox/svg-root-as-flex-item-004.html>
+    both("div{display:flex;width:200px;flex-direction:column;align-items:flex-start}", "200,50");
+    // No test says what these are in browsers.
+    both("div{display:flex;width:200px;align-items:start} b{flex:none}", "200,50");
+    both("div{display:flex;width:200px;align-items:start} #t{flex-grow:1} b{flex:none}", "200,50");
+    both("div{display:inline-flex;align-items:start} b{width:0}", "300,75");
+    both("div{display:grid;grid-template-columns:auto 1fr}", "300,75");
+    both("div{display:grid;width:200px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}", "100,25");
+    let cell = "<table><tr><td>@</td><td><b></b></td></tr></table>";
+    assert_eq!(sizes_of_bare_drawings("", cell), ["300,75"; 2]);
+    assert_eq!(sizes_of_bare_drawings("#t{display:block}", cell), ["300,75"; 2]);
+    assert_eq!(sizes_of_bare_drawings("#t{max-width:24px}", cell), ["24,6"; 2]);
+}
+
+#[test]
+fn drawings_with_one_size_make_the_other() {
+    let size =
+        |css: &str| sizes_of_bare_drawings(&format!("div{{width:max-content}} #t{{{css}}}"), "<div>@</div>");
+    assert_eq!(size("height:40px"), ["160,40"; 2]);
+    assert_eq!(size("width:40px"), ["40,10"; 2]);
 }
 
 #[test]

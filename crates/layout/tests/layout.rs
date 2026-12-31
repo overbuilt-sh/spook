@@ -1445,17 +1445,36 @@ fn the_root_can_be_positioned() {
     for position in ["absolute", "fixed"] {
         let own = |css: &str| root(&format!("position:{position};{css}"));
         assert_eq!(own(&format!("{edge};width:50px;height:40px")), ([30.0, 20.0, 70.0, 60.0], 100.0));
-        // Percentages are of the window, and without a width it fits its content.
+        // Percentages are of the window.
         assert_eq!(own(&format!("{edge};width:50%;height:50%")), ([30.0, 20.0, 120.0, 70.0], 100.0));
-        assert_eq!(own(""), ([0.0, 0.0, 40.0, 20.0], 100.0));
-        assert_eq!(own("direction:rtl"), ([160.0, 0.0, 40.0, 20.0], 100.0));
         assert_eq!(own("inset:0;margin:5px"), ([5.0, 5.0, 190.0, 90.0], 100.0));
     }
     assert_eq!(root(&format!("position:relative;{edge}")), ([30.0, 20.0, 200.0, 40.0], 100.0));
-    // Only a fixed one does not scroll.
-    assert_eq!(root("position:absolute;height:300px").1, 300.0);
-    assert_eq!(root("position:fixed;height:300px").1, 100.0);
     assert_eq!(root("position:relative;top:20px;height:300px").1, 320.0);
+}
+
+#[test]
+fn pages_that_lock_scrolling_stay_as_wide_and_high_as_they_are() {
+    let look = |css: &str| {
+        let css = format!("p{{width:40px;height:300px}} {css}");
+        let (_, tree) = run(&css, "<p></p>");
+        let root = tree.root.unwrap();
+        let body = root.children.iter().find(|child| child.is_box()).unwrap().rect;
+        ([root.rect.x, root.rect.y, root.rect.width, body.width], tree.height)
+    };
+    for lock in ["position:fixed", "position:absolute"] {
+        for width in ["", ";width:100%", ";left:0;right:0", ";left:0", ";direction:rtl"] {
+            let css = format!("html{{{lock};overflow:hidden{width}}}");
+            assert_eq!(look(&css), ([0.0, 0.0, 200.0, 200.0], 300.0), "{css}");
+        }
+        // Scripts keep what is seen in place like this.
+        let css = format!("html{{{lock};overflow:hidden;top:-50px;width:100%}}");
+        assert_eq!(look(&css).0, [0.0, -50.0, 200.0, 200.0], "{css}");
+        // The body is as wide as its content without a width, as any other box.
+        let css = format!("html{{overflow:hidden}} body{{{lock};overflow:hidden");
+        assert_eq!(look(&format!("{css};width:100%}}")).0, [0.0, 0.0, 200.0, 200.0], "{css}");
+        assert_eq!(look(&format!("{css}}}")).0, [0.0, 0.0, 200.0, 40.0], "{css}");
+    }
 }
 
 #[test]
@@ -4821,6 +4840,22 @@ fn tables_repeat_their_borders() {
 }
 
 #[test]
+fn empty_boxes_with_a_height_do_not_take_all_of_a_table_to_the_next_page() {
+    // <https://wpt.live/css/css-break/table/table-fragmentation-002c-print.html>
+    let css = "body{margin:0} p{margin:0;height:20px} td{padding:0;border:10px solid} #t{height:60px}
+        #a{box-decoration-break:clone;border:10px solid;border-spacing:10px;width:100px}";
+    let html = "<p></p><table id=a><tr><td><div id=t></div></table>";
+    // Pages are 100 high. The content starts below three edges, and the next page
+    // repeats the border of the table.
+    let tops = |id: &str| -> Vec<Vec<[f32; 2]>> {
+        let pages = paged(css, html, id);
+        pages.iter().map(|page| page.iter().map(|[_, y, _, height]| [*y, *height]).collect()).collect()
+    };
+    assert_eq!(tops("t"), [[[50.0, 40.0]], [[10.0, 20.0]]]);
+    assert_eq!(tops("a"), [[[20.0, 80.0]], [[0.0, 60.0]]]);
+}
+
+#[test]
 fn forced_breaks_end_what_stays_together() {
     let css = "body{margin:0} i,b{display:block;height:40px} #t{break-inside:avoid} b{break-before:page}";
     let pages = paged(css, "<i></i><div id=t><i></i><b></b></div>", "t");
@@ -5069,6 +5104,26 @@ fn columns_of_grids_follow_boxes_that_got_wider_with_their_rows() {
     // to them otherwise: <https://drafts.csswg.org/css-grid/#grid-item-sizing>
     let first = "<div style='aspect-ratio:1'><p style='width:50px'></p></div>";
     assert_eq!(across("width:400px", first), [175.0, 225.0]);
+}
+
+#[test]
+fn columns_of_grids_follow_what_got_wider_inside_boxes_with_their_rows() {
+    // <https://wpt.live/css/css-grid/grid-items/grid-item-inline-contribution-002.html>
+    let across = |grid: &str, first: &str| {
+        let css = format!("img{{height:100%}} #g{{display:grid;{grid}}} #o{{height:100px;width:10px}}");
+        let html = format!("<div id=g><div id=t style='{first}'><img></div><div id=o></div></div>");
+        [boxes(&css, &html, "t")[0][2], boxes(&css, &html, "o")[0][0]]
+    };
+    let narrow = "width:0;grid:auto / auto auto";
+    // The picture is 40 by 20, and 200 by 100 in the row.
+    assert_eq!(across(narrow, "height:100%"), [200.0, 200.0]);
+    assert_eq!(across(narrow, ""), [200.0, 200.0]);
+    assert_eq!(across(narrow, "justify-self:center"), [200.0, 200.0]);
+    assert_eq!(across(narrow, "justify-self:center;height:100%"), [200.0, 200.0]);
+    // Without a height that it knows, the picture has its own.
+    assert_eq!(across(narrow, "align-self:start"), [40.0, 40.0]);
+    // Columns that do not follow what is in them stay.
+    assert_eq!(across("width:0;grid:auto / 50px auto", ""), [50.0, 50.0]);
 }
 
 #[test]
