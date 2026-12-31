@@ -131,7 +131,29 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
     };
     (intrinsic || cx.view_of(node).is_scroll_region(node))
         && !cx.view_of(node).layout_style(node).is_some_and(|s| s.is_inert())
-        && is_visible(cx, node)
+        && (is_visible(cx, node) || is_in_visible_map(cx, node))
+}
+
+/// Whether an `<area>` is part of an image that the user can see. It has no box
+/// of its own.
+fn is_in_visible_map(cx: &Cx, node: NodeId) -> bool {
+    let images: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        if !document.element(node).is_some_and(|e| e.is_html("area")) {
+            return false;
+        }
+        let mut around = document.ancestors(node).filter_map(|n| document.element(n));
+        let Some(name) = around.find(|e| e.is_html("map")).and_then(|map| map.attr("name")) else {
+            return false;
+        };
+        let uses = |image: &NodeId| {
+            let image = document.element(*image).filter(|e| e.is_html("img"));
+            let address = image.and_then(|image| image.attr("usemap"));
+            address.and_then(|address| address.split_once('#')).is_some_and(|(_, wanted)| wanted == name)
+        };
+        document.descendants(document.root_of(node)).filter(uses).collect()
+    };
+    images.into_iter().any(|image| is_visible(cx, image))
 }
 
 /// Whether the user can see an element, if it is not too far down.
