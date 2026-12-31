@@ -61,8 +61,11 @@ impl Click {
         self.target == target
             && self.mouse.button == mouse.button
             && self.time.elapsed() < DOUBLE_CLICK
-            && (self.mouse.x - mouse.x).abs() < 4.0
-            && (self.mouse.y - mouse.y).abs() < 4.0
+            && self.is_near(mouse)
+    }
+
+    fn is_near(self, mouse: Mouse) -> bool {
+        (self.mouse.x - mouse.x).abs() < 4.0 && (self.mouse.y - mouse.y).abs() < 4.0
     }
 }
 
@@ -488,7 +491,13 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 slider::drag(cx, mouse);
             }
         }
-        cx.world.input.pointer.get().update(&cx.world, mouse);
+        let input = &cx.world.input;
+        input.pointer.get().update(&cx.world, mouse);
+        // Who moves the mouse while it is pressed is not clicking twice, even if
+        // the next press is where this one was.
+        if input.is_pressed() && input.last_click.get().is_some_and(|click| !click.is_near(mouse)) {
+            input.last_click.set(None);
+        }
         if moved {
             dragging::start(cx, mouse);
         }
