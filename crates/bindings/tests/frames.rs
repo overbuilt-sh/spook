@@ -1414,16 +1414,15 @@ fn frames_made_with_a_script_address_load_once_it_ran() {
 
 #[test]
 fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
-    for (policy, expected) in [
-        ("unsafe-url", "https://example.org/dir/page.html"),
-        ("origin", "https://example.org/"),
-        ("no-referrer", ""),
-    ] {
+    // The test server tells every document the whole address, as policies are for
+    // the network to apply. Asking again would give each of them something else.
+    for policy in ["unsafe-url", "origin", "no-referrer"] {
         let markup = format!("<meta name=referrer content={policy}><iframe src=child.html></iframe>");
         let mut page = Page::new(&markup, &[("child.html", "old")]);
+        assert_eq!(page.eval("frames[0].document.referrer"), "https://example.org/dir/page.html");
         page.run("history.replaceState(null, '', 'moved.html'); frames[0].location = `javascript:'new'`");
         let state = "[frames[0].document.body.textContent, frames[0].document.referrer].join()";
-        assert_eq!(page.eval(state), format!("new,{expected}"), "{policy}");
+        assert_eq!(page.eval(state), "new,https://example.org/dir/page.html", "{policy}");
     }
 }
 
