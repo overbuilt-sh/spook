@@ -543,13 +543,20 @@ impl Surface {
         let Some(path) = trimmed(path, self.width, self.height).map(fine) else { return };
         let clip = pen.clip.map(|clip| &*clip.0);
         let here = Transform::identity();
-        if pen.blend.is_global() || blend::joint(pen.blend.0).is_some() {
-            let Some(mut layer) = Pixmap::new(pixels.width(), pixels.height()) else { return };
-            if fill_with_ink(&mut layer, &path, even_odd, pen, here, BlendMode::SourceOver, None).is_none() {
+        let is_global = pen.blend.is_global();
+        if is_global || blend::joint(pen.blend.0).is_some() {
+            let size = [pixels.width(), pixels.height()];
+            // Games draw many small pictures like that.
+            let area = if is_global { Some([0, 0, size[0], size[1]]) } else { touched(&path, size) };
+            let Some([left, top, width, height]) = area else { return };
+            let shift = Transform::from_translate(-(left as f32), -(top as f32));
+            let Some(path) = path.into_owned().transform(shift) else { return };
+            let Some(mut layer) = Pixmap::new(width, height) else { return };
+            if fill_with_ink(&mut layer, &path, even_odd, pen, shift, BlendMode::SourceOver, None).is_none() {
                 return;
             }
             let paint = PixmapPaint { blend_mode: pen.blend.0, ..PixmapPaint::default() };
-            blend::draw(&mut pixels.as_mut(), &layer, [0, 0], &paint, clip);
+            blend::draw(&mut pixels.as_mut(), &layer, [left as i32, top as i32], &paint, clip);
             return self.settle();
         }
         if fill_with_ink(pixels, &path, even_odd, pen, here, pen.blend.0, clip).is_some()
@@ -647,9 +654,13 @@ fn fill_with_ink(
     let copies;
     let shader = match pen.ink {
         Ink::Pattern { picture, repeats, transform } if *repeats != [true, true] => {
-            let place = matrix(*transform).post_concat(place);
-            copies = spread([out.width(), out.height()], picture, *repeats, place, pen.smooth)?;
-            pattern(&copies, SpreadMode::Repeat, Transform::identity(), pen.alpha, false)
+            let Some([left, top, width, height]) = touched(path, [out.width(), out.height()]) else {
+                return Some(());
+            };
+            let (left, top) = (left as f32, top as f32);
+            let place = matrix(*transform).post_concat(place).post_translate(-left, -top);
+            copies = spread([width, height], picture, *repeats, place, pen.smooth)?;
+            pattern(&copies, SpreadMode::Repeat, Transform::from_translate(left, top), pen.alpha, false)
         }
         ink => shader(ink, place, pen.alpha, pen.smooth)?,
     };
@@ -705,7 +716,17 @@ fn shader(ink: &Ink, transform: Transform, alpha: f32, smooth: bool) -> Option<S
     Some(shader)
 }
 
-/// Copies of a picture in one direction or none, for a whole surface.
+/// The pixels of a surface that a path can be on, as `[left, top, width, height]`.
+fn touched(path: &Path, [width, height]: [u32; 2]) -> Option<[u32; 4]> {
+    let bounds = path.bounds();
+    let start = |at: f32, limit: u32| ((at.floor() - 1.0).max(0.0) as u32).min(limit);
+    let end = |at: f32, limit: u32| ((at.ceil() + 1.0).max(0.0) as u32).min(limit);
+    let (left, top) = (start(bounds.left(), width), start(bounds.top(), height));
+    let (right, bottom) = (end(bounds.right(), width), end(bounds.bottom(), height));
+    (left < right && top < bottom).then(|| [left, top, right - left, bottom - top])
+}
+
+/// Copies of a picture in one direction or none, for a part of a surface.
 fn spread(
     [width, height]: [u32; 2],
     picture: &Picture,
@@ -964,6 +985,43 @@ mod tests {
         );
         let alpha = |x: i32| surface.read(x, 15, 1, 1)[3];
         assert!(alpha(0) < alpha(4) && alpha(4) < alpha(7) && alpha(7) <= 128);
+    }
+
+    #[test]
+    fn small_shapes_take_only_the_pixels_around_them() {
+        assert_eq!(touched(&square(5.5, 9.0), [1000, 1000]), Some([4, 4, 6, 6]));
+        assert_eq!(touched(&square(-20.0, 3.0), [10, 2]), Some([0, 0, 4, 2]));
+        assert_eq!(touched(&square(-20.0, -10.0), [10, 10]), None);
+        assert_eq!(touched(&square(20.0, 30.0), [10, 10]), None);
+    }
+
+    #[test]
+    fn small_shapes_look_like_parts_of_large_ones() {
+        // Every pixel of the picture has another color.
+        let bytes: Vec<u8> = (0..16).flat_map(|at| [at * 16, 255 - at * 16, 99, 255]).collect();
+        let picture = Picture::from_rgba(4, 4, &bytes).unwrap();
+        let moved = [1.0, 0.0, 0.0, 1.0, 13.0, 11.0];
+        let pattern = |repeats| Ink::Pattern { picture: picture.clone(), repeats, transform: moved };
+        let inks = [Ink::Color(RED), pattern([false; 2]), pattern([true, false]), pattern([false, true])];
+        for (ink, name) in inks.iter().flat_map(|ink| ["source-over", "hue", "color"].map(|name| (ink, name)))
+        {
+            let draw = |from: f32, to: f32| {
+                let mut surface = Surface::new(30, 30);
+                surface.fill_pixels([0, 0, 30, 30], Color { r: 20, g: 90, b: 200, a: 255 });
+                let blend = Blend::named(name).unwrap();
+                surface.fill(&square(from, to), false, &Pen { blend, smooth: false, ..pen(ink) });
+                surface
+            };
+            let (small, large) = (draw(10.0, 18.0), draw(0.0, 30.0));
+            assert_eq!(small.read(10, 10, 8, 8), large.read(10, 10, 8, 8), "{name}");
+            assert_eq!(small.read(18, 0, 1, 30), [20, 90, 200, 255].repeat(30), "{name}");
+        }
+        // One that is nowhere still clears the rest of a copy.
+        let mut surface = Surface::new(10, 10);
+        surface.fill_pixels([0, 0, 10, 10], RED);
+        let blend = Blend::named("copy").unwrap();
+        surface.fill(&square(20.0, 30.0), false, &Pen { blend, ..pen(&inks[1]) });
+        assert_eq!(surface.read(5, 5, 1, 1), [0; 4]);
     }
 
     #[test]
