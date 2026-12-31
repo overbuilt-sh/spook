@@ -3885,8 +3885,9 @@ fn windows_do_not_list_frames_in_shadow_trees() {
     page.load_html(
         "<div id=h></div><iframe name=light></iframe>
          <script>h.attachShadow({ mode: 'closed' }).innerHTML = '<iframe name=dark></iframe>';
-             const inner = h.appendChild(document.createElement('iframe'));
-             inner.name = 'slotted'</script>",
+             const inner = document.createElement('iframe');
+             inner.name = 'slotted';
+             h.append(inner)</script>",
         None,
     );
     page.wait();
