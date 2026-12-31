@@ -59,8 +59,17 @@ fn window(cx: &Cx) -> Option<Rc<Window>> {
     cx.world.window_in(realm).filter(|window| !window.is_closed.get())
 }
 
+/// Frames that were taken out have no address anymore. Those that only went
+/// away with the page around them keep theirs, as their document does.
 fn address(cx: &Cx) -> Url {
-    match window(cx) {
+    let has_place = |window: &Rc<Window>| {
+        let document = cx.world.document.borrow();
+        !window.is_closed.get()
+            || window.navigable.window().is_some_and(|current| Rc::ptr_eq(&current, window))
+                && window.navigable.container.is_some_and(|node| document.is_connected(node))
+    };
+    let window = cx.platform().and_then(|platform| cx.world.window_in(platform.realm));
+    match window.filter(has_place) {
         Some(window) => cx.world.info(window.document.get()).url.borrow().clone(),
         None => Url::parse("about:blank").expect("this is a valid address"),
     }
