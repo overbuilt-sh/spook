@@ -625,6 +625,73 @@ fn proxies_of_the_host_stand_for_others() {
     assert_eq!(run_in(&mut vm, "try { proxy.a } catch (e) { e.message }"), "closed");
 }
 
+/// Has two items by index, and counts what it is asked for.
+struct Counted(Rc<Cell<u32>>);
+
+impl Counted {
+    fn count<T>(&self, answer: T) -> JsResult<T> {
+        self.0.set(self.0.get() + 1);
+        Ok(answer)
+    }
+}
+
+impl HostClass for Counted {
+    fn only_indexes(&self) -> bool {
+        true
+    }
+
+    fn stands_for(&self, _: &mut Vm, _: ObjectId) -> Option<ObjectId> {
+        self.0.set(self.0.get() + 1);
+        None
+    }
+
+    fn get(&self, _: &mut Vm, _: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        let PropertyKey::Index(index) = key else { return self.count(None) };
+        self.count((index < 2).then(|| (f64::from(index).into(), Flags::ENUMERABLE)))
+    }
+
+    fn set(&self, _: &mut Vm, _: ObjectId, key: PropertyKey, _: Value) -> JsResult<Option<bool>> {
+        self.count(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+
+    fn delete(&self, _: &mut Vm, _: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        self.count(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+}
+
+#[test]
+fn only_indexes_of_a_global_object_ask_the_host() {
+    let mut vm = Vm::new(Box::new(NoHooks), Limits::default());
+    let count = Rc::new(Cell::new(0));
+    let install = |vm: &mut Vm| {
+        vm.set_global_class(Rc::new(Counted(count.clone())));
+        let (global, prototype) = (vm.global(), vm.new_object());
+        vm.set_prototype(global, Some(prototype));
+    };
+    install(&mut vm);
+    let realm = vm.create_realm();
+    vm.in_realm(realm, install);
+    let names = "var x = 0; function f() { return x } let y = 0; globalThis.window = globalThis;
+        Object.defineProperty(window, 'z', { get() { return x }, set(value) { x = value }, configurable: true });
+        for (let i = 0; i < 50; i++) {
+            x = x + 1; window.x = window.x + 1; globalThis.x += 1; y += f() && 1; z = z + 1; window.z = window.z + 1;
+            window['x'] = window['x'] + 1; implicit = i; window['made' + i] = i; typeof missing; window.missing; 'x' in window;
+            f(); window.f(); Reflect.set(window, 'x', x); Reflect.getOwnPropertyDescriptor(window, 'x');
+            delete window['made' + i]; window[-1] = i; window['01'] = i
+        }
+        [x, window.x, y, z, implicit, window[-1], window['01'], typeof made1].join()";
+    let indexes = "[window[0], window[1], window[2], Reflect.set(window, 0, 5), window[0]].join()";
+    let check = |vm: &mut Vm| {
+        count.set(0);
+        assert_eq!(run_in(vm, names), "300,300,50,300,49,49,49,undefined");
+        assert_eq!(count.get(), 0);
+        assert_eq!(run_in(vm, indexes), "0,1,,false,0");
+        assert!(count.get() >= 5);
+    };
+    check(&mut vm);
+    vm.in_realm(realm, check);
+}
+
 struct Marked(Rc<Cell<u32>>);
 
 impl HostData for Marked {
