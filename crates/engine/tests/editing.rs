@@ -1887,6 +1887,34 @@ fn other_buttons_move_the_caret_in_editors() {
     }
 }
 
+#[cfg(not(windows))]
+#[test]
+fn pages_hear_of_a_menu_when_the_button_is_pressed() {
+    let none = Modifiers::default();
+    let mut page = load("<div id=a>First</div><div id=b>Second</div>");
+    run(
+        &mut page,
+        "const seen = [];
+         for (const kind of ['mousedown','mouseup','auxclick','contextmenu'])
+             addEventListener(kind, e => seen.push(e.target.id + ':' + kind + ':' + e.button + ':' + e.buttons));
+         b.onmousedown = e => e.preventDefault();
+         b.oncontextmenu = e => e.preventDefault()",
+    );
+    page.mouse_pressed(15.0, 16.0, 2, none);
+    assert_eq!(run(&mut page, "seen.splice(0).join()"), "a:mousedown:2:2,a:contextmenu:2:2");
+    // The menu of the engine still waits for the release.
+    assert!(page.mouse_released(15.0, 16.0, 2, none));
+    assert_eq!(run(&mut page, "seen.splice(0).join()"), "a:mouseup:2:0,a:auxclick:2:0");
+    let [x, y] = [15.0, run(&mut page, "b.getBoundingClientRect().y + 5").parse().unwrap()];
+    page.mouse_pressed(x, y, 2, none);
+    assert_eq!(run(&mut page, "seen.splice(0).join()"), "b:mousedown:2:2,b:contextmenu:2:2");
+    assert!(!page.mouse_released(x, y, 2, none));
+    // What one press said is not for the next.
+    assert_eq!(run(&mut page, "b.oncontextmenu = null; seen.splice(0).length"), "2");
+    page.mouse_pressed(x, y, 2, none);
+    assert!(page.mouse_released(x, y, 2, none));
+}
+
 #[test]
 fn a_menu_is_for_the_field_under_the_mouse() {
     const STATE: &str = "[document.activeElement.id, b.selectionStart, b.selectionEnd].join()";
