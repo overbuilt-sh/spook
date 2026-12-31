@@ -3037,3 +3037,15 @@ fn properties_that_pages_for_safari_use_have_another_name() {
         assert!(!is_property(unknown), "{unknown}");
     }
 }
+
+#[test]
+fn columns_break_where_old_names_say() {
+    let is = |css: &str, name: &str, value: &str| {
+        let style = style_of(&format!("p {{ {css} }}"), "<p id=t>");
+        assert_eq!(style.value_text(name).as_deref(), Some(value), "{css}");
+    };
+    is("-webkit-column-break-inside: avoid", "break-inside", "avoid");
+    is("-webkit-column-break-before: always", "break-before", "column");
+    is("-webkit-column-break-after: avoid", "break-after", "avoid");
+    is("-webkit-column-break-inside: always", "break-inside", "auto");
+}

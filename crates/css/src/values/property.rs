@@ -871,6 +871,11 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
             cursor.skip_whitespace();
             value.filter(|_| cursor.is_empty()).map(|value| vec![(targets[0], value)])
         }
+        "-webkit-column-break-before" | "-webkit-column-break-after" | "-webkit-column-break-inside" => {
+            let value = columns::column_break(&mut cursor, targets[0] == Longhand::BreakInside);
+            cursor.skip_whitespace();
+            value.filter(|_| cursor.is_empty()).map(|value| vec![(targets[0], value)])
+        }
         "font" => font(cursor),
         "font-variant" => font_variant(cursor),
         "font-synthesis" => font_synthesis(cursor),
@@ -1321,9 +1326,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "columns" | "-webkit-columns" => {
             vec![Longhand::ColumnWidth, Longhand::ColumnCount, Longhand::ColumnHeight]
         }
-        "break-before" | "page-break-before" => vec![Longhand::BreakBefore],
-        "break-after" | "page-break-after" => vec![Longhand::BreakAfter],
-        "break-inside" | "page-break-inside" => vec![Longhand::BreakInside],
+        "break-before" | "page-break-before" | "-webkit-column-break-before" => vec![Longhand::BreakBefore],
+        "break-after" | "page-break-after" | "-webkit-column-break-after" => vec![Longhand::BreakAfter],
+        "break-inside" | "page-break-inside" | "-webkit-column-break-inside" => vec![Longhand::BreakInside],
         "page" => vec![Longhand::Page],
         "orphans" => vec![Longhand::Orphans],
         "widows" => vec![Longhand::Widows],
